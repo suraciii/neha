@@ -160,6 +160,14 @@ The shell archives data from an older desktop alpha whose Admin was created
 automatically with an unknown generated password; it never silently signs that
 account in.
 
+### Desktop shell update controls
+
+The native **Neha** menu shows the installed version and **Check for updates**. While a verified update is ready and not dismissed, a top-level **Update available** menu offers **Restart to update**, **Release notes**, and **Not now**.
+
+**Not now** hides that version's reminder; a newer version shows it again. The trusted Spaces and desktop launcher pages keep the installed version and **Check for updates** in a quiet footer.
+
+The footer shows download progress or offers **Restart to update** with **Release notes** when an update is ready. A remote Space page and a Deployment Root receive no shell update control.
+
 ## The Android entry
 
 The Android app is a shell around the browser client. It loads the Space's own
@@ -211,6 +219,16 @@ Space answers the callback.
 The system WebView has no Web Push, so the Android app does not receive
 notifications. Settings → Notifications states that this client cannot receive
 them. The installed browser client still does.
+
+### Android shell update controls
+
+A compatible shell update appears as one native line above the Space WebView. It names `Neha vX.Y.Z`, includes the download size, and offers **Update** and **Not now**; it never covers the Space's controls.
+
+**Not now** hides that version's banner; a newer version shows it again. The Spaces chooser has one quiet footer with the installed version and **Check for updates**. When an update is available, it offers **Update to vX.Y.Z**; a verified cached APK offers **Install vX.Y.Z**.
+
+Both entry points open the same native update dialog for download progress, install permission, and failures. The dialog offers **Cancel** during download and **Retry** after a failure; the system owns the final installation confirmation.
+
+The Space page and provider sign-in window receive no native update controls.
 
 ## The shell
 
@@ -348,6 +366,10 @@ When a User creates a Bot by hand, the client opens the new Chat on every viewpo
 
 ## Updates
 
+Updates have two independent layers. The Space layer replaces the browser client that the Space serves. The shell layer replaces the installed Neha application.
+
+### Space page updates
+
 The Space serves the built client. Each build carries a release identity in its entry point, and the Space reports the identity of the entry point it serves when it opens a session. A page compares its own identity with the Space's.
 
 When both identities are known and differ, and the Space accepted the page's protocol, the page keeps working.
@@ -359,6 +381,32 @@ Reload loads the build the Space serves now. The page reads the entry point from
 When the Space refuses the page's protocol, the page cannot talk to it at all. It replaces the client with one state that says the page needs a reload; that reload loads the Space's build. It never shows first-run setup for a Space it could not read, and it does not reconnect on its own.
 
 A page that loaded before this rule existed cannot show it until it next loads. A fixed page that meets a Space without a release identity keeps working and shows no update prompt.
+
+### Client shell updates
+
+A shell update comes only from the official `suraciii/neha` GitHub Releases. Only a published Stable release with a `vMAJOR.MINOR.PATCH` tag offers an update.
+
+The shell MUST update only to a version newer than the installed version. Android MUST require both a newer version name and a newer version code. An older `latest` release leaves the installed app unchanged and silent.
+
+A packaged Stable Desktop app checks silently 20 seconds after launch and every 12 hours. It downloads a newer release in the background and verifies it before it reports that the update is ready. A silent failure leaves the app usable and records the failure in the desktop log.
+
+The User chooses **Restart to update** to install a ready Desktop update. Closing the app MUST NOT install it. If a Local Space or Local Computer is running, the app asks for confirmation and says that both will stop; an active remote session also says that it will disconnect.
+
+A packaged Stable Android app checks silently 5 seconds after launch, subject to a 12-hour cooldown. A compatible newer release shows a non-blocking prompt with its version and size. The app MUST NOT download the APK until the User chooses **Update**.
+
+After confirmation, Android downloads and verifies the APK, then hands installation to the system. Cancelling the system installer keeps the verified APK for a later **Install**. A failed or cancelled download leaves the current app usable; a verified cached APK remains installable while offline.
+
+A signature conflict says the official version cannot replace this build and offers the Releases page. The app MUST NOT bypass the system installer or force an update.
+
+| Build | Automatic shell updates | Manual check |
+| --- | --- | --- |
+| Packaged Stable | Enabled | Checks the official Stable release |
+| Nightly | Disabled | Says the current build is a test build and opens the Releases page |
+| Development or debug | Disabled | Says the current build is a development build and opens the Releases page |
+
+A manual check reports **Up to date**, an available update, or a failure with **Retry**. A silent check shows no modal and takes no focus.
+
+Reloading a Space page MUST NOT cancel a shell download or installation. A shell restart MUST reload the Space page and evaluate its version again.
 
 ## The Chat list
 

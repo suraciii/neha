@@ -154,6 +154,10 @@ Sheets rise with rounded top corners, and every surface keeps its content out of
 | Action menu | A quiet ellipsis trigger and a portalled menu of row actions; Delete stays last in danger ink | Closed, open, disabled; arrow keys, Home, End, and Escape work, and close returns focus to the trigger | [ActionMenu.tsx](../../ui/src/shared/ui/ActionMenu/ActionMenu.tsx) |
 | CommandSnippet | Selectable command, Copy control, copy result | Ready, copied, copy failed; 40px minimum target | [CommandSnippet.tsx](../../ui/src/pages/settings/ui/CommandSnippet.tsx) |
 | Settings row action | Visible action label inside a hairline row | Ready, working, disabled; 40px minimum target | [ModelSection.tsx](../../ui/src/pages/settings/ui/ModelSection.tsx), [ComputersSection.tsx](../../ui/src/pages/settings/ui/settings/ComputersSection.tsx) |
+| Desktop update footer | Quiet page foot with the installed version, one status line, and the available actions | Idle, checking, downloading, ready, dismissed, failed, unsupported | [SpacesMenu.tsx](../../ui/src/pages/spaces/ui/SpacesMenu.tsx), [DesktopLauncher.tsx](../../ui/src/pages/desktop-launcher/ui/DesktopLauncher.tsx) |
+| Android update banner | Native single-line row above the Space WebView, with version and size beside Update and Not now | Available, dismissed | [MainActivity.java](../../apps/android/android/app/src/main/java/ai/neha/android/MainActivity.java) |
+| Android update footer | Quiet chooser foot with the installed version and one update action | Idle, checking, available, cached, failed, unsupported | [chooser.js](../../apps/android/www/chooser.js) |
+| Native update dialog | One app-owned dialog for download progress, install permission, and failure recovery | Downloading, permission required, failed, ready to install | [MainActivity.java](../../apps/android/android/app/src/main/java/ai/neha/android/MainActivity.java) |
 | Account section | Identity line, Passkeys, Authenticator, Sessions, terminal sign-in, and password forms | Ready, loading, empty, failed; full-screen sheet | [AccountSection.tsx](../../ui/src/pages/settings/ui/settings/AccountSection.tsx) |
 | Passkeys | Quiet heading, optional-name Add form, hairline rows with name or generic label, addition time, current-session badge, active-session count, inline rename and removal | Loading, empty, failed, working, renaming | [AccountPasskeys.tsx](../../ui/src/pages/settings/ui/AccountPasskeys.tsx) |
 | Terminal sign-in approval | One centred column without a card: wordmark, state heading naming the terminal that asks, one line of guidance, the code as the largest text, one consequence line, ink Allow with quiet Decline; success shows a check and one line | Entry, ready, approving, declining, approved, declined, invalid, unavailable, unknown; signed-out with one reason line over the sign-in form | [TerminalApprovalPage.tsx](../../ui/src/pages/device/ui/TerminalApprovalPage.tsx) |
@@ -195,6 +199,21 @@ Sheets rise with rounded top corners, and every surface keeps its content out of
 | Plugin details | The view head's single Back and the Plugin's name, then icon, version, description, facts, preview, connection and Bot controls (the shared check row), Tools folded per server, Skills folded in place, and collapsed technical details; the Contents recap stays in the pre-install preview | Compatible, incompatible, loading, failed, sign-in required, connection failed | [PackageDetailView.tsx](../../ui/src/pages/library/ui/PackageDetailView.tsx) |
 | Browse list | Discover search with a 40x40 refresh control, index warnings, localized category groups, and a two-column card directory; one quiet Member note at the top | Loading, empty, no match, index unavailable | [PluginBrowseView.tsx](../../ui/src/pages/library/ui/PluginBrowseView.tsx) |
 The Approval Card's fields and answers are owned by [the message specification](../messaging/message/product.md). This document owns their visual presentation.
+
+#### Client update surfaces
+
+[Product behavior](product.md#updates) owns when these surfaces appear. They reuse the neutral type, hairline, quiet action, and inline recovery patterns.
+
+- The Desktop footer sits after page content and above safe-area padding. A top hairline separates it from the page; it uses no card, shadow, or decorative color.
+- The installed version stays at the functional step in quiet ink. One status and at most two actions share the row, and every action keeps a 40px minimum target.
+- Downloading uses the existing progress treatment. Ready offers one quiet **Restart to update** action with **Release notes**, and dismissed keeps only the installed version and **Check for updates**.
+- The Android banner reserves a 44dp layout row above the WebView and never overlays Space content. The theme supplies its ground and bottom hairline, and the row clears the system insets.
+- The banner keeps `Neha vX.Y.Z` and its size on one line, truncating the text before the controls. **Update** and **Not now** keep 40dp minimum targets and sentence case.
+- The Android chooser footer is one quiet hairline row at the page foot. It keeps the installed version beside one quiet **Check for updates**, **Update**, or **Install** action.
+- One native dialog carries download progress, install permission, and failure recovery. It uses the platform dialog theme, a determinate progress bar when the size is known, and the existing quiet action styles.
+- The dialog keeps **Cancel** during download and pairs a failure with **Retry** or the Releases page. Release notes open in the system browser rather than a rich in-app dialog.
+- Silent state changes move no focus and open no dialog. The Desktop footer announces status changes politely, and native controls expose their labels and disabled states.
+- The Android banner is non-modal. Keyboard and assistive-technology order reaches **Update** and **Not now** without entering the Space WebView.
 
 #### Chips, badges, and tabs
 

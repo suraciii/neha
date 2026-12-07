@@ -21,6 +21,14 @@
   "build": {
     "appId": "ai.neha.desktop",
     "productName": "Neha",
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "suraciii",
+        "repo": "neha",
+        "releaseType": "release"
+      }
+    ],
     "directories": {
       "output": "dist"
     },
@@ -48,6 +56,7 @@
     ],
     "win": {
       "icon": "build/icon.ico",
+      "verifyUpdateCodeSignature": false,
       "target": [
         "nsis"
       ]

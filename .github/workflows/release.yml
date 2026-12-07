@@ -1,0 +1,542 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing Stable tag to rebuild
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validate Stable release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
+      version_code: ${{ steps.version.outputs.version_code }}
+    steps:
+      - name: Resolve the release tag
+        id: tag
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            tag="$INPUT_TAG"
+          else
+            tag="$REF_NAME"
+          fi
+          python3 - "$tag" <<'PY'
+          import re
+          import sys
+
+          tag = sys.argv[1]
+          if re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag) is None:
+              raise SystemExit(f"invalid Stable tag {tag!r}; use vMAJOR.MINOR.PATCH")
+          PY
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.tag.outputs.tag }}
+
+      - name: Validate the workspace version
+        id: version
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          python3 scripts/android_release.py version \
+            --tag "$TAG" \
+            --cargo Cargo.toml \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Create or reuse the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --repo "$GH_REPO" \
+            --json isDraft,isPrerelease > "$RUNNER_TEMP/neha-release.json" 2>/dev/null; then
+            python3 - "$RUNNER_TEMP/neha-release.json" "$TAG" <<'PY'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as source:
+              release = json.load(source)
+          if not release["isDraft"]:
+              raise SystemExit(f"release {sys.argv[2]} is already published; use a new version tag")
+          if release["isPrerelease"]:
+              raise SystemExit(f"release {sys.argv[2]} is a prerelease; Stable releases must not be prereleases")
+          PY
+          else
+            gh release create "$TAG" \
+              --repo "$GH_REPO" \
+              --verify-tag \
+              --draft \
+              --prerelease=false \
+              --title "Neha $VERSION" \
+              --notes ""
+          fi
+
+  windows:
+    name: Windows installer
+    needs: validate
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.validate.outputs.tag }}
+
+      - name: Restore Cargo cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ hashFiles('Cargo.toml') }}
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 11.21.0
+
+      - name: Install Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      - name: Build the Windows sidecar
+        run: cargo build --locked --release -p neha-app
+
+      - name: Test the Windows runtime
+        run: cargo test --locked -p neha-computer --test it --all-features
+
+      - name: Install the UI
+        run: pnpm --dir ui install --frozen-lockfile
+
+      - name: Build the UI
+        run: pnpm --dir ui build
+
+      - name: Install the desktop shell
+        run: pnpm --dir apps/desktop install --frozen-lockfile
+
+      - name: Test the desktop shell
+        run: pnpm --dir apps/desktop test
+
+      - name: Build the Windows installer
+        run: pnpm --dir apps/desktop package:win
+
+      - name: Verify the Windows release assets
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          $artifacts = @(
+            "Neha-Setup-$env:VERSION.exe",
+            "Neha-Setup-$env:VERSION.exe.blockmap",
+            "latest.yml"
+          )
+          foreach ($artifact in $artifacts) {
+            $path = Join-Path "apps/desktop/dist" $artifact
+            if (-not (Test-Path $path)) { throw "missing release asset: $path" }
+          }
+          if (-not (Select-String -Path "apps/desktop/dist/latest.yml" -SimpleMatch -Pattern "version: $env:VERSION" -Quiet)) {
+            throw "latest.yml does not name version $env:VERSION"
+          }
+
+      - name: Install the Windows app
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem apps/desktop/dist/Neha-Setup-*.exe | Select-Object -First 1
+          if (-not $installer) { throw "installer was not built" }
+          $process = Start-Process -FilePath $installer.FullName -ArgumentList "/S" -PassThru -Wait
+          if ($process.ExitCode -ne 0) { throw "installer exited $($process.ExitCode)" }
+          $app = Get-ChildItem (Join-Path $env:LOCALAPPDATA "Programs") -Recurse -Filter Neha.exe |
+            Where-Object { Test-Path (Join-Path $_.Directory "resources\neha.exe") } |
+            Select-Object -First 1
+          if (-not $app) { throw "Neha.exe or its sidecar was not installed" }
+          if (-not (Test-Path (Join-Path $app.Directory "resources\ui\index.html"))) {
+            throw "the installed UI is missing"
+          }
+          if (-not (Test-Path (Join-Path $app.Directory "resources\ui\desktop.html"))) {
+            throw "the installed Space chooser is missing"
+          }
+          Write-Host "installed $($app.FullName)"
+          & (Join-Path $app.Directory "resources\neha.exe") --version | Write-Host
+
+      - name: Launch the installed desktop app
+        shell: pwsh
+        run: |
+          $app = Get-ChildItem (Join-Path $env:LOCALAPPDATA "Programs") -Recurse -Filter Neha.exe |
+            Where-Object { Test-Path (Join-Path $_.Directory "resources\neha.exe") } |
+            Select-Object -First 1
+          if (-not $app) { throw "Neha.exe was not installed" }
+          $env:NEHA_DESKTOP_HOME = Join-Path $env:RUNNER_TEMP "neha-desktop-home"
+          Remove-Item -Recurse -Force $env:NEHA_DESKTOP_HOME -ErrorAction SilentlyContinue
+          $env:NEHA_DESKTOP_CAPTURE = Join-Path $env:RUNNER_TEMP "neha-desktop-chooser.png"
+          $stderr = Join-Path $env:RUNNER_TEMP "neha-desktop.err.log"
+          $stdout = Join-Path $env:RUNNER_TEMP "neha-desktop.out.log"
+          $process = Start-Process -FilePath $app.FullName `
+            -ArgumentList "--no-sandbox", "--disable-gpu", "--headless" -PassThru `
+            -RedirectStandardError $stderr -RedirectStandardOutput $stdout
+          if (-not $process.WaitForExit(180000)) {
+            Stop-Process -Id $process.Id -Force
+            throw "the desktop app did not exit"
+          }
+          if (Test-Path $stderr) { Get-Content $stderr | Write-Host }
+          if (Test-Path $stdout) { Get-Content $stdout | Write-Host }
+          if ($process.ExitCode -ne 0) { throw "the desktop app exited $($process.ExitCode)" }
+          if (-not (Test-Path $env:NEHA_DESKTOP_CAPTURE)) { throw "the desktop app did not write a chooser screenshot" }
+          if (-not (Select-String -Path $stderr -Pattern "loaded the Space chooser" -Quiet)) {
+            throw "the first launch did not open the Space chooser"
+          }
+          if (Select-String -Path $stderr -Pattern "starting the local Space" -Quiet) {
+            throw "the chooser must not start a Space before the User chooses"
+          }
+          Write-Host "chooser screenshot: $env:NEHA_DESKTOP_CAPTURE"
+
+      - name: Open the local Space sign-in page
+        shell: pwsh
+        run: |
+          $app = Get-ChildItem (Join-Path $env:LOCALAPPDATA "Programs") -Recurse -Filter Neha.exe |
+            Where-Object { Test-Path (Join-Path $_.Directory "resources\neha.exe") } |
+            Select-Object -First 1
+          if (-not $app) { throw "Neha.exe was not installed" }
+          $localHome = Join-Path $env:RUNNER_TEMP "neha-desktop-local"
+          Remove-Item -Recurse -Force $localHome -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path $localHome | Out-Null
+          Set-Content -Path (Join-Path $localHome "desktop-space.json") `
+            -Value '{"version":1,"mode":"local","localComputer":false}' -Encoding ascii
+          $env:NEHA_DESKTOP_HOME = $localHome
+          $env:NEHA_DESKTOP_CAPTURE = Join-Path $env:RUNNER_TEMP "neha-desktop-local-login.png"
+          $stderr = Join-Path $env:RUNNER_TEMP "neha-desktop-local.err.log"
+          $stdout = Join-Path $env:RUNNER_TEMP "neha-desktop-local.out.log"
+          $process = Start-Process -FilePath $app.FullName `
+            -ArgumentList "--no-sandbox", "--disable-gpu", "--headless" -PassThru `
+            -RedirectStandardError $stderr -RedirectStandardOutput $stdout
+          if (-not $process.WaitForExit(180000)) {
+            Stop-Process -Id $process.Id -Force
+            throw "the local desktop launch did not exit"
+          }
+          if (Test-Path $stderr) { Get-Content $stderr | Write-Host }
+          if (Test-Path $stdout) { Get-Content $stdout | Write-Host }
+          if ($process.ExitCode -ne 0) { throw "the local desktop launch exited $($process.ExitCode)" }
+          if (-not (Test-Path $env:NEHA_DESKTOP_CAPTURE)) { throw "the local launch did not write a screenshot" }
+          if (-not (Select-String -Path $stdout -Pattern "Invite:" -Quiet)) {
+            throw "the local Space did not open its invitation page"
+          }
+          if (Select-String -Path $stderr -Pattern "started the Local Computer" -Quiet) {
+            throw "the local Computer must wait for the in-launcher checkbox and a signed-in session"
+          }
+          Write-Host "local login screenshot: $env:NEHA_DESKTOP_CAPTURE"
+
+      - name: Open a remote Space invitation page
+        shell: pwsh
+        run: |
+          $app = Get-ChildItem (Join-Path $env:LOCALAPPDATA "Programs") -Recurse -Filter Neha.exe |
+            Where-Object { Test-Path (Join-Path $_.Directory "resources\neha.exe") } |
+            Select-Object -First 1
+          if (-not $app) { throw "Neha.exe was not installed" }
+          $remoteHome = Join-Path $env:RUNNER_TEMP "neha-remote-space"
+          Remove-Item -Recurse -Force $remoteHome -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path $remoteHome | Out-Null
+          $remoteOut = Join-Path $env:RUNNER_TEMP "neha-remote-space.out.log"
+          $remoteErr = Join-Path $env:RUNNER_TEMP "neha-remote-space.err.log"
+          $env:NEHA_HOME = $remoteHome
+          $sidecar = Join-Path $app.Directory "resources\neha.exe"
+          $ui = Join-Path $app.Directory "resources\ui"
+          $space = Start-Process -FilePath $sidecar `
+            -ArgumentList @("serve", "--port", "0", "--ui", $ui) -PassThru `
+            -RedirectStandardOutput $remoteOut -RedirectStandardError $remoteErr
+          try {
+            $url = $null
+            for ($i = 0; $i -lt 60; $i++) {
+              Start-Sleep -Milliseconds 500
+              if (Test-Path $remoteOut) {
+                $match = Select-String -Path $remoteOut -Pattern "Open in a browser: (\S+)" | Select-Object -First 1
+                if ($match) { $url = $match.Matches[0].Groups[1].Value; break }
+              }
+            }
+            if (-not $url) { throw "the remote Space did not print a browser URL" }
+            Write-Host "remote Space URL: $url"
+            if ($space.HasExited) {
+              Get-Content $remoteOut -ErrorAction SilentlyContinue | Write-Host
+              Get-Content $remoteErr -ErrorAction SilentlyContinue | Write-Host
+              throw "the remote Space exited before the desktop could open it"
+            }
+            $remotePort = ([Uri]$url).Port
+            Start-Sleep -Milliseconds 800
+            $probe = New-Object System.Net.Sockets.TcpClient
+            try {
+              $probe.Connect("127.0.0.1", $remotePort)
+              Write-Host "remote Space accepted a connection on 127.0.0.1:$remotePort"
+            } catch {
+              Get-Content $remoteOut -ErrorAction SilentlyContinue | Write-Host
+              Get-Content $remoteErr -ErrorAction SilentlyContinue | Write-Host
+              throw "the remote Space did not accept a connection on 127.0.0.1:${remotePort}: $($_.Exception.Message)"
+            } finally {
+              $probe.Close()
+            }
+            $desktopHome = Join-Path $env:RUNNER_TEMP "neha-desktop-remote"
+            Remove-Item -Recurse -Force $desktopHome -ErrorAction SilentlyContinue
+            New-Item -ItemType Directory -Force -Path $desktopHome | Out-Null
+            $selection = @{ version = 1; mode = "remote"; spaceUrl = $url } | ConvertTo-Json -Compress
+            Set-Content -Path (Join-Path $desktopHome "desktop-space.json") -Value $selection -Encoding ascii
+            $env:NEHA_DESKTOP_HOME = $desktopHome
+            $env:NEHA_DESKTOP_CAPTURE = Join-Path $env:RUNNER_TEMP "neha-desktop-remote.png"
+            $stderr = Join-Path $env:RUNNER_TEMP "neha-desktop-remote.err.log"
+            $stdout = Join-Path $env:RUNNER_TEMP "neha-desktop-remote.out.log"
+            $process = Start-Process -FilePath $app.FullName `
+              -ArgumentList "--no-sandbox", "--disable-gpu", "--headless" -PassThru `
+              -RedirectStandardError $stderr -RedirectStandardOutput $stdout
+            if (-not $process.WaitForExit(180000)) {
+              Stop-Process -Id $process.Id -Force
+              throw "the remote desktop launch did not exit"
+            }
+            if (Test-Path $stderr) { Get-Content $stderr | Write-Host }
+            if (Test-Path $stdout) { Get-Content $stdout | Write-Host }
+            if ($process.ExitCode -ne 0) { throw "the remote desktop launch exited $($process.ExitCode)" }
+            if (-not (Test-Path $env:NEHA_DESKTOP_CAPTURE)) { throw "the remote launch did not write a screenshot" }
+            if (-not (Select-String -Path $stdout -Pattern "opened the remote Space at" -Quiet)) {
+              throw "the remote Space page did not load"
+            }
+            if (Select-String -Path $stderr -Pattern "starting the local Space" -Quiet) {
+              throw "the remote choice must not start a local Space"
+            }
+            Write-Host "remote screenshot: $env:NEHA_DESKTOP_CAPTURE"
+          } finally {
+            if ($space -and -not $space.HasExited) { Stop-Process -Id $space.Id -Force }
+          }
+
+      - name: Upload the Windows release assets
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.validate.outputs.tag }}
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          $assets = @(
+            "apps/desktop/dist/Neha-Setup-$env:VERSION.exe",
+            "apps/desktop/dist/Neha-Setup-$env:VERSION.exe.blockmap",
+            "apps/desktop/dist/latest.yml"
+          )
+          gh release upload "$env:TAG" $assets --repo "$env:GH_REPO" --clobber
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  android:
+    name: Android release APK
+    needs: validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      NEHA_ANDROID_VERSION_NAME: ${{ needs.validate.outputs.version }}
+      NEHA_ANDROID_VERSION_CODE: ${{ needs.validate.outputs.version_code }}
+      NEHA_ANDROID_UPDATE_CHANNEL: stable
+    steps:
+      - name: Require Android release signing secrets
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          missing=0
+          for name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::Missing Android release signing secret: $name"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then exit 1; fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.validate.outputs.tag }}
+
+      - name: Install Java
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 11.21.0
+
+      - name: Install Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      - name: Install the Android SDK packages
+        run: |
+          set -euo pipefail
+          sdkmanager="${ANDROID_HOME:?the runner has no Android SDK}/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$sdkmanager"
+          yes | "$sdkmanager" --licenses >/dev/null || true
+          "$sdkmanager" "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Install the Android shell
+        run: pnpm --dir apps/android install --frozen-lockfile
+
+      - name: Test and package the signed Android release
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          pnpm --dir apps/android test
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/neha-release.jks"
+          test -s "$RUNNER_TEMP/neha-release.jks"
+          export NEHA_ANDROID_KEYSTORE="$RUNNER_TEMP/neha-release.jks"
+          export NEHA_ANDROID_KEYSTORE_PASSWORD="$ANDROID_KEYSTORE_PASSWORD"
+          export NEHA_ANDROID_KEY_ALIAS="$ANDROID_KEY_ALIAS"
+          export NEHA_ANDROID_KEY_PASSWORD="$ANDROID_KEY_PASSWORD"
+          pnpm --dir apps/android run apk:release
+          tools="${ANDROID_HOME}/build-tools/36.0.0"
+          apk="apps/android/android/app/build/outputs/apk/release/app-release.apk"
+          test -f "$apk"
+          "$tools/apksigner" verify --verbose --print-certs "$apk"
+          artifact="$RUNNER_TEMP/Neha-${NEHA_ANDROID_VERSION_NAME}-release.apk"
+          cp "$apk" "$artifact"
+          "$tools/aapt2" dump badging "$artifact" > "$RUNNER_TEMP/neha-apk-badging.txt"
+          python3 - "$RUNNER_TEMP/neha-apk-badging.txt" <<'PY'
+          import os
+          import re
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as source:
+              badging = source.read()
+          match = re.search(
+              r"^package: name='ai\.neha\.android' versionCode='([0-9]+)' versionName='([^']+)'",
+              badging,
+              re.MULTILINE,
+          )
+          expected = (os.environ["NEHA_ANDROID_VERSION_CODE"], os.environ["NEHA_ANDROID_VERSION_NAME"])
+          if match is None or match.groups() != expected:
+              raise SystemExit(f"APK identity does not match the release: expected {expected}, got {match.groups() if match else None}")
+          PY
+          min_sdk="$(python3 - <<'PY'
+          import pathlib
+          import re
+
+          text = pathlib.Path("apps/android/android/variables.gradle").read_text(encoding="utf-8")
+          match = re.search(r"^\s*minSdkVersion\s*=\s*([0-9]+)\s*$", text, re.MULTILINE)
+          if match is None:
+              raise SystemExit("cannot read minSdkVersion from apps/android/android/variables.gradle")
+          print(match.group(1))
+          PY
+          )"
+          python3 scripts/android_release.py manifest \
+            --apk "$artifact" \
+            --version "$NEHA_ANDROID_VERSION_NAME" \
+            --min-sdk "$min_sdk" \
+            --output "$RUNNER_TEMP/android-latest.json"
+          python3 scripts/android_release.py check-manifest \
+            --manifest "$RUNNER_TEMP/android-latest.json" \
+            --apk "$artifact" \
+            --version "$NEHA_ANDROID_VERSION_NAME" \
+            --min-sdk "$min_sdk"
+
+      - name: Upload the Android release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.validate.outputs.tag }}
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG" \
+            "$RUNNER_TEMP/Neha-$VERSION-release.apk" \
+            "$RUNNER_TEMP/android-latest.json" \
+            --repo "$GH_REPO" \
+            --clobber
+
+  publish:
+    name: Publish the complete release
+    needs: [validate, windows, android]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.validate.outputs.tag }}
+      VERSION: ${{ needs.validate.outputs.version }}
+    steps:
+      - name: Verify every draft asset and publish
+        run: |
+          set -euo pipefail
+          gh release view "$TAG" --repo "$GH_REPO" \
+            --json isDraft,isPrerelease,assets > "$RUNNER_TEMP/neha-release.json"
+          python3 - "$RUNNER_TEMP/neha-release.json" "$TAG" "$VERSION" <<'PY'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as source:
+              release = json.load(source)
+          tag, version = sys.argv[2:]
+          if not release["isDraft"]:
+              raise SystemExit(f"release {tag} is not a draft")
+          if release["isPrerelease"]:
+              raise SystemExit(f"release {tag} must not be a prerelease")
+          expected = {
+              f"Neha-Setup-{version}.exe",
+              f"Neha-Setup-{version}.exe.blockmap",
+              "latest.yml",
+              f"Neha-{version}-release.apk",
+              "android-latest.json",
+          }
+          assets = {asset["name"]: asset for asset in release["assets"]}
+          missing = sorted(expected - set(assets))
+          unexpected = sorted(set(assets) - expected)
+          if missing or unexpected:
+              raise SystemExit(f"release assets differ from the contract: missing={missing}, unexpected={unexpected}")
+          unavailable = sorted(
+              name for name in expected
+              if assets[name].get("state") != "uploaded" or assets[name].get("size", 0) <= 0
+          )
+          if unavailable:
+              raise SystemExit(f"release assets are not fully uploaded: {unavailable}")
+          print(f"verified {len(expected)} assets for {tag}")
+          PY
+          gh release edit "$TAG" \
+            --repo "$GH_REPO" \
+            --draft=false \
+            --prerelease=false \
+            --latest
+          test "$(gh release view "$TAG" --repo "$GH_REPO" \
+            --json isDraft,isPrerelease \
+            --jq '.isDraft == false and .isPrerelease == false')" = "true"

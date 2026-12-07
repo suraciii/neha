@@ -84,11 +84,48 @@ The Space alone decides push suppression for each Notification. The page and ser
 
 Lease reports create no Record.
 
+## Release identity and distribution
+
+The `[workspace.package].version` in `Cargo.toml` is the release version authority. A release tag MUST be `vMAJOR.MINOR.PATCH`, and its version MUST equal that workspace version.
+
+Desktop packaging MUST inject the workspace version into `extraMetadata.version`. Nightly packaging MUST append `-nightly.<run_number>` to that version and mark the build as the nightly channel.
+
+Android MUST receive the same workspace version as `versionName`. Its `versionCode` MUST be `MAJOR * 10_000_000 + MINOR * 10_000 + PATCH` and remain a positive signed 32-bit integer. `MINOR` MUST be below 1,000 and `PATCH` below 10,000 so the formula stays strictly increasing.
+
+The release workflow MUST validate the tag and workspace version before it creates a draft. It MUST keep the release draft until both platform jobs succeed and every required asset is present.
+
+| Platform | Required release assets |
+| --- | --- |
+| Windows | `Neha-Setup-<version>.exe`, `Neha-Setup-<version>.exe.blockmap`, `latest.yml` |
+| Android | `Neha-<version>-release.apk`, `android-latest.json` |
+
+Publishing MUST change the draft to published in one transition. Missing Android signing secrets MUST fail the release job, and a debug APK MUST NOT substitute for the signed release APK. The nightly workflow MUST upload only Actions Artifacts.
+
 ## Desktop host
 
 The desktop shell serves the same built client. A private `neha://ui` protocol
 serves the start page and the Spaces page from the client directory; no remote
 content is loaded there. Those two pages are the only trusted pages.
+
+### Shell update boundary
+
+`electron-updater` owns the Desktop update feed, download, SHA-512 verification, and NSIS handoff. `latest.yml` is its distribution manifest, and the shell MUST NOT provide a custom feed URL, a second downloader, or a second manifest.
+
+A packaged non-nightly build is update-capable; an unpackaged or nightly build MUST disable automatic checks. `autoDownload` MUST be `true`, and `autoInstallOnAppQuit` MUST be `false`.
+
+Only `neha://ui` pages MAY receive updater IPC. A remote Space page, Deployment Root, or provider page MUST receive no updater capability, and the shell MUST NOT inject update code into remote content.
+
+Before `quitAndInstall(true, true)`, the shell MUST complete this order:
+
+1. Enter `Installing` and stop further checks.
+2. Await `cleanup()` until the Local Computer and bundled sidecar have exited, with a 15-second limit.
+3. Copy only `<spaceHome>/db/neha.sqlite3`, `neha.sqlite3-wal`, and `neha.sqlite3-shm` when present into `<userData>/space-db-backup.tmp/`.
+4. Atomically replace `<userData>/space-db-backup/` with the completed temporary backup.
+5. Set `quitting` and `cleanupDone` so `before-quit` permits the quit, then call `quitAndInstall(true, true)`.
+
+A child-process timeout or backup failure MUST abort installation and restore `Ready`. The shell MUST NOT copy `<spaceHome>/blobs/` or the rest of the Space home.
+
+### Space views
 
 A multi-Space Deployment root loads in a separate remote view. The root view is untrusted, gets no Space-list access, and creates no saved Space entry. A SingleOrigin Deployment uses its Space view for Control Plane pages and opens no root view.
 
@@ -158,6 +195,35 @@ a root inferred from a saved Space is never queried, because cookies ignore port
 The shell MAY read the local Space's `HttpOnly` cookie from its own Electron
 session to ask the Space for a Local Computer ticket after sign-in. It sends the
 ticket to the bundled CLI over loopback. It MUST NOT expose the token to a page.
+
+## Android updates
+
+`android-latest.json` is the Android distribution manifest. It MUST contain exactly the following fields and no `url` field.
+
+| Field | Contract |
+| --- | --- |
+| `version` | A Stable `MAJOR.MINOR.PATCH` version without a prefix |
+| `versionCode` | A positive integer from the [release formula](#release-identity-and-distribution); an update also requires it to exceed the installed code |
+| `minSdk` | A positive integer; the device SDK MUST meet or exceed it |
+| `apk` | A name matching `^Neha-\d+\.\d+\.\d+-release\.apk$` whose embedded version equals `version` |
+| `size` | The exact APK byte count, greater than zero and no greater than 128 MiB |
+| `sha256` | The lowercase hexadecimal SHA-256 digest of those exact APK bytes |
+
+The release job MUST compute `size` and `sha256` from the APK file. The client MUST reject missing, extra, mistyped, or inconsistent fields before it downloads the APK.
+
+The client MUST construct the APK URL as `https://github.com/suraciii/neha/releases/download/v${version}/${apk}`. It MUST follow only HTTPS redirects and MUST NOT accept a download URL from the manifest.
+
+`BuildConfig.UPDATE_CHANNEL` MUST default to `stable` for release builds and `debug` for debug builds. `NEHA_ANDROID_UPDATE_CHANNEL` MAY override that default for a test build. Only a non-debuggable Stable build MAY check automatically.
+
+The shell MUST stream a confirmed download into the app-private `cacheDir/updates/` directory. It MUST enforce both the manifest size and the 128 MiB limit while writing, and it MUST compute SHA-256 over the received bytes.
+
+A size or digest mismatch MUST delete the failed APK and partial file. The shell MUST rename a `.part` file to its final name only after both checks pass.
+
+The shell MUST install through a `PackageInstaller` session in full-install mode. On API 34 and later it MUST request update ownership. On API 26 and later it MUST obtain the User's unknown-app installation permission before it submits the session.
+
+The status intent MUST name the app package explicitly, and its receiver MUST be non-exported. Any mutable `PendingIntent` MUST be explicit and package-scoped.
+
+The shell MUST NOT expose an APK through `FileProvider` or `ACTION_VIEW`. The Space and authentication WebViews MUST have no updater JavaScript interface or Capacitor bridge; only the app-owned chooser MAY reach native update controls.
 
 ## Settings discovery
 
