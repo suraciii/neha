@@ -502,7 +502,7 @@ async fn screen_events_reach_only_a_caller_that_names_the_capability() {
     let (mut socket, owner) = admin(&running, &invite).await;
     let (base, provider_task, _recorded) = scripted_provider_recording(vec![
         tool(
-            "request_control_request",
+            "request_control",
             json!({"reason": "Sign in to the bank, then tell me."}),
         ),
         text("done"),
@@ -695,16 +695,16 @@ async fn a_run_stands_aside_while_a_user_holds_the_screen_and_resumes_after_rele
 // request and continues the run. A run that asks twice cannot be confused by
 // a delayed answer to its earlier request.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_control_request_request_waits_and_not_now_continues_the_run() {
+async fn a_control_request_waits_and_not_now_continues_the_run() {
     let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
     let (mut socket, _owner) = admin(&running, &invite).await;
     let (base, provider_task, recorded) = scripted_provider_recording(vec![
         tool(
-            "request_control_request",
+            "request_control",
             json!({"reason": "Sign in to the bank, then tell me."}),
         ),
         tool(
-            "request_control_request",
+            "request_control",
             json!({"reason": "The bank still asks for the code."}),
         ),
         text("done"),
@@ -726,7 +726,7 @@ async fn a_control_request_request_waits_and_not_now_continues_the_run() {
     // The request is a call the Space answered, not an action on the Computer.
     let actions = started_actions(&running, run).await;
     assert_eq!(actions.len(), 1);
-    assert_eq!(actions[0].data["tool"], "request_control_request");
+    assert_eq!(actions[0].data["tool"], "request_control");
     let waits = run_events(&running, run, EventKind::RunWaiting).await;
     assert_eq!(waits.len(), 1);
     assert_eq!(waits[0].data["reason"], "control_request");
@@ -901,7 +901,7 @@ async fn a_control_request_request_waits_and_not_now_continues_the_run() {
     let resumed = run_events(&running, run, EventKind::RunResumed).await;
     assert_eq!(resumed.len(), 2, "each wait is resumed: {resumed:?}");
     for event in &resumed {
-        assert_eq!(event.data["reason"], "control_request_declined");
+        assert_eq!(event.data["reason"], "takeover_declined");
         assert!(
             event.data["instruction"]
                 .as_str()
@@ -934,7 +934,7 @@ async fn a_control_request_the_user_accepts_waits_for_the_claim_then_resumes() {
     let (mut socket, owner) = admin(&running, &invite).await;
     let (base, provider_task, recorded) = scripted_provider_recording(vec![
         tool(
-            "request_control_request",
+            "request_control",
             json!({"reason": "Sign in to the bank, then tell me."}),
         ),
         text("done"),
@@ -1031,7 +1031,7 @@ async fn a_control_request_the_user_accepts_waits_for_the_claim_then_resumes() {
     let resumed = run_events(&running, run, EventKind::RunResumed).await;
     assert_eq!(resumed.len(), 1, "the release resumes the run: {resumed:?}");
     assert_eq!(
-        resumed[0].data["reason"], "control_request_accepted",
+        resumed[0].data["reason"], "takeover_accepted",
         "the wait began as an accepted control_request"
     );
     {
@@ -1066,7 +1066,7 @@ async fn a_control_request_resume_requires_a_screenshot_after_the_handoff() {
         tools(&[
             ("screenshot", json!({})),
             (
-                "request_control_request",
+                "request_control",
                 json!({"reason": "Sign in to the bank, then tell me."}),
             ),
         ]),
@@ -1143,7 +1143,7 @@ async fn a_control_request_resume_requires_a_screenshot_after_the_handoff() {
         .collect();
     assert_eq!(
         started,
-        ["screenshot", "request_control_request", "screenshot"],
+        ["screenshot", "request_control", "screenshot"],
         "the old picture's click never starts; the fresh screenshot does: {started:?}"
     );
     let steps = run_events(&running, run, EventKind::RunStep).await;
@@ -1196,12 +1196,12 @@ async fn a_control_request_resume_requires_a_screenshot_after_the_handoff() {
 // the acceptance: the Card stays answerable until the claim, and Not now ends
 // the request and continues the run.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_control_request_accepted_without_a_claim_is_withdrawn() {
+async fn a_takeover_accepted_without_a_claim_is_withdrawn() {
     let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
     let (mut socket, _owner) = admin(&running, &invite).await;
     let (base, provider_task, recorded) = scripted_provider_recording(vec![
         tool(
-            "request_control_request",
+            "request_control",
             json!({"reason": "Sign in to the bank, then tell me."}),
         ),
         text("done"),
@@ -1242,7 +1242,7 @@ async fn a_control_request_accepted_without_a_claim_is_withdrawn() {
     assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
     let resumed = run_events(&running, run, EventKind::RunResumed).await;
     assert_eq!(resumed.len(), 1);
-    assert_eq!(resumed[0].data["reason"], "control_request_declined");
+    assert_eq!(resumed[0].data["reason"], "takeover_declined");
     let prompt = {
         let requests = recorded.lock().unwrap();
         system_text(
@@ -1267,7 +1267,7 @@ async fn a_release_withdraws_an_accepted_control_request_the_user_never_claimed(
     let (mut socket, _owner) = admin(&running, &invite).await;
     let (base, provider_task, recorded) = scripted_provider_recording(vec![
         tool(
-            "request_control_request",
+            "request_control",
             json!({"reason": "Sign in to the bank, then tell me."}),
         ),
         text("done"),
@@ -1298,7 +1298,7 @@ async fn a_release_withdraws_an_accepted_control_request_the_user_never_claimed(
     assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
     let resumed = run_events(&running, run, EventKind::RunResumed).await;
     assert_eq!(resumed.len(), 1);
-    assert_eq!(resumed[0].data["reason"], "control_request_declined");
+    assert_eq!(resumed[0].data["reason"], "takeover_declined");
     let prompt = {
         let requests = recorded.lock().unwrap();
         system_text(
@@ -2197,7 +2197,7 @@ async fn a_withdrawal_that_races_a_claim_answers_the_control_request_once() {
     let (mut socket, owner) = admin(&running, &invite).await;
     let (base, provider_task, _recorded) = scripted_provider_recording(vec![
         tool(
-            "request_control_request",
+            "request_control",
             json!({"reason": "Sign in to the bank, then tell me."}),
         ),
         text("done"),
@@ -2260,7 +2260,7 @@ async fn a_withdrawal_that_races_a_claim_answers_the_control_request_once() {
     assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
     let resumed = run_events(&running, run, EventKind::RunResumed).await;
     assert_eq!(resumed.len(), 1, "one answer resumes the run: {resumed:?}");
-    assert_eq!(resumed[0].data["reason"], "control_request_declined");
+    assert_eq!(resumed[0].data["reason"], "takeover_declined");
     let waits = run_events(&running, run, EventKind::RunWaiting).await;
     assert_eq!(
         waits.len(),
@@ -2301,7 +2301,7 @@ async fn an_approval_resume_reads_the_skip_the_step_already_recorded() {
     let (mut socket, owner) = admin(&running, &invite).await;
     let (base, provider_task, _recorded) = scripted_provider_recording(vec![
         tool(
-            "request_control_request",
+            "request_control",
             json!({"reason": "Sign in to the bank, then tell me."}),
         ),
         tools(&[

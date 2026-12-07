@@ -946,7 +946,7 @@ async fn a_member_sees_a_space_settings_change() {
         wait_for_event(&mut member, |event| event.kind == EventKind::SpaceUpdated).await;
     assert_eq!(
         member_event.data,
-        json!({"welcome_bot": false, "automation_paused": false})
+        json!({"welcome_bot": false, "standing_work_paused": false})
     );
     // The command answer can overtake its broadcast. Use the frames captured
     // before Confirmed first, and only then wait on the owner's socket.
@@ -960,7 +960,7 @@ async fn a_member_sees_a_space_settings_change() {
     };
     assert_eq!(
         owner_event.data,
-        json!({"welcome_bot": false, "automation_paused": false})
+        json!({"welcome_bot": false, "standing_work_paused": false})
     );
     assert_eq!(owner_event.seq, member_event.seq);
     if !owner_events

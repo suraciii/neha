@@ -60,7 +60,7 @@ fn draft(kind: EventKind) -> EventDraft {
         EventKind::SpaceQuotasUpdated => EventDraft::new(
             kind,
             Author::User(user),
-            serde_json::json!({"hosted_computers_per_user": 1, "hosted_computers_per_space": 2}),
+            serde_json::json!({"desktops_per_user": 1, "desktops_per_space": 2}),
         ),
         EventKind::ProviderAdded => {
             let provider = Id::new();

@@ -291,7 +291,7 @@ impl PgSpaceBackend {
                  FROM space_entities WHERE space_id = $1 AND kind = ANY($2)",
             )
             .bind(*space_id.as_uuid())
-            .bind(["bot", "automation", "group"])
+            .bind(["bot", "standing_work", "group"])
             .fetch_all(&mut *transaction)
             .await?;
             let mut entities = Vec::new();

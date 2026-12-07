@@ -531,7 +531,7 @@ fn a_seeded_two_hundred_event_batch_materializes_to_the_direct_state() {
                 Author::User(owner),
                 serde_json::json!({
                     "welcome_bot": seed & 1 == 0,
-                    "automation_paused": seed & 2 == 0,
+                    "standing_work_paused": seed & 2 == 0,
                 }),
                 seq,
             ),
@@ -1056,7 +1056,7 @@ fn remaining_event_kinds_have_representative_successful_delta_paths() {
     push(
         EventKind::SpaceQuotasUpdated,
         Author::User(owner),
-        serde_json::json!({"hosted_computers_per_user": 1, "hosted_computers_per_space": 2}),
+        serde_json::json!({"desktops_per_user": 1, "desktops_per_space": 2}),
     );
     push(
         EventKind::SpaceInvitationChanged,

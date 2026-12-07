@@ -1506,7 +1506,7 @@ where
     if let Some(pause) = pause {
         pause(held_computer).await;
     }
-    // The claim takes the screen a User accepted a control_request request for: their
+    // The claim takes the screen a User accepted a Control request for: their
     // wait becomes a wait for control, in the same append as the control change
     // that made it true.
     let settled = crate::commands::claim_control_request_drafts(
@@ -1535,7 +1535,7 @@ where
         }
         crate::screens::ControlClaim::AlreadyHeld => {
             // A second claim still confirms who controls, and it binds a
-            // control_request request this account accepted while the screen was
+            // Control request this account accepted while the screen was
             // already held: the acceptance becomes the wait for control the
             // release then answers.
             if !settled.is_empty()

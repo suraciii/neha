@@ -129,7 +129,7 @@ pub const LEFT_MOUSE_DOWN: &str = "left_mouse_down";
 /// The tool that releases the left button.
 pub const LEFT_MOUSE_UP: &str = "left_mouse_up";
 /// The tool that asks the User to take control of the Bot's screen.
-pub const REQUEST_CONTROL_REQUEST: &str = "request_control_request";
+pub const REQUEST_CONTROL: &str = "request_control";
 /// The tool that asks the acting User a Question.
 pub const ASK_USER: &str = "ask_user";
 /// Creates Automation for the acting User.
@@ -292,7 +292,7 @@ pub fn is_vault(name: &str) -> bool {
 /// approval, runs nothing on the Computer, and no lasting rule covers it.
 #[must_use]
 pub fn is_control_request(name: &str) -> bool {
-    name == REQUEST_CONTROL_REQUEST
+    name == REQUEST_CONTROL
 }
 
 /// Returns whether a tool asks the acting User a Question.
@@ -1068,7 +1068,7 @@ pub fn screen_specs() -> Vec<ToolSpec> {
 #[must_use]
 pub fn control_request_spec() -> ToolSpec {
     ToolSpec {
-        name: REQUEST_CONTROL_REQUEST.to_owned(),
+        name: REQUEST_CONTROL.to_owned(),
         description: "Ask the User to take control of the screen, for a sign-in or a decision \
                       only they can make. The run waits for them; Not now continues without \
                       them."
@@ -1365,7 +1365,7 @@ struct ScriptArguments {
     arguments: Vec<String>,
 }
 
-/// Parses the arguments of a `request_control_request` call.
+/// Parses the arguments of a `request_control` call.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ControlRequestArguments {
@@ -1492,7 +1492,7 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
                 arguments: arguments.arguments,
             }))
         }
-        REQUEST_CONTROL_REQUEST => {
+        REQUEST_CONTROL => {
             let arguments: ControlRequestArguments =
                 serde_json::from_str(arguments).map_err(|error| error.to_string())?;
             let reason = arguments.reason.trim().to_owned();
@@ -2093,12 +2093,12 @@ mod tests {
     use super::{
         ASK_USER, Call, FORGET_CREDENTIAL, KEY, LEFT_MOUSE_DOWN, LEFT_MOUSE_UP, LIST_VAULT,
         MAX_PLAN_ENTRIES, MAX_WAIT_MS, MemoryCall, NAMES, PlanCall, PlanEntry, PlanState,
-        REQUEST_CONTROL_REQUEST, REQUEST_CREDENTIAL, RUN_SKILL_SCRIPT, SCREEN_NAMES, SKILL,
-        SpaceCall, TASK_CREATE, TASK_FAIL, TASK_LIST, TASK_RELEASE, THREAD_REPLY, TYPE,
-        VAULT_NAMES, VaultCall, action, control_request_spec, is_automation, is_builtin,
-        is_computer, is_control_request, is_memory, is_plan, is_question, is_screen,
-        is_space_management, is_vault, list_output, parse, plan_output, request_output,
-        screen_specs, space_management_specs, specs, vault,
+        REQUEST_CONTROL, REQUEST_CREDENTIAL, RUN_SKILL_SCRIPT, SCREEN_NAMES, SKILL, SpaceCall,
+        TASK_CREATE, TASK_FAIL, TASK_LIST, TASK_RELEASE, THREAD_REPLY, TYPE, VAULT_NAMES,
+        VaultCall, action, control_request_spec, is_automation, is_builtin, is_computer,
+        is_control_request, is_memory, is_plan, is_question, is_screen, is_space_management,
+        is_vault, list_output, parse, plan_output, request_output, screen_specs,
+        space_management_specs, specs, vault,
     };
 
     #[test]
@@ -2192,9 +2192,9 @@ mod tests {
     }
 
     #[test]
-    fn a_control_request_request_is_a_space_call_with_one_sentence() {
+    fn a_control_request_is_a_space_call_with_one_sentence() {
         let spec = control_request_spec();
-        assert_eq!(spec.name, REQUEST_CONTROL_REQUEST);
+        assert_eq!(spec.name, REQUEST_CONTROL);
         assert_eq!(spec.parameters["required"], serde_json::json!(["reason"]));
         assert_eq!(spec.parameters["additionalProperties"], false);
         assert!(
@@ -2208,21 +2208,17 @@ mod tests {
         );
 
         assert_eq!(
-            parse(
-                REQUEST_CONTROL_REQUEST,
-                r#"{"reason":"Sign in to the bank."}"#
-            )
-            .unwrap(),
+            parse(REQUEST_CONTROL, r#"{"reason":"Sign in to the bank."}"#).unwrap(),
             Call::Space(SpaceCall::ControlRequest {
                 reason: "Sign in to the bank.".to_owned(),
             })
         );
         // A request says what the User should do; blank and oversized text is
         // refused, and so is a field the schema does not declare.
-        assert!(parse(REQUEST_CONTROL_REQUEST, r#"{"reason":"  "}"#).is_err());
+        assert!(parse(REQUEST_CONTROL, r#"{"reason":"  "}"#).is_err());
         assert!(
             parse(
-                REQUEST_CONTROL_REQUEST,
+                REQUEST_CONTROL,
                 &serde_json::json!({
                     "reason": "x".repeat(neha::record::MAX_CONTROL_REQUEST_TEXT_BYTES + 1),
                 })
@@ -2230,18 +2226,12 @@ mod tests {
             )
             .is_err()
         );
-        assert!(
-            parse(
-                REQUEST_CONTROL_REQUEST,
-                r#"{"reason":"Sign in.","extra":1}"#
-            )
-            .is_err()
-        );
-        assert!(parse(REQUEST_CONTROL_REQUEST, "{}").is_err());
+        assert!(parse(REQUEST_CONTROL, r#"{"reason":"Sign in.","extra":1}"#).is_err());
+        assert!(parse(REQUEST_CONTROL, "{}").is_err());
         // It is not a Computer action, so no rule and no approval names it.
-        assert!(!is_computer(REQUEST_CONTROL_REQUEST));
-        assert!(!is_builtin(REQUEST_CONTROL_REQUEST));
-        assert!(is_control_request(REQUEST_CONTROL_REQUEST));
+        assert!(!is_computer(REQUEST_CONTROL));
+        assert!(!is_builtin(REQUEST_CONTROL));
+        assert!(is_control_request(REQUEST_CONTROL));
     }
 
     #[test]

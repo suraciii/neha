@@ -67,7 +67,7 @@ fn hosted_computer_quotas_are_a_space_setting() {
         .apply(&event(
             EventKind::SpaceQuotasUpdated,
             Author::User(owner),
-            serde_json::json!({"hosted_computers_per_user": 1, "hosted_computers_per_space": 2}),
+            serde_json::json!({"desktops_per_user": 1, "desktops_per_space": 2}),
             2,
         ))
         .unwrap();
@@ -80,7 +80,7 @@ fn hosted_computer_quotas_are_a_space_setting() {
             .apply(&event(
                 EventKind::SpaceQuotasUpdated,
                 Author::User(member),
-                serde_json::json!({"hosted_computers_per_user": 2, "hosted_computers_per_space": 4}),
+                serde_json::json!({"desktops_per_user": 2, "desktops_per_space": 4}),
                 3,
             ))
             .is_err()

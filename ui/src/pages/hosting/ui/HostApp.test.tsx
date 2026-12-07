@@ -2019,7 +2019,7 @@ describe("HostApp Space leaving", () => {
       "the localized leaving dialog is missing",
     );
     expect(dialog.textContent).toContain("离开 Work？");
-    expect(dialog.textContent).toContain("个人 Bot、工作、凭据和 Computer");
+    expect(dialog.textContent).toContain("个人 Bot、工作、凭据和计算机");
     expect(dialog.textContent).toContain("共享 Page 将移交给 Space 所有者");
     expect(dialog.textContent).toContain("新的 Space 邀请才能回来");
     await waitFor(() => expect(dialog.textContent).toContain("离开将影响："));
@@ -2520,7 +2520,7 @@ describe("HostApp Space members", () => {
       ),
     );
     expect(dialog.textContent).toContain("立即撤销 member@example.test 对 Work 的访问");
-    expect(dialog.textContent).toContain("个人 Bot、工作、凭据和 Computer");
+    expect(dialog.textContent).toContain("个人 Bot、工作、凭据和计算机");
     expect(dialog.textContent).toContain("共享 Page 将移交给 Space 所有者");
     expect(dialog.textContent).toContain("无法撤销");
     expect(dialog.textContent).toContain("新的 Space 邀请才能回来");

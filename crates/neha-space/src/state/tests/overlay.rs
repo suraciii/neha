@@ -730,7 +730,7 @@ fn a_seeded_two_hundred_event_sequence_matches_at_every_prefix() {
                 Author::User(owner),
                 serde_json::json!({
                     "welcome_bot": seed & 1 == 0,
-                    "automation_paused": seed & 2 == 0,
+                    "standing_work_paused": seed & 2 == 0,
                 }),
                 seq,
             ),

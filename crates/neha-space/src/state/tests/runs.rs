@@ -1716,7 +1716,7 @@ fn a_run_that_stands_aside_waits_and_resumes_from_the_record() {
         (ChatStatus::Working, Some(run))
     );
 
-    // A control_request request waits with its sentence and its identity, and a
+    // A Control request waits with its sentence and its identity, and a
     // decline ends the wait and leaves the run ready to continue.
     let request = Id::new();
     state
@@ -1726,7 +1726,7 @@ fn a_run_that_stands_aside_waits_and_resumes_from_the_record() {
             owner,
             serde_json::json!({
                 "run": run,
-                "reason": "control_request",
+                "reason": "takeover",
                 "text": "Sign in to the bank, then tell me.",
                 "request": request,
             }),
@@ -1751,7 +1751,7 @@ fn a_run_that_stands_aside_waits_and_resumes_from_the_record() {
             owner,
             serde_json::json!({
                 "run": run,
-                "reason": "control_request",
+                "reason": "takeover",
                 "text": "Sign in to the bank, then tell me.",
                 "answer": "not_now",
                 "request": Id::new(),
@@ -1767,7 +1767,7 @@ fn a_run_that_stands_aside_waits_and_resumes_from_the_record() {
             owner,
             serde_json::json!({
                 "run": run,
-                "reason": "control_request",
+                "reason": "takeover",
                 "text": "Sign in to the bank, then tell me.",
                 "answer": "not_now",
                 "request": request,
@@ -1787,7 +1787,7 @@ fn a_run_that_stands_aside_waits_and_resumes_from_the_record() {
         owner,
         serde_json::json!({
             "run": run,
-            "reason": "control_request_declined",
+            "reason": "takeover_declined",
             "instruction": CONTROL_REQUEST_DECLINED_NOTE,
         }),
         12,
@@ -1813,7 +1813,7 @@ fn a_run_that_stands_aside_waits_and_resumes_from_the_record() {
             owner,
             serde_json::json!({
                 "run": run,
-                "reason": "control_request",
+                "reason": "takeover",
                 "text": "Sign in.",
                 "answer": "not_now",
                 "request": request,

@@ -1499,7 +1499,7 @@ fn batched_and_incremental_plans_converge_to_the_same_entity_rows() {
         event(
             EventKind::SpaceUpdated,
             Author::User(owner),
-            json!({"welcome_bot":false,"automation_paused":true}),
+            json!({"welcome_bot":false,"standing_work_paused":true}),
             4,
         ),
     ];

@@ -201,9 +201,12 @@ pub(crate) struct SpaceSettingsDto {
     pub(crate) default_thinking: Option<neha::surface::ThinkingLevel>,
     #[serde(default)]
     pub(crate) welcome_bot_setting: Option<bool>,
-    #[serde(default)]
+    // The entity row predates the Automation term, so it keeps the key it
+    // was written with while the field carries the current name.
+    #[serde(default, rename = "standing_work_paused", alias = "automation_paused")]
     pub(crate) automation_paused: bool,
-    #[serde(default)]
+    // The entity row predates the Hosted Computer term.
+    #[serde(default, rename = "desktop_quotas", alias = "hosted_computer_quotas")]
     pub(crate) hosted_computer_quotas: Option<(u32, u32)>,
     #[serde(default)]
     pub(crate) user_order: Vec<Id>,
@@ -521,21 +524,33 @@ pub(crate) struct ActiveRunDto {
     pub(crate) allow_silent: bool,
     #[serde(default)]
     pub(crate) origin: neha::record::RunOrigin,
-    #[serde(default)]
+    #[serde(default, rename = "standing_work", alias = "automation")]
     pub(crate) automation: Option<Id>,
     #[serde(default)]
     pub(crate) quiet: bool,
-    #[serde(default)]
+    #[serde(default, rename = "standing_command", alias = "automation_command")]
     pub(crate) automation_command: Option<String>,
-    #[serde(default)]
+    #[serde(default, rename = "standing_interval", alias = "automation_interval")]
     pub(crate) automation_interval: Option<u64>,
-    #[serde(default)]
+    #[serde(
+        default,
+        rename = "standing_generation",
+        alias = "automation_generation"
+    )]
     pub(crate) automation_generation: Option<u64>,
-    #[serde(default)]
+    #[serde(
+        default,
+        rename = "standing_scheduled_at",
+        alias = "automation_scheduled_at"
+    )]
     pub(crate) automation_scheduled_at: Option<Timestamp>,
-    #[serde(default)]
+    #[serde(default, rename = "standing_manual", alias = "automation_manual")]
     pub(crate) automation_manual: bool,
-    #[serde(default)]
+    #[serde(
+        default,
+        rename = "standing_instruction",
+        alias = "automation_instruction"
+    )]
     pub(crate) automation_instruction: Option<String>,
     #[serde(default)]
     pub(crate) session_time_zone: Option<String>,
@@ -1126,13 +1141,16 @@ impl EntityKindName {
             Self::ScreenGeneration => "screen_generation",
             Self::ScreenMove => "screen_move",
             Self::AutomationAdmission => "automation_admission",
-            Self::Automation => "automation",
+            Self::Automation => "standing_work",
         }
     }
 
     #[allow(dead_code)]
     pub(crate) fn parse(text: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|kind| kind.as_str() == text)
+        Self::ALL
+            .into_iter()
+            .find(|kind| kind.as_str() == text)
+            .or_else(|| (text == "automation").then_some(Self::Automation))
     }
 }
 

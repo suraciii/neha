@@ -928,7 +928,7 @@ pub(super) async fn space_update(
         Author::User(account.id),
         json!({
             "welcome_bot": welcome_bot,
-            "automation_paused": automation_paused
+            "standing_work_paused": automation_paused
         }),
     );
     let result = json!({
@@ -990,8 +990,8 @@ pub(super) async fn space_quotas_update(
         EventKind::SpaceQuotasUpdated,
         Author::User(account.id),
         json!({
-            "hosted_computers_per_user": hosted_computers_per_user,
-            "hosted_computers_per_space": hosted_computers_per_space,
+            "desktops_per_user": hosted_computers_per_user,
+            "desktops_per_space": hosted_computers_per_space,
         }),
     );
     let result = json!({

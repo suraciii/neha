@@ -1879,7 +1879,7 @@ fn a_run_wait_round_trips_and_names_why_it_stood_aside() {
     let request_id = Id::new();
     let request = serde_json::json!({
         "run": run,
-        "reason": "control_request",
+        "reason": "takeover",
         "text": "Sign in to the bank, then tell me.",
         "request": request_id,
     });
@@ -1930,7 +1930,7 @@ fn a_run_wait_round_trips_and_names_why_it_stood_aside() {
     );
     let answered = serde_json::json!({
         "run": run,
-        "reason": "control_request",
+        "reason": "takeover",
         "text": "Sign in, then tell me.",
         "answer": "not_now",
         "request": request_id,
@@ -1949,7 +1949,7 @@ fn a_run_wait_round_trips_and_names_why_it_stood_aside() {
     );
     let accepted = serde_json::json!({
         "run": run,
-        "reason": "control_request",
+        "reason": "takeover",
         "text": "Sign in, then tell me.",
         "answer": "take_control",
         "request": request_id,
@@ -1972,7 +1972,7 @@ fn a_run_wait_round_trips_and_names_why_it_stood_aside() {
         EventKind::RunWaiting
             .decode(&serde_json::json!({
                 "run": run,
-                "reason": "control_request",
+                "reason": "takeover",
                 "text": "Sign in, then tell me.",
             }))
             .is_ok()
@@ -1981,14 +1981,14 @@ fn a_run_wait_round_trips_and_names_why_it_stood_aside() {
     // bounded like every other string the record keeps.
     assert!(
         EventKind::RunWaiting
-            .decode(&serde_json::json!({"run": run, "reason": "control_request"}))
+            .decode(&serde_json::json!({"run": run, "reason": "takeover"}))
             .is_err()
     );
     assert!(
         EventKind::RunWaiting
             .decode(&serde_json::json!({
                 "run": run,
-                "reason": "control_request",
+                "reason": "takeover",
                 "text": "x".repeat(MAX_CONTROL_REQUEST_TEXT_BYTES + 1),
             }))
             .is_err()
@@ -2028,7 +2028,7 @@ fn a_resumed_run_round_trips_with_its_reason_and_sentence() {
     let run = Id::new();
     let value = serde_json::json!({
         "run": run,
-        "reason": "control_request_declined",
+        "reason": "takeover_declined",
         "instruction": "The User cannot take over now; continue without them.",
     });
     let data = RunResumed {
@@ -2054,11 +2054,7 @@ fn a_resumed_run_round_trips_with_its_reason_and_sentence() {
     );
     // The reason is one of the three a resume has, the sentence is
     // required, and it is bounded like every other string the record keeps.
-    for reason in [
-        "control",
-        "control_request_declined",
-        "control_request_accepted",
-    ] {
+    for reason in ["control", "takeover_declined", "takeover_accepted"] {
         assert!(
             EventKind::RunResumed
                 .decode(&serde_json::json!({

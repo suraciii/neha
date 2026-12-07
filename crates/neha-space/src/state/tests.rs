@@ -1326,7 +1326,7 @@ fn a_release_resumes_only_the_control_waits_of_its_own_screen() {
         owner,
         serde_json::json!({
             "run": second,
-            "reason": "control_request",
+            "reason": "takeover",
             "text": "Sign in.",
             "request": request,
         }),
@@ -1409,7 +1409,7 @@ fn an_accepted_control_request_waits_for_the_claim_and_then_for_the_screen() {
             owner,
             serde_json::json!({
                 "run": run,
-                "reason": "control_request",
+                "reason": "takeover",
                 "text": "Sign in to the bank, then tell me.",
                 "request": request,
             }),
@@ -1426,7 +1426,7 @@ fn an_accepted_control_request_waits_for_the_claim_and_then_for_the_screen() {
             owner,
             serde_json::json!({
                 "run": run,
-                "reason": "control_request",
+                "reason": "takeover",
                 "text": "Sign in to the bank, then tell me.",
                 "answer": "take_control",
                 "request": request,
@@ -1491,7 +1491,7 @@ fn an_accepted_control_request_waits_for_the_claim_and_then_for_the_screen() {
             owner,
             serde_json::json!({
                 "run": run,
-                "reason": "control_request_accepted",
+                "reason": "takeover_accepted",
                 "instruction": AFTER_CONTROL_NOTE,
             }),
             9,

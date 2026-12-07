@@ -1114,7 +1114,7 @@ fn primary_key(table: &str) -> &'static [&'static str] {
         "proj_page_versions" => &["page_id", "version"],
         "proj_compactions" => &["chat_id", "thread_key", "bot_id"],
         "proj_tasks" => &["task_id"],
-        "proj_automation_firings" => &["work_id", "scheduled_at"],
+        "proj_standing_firings" => &["work_id", "scheduled_at"],
         "proj_group_bot_activity" => &["group_id", "bot_id"],
         "run_reasoning" => &["run", "step"],
         "run_metadata" => &["run"],

@@ -136,7 +136,7 @@ pub(crate) async fn control_request_decide(
             .acting(account.id),
         );
         let mut result_waiting = json!({
-            "reason": "control_request",
+            "reason": neha::record::RunWaitReason::ControlRequest,
             "text": waiting.text,
             "answer": "take_control",
             "request": request,

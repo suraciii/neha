@@ -160,7 +160,7 @@ fn a_second_bot_on_an_exclusive_computer_is_refused_on_replay() {
 }
 
 #[test]
-fn a_space_computer_cannot_become_exclusive_on_replay() {
+fn a_default_computer_cannot_become_exclusive_on_replay() {
     let owner = Id::new();
     let computer = Id::new();
     let mut state = State::default();
@@ -189,6 +189,30 @@ fn a_space_computer_cannot_become_exclusive_on_replay() {
         ))
         .unwrap_err();
     assert_eq!(error, "the Default Computer stays shared");
+}
+
+#[test]
+fn a_legacy_space_computer_name_replays_as_the_default_computer() {
+    let owner = Id::new();
+    let computer = Id::new();
+    let mut state = State::default();
+    state
+        .apply(&event(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "computer": computer,
+                "owner": owner,
+                "kind": "hosted",
+                "workspace": "/tmp/workspace",
+                "name": "Space Computer",
+                "sharing": "shared",
+                "space": true,
+            }),
+            1,
+        ))
+        .unwrap();
+    assert_eq!(state.computers[&computer].name, "Default Computer");
 }
 
 #[test]

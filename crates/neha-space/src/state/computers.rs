@@ -29,7 +29,7 @@ pub(super) fn apply_created<S: StateAccess>(
     } else {
         ComputerSharing::Shared
     });
-    let name = if data.name.is_empty() {
+    let name = if data.name.is_empty() || (data.default_computer && data.name == "Space Computer") {
         if data.default_computer {
             "Default Computer"
         } else {

@@ -67,8 +67,8 @@ impl std::fmt::Display for InstalledPackageError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
             Self::Missing => "the installed copy of the Plugin is missing; install it again",
-            Self::Corrupt => "the installed copy of the package does not match its recorded digest",
-            Self::Read(_) => "the installed copy of the package cannot be read",
+            Self::Corrupt => "the installed copy of the Plugin does not match its recorded digest",
+            Self::Read(_) => "the installed copy of the Plugin cannot be read",
         })
     }
 }
@@ -318,9 +318,9 @@ pub(super) fn view_outcome(view: PackageView) -> Result<Outcome, ApiError> {
     let mut view = view;
     for drop in 0..3 {
         let result = serde_json::to_value(&view)
-            .map_err(|_| ApiError::internal("the package view is not serializable"))?;
+            .map_err(|_| ApiError::internal("the Plugin view is not serializable"))?;
         let size = serde_json::to_string(&result)
-            .map_err(|_| ApiError::internal("the package view is not serializable"))?
+            .map_err(|_| ApiError::internal("the Plugin view is not serializable"))?
             .len();
         if size <= MAX_PACKAGE_VIEW_BYTES {
             return Ok(Outcome {
@@ -921,7 +921,7 @@ pub(super) async fn plugin_detail(
             .iter()
             .find(|package| package.plugin == plugin)
             .cloned()
-            .ok_or_else(|| ApiError::not_found("no such package"))?;
+            .ok_or_else(|| ApiError::not_found("no such Plugin"))?;
         let servers = recorded
             .servers
             .iter()
@@ -961,7 +961,7 @@ pub(super) async fn plugin_detail(
     let package = validate(&files).map_err(plugin_error)?;
     if package.manifest.name != recorded.name {
         return Err(ApiError::internal(
-            "the installed copy of the package names another package",
+            "the installed copy of the Plugin names another Plugin",
         ));
     }
     let read = ReadPackage {
@@ -1508,7 +1508,7 @@ fn prepare_install(
         && expected != read.digest
     {
         return Err(ApiError::invalid_argument(
-            "the package changed since it was read; review it again before installing",
+            "the Plugin changed since it was read; review it again before installing",
         ));
     }
     // A package outside the Neha versions it supports would be recorded and
@@ -1522,7 +1522,7 @@ fn prepare_install(
             .map(ToString::to_string)
             .unwrap_or_default();
         return Err(ApiError::invalid_argument(format!(
-            "the package supports Neha {range}, and this Space runs {}",
+            "the Plugin supports Neha {range}, and this Space runs {}",
             neha_version()
         )));
     }
@@ -1605,7 +1605,7 @@ fn plan_install(
             });
             let Some(current) = current else {
                 return Err(ApiError::invalid_argument(
-                    "the installed package changed; review the update again",
+                    "the installed Plugin changed; review the update again",
                 ));
             };
             if !crate::package_index::newer_version(
@@ -1613,7 +1613,7 @@ fn plan_install(
                 current.version.as_deref(),
             ) {
                 return Err(ApiError::invalid_argument(
-                    "the package offers an older version; remove it first or install a newer one",
+                    "the Plugin offers an older version; remove it first or install a newer one",
                 ));
             }
         }
@@ -1690,7 +1690,7 @@ async fn publish_package(
             .local
             .ok_or_else(|| ApiError::invalid_argument(crate::hosting::STDIO_REFUSAL))?;
         std::fs::create_dir_all(local.plugin_data_dir(&prepared.name))
-            .map_err(|_| ApiError::internal("cannot create the package's data directory"))?;
+            .map_err(|_| ApiError::internal("cannot create the Plugin's data directory"))?;
     }
     context
         .blobs
@@ -2124,7 +2124,7 @@ pub(super) async fn plugin_remove(
     plugin: Id,
 ) -> Result<Outcome, ApiError> {
     if !account.is_admin {
-        return Err(ApiError::forbidden("only the Admin removes a package"));
+        return Err(ApiError::forbidden("only the Admin removes a Plugin"));
     }
     #[cfg(feature = "test-support")]
     remove_role_pause::before_roles(command_id).await;
@@ -2136,7 +2136,7 @@ pub(super) async fn plugin_remove(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         let _library = context.library.lock().await;
         let failures = finish_recorded_cleanup(context, command_id).await;
-        require_still_administers(context, account, "only the Admin removes a package")?;
+        require_still_administers(context, account, "only the Admin removes a Plugin")?;
         return Ok(warned_replay(outcome, &failures));
     }
     // A removal takes skills away, so it takes the same lock a skill change
@@ -2144,10 +2144,10 @@ pub(super) async fn plugin_remove(
     let _library = context.library.lock().await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         let failures = finish_recorded_cleanup(context, command_id).await;
-        require_still_administers(context, account, "only the Admin removes a package")?;
+        require_still_administers(context, account, "only the Admin removes a Plugin")?;
         return Ok(warned_replay(outcome, &failures));
     }
-    require_still_administers(context, account, "only the Admin removes a package")?;
+    require_still_administers(context, account, "only the Admin removes a Plugin")?;
     // Package removal deletes rules in the same append. Serialize with rule
     // changes using the same `library` -> `approvals` order as Bot deletion.
     let _decisions = context.approvals.lock().await;
@@ -2168,7 +2168,7 @@ pub(super) async fn plugin_remove(
         // so it cannot replay that command; what it can name is the package,
         // and finishing the removal needs no new event.
         let Some(removed) = removed_package(context, plugin).await? else {
-            return Err(ApiError::not_found("no such package"));
+            return Err(ApiError::not_found("no such Plugin"));
         };
         let name = removed.name.clone();
         let failures = cleanup_removed_packages(context, std::slice::from_ref(&removed)).await;
@@ -2269,7 +2269,7 @@ pub(super) async fn plugin_set_enabled(
     enabled: bool,
 ) -> Result<Outcome, ApiError> {
     if !account.is_admin {
-        return Err(ApiError::forbidden("only the Admin offers a package"));
+        return Err(ApiError::forbidden("only the Admin offers a Plugin"));
     }
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
@@ -2290,7 +2290,7 @@ pub(super) async fn plugin_set_enabled(
             .iter()
             .find(|view| view.plugin == plugin)
             .cloned()
-            .ok_or_else(|| ApiError::not_found("no such package"))?
+            .ok_or_else(|| ApiError::not_found("no such Plugin"))?
     };
     let result = json!({
         "plugin": plugin,

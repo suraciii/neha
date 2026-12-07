@@ -949,9 +949,9 @@ fn waiting_question_advice(run: Id, question: Id, conversation: Id, group: bool)
     )
 }
 
-/// The line that tells a script a run waits for a control_request answer.
+/// The line that tells a script a run waits for a Control request answer.
 fn control_request_advice(run: Id) -> String {
-    format!("run {run} is waiting for control_request; answer it in the web app")
+    format!("run {run} is waiting for a Control request; answer it in the web app")
 }
 
 /// The line that says how a terminal gives a held screen back.
@@ -1032,7 +1032,7 @@ enum CredentialFollow {
     Waiting,
 }
 
-/// Follows one run, answering approvals, credential requests, and control_request
+/// Follows one run, answering approvals, credential requests, and Control request
 /// requests on a terminal and reporting Questions and script waits.
 ///
 /// A wait for control belongs to the web panel: this command keeps following
@@ -1071,7 +1071,7 @@ async fn follow_run(
                     // in the web app or by `neha computer control release`.
                     return false;
                 }
-                if reason == Some("control_request") {
+                if reason == Some("takeover") {
                     // An accepted request waits for the screen, which only
                     // the web app can take; another request is asked about.
                     if view["waiting"]["answer"].as_str() == Some("take_control") {
@@ -1131,7 +1131,7 @@ async fn follow_run(
         }
         let wait = view.get("waiting").filter(|wait| !wait.is_null());
         if let Some(wait) = wait {
-            // Only a control_request reaches a terminal; the closure polls a wait
+            // Only a Control request reaches a terminal; the closure polls a wait
             // for control on its own.
             let sentence = wait["text"].as_str().unwrap_or_default().to_owned();
             // The answer binds to the request it answers: a later request of

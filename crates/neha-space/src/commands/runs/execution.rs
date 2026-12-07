@@ -905,7 +905,7 @@ pub(crate) fn offer_subagent_tools(
         offered.tools.retain(|tool| match tool.name.as_str() {
             neha_loop::tools::ASK_USER
             | neha_loop::tools::THREAD_REPLY
-            | neha_loop::tools::REQUEST_CONTROL_REQUEST
+            | neha_loop::tools::REQUEST_CONTROL
             | neha_loop::tools::REMEMBER
             | neha_loop::tools::FORGET
             | neha_loop::tools::REQUEST_CREDENTIAL

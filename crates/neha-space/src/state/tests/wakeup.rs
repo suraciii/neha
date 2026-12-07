@@ -531,7 +531,7 @@ fn a_late_decision_can_revive_a_terminal_run_without_losing_later_expiries() {
             owner,
             serde_json::json!({
                 "run": run,
-                "reason": "control_request",
+                "reason": "takeover",
                 "text": "Take control, then give it back.",
                 "request": control_request,
             }),
@@ -548,7 +548,7 @@ fn a_late_decision_can_revive_a_terminal_run_without_losing_later_expiries() {
             owner,
             serde_json::json!({
                 "run": run,
-                "reason": "control_request",
+                "reason": "takeover",
                 "text": "Take control, then give it back.",
                 "answer": "not_now",
                 "request": control_request,
@@ -566,7 +566,7 @@ fn a_late_decision_can_revive_a_terminal_run_without_losing_later_expiries() {
             owner,
             serde_json::json!({
                 "run": run,
-                "reason": "control_request_declined",
+                "reason": "takeover_declined",
                 "instruction": CONTROL_REQUEST_DECLINED_NOTE,
             }),
             11,
@@ -653,7 +653,7 @@ fn a_late_vault_save_revives_the_run_and_allows_a_wait() {
             owner,
             serde_json::json!({
                 "run": run,
-                "reason": "control_request",
+                "reason": "takeover",
                 "text": "Take control, then give it back.",
                 "request": Id::new(),
             }),
@@ -728,7 +728,7 @@ fn an_active_vault_answer_clears_request_metadata_without_an_expiry() {
             owner,
             serde_json::json!({
                 "run": run,
-                "reason": "control_request",
+                "reason": "takeover",
                 "text": "Take control, then give it back.",
                 "request": Id::new(),
             }),
@@ -801,7 +801,7 @@ fn a_denied_late_approval_keeps_the_run_terminal_and_rejects_a_wait() {
         owner,
         serde_json::json!({
             "run": run,
-            "reason": "control_request",
+            "reason": "takeover",
             "text": "Too late.",
             "request": Id::new(),
         }),
@@ -1619,7 +1619,7 @@ fn a_seeded_two_hundred_event_commit_sequence_matches_full_wakeups() {
                     owner,
                     serde_json::json!({
                         "run": run,
-                        "reason": "control_request",
+                        "reason": "takeover",
                         "text": "Take control, then give it back.",
                         "request": control_request,
                     }),
@@ -1662,7 +1662,7 @@ fn a_seeded_two_hundred_event_commit_sequence_matches_full_wakeups() {
                     owner,
                     serde_json::json!({
                         "run": run,
-                        "reason": "control_request_accepted",
+                        "reason": "takeover_accepted",
                         "instruction": AFTER_CONTROL_NOTE,
                     }),
                     seq,
@@ -1723,7 +1723,7 @@ fn a_seeded_two_hundred_event_commit_sequence_matches_full_wakeups() {
                 Author::User(owner),
                 serde_json::json!({
                     "welcome_bot": seed & 1 == 0,
-                    "automation_paused": false,
+                    "standing_work_paused": false,
                 }),
                 seq,
             ),

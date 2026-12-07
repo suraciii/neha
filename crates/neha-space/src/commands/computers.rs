@@ -359,7 +359,7 @@ fn computer_created(owner: Id, view: &ComputerView) -> EventDraft {
             "workspace": view.workspace,
             "name": view.name,
             "sharing": view.sharing,
-            "default_computer": view.default_computer,
+            "space": view.default_computer,
         }),
     )
 }
