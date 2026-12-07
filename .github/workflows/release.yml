@@ -212,7 +212,7 @@ jobs:
           if (Test-Path $stdout) { Get-Content $stdout | Write-Host }
           if ($process.ExitCode -ne 0) { throw "the desktop app exited $($process.ExitCode)" }
           if (-not (Test-Path $env:NEHA_DESKTOP_CAPTURE)) { throw "the desktop app did not write a chooser screenshot" }
-          if (-not (Select-String -Path $stderr -Pattern "loaded the Space chooser" -Quiet)) {
+          if (-not (Select-String -Path $stderr -Pattern "loading the Space chooser" -Quiet)) {
             throw "the first launch did not open the Space chooser"
           }
           if (Select-String -Path $stderr -Pattern "starting the local Space" -Quiet) {
@@ -322,7 +322,7 @@ jobs:
             if (Test-Path $stdout) { Get-Content $stdout | Write-Host }
             if ($process.ExitCode -ne 0) { throw "the remote desktop launch exited $($process.ExitCode)" }
             if (-not (Test-Path $env:NEHA_DESKTOP_CAPTURE)) { throw "the remote launch did not write a screenshot" }
-            if (-not (Select-String -Path $stdout -Pattern "opened the remote Space at" -Quiet)) {
+            if (-not (Select-String -Path $stderr -Pattern "opened the remote Space at" -Quiet)) {
               throw "the remote Space page did not load"
             }
             if (Select-String -Path $stderr -Pattern "starting the local Space" -Quiet) {

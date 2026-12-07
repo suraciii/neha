@@ -15,6 +15,7 @@ const {
   protocol,
   session,
   shell,
+  Tray,
   WebContentsView,
 } = require("electron");
 const { spawn, spawnSync } = require("node:child_process");
@@ -32,6 +33,9 @@ const { localComputerId, localComputerStatus, stopComputerDaemon, STATUS_TARGET 
 const { ensureAgentDesktop, MANIFEST } = require("./agent-desktop");
 const logs = require("./logs");
 const updater = require("./updater");
+const { hidesOnClose, quitsWhenAllWindowsClosed } = require("./lifecycle");
+const { buildMenuTemplate } = require("./menu");
+const { createTray } = require("./tray");
 
 const REPO_ROOT = path.resolve(__dirname, "../../..");
 const DRIVER_LABEL = {
@@ -40,6 +44,7 @@ const DRIVER_LABEL = {
   unavailable: "App control driver unavailable",
 };
 const START_TIMEOUT_MS = 20_000;
+const SPACE_STOP_TIMEOUT_MS = 5_000;
 const READY_GRACE_MS = 300;
 const UI_SCHEME = "neha";
 const LAUNCHER_URL = `${UI_SCHEME}://ui/desktop.html`;
@@ -75,6 +80,7 @@ let driverTask = Promise.resolve();
 let driverTasksRunning = 0;
 let driverState;
 let mainWindow;
+let tray;
 let launcherView;
 let pickerView;
 let rootView;
@@ -309,12 +315,38 @@ function createWindow() {
   installMenu();
 
   mainWindow.on("resize", () => layout());
+  mainWindow.on("close", (event) => {
+    if (hidesOnClose({
+      platform: process.platform,
+      quitting,
+      quitOnClose: model.quitOnClose,
+      capture: process.env.NEHA_DESKTOP_CAPTURE,
+    })) {
+      event.preventDefault();
+      mainWindow.hide();
+    }
+  });
   mainWindow.on("closed", () => {
     mainWindow = null;
   });
   session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => {
     callback(false);
   });
+}
+
+/** Bring the shell back from the Dock, tray, or a second launch. */
+function showMainWindow() {
+  if (quitting) return;
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    createWindow();
+    const view = activeView() ?? launcherView;
+    if (view) attach(view);
+    applyWindowTitle();
+    return;
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
 }
 
 /** A view that runs one page, with the shell's preload and no Node. */
@@ -614,7 +646,7 @@ async function discoverOrigin(loopback) {
   return new URL(loopback).origin;
 }
 
-function killTree(child) {
+function killTree(child, signal = "SIGTERM") {
   if (!child || child.exitCode !== null || child.signalCode !== null) return;
   if (process.platform === "win32" && child.pid) {
     spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
@@ -623,12 +655,29 @@ function killTree(child) {
     });
     return;
   }
-  child.kill("SIGTERM");
+  child.kill(signal);
 }
 
 function waitForChildClose(child) {
   if (!child || child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
   return new Promise((resolve) => child.once("close", resolve));
+}
+
+async function closeSpace(child) {
+  const closed = waitForChildClose(child);
+  killTree(child);
+  let timer;
+  const stopped = await Promise.race([
+    closed.then(() => true),
+    new Promise((resolve) => {
+      timer = setTimeout(() => resolve(false), SPACE_STOP_TIMEOUT_MS);
+    }),
+  ]);
+  clearTimeout(timer);
+  if (stopped) return;
+  log("the local Space did not stop in time; killing it");
+  killTree(child, "SIGKILL");
+  await Promise.race([closed, new Promise((resolve) => setTimeout(resolve, 1_000))]);
 }
 
 function stopSpace() {
@@ -638,9 +687,7 @@ function stopSpace() {
     server = undefined;
     return Promise.resolve();
   }
-  const closed = waitForChildClose(child);
-  killTree(child);
-  const task = closed.finally(() => {
+  const task = closeSpace(child).finally(() => {
     if (server === child) server = undefined;
     if (spaceStopTask === task) spaceStopTask = null;
   });
@@ -843,6 +890,7 @@ async function showSpace(key, handoffUrl = null, fromRoot = false) {
   writeModel(
     handoff === null ? { ...model, last: entry.key } : selection.withRemote(model, handoff),
   );
+  if (key !== selection.LOCAL_KEY) log(`opened the remote Space at ${entry.key}`);
   applyWindowTitle();
   installMenu();
   pushAttention();
@@ -1116,6 +1164,12 @@ function stopLocalComputer(force = false) {
   const stopped = stopComputerDaemon(localComputer, { force, log });
   if (mainWindow) installMenu();
   return Promise.all([stopped, pairingClosed]).then(() => undefined);
+}
+
+function stopLocalComputerFromMenu() {
+  const force = stoppedFromMenu;
+  stoppedFromMenu = true;
+  void stopLocalComputer(force);
 }
 
 function installDriver() {
@@ -1396,7 +1450,6 @@ async function addRemoteSpace(input) {
   }
   writeModel(selection.withRemote(model, location));
   await showSpace(key);
-  log(`opened the remote Space at ${key}`);
 }
 
 /**
@@ -1661,7 +1714,10 @@ function installMenu() {
       label: `${labelFor(key)}${known?.waiting ? ` (${known.waiting})` : ""}`,
       type: "radio",
       checked: activeKey === key,
-      click: () => void showSpace(key).catch((error) => logLoadError("cannot open that Space", key, error)),
+      click: () => {
+        showMainWindow();
+        void showSpace(key).catch((error) => logLoadError("cannot open that Space", key, error));
+      },
     };
   });
   if (model.local) {
@@ -1669,74 +1725,87 @@ function installMenu() {
       label: "This computer",
       type: "radio",
       checked: activeKey === selection.LOCAL_KEY,
-      click: () => void openLocalSpace(localComputerWanted()).catch((error) => {
-        showLocalStartFailure(error);
-        void showLauncher();
-      }),
+      click: () => {
+        showMainWindow();
+        void openLocalSpace(localComputerWanted()).catch((error) => {
+          showLocalStartFailure(error);
+          void showLauncher();
+        });
+      },
     });
   }
-  const rootItems = [];
+  let rootItem = null;
   if (rootActive && rootReturnKey !== null) {
-    rootItems.push({
+    rootItem = {
       label: `Back to ${labelFor(rootReturnKey)}`,
-      click: () =>
+      click: () => {
+        showMainWindow();
         void returnToRootSpace().catch((error) =>
           logLoadError("cannot return to the Space", rootReturnKey, error),
-        ),
-    });
+        );
+      },
+    };
   } else if (!rootActive && activeKey !== null && activeKey !== LAUNCHER_KEY) {
     const root = selection.hostedRootFor(activeKey);
     if (root !== null) {
-      rootItems.push({
+      rootItem = {
         label: "Your Spaces",
-        click: () =>
+        click: () => {
+          showMainWindow();
           void openRoot(root, `${root}/`, activeKey).catch((error) =>
             logLoadError("cannot open Your Spaces", root, error),
-          ),
-      });
+          );
+        },
+      };
     }
   }
-  const template = [
-    ...(process.platform === "darwin" ? [{ role: "appMenu" }] : []),
-    {
-      label: "Neha",
-      submenu: [
-        { label: "Spaces…", accelerator: "CommandOrControl+Shift+K", click: () => void openPicker(null) },
-        ...rootItems,
-        ...(driverState ? [{ label: "Settings", submenu: [
-          { label: DRIVER_LABEL[driverState], enabled: false },
-          ...(driverState === "unavailable"
-            ? [{ label: "Retry driver installation", click: installDriver }] : []),
-        ] }] : []),
-        ...(spaceItems.length
-          ? [{ type: "separator" }, ...spaceItems]
-          : []),
-        { type: "separator" },
-        { label: "Add a Space…", click: () => void showLauncher() },
-        {
-          label: "Open Logs Folder",
-          click: () => void shell.openPath(path.dirname(logs.logFile(app))),
-        },
-        ...desktopUpdateMenuItems(),
-        { type: "separator" },
-        { role: "quit" },
-      ],
+  const template = buildMenuTemplate({
+    platform: process.platform,
+    quitOnClose: model.quitOnClose,
+    driverState,
+    driverLabels: DRIVER_LABEL,
+    rootItem,
+    spaceItems,
+    computerStatus,
+    canStopComputer: Boolean(loginWatcher || localComputer),
+    updateItems: desktopUpdateMenuItems(),
+    updateAvailableItems: desktopUpdateAvailableMenu(),
+    onOpenSpaces: () => {
+      showMainWindow();
+      void openPicker(null);
     },
-    {
-      label: "Local Computer",
-      submenu: [
-        { label: computerStatus, enabled: false },
-        { label: "Stop Local Computer", enabled: Boolean(loginWatcher || localComputer), click: () => {
-          const force = stoppedFromMenu;
-          stoppedFromMenu = true;
-          void stopLocalComputer(force);
-        } },
-      ],
+    onAddSpace: () => {
+      showMainWindow();
+      void showLauncher();
     },
-    { role: "editMenu" },
-    ...desktopUpdateAvailableMenu(),
-  ];
+    onOpenLogsFolder: () => void shell.openPath(path.dirname(logs.logFile(app))),
+    onStopLocalComputer: stopLocalComputerFromMenu,
+    onRetryDriver: installDriver,
+    onQuitOnClose: (checked) => {
+      writeModel(selection.setQuitOnClose(model, checked));
+      installMenu();
+    },
+  });
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+  tray?.update({ status: computerStatus, canStopComputer: Boolean(loginWatcher || localComputer) });
+}
+
+function installTray() {
+  if (tray) return;
+  tray = createTray({
+    Tray,
+    Menu,
+    platform: process.platform,
+    capture: process.env.NEHA_DESKTOP_CAPTURE,
+    iconPath: app.isPackaged
+      ? path.join(process.resourcesPath, "trayTemplate.png")
+      : path.join(REPO_ROOT, "apps", "desktop", "build", "trayTemplate.png"),
+    status: computerStatus,
+    canStopComputer: Boolean(loginWatcher || localComputer),
+    show: showMainWindow,
+    stop: stopLocalComputerFromMenu,
+    quit: () => app.quit(),
+  });
 }
 
 // ------------------------------------------------------------------------ ipc ---
@@ -2039,13 +2108,16 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on("second-instance", () => {
-    if (mainWindow) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.show();
-      mainWindow.focus();
-    }
+    showMainWindow();
   });
-  app.on("window-all-closed", () => app.quit());
+  app.on("activate", showMainWindow);
+  app.on("window-all-closed", () => {
+    if (quitsWhenAllWindowsClosed({
+      platform: process.platform,
+      quitOnClose: model.quitOnClose,
+      quitting,
+    })) app.quit();
+  });
   app.on("before-quit", (event) => {
     const libraryQuit = desktopUpdater?.consumeLibraryQuit();
     if (libraryQuit?.failed) {
@@ -2054,7 +2126,11 @@ if (!app.requestSingleInstanceLock()) {
       event.preventDefault();
       return;
     }
-    if (quitting) return;
+    if (quitting) {
+      // A repeated Quit during teardown must not skip the remaining services.
+      if (!cleanupDone) event.preventDefault();
+      return;
+    }
     quitting = true;
     userQuitting = true;
     event.preventDefault();
@@ -2067,6 +2143,10 @@ if (!app.requestSingleInstanceLock()) {
       }
     })();
   });
+  app.on("will-quit", () => {
+    tray?.destroy();
+    tray = null;
+  });
 
   if (process.env.NEHA_DESKTOP_HOME) {
     fs.mkdirSync(process.env.NEHA_DESKTOP_HOME, { recursive: true });
@@ -2076,6 +2156,7 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(async () => {
     installUiProtocol();
     model = readModel();
+    installTray();
     createWindow();
     archiveLegacyAutoAdmin();
     registerIpc();

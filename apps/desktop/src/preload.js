@@ -19,6 +19,9 @@ if (pageKind === "trusted" && window.location.protocol === "neha:") {
     chooseLocal: (useLocalComputer) =>
       ipcRenderer.invoke("desktop:choose-local", useLocalComputer === true),
     connectRemote: (url) => ipcRenderer.invoke("desktop:connect-remote", String(url)),
+    // The launcher reads the platform only to word what a Local Space's
+    // Local Computer consent enables on macOS and Windows.
+    platform: process.platform,
   });
 
   contextBridge.exposeInMainWorld("nehaSpaces", {

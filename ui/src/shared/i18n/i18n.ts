@@ -116,6 +116,8 @@ const en = {
   "desktop.localComputer.title": "Also use this computer's Local Computer",
   "desktop.localComputer.text":
     "Commands run under this platform's Local Computer fence. A Bot can read files your account can read; file tools can write granted folders.",
+  "desktop.localComputer.hostedNote":
+    "A Local Space on this computer has no built-in Hosted Computer. Turn on Local Computer so its Bots can run commands and use files here.",
   "desktop.fine": "The desktop app uses the same Space and the same sign-in as the web client.",
   "desktop.unavailable": "Open Neha from the desktop app to choose a Space.",
   "desktop.error.local": "The local Space could not start. Check the desktop logs.",
@@ -2362,6 +2364,8 @@ const zh: Record<MessageKey, string> = {
   "desktop.localComputer.title": "同时使用这台计算机的本地计算机",
   "desktop.localComputer.text":
     "命令在这个平台的本地计算机围栏中运行。Bot 可以读取你的账号可读的文件；文件工具可以写入授权的文件夹。",
+  "desktop.localComputer.hostedNote":
+    "这台计算机上的本地 Space 没有内置的托管计算机。开启本地计算机后，Bot 才能在这里执行命令并使用文件。",
   "desktop.fine": "桌面端和 Web 端使用同一个 Space、同一套登录。",
   "desktop.unavailable": "请从桌面应用打开 Neha 来选择 Space。",
   "desktop.error.local": "本地 Space 无法启动。请查看桌面日志。",

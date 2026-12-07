@@ -6,7 +6,7 @@ const vm = require("node:vm");
 
 const source = fs.readFileSync(path.join(__dirname, "../src/preload.js"), "utf8");
 
-function load(kind, protocol = "https:") {
+function load(kind, protocol = "https:", platform = "darwin") {
   const exposed = {};
   const calls = [];
   vm.runInNewContext(source, {
@@ -23,7 +23,7 @@ function load(kind, protocol = "https:") {
         removeListener: () => {},
       },
     }),
-    process: { argv: [`--neha-${kind}`] },
+    process: { argv: [`--neha-${kind}`], platform },
     window: { location: { protocol } },
   });
   return { exposed, calls };
@@ -45,6 +45,7 @@ test("a Space page can open its root but never receives the Space list", async (
   assert.deepEqual(calls[1], ["desktop:local-computer-id", "p1"]);
   assert.equal((await exposed.nehaDesktop.openYourSpaces()).ok, true);
   assert.deepEqual(calls[2], ["desktop:open-your-spaces"]);
+  assert.equal(exposed.nehaDesktop.platform, undefined);
 });
 
 test("a trusted page keeps the list bridge", () => {
@@ -53,6 +54,7 @@ test("a trusted page keeps the list bridge", () => {
   assert.equal(typeof exposed.nehaDesktop.chooseLocal, "function");
   assert.equal(typeof exposed.nehaUpdater.state, "function");
   assert.equal(typeof exposed.nehaUpdater.onChanged, "function");
+  assert.equal(exposed.nehaDesktop.platform, "darwin");
 });
 
 test("a trusted page invokes only the narrow updater bridge", async () => {

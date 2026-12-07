@@ -146,7 +146,7 @@ jobs:
           if (Test-Path $stdout) { Get-Content $stdout | Write-Host }
           if ($process.ExitCode -ne 0) { throw "the desktop app exited $($process.ExitCode)" }
           if (-not (Test-Path $env:NEHA_DESKTOP_CAPTURE)) { throw "the desktop app did not write a chooser screenshot" }
-          if (-not (Select-String -Path $stderr -Pattern "loaded the Space chooser" -Quiet)) {
+          if (-not (Select-String -Path $stderr -Pattern "loading the Space chooser" -Quiet)) {
             throw "the first launch did not open the Space chooser"
           }
           if (Select-String -Path $stderr -Pattern "starting the local Space" -Quiet) {
@@ -266,6 +266,285 @@ jobs:
           } finally {
             if ($space -and -not $space.HasExited) { Stop-Process -Id $space.Id -Force }
           }
+
+  macos:
+    name: macOS installer
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.changed == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 40
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+      NEHA_DESKTOP_UPDATE_CHANNEL: nightly
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Restore Cargo cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ hashFiles('Cargo.toml') }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 11.21.0
+
+      - name: Install Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      - name: Install the UI
+        run: pnpm --dir ui install --frozen-lockfile
+
+      - name: Build the UI
+        run: pnpm --dir ui build
+
+      - name: Install the desktop shell
+        run: pnpm --dir apps/desktop install --frozen-lockfile
+
+      - name: Test the desktop shell
+        run: pnpm --dir apps/desktop test
+
+      - name: Prepare the notarization key
+        env:
+          NOTARY_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          set -euo pipefail
+          if [ -z "$NOTARY_KEY" ] && [ -z "$APPLE_API_KEY_ID" ] && [ -z "$APPLE_API_ISSUER" ]; then
+            echo "No Apple notarization secrets; building a signed or preview package."
+            exit 0
+          fi
+          if [ -z "$NOTARY_KEY" ] || [ -z "$APPLE_API_KEY_ID" ] || [ -z "$APPLE_API_ISSUER" ]; then
+            echo "::error::Set APPLE_API_KEY, APPLE_API_KEY_ID, and APPLE_API_ISSUER together."
+            exit 1
+          fi
+          key="$RUNNER_TEMP/AuthKey.p8"
+          umask 077
+          printf '%s' "$NOTARY_KEY" | tr -d '\r' > "$key"
+          test -s "$key"
+          {
+            echo "APPLE_API_KEY=$key"
+            echo "APPLE_API_KEY_ID=$APPLE_API_KEY_ID"
+            echo "APPLE_API_ISSUER=$APPLE_API_ISSUER"
+          } >> "$GITHUB_ENV"
+
+      - name: Build the macOS installer
+        env:
+          # A configured Developer ID turns the preview into a signed build.
+          # APPLE_API_KEY secrets are written to a private file above.
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+        run: pnpm --dir apps/desktop package:mac -- --arch arm64
+
+      - name: Mount and verify the installer
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          dmgs=(apps/desktop/dist/Neha-*-mac-arm64.dmg)
+          if [ "${#dmgs[@]}" -ne 1 ]; then
+            echo "expected one arm64 DMG, found ${#dmgs[@]}" >&2
+            exit 1
+          fi
+          zips=(apps/desktop/dist/Neha-*-mac-arm64.zip)
+          if [ "${#zips[@]}" -ne 1 ]; then
+            echo "expected one arm64 ZIP, found ${#zips[@]}" >&2
+            exit 1
+          fi
+          test -f "${zips[0]}.blockmap"
+          test -f apps/desktop/dist/latest-mac.yml
+          mountpoint="$RUNNER_TEMP/neha-dmg"
+          app="$RUNNER_TEMP/Neha.app"
+          rm -rf "$mountpoint" "$app"
+          mkdir -p "$mountpoint"
+          hdiutil attach "${dmgs[0]}" -nobrowse -readonly -mountpoint "$mountpoint"
+          cleanup_mount() {
+            hdiutil detach "$mountpoint" >/dev/null 2>&1 || true
+          }
+          trap cleanup_mount EXIT
+          cp -R "$mountpoint/Neha.app" "$app"
+          hdiutil detach "$mountpoint"
+          trap - EXIT
+
+          desktop="$app/Contents/MacOS/Neha"
+          sidecar="$app/Contents/Resources/neha"
+          test -x "$desktop"
+          test -x "$sidecar"
+          "$sidecar" --version
+          for binary in "$desktop" "$sidecar"; do
+            archs="$(lipo -archs "$binary")"
+            case " $archs " in
+              *" arm64 "*) echo "$binary: $archs" ;;
+              *) echo "$binary does not contain arm64: $archs" >&2; exit 1 ;;
+            esac
+          done
+          for page in index.html desktop.html spaces.html; do
+            test -f "$app/Contents/Resources/ui/$page"
+          done
+          test -f "$app/Contents/Resources/checksums-v1.4.0.txt"
+          codesign --verify --deep --strict "$app"
+          for binary in "$app" "$sidecar"; do
+            details="$(codesign -d --verbose=4 "$binary" 2>&1)"
+            echo "$details" | grep -Eq 'flags=0x[0-9a-f]+\([^)]*runtime' || {
+              echo "$binary is missing the hardened runtime signature" >&2
+              exit 1
+            }
+          done
+          echo "verified $app"
+
+      - name: Smoke test the installed desktop app
+        shell: bash
+        run: |
+          set -euo pipefail
+          app="$RUNNER_TEMP/Neha.app"
+          desktop="$app/Contents/MacOS/Neha"
+          test -x "$desktop"
+
+          print_logs() {
+            local stdout="$1" stderr="$2"
+            if [ -f "$stdout" ]; then
+              echo "--- stdout ---"
+              sed -E 's/#[^[:space:]]*/#<redacted>/g; s/([?&](code|token|secret|invite)=)[^[:space:]&]*/\1<redacted>/g' "$stdout"
+            fi
+            if [ -f "$stderr" ]; then
+              echo "--- stderr ---"
+              sed -E 's/#[^[:space:]]*/#<redacted>/g; s/([?&](code|token|secret|invite)=)[^[:space:]&]*/\1<redacted>/g' "$stderr"
+            fi
+          }
+
+          fail_smoke() {
+            local message="$1" stdout="$2" stderr="$3"
+            echo "::error::$message" >&2
+            print_logs "$stdout" "$stderr"
+            exit 1
+          }
+
+          run_smoke() {
+            local name="$1" home="$2" expected_stdout="$3" expected_stderr="$4" rejected_stderr="$5"
+            local capture="$RUNNER_TEMP/neha-desktop-$name.png"
+            local stdout="$RUNNER_TEMP/neha-desktop-$name.out.log"
+            local stderr="$RUNNER_TEMP/neha-desktop-$name.err.log"
+            local status=0
+            rm -f "$capture" "$stdout" "$stderr"
+            # macOS has no GNU timeout. Preserve the 180s limit with perl's
+            # alarm, which survives exec into the Electron binary.
+            NEHA_DESKTOP_HOME="$home" NEHA_DESKTOP_CAPTURE="$capture" \
+              /usr/bin/perl -e 'alarm 180; exec @ARGV or die $!' \
+              "$desktop" --no-sandbox --disable-gpu --headless \
+              >"$stdout" 2>"$stderr" || status=$?
+            if [ "$status" -ne 0 ]; then
+              fail_smoke "$name desktop launch exited $status" "$stdout" "$stderr"
+            fi
+            if [ ! -s "$capture" ]; then
+              fail_smoke "$name desktop launch did not write a screenshot" "$stdout" "$stderr"
+            fi
+            if [ -n "$expected_stdout" ] && ! grep -Fq "$expected_stdout" "$stdout"; then
+              fail_smoke "$name stdout is missing '$expected_stdout'" "$stdout" "$stderr"
+            fi
+            if [ -n "$expected_stderr" ] && ! grep -Fq "$expected_stderr" "$stderr"; then
+              fail_smoke "$name stderr is missing '$expected_stderr'" "$stdout" "$stderr"
+            fi
+            if [ -n "$rejected_stderr" ] && grep -Fq "$rejected_stderr" "$stderr"; then
+              fail_smoke "$name stderr unexpectedly contains '$rejected_stderr'" "$stdout" "$stderr"
+            fi
+            echo "$name screenshot: $capture"
+          }
+
+          chooser_home="$RUNNER_TEMP/neha-desktop-home"
+          rm -rf "$chooser_home"
+          mkdir -p "$chooser_home"
+          run_smoke chooser "$chooser_home" "" "loading the Space chooser" "starting the local Space"
+
+          local_home="$RUNNER_TEMP/neha-desktop-local"
+          rm -rf "$local_home"
+          mkdir -p "$local_home"
+          printf '%s\n' '{"version":1,"mode":"local","localComputer":false}' \
+            > "$local_home/desktop-space.json"
+          run_smoke local "$local_home" "Invite:" "" "started the Local Computer"
+
+          remote_home="$RUNNER_TEMP/neha-remote-space"
+          desktop_home="$RUNNER_TEMP/neha-desktop-remote"
+          rm -rf "$remote_home" "$desktop_home"
+          mkdir -p "$remote_home" "$desktop_home"
+          remote_stdout="$RUNNER_TEMP/neha-remote-space.out.log"
+          remote_stderr="$RUNNER_TEMP/neha-remote-space.err.log"
+          NEHA_HOME="$remote_home" "$app/Contents/Resources/neha" \
+            serve --port 0 --ui "$app/Contents/Resources/ui" \
+            >"$remote_stdout" 2>"$remote_stderr" &
+          space_pid=$!
+          cleanup_space() {
+            local status=$?
+            if [ "$status" -ne 0 ]; then
+              echo "::error::The remote Space smoke test failed."
+              print_logs "$remote_stdout" "$remote_stderr"
+            fi
+            kill "$space_pid" >/dev/null 2>&1 || true
+            wait "$space_pid" 2>/dev/null || true
+          }
+          trap cleanup_space EXIT
+
+          url=""
+          for _ in $(seq 1 60); do
+            if [ -f "$remote_stdout" ]; then
+              url="$(awk '/Open in a browser: http/ { sub(/^.*Open in a browser: /, ""); print; exit }' "$remote_stdout")"
+            fi
+            if [ -n "$url" ]; then break; fi
+            if ! kill -0 "$space_pid" 2>/dev/null; then break; fi
+            sleep 0.5
+          done
+          if [ -z "$url" ]; then
+            echo "::error::The remote Space did not print a browser URL." >&2
+            exit 1
+          fi
+          if ! kill -0 "$space_pid" 2>/dev/null; then
+            echo "::error::The remote Space exited before the desktop could open it." >&2
+            exit 1
+          fi
+          remote_origin="$(/usr/bin/python3 -c 'import sys, urllib.parse; u = urllib.parse.urlsplit(sys.argv[1]); print(f"{u.scheme}://{u.netloc}")' "$url")"
+          echo "remote Space origin: $remote_origin"
+          port="$(/usr/bin/python3 -c 'import sys, urllib.parse; print(urllib.parse.urlsplit(sys.argv[1]).port)' "$url")"
+          /usr/bin/python3 - "$port" <<'PY'
+          import socket
+          import sys
+
+          with socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=5):
+              pass
+          PY
+          /usr/bin/python3 - "$desktop_home/desktop-space.json" "$url" <<'PY'
+          import json
+          import pathlib
+          import sys
+
+          selection = {"version": 1, "mode": "remote", "spaceUrl": sys.argv[2]}
+          pathlib.Path(sys.argv[1]).write_text(json.dumps(selection) + "\n", encoding="utf-8")
+          PY
+          run_smoke remote "$desktop_home" "" "opened the remote Space at" "starting the local Space"
+          kill "$space_pid" >/dev/null 2>&1 || true
+          wait "$space_pid" 2>/dev/null || true
+          trap - EXIT
+
+      - name: Upload the installer
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: neha-macos-arm64-dmg
+          path: |
+            apps/desktop/dist/Neha-*-mac-arm64.dmg
+            apps/desktop/dist/Neha-*-mac-arm64.zip
+            apps/desktop/dist/Neha-*-mac-arm64.zip.blockmap
+            apps/desktop/dist/latest-mac.yml
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Remove the notarization key
+        if: always()
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/AuthKey.p8"
 
   android:
     name: Android APK

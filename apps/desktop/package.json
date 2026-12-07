@@ -9,7 +9,8 @@
     "start": "electron .",
     "start:headless": "electron . --no-sandbox",
     "test": "node --test test/*.test.js",
-    "package:win": "node scripts/package-windows.mjs"
+    "package:win": "node scripts/package-windows.mjs",
+    "package:mac": "node scripts/package-mac.mjs"
   },
   "devDependencies": {
     "electron": "45.5.0",
@@ -42,10 +43,6 @@
         "to": "checksums-v1.4.0.txt"
       },
       {
-        "from": "resources/neha.exe",
-        "to": "neha.exe"
-      },
-      {
         "from": "resources/ui",
         "to": "ui"
       },
@@ -56,10 +53,56 @@
     ],
     "win": {
       "icon": "build/icon.ico",
+      "extraResources": [
+        {
+          "from": "resources/neha.exe",
+          "to": "neha.exe"
+        }
+      ],
       "verifyUpdateCodeSignature": false,
       "target": [
         "nsis"
       ]
+    },
+    "mac": {
+      "icon": "build/icon.icns",
+      "category": "public.app-category.productivity",
+      "hardenedRuntime": true,
+      "binaries": [
+        "Contents/Resources/neha"
+      ],
+      "gatekeeperAssess": false,
+      "notarize": false,
+      "entitlements": "build/entitlements.mac.plist",
+      "entitlementsInherit": "build/entitlements.mac.inherit.plist",
+      "minimumSystemVersion": "13.0",
+      "extendInfo": {
+        "NSScreenCaptureUsageDescription": "Neha uses Screen Recording so you can watch your Mac's screen remotely when you enable Local Computer.",
+        "NSAccessibilityUsageDescription": "Neha uses Accessibility so Bots and remote control can operate applications on your Mac when you enable Local Computer."
+      },
+      "extraResources": [
+        {
+          "from": "resources/neha",
+          "to": "neha"
+        },
+        {
+          "from": "build/trayTemplate.png",
+          "to": "trayTemplate.png"
+        },
+        {
+          "from": "build/trayTemplate@2x.png",
+          "to": "trayTemplate@2x.png"
+        }
+      ],
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "artifactName": "Neha-${version}-mac-${arch}.${ext}"
+    },
+    "dmg": {
+      "title": "Neha ${version}",
+      "artifactName": "Neha-${version}-mac-${arch}.${ext}"
     },
     "nsis": {
       "oneClick": false,

@@ -39,6 +39,10 @@ export default function DesktopLauncher() {
 
   const available = () => launcher !== null || list !== null;
   const hasLocal = () => spaces().some((entry) => entry.kind === "local");
+  // A macOS or Windows Local Space starts no Hosted Computer, so its consent
+  // says what turning the Local Computer on is for. A Linux Local Space keeps
+  // its built-in Hosted Computer and needs no such note.
+  const localComputerNote = () => launcher?.platform === "darwin" || launcher?.platform === "win32";
   // A first run has nothing to choose from, so the address field is already out.
   const addOpen = () => adding() ?? (loaded() && listError() === null && spaces().length === 0);
   const hint = () =>
@@ -285,6 +289,11 @@ export default function DesktopLauncher() {
                   <span>
                     <span class="desktop__consent-title">{t("desktop.localComputer.title")}</span>
                     <span class="desktop__consent-text">{t("desktop.localComputer.text")}</span>
+                    <Show when={localComputerNote()}>
+                      <span class="desktop__consent-text desktop__consent-note">
+                        {t("desktop.localComputer.hostedNote")}
+                      </span>
+                    </Show>
                   </span>
                 </label>
                 <Show when={localError()}>

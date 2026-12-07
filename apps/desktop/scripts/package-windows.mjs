@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { packageVersion } from "./package-library.mjs";
 
 const desktop = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const repo = path.resolve(desktop, "../..");
@@ -18,36 +19,6 @@ function quoteWindowsArg(value) {
     .replace(/(\\*)"/g, (_match, slashes) => `${slashes}${slashes}\"`)
     .replace(/(\\+)$/g, (_match, slashes) => `${slashes}${slashes}`);
   return `"${escaped}"`;
-}
-
-function workspaceVersion() {
-  const manifest = path.join(repo, "Cargo.toml");
-  let inWorkspacePackage = false;
-  for (const line of fs.readFileSync(manifest, "utf8").split(/\r?\n/)) {
-    const heading = line.match(/^\s*\[([^\]]+)\]\s*(?:#.*)?$/);
-    if (heading) {
-      inWorkspacePackage = heading[1] === "workspace.package";
-      continue;
-    }
-    if (!inWorkspacePackage) continue;
-    const version = line.match(/^\s*version\s*=\s*"([^"]+)"\s*(?:#.*)?$/);
-    if (!version) continue;
-    if (!/^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/.test(version[1])) {
-      throw new Error(`Cargo.toml has an invalid workspace version: ${version[1]}`);
-    }
-    return version[1];
-  }
-  throw new Error(`Cargo.toml has no [workspace.package].version: ${manifest}`);
-}
-
-function packageVersion() {
-  const version = workspaceVersion();
-  if (process.env.NEHA_DESKTOP_UPDATE_CHANNEL !== "nightly") return version;
-  const runNumber = process.env.GITHUB_RUN_NUMBER || "local";
-  if (!/^[0-9A-Za-z-]+$/.test(runNumber)) {
-    throw new Error(`GITHUB_RUN_NUMBER is not a valid nightly suffix: ${runNumber}`);
-  }
-  return `${version}-nightly.${runNumber}`;
 }
 
 function run(command, args, extraEnv = {}) {
@@ -69,7 +40,7 @@ function run(command, args, extraEnv = {}) {
   if (result.status !== 0) process.exit(result.status ?? 1);
 }
 
-const version = packageVersion();
+const version = packageVersion(path.join(repo, "Cargo.toml"));
 console.log(`Packaging Neha ${version}`);
 
 run("cargo", ["build", "--release", "--target", target, "-p", "neha-app"]);

@@ -39,6 +39,33 @@ just verify ../neha-evidence   # run the gate and retain its evidence outside th
 `just ci` does not build the Android APK; a release build is signed, and
 packaging belongs to the nightly workflow or a local release build.
 
+## Package the desktop app for macOS
+
+A macOS package needs macOS 13 or later with the Xcode command line tools; the
+sidecar keeps its 12.3 deployment target, but Electron 45 requires macOS 13. The
+package does not cross-build on Linux. From `apps/desktop`:
+
+```bash
+pnpm install
+pnpm --dir ../../ui install --frozen-lockfile
+pnpm package:mac -- --arch arm64
+```
+
+The script builds the release sidecar (`aarch64-apple-darwin`), builds the UI,
+stages both as resources, and runs electron-builder for `dmg` and `zip`. Use
+`--arch x64` for `x86_64-apple-darwin`; run `rustup target add
+x86_64-apple-darwin` first on Apple Silicon. Use `--version X.Y.Z` for a Stable
+version. The result is `dist/Neha-<version>-mac-<arch>.dmg` and `.zip`.
+
+The build uses no Developer ID unless `CSC_LINK` and `CSC_KEY_PASSWORD` provide
+a certificate. Notarization adds `APPLE_API_KEY`, `APPLE_API_KEY_ID`, and
+`APPLE_API_ISSUER`, with `APPLE_API_KEY` set to the `.p8` file. The script sets
+`CSC_IDENTITY_AUTO_DISCOVERY=false` when no certificate is available, so a local
+run never picks up an unrelated keychain identity, and writes an ad-hoc-signed
+preview. `--publish always` requires both signing and notarization credentials.
+After the app and sidecar pass the architecture and signature checks, the script
+uploads the files to the existing draft release `v<version>` with `gh`.
+
 ## S3 test store
 
 The `neha-space` tests include S3 tests that need a local SeaweedFS container; [Storage](storage.md#run-the-s3-tests-locally) gives the store, the variables, and the command.

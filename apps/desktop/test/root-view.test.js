@@ -14,6 +14,17 @@ const LOGIN = `${ROOT}/login?space=space-123`;
 const HANDOFF = `${SPACE}/__auth?code=one-time`;
 const FAILED_HANDOFF = `${SPACE}/__auth?note=hidden&%63ode=one-time`;
 
+function menuItem(menu, label) {
+  for (const item of menu) {
+    if (item.label === label) return item;
+    if (Array.isArray(item.submenu)) {
+      const found = menuItem(item.submenu, label);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
 function fakeContents(onLoad) {
   const contents = new EventEmitter();
   contents.url = "";
@@ -113,6 +124,16 @@ test("a Space sign-in moves through an independent root view and returns without
         this.contentView = contentView;
       }
       on() {}
+      isDestroyed() {
+        return false;
+      }
+      isMinimized() {
+        return false;
+      }
+      restore() {}
+      show() {}
+      focus() {}
+      hide() {}
       getContentSize() {
         return [1200, 800];
       }
@@ -273,15 +294,14 @@ test("a Space sign-in moves through an independent root view and returns without
   now += 1_000;
   const opened = await ipc.get("desktop:open-your-spaces")({ sender: spaceView.webContents });
   assert.equal(opened.ok, true);
-  const neha = menu.find((item) => item.label === "Neha");
-  const back = neha.submenu.find((item) => item.label === "Back to acme.example.com");
+  const back = menuItem(menu, "Back to acme.example.com");
   assert.ok(back, "the native menu offers a way back to the source Space");
   back.click();
   await flush();
   assert.equal(windowTitle, "acme.example.com — Neha");
   assert.equal(fetches.length, 2, "the ordinary root return syncs the catalog too");
 
-  const addSpace = neha.submenu.find((item) => item.label === "Add a Space…");
+  const addSpace = menuItem(menu, "Add a Space…");
   addSpace.click();
   await flush();
   const launcherView = views.find((view) =>

@@ -54,7 +54,7 @@ function probeUrl(origin) {
 
 /** A saved list with nothing in it. */
 function emptyModel() {
-  return { local: null, remotes: [], dismissed: [], roots: [], last: null };
+  return { local: null, remotes: [], dismissed: [], roots: [], last: null, quitOnClose: false };
 }
 
 /**
@@ -305,6 +305,7 @@ function readModel(body) {
 function readV3(body) {
   const model = readV2(body);
   if (!model) return null;
+  model.quitOnClose = body.quitOnClose === true;
   const dismissed = new Set(model.dismissed);
   if (Array.isArray(body.dismissed)) {
     for (const value of body.dismissed) {
@@ -389,6 +390,7 @@ function readLast(value, model) {
 /** The body the shell writes: the model with its version named. */
 function serialize(model) {
   const body = { version: 3 };
+  if (model.quitOnClose === true) body.quitOnClose = true;
   if (model.local) body.local = { localComputer: model.local.localComputer === true };
   body.remotes = model.remotes.map((entry) => ({
     url: entry.url,
@@ -400,6 +402,11 @@ function serialize(model) {
   if (model.roots?.length) body.roots = model.roots;
   if (model.last) body.last = model.last;
   return body;
+}
+
+/** Sets whether closing the last window quits instead of hiding the app. */
+function setQuitOnClose(model, value) {
+  return { ...model, quitOnClose: value === true };
 }
 
 /** Adds or updates the remote Space at `url`, and makes it the last shown. */
@@ -686,6 +693,7 @@ module.exports = {
   rootHandoff,
   rootNavigationAllowed,
   serialize,
+  setQuitOnClose,
   settledRemoteUrl,
   spaceEntries,
   spaceHost,
