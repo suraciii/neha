@@ -1140,7 +1140,7 @@ impl EntityKindName {
             Self::AppControlRun => "app_control_run",
             Self::ScreenGeneration => "screen_generation",
             Self::ScreenMove => "screen_move",
-            Self::AutomationAdmission => "automation_admission",
+            Self::AutomationAdmission => "standing_admission",
             Self::Automation => "standing_work",
         }
     }
@@ -1151,6 +1151,7 @@ impl EntityKindName {
             .into_iter()
             .find(|kind| kind.as_str() == text)
             .or_else(|| (text == "automation").then_some(Self::Automation))
+            .or_else(|| (text == "automation_admission").then_some(Self::AutomationAdmission))
     }
 }
 

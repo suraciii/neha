@@ -479,9 +479,9 @@ fn representative_success_prefixes_match_including_cascades() {
             "bot": bot,
             "command": Id::new(),
             "message": Id::new(),
-            "origin": "automation",
-            "automation": work,
-            "automation_scheduled_at": Timestamp::from_microseconds(300_000_000).unwrap(),
+            "origin": "standing_work",
+            "standing_work": work,
+            "standing_scheduled_at": Timestamp::from_microseconds(300_000_000).unwrap(),
         }),
         8,
     ))
@@ -1289,12 +1289,12 @@ fn plugin_update_errors_match_for_state_and_overlay_without_panicking() {
     base.apply(&install(other, "other")).unwrap();
 
     for (plugin, name, expected) in [
-        (missing, "unique-name", "an updated package must exist"),
-        (missing, "other", "an updated package must exist"),
+        (missing, "unique-name", "an updated Plugin must exist"),
+        (missing, "other", "an updated Plugin must exist"),
         (
             installed,
             "other",
-            "a Space holds one package under each name",
+            "a Space holds one Plugin under each name",
         ),
     ] {
         let event = event(

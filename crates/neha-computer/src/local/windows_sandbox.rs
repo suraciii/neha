@@ -121,7 +121,7 @@ pub struct ProbeReport {
     pub warnings: Vec<String>,
 }
 
-/// One initialized fence: automation directory edits plus its restricted token.
+/// One initialized fence: persistent directory edits plus its restricted token.
 pub struct WindowsSandbox {
     token: RestrictedToken,
     warnings: Vec<String>,

@@ -1770,7 +1770,7 @@ async fn watcher_handoff_and_member_removal_share_one_replayable_boundary() {
         .iter()
         .find(|event| {
             event.kind == EventKind::RunQueued
-                && event.data["automation"] == json!(work)
+                && event.data["standing_work"] == json!(work)
                 && event.data.get("quiet").is_none()
         })
         .unwrap()

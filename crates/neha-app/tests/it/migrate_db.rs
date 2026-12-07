@@ -485,10 +485,10 @@ async fn seed_overdue_automation_run(seed: &Seed, scheduled_at: Timestamp) {
                         "command": Id::new(),
                         "message": Id::new(),
                         "settles_command": false,
-                        "origin": "automation",
-                        "automation": work,
+                        "origin": "standing_work",
+                        "standing_work": work,
                         "quiet": true,
-                        "automation_scheduled_at": scheduled_at
+                        "standing_scheduled_at": scheduled_at
                     }),
                 )
                 .acting(seed.account),

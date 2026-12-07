@@ -1441,7 +1441,7 @@ mod tests {
         assert_eq!(
             bot_sids(),
             granted,
-            "File transfers retain the automation grant"
+            "File transfers retain the persistent grant"
         );
 
         execute(action(
@@ -1454,7 +1454,7 @@ mod tests {
         .await;
         assert!(
             bot_sids().is_empty(),
-            "the Screen Action revokes the automation grant"
+            "the Screen Action revokes the persistent grant"
         );
     }
 

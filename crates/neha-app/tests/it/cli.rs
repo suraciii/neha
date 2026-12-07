@@ -5025,7 +5025,7 @@ async fn run_inspection_list_prints_the_space_answer() {
                 "chat": chat,
                 "bot": bot,
                 "message": neha::id::Id::new(),
-                "origin": "automation",
+                "origin": "standing_work",
                 "status": "succeeded",
                 "started_at": "2026-12-07T08:09:10Z",
                 "duration_ms": 340,

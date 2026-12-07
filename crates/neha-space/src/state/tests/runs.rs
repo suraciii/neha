@@ -2423,10 +2423,10 @@ fn a_quiet_watcher_run_never_enters_chat_state_or_failure_count() {
                 "command": Id::new(),
                 "message": Id::new(),
                 "settles_command": false,
-                "origin": "automation",
-                "automation": work,
+                "origin": "standing_work",
+                "standing_work": work,
                 "quiet": true,
-                "automation_scheduled_at": "1970-01-01T00:05:00Z"
+                "standing_scheduled_at": "1970-01-01T00:05:00Z"
             }),
             5,
         ))
@@ -2442,10 +2442,10 @@ fn a_quiet_watcher_run_never_enters_chat_state_or_failure_count() {
             "command": Id::new(),
             "message": Id::new(),
             "settles_command": false,
-            "origin": "automation",
-            "automation": work,
+            "origin": "standing_work",
+            "standing_work": work,
             "quiet": true,
-            "automation_scheduled_at": "1970-01-01T00:05:00Z"
+            "standing_scheduled_at": "1970-01-01T00:05:00Z"
         }),
         6,
     );

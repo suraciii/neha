@@ -14,7 +14,7 @@ use windows_sys::Win32::Security::{
 pub(in crate::local) struct ExtraRoot {
     pub(in crate::local) path: PathBuf,
     pub(in crate::local) file: File,
-    pub(in crate::local) automation: bool,
+    pub(in crate::local) persistent: bool,
 }
 
 pub(super) struct SelectedRoot {
@@ -59,8 +59,8 @@ pub(super) fn select_roots(
     ambient: &Ambient,
 ) -> Result<Vec<SelectedRoot>, Win32Error> {
     // Automation roots come first: a one-off outer cwd must not suppress a
-    // automation inner grant. Within each group try ancestors before children.
-    roots.sort_by(|a, b| (!a.automation, &a.path).cmp(&(!b.automation, &b.path)));
+    // persistent inner grant. Within each group try ancestors before children.
+    roots.sort_by(|a, b| (!a.persistent, &a.path).cmp(&(!b.persistent, &b.path)));
     let mut selected: Vec<SelectedRoot> = Vec::new();
     for root in roots {
         if root.path.parent().is_none() {
@@ -98,7 +98,7 @@ pub(super) fn select_roots(
         let sid_text = grant_sid(
             bot_folder,
             &root.path,
-            (!root.automation).then_some(temporary),
+            (!root.persistent).then_some(temporary),
         );
         selected.push(SelectedRoot {
             sid: parse_sid(&sid_text)?,
@@ -107,7 +107,7 @@ pub(super) fn select_roots(
                 path: root.path,
                 file: windows_fs::reopen_security(&root.file).map_err(io_error)?,
             },
-            once: !root.automation,
+            once: !root.persistent,
         });
     }
     Ok(selected)

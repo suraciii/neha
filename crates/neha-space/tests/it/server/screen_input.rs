@@ -471,7 +471,7 @@ async fn a_claim_the_record_refuses_leaves_the_screen_free_for_a_retry() {
     let (mut socket, owner) = admin(&running, &invite).await;
     let (base, provider_task, _recorded) = scripted_provider_recording(vec![
         tool(
-            "request_takeover",
+            "request_control",
             json!({"reason": "Sign in to the bank, then tell me."}),
         ),
         text("done"),

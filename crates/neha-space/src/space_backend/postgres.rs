@@ -1612,7 +1612,7 @@ mod tests {
         space_raw_query(
             fixture.space,
             "DELETE FROM space_entities \
-             WHERE space_id = $1 AND kind IN ('automation', 'group')",
+             WHERE space_id = $1 AND kind IN ('standing_work', 'group')",
         )
         .bind(*fixture.space.as_uuid())
         .execute(&*fixture.pool)

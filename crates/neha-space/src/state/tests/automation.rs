@@ -102,10 +102,10 @@ fn cold_wakeup_uses_the_database_clock_for_a_nearly_stale_run() {
                 "command": Id::new(),
                 "message": Id::new(),
                 "settles_command": false,
-                "origin": "automation",
-                "automation": work,
+                "origin": "standing_work",
+                "standing_work": work,
                 "quiet": true,
-                "automation_scheduled_at": scheduled
+                "standing_scheduled_at": scheduled
             }),
             5,
         ))

@@ -839,7 +839,7 @@ async fn a_takeover_accepted_while_the_user_holds_the_screen_binds_the_claim() {
     let (mut socket, owner) = admin(&running, &invite).await;
     let (base, provider_task, recorded) = scripted_provider_recording(vec![
         tool(
-            "request_takeover",
+            "request_control",
             json!({"reason": "Sign in to the bank, then tell me."}),
         ),
         text("done"),

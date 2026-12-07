@@ -742,7 +742,7 @@ async fn a_control_capable_local_owner_chat_offers_and_completes_takeover() {
     let (mut socket, owner) = admin(&running, &invite).await;
     let (base, provider_task, recorded) = scripted_provider_recording(vec![
         tool(
-            "request_takeover",
+            "request_control",
             json!({"reason": "Sign in to the bank, then tell me."}),
         ),
         text("done"),
@@ -761,7 +761,7 @@ async fn a_control_capable_local_owner_chat_offers_and_completes_takeover() {
         assert!(
             tool_names(&requests[0])
                 .iter()
-                .any(|name| name == "request_takeover"),
+                .any(|name| name == "request_control"),
             "the owner's Local Chat offers the takeover tool: {:?}",
             tool_names(&requests[0])
         );
@@ -831,8 +831,8 @@ async fn a_local_daemon_without_control_does_not_offer_takeover() {
         assert!(
             !tool_names(&requests[0])
                 .iter()
-                .any(|name| name == "request_takeover"),
-            "a read-only Local daemon offers no takeover tool: {:?}",
+                .any(|name| name == "request_control"),
+            "a read-only Local daemon offers no Control request tool: {:?}",
             tool_names(&requests[0])
         );
     }

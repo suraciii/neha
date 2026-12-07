@@ -952,9 +952,9 @@ fn paused_and_done_work_bound_manual_occurrences_and_resume_equivalently() {
         .unwrap();
     let run = Id::new();
     let mut queued = run_data(chat, bot, run);
-    queued["origin"] = serde_json::json!("automation");
-    queued["automation"] = serde_json::json!(one_time);
-    queued["automation_scheduled_at"] = serde_json::json!(due);
+    queued["origin"] = serde_json::json!("standing_work");
+    queued["standing_work"] = serde_json::json!(one_time);
+    queued["standing_scheduled_at"] = serde_json::json!(due);
     state
         .apply(&acted_event(
             EventKind::RunQueued,
@@ -1147,9 +1147,9 @@ fn a_quiet_run_queued_before_its_work_is_backfilled_on_add() {
     let run = Id::new();
     let due = Timestamp::from_microseconds(300_000_000).unwrap();
     let mut queued = run_data(chat, bot, run);
-    queued["origin"] = serde_json::json!("automation");
-    queued["automation"] = serde_json::json!(work);
-    queued["automation_scheduled_at"] = serde_json::json!(due);
+    queued["origin"] = serde_json::json!("standing_work");
+    queued["standing_work"] = serde_json::json!(work);
+    queued["standing_scheduled_at"] = serde_json::json!(due);
     queued["quiet"] = serde_json::json!(true);
     let queued = acted_event(EventKind::RunQueued, Author::Bot(bot), owner, queued, 4);
     let mut wakeup = WakeupState::from_state(&state).unwrap();
@@ -1178,9 +1178,9 @@ fn a_terminal_quiet_run_queued_before_its_work_is_backfilled_on_add() {
     let run = Id::new();
     let due = Timestamp::from_microseconds(300_000_000).unwrap();
     let mut queued = run_data(chat, bot, run);
-    queued["origin"] = serde_json::json!("automation");
-    queued["automation"] = serde_json::json!(work);
-    queued["automation_scheduled_at"] = serde_json::json!(due);
+    queued["origin"] = serde_json::json!("standing_work");
+    queued["standing_work"] = serde_json::json!(work);
+    queued["standing_scheduled_at"] = serde_json::json!(due);
     queued["quiet"] = serde_json::json!(true);
     let queued = acted_event(EventKind::RunQueued, Author::Bot(bot), owner, queued, 4);
     let mut wakeup = WakeupState::from_state(&state).unwrap();
@@ -1234,9 +1234,9 @@ fn pausing_keeps_future_quiet_occurrences_for_an_unchanged_resume_due() {
     let run = Id::new();
     let due = Timestamp::from_microseconds(300_000_000).unwrap();
     let mut queued = run_data(chat, bot, run);
-    queued["origin"] = serde_json::json!("automation");
-    queued["automation"] = serde_json::json!(work);
-    queued["automation_scheduled_at"] = serde_json::json!(due);
+    queued["origin"] = serde_json::json!("standing_work");
+    queued["standing_work"] = serde_json::json!(work);
+    queued["standing_scheduled_at"] = serde_json::json!(due);
     queued["quiet"] = serde_json::json!(true);
     let queued = acted_event(EventKind::RunQueued, Author::Bot(bot), owner, queued, 5);
     state.apply(&queued).unwrap();
@@ -1328,9 +1328,9 @@ fn a_seeded_two_hundred_event_commit_sequence_matches_full_wakeups() {
                 let run = Id::new();
                 let scheduled = expected.automation[&work].next_due.unwrap();
                 let mut data = run_data(chat, bot, run);
-                data["origin"] = serde_json::json!("automation");
-                data["automation"] = serde_json::json!(work);
-                data["automation_scheduled_at"] = serde_json::json!(scheduled);
+                data["origin"] = serde_json::json!("standing_work");
+                data["standing_work"] = serde_json::json!(work);
+                data["standing_scheduled_at"] = serde_json::json!(scheduled);
                 acted_event(EventKind::RunQueued, Author::Bot(bot), owner, data, seq)
             }
             1 => {

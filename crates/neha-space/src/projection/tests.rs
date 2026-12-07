@@ -1131,7 +1131,7 @@ fn group_setup() -> (Vec<EventDraft>, GroupIds) {
     let target_computer = Id::new();
     let run = json!({
         "run":ids.run,"chat":ids.group,"bot":ids.bot,"command":Id::new(),
-        "message":ids.root,"origin":"automation","automation":ids.work,
+        "message":ids.root,"origin":"standing_work","standing_work":ids.work,
     });
     let drafts = vec![
         EventDraft::new(
