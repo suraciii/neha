@@ -40,6 +40,12 @@ struct ProjectionCache {
     valid: bool,
 }
 
+#[cfg(any(test, feature = "test-support"))]
+struct BeforeStateWrite {
+    reached: tokio::sync::mpsc::UnboundedSender<()>,
+    release: Arc<tokio::sync::Barrier>,
+}
+
 struct ProjectedStoreInner {
     record: Arc<Store>,
     write_lock: tokio::sync::Mutex<()>,
@@ -53,6 +59,8 @@ struct ProjectedStoreInner {
     closed: AtomicBool,
     #[cfg(any(test, feature = "test-support"))]
     fail_after_apply: AtomicBool,
+    #[cfg(any(test, feature = "test-support"))]
+    before_state_write: Mutex<Option<Arc<BeforeStateWrite>>>,
 }
 
 /// The only production append path and the sole owner of the live State.
@@ -119,6 +127,8 @@ impl ProjectedStore {
                 closed: AtomicBool::new(false),
                 #[cfg(any(test, feature = "test-support"))]
                 fail_after_apply: AtomicBool::new(false),
+                #[cfg(any(test, feature = "test-support"))]
+                before_state_write: Mutex::new(None),
             }),
         });
         #[cfg(any(test, feature = "test-support"))]
@@ -134,6 +144,21 @@ impl ProjectedStore {
     /// Returns the one State handle shared with commands, runs, and screens.
     pub fn shared_state(&self) -> crate::state::SharedState {
         Arc::clone(&self.inner.state)
+    }
+
+    /// Pauses one test append immediately before it takes the Hot State write lock.
+    #[cfg(test)]
+    pub(crate) fn pause_before_state_write_for_test(
+        &self,
+        reached: tokio::sync::mpsc::UnboundedSender<()>,
+        release: Arc<tokio::sync::Barrier>,
+    ) {
+        *self
+            .inner
+            .before_state_write
+            .lock()
+            .expect("before-state-write test hook") =
+            Some(Arc::new(BeforeStateWrite { reached, release }));
     }
 
     /// Advances only the cursor after a synthetic raw Record append.
@@ -405,6 +430,22 @@ impl ProjectedStoreInner {
             .lock()
             .map_err(|_| StoreError::FatalProjection("the projection cache is locked".to_owned()))?
             .seq;
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            let before_state_write = self
+                .before_state_write
+                .lock()
+                .expect("before-state-write test hook")
+                .clone();
+            if let Some(before_state_write) = before_state_write {
+                assert!(
+                    self.state.try_write().is_err(),
+                    "Hot State readers must block the append writer"
+                );
+                let _ = before_state_write.reached.send(());
+                before_state_write.release.wait().await;
+            }
+        }
         let applied = (|| {
             let mut state = self
                 .state
@@ -1946,7 +1987,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn concurrent_readers_share_state_with_the_append_writer() {
+    async fn concurrent_readers_block_the_append_writer_until_released() {
         let (_directory, _record, projected) = sqlite_store().await;
         let shared = projected.shared_state();
         let reader_count = 4;
@@ -1966,9 +2007,18 @@ mod tests {
         }
         drop(ready_tx);
         for _ in 0..reader_count {
-            ready_rx.recv().unwrap();
+            ready_rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
         }
-        assert!(shared.try_write().is_err());
+        assert!(
+            shared.try_write().is_err(),
+            "reader guards must block Hot State writes"
+        );
+
+        let (reached_tx, mut reached_rx) = tokio::sync::mpsc::unbounded_channel();
+        let release_writer = Arc::new(tokio::sync::Barrier::new(2));
+        projected.pause_before_state_write_for_test(reached_tx, Arc::clone(&release_writer));
 
         let writer = tokio::spawn({
             let projected = Arc::clone(&projected);
@@ -1985,8 +2035,24 @@ mod tests {
                 user
             }
         });
+        tokio::time::timeout(std::time::Duration::from_secs(5), reached_rx.recv())
+            .await
+            .expect("writer did not reach the Hot State write boundary")
+            .expect("writer closed the write-boundary signal");
+        assert!(
+            !writer.is_finished(),
+            "writer must wait while readers still hold the Hot State"
+        );
         release.wait();
-        let user = writer.await.unwrap();
+        assert!(
+            !writer.is_finished(),
+            "writer must remain paused until the test releases it"
+        );
+        release_writer.wait().await;
+        let user = tokio::time::timeout(std::time::Duration::from_secs(5), writer)
+            .await
+            .expect("writer did not finish after readers released the Hot State")
+            .unwrap();
         for reader in readers {
             reader.join().unwrap();
         }
