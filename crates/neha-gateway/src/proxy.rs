@@ -6,7 +6,7 @@ use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -769,7 +769,18 @@ impl State {
             .await;
         match response {
             Ok(response) => self.finish_response(response, on_upgrade).await,
-            Err(_) => StatusCode::BAD_GATEWAY.into_response(),
+            Err(error) => {
+                tracing::warn!(
+                    target: "neha::gateway",
+                    event = "gateway.root.forward_failed",
+                    upstream = %upstream,
+                    error = %error.message(),
+                    connect = %error.is_connect(),
+                    timeout = %error.is_timeout(),
+                    "the selected root upstream could not answer the request"
+                );
+                error.status().into_response()
+            }
         }
     }
 
@@ -816,10 +827,11 @@ impl State {
                     upstream = %addr,
                     error = %error.message(),
                     connect = %error.is_connect(),
+                    timeout = %error.is_timeout(),
                     "the selected Space Pod could not receive the request"
                 );
                 if !error.is_connect() {
-                    return StatusCode::BAD_GATEWAY.into_response();
+                    return error.status().into_response();
                 }
                 let replayable = match &replay {
                     Replay::Empty => true,
@@ -849,7 +861,7 @@ impl State {
                     .await
                 {
                     Ok(response) => response,
-                    Err(_) => return StatusCode::BAD_GATEWAY.into_response(),
+                    Err(error) => return error.status().into_response(),
                 }
             }
         };
@@ -891,7 +903,7 @@ impl State {
         }
         let second = match self.send(head, retry_body, owner, peer, None).await {
             Ok(response) => response,
-            Err(_) => return StatusCode::BAD_GATEWAY.into_response(),
+            Err(error) => return error.status().into_response(),
         };
         self.finish_response(second, on_upgrade).await
     }
@@ -984,27 +996,50 @@ impl State {
             .path_and_query(target)
             .build()
             .map_err(|error| SendError::Other(format!("invalid upstream target: {error}")))?;
+        let start = Instant::now();
+        let progress = Arc::new(BodyProgress::new(start));
+        let body = Body::new(ProgressBody::new(body, Arc::clone(&progress)));
         let mut request = hyper::Request::new(body);
         *request.method_mut() = head.method;
         *request.uri_mut() = uri;
         *request.version_mut() = Version::HTTP_11;
         *request.headers_mut() = headers;
         if let Some(gate) = continue_gate {
+            let progress = Arc::clone(&progress);
             hyper::ext::on_informational(&mut request, move |response| {
                 if response.status() == StatusCode::CONTINUE {
+                    if !gate.upstream_continued.swap(true, Ordering::SeqCst) {
+                        progress.record();
+                    }
                     gate.allowed.store(true, Ordering::SeqCst);
-                    gate.upstream_continued.store(true, Ordering::SeqCst);
                     gate.notify.notify_one();
                 }
             });
         }
-        self.client.request(request).await.map_err(|error| {
-            if error.is_connect() {
-                SendError::Connect
-            } else {
-                SendError::Other(error.to_string())
+        let timeout = self.config.response_header_timeout;
+        let mut deadline = start + timeout;
+        let mut response = std::pin::pin!(self.client.request(request));
+        loop {
+            tokio::select! {
+                result = &mut response => {
+                    return result.map_err(|error| {
+                        if error.is_connect() {
+                            SendError::Connect
+                        } else {
+                            SendError::Other(error.to_string())
+                        }
+                    });
+                }
+                () = tokio::time::sleep_until(deadline) => {
+                    let latest = progress.deadline(timeout);
+                    if Instant::now() < latest {
+                        deadline = latest;
+                        continue;
+                    }
+                    return Err(SendError::Timeout);
+                }
             }
-        })
+        }
     }
 
     fn valid_owner(&self, headers: &HeaderMap, snapshot: &ClusterSnapshot) -> Option<SocketAddr> {
@@ -1066,6 +1101,8 @@ enum WakeOutcome {
 enum SendError {
     /// The connector failed before Hyper could write the request head or body.
     Connect,
+    /// The upstream did not send response headers before the idle header deadline.
+    Timeout,
     Other(String),
 }
 
@@ -1074,11 +1111,84 @@ impl SendError {
         matches!(self, Self::Connect)
     }
 
+    fn is_timeout(&self) -> bool {
+        matches!(self, Self::Timeout)
+    }
+
+    fn status(&self) -> StatusCode {
+        match self {
+            Self::Timeout => StatusCode::GATEWAY_TIMEOUT,
+            Self::Connect | Self::Other(_) => StatusCode::BAD_GATEWAY,
+        }
+    }
+
     fn message(&self) -> &str {
         match self {
             Self::Connect => "upstream connection failed",
+            Self::Timeout => "upstream response headers timed out",
             Self::Other(message) => message,
         }
+    }
+}
+
+struct BodyProgress {
+    start: Instant,
+    last_progress_ms: AtomicU64,
+}
+
+impl BodyProgress {
+    fn new(start: Instant) -> Self {
+        Self {
+            start,
+            last_progress_ms: AtomicU64::new(0),
+        }
+    }
+
+    fn record(&self) {
+        let elapsed = u64::try_from(self.start.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.last_progress_ms.fetch_max(elapsed, Ordering::Relaxed);
+    }
+
+    fn deadline(&self, timeout: Duration) -> Instant {
+        let elapsed = Duration::from_millis(self.last_progress_ms.load(Ordering::Relaxed));
+        self.start + elapsed + timeout
+    }
+}
+
+struct ProgressBody {
+    inner: Body,
+    progress: Arc<BodyProgress>,
+}
+
+impl ProgressBody {
+    fn new(inner: Body, progress: Arc<BodyProgress>) -> Self {
+        Self { inner, progress }
+    }
+}
+
+impl HttpBody for ProgressBody {
+    type Data = Bytes;
+    type Error = axum::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
+        let poll = Pin::new(&mut self.inner).poll_frame(cx);
+        if let Poll::Ready(Some(Ok(ref frame))) = poll
+            && frame.data_ref().is_some_and(|data| !data.is_empty())
+        {
+            self.progress.record();
+        }
+        poll
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> http_body::SizeHint {
+        self.inner.size_hint()
     }
 }
 
@@ -1505,6 +1615,7 @@ mod tests {
             secret: b"test-secret".to_vec(),
             trusted_proxies: Vec::new(),
             connect_timeout: Duration::from_millis(750),
+            response_header_timeout: Duration::from_secs(30),
             refresh_interval: Duration::from_secs(1),
             websocket_idle_timeout: Duration::from_secs(300),
             unknown_rate_limit: 20,
