@@ -594,6 +594,19 @@ fn an_old_message_and_run_decode_without_group_fields() {
 }
 
 #[test]
+fn an_old_message_with_nul_remains_decodable() {
+    let value = serde_json::json!({
+        "message": Id::new(),
+        "chat": Id::new(),
+        "text": "before\0after",
+    });
+    let EventData::MessageAdded(message) = EventKind::MessageAdded.decode(&value).unwrap() else {
+        panic!("the old Message still decodes");
+    };
+    assert_eq!(message.text, "before\0after");
+}
+
+#[test]
 fn a_queued_run_takes_the_authors_a_started_run_takes() {
     let user = Author::User(Id::new());
     let bot = Author::Bot(Id::new());

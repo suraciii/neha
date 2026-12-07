@@ -34,6 +34,7 @@ pub(crate) mod read;
 pub(crate) mod sqlite;
 
 pub use projected::ProjectedStore;
+pub use read::FileSearchMatch;
 pub use read::PageLibraryRows;
 pub use read::ThreadSnapshot;
 
@@ -948,6 +949,58 @@ impl StoreReader {
             })
             .await?
             .plugin_events()
+    }
+
+    /// Searches Message projections inside the caller-authorized Conversations.
+    ///
+    /// `query` is the shared case-folded needle.
+    /// `limit` includes the extra candidate used to report that older matches
+    /// exist. The caller rechecks the current Hot ACL and resource presence.
+    pub async fn search_messages(
+        &self,
+        query: &str,
+        chats: &[Id],
+        files_only: bool,
+        since: Option<neha::time::Timestamp>,
+        until: Option<neha::time::Timestamp>,
+        limit: usize,
+    ) -> Result<Vec<MessageView>, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::SearchMessages(read::MessageSearch {
+                query: query.to_owned(),
+                chats: chats.to_vec(),
+                files_only,
+                since,
+                until,
+                limit,
+            }))
+            .await?
+            .search_messages()
+    }
+
+    /// Searches File projections and resolves each File's first carrier Message.
+    ///
+    /// `query` is the shared case-folded needle.
+    /// `limit` includes the extra candidate used to report that older matches
+    /// exist. The caller rechecks the current Hot ACL and resource presence.
+    pub async fn search_files(
+        &self,
+        query: &str,
+        chats: &[Id],
+        since: Option<neha::time::Timestamp>,
+        until: Option<neha::time::Timestamp>,
+        limit: usize,
+    ) -> Result<Vec<FileSearchMatch>, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::SearchFiles(read::FileSearch {
+                query: query.to_owned(),
+                chats: chats.to_vec(),
+                since,
+                until,
+                limit,
+            }))
+            .await?
+            .search_files()
     }
 
     /// Wraps a backend for in-module contract tests.

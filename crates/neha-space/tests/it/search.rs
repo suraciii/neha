@@ -12,7 +12,7 @@ use neha::time::Timestamp;
 use neha_space::commands;
 use neha_space::identity::{Account, Session};
 use neha_space::server::ApiError;
-use neha_space::store::{AppendRequest, Projection as _};
+use neha_space::store::{AppendRequest, ProjectedStore, Store};
 use neha_space::{Home, Running, start};
 use serde_json::json;
 
@@ -148,17 +148,10 @@ async fn seeded() -> Seeded {
             }),
         ),
     ];
-    let appended = fields
-        .store
-        .append(AppendRequest::new(Id::new(), "search-seed", drafts))
+    running
+        .append_for_test(AppendRequest::new(Id::new(), "search-seed", drafts))
         .await
         .unwrap();
-    {
-        let mut state = fields.state.write().unwrap();
-        for event in &appended.events {
-            state.apply(event).unwrap();
-        }
-    }
 
     Seeded {
         directory,
@@ -363,4 +356,106 @@ async fn a_search_narrows_widens_and_refuses() {
 
     seeded.running.shutdown().await;
     drop(seeded.directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_old_nul_message_survives_restart_and_rebuild() {
+    use std::sync::Arc;
+
+    use sqlx::sqlite::SqliteConnectOptions;
+    use sqlx::{Connection as _, SqliteConnection};
+
+    let directory = tempfile::tempdir().unwrap();
+    let home = Home::open(directory.path()).unwrap();
+    let user = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let message = Id::new();
+    let drafts = vec![
+        EventDraft::new(
+            EventKind::UserJoined,
+            Author::User(user),
+            json!({"display_name": "Ada", "is_admin": true}),
+        ),
+        EventDraft::new(
+            EventKind::ComputerCreated,
+            Author::User(user),
+            json!({
+                "computer": computer,
+                "owner": user,
+                "kind": "hosted",
+                "workspace": "/tmp/workspace",
+                "sharing": "shared",
+            }),
+        ),
+        EventDraft::new(
+            EventKind::BotCreated,
+            Author::User(user),
+            json!({
+                "bot": bot,
+                "owner": user,
+                "name": "Scout",
+                "computer": computer,
+                "chat": chat,
+            }),
+        ),
+        EventDraft::new(
+            EventKind::ChatCreated,
+            Author::User(user),
+            json!({"chat": chat, "owner": user, "bot": bot}),
+        ),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(user),
+            json!({"message": message, "chat": chat, "text": "before\0after"}),
+        ),
+    ];
+    let record = Arc::new(Store::open(&home).await.unwrap());
+    record
+        .append(AppendRequest::new(Id::new(), "old-nul", drafts))
+        .await
+        .unwrap();
+    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    assert_eq!(
+        projected.shared_state().read().unwrap().messages[0].text,
+        "before\0after"
+    );
+    drop(projected);
+    Arc::try_unwrap(record)
+        .ok()
+        .expect("the projected Store released its record")
+        .close()
+        .await
+        .unwrap();
+
+    let mut connection = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new()
+            .filename(home.db_path())
+            .create_if_missing(false),
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "DELETE FROM meta WHERE key IN \
+         ('projection_seq', 'hot_state_manifest_version', 'max_authority_kind_version')",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    drop(connection);
+
+    let record = Arc::new(Store::open(&home).await.unwrap());
+    let rebuilt = ProjectedStore::open(record.clone()).await.unwrap();
+    assert_eq!(
+        rebuilt.shared_state().read().unwrap().messages[0].text,
+        "before\0after"
+    );
+    drop(rebuilt);
+    Arc::try_unwrap(record)
+        .ok()
+        .expect("the rebuilt Store released its record")
+        .close()
+        .await
+        .unwrap();
 }

@@ -900,9 +900,15 @@ pub async fn execute(
             from,
             thread,
         } => conversation_read(context, account, conversation, from, thread).await,
-        CommandCall::Search(arguments) => read(context.state, |state| {
-            serde_json::to_value(search(state, account.id, &arguments)?).map_err(json_error)
-        }),
+        CommandCall::Search(arguments) => {
+            let result = search(context, account.id, &arguments).await?;
+            Ok(Outcome {
+                committed: None,
+                result: serde_json::to_value(result).map_err(json_error)?,
+                queued: Vec::new(),
+                events: Vec::new(),
+            })
+        }
         CommandCall::MessageSend(arguments) => {
             message_send(
                 context,

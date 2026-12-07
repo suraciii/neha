@@ -80,7 +80,10 @@ pub(crate) async fn append_request(
     _state: crate::state::StateRef<'_>,
     request: AppendRequest,
 ) -> Result<AppendResult, ApiError> {
-    let appended = store.append(request).await.map_err(store_error)?;
+    let appended = store.append(request).await.map_err(|error| match error {
+        crate::store::StoreError::InvalidEvent(message) => ApiError::invalid_argument(message),
+        other => store_error(other),
+    })?;
     Ok(appended)
 }
 

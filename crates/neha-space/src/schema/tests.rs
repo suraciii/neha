@@ -101,6 +101,30 @@ async fn drop_v37_tables(connection: &mut SqliteConnection) {
     }
 }
 
+async fn assert_search_indexes(connection: &mut SqliteConnection) {
+    let event_indexes: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master \
+         WHERE type = 'index' AND name = 'events_kind_seq'",
+    )
+    .fetch_one(&mut *connection)
+    .await
+    .unwrap();
+    assert_eq!(event_indexes, 1);
+    let carrier: String = sqlx::query_scalar(
+        "SELECT sql FROM sqlite_master \
+         WHERE type = 'index' AND name = 'proj_messages_chat_file_seq'",
+    )
+    .fetch_one(&mut *connection)
+    .await
+    .unwrap();
+    assert!(
+        carrier
+            .to_ascii_uppercase()
+            .contains("WHERE FILE_ID IS NOT NULL"),
+        "{carrier}"
+    );
+}
+
 #[tokio::test]
 async fn a_current_legacy_restore_without_event_kind_skips_the_kind_index() {
     let mut connection = connection().await;
@@ -143,6 +167,92 @@ async fn the_event_kind_index_is_created_idempotently() {
     .await
     .unwrap();
     assert_eq!(indexes, 1);
+    assert_search_indexes(&mut connection).await;
+}
+
+#[tokio::test]
+async fn the_message_carrier_index_waits_for_legacy_columns_and_is_idempotent() {
+    let mut connection = connection().await;
+    migrate(&mut connection).await.unwrap();
+    sqlx::query("DROP INDEX proj_messages_chat_file_seq")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("ALTER TABLE proj_messages DROP COLUMN file_id")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+
+    migrate(&mut connection).await.unwrap();
+    let indexes: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master \
+         WHERE type = 'index' AND name = 'proj_messages_chat_file_seq'",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(indexes, 0, "legacy messages have no file_id to index");
+
+    sqlx::query("ALTER TABLE proj_messages ADD COLUMN file_id TEXT")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    migrate(&mut connection).await.unwrap();
+    migrate(&mut connection).await.unwrap();
+    let indexes: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master \
+         WHERE type = 'index' AND name = 'proj_messages_chat_file_seq'",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(indexes, 1);
+    let columns: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM pragma_index_info('proj_messages_chat_file_seq') ORDER BY seqno",
+    )
+    .fetch_all(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(columns, ["chat_id", "file_id", "seq"]);
+    let definition: String = sqlx::query_scalar(
+        "SELECT sql FROM sqlite_master \
+         WHERE type = 'index' AND name = 'proj_messages_chat_file_seq'",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert!(
+        definition
+            .to_ascii_uppercase()
+            .contains("WHERE FILE_ID IS NOT NULL"),
+        "{definition}"
+    );
+
+    sqlx::query("DROP INDEX proj_messages_chat_file_seq")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query(
+        "CREATE INDEX proj_messages_chat_file_seq \
+         ON proj_messages(chat_id, file_id, seq)",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    migrate(&mut connection).await.unwrap();
+    let definition: String = sqlx::query_scalar(
+        "SELECT sql FROM sqlite_master \
+         WHERE type = 'index' AND name = 'proj_messages_chat_file_seq'",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert!(
+        definition
+            .to_ascii_uppercase()
+            .contains("WHERE FILE_ID IS NOT NULL"),
+        "the old full index was not replaced: {definition}"
+    );
 }
 
 #[tokio::test]
@@ -289,6 +399,7 @@ async fn upgrades_a_version_thirty_six_database_with_v37_v38_tables_and_fts() {
     assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
     assert_eq!(min_reader_version(&mut connection).await, 36);
     assert!(table_exists(&mut connection, "proj_messages_fts").await);
+    assert_search_indexes(&mut connection).await;
 }
 
 #[tokio::test]
@@ -340,6 +451,7 @@ async fn opening_a_version_thirty_seven_database_adds_subagent_run_columns() {
 
     assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
     assert_eq!(min_reader_version(&mut connection).await, SCHEMA_VERSION);
+    assert_search_indexes(&mut connection).await;
     for column in [
         "subagent",
         "subagent_title",

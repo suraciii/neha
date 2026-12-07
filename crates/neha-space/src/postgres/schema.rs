@@ -178,6 +178,8 @@ const V38_SCHEMA: &[&str] = &[
 const V37_EVENT_INDEX: &str =
     "CREATE INDEX IF NOT EXISTS events_kind_seq ON events(space_id, kind, seq)";
 
+const V37_SEARCH_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_messages_chat_file_seq ON proj_messages(space_id, chat_id, file_id, seq) WHERE file_id IS NOT NULL";
+
 /// Additive columns applied to an already expanded schema 37 database.
 const V37_RUN_COLUMN_SCHEMA: [(&str, &str); 6] = [
     ("subagent", "TEXT"),
@@ -283,6 +285,7 @@ pub async fn initialize(pool: &PgPool) -> Result<(), SchemaError> {
         sqlx::query(*statement).execute(&mut *transaction).await?;
     }
     ensure_v37_event_index(&mut transaction).await?;
+    ensure_v37_search_index(&mut transaction).await?;
     ensure_v37_entity_index(&mut transaction).await?;
     ensure_v38_schema(&mut transaction).await?;
     for statement in HOST_SCHEMA {
@@ -312,6 +315,7 @@ pub(super) async fn ensure_v37_schema(connection: &mut PgConnection) -> Result<(
             .await?;
     }
     ensure_v37_event_index(connection).await?;
+    ensure_v37_search_index(connection).await?;
     ensure_v37_entity_index(connection).await?;
     Ok(())
 }
@@ -337,6 +341,36 @@ async fn ensure_v37_event_index(connection: &mut PgConnection) -> Result<(), Sch
     .await?;
     if has_kind {
         sqlx::query(V37_EVENT_INDEX)
+            .execute(&mut *connection)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Adds the partial File-carrier index only after a legacy projection has all
+/// of its lookup columns. An earlier full index is replaced on convergence.
+async fn ensure_v37_search_index(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    let columns: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM information_schema.columns \
+         WHERE table_schema = current_schema() AND table_name = 'proj_messages' \
+           AND column_name IN ('chat_id', 'file_id', 'seq')",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if columns == 3 {
+        let definition: Option<String> = sqlx::query_scalar(
+            "SELECT indexdef FROM pg_indexes \
+             WHERE schemaname = current_schema() \
+               AND indexname = 'proj_messages_chat_file_seq'",
+        )
+        .fetch_optional(&mut *connection)
+        .await?;
+        if definition.is_some_and(|sql| !sql.to_ascii_uppercase().contains("FILE_ID IS NOT NULL")) {
+            sqlx::query("DROP INDEX proj_messages_chat_file_seq")
+                .execute(&mut *connection)
+                .await?;
+        }
+        sqlx::query(V37_SEARCH_INDEX)
             .execute(&mut *connection)
             .await?;
     }
@@ -715,12 +749,35 @@ mod tests {
 
     use super::{
         HOST_SCHEMA, SPACE_SCHEMA, SPACE_TABLES, V37_ENTITY_INDEX, V37_EVENT_INDEX, V37_SCHEMA,
-        V38_SCHEMA,
+        V37_SEARCH_INDEX, V38_SCHEMA,
     };
     use crate::schema::{
-        V37_EVENT_INDEX as SQLITE_V37_EVENT_INDEX, V37_TABLES, V38_TABLES,
-        VERSION_THIRTY_EIGHT_STATEMENTS, VERSION_THIRTY_SEVEN_STATEMENTS,
+        V37_EVENT_INDEX as SQLITE_V37_EVENT_INDEX, V37_SEARCH_INDEX as SQLITE_V37_SEARCH_INDEX,
+        V37_TABLES, V38_TABLES, VERSION_THIRTY_EIGHT_STATEMENTS, VERSION_THIRTY_SEVEN_STATEMENTS,
     };
+
+    async fn assert_search_indexes(connection: &mut sqlx::postgres::PgConnection) {
+        let event_indexes: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pg_indexes \
+             WHERE schemaname = current_schema() AND indexname = 'events_kind_seq'",
+        )
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+        assert_eq!(event_indexes, 1);
+        let carrier: String = sqlx::query_scalar(
+            "SELECT indexdef FROM pg_indexes \
+             WHERE schemaname = current_schema() \
+               AND indexname = 'proj_messages_chat_file_seq'",
+        )
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+        assert!(
+            carrier.to_ascii_uppercase().contains("FILE_ID IS NOT NULL"),
+            "{carrier}"
+        );
+    }
 
     #[test]
     fn every_space_table_is_selected_for_security_and_starts_with_space_id() {
@@ -920,10 +977,12 @@ mod tests {
             .iter()
             .filter_map(|statement| index_shape(statement))
             .chain(std::iter::once(SQLITE_V37_EVENT_INDEX).filter_map(index_shape))
+            .chain(std::iter::once(SQLITE_V37_SEARCH_INDEX).filter_map(index_shape))
             .collect::<Vec<_>>();
         let postgres_indexes = V37_SCHEMA
             .iter()
             .chain(std::iter::once(&V37_EVENT_INDEX))
+            .chain(std::iter::once(&V37_SEARCH_INDEX))
             .chain(std::iter::once(&V37_ENTITY_INDEX))
             .filter_map(|statement| index_shape(statement))
             .filter(|index| {
@@ -937,6 +996,7 @@ mod tests {
         let prefix_indexes = V37_SCHEMA
             .iter()
             .chain(std::iter::once(&V37_EVENT_INDEX))
+            .chain(std::iter::once(&V37_SEARCH_INDEX))
             .chain(std::iter::once(&V37_ENTITY_INDEX))
             .filter_map(|statement| index_shape(statement))
             .filter(|index| {
@@ -960,6 +1020,7 @@ mod tests {
         for statement in V37_SCHEMA
             .iter()
             .chain(std::iter::once(&V37_EVENT_INDEX))
+            .chain(std::iter::once(&V37_SEARCH_INDEX))
             .chain(std::iter::once(&V37_ENTITY_INDEX))
             .filter(|statement| statement.starts_with("CREATE INDEX"))
         {
@@ -1038,6 +1099,100 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn postgres_message_carrier_index_waits_for_legacy_columns_and_is_idempotent() {
+        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+            return;
+        };
+        use sqlx::Connection as _;
+
+        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+        let mut connection = admin.acquire().await.unwrap();
+        let mut transaction = connection.begin().await.unwrap();
+        sqlx::query("DROP INDEX IF EXISTS proj_messages_chat_file_seq")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        sqlx::query("ALTER TABLE proj_messages DROP COLUMN file_id")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+
+        super::ensure_v37_schema(&mut transaction).await.unwrap();
+        let indexes: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pg_indexes \
+             WHERE schemaname = current_schema() \
+               AND indexname = 'proj_messages_chat_file_seq'",
+        )
+        .fetch_one(&mut *transaction)
+        .await
+        .unwrap();
+        assert_eq!(indexes, 0, "legacy messages have no file_id to index");
+
+        sqlx::query("ALTER TABLE proj_messages ADD COLUMN file_id TEXT")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        super::ensure_v37_schema(&mut transaction).await.unwrap();
+        super::ensure_v37_schema(&mut transaction).await.unwrap();
+        let indexes: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pg_indexes \
+             WHERE schemaname = current_schema() \
+               AND indexname = 'proj_messages_chat_file_seq'",
+        )
+        .fetch_one(&mut *transaction)
+        .await
+        .unwrap();
+        assert_eq!(indexes, 1);
+        let definition: String = sqlx::query_scalar(
+            "SELECT indexdef FROM pg_indexes \
+             WHERE schemaname = current_schema() \
+               AND indexname = 'proj_messages_chat_file_seq'",
+        )
+        .fetch_one(&mut *transaction)
+        .await
+        .unwrap();
+        assert!(
+            definition
+                .to_ascii_uppercase()
+                .contains("FILE_ID IS NOT NULL"),
+            "{definition}"
+        );
+
+        sqlx::query("DROP INDEX proj_messages_chat_file_seq")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE INDEX proj_messages_chat_file_seq \
+             ON proj_messages(space_id, chat_id, file_id, seq)",
+        )
+        .execute(&mut *transaction)
+        .await
+        .unwrap();
+        super::ensure_v37_schema(&mut transaction).await.unwrap();
+        let definition: String = sqlx::query_scalar(
+            "SELECT indexdef FROM pg_indexes \
+             WHERE schemaname = current_schema() \
+               AND indexname = 'proj_messages_chat_file_seq'",
+        )
+        .fetch_one(&mut *transaction)
+        .await
+        .unwrap();
+        assert!(
+            definition
+                .to_ascii_uppercase()
+                .contains("FILE_ID IS NOT NULL"),
+            "the old full index was not replaced: {definition}"
+        );
+        transaction.commit().await.unwrap();
+        drop(connection);
+        pool.close().await;
+    }
+
+    #[tokio::test]
     async fn postgres_v37_with_missing_expanded_objects_requires_expand() {
         let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
             return;
@@ -1047,6 +1202,7 @@ mod tests {
             .await
             .unwrap();
         let mut connection = admin.acquire().await.unwrap();
+        assert_search_indexes(&mut connection).await;
         sqlx::query("UPDATE neha_schema SET version = 37, min_reader_version = 37")
             .execute(&mut *connection)
             .await
@@ -1124,6 +1280,7 @@ mod tests {
         drop(connection);
         super::initialize(&admin).await.unwrap();
         let mut connection = admin.acquire().await.unwrap();
+        assert_search_indexes(&mut connection).await;
         let count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM information_schema.columns              WHERE table_schema = current_schema() AND table_name = 'proj_runs'              AND column_name = ANY($1)",
         )
