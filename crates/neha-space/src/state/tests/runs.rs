@@ -1780,23 +1780,22 @@ fn a_run_that_stands_aside_waits_and_resumes_from_the_record() {
         view.waiting.as_ref().and_then(|wait| wait.answer),
         Some(neha::record::TakeoverAnswer::NotNow)
     );
-    state
-        .apply(&acted_event(
-            EventKind::RunResumed,
-            Author::Bot(bot),
-            owner,
-            serde_json::json!({
-                "run": run,
-                "reason": "takeover_declined",
-                "instruction": TAKEOVER_DECLINED_NOTE,
-            }),
-            12,
-        ))
-        .unwrap();
+    let resumed = acted_event(
+        EventKind::RunResumed,
+        Author::Bot(bot),
+        owner,
+        serde_json::json!({
+            "run": run,
+            "reason": "takeover_declined",
+            "instruction": TAKEOVER_DECLINED_NOTE,
+        }),
+        12,
+    );
+    state.apply(&resumed).unwrap();
     assert!(state.runs[&run].waiting.is_none());
     // The committed RunResumed replaces the Hot note, so this process may
     // consume the new sentence once.
-    runtime.consumed_resume_notes.clear();
+    runtime.observe_events(&[resumed]);
     assert_eq!(
         runtime.take_resume_note(&state, run),
         Some(TAKEOVER_DECLINED_NOTE.to_owned())

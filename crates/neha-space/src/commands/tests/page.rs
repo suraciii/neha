@@ -59,18 +59,21 @@ async fn a_bot_page_save_writes_versions_and_one_card() {
             ))
             .unwrap();
     }
+    let run = space.queue_run_for_test(bot, chat, owner);
     let token = crate::state::BotToken {
         subagent: None,
         bot,
         chat,
-        run: Id::new(),
+        run,
         acting: owner,
         expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
     };
+    space.issue_bot_token_for_test(token.clone());
     let command = Id::new();
     let first = super::super::bot_page_save(
         &space.store,
         &space.state,
+        &space.runtime,
         &space.blobs,
         &token,
         super::super::PageSave {
@@ -96,6 +99,7 @@ async fn a_bot_page_save_writes_versions_and_one_card() {
     let retried = super::super::bot_page_save(
         &space.store,
         &space.state,
+        &space.runtime,
         &space.blobs,
         &token,
         super::super::PageSave {
@@ -113,6 +117,7 @@ async fn a_bot_page_save_writes_versions_and_one_card() {
     let updated = super::super::bot_page_save(
         &space.store,
         &space.state,
+        &space.runtime,
         &space.blobs,
         &token,
         super::super::PageSave {
@@ -290,17 +295,20 @@ async fn a_read_only_page_rejects_bot_saves_and_replay() {
             ))
             .unwrap();
     }
+    let run = space.queue_run_for_test(bot, chat, page_owner);
     let token = crate::state::BotToken {
         subagent: None,
         bot,
         chat,
-        run: Id::new(),
+        run,
         acting: page_owner,
         expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
     };
+    space.issue_bot_token_for_test(token.clone());
     let error = match super::super::bot_page_save(
         &space.store,
         &space.state,
+        &space.runtime,
         &space.blobs,
         &token,
         super::super::PageSave {

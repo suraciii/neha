@@ -1052,6 +1052,70 @@ async fn a_bot_page_save_posts_a_card_and_serves_current_html() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_run_cannot_save_a_page_after_the_bearer_check() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (bot, chat, _computer) = create_bot(&mut socket).await;
+    let acting = {
+        let state = running.test_fields().state.lock().unwrap();
+        state.bots[&bot].owner
+    };
+    let run = running.record_active_run_for_test(bot, chat, acting).await;
+    let token = running.issue_bot_token_for_test(neha_space::state::BotToken {
+        subagent: None,
+        bot,
+        chat,
+        run,
+        acting,
+        expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+    });
+    let page_command = Id::new();
+    let (reached, release) =
+        neha_space::commands::test_support::pause_bot_page_save_for_test(page_command);
+    let url = running.url();
+    let request = tokio::spawn(async move {
+        reqwest::Client::new()
+            .post(format!("{url}/api/bot/pages"))
+            .query(&[
+                ("command", page_command.to_string()),
+                ("title", "Too late".to_owned()),
+            ])
+            .bearer_auth(token)
+            .body("<h1>Too late</h1>")
+            .send()
+            .await
+            .unwrap()
+    });
+
+    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the Page save passed bearer auth and waited before its Hot re-check");
+    command(&mut socket, Id::new(), CommandCall::RunStop { run }).await;
+    release.notify_one();
+    let refused = request.await.unwrap();
+    assert_eq!(refused.status(), reqwest::StatusCode::FORBIDDEN);
+
+    let events = running
+        .test_fields()
+        .store
+        .events_from(Seq::ZERO, 100_000)
+        .await
+        .unwrap()
+        .events;
+    assert!(
+        !events.iter().any(|event| {
+            event.command == Some(page_command)
+                && matches!(event.kind, EventKind::PageCreated | EventKind::PageSaved)
+        }),
+        "a RunFinished during the library/admit wait records no Page"
+    );
+    assert!(running.test_fields().state.lock().unwrap().pages.is_empty());
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_bot_file_message_names_the_run_that_sent_it() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;

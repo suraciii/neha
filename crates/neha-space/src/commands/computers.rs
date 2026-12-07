@@ -275,17 +275,7 @@ fn new_hosted(
 ) -> Result<ComputerView, ApiError> {
     let computer = Id::new();
     let worker_backed = context.worker.is_some();
-    let workspace = if worker_backed {
-        PathBuf::from(crate::workers::workspace_path(
-            context.auth_mode.space_id(),
-            computer,
-        ))
-    } else {
-        context
-            .local
-            .ok_or_else(|| ApiError::internal("this Space has no local sandbox root"))?
-            .workspace_dir(computer)
-    };
+    let workspace = derived_hosted_workspace(context, computer)?;
     if !worker_backed && let Err(error) = std::fs::create_dir_all(&workspace) {
         return Err(ApiError::internal(format!(
             "cannot create the Computer workspace: {error}"
@@ -320,6 +310,12 @@ fn new_hosted(
             )));
         }
     }
+
+    context
+        .runtime
+        .lock()
+        .map_err(|_| ApiError::internal("runtime state lock"))?
+        .insert_hosted_workspace(computer, workspace.clone());
 
     Ok(ComputerView {
         id: computer,
@@ -465,7 +461,16 @@ pub(super) fn ensure_space_computer(
             .values()
             .find(|view| view.owner == account.id && view.space)
         {
-            return Ok((view.clone(), None));
+            let mut view = view.clone();
+            if view.kind == "hosted" {
+                // Hot workspace is only the N-1 recorded value, not an
+                // authority. Keep the startup-derived runtime root, or heal a
+                // missing entry from the same deployment rules.
+                view.workspace = hosted_workspace(context, view.id)?
+                    .to_string_lossy()
+                    .into_owned();
+            }
+            return Ok((view, None));
         }
     }
     let view = new_hosted(
@@ -477,6 +482,41 @@ pub(super) fn ensure_space_computer(
     )?;
     let draft = computer_created(account.id, &view);
     Ok((view, Some(draft)))
+}
+
+/// Derives a Hosted Workspace from the current deployment, never from Hot.
+fn derived_hosted_workspace(
+    context: &CommandContext<'_>,
+    computer: Id,
+) -> Result<PathBuf, ApiError> {
+    if context.worker.is_some() {
+        Ok(PathBuf::from(crate::workers::workspace_path(
+            context.auth_mode.space_id(),
+            computer,
+        )))
+    } else {
+        Ok(context
+            .local
+            .ok_or_else(|| ApiError::internal("this Space has no local sandbox root"))?
+            .workspace_dir(computer))
+    }
+}
+
+/// Returns the authoritative runtime root, healing a missing entry safely.
+pub(super) fn hosted_workspace(
+    context: &CommandContext<'_>,
+    computer: Id,
+) -> Result<PathBuf, ApiError> {
+    let mut runtime = context
+        .runtime
+        .lock()
+        .map_err(|_| ApiError::internal("runtime state lock"))?;
+    if let Some(workspace) = runtime.hosted_workspace(computer) {
+        return Ok(workspace.clone());
+    }
+    let workspace = derived_hosted_workspace(context, computer)?;
+    runtime.insert_hosted_workspace(computer, workspace.clone());
+    Ok(workspace)
 }
 
 /// Creates a Hosted Computer the owner names.
@@ -546,10 +586,6 @@ pub(super) async fn computer_create(
             .await?
             .ok_or_else(|| ApiError::not_found("no such Computer"));
     }
-    if let Ok(mut runtime) = context.runtime.lock() {
-        runtime.insert_hosted_workspace(view.id, workspace);
-    }
-
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
         result,
@@ -822,16 +858,8 @@ pub(super) async fn computer_reset(
         // the Space's own data.
         let workspace = if let Some(workspace) = runtime.hosted_workspace(computer) {
             workspace.clone()
-        } else if context.worker.is_some() {
-            PathBuf::from(crate::workers::workspace_path(
-                context.auth_mode.space_id(),
-                computer,
-            ))
         } else {
-            context
-                .local
-                .ok_or_else(|| ApiError::internal("this Space has no local sandbox root"))?
-                .workspace_dir(computer)
+            derived_hosted_workspace(context, computer)?
         };
         runtime.begin_reset(computer);
         (workspace, bots)
@@ -1693,25 +1721,7 @@ async fn computer_delete_with_space(
                 ApiError::unavailable(format!("the Desktop could not be deleted: {error}"))
             })?;
     }
-    let workspace = {
-        let runtime = context
-            .runtime
-            .lock()
-            .map_err(|_| ApiError::internal("runtime state lock"))?;
-        if let Some(workspace) = runtime.hosted_workspace(computer) {
-            workspace.clone()
-        } else if context.worker.is_some() {
-            PathBuf::from(crate::workers::workspace_path(
-                context.auth_mode.space_id(),
-                computer,
-            ))
-        } else {
-            context
-                .local
-                .ok_or_else(|| ApiError::internal("this Space has no local sandbox root"))?
-                .workspace_dir(computer)
-        }
-    };
+    let workspace = hosted_workspace(context, computer)?;
     if context.worker.is_none() && remove_workspace_first {
         remove_computer_workspace(&workspace).map_err(|error| {
             ApiError::internal(format!(
@@ -1852,16 +1862,17 @@ pub(super) fn viewed_computer(
     worker: Option<&WorkerRuntime>,
 ) -> ComputerView {
     let mut computer = computer.clone();
-    if computer.kind == "hosted"
-        && let Some(workspace) = runtime
+    if computer.kind == "hosted" {
+        // N-1 and older records may name an absolute Hosted path. Hot keeps
+        // that recorded value for replay compatibility, but this process's
+        // derived root is the only path commands and clients may use. A
+        // missing or locked runtime fails closed rather than trusting Hot.
+        computer.workspace = runtime
             .lock()
             .ok()
             .and_then(|runtime| runtime.hosted_workspace(computer.id).cloned())
-    {
-        // N-1 and older records may name an absolute Hosted path. Hot keeps
-        // that recorded value for replay compatibility, but this process's
-        // derived root is the only path commands and clients may use.
-        computer.workspace = workspace.to_string_lossy().into_owned();
+            .map(|workspace| workspace.to_string_lossy().into_owned())
+            .unwrap_or_default();
     }
     // A process-local Hosted Computer is online whenever the Space is; a
     // worker-backed one is online only while its channel is up.
@@ -1980,6 +1991,12 @@ mod tests {
         assert_eq!(
             viewed_computer(&local, &runtime, &links, None).workspace,
             "/machine/workspace"
+        );
+        runtime.lock().unwrap().remove_hosted_workspace(hosted.id);
+        assert_eq!(
+            viewed_computer(&hosted, &runtime, &links, None).workspace,
+            "",
+            "a missing hosted root fails closed instead of trusting Hot"
         );
     }
 }

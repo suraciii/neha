@@ -966,6 +966,119 @@ pub mod test_support {
         pub presence: &'a crate::presence::Presence,
     }
 
+    /// Adds one active queued Run to Hot state without waking a pump.
+    pub fn queue_run_for_test(
+        server: &SpaceServer,
+        bot: neha::id::Id,
+        chat: neha::id::Id,
+        acting: neha::id::Id,
+    ) -> neha::id::Id {
+        queue_run_for_test_with_subagent(server, bot, chat, acting, None)
+    }
+
+    /// Adds one active Subagent Run to Hot state without waking a pump.
+    pub fn queue_run_for_test_with_subagent(
+        server: &SpaceServer,
+        bot: neha::id::Id,
+        chat: neha::id::Id,
+        acting: neha::id::Id,
+        subagent: Option<neha::id::Id>,
+    ) -> neha::id::Id {
+        let run = neha::id::Id::new();
+        let event = neha::record::Event {
+            seq: neha::seq::Seq::from_i64(1).unwrap(),
+            kind: neha::record::EventKind::RunQueued,
+            version: neha::record::KIND_VERSION,
+            at: neha::time::Timestamp::from_microseconds(0).unwrap(),
+            author: neha::record::Author::Bot(bot),
+            acting: Some(acting),
+            command: Some(neha::id::Id::new()),
+            data: serde_json::json!({
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "command": neha::id::Id::new(),
+                "message": neha::id::Id::new(),
+                "subagent": subagent,
+                "settles_command": false,
+            }),
+        };
+        crate::state::apply_event::<crate::state::State>(
+            &mut server.state.lock().expect("state lock"),
+            &event,
+        )
+        .expect("the test Run is valid");
+        run
+    }
+
+    /// Marks one test Run started so a real stop command can end it.
+    pub fn start_run_for_test(
+        server: &SpaceServer,
+        run: neha::id::Id,
+        bot: neha::id::Id,
+        chat: neha::id::Id,
+        acting: neha::id::Id,
+    ) {
+        let event = neha::record::Event {
+            seq: neha::seq::Seq::from_i64(2).unwrap(),
+            kind: neha::record::EventKind::RunStarted,
+            version: neha::record::KIND_VERSION,
+            at: neha::time::Timestamp::from_microseconds(0).unwrap(),
+            author: neha::record::Author::Bot(bot),
+            acting: Some(acting),
+            command: Some(neha::id::Id::new()),
+            data: serde_json::json!({
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "command": neha::id::Id::new(),
+                "message": neha::id::Id::new(),
+            }),
+        };
+        crate::state::apply_event::<crate::state::State>(
+            &mut server.state.lock().expect("state lock"),
+            &event,
+        )
+        .expect("the test Run is queued");
+    }
+
+    /// Records one active Run through the production append path.
+    pub async fn record_active_run_for_test(
+        server: &SpaceServer,
+        bot: neha::id::Id,
+        chat: neha::id::Id,
+        acting: neha::id::Id,
+    ) -> neha::id::Id {
+        let run = neha::id::Id::new();
+        for kind in [
+            neha::record::EventKind::RunQueued,
+            neha::record::EventKind::RunStarted,
+        ] {
+            let mut data = serde_json::json!({
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "command": neha::id::Id::new(),
+                "message": neha::id::Id::new(),
+            });
+            if kind == neha::record::EventKind::RunQueued {
+                data["settles_command"] = serde_json::json!(false);
+            }
+            let draft = neha::record::EventDraft::new(kind, neha::record::Author::Bot(bot), data)
+                .acting(acting);
+            server
+                .store
+                .append(crate::store::AppendRequest::new(
+                    neha::id::Id::new(),
+                    format!("test-run:{run}:{kind:?}"),
+                    vec![draft],
+                ))
+                .await
+                .expect("the active test Run is recorded");
+        }
+        run
+    }
+
     impl Running {
         /// Issues a process-local Bot token for an integration test.
         pub fn issue_bot_token_for_test(&self, binding: crate::state::BotToken) -> String {
@@ -1015,30 +1128,28 @@ pub mod test_support {
             acting: neha::id::Id,
             subagent: Option<neha::id::Id>,
         ) -> neha::id::Id {
-            let run = neha::id::Id::new();
-            let event = neha::record::Event {
-                seq: neha::seq::Seq::from_i64(1).unwrap(),
-                kind: neha::record::EventKind::RunQueued,
-                version: neha::record::KIND_VERSION,
-                at: neha::time::Timestamp::from_microseconds(0).unwrap(),
-                author: neha::record::Author::Bot(bot),
-                acting: Some(acting),
-                command: Some(neha::id::Id::new()),
-                data: serde_json::json!({
-                    "run": run,
-                    "chat": chat,
-                    "bot": bot,
-                    "command": neha::id::Id::new(),
-                    "message": neha::id::Id::new(),
-                    "subagent": subagent,
-                }),
-            };
-            crate::state::apply_event::<crate::state::State>(
-                &mut self.server.state.lock().expect("state lock"),
-                &event,
-            )
-            .expect("the test Run is valid");
-            run
+            queue_run_for_test_with_subagent(&self.server, bot, chat, acting, subagent)
+        }
+
+        /// Marks one test Run started so a real stop command can end it.
+        pub fn start_run_for_test(
+            &self,
+            run: neha::id::Id,
+            bot: neha::id::Id,
+            chat: neha::id::Id,
+            acting: neha::id::Id,
+        ) {
+            start_run_for_test(&self.server, run, bot, chat, acting)
+        }
+
+        /// Records one active Run through the production append path.
+        pub async fn record_active_run_for_test(
+            &self,
+            bot: neha::id::Id,
+            chat: neha::id::Id,
+            acting: neha::id::Id,
+        ) -> neha::id::Id {
+            record_active_run_for_test(&self.server, bot, chat, acting).await
         }
 
         /// Ends one test Run in Hot state without waking a pump.

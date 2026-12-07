@@ -526,7 +526,10 @@ impl Fixture {
                 json!({}),
             )
             .await;
-        assert_eq!(entered.status(), StatusCode::OK);
+        if entered.status() != StatusCode::OK {
+            let body = entered.text().await.unwrap_or_default();
+            panic!("enter Space failed: {body}");
+        }
         let entered = entered
             .json::<serde_json::Value>()
             .await
@@ -1628,6 +1631,13 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
                 .await
         );
         server.push.fail_account_cleanup_for_test();
+        let run = crate::server::test_support::record_active_run_for_test(
+            server,
+            bot_id,
+            chat_id,
+            member_local.id,
+        )
+        .await;
         let bot_token = server
             .runtime
             .lock()
@@ -1636,10 +1646,41 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
                 subagent: None,
                 bot: bot_id,
                 chat: chat_id,
-                run: Id::new(),
+                run,
                 acting: member_local.id,
                 expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
             });
+        assert!(
+            server
+                .runtime
+                .lock()
+                .unwrap()
+                .bot_tokens
+                .values()
+                .any(|token| token.run == run),
+            "the active Run token exists before departure cleanup"
+        );
+        let bot_request = || {
+            fixture
+                .client
+                .post(format!("{}/api/bot/messages", fixture.base))
+                .header(reqwest::header::HOST, &space_host)
+                .header(reqwest::header::ORIGIN, format!("https://{space_host}"))
+                .header(
+                    reqwest::header::AUTHORIZATION,
+                    format!("Bearer {bot_token}"),
+                )
+                .json(&json!({"chat": chat_id, "text": "must not send"}))
+        };
+        let authenticated = bot_request()
+            .send()
+            .await
+            .expect("the active Bot token before cleanup");
+        assert_ne!(
+            authenticated.status(),
+            StatusCode::UNAUTHORIZED,
+            "the token authenticates before the Run and Bot are removed"
+        );
         let mut socket = authenticated_space_socket(&fixture, &space_host, &space_cookie).await;
 
         let left = if owner_removes {
@@ -1713,16 +1754,17 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
                 .has_account_subscription_for_test(member_local.id)
                 .await
         );
-        let refused_bot = fixture
-            .client
-            .post(format!("{}/api/bot/messages", fixture.base))
-            .header(reqwest::header::HOST, &space_host)
-            .header(reqwest::header::ORIGIN, format!("https://{space_host}"))
-            .header(
-                reqwest::header::AUTHORIZATION,
-                format!("Bearer {bot_token}"),
-            )
-            .json(&json!({"chat": chat_id, "text": "must not send"}))
+        assert!(
+            !server
+                .runtime
+                .lock()
+                .unwrap()
+                .bot_tokens
+                .values()
+                .any(|token| token.run == run),
+            "the commit observer purges the departed Run token"
+        );
+        let refused_bot = bot_request()
             .send()
             .await
             .expect("the departed Member's Bot token");

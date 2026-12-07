@@ -481,6 +481,7 @@ pub(super) async fn bot_page_create(
     let outcome = commands::bot_page_save(
         &server.store,
         &server.state,
+        &server.runtime,
         &server.blobs,
         &token,
         commands::PageSave {
@@ -516,6 +517,7 @@ pub(super) async fn bot_page_save(
     let outcome = commands::bot_page_save(
         &server.store,
         &server.state,
+        &server.runtime,
         &server.blobs,
         &token,
         commands::PageSave {

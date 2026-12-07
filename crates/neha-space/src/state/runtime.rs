@@ -13,7 +13,7 @@ use std::time::Instant;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use neha::id::Id;
-use neha::record::{Event, EventData, RunStatus};
+use neha::record::{Event, EventData, EventKind};
 use rand::RngExt as _;
 
 use super::{BOT_TOKEN_TTL, BotToken, State};
@@ -82,21 +82,27 @@ impl RuntimeEphemeralState {
     /// The Hot check and the mint cannot be one atomic operation with a stop
     /// commit: they own different locks. A stop that lands between them is still
     /// safe because every token use repeats the Hot check before acting.
+    ///
+    /// This check observes Hot only after the projection apply. The existing
+    /// COMMIT-to-apply window is not fenced here; strict commit fencing belongs
+    /// to the separate p0-fence work.
     pub(crate) fn issue_run_token(&mut self, state: &State, binding: BotToken) -> Option<String> {
-        if !state.bots.contains_key(&binding.bot)
-            || !state.runs.get(&binding.run).is_some_and(|run| {
-                matches!(
-                    run.status,
-                    RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
-                ) && run.bot == binding.bot
-                    && run.chat == binding.chat
-                    && run.acting == binding.acting
-                    && run.subagent == binding.subagent
-            })
-        {
+        if !Self::hot_binding_is_live(state, &binding) {
             return None;
         }
         Some(self.issue_bot_token(binding))
+    }
+
+    /// Checks the Hot Bot/Run binding without scanning the token table.
+    fn hot_binding_is_live(state: &State, token: &BotToken) -> bool {
+        state.bots.contains_key(&token.bot)
+            && state.run_accepts_actions(token.run)
+            && state.runs.get(&token.run).is_some_and(|run| {
+                run.bot == token.bot
+                    && run.chat == token.chat
+                    && run.acting == token.acting
+                    && run.subagent == token.subagent
+            })
     }
 
     /// Returns a token binding after checking its lifetime and Hot authority.
@@ -110,7 +116,7 @@ impl RuntimeEphemeralState {
             self.bot_tokens.remove(token);
             return None;
         }
-        if !self.token_is_live(state, &self.bot_tokens[token]) {
+        if !Self::hot_binding_is_live(state, &self.bot_tokens[token]) {
             self.bot_tokens.remove(token);
             return None;
         }
@@ -124,24 +130,16 @@ impl RuntimeEphemeralState {
 
     /// Returns whether a token still names an active Bot and Run in Hot state.
     pub(crate) fn token_is_live(&self, state: &State, token: &BotToken) -> bool {
+        let now = Instant::now();
         let live = self.bot_tokens.values().any(|live| {
             live.bot == token.bot
                 && live.chat == token.chat
                 && live.run == token.run
                 && live.acting == token.acting
                 && live.subagent == token.subagent
-                && live.expires > Instant::now()
+                && live.expires > now
         });
-        live && state.bots.contains_key(&token.bot)
-            && state.runs.get(&token.run).is_some_and(|run| {
-                matches!(
-                    run.status,
-                    RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
-                ) && run.bot == token.bot
-                    && run.chat == token.chat
-                    && run.acting == token.acting
-                    && run.subagent == token.subagent
-            })
+        live && Self::hot_binding_is_live(state, token)
     }
 
     /// Returns one Hot resume note once per process.
@@ -162,21 +160,24 @@ impl RuntimeEphemeralState {
     /// Applies the process-local consequences of committed record events.
     pub(crate) fn observe_events(&mut self, events: &[Event]) {
         for event in events {
-            let Ok(data) = event.kind.decode(&event.data) else {
-                continue;
-            };
-            match data {
-                EventData::BotDeleted(data) => {
-                    self.bot_tokens.retain(|_, token| token.bot != data.bot);
+            match event.kind {
+                EventKind::BotDeleted => {
+                    if let Ok(EventData::BotDeleted(data)) = event.kind.decode(&event.data) {
+                        self.bot_tokens.retain(|_, token| token.bot != data.bot);
+                    }
                 }
-                EventData::RunFinished(data) => {
-                    self.bot_tokens.retain(|_, token| token.run != data.run);
-                    self.consumed_resume_notes.remove(&data.run);
+                EventKind::RunFinished => {
+                    if let Ok(EventData::RunFinished(data)) = event.kind.decode(&event.data) {
+                        self.bot_tokens.retain(|_, token| token.run != data.run);
+                        self.consumed_resume_notes.remove(&data.run);
+                    }
                 }
-                EventData::RunResumed(data) => {
-                    // A later wait/resume replaces the Hot note, so this
-                    // process may consume the new sentence once.
-                    self.consumed_resume_notes.remove(&data.run);
+                EventKind::RunResumed => {
+                    if let Ok(EventData::RunResumed(data)) = event.kind.decode(&event.data) {
+                        // A later wait/resume replaces the Hot note, so this
+                        // process may consume the new sentence once.
+                        self.consumed_resume_notes.remove(&data.run);
+                    }
                 }
                 _ => {}
             }

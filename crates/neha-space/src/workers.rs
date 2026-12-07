@@ -1447,7 +1447,8 @@ mod tests {
 
     use super::{
         ResetError, ResetPoll, ResetTracking, SupervisorClient, WorkerConfig, WorkerPhase,
-        WorkerRuntime, active_computers, build_http_client, stop_space_workers, workspace_path,
+        WorkerRuntime, active_computers, build_http_client, snapshot, stop_space_workers,
+        workspace_path,
     };
     use crate::screens::Screens;
     use crate::state::SharedRuntime;
@@ -2656,5 +2657,42 @@ mod tests {
             !active_computers(&state, &screens).contains(&computer),
             "after the grace the Computer has no demand left"
         );
+    }
+
+    #[tokio::test]
+    async fn worker_snapshot_uses_the_runtime_hosted_workspace_root() {
+        let directory = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open(directory.path()).unwrap();
+        let server = Arc::new(crate::server::SpaceServer::open(home).await.unwrap());
+        let computer = Id::new();
+        server.state.lock().unwrap().computers.insert(
+            computer,
+            serde_json::from_value(json!({
+                "id": computer,
+                "owner": Id::new(),
+                "kind": "hosted",
+                "online": false,
+                "workspace": "/old/snapshot/workspace",
+                "name": "Old Desktop",
+                "sharing": "exclusive",
+                "space": false,
+            }))
+            .unwrap(),
+        );
+        let workspace = std::path::PathBuf::from(format!("workspaces/{computer}"));
+        server
+            .runtime
+            .lock()
+            .unwrap()
+            .insert_hosted_workspace(computer, workspace.clone());
+
+        let (computers, _) = snapshot(&server);
+
+        assert_eq!(
+            computers,
+            vec![(computer, workspace.to_string_lossy().into_owned())]
+        );
+        server.store.drain().await;
+        server.store.checkpoint().await.unwrap();
     }
 }

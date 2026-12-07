@@ -1555,15 +1555,48 @@ pub struct PageSave {
     pub command: Id,
 }
 
+#[cfg(any(test, feature = "test-support"))]
+type PageSavePause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+#[cfg(any(test, feature = "test-support"))]
+static PAGE_SAVE_PAUSES: Mutex<Option<HashMap<Id, PageSavePause>>> = Mutex::new(None);
+
+/// Pauses one Page save after its bearer check and before its Hot re-check.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn pause_bot_page_save_for_test(command: Id) -> PageSavePause {
+    let pause = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    PAGE_SAVE_PAUSES
+        .lock()
+        .expect("Page save pauses")
+        .get_or_insert_with(HashMap::new)
+        .insert(command, pause.clone());
+    pause
+}
+
+#[cfg(any(test, feature = "test-support"))]
+async fn pause_bot_page_save_before_live_check(command: Id) {
+    let pause = PAGE_SAVE_PAUSES
+        .lock()
+        .ok()
+        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&command)));
+    if let Some((reached, release)) = pause {
+        reached.notify_one();
+        release.notified().await;
+    }
+}
+
 /// Saves a Page version and, on creation, posts the Page Card.
 ///
 /// The library lock is held by the caller across this read, the append, and
 /// the projection, so two saves cannot claim one version number. The blob is
 /// written before the record names it; an append that fails leaves only an
 /// unreferenced, content-addressed blob.
-pub async fn bot_page_save(
+pub(crate) async fn bot_page_save(
     store: &ProjectedStore,
     state: &Mutex<State>,
+    runtime: &SharedRuntime,
     blobs: &Blobs,
     token: &crate::state::BotToken,
     save: PageSave,
@@ -1709,6 +1742,12 @@ pub async fn bot_page_save(
         "bot": token.bot,
         "chat": token.chat,
     });
+    #[cfg(any(test, feature = "test-support"))]
+    pause_bot_page_save_before_live_check(save.command).await;
+    // The bearer check happened before the caller's library/admit waits.
+    // Re-check after those waits so a RunFinished that landed meanwhile cannot
+    // record a Page under a stale token.
+    ensure_bot_token_live(state, runtime, token)?;
     let appended = append(
         store,
         state,
@@ -2789,6 +2828,16 @@ pub mod test_support {
     use crate::server::ApiError;
     use crate::state::ActionView;
     use crate::store::Store;
+
+    /// Pauses one Page save between bearer auth and the Hot token re-check.
+    pub fn pause_bot_page_save_for_test(
+        command: Id,
+    ) -> (
+        std::sync::Arc<tokio::sync::Notify>,
+        std::sync::Arc<tokio::sync::Notify>,
+    ) {
+        super::pause_bot_page_save_for_test(command)
+    }
 
     /// Applies test fixture events through the same projection as a command.
     pub async fn append(

@@ -223,6 +223,36 @@ impl TestSpace {
         }
     }
 
+    /// Adds one active queued Run to Hot state without waking a pump.
+    pub(super) fn queue_run_for_test(&self, bot: Id, chat: Id, acting: Id) -> Id {
+        let run = Id::new();
+        let event = Event {
+            seq: Seq::from_i64(1).unwrap(),
+            kind: neha::record::EventKind::RunQueued,
+            version: neha::record::KIND_VERSION,
+            at: neha::time::Timestamp::from_microseconds(0).unwrap(),
+            author: neha::record::Author::Bot(bot),
+            acting: Some(acting),
+            command: Some(Id::new()),
+            data: serde_json::json!({
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "command": Id::new(),
+                "message": Id::new(),
+                "settles_command": false,
+            }),
+        };
+        crate::state::apply_event::<State>(&mut self.state.lock().unwrap(), &event)
+            .expect("the test Run is valid");
+        run
+    }
+
+    /// Issues one process-local Bot token for a command test.
+    pub(super) fn issue_bot_token_for_test(&self, binding: crate::state::BotToken) -> String {
+        self.runtime.lock().unwrap().issue_bot_token(binding)
+    }
+
     /// Records the installation of one package and projects it.
     pub(super) async fn install_package(&self, admin: Id, name: &str) -> (Id, String) {
         let plugin = Id::new();
