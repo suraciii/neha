@@ -28,8 +28,11 @@ pub struct HostCredential {
 pub struct HostAccount {
     /// The account identifier.
     pub id: String,
-    /// The address the person signs in with.
-    pub email: String,
+    /// The email the person signs in with, when the deployment requires one.
+    pub email: Option<String>,
+    /// The Local username the person signs in with.
+    #[serde(default)]
+    pub username: Option<String>,
     /// Whether the Account has verified control of its email address.
     #[serde(default)]
     pub email_verified: bool,
@@ -41,13 +44,26 @@ pub struct HostAccount {
     pub space_quota: u32,
 }
 
+impl HostAccount {
+    /// Returns the email or username this Account signs in with.
+    pub fn identifier(&self) -> &str {
+        self.email
+            .as_deref()
+            .or(self.username.as_deref())
+            .unwrap_or_default()
+    }
+}
+
 /// One Account in the Operator's deployment directory.
 #[derive(Clone, Debug, Deserialize)]
 pub struct HostAdminAccount {
     /// The immutable identifier.
     pub id: String,
-    /// The address the person signs in with.
-    pub email: String,
+    /// The email the person signs in with, when present.
+    pub email: Option<String>,
+    /// The Local username the person signs in with.
+    #[serde(default)]
+    pub username: Option<String>,
     /// The name the account shows.
     pub display_name: String,
     /// Whether the account runs the deployment.
@@ -56,6 +72,16 @@ pub struct HostAdminAccount {
     pub space_quota: u32,
     /// `active` or `disabled`.
     pub status: String,
+}
+
+impl HostAdminAccount {
+    /// Returns the email or username this Account signs in with.
+    pub fn identifier(&self) -> &str {
+        self.email
+            .as_deref()
+            .or(self.username.as_deref())
+            .unwrap_or_default()
+    }
 }
 
 /// One Account invitation, without its one-time bearer token.
@@ -97,12 +123,25 @@ pub struct HostSpace {
 pub struct HostSpaceMember {
     /// The Member's deployment Account.
     pub account_id: String,
-    /// The address the Member signs in with.
-    pub email: String,
+    /// The email the Member signs in with, when present.
+    pub email: Option<String>,
+    /// The Local username the Member signs in with.
+    #[serde(default)]
+    pub username: Option<String>,
     /// The name the Member shows.
     pub display_name: String,
     /// The Member's role in this Space.
     pub role: String,
+}
+
+impl HostSpaceMember {
+    /// Returns the email or username this Member signs in with.
+    pub fn identifier(&self) -> &str {
+        self.email
+            .as_deref()
+            .or(self.username.as_deref())
+            .unwrap_or_default()
+    }
 }
 
 /// Counts of what one Member's departure disposes, without names.
@@ -704,6 +743,37 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn legacy_hosted_account_without_username_still_deserializes() {
+        let account: HostAccount = serde_json::from_value(json!({
+            "id": "account-1",
+            "email": "owner@example.com",
+            "email_verified": true,
+            "display_name": "Owner",
+            "is_operator": true,
+            "space_quota": 3,
+        }))
+        .unwrap();
+        assert_eq!(account.identifier(), "owner@example.com");
+        assert_eq!(account.username, None);
+    }
+
+    #[test]
+    fn local_account_with_null_email_uses_its_username() {
+        let account: HostAccount = serde_json::from_value(json!({
+            "id": "account-2",
+            "email": null,
+            "username": "alice",
+            "email_verified": false,
+            "display_name": "Alice",
+            "is_operator": false,
+            "space_quota": 1,
+        }))
+        .unwrap();
+        assert_eq!(account.identifier(), "alice");
+        assert_eq!(account.email, None);
+    }
+
     #[tokio::test]
     async fn cleanup_pending_is_a_successful_leave_for_the_cli() {
         let app = axum::Router::new().route(
@@ -730,7 +800,8 @@ mod tests {
             token: "root-token".to_owned(),
             account: HostAccount {
                 id: "account-1".to_owned(),
-                email: "member@example.com".to_owned(),
+                email: Some("member@example.com".to_owned()),
+                username: None,
                 email_verified: true,
                 display_name: "Member".to_owned(),
                 is_operator: false,
@@ -793,7 +864,8 @@ mod tests {
             token: "root-token".to_owned(),
             account: HostAccount {
                 id: "owner-1".to_owned(),
-                email: "owner@example.com".to_owned(),
+                email: Some("owner@example.com".to_owned()),
+                username: None,
                 email_verified: true,
                 display_name: "Owner".to_owned(),
                 is_operator: false,

@@ -73,6 +73,9 @@ pub enum PasskeyError {
 /// address: browsers resolve those to the loopback interface and treat them
 /// as secure, which is how a Local Space on one machine offers a passkey.
 pub fn ceremony_origin(origin: &Url) -> bool {
+    if origin.domain().is_none() {
+        return false;
+    }
     match origin.scheme() {
         "https" => true,
         "http" => origin.host_str().is_some_and(|host| {
@@ -387,7 +390,10 @@ mod tests {
     fn a_ceremony_runs_only_on_an_origin_a_browser_trusts() {
         assert!(ceremony_origin(&origin("https://chat.example.org")));
         assert!(ceremony_origin(&origin("https://chat.example.org:8443")));
+        assert!(ceremony_origin(&origin("http://localhost:7351")));
         assert!(ceremony_origin(&origin("http://neha-abc.localhost:7351")));
+        assert!(!ceremony_origin(&origin("https://127.0.0.1:7351")));
+        assert!(!ceremony_origin(&origin("https://[::1]:7351")));
         assert!(!ceremony_origin(&origin("http://127.0.0.1:7351")));
         assert!(!ceremony_origin(&origin("http://space.example.org")));
     }

@@ -1875,7 +1875,7 @@ async fn operators_list_and_freeze_accounts_and_spaces() {
     assert!(!unknown.status.success(), "{unknown:?}");
     assert!(
         String::from_utf8_lossy(&unknown.stderr)
-            .contains("no Account with email missing@example.com"),
+            .contains("no Account with identifier missing@example.com"),
         "{unknown:?}"
     );
     assert_eq!(

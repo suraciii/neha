@@ -114,13 +114,13 @@ async fn accounts() -> Result<()> {
     }
     println!(
         "{:<40} {:<30} {:<24} {:<9} {:<9} {:<5}",
-        "ID", "EMAIL", "DISPLAY", "ROLE", "STATUS", "QUOTA"
+        "ID", "IDENTIFIER", "DISPLAY", "ROLE", "STATUS", "QUOTA"
     );
     for account in accounts {
         println!(
             "{:<40} {:<30} {:<24} {:<9} {:<9} {:<5}",
             account.id,
-            escape_text(&account.email),
+            escape_text(account.identifier()),
             escape_text(&account.display_name),
             if account.is_operator {
                 "operator"
@@ -148,13 +148,13 @@ async fn account(command: AccountCommand) -> Result<()> {
     if disabled {
         println!(
             "Disabled Account {} ({}).",
-            escape_text(&account.email),
+            escape_text(account.identifier()),
             account.id
         );
     } else {
         println!(
             "Resumed Account {} ({}).",
-            escape_text(&account.email),
+            escape_text(account.identifier()),
             account.id
         );
     }
@@ -165,9 +165,9 @@ async fn account_id(credential: &HostCredential, target: &str) -> Result<String>
     let accounts = host::admin_accounts(credential).await?;
     accounts
         .into_iter()
-        .find(|account| account.email.eq_ignore_ascii_case(target.trim()))
+        .find(|account| account.identifier().eq_ignore_ascii_case(target.trim()))
         .map(|account| account.id)
-        .with_context(|| format!("no Account with email {target}"))
+        .with_context(|| format!("no Account with identifier {target}"))
 }
 
 async fn spaces() -> Result<()> {

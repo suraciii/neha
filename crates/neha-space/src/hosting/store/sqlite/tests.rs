@@ -55,7 +55,7 @@ async fn a_v1_database_gains_account_status_and_invitations() {
         .await
         .expect("the Account")
         .expect("the Account");
-    assert_eq!(account.email, "owner@example.com");
+    assert_eq!(account.email.as_deref(), Some("owner@example.com"));
     assert!(account.is_operator);
     assert_eq!(account.space_quota, 3);
     assert_eq!(account.status, "active");
@@ -483,7 +483,7 @@ async fn a_v5_database_gains_memberships_and_invitations_without_losing_sessions
         .await
         .expect("a new Account");
     let (token, _) = store
-        .create_space_invitation(account_id, space_id, Duration::from_secs(60))
+        .create_space_invitation(account_id, space_id, Duration::from_secs(60), None)
         .await
         .expect("a Space invitation");
     let (_, newly_joined) = store
@@ -662,7 +662,7 @@ async fn one_space_invitation_admits_exactly_one_account() {
         .await
         .expect("the active Space");
     let (token, _) = store
-        .create_space_invitation(owner.id, space_id, Duration::from_secs(60))
+        .create_space_invitation(owner.id, space_id, Duration::from_secs(60), None)
         .await
         .expect("the invitation");
     let first_id = first.id;
@@ -743,7 +743,7 @@ async fn a_v8_database_keeps_invitations_and_revocation_closes_the_member_slot()
         .await
         .expect("the active Space");
     let (token, invitation) = store
-        .create_space_invitation(owner.id, space_id, Duration::from_secs(60))
+        .create_space_invitation(owner.id, space_id, Duration::from_secs(60), None)
         .await
         .expect("the invitation");
     store.pool.close().await;
@@ -822,7 +822,7 @@ async fn a_failed_space_registration_rolls_back_every_write_and_keeps_its_code()
         .await
         .expect("the active Space");
     let (token, invitation) = store
-        .create_space_invitation(owner.id, space_id, Duration::from_secs(60))
+        .create_space_invitation(owner.id, space_id, Duration::from_secs(60), None)
         .await
         .expect("the invitation");
     let purpose = super::space_invitation_code_purpose(invitation.id);
@@ -1034,8 +1034,14 @@ async fn an_invitation_race_rolls_back_the_losing_email_code() {
     .fetch_one(&store.pool)
     .await
     .expect("the second code state");
-    assert_eq!(first_used.is_some(), winner.email == "first@example.com");
-    assert_eq!(second_used.is_some(), winner.email == "second@example.com");
+    assert_eq!(
+        first_used.is_some(),
+        winner.email.as_deref() == Some("first@example.com")
+    );
+    assert_eq!(
+        second_used.is_some(),
+        winner.email.as_deref() == Some("second@example.com")
+    );
     assert_eq!(store.all_accounts().await.expect("Accounts").len(), 2);
 }
 
@@ -1122,7 +1128,7 @@ async fn password_reset_requires_verification_and_commits_attempts_and_revocatio
         .await
         .expect("a valid reset")
         .expect("the revoked Sessions");
-    assert_eq!(revoked, [session.id]);
+    assert_eq!(revoked.sessions, [session.id]);
     let (_, hash) = store
         .account_by_email("member@example.com")
         .await
@@ -1517,4 +1523,353 @@ async fn a_deployment_capacity_refuses_one_more_space() {
         .reserve_space(neha::id::Id::new(), "two", "Two", second.id, 10, Some(1))
         .await;
     assert!(matches!(refused, Err(HostError::Capacity)), "{refused:?}");
+}
+
+#[tokio::test]
+async fn local_accounts_use_ascii_case_folded_usernames_and_nullable_email() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let store = SqliteHostStore::open(directory.path())
+        .await
+        .expect("a host store");
+    let local = store
+        .create_local_account("Alice", "Alice", "hash", false, 1)
+        .await
+        .expect("a Local Account");
+    assert_eq!(local.email, None);
+    assert_eq!(local.username.as_deref(), Some("alice"));
+    let (found, hash) = store
+        .account_by_username("ALICE")
+        .await
+        .expect("the username lookup")
+        .expect("the Local Account");
+    assert_eq!(found.id, local.id);
+    assert_eq!(hash, "hash");
+    assert!(matches!(
+        store
+            .create_local_account("alice", "Duplicate", "hash", false, 1)
+            .await,
+        Err(HostError::UsernameTaken)
+    ));
+
+    let upper_unicode = store
+        .create_local_account("Ä", "Upper", "hash", false, 1)
+        .await
+        .expect("an uppercase non-ASCII username");
+    let lower_unicode = store
+        .create_local_account("ä", "Lower", "hash", false, 1)
+        .await
+        .expect("ASCII folding leaves non-ASCII case distinct");
+    assert_ne!(upper_unicode.id, lower_unicode.id);
+    for invalid in ["", " leading", "trailing ", "bad\nname", "bad\tname"] {
+        assert!(matches!(
+            store
+                .create_local_account(invalid, "Invalid", "hash", false, 1)
+                .await,
+            Err(HostError::Invalid(_))
+        ));
+    }
+    assert!(matches!(
+        store
+            .create_local_account(&"x".repeat(65), "Invalid", "hash", false, 1)
+            .await,
+        Err(HostError::Invalid(_))
+    ));
+
+    let emailed = store
+        .create_account(" Member@Example.COM ", "Member", "hash", false, 1)
+        .await
+        .expect("an email Account");
+    assert_eq!(emailed.email.as_deref(), Some("member@example.com"));
+    assert_eq!(emailed.username, None);
+    assert_eq!(
+        store
+            .account_by_email("MEMBER@example.com")
+            .await
+            .expect("the email lookup")
+            .expect("the email Account")
+            .0
+            .id,
+        emailed.id
+    );
+    let no_identifier = sqlx::query(
+        "INSERT INTO accounts \
+         (id, display_name, password_hash, is_operator, space_quota, created_at) \
+         VALUES (?, 'No identifier', 'hash', 0, 0, 1)",
+    )
+    .bind(neha::id::Id::new().to_string())
+    .execute(&store.pool)
+    .await;
+    assert!(no_identifier.is_err(), "the identifier CHECK must hold");
+}
+
+#[tokio::test]
+async fn a_v10_database_gains_usernames_session_metadata_and_invitation_labels() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let host = directory.path().join("host");
+    std::fs::create_dir_all(&host).expect("a host directory");
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(host.join("host.db"))
+        .create_if_missing(true);
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await
+        .expect("a v10 database");
+    sqlx::query(
+        "CREATE TABLE accounts (\
+             id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, \
+             display_name TEXT NOT NULL, password_hash TEXT NOT NULL, \
+             is_operator INTEGER NOT NULL, space_quota INTEGER NOT NULL, \
+             status TEXT NOT NULL DEFAULT 'active', email_verified INTEGER NOT NULL DEFAULT 0, \
+             created_at INTEGER NOT NULL)",
+    )
+    .execute(&pool)
+    .await
+    .expect("the v10 Accounts table");
+    sqlx::query(
+        "CREATE TABLE sessions (\
+             id TEXT PRIMARY KEY, token_hash BLOB NOT NULL UNIQUE, \
+             account_id TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, \
+             created_at INTEGER NOT NULL, last_seen INTEGER NOT NULL)",
+    )
+    .execute(&pool)
+    .await
+    .expect("the v10 Sessions table");
+    sqlx::query(
+        "CREATE TABLE space_invitations (\
+             id TEXT PRIMARY KEY, token_hash BLOB UNIQUE, space_id TEXT, created_by TEXT, \
+             created_at INTEGER, expires_at INTEGER, used_at INTEGER, used_by TEXT, \
+             revoked_at INTEGER)",
+    )
+    .execute(&pool)
+    .await
+    .expect("the v10 Space invitations table");
+    let account_id = neha::id::Id::new();
+    let session_id = neha::id::Id::new();
+    let invitation_id = neha::id::Id::new();
+    let space_id = neha::id::Id::new();
+    let token_hash = [7_u8; 32];
+    let invitation_token = "a".repeat(43);
+    let invitation_hash = super::hash_token(&invitation_token);
+    let now = neha::time::Timestamp::now().as_microseconds();
+    sqlx::query(
+        "INSERT INTO accounts \
+         (id, email, display_name, password_hash, is_operator, space_quota, status, \
+          email_verified, created_at) \
+         VALUES (?, 'owner@example.com', 'Owner', 'hash', 1, 3, 'active', 1, ?)",
+    )
+    .bind(account_id.to_string())
+    .bind(now)
+    .execute(&pool)
+    .await
+    .expect("the existing Account");
+    sqlx::query(
+        "INSERT INTO sessions \
+         (id, token_hash, account_id, kind, name, created_at, last_seen) \
+         VALUES (?, ?, ?, 'cli', 'Workstation', ?, ?)",
+    )
+    .bind(session_id.to_string())
+    .bind(token_hash.as_slice())
+    .bind(account_id.to_string())
+    .bind(now - 1)
+    .bind(now)
+    .execute(&pool)
+    .await
+    .expect("the existing Session");
+    sqlx::query(
+        "INSERT INTO space_invitations \
+         (id, token_hash, space_id, created_by, created_at, expires_at) \
+         VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .bind(invitation_id.to_string())
+    .bind(invitation_hash.as_slice())
+    .bind(space_id.to_string())
+    .bind(account_id.to_string())
+    .bind(now - 1)
+    .bind(now + 60_000_000)
+    .execute(&pool)
+    .await
+    .expect("the existing invitation");
+    sqlx::query("PRAGMA user_version = 10")
+        .execute(&pool)
+        .await
+        .expect("the v10 version");
+    pool.close().await;
+
+    let store = SqliteHostStore::open(directory.path())
+        .await
+        .expect("the migrated store");
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&store.pool)
+        .await
+        .expect("the schema version");
+    assert_eq!(version, 11);
+    let account = store
+        .account(account_id)
+        .await
+        .expect("the Account")
+        .expect("the preserved Account");
+    assert_eq!(account.email.as_deref(), Some("owner@example.com"));
+    assert_eq!(account.username, None);
+    assert!(account.email_verified);
+    let (authenticated, session) = store
+        .authenticate(&token_hash)
+        .await
+        .expect("the preserved Session")
+        .expect("the live Session");
+    assert_eq!(authenticated.id, account_id);
+    assert_eq!(session.id, session_id);
+    assert_eq!(session.kind, "cli");
+    assert_eq!(session.name, "Workstation");
+    assert_eq!(session.passkey_id, None);
+    let invitation = store
+        .space_invitation(&invitation_token)
+        .await
+        .expect("the invitation")
+        .expect("the preserved invitation");
+    assert_eq!(invitation.id, invitation_id);
+    assert_eq!(invitation.space_id, space_id);
+    assert_eq!(invitation.label, None);
+    let account_columns: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('accounts')")
+            .fetch_all(&store.pool)
+            .await
+            .expect("the Account columns");
+    assert!(account_columns.iter().any(|column| column == "username"));
+    let session_columns: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('sessions')")
+            .fetch_all(&store.pool)
+            .await
+            .expect("the Session columns");
+    assert!(session_columns.iter().any(|column| column == "passkey_id"));
+    let invitation_columns: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('space_invitations')")
+            .fetch_all(&store.pool)
+            .await
+            .expect("the invitation columns");
+    assert!(invitation_columns.iter().any(|column| column == "label"));
+    store
+        .create_local_account("local", "Local", "hash", false, 1)
+        .await
+        .expect("the migrated schema accepts a Local Account");
+}
+
+#[tokio::test]
+async fn sessions_for_returns_only_live_sessions_with_client_metadata() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let store = SqliteHostStore::open(directory.path())
+        .await
+        .expect("a host store");
+    let account = store
+        .create_local_account("alice", "Alice", "hash", false, 1)
+        .await
+        .expect("a Local Account");
+    let live = store
+        .create_session(account.id, "browser", "Web", &[1; 32])
+        .await
+        .expect("a live Session");
+    let idle = store
+        .create_session(account.id, "cli", "Old", &[2; 32])
+        .await
+        .expect("an idle Session");
+    let aged = store
+        .create_session(account.id, "cli", "Aged", &[3; 32])
+        .await
+        .expect("an aged Session");
+    let now = neha::time::Timestamp::now().as_microseconds();
+    let idle_cutoff =
+        now.saturating_sub(crate::identity::SESSION_IDLE_TTL_SECS.saturating_mul(1_000_000));
+    let age_cutoff =
+        now.saturating_sub(crate::identity::SESSION_AGE_TTL_SECS.saturating_mul(1_000_000));
+    sqlx::query("UPDATE sessions SET last_seen = ? WHERE id = ?")
+        .bind(idle_cutoff - 1)
+        .bind(idle.id.to_string())
+        .execute(&store.pool)
+        .await
+        .expect("the idle timestamp");
+    sqlx::query("UPDATE sessions SET created_at = ? WHERE id = ?")
+        .bind(age_cutoff - 1)
+        .bind(aged.id.to_string())
+        .execute(&store.pool)
+        .await
+        .expect("the aged timestamp");
+    sqlx::query("UPDATE sessions SET passkey_id = ? WHERE id = ?")
+        .bind([9_u8; 16].as_slice())
+        .bind(live.id.to_string())
+        .execute(&store.pool)
+        .await
+        .expect("the passkey binding");
+    let sessions = store.sessions_for(account.id).await.expect("live Sessions");
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].id, live.id);
+    assert_eq!(sessions[0].kind, "browser");
+    assert_eq!(sessions[0].name, "Web");
+    assert_eq!(sessions[0].passkey_id, Some(vec![9; 16]));
+    let (_, authenticated) = store
+        .authenticate(&[1; 32])
+        .await
+        .expect("authentication")
+        .expect("the live Session");
+    assert_eq!(authenticated.kind, "browser");
+    assert_eq!(authenticated.name, "Web");
+    assert_eq!(authenticated.passkey_id, Some(vec![9; 16]));
+}
+
+#[tokio::test]
+async fn a_local_space_invitation_creates_a_username_account_and_membership() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let store = SqliteHostStore::open(directory.path())
+        .await
+        .expect("a host store");
+    let owner = store
+        .create_local_account("owner", "Owner", "hash", true, 1)
+        .await
+        .expect("the Owner");
+    let space_id = neha::id::Id::new();
+    store
+        .reserve_space(space_id, "shared", "Shared", owner.id, 1, None)
+        .await
+        .expect("the Space");
+    store
+        .activate_space(space_id)
+        .await
+        .expect("the active Space");
+    let (token, invitation) = store
+        .create_space_invitation(owner.id, space_id, Duration::from_secs(60), None)
+        .await
+        .expect("the invitation");
+    let (account, session, joined) = store
+        .register_local_space_account(&token, "Colleague", "Colleague", "hash", &[4; 32])
+        .await
+        .expect("the Local registration");
+    assert_eq!(joined, space_id);
+    assert_eq!(invitation.space_id, space_id);
+    assert_eq!(account.email, None);
+    assert_eq!(account.username.as_deref(), Some("colleague"));
+    assert_eq!(session.kind, "space-invitation");
+    assert_eq!(session.name, "Space invitation");
+    assert_eq!(
+        store
+            .space_role(space_id, account.id)
+            .await
+            .expect("the role")
+            .as_deref(),
+        Some("member")
+    );
+    let (second_token, _) = store
+        .create_space_invitation(owner.id, space_id, Duration::from_secs(60), None)
+        .await
+        .expect("another invitation");
+    assert!(matches!(
+        store
+            .register_local_space_account(
+                &second_token,
+                "COLLEAGUE",
+                "Duplicate",
+                "hash",
+                &[5; 32],
+            )
+            .await,
+        Err(HostError::UsernameTaken)
+    ));
 }

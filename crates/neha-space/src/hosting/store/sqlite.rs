@@ -17,8 +17,9 @@ use crate::identity::{SESSION_AGE_TTL_SECS, SESSION_IDLE_TTL_SECS};
 use super::{
     DATABASE_FILE, DELETED_SPACE_RETENTION, Handoff, HostAccount, HostBackend, HostBackendInternal,
     HostError, HostInvitation, HostSession, HostSpace, HostSpaceInvitation,
-    HostSpaceInvitationSummary, HostSpaceMember, SCHEMA_VERSION, SpaceInvitationLookup, SpaceLeave,
-    SpaceSession,
+    HostSpaceInvitationSummary, HostSpaceMember, SCHEMA_VERSION, SessionRevocation,
+    SpaceInvitationLookup, SpaceLeave, SpaceSession, normalize_invitation_label,
+    normalize_username,
 };
 
 /// The SQLite Hosting backend.
@@ -32,6 +33,7 @@ impl HostAccount {
         Ok(Self {
             id: id.parse().map_err(|_| sqlx::Error::RowNotFound)?,
             email: row.try_get("email")?,
+            username: row.try_get("username")?,
             email_verified: row.try_get::<i64, _>("email_verified")? != 0,
             display_name: row.try_get("display_name")?,
             is_operator: row.try_get::<i64, _>("is_operator")? != 0,
@@ -69,6 +71,7 @@ impl HostSpaceMember {
         Ok(Self {
             account_id: account_id.parse().map_err(|_| sqlx::Error::RowNotFound)?,
             email: row.try_get("email")?,
+            username: row.try_get("username")?,
             display_name: row.try_get("display_name")?,
             role: row.try_get("role")?,
             joined_at: row.try_get("joined_at")?,
@@ -93,6 +96,7 @@ impl HostSpaceInvitation {
                 .map(|id| id.parse().map_err(|_| sqlx::Error::RowNotFound))
                 .transpose()?,
             revoked_at: row.try_get("revoked_at")?,
+            label: row.try_get("label")?,
         })
     }
 }
@@ -183,7 +187,56 @@ impl SqliteHostStore {
 
         Ok(HostAccount {
             id,
-            email,
+            email: Some(email),
+            username: None,
+            email_verified: false,
+            display_name: display_name.to_owned(),
+            is_operator,
+            space_quota,
+            status: "active".to_owned(),
+            created_at,
+        })
+    }
+
+    /// Creates one Local Account, returning it.
+    pub async fn create_local_account(
+        &self,
+        username: &str,
+        display_name: &str,
+        password_hash: &str,
+        is_operator: bool,
+        space_quota: u32,
+    ) -> Result<HostAccount, HostError> {
+        let username = normalize_username(username)?;
+        super::HostStore::validate_local_signup(&username, display_name)?;
+        let display_name = display_name.trim();
+        let id = Id::new();
+        let created_at = Timestamp::now().as_microseconds();
+        let inserted = sqlx::query(
+            "INSERT INTO accounts \
+             (id, username, display_name, password_hash, is_operator, space_quota, created_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(id.to_string())
+        .bind(&username)
+        .bind(display_name)
+        .bind(password_hash)
+        .bind(is_operator)
+        .bind(i64::from(space_quota))
+        .bind(created_at)
+        .execute(&self.pool)
+        .await;
+        match inserted {
+            Ok(_) => {}
+            Err(sqlx::Error::Database(error)) if error.is_unique_violation() => {
+                return Err(HostError::UsernameTaken);
+            }
+            Err(error) => return Err(error.into()),
+        }
+        Ok(HostAccount {
+            id,
+            email: None,
+            username: Some(username),
             email_verified: false,
             display_name: display_name.to_owned(),
             is_operator,
@@ -254,7 +307,83 @@ impl SqliteHostStore {
 
             Ok(HostAccount {
                 id,
-                email: email.clone(),
+                email: Some(email),
+                username: None,
+                email_verified: false,
+                display_name: display_name.to_owned(),
+                is_operator: true,
+                space_quota,
+                status: "active".to_owned(),
+                created_at,
+            })
+        }
+        .await;
+        match result {
+            Ok(account) => {
+                sqlx::query("COMMIT").execute(&mut *connection).await?;
+                Ok(account)
+            }
+            Err(error) => {
+                let _ = sqlx::query("ROLLBACK").execute(&mut *connection).await;
+                Err(error)
+            }
+        }
+    }
+
+    /// Claims the first Local Operator in one write transaction.
+    pub async fn claim_local_operator(
+        &self,
+        token_hash: &[u8; 32],
+        username: &str,
+        display_name: &str,
+        password_hash: &str,
+        space_quota: u32,
+    ) -> Result<HostAccount, HostError> {
+        let username = normalize_username(username)?;
+        super::HostStore::validate_local_signup(&username, display_name)?;
+        let display_name = display_name.trim();
+        let id = Id::new();
+        let created_at = Timestamp::now().as_microseconds();
+        let mut connection = self.pool.acquire().await?;
+        sqlx::query("BEGIN IMMEDIATE")
+            .execute(&mut *connection)
+            .await?;
+        let result = async {
+            let accounts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM accounts")
+                .fetch_one(&mut *connection)
+                .await?;
+            if accounts > 0 {
+                return Err(HostError::AlreadyInitialized);
+            }
+            let claimed = sqlx::query(
+                "UPDATE operator_tokens SET used_at = ? \
+                 WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?",
+            )
+            .bind(created_at)
+            .bind(token_hash.as_slice())
+            .bind(created_at)
+            .execute(&mut *connection)
+            .await?;
+            if claimed.rows_affected() == 0 {
+                return Err(HostError::Token);
+            }
+            sqlx::query(
+                "INSERT INTO accounts \
+                 (id, username, display_name, password_hash, is_operator, space_quota, created_at) \
+                 VALUES (?, ?, ?, ?, 1, ?, ?)",
+            )
+            .bind(id.to_string())
+            .bind(&username)
+            .bind(display_name)
+            .bind(password_hash)
+            .bind(i64::from(space_quota))
+            .bind(created_at)
+            .execute(&mut *connection)
+            .await?;
+            Ok(HostAccount {
+                id,
+                email: None,
+                username: Some(username),
                 email_verified: false,
                 display_name: display_name.to_owned(),
                 is_operator: true,
@@ -307,6 +436,23 @@ impl SqliteHostStore {
         let email = normalize_email(email)?;
         let row = sqlx::query(accounts_query("WHERE email = ?"))
             .bind(&email)
+            .fetch_optional(&self.pool)
+            .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let hash: String = row.try_get("password_hash")?;
+        Ok(Some((HostAccount::from_row(&row)?, hash)))
+    }
+
+    /// Returns the Account one username names, with its password hash.
+    pub async fn account_by_username(
+        &self,
+        username: &str,
+    ) -> Result<Option<(HostAccount, String)>, HostError> {
+        let username = normalize_username(username)?;
+        let row = sqlx::query(accounts_query("WHERE lower(username) = ?"))
+            .bind(&username)
             .fetch_optional(&self.pool)
             .await?;
         let Some(row) = row else {
@@ -491,14 +637,14 @@ impl SqliteHostStore {
     }
 
     /// Changes a password and revokes every root and Space Session in one
-    /// transaction, returning exactly the root Session ids it removed.
+    /// transaction, returning exactly the Sessions and credentials it removed.
     pub(crate) async fn reset_password(
         &self,
         account_id: Id,
         email: &str,
         code: &str,
         password_hash: &str,
-    ) -> Result<Option<Vec<Id>>, HostError> {
+    ) -> Result<Option<SessionRevocation>, HostError> {
         let email = normalize_email(email)?;
         let now = Timestamp::now().as_microseconds();
         let mut transaction = self
@@ -526,27 +672,31 @@ impl SqliteHostStore {
             if updated.rows_affected() == 0 {
                 return Ok(None);
             }
-            let rows =
-                sqlx::query_scalar::<_, String>("SELECT id FROM sessions WHERE account_id = ?")
+            let removed: Vec<String> =
+                sqlx::query_scalar("DELETE FROM sessions WHERE account_id = ? RETURNING id")
                     .bind(account_id.to_string())
                     .fetch_all(&mut *transaction)
                     .await?;
-            let mut revoked = Vec::with_capacity(rows.len());
-            for id in rows {
-                revoked.push(
+            let sessions = removed
+                .into_iter()
+                .map(|id| {
                     id.parse()
-                        .map_err(|_| HostError::Invalid("bad session id".to_owned()))?,
-                );
-            }
-            sqlx::query("DELETE FROM space_sessions WHERE account_id = ?")
-                .bind(account_id.to_string())
-                .execute(&mut *transaction)
-                .await?;
-            sqlx::query("DELETE FROM sessions WHERE account_id = ?")
-                .bind(account_id.to_string())
-                .execute(&mut *transaction)
-                .await?;
-            Ok(Some(revoked))
+                        .map_err(|_| HostError::Invalid("bad session id".to_owned()))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let rows: Vec<(String, String)> = sqlx::query_as(
+                "DELETE FROM space_sessions WHERE account_id = ? \
+                 RETURNING space_id, host_session_id",
+            )
+            .bind(account_id.to_string())
+            .fetch_all(&mut *transaction)
+            .await?;
+            let credentials = parse_revocation_credentials(rows)?;
+            Ok(Some(SessionRevocation {
+                account_id,
+                sessions,
+                credentials,
+            }))
         }
         .await;
         match result {
@@ -786,7 +936,8 @@ impl SqliteHostStore {
 
             Ok(HostAccount {
                 id,
-                email,
+                email: Some(email),
+                username: None,
                 email_verified: require_code,
                 display_name: display_name.to_owned(),
                 is_operator: false,
@@ -935,6 +1086,9 @@ impl SqliteHostStore {
         Ok(HostSession {
             id,
             account_id: account,
+            kind: kind.to_owned(),
+            name: name.to_owned(),
+            passkey_id: None,
             created_at: now,
             last_seen: now,
         })
@@ -972,6 +1126,9 @@ impl SqliteHostStore {
         Ok(HostSession {
             id,
             account_id: account,
+            kind: kind.to_owned(),
+            name: name.to_owned(),
+            passkey_id: None,
             created_at: now,
             last_seen: now,
         })
@@ -984,10 +1141,11 @@ impl SqliteHostStore {
     ) -> Result<Option<(HostAccount, HostSession)>, HostError> {
         let (idle, aged) = liveness_cutoffs(Timestamp::now().as_microseconds());
         let row = sqlx::query(
-            "SELECT a.id, a.email, a.display_name, a.password_hash, a.is_operator, \
+            "SELECT a.id, a.email, a.username, a.display_name, a.password_hash, a.is_operator, \
                     a.space_quota, a.status, a.email_verified, a.created_at, \
                     s.id AS session_id, s.created_at AS session_created_at, \
-                    s.last_seen AS session_last_seen \
+                    s.last_seen AS session_last_seen, s.kind AS session_kind, \
+                    s.name AS session_name, s.passkey_id AS session_passkey_id \
              FROM sessions s JOIN accounts a ON a.id = s.account_id \
              WHERE s.token_hash = ? AND s.last_seen > ? AND s.created_at > ? \
              AND a.status = 'active'",
@@ -1007,6 +1165,9 @@ impl SqliteHostStore {
                 .parse()
                 .map_err(|_| sqlx::Error::RowNotFound)?,
             account_id: account.id,
+            kind: row.try_get("session_kind")?,
+            name: row.try_get("session_name")?,
+            passkey_id: row.try_get("session_passkey_id")?,
             created_at: row.try_get("session_created_at")?,
             last_seen: row.try_get("session_last_seen")?,
         };
@@ -1018,6 +1179,35 @@ impl SqliteHostStore {
             .await?;
 
         Ok(Some((account, session)))
+    }
+
+    /// Returns every live Session of one Account, oldest first.
+    pub async fn sessions_for(&self, account: Id) -> Result<Vec<HostSession>, HostError> {
+        let (idle, aged) = liveness_cutoffs(Timestamp::now().as_microseconds());
+        let rows = sqlx::query(
+            "SELECT id, account_id, kind, name, passkey_id, created_at, last_seen \
+             FROM sessions WHERE account_id = ? AND last_seen > ? AND created_at > ? \
+             ORDER BY created_at, id",
+        )
+        .bind(account.to_string())
+        .bind(idle)
+        .bind(aged)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                let id: String = row.try_get("id")?;
+                Ok(HostSession {
+                    id: id.parse().map_err(|_| sqlx::Error::RowNotFound)?,
+                    account_id: account,
+                    kind: row.try_get("kind")?,
+                    name: row.try_get("name")?,
+                    passkey_id: row.try_get("passkey_id")?,
+                    created_at: row.try_get("created_at")?,
+                    last_seen: row.try_get("last_seen")?,
+                })
+            })
+            .collect()
     }
 
     /// Returns whether one host session still admits its account.
@@ -1142,16 +1332,105 @@ impl SqliteHostStore {
     }
 
     /// Ends one host session and every Space credential it issued.
-    pub async fn revoke_session(&self, session: Id) -> Result<(), HostError> {
-        sqlx::query("DELETE FROM sessions WHERE id = ?")
-            .bind(session.to_string())
-            .execute(&self.pool)
+    pub async fn revoke_session(
+        &self,
+        session: Id,
+    ) -> Result<Option<SessionRevocation>, HostError> {
+        let mut transaction = self
+            .pool
+            .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
             .await?;
-        sqlx::query("DELETE FROM space_sessions WHERE host_session_id = ?")
+        let connection = &mut *transaction;
+        let result = async {
+            let removed: Option<(String, String)> =
+                sqlx::query_as("DELETE FROM sessions WHERE id = ? RETURNING id, account_id")
+                    .bind(session.to_string())
+                    .fetch_optional(&mut *connection)
+                    .await?;
+            let Some((session_id, account_id)) = removed else {
+                return Ok(None);
+            };
+            let account = account_id
+                .parse()
+                .map_err(|_| HostError::Invalid("bad account id".to_owned()))?;
+            let rows: Vec<(String, String)> = sqlx::query_as(
+                "DELETE FROM space_sessions WHERE host_session_id = ? \
+                 RETURNING space_id, host_session_id",
+            )
             .bind(session.to_string())
-            .execute(&self.pool)
+            .fetch_all(&mut *connection)
             .await?;
-        Ok(())
+            let credentials = parse_revocation_credentials(rows)?;
+            Ok(Some(SessionRevocation {
+                account_id: account,
+                sessions: vec![
+                    session_id
+                        .parse()
+                        .map_err(|_| HostError::Invalid("bad session id".to_owned()))?,
+                ],
+                credentials,
+            }))
+        }
+        .await;
+        match result {
+            Ok(answer) => {
+                sqlx::query("COMMIT").execute(&mut *connection).await?;
+                Ok(answer)
+            }
+            Err(error) => {
+                let _ = sqlx::query("ROLLBACK").execute(&mut *connection).await;
+                Err(error)
+            }
+        }
+    }
+
+    /// Revokes one Session only when its Account matches the caller.
+    pub async fn revoke_session_for_account(
+        &self,
+        account: Id,
+        session: Id,
+    ) -> Result<Option<SessionRevocation>, HostError> {
+        let mut transaction = self
+            .pool
+            .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
+            .await?;
+        let connection = &mut *transaction;
+        let result = async {
+            let removed: Option<String> = sqlx::query_scalar(
+                "DELETE FROM sessions WHERE id = ? AND account_id = ? RETURNING id",
+            )
+            .bind(session.to_string())
+            .bind(account.to_string())
+            .fetch_optional(&mut *connection)
+            .await?;
+            if removed.is_none() {
+                return Ok(None);
+            }
+            let rows: Vec<(String, String)> = sqlx::query_as(
+                "DELETE FROM space_sessions WHERE host_session_id = ? \
+                 RETURNING space_id, host_session_id",
+            )
+            .bind(session.to_string())
+            .fetch_all(&mut *connection)
+            .await?;
+            let credentials = parse_revocation_credentials(rows)?;
+            Ok(Some(SessionRevocation {
+                account_id: account,
+                sessions: vec![session],
+                credentials,
+            }))
+        }
+        .await;
+        match result {
+            Ok(answer) => {
+                sqlx::query("COMMIT").execute(&mut *connection).await?;
+                Ok(answer)
+            }
+            Err(error) => {
+                let _ = sqlx::query("ROLLBACK").execute(&mut *connection).await;
+                Err(error)
+            }
+        }
     }
 
     /// Records use of one live host session, at most once a minute.
@@ -1168,14 +1447,19 @@ impl SqliteHostStore {
 
     /// Ends every host session of one account.
     pub async fn revoke_all(&self, account: Id) -> Result<(), HostError> {
-        sqlx::query("DELETE FROM space_sessions WHERE account_id = ?")
-            .bind(account.to_string())
-            .execute(&self.pool)
+        let mut transaction = self
+            .pool
+            .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
             .await?;
         sqlx::query("DELETE FROM sessions WHERE account_id = ?")
             .bind(account.to_string())
-            .execute(&self.pool)
+            .execute(&mut *transaction)
             .await?;
+        sqlx::query("DELETE FROM space_sessions WHERE account_id = ?")
+            .bind(account.to_string())
+            .execute(&mut *transaction)
+            .await?;
+        transaction.commit().await?;
         Ok(())
     }
 
@@ -1185,7 +1469,7 @@ impl SqliteHostStore {
         &self,
         account: Id,
         caller: Id,
-    ) -> Result<Option<Vec<Id>>, HostError> {
+    ) -> Result<Option<SessionRevocation>, HostError> {
         let mut transaction = self
             .pool
             .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
@@ -1207,33 +1491,133 @@ impl SqliteHostStore {
             if live.is_none() {
                 return Ok(None);
             }
-            let rows = sqlx::query("SELECT id FROM sessions WHERE account_id = ?")
-                .bind(account.to_string())
-                .fetch_all(&mut *connection)
-                .await?;
-            let mut revoked = Vec::with_capacity(rows.len());
-            for row in &rows {
-                let id: String = row.try_get("id")?;
-                revoked.push(
+            let removed: Vec<String> =
+                sqlx::query_scalar("DELETE FROM sessions WHERE account_id = ? RETURNING id")
+                    .bind(account.to_string())
+                    .fetch_all(&mut *connection)
+                    .await?;
+            let sessions = removed
+                .into_iter()
+                .map(|id| {
                     id.parse()
-                        .map_err(|_| HostError::Invalid("bad session id".to_owned()))?,
-                );
-            }
-            sqlx::query("DELETE FROM space_sessions WHERE account_id = ?")
-                .bind(account.to_string())
-                .execute(&mut *connection)
-                .await?;
-            sqlx::query("DELETE FROM sessions WHERE account_id = ?")
-                .bind(account.to_string())
-                .execute(&mut *connection)
-                .await?;
-            Ok(Some(revoked))
+                        .map_err(|_| HostError::Invalid("bad session id".to_owned()))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let rows: Vec<(String, String)> = sqlx::query_as(
+                "DELETE FROM space_sessions WHERE account_id = ? \
+                 RETURNING space_id, host_session_id",
+            )
+            .bind(account.to_string())
+            .fetch_all(&mut *connection)
+            .await?;
+            let credentials = parse_revocation_credentials(rows)?;
+            Ok(Some(SessionRevocation {
+                account_id: account,
+                sessions,
+                credentials,
+            }))
         }
         .await;
         match result {
             Ok(revoked) => {
                 sqlx::query("COMMIT").execute(&mut *connection).await?;
                 Ok(revoked)
+            }
+            Err(error) => {
+                let _ = sqlx::query("ROLLBACK").execute(&mut *connection).await;
+                Err(error)
+            }
+        }
+    }
+
+    /// Returns one Account's stored password hash.
+    pub async fn account_password_hash(&self, account: Id) -> Result<Option<String>, HostError> {
+        sqlx::query_scalar("SELECT password_hash FROM accounts WHERE id = ?")
+            .bind(account.to_string())
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(Into::into)
+    }
+
+    /// Replaces a password hash only if it still matches the expected value,
+    /// and revokes every Session except the caller.
+    pub async fn set_password_and_revoke(
+        &self,
+        account: Id,
+        caller: Id,
+        expected_old_hash: &str,
+        new_password_hash: &str,
+    ) -> Result<Option<SessionRevocation>, HostError> {
+        let mut transaction = self
+            .pool
+            .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
+            .await?;
+        let connection = &mut *transaction;
+        let result = async {
+            let now = Timestamp::now().as_microseconds();
+            let (idle, aged) = liveness_cutoffs(now);
+            let caller_live: Option<i64> = sqlx::query_scalar(
+                "SELECT 1 FROM sessions s JOIN accounts a ON a.id = s.account_id \
+                 WHERE s.id = ? AND s.account_id = ? AND a.status = 'active' \
+                 AND s.last_seen > ? AND s.created_at > ?",
+            )
+            .bind(caller.to_string())
+            .bind(account.to_string())
+            .bind(idle)
+            .bind(aged)
+            .fetch_optional(&mut *connection)
+            .await?;
+            if caller_live.is_none() {
+                return Err(HostError::Invalid(
+                    "the session is no longer active".to_owned(),
+                ));
+            }
+            let updated = sqlx::query(
+                "UPDATE accounts SET password_hash = ? WHERE id = ? AND password_hash = ?",
+            )
+            .bind(new_password_hash)
+            .bind(account.to_string())
+            .bind(expected_old_hash)
+            .execute(&mut *connection)
+            .await?;
+            if updated.rows_affected() == 0 {
+                return Ok(None);
+            }
+            let removed: Vec<String> = sqlx::query_scalar(
+                "DELETE FROM sessions WHERE account_id = ? AND id <> ? RETURNING id",
+            )
+            .bind(account.to_string())
+            .bind(caller.to_string())
+            .fetch_all(&mut *connection)
+            .await?;
+            let sessions = removed
+                .into_iter()
+                .map(|id| {
+                    id.parse()
+                        .map_err(|_| HostError::Invalid("bad session id".to_owned()))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let rows: Vec<(String, String)> = sqlx::query_as(
+                "DELETE FROM space_sessions \
+                 WHERE account_id = ? AND host_session_id <> ? \
+                 RETURNING space_id, host_session_id",
+            )
+            .bind(account.to_string())
+            .bind(caller.to_string())
+            .fetch_all(&mut *connection)
+            .await?;
+            let credentials = parse_revocation_credentials(rows)?;
+            Ok(Some(SessionRevocation {
+                account_id: account,
+                sessions,
+                credentials,
+            }))
+        }
+        .await;
+        match result {
+            Ok(answer) => {
+                sqlx::query("COMMIT").execute(&mut *connection).await?;
+                Ok(answer)
             }
             Err(error) => {
                 let _ = sqlx::query("ROLLBACK").execute(&mut *connection).await;
@@ -1548,7 +1932,8 @@ impl SqliteHostStore {
                        SELECT 1 FROM space_members m \
                        WHERE m.space_id = s.id AND m.account_id = s.owner_account_id \
                          AND m.left_at IS NULL)) \
-             SELECT members.account_id, a.email, a.display_name, members.role, members.joined_at \
+              SELECT members.account_id, a.email, a.username, a.display_name, members.role, \
+                     members.joined_at \
              FROM members JOIN accounts a ON a.id = members.account_id \
              ORDER BY CASE WHEN members.account_id = members.owner_account_id THEN 0 ELSE 1 END, \
                       members.joined_at, members.account_id",
@@ -1612,7 +1997,9 @@ impl SqliteHostStore {
         created_by: Id,
         space_id: Id,
         ttl: Duration,
+        label: Option<&str>,
     ) -> Result<(String, HostSpaceInvitation), HostError> {
+        let label = normalize_invitation_label(label)?;
         let token = random_token();
         let token_hash = hash_token(&token);
         let id = Id::new();
@@ -1622,8 +2009,8 @@ impl SqliteHostStore {
             .ok_or_else(|| HostError::Invitation("the invitation lifetime is too long"))?;
         let inserted = sqlx::query(
             "INSERT INTO space_invitations \
-             (id, token_hash, space_id, created_by, created_at, expires_at, revoked_at) \
-             SELECT ?, ?, ?, ?, ?, ?, NULL \
+             (id, token_hash, space_id, created_by, created_at, expires_at, revoked_at, label) \
+             SELECT ?, ?, ?, ?, ?, ?, NULL, ? \
              WHERE EXISTS (SELECT 1 FROM spaces s WHERE s.id = ? AND (s.owner_account_id = ? \
                    OR EXISTS (SELECT 1 FROM space_members m WHERE m.space_id = s.id \
                          AND m.account_id = ? AND m.left_at IS NULL \
@@ -1635,6 +2022,7 @@ impl SqliteHostStore {
         .bind(created_by.to_string())
         .bind(created_at)
         .bind(expires_at)
+        .bind(label.as_deref())
         .bind(space_id.to_string())
         .bind(created_by.to_string())
         .bind(created_by.to_string())
@@ -1655,6 +2043,7 @@ impl SqliteHostStore {
                 used_at: None,
                 used_by: None,
                 revoked_at: None,
+                label,
             },
         ))
     }
@@ -1676,6 +2065,7 @@ impl SqliteHostStore {
             .map(HostSpaceInvitation::from_row)
             .map(|invitation| {
                 let invitation = invitation?;
+                let status = invitation.status(now);
                 Ok(HostSpaceInvitationSummary {
                     id: invitation.id,
                     created_by: invitation.created_by,
@@ -1683,7 +2073,8 @@ impl SqliteHostStore {
                     expires_at: invitation.expires_at,
                     used_at: invitation.used_at,
                     revoked_at: invitation.revoked_at,
-                    status: invitation.status(now),
+                    label: invitation.label,
+                    status,
                 })
             })
             .collect()
@@ -1748,7 +2139,7 @@ impl SqliteHostStore {
         let now = Timestamp::now().as_microseconds();
         let row = sqlx::query(
             "SELECT i.id, i.space_id, i.created_by, i.created_at, i.expires_at, i.used_at, \
-                     i.used_by, i.revoked_at FROM space_invitations i \
+                      i.used_by, i.revoked_at, i.label FROM space_invitations i \
              JOIN spaces s ON s.id = i.space_id AND s.status = 'active' \
              WHERE i.token_hash = ? AND i.used_at IS NULL AND i.revoked_at IS NULL \
                    AND i.expires_at > ?",
@@ -1947,8 +2338,64 @@ impl SqliteHostStore {
         email_code: Option<&str>,
         require_code: bool,
     ) -> Result<(HostAccount, HostSession, Id), HostError> {
-        super::HostStore::validate_signup(email, display_name)?;
-        let email = normalize_email(email)?;
+        self.register_space_account_with_identity(
+            token,
+            Some(email),
+            None,
+            display_name,
+            password_hash,
+            session_hash,
+            email_code,
+            require_code,
+        )
+        .await
+    }
+
+    /// Creates a Local Account, Membership, and root Session from one Space
+    /// invitation in a single write transaction.
+    pub async fn register_local_space_account(
+        &self,
+        token: &str,
+        username: &str,
+        display_name: &str,
+        password_hash: &str,
+        session_hash: &[u8; 32],
+    ) -> Result<(HostAccount, HostSession, Id), HostError> {
+        self.register_space_account_with_identity(
+            token,
+            None,
+            Some(username),
+            display_name,
+            password_hash,
+            session_hash,
+            None,
+            false,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn register_space_account_with_identity(
+        &self,
+        token: &str,
+        email: Option<&str>,
+        username: Option<&str>,
+        display_name: &str,
+        password_hash: &str,
+        session_hash: &[u8; 32],
+        email_code: Option<&str>,
+        require_code: bool,
+    ) -> Result<(HostAccount, HostSession, Id), HostError> {
+        let email = email.map(normalize_email).transpose()?;
+        let username = username.map(normalize_username).transpose()?;
+        if email.is_some() {
+            super::HostStore::validate_signup(email.as_deref().unwrap_or_default(), display_name)?;
+        } else {
+            super::HostStore::validate_local_signup(
+                username.as_deref().unwrap_or_default(),
+                display_name,
+            )?;
+        }
         let display_name = display_name.trim();
         let token_hash = hash_token(token);
         let id = Id::new();
@@ -1986,19 +2433,32 @@ impl SqliteHostStore {
                     "the invitation is not valid or has expired",
                 ));
             }
-            let existing: Option<i64> =
-                sqlx::query_scalar("SELECT 1 FROM accounts WHERE email = ?")
-                    .bind(&email)
-                    .fetch_optional(&mut *connection)
-                    .await?;
-            if existing.is_some() {
-                return Err(HostError::AccountExists);
+            if let Some(email) = &email {
+                let existing: Option<i64> =
+                    sqlx::query_scalar("SELECT 1 FROM accounts WHERE email = ?")
+                        .bind(email)
+                        .fetch_optional(&mut *connection)
+                        .await?;
+                if existing.is_some() {
+                    return Err(HostError::AccountExists);
+                }
+            }
+            if let Some(username) = &username {
+                let existing: Option<i64> =
+                    sqlx::query_scalar("SELECT 1 FROM accounts WHERE lower(username) = ?")
+                        .bind(username)
+                        .fetch_optional(&mut *connection)
+                        .await?;
+                if existing.is_some() {
+                    return Err(HostError::UsernameTaken);
+                }
             }
             if require_code
+                && let Some(email) = &email
                 && !verify_code_tx(
                     &mut *connection,
                     &space_invitation_code_purpose(invitation.id),
-                    &email,
+                    email,
                     email_code.unwrap_or_default(),
                     now,
                 )
@@ -2010,12 +2470,13 @@ impl SqliteHostStore {
             }
             let inserted = sqlx::query(
                 "INSERT INTO accounts \
-                 (id, email, display_name, password_hash, is_operator, space_quota, \
+                 (id, email, username, display_name, password_hash, is_operator, space_quota, \
                   email_verified, created_at) \
-                 VALUES (?, ?, ?, ?, 0, 0, ?, ?)",
+                 VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?)",
             )
             .bind(id.to_string())
-            .bind(&email)
+            .bind(email.as_deref())
+            .bind(username.as_deref())
             .bind(display_name)
             .bind(password_hash)
             .bind(i64::from(require_code))
@@ -2025,7 +2486,11 @@ impl SqliteHostStore {
             match inserted {
                 Ok(_) => {}
                 Err(sqlx::Error::Database(error)) if error.is_unique_violation() => {
-                    return Err(HostError::AccountExists);
+                    return Err(if username.is_some() {
+                        HostError::UsernameTaken
+                    } else {
+                        HostError::AccountExists
+                    });
                 }
                 Err(error) => return Err(error.into()),
             }
@@ -2071,6 +2536,7 @@ impl SqliteHostStore {
                 HostAccount {
                     id,
                     email,
+                    username,
                     email_verified: require_code,
                     display_name: display_name.to_owned(),
                     is_operator: false,
@@ -2081,6 +2547,9 @@ impl SqliteHostStore {
                 HostSession {
                     id: session_id,
                     account_id: id,
+                    kind: "space-invitation".to_owned(),
+                    name: "Space invitation".to_owned(),
+                    passkey_id: None,
                     created_at: now,
                     last_seen: now,
                 },
@@ -2700,6 +3169,27 @@ impl SqliteHostStore {
         }))
     }
 
+    /// Locks and rechecks one live root Session inside the issuance transaction.
+    async fn lock_live_host_session_in(
+        connection: &mut SqliteConnection,
+        account: Id,
+        host_session: Id,
+    ) -> Result<bool, HostError> {
+        let (idle, aged) = liveness_cutoffs(Timestamp::now().as_microseconds());
+        let live: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM sessions s JOIN accounts a ON a.id = s.account_id \
+             WHERE s.id = ? AND s.account_id = ? AND a.status = 'active' \
+             AND s.last_seen > ? AND s.created_at > ?",
+        )
+        .bind(host_session.to_string())
+        .bind(account.to_string())
+        .bind(idle)
+        .bind(aged)
+        .fetch_optional(&mut *connection)
+        .await?;
+        Ok(live.is_some())
+    }
+
     /// Stores a Space credential for one host session, returning its token.
     pub async fn issue_space_session(
         &self,
@@ -2709,6 +3199,13 @@ impl SqliteHostStore {
     ) -> Result<String, HostError> {
         let token = random_token();
         let token_hash = hash_token(&token);
+        let mut transaction = self
+            .pool
+            .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
+            .await?;
+        if !Self::lock_live_host_session_in(&mut transaction, account, host_session).await? {
+            return Err(HostError::SpaceNotFound);
+        }
         let inserted = sqlx::query(
             "INSERT INTO space_sessions \
              (id, token_hash, space_id, account_id, host_session_id, created_at, last_seen) \
@@ -2725,11 +3222,12 @@ impl SqliteHostStore {
         .bind(Timestamp::now().as_microseconds())
         .bind(space.to_string())
         .bind(account.to_string())
-        .execute(&self.pool)
+        .execute(&mut *transaction)
         .await?;
         if inserted.rows_affected() == 0 {
             return Err(HostError::SpaceNotFound);
         }
+        transaction.commit().await?;
 
         Ok(token)
     }
@@ -2745,6 +3243,13 @@ impl SqliteHostStore {
     ) -> Result<String, HostError> {
         let token = random_token();
         let token_hash = hash_token(&token);
+        let mut transaction = self
+            .pool
+            .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
+            .await?;
+        if !Self::lock_live_host_session_in(&mut transaction, account, host_session).await? {
+            return Err(HostError::SpaceNotFound);
+        }
         let inserted = sqlx::query(
             "INSERT INTO space_sessions              (id, token_hash, space_id, account_id, host_session_id, created_at, last_seen)              SELECT ?, ?, ?, ?, ?, ?, ?              WHERE EXISTS (SELECT 1 FROM space_members                            WHERE space_id = ? AND account_id = ? AND left_at IS NULL)                AND EXISTS (SELECT 1 FROM handoffs                            WHERE code_hash = ? AND space_id = ? AND account_id = ?                              AND host_session_id = ? AND consumed_at IS NOT NULL)",
         )
@@ -2761,11 +3266,12 @@ impl SqliteHostStore {
         .bind(space.to_string())
         .bind(account.to_string())
         .bind(host_session.to_string())
-        .execute(&self.pool)
+        .execute(&mut *transaction)
         .await?;
         if inserted.rows_affected() == 0 {
             return Err(HostError::SpaceNotFound);
         }
+        transaction.commit().await?;
 
         Ok(token)
     }
@@ -2874,15 +3380,15 @@ impl SqliteHostStore {
 /// metadata from prepare time, so a migration that widens a table can leave a
 /// cached statement describing the old width and `SqliteRow::current` panics
 /// indexing it.
-const ACCOUNT_COLUMNS: &str = "id, email, display_name, password_hash, is_operator, \
-     space_quota, status, email_verified, created_at";
+const ACCOUNT_COLUMNS: &str = "id, email, username, display_name, password_hash, is_operator, \
+      space_quota, status, email_verified, created_at";
 
 /// The columns every `HostSpace` read expects.
 const SPACE_COLUMNS: &str = "id, address, name, owner_account_id, status, created_at, deleted_at";
 
 /// The columns every `HostSpaceInvitation` read expects.
 const SPACE_INVITATION_COLUMNS: &str =
-    "id, space_id, created_by, created_at, expires_at, used_at, used_by, revoked_at";
+    "id, space_id, created_by, created_at, expires_at, used_at, used_by, revoked_at, label";
 
 fn accounts_query(rest: &'static str) -> sqlx::AssertSqlSafe<String> {
     sqlx::AssertSqlSafe(format!("SELECT {ACCOUNT_COLUMNS} FROM accounts {rest}"))
@@ -2916,6 +3422,9 @@ async fn migrate(pool: &SqlitePool) -> Result<(), HostError> {
         for statement in SCHEMA {
             sqlx::query(statement).execute(&mut *transaction).await?;
         }
+        sqlx::query(ACCOUNT_USERNAME_INDEX)
+            .execute(&mut *transaction)
+            .await?;
     } else {
         // Every migration leaves existing tables untouched and creates any
         // tables added since that schema version.
@@ -2987,6 +3496,29 @@ async fn migrate(pool: &SqlitePool) -> Result<(), HostError> {
                     .await?;
             }
         }
+        if version < 11 {
+            for statement in V11_ACCOUNT_REBUILD {
+                sqlx::query(statement).execute(&mut *transaction).await?;
+            }
+            let columns: Vec<String> =
+                sqlx::query_scalar("SELECT name FROM pragma_table_info('sessions')")
+                    .fetch_all(&mut *transaction)
+                    .await?;
+            if !columns.iter().any(|column| column == "passkey_id") {
+                sqlx::query("ALTER TABLE sessions ADD COLUMN passkey_id BLOB")
+                    .execute(&mut *transaction)
+                    .await?;
+            }
+            let columns: Vec<String> =
+                sqlx::query_scalar("SELECT name FROM pragma_table_info('space_invitations')")
+                    .fetch_all(&mut *transaction)
+                    .await?;
+            if !columns.iter().any(|column| column == "label") {
+                sqlx::query("ALTER TABLE space_invitations ADD COLUMN label TEXT")
+                    .execute(&mut *transaction)
+                    .await?;
+            }
+        }
     }
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {SCHEMA_VERSION}"
@@ -3000,15 +3532,16 @@ async fn migrate(pool: &SqlitePool) -> Result<(), HostError> {
 
 const SCHEMA: [&str; 15] = [
     "CREATE TABLE IF NOT EXISTS accounts (\
-        id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, \
+        id TEXT PRIMARY KEY, email TEXT UNIQUE, username TEXT, \
         display_name TEXT NOT NULL, password_hash TEXT NOT NULL, \
         is_operator INTEGER NOT NULL, space_quota INTEGER NOT NULL, \
         status TEXT NOT NULL DEFAULT 'active', email_verified INTEGER NOT NULL DEFAULT 0, \
-        created_at INTEGER NOT NULL)",
+        created_at INTEGER NOT NULL, \
+        CHECK (email IS NOT NULL OR username IS NOT NULL))",
     "CREATE TABLE IF NOT EXISTS sessions (\
         id TEXT PRIMARY KEY, token_hash BLOB NOT NULL UNIQUE, \
         account_id TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, \
-        created_at INTEGER NOT NULL, last_seen INTEGER NOT NULL)",
+        created_at INTEGER NOT NULL, last_seen INTEGER NOT NULL, passkey_id BLOB)",
     "CREATE TABLE IF NOT EXISTS spaces (\
          id TEXT PRIMARY KEY, address TEXT NOT NULL UNIQUE, \
          name TEXT NOT NULL, owner_account_id TEXT NOT NULL, \
@@ -3043,12 +3576,33 @@ const SCHEMA: [&str; 15] = [
     "CREATE TABLE IF NOT EXISTS space_invitations (\
          id TEXT PRIMARY KEY, token_hash BLOB UNIQUE, space_id TEXT, created_by TEXT, \
          created_at INTEGER, expires_at INTEGER, used_at INTEGER, used_by TEXT, \
-         revoked_at INTEGER)",
+         revoked_at INTEGER, label TEXT)",
     "CREATE INDEX IF NOT EXISTS spaces_owner ON spaces(owner_account_id, status)",
     "CREATE INDEX IF NOT EXISTS email_codes_purpose_email ON email_codes(purpose, email)",
     "CREATE INDEX IF NOT EXISTS space_members_account ON space_members(account_id, space_id)",
     "CREATE INDEX IF NOT EXISTS space_invitations_space \
      ON space_invitations(space_id, used_at, expires_at)",
+];
+
+const ACCOUNT_USERNAME_INDEX: &str = "CREATE UNIQUE INDEX IF NOT EXISTS accounts_username \
+    ON accounts(lower(username)) WHERE username IS NOT NULL";
+
+const V11_ACCOUNT_REBUILD: [&str; 5] = [
+    "CREATE TABLE accounts_v11 (\
+         id TEXT PRIMARY KEY, email TEXT UNIQUE, username TEXT, \
+         display_name TEXT NOT NULL, password_hash TEXT NOT NULL, \
+         is_operator INTEGER NOT NULL, space_quota INTEGER NOT NULL, \
+         status TEXT NOT NULL DEFAULT 'active', email_verified INTEGER NOT NULL DEFAULT 0, \
+         created_at INTEGER NOT NULL, \
+         CHECK (email IS NOT NULL OR username IS NOT NULL))",
+    "INSERT INTO accounts_v11 \
+         (id, email, username, display_name, password_hash, is_operator, space_quota, \
+          status, email_verified, created_at) \
+         SELECT id, email, NULL, display_name, password_hash, is_operator, space_quota, \
+                status, email_verified, created_at FROM accounts",
+    "DROP TABLE accounts",
+    "ALTER TABLE accounts_v11 RENAME TO accounts",
+    ACCOUNT_USERNAME_INDEX,
 ];
 
 const LIVE_INVITATION_QUOTA_SQL: &str = "SELECT quota FROM account_invitations \
@@ -3060,6 +3614,21 @@ fn liveness_cutoffs(now: i64) -> (i64, i64) {
         now.saturating_sub(SESSION_IDLE_TTL_SECS.saturating_mul(1_000_000)),
         now.saturating_sub(SESSION_AGE_TTL_SECS.saturating_mul(1_000_000)),
     )
+}
+
+fn parse_revocation_credentials(rows: Vec<(String, String)>) -> Result<Vec<(Id, Id)>, HostError> {
+    rows.into_iter()
+        .map(|(space, session)| {
+            Ok((
+                space
+                    .parse()
+                    .map_err(|_| HostError::Invalid("bad Space id".to_owned()))?,
+                session
+                    .parse()
+                    .map_err(|_| HostError::Invalid("bad session id".to_owned()))?,
+            ))
+        })
+        .collect()
 }
 
 /// Reads a Membership inside the caller's transaction. The Owner fallback
@@ -3225,6 +3794,22 @@ impl HostBackend for SqliteHostStore {
     ) -> BoxFuture<'a, Result<HostAccount, HostError>> {
         Box::pin(self.create_account(email, display_name, password_hash, is_operator, space_quota))
     }
+    fn create_local_account<'a>(
+        &'a self,
+        username: &'a str,
+        display_name: &'a str,
+        password_hash: &'a str,
+        is_operator: bool,
+        space_quota: u32,
+    ) -> BoxFuture<'a, Result<HostAccount, HostError>> {
+        Box::pin(self.create_local_account(
+            username,
+            display_name,
+            password_hash,
+            is_operator,
+            space_quota,
+        ))
+    }
     fn claim_operator<'a>(
         &'a self,
         token_hash: &'a [u8; 32],
@@ -3235,6 +3820,22 @@ impl HostBackend for SqliteHostStore {
     ) -> BoxFuture<'a, Result<HostAccount, HostError>> {
         Box::pin(self.claim_operator(token_hash, email, display_name, password_hash, space_quota))
     }
+    fn claim_local_operator<'a>(
+        &'a self,
+        token_hash: &'a [u8; 32],
+        username: &'a str,
+        display_name: &'a str,
+        password_hash: &'a str,
+        space_quota: u32,
+    ) -> BoxFuture<'a, Result<HostAccount, HostError>> {
+        Box::pin(self.claim_local_operator(
+            token_hash,
+            username,
+            display_name,
+            password_hash,
+            space_quota,
+        ))
+    }
     fn setup_ready<'a>(&'a self, token_hash: &'a [u8; 32]) -> BoxFuture<'a, Result<(), HostError>> {
         Box::pin(self.setup_ready(token_hash))
     }
@@ -3243,6 +3844,12 @@ impl HostBackend for SqliteHostStore {
         email: &'a str,
     ) -> BoxFuture<'a, Result<Option<(HostAccount, String)>, HostError>> {
         Box::pin(self.account_by_email(email))
+    }
+    fn account_by_username<'a>(
+        &'a self,
+        username: &'a str,
+    ) -> BoxFuture<'a, Result<Option<(HostAccount, String)>, HostError>> {
+        Box::pin(self.account_by_username(username))
     }
     fn create_email_code<'a>(
         &'a self,
@@ -3373,6 +3980,9 @@ impl HostBackend for SqliteHostStore {
     ) -> BoxFuture<'a, Result<Option<(HostAccount, HostSession)>, HostError>> {
         Box::pin(self.authenticate(token_hash))
     }
+    fn sessions_for(&self, account: Id) -> BoxFuture<'_, Result<Vec<HostSession>, HostError>> {
+        Box::pin(self.sessions_for(account))
+    }
     fn session_active(&self, session: Id) -> BoxFuture<'_, Result<bool, HostError>> {
         Box::pin(self.session_active(session))
     }
@@ -3411,8 +4021,18 @@ impl HostBackend for SqliteHostStore {
     ) -> BoxFuture<'_, Result<bool, HostError>> {
         Box::pin(self.space_membership_exists(space_id, account_id))
     }
-    fn revoke_session(&self, session: Id) -> BoxFuture<'_, Result<(), HostError>> {
+    fn revoke_session(
+        &self,
+        session: Id,
+    ) -> BoxFuture<'_, Result<Option<SessionRevocation>, HostError>> {
         Box::pin(self.revoke_session(session))
+    }
+    fn revoke_session_for_account(
+        &self,
+        account: Id,
+        session: Id,
+    ) -> BoxFuture<'_, Result<Option<SessionRevocation>, HostError>> {
+        Box::pin(self.revoke_session_for_account(account, session))
     }
     fn touch_session(&self, session: Id) -> BoxFuture<'_, Result<(), HostError>> {
         Box::pin(self.touch_session(session))
@@ -3424,8 +4044,28 @@ impl HostBackend for SqliteHostStore {
         &self,
         account: Id,
         caller: Id,
-    ) -> BoxFuture<'_, Result<Option<Vec<Id>>, HostError>> {
+    ) -> BoxFuture<'_, Result<Option<SessionRevocation>, HostError>> {
         Box::pin(self.revoke_all_for_caller(account, caller))
+    }
+    fn account_password_hash(
+        &self,
+        account: Id,
+    ) -> BoxFuture<'_, Result<Option<String>, HostError>> {
+        Box::pin(self.account_password_hash(account))
+    }
+    fn set_password_and_revoke<'a>(
+        &'a self,
+        account: Id,
+        caller: Id,
+        expected_old_hash: &'a str,
+        new_password_hash: &'a str,
+    ) -> BoxFuture<'a, Result<Option<SessionRevocation>, HostError>> {
+        Box::pin(self.set_password_and_revoke(
+            account,
+            caller,
+            expected_old_hash,
+            new_password_hash,
+        ))
     }
     fn spaces_for_account(&self, account: Id) -> BoxFuture<'_, Result<Vec<HostSpace>, HostError>> {
         Box::pin(self.spaces_for_account(account))
@@ -3502,13 +4142,14 @@ impl HostBackend for SqliteHostStore {
     ) -> BoxFuture<'a, Result<(), HostError>> {
         Box::pin(self.ensure_space_member(space_id, account_id, role))
     }
-    fn create_space_invitation(
-        &self,
+    fn create_space_invitation<'a>(
+        &'a self,
         created_by: Id,
         space_id: Id,
         ttl: Duration,
-    ) -> BoxFuture<'_, Result<(String, HostSpaceInvitation), HostError>> {
-        Box::pin(self.create_space_invitation(created_by, space_id, ttl))
+        label: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<(String, HostSpaceInvitation), HostError>> {
+        Box::pin(self.create_space_invitation(created_by, space_id, ttl, label))
     }
     fn list_space_invitations(
         &self,
@@ -3573,6 +4214,22 @@ impl HostBackend for SqliteHostStore {
             session_hash,
             email_code,
             require_code,
+        ))
+    }
+    fn register_local_space_account<'a>(
+        &'a self,
+        token: &'a str,
+        username: &'a str,
+        display_name: &'a str,
+        password_hash: &'a str,
+        session_hash: &'a [u8; 32],
+    ) -> BoxFuture<'a, Result<(HostAccount, HostSession, Id), HostError>> {
+        Box::pin(self.register_local_space_account(
+            token,
+            username,
+            display_name,
+            password_hash,
+            session_hash,
         ))
     }
     fn space_by_address<'a>(
@@ -3743,7 +4400,7 @@ impl HostBackendInternal for SqliteHostStore {
         email: &'a str,
         code: &'a str,
         password_hash: &'a str,
-    ) -> BoxFuture<'a, Result<Option<Vec<Id>>, HostError>> {
+    ) -> BoxFuture<'a, Result<Option<SessionRevocation>, HostError>> {
         Box::pin(self.reset_password(account_id, email, code, password_hash))
     }
 }

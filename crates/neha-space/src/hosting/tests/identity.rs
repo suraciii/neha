@@ -1,4 +1,5 @@
 use super::*;
+use neha::record::EventDraft;
 
 #[tokio::test]
 async fn a_successful_login_clears_the_accounts_failure_bucket() {
@@ -263,6 +264,95 @@ async fn password_reset_is_uniform_and_revokes_root_and_space_sessions() {
     .await;
     let root_cookie = fixture.set_up().await;
     let (space_host, space_cookie) = fixture.open_space(&root_cookie, "Owner Work").await;
+    let quiet_space = fixture
+        .create_space(&root_cookie, "No Credential Work")
+        .await;
+    let quiet_space_id: Id = quiet_space["id"].as_str().unwrap().parse().unwrap();
+    let quiet_runtime = fixture
+        ._running
+        .hosting
+        .spaces
+        .lock()
+        .await
+        .get(&quiet_space_id)
+        .cloned()
+        .expect("the open Space");
+    let quiet_server = Arc::clone(&quiet_runtime.server);
+    let quiet_run = {
+        let owner = quiet_server
+            .identity
+            .owner_account()
+            .await
+            .expect("the Owner identity")
+            .expect("the local Owner");
+        let computer = Id::new();
+        crate::commands::append(
+            &quiet_server.store,
+            &quiet_server.state,
+            Id::new(),
+            "reset-computer".to_owned(),
+            vec![EventDraft::new(
+                EventKind::ComputerCreated,
+                Author::User(owner.id),
+                json!({
+                    "computer": computer,
+                    "owner": owner.id,
+                    "kind": "local",
+                    "workspace": "/tmp/reset",
+                    "name": "Laptop",
+                    "sharing": "shared",
+                    "space": false,
+                }),
+            )],
+            None,
+            None,
+        )
+        .await
+        .expect("the Computer");
+        let created = execute_test_command(
+            &quiet_server,
+            &owner,
+            CommandCall::BotCreate(neha::surface::BotCreate {
+                name: "Reset".to_owned(),
+                computer: Some(neha::surface::BotComputer::Id(computer)),
+                thinking: None,
+                model: None,
+                picture: None,
+                instructions: None,
+            }),
+        )
+        .await
+        .expect("the Bot");
+        let bot: Id = created["bot"]["id"].as_str().unwrap().parse().unwrap();
+        let chat: Id = created["chat"]["id"].as_str().unwrap().parse().unwrap();
+        let run = Id::new();
+        crate::commands::append(
+            &quiet_server.store,
+            &quiet_server.state,
+            Id::new(),
+            "reset-queued-run".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": Id::new(),
+                        "settles_command": false,
+                    }),
+                )
+                .acting(owner.id),
+            ],
+            None,
+            None,
+        )
+        .await
+        .expect("the queued Run");
+        run
+    };
 
     let existing = fixture
         .post(
@@ -435,6 +525,11 @@ async fn password_reset_is_uniform_and_revokes_root_and_space_sessions() {
         )
         .await;
     assert_eq!(reset.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        quiet_server.state.read().unwrap().runs[&quiet_run].status,
+        crate::state::RunStatus::Cancelled,
+        "password reset stops work even without a derived Space credential"
+    );
     assert!(
         reset
             .headers()

@@ -27,6 +27,7 @@ mod admin;
 mod identity;
 mod invitations;
 mod membership;
+mod security;
 mod spaces;
 
 #[test]
@@ -321,6 +322,20 @@ impl Fixture {
         Self::start_with_options(worker_config, None, Storage::Local).await
     }
 
+    async fn start_with_deployment(
+        worker_config: Option<crate::workers::WorkerConfig>,
+        deployment: crate::config::DeploymentMode,
+    ) -> Self {
+        Self::start_with_options_and_multi_for_deployment(
+            worker_config,
+            None,
+            Storage::Local,
+            false,
+            deployment,
+        )
+        .await
+    }
+
     async fn start_with_mailer(mailer: Mailer) -> Self {
         Self::start_with_options(None, Some(mailer), Storage::Local).await
     }
@@ -329,6 +344,36 @@ impl Fixture {
         worker_config: Option<crate::workers::WorkerConfig>,
         mailer: Option<Mailer>,
         storage: Storage,
+    ) -> Self {
+        Self::start_with_options_and_multi(worker_config, mailer, storage, false).await
+    }
+
+    async fn start_multi() -> Self {
+        Self::start_with_options_and_multi(None, None, Storage::Local, true).await
+    }
+
+    async fn start_with_options_and_multi(
+        worker_config: Option<crate::workers::WorkerConfig>,
+        mailer: Option<Mailer>,
+        storage: Storage,
+        multi_space: bool,
+    ) -> Self {
+        Self::start_with_options_and_multi_for_deployment(
+            worker_config,
+            mailer,
+            storage,
+            multi_space,
+            crate::config::DeploymentMode::Standalone,
+        )
+        .await
+    }
+
+    async fn start_with_options_and_multi_for_deployment(
+        worker_config: Option<crate::workers::WorkerConfig>,
+        mailer: Option<Mailer>,
+        storage: Storage,
+        multi_space: bool,
+        deployment: crate::config::DeploymentMode,
     ) -> Self {
         let directory = tempfile::tempdir().expect("a temporary directory");
         let ui = directory.path().join("ui");
@@ -345,18 +390,19 @@ impl Fixture {
             .await
             .expect("a listener");
         let base = format!("http://{}", listener.local_addr().expect("an address"));
-        let running = Hosting::start(
+        let running = Hosting::start_for_test(
             Config {
                 root: directory.path().to_path_buf(),
                 storage,
                 domain: DOMAIN.to_owned(),
                 origin: ORIGIN.to_owned(),
                 ui: Some(ui),
-                multi_space: false,
+                multi_space,
                 worker_config,
                 mailer,
             },
             listener,
+            deployment,
         )
         .await
         .expect("the deployment starts");
@@ -535,8 +581,11 @@ impl Fixture {
                 }),
             )
             .await;
-        assert_eq!(setup.status(), StatusCode::OK);
-        session_cookie(&setup, "__Host-neha_host")
+        let status = setup.status();
+        let cookie = (status == StatusCode::OK).then(|| session_cookie(&setup, "__Host-neha_host"));
+        let body = setup.text().await.expect("the setup response");
+        assert_eq!(status, StatusCode::OK, "{body}");
+        cookie.expect("the session cookie")
     }
 
     async fn open_space(&self, root_cookie: &str, name: &str) -> (String, String) {

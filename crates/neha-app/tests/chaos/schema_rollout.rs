@@ -62,8 +62,10 @@ impl Rollout {
             .bind(space_version)
             .execute(&admin)
             .await?;
+        // The pinned N-1 binary is Host 10. Keep the expanded Host 10/min10
+        // row and its additive Host 11 objects so both binaries can start.
         sqlx::query("UPDATE host_schema SET version = $1, min_reader_version = $1")
-            .bind(HOST_SCHEMA_VERSION)
+            .bind(HOST_SCHEMA_VERSION - 1)
             .execute(&admin)
             .await?;
 
@@ -278,8 +280,8 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
         (
             SCHEMA_VERSION - 1,
             SCHEMA_VERSION - 1,
-            HOST_SCHEMA_VERSION,
-            HOST_SCHEMA_VERSION
+            HOST_SCHEMA_VERSION - 1,
+            HOST_SCHEMA_VERSION - 1
         )
     );
     let mut old = rollout
@@ -302,8 +304,8 @@ async fn expand_accepts_a_previously_expanded_v36_baseline() -> Result<()> {
         (
             SCHEMA_VERSION - 2,
             SCHEMA_VERSION - 2,
-            HOST_SCHEMA_VERSION,
-            HOST_SCHEMA_VERSION
+            HOST_SCHEMA_VERSION - 1,
+            HOST_SCHEMA_VERSION - 1
         )
     );
     for table in V37_TABLES {
@@ -356,8 +358,8 @@ async fn expand_accepts_a_previously_expanded_v36_baseline() -> Result<()> {
         (
             SCHEMA_VERSION - 2,
             SCHEMA_VERSION - 2,
-            HOST_SCHEMA_VERSION,
-            HOST_SCHEMA_VERSION
+            HOST_SCHEMA_VERSION - 1,
+            HOST_SCHEMA_VERSION - 1
         ),
         "expand rebased the previous release's expanded database"
     );
@@ -415,8 +417,8 @@ async fn contract_is_deferred_even_with_active_real_n_minus_one() -> Result<()> 
         (
             SCHEMA_VERSION - 1,
             SCHEMA_VERSION - 1,
-            HOST_SCHEMA_VERSION,
-            HOST_SCHEMA_VERSION
+            HOST_SCHEMA_VERSION - 1,
+            HOST_SCHEMA_VERSION - 1
         )
     );
 
@@ -446,8 +448,8 @@ async fn new_binary_accepts_expand_and_contract_remains_deferred() -> Result<()>
             == (
                 SCHEMA_VERSION - 1,
                 SCHEMA_VERSION - 1,
-                HOST_SCHEMA_VERSION,
-                HOST_SCHEMA_VERSION
+                HOST_SCHEMA_VERSION - 1,
+                HOST_SCHEMA_VERSION - 1
             ),
         "deferred contract changed a version"
     );

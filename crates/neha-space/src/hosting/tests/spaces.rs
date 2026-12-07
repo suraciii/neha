@@ -109,7 +109,9 @@ async fn hosted_spaces_share_only_their_http_pools() {
         false,
         Duration::from_secs(1),
     );
-    let fixture = Fixture::start_with(Some(worker_config)).await;
+    let fixture =
+        Fixture::start_with_deployment(Some(worker_config), crate::config::DeploymentMode::Local)
+            .await;
     let hosting = Arc::clone(&fixture._running.hosting);
     let account = hosting
         .store
@@ -494,6 +496,43 @@ async fn an_http_origin_is_only_for_a_loopback_development_listener() {
     .await
     .expect("a loopback http deployment");
     assert_eq!(running.domain(), "localhost");
+    running.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_stable_localhost_subdomain_origin_serves_config() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a listener");
+    let port = listener.local_addr().expect("an address").port();
+    let host = format!("neha-{}.localhost", Id::new());
+    let origin = format!("http://{host}:{port}");
+    let running = Hosting::start(
+        Config {
+            root: directory.path().to_path_buf(),
+            storage: Storage::Local,
+            domain: host.clone(),
+            origin: origin.clone(),
+            ui: None,
+            multi_space: false,
+            worker_config: None,
+            mailer: None,
+        },
+        listener,
+    )
+    .await
+    .expect("the stable Local origin starts");
+    let response = reqwest::Client::new()
+        .get(format!("http://127.0.0.1:{port}/api/host/config"))
+        .header(reqwest::header::HOST, &host)
+        .send()
+        .await
+        .expect("the config response");
+    assert_eq!(response.status(), StatusCode::OK);
+    let config: Value = response.json().await.expect("config");
+    assert_eq!(config["root_origin"], json!(origin));
+    assert_eq!(config["passkey_enabled"], json!(true));
     running.shutdown().await;
 }
 

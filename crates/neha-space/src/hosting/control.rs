@@ -115,7 +115,7 @@ pub(super) enum ChangeLock {
     },
 }
 
-/// One queued notification and the Owner target captured before fencing.
+/// One queued Space notification and the Owner target captured before fencing.
 #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
 #[derive(Clone, Debug)]
 pub(super) struct PendingControl {
@@ -196,7 +196,15 @@ impl Hosting {
             return Ok(ControlDelivery::Completed);
         }
         #[cfg(feature = "postgres")]
-        let owner = self.owner(request.space_id()).await?;
+        let owner = match self.owner(request.space_id()).await {
+            Ok(owner) => owner,
+            Err(error) => {
+                if enqueue {
+                    self.enqueue_control(request, None).await;
+                }
+                return Err(error);
+            }
+        };
         #[cfg(feature = "postgres")]
         {
             self.deliver_control_to(request, owner, enqueue).await
@@ -489,32 +497,6 @@ impl Hosting {
             })
     }
 
-    /// Fans one root Session revocation out to the Account's active Spaces.
-    pub(super) async fn notify_revoked_account(
-        &self,
-        account: Id,
-        sessions: &[Id],
-        stop_work: bool,
-    ) -> Result<(), HostingError> {
-        let mut failure = None;
-        for space_id in self.account_space_ids(account).await? {
-            for session in sessions {
-                if let Err(error) = self
-                    .deliver_control(ControlRequest::SessionRevoke {
-                        space_id,
-                        account_id: account,
-                        session_id: *session,
-                        stop_work,
-                    })
-                    .await
-                {
-                    failure.get_or_insert(error);
-                }
-            }
-        }
-        failure.map_or(Ok(()), Err)
-    }
-
     /// Fans an Account freeze out to every active Owner Pod.
     pub(super) async fn notify_account_frozen(&self, account: Id) -> Result<(), HostingError> {
         let mut failure = None;
@@ -532,7 +514,7 @@ impl Hosting {
         failure.map_or(Ok(()), Err)
     }
 
-    async fn account_space_ids(&self, account: Id) -> Result<Vec<Id>, HostingError> {
+    pub(super) async fn account_space_ids(&self, account: Id) -> Result<Vec<Id>, HostingError> {
         #[cfg(feature = "postgres")]
         if let Some(pool) = &self.cluster_pool {
             let rows = sqlx::query(
@@ -544,52 +526,28 @@ impl Hosting {
             .bind(account.to_string())
             .fetch_all(pool)
             .await
-            .map_err(|error| HostingError::Message(error.to_string()))?;
+            .map_err(|error| HostingError::AccountDirectoryUnavailable(error.to_string()))?;
             return rows
                 .into_iter()
                 .map(|row| {
-                    let id: String = row
-                        .try_get("space_id")
-                        .map_err(|error| HostingError::Message(error.to_string()))?;
-                    id.parse()
-                        .map_err(|_| HostingError::Message("invalid Space id".to_owned()))
+                    let id: String = row.try_get("space_id").map_err(|error| {
+                        HostingError::AccountDirectoryUnavailable(error.to_string())
+                    })?;
+                    id.parse().map_err(|_| {
+                        HostingError::AccountDirectoryUnavailable("invalid Space id".to_owned())
+                    })
                 })
                 .collect();
         }
         Ok(self
             .store
             .spaces_for_account(account)
-            .await?
+            .await
+            .map_err(|error| HostingError::AccountDirectoryUnavailable(error.to_string()))?
             .into_iter()
             .filter(|space| space.status == "active" && space.deleted_at.is_none())
             .map(|space| space.id)
             .collect())
-    }
-
-    /// Reads the Account before a root Session row is deleted.
-    #[cfg(feature = "postgres")]
-    pub(super) async fn session_account(&self, session: Id) -> Result<Option<Id>, HostingError> {
-        let Some(pool) = &self.cluster_pool else {
-            return Ok(None);
-        };
-        let account: Option<String> =
-            sqlx::query_scalar("SELECT account_id FROM host_sessions WHERE id = $1")
-                .bind(session.to_string())
-                .fetch_optional(pool)
-                .await
-                .map_err(|error| HostingError::Message(error.to_string()))?;
-        account
-            .map(|id| {
-                id.parse()
-                    .map_err(|_| HostingError::Message("invalid Account id".to_owned()))
-            })
-            .transpose()
-    }
-
-    /// Non-PostgreSQL deployments keep the historical local broadcast.
-    #[cfg(not(feature = "postgres"))]
-    pub(super) async fn session_account(&self, _session: Id) -> Result<Option<Id>, HostingError> {
-        Ok(None)
     }
 
     async fn enqueue_control(&self, request: ControlRequest, target: Option<Owner>) {

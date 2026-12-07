@@ -12,7 +12,8 @@ use crate::hosting::store::SCHEMA_VERSION as HOST_SCHEMA_VERSION;
 use crate::schema::{SCHEMA_VERSION, SchemaError, V37_TABLES, V38_TABLES};
 
 pub(crate) const OLDEST_SUPPORTED_SPACE_VERSION: i64 = SCHEMA_VERSION - 2;
-pub(crate) const OLDEST_SUPPORTED_HOST_VERSION: i64 = HOST_SCHEMA_VERSION - 1;
+pub(crate) const OLDEST_SUPPORTED_HOST_VERSION: i64 = HOST_SCHEMA_VERSION - 2;
+pub(crate) const OLDEST_STARTUP_HOST_VERSION: i64 = HOST_SCHEMA_VERSION - 1;
 
 const BASELINE_V36_TABLE_NAMES: [&str; 24] = [
     "meta",
@@ -194,8 +195,9 @@ const V37_ENTITY_INDEX: &str = "CREATE INDEX IF NOT EXISTS space_entities_entity
 
 const HOST_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS host_schema (version BIGINT PRIMARY KEY)",
-    "CREATE TABLE IF NOT EXISTS host_accounts (id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, display_name TEXT NOT NULL, password_hash TEXT NOT NULL, is_operator BIGINT NOT NULL, space_quota BIGINT NOT NULL, status TEXT NOT NULL DEFAULT 'active', email_verified BIGINT NOT NULL DEFAULT 0, created_at BIGINT NOT NULL)",
-    "CREATE TABLE IF NOT EXISTS host_sessions (id TEXT PRIMARY KEY, token_hash BYTEA NOT NULL UNIQUE, account_id TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, created_at BIGINT NOT NULL, last_seen BIGINT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS host_accounts (id TEXT PRIMARY KEY, email TEXT UNIQUE, username TEXT, display_name TEXT NOT NULL, password_hash TEXT NOT NULL, is_operator BIGINT NOT NULL, space_quota BIGINT NOT NULL, status TEXT NOT NULL DEFAULT 'active', email_verified BIGINT NOT NULL DEFAULT 0, created_at BIGINT NOT NULL, CONSTRAINT host_accounts_identifier CHECK (email IS NOT NULL OR username IS NOT NULL))",
+    "CREATE UNIQUE INDEX IF NOT EXISTS host_accounts_username ON host_accounts(lower(username COLLATE \"C\")) WHERE username IS NOT NULL",
+    "CREATE TABLE IF NOT EXISTS host_sessions (id TEXT PRIMARY KEY, token_hash BYTEA NOT NULL UNIQUE, account_id TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, created_at BIGINT NOT NULL, last_seen BIGINT NOT NULL, passkey_id BYTEA)",
     "CREATE TABLE IF NOT EXISTS host_spaces (id TEXT PRIMARY KEY, address TEXT NOT NULL UNIQUE, name TEXT NOT NULL, owner_account_id TEXT NOT NULL, status TEXT NOT NULL, created_at BIGINT NOT NULL, deleted_at BIGINT)",
     "CREATE INDEX IF NOT EXISTS host_spaces_owner ON host_spaces(owner_account_id, status)",
     "CREATE TABLE IF NOT EXISTS sealed_addresses (address TEXT PRIMARY KEY, sealed_at BIGINT NOT NULL)",
@@ -207,7 +209,7 @@ const HOST_SCHEMA: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS email_codes_purpose_email ON email_codes(purpose, email)",
     "CREATE TABLE IF NOT EXISTS space_members (space_id TEXT NOT NULL, account_id TEXT NOT NULL, role TEXT NOT NULL, created_at BIGINT, left_at BIGINT, cleanup_completed_at BIGINT, PRIMARY KEY(space_id, account_id))",
     "CREATE INDEX IF NOT EXISTS space_members_account ON space_members(account_id, space_id)",
-    "CREATE TABLE IF NOT EXISTS space_invitations (id TEXT PRIMARY KEY, token_hash BYTEA UNIQUE, space_id TEXT, created_by TEXT, created_at BIGINT, expires_at BIGINT, used_at BIGINT, used_by TEXT, revoked_at BIGINT)",
+    "CREATE TABLE IF NOT EXISTS space_invitations (id TEXT PRIMARY KEY, token_hash BYTEA UNIQUE, space_id TEXT, created_by TEXT, created_at BIGINT, expires_at BIGINT, used_at BIGINT, used_by TEXT, revoked_at BIGINT, label TEXT)",
     "CREATE INDEX IF NOT EXISTS space_invitations_space ON space_invitations(space_id, used_at, expires_at)",
     "CREATE TABLE IF NOT EXISTS auth_state (kind TEXT NOT NULL, key TEXT NOT NULL, value BYTEA NOT NULL, expires_at BIGINT NOT NULL, PRIMARY KEY(kind, key))",
     "CREATE INDEX IF NOT EXISTS auth_state_expires ON auth_state(expires_at)",
@@ -215,6 +217,61 @@ const HOST_SCHEMA: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS rate_limit_attempts_key ON rate_limit_attempts(kind, key, at)",
     "CREATE INDEX IF NOT EXISTS rate_limit_attempts_kind ON rate_limit_attempts(kind, at)",
 ];
+
+/// Additive Host schema 11 objects applied to an expanded v10 baseline.
+const HOST_V11_SCHEMA: [&str; 6] = [
+    "ALTER TABLE host_accounts ALTER COLUMN email DROP NOT NULL",
+    "ALTER TABLE host_accounts ADD COLUMN IF NOT EXISTS username TEXT",
+    "DO $$ BEGIN \
+         IF NOT EXISTS (SELECT 1 FROM pg_constraint \
+                        WHERE conrelid = 'host_accounts'::regclass \
+                        AND conname = 'host_accounts_identifier') THEN \
+           ALTER TABLE host_accounts ADD CONSTRAINT host_accounts_identifier \
+             CHECK (email IS NOT NULL OR username IS NOT NULL); \
+         END IF; \
+       END $$",
+    "CREATE UNIQUE INDEX IF NOT EXISTS host_accounts_username ON host_accounts(lower(username COLLATE \"C\")) WHERE username IS NOT NULL",
+    "ALTER TABLE host_sessions ADD COLUMN IF NOT EXISTS passkey_id BYTEA",
+    "ALTER TABLE space_invitations ADD COLUMN IF NOT EXISTS label TEXT",
+];
+
+/// Adds the Host schema 11 columns, constraint, and partial index in place.
+pub(super) async fn ensure_host_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    for statement in HOST_V11_SCHEMA {
+        sqlx::query(sqlx::AssertSqlSafe(statement))
+            .execute(&mut *connection)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Returns whether a Host baseline already has every schema 11 object.
+pub(crate) async fn host_v11_schema_present(
+    connection: &mut PgConnection,
+) -> Result<bool, SchemaError> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM information_schema.columns \
+                      WHERE table_schema = current_schema() AND table_name = 'host_accounts' \
+                      AND column_name = 'email' AND is_nullable = 'YES') \
+         AND EXISTS(SELECT 1 FROM information_schema.columns \
+                    WHERE table_schema = current_schema() AND table_name = 'host_accounts' \
+                    AND column_name = 'username') \
+         AND EXISTS(SELECT 1 FROM information_schema.columns \
+                    WHERE table_schema = current_schema() AND table_name = 'host_sessions' \
+                    AND column_name = 'passkey_id') \
+         AND EXISTS(SELECT 1 FROM information_schema.columns \
+                    WHERE table_schema = current_schema() AND table_name = 'space_invitations' \
+                    AND column_name = 'label') \
+         AND EXISTS(SELECT 1 FROM pg_constraint \
+                    WHERE conrelid = 'host_accounts'::regclass \
+                    AND conname = 'host_accounts_identifier') \
+         AND EXISTS(SELECT 1 FROM pg_indexes \
+                    WHERE schemaname = current_schema() \
+                    AND indexname = 'host_accounts_username')",
+    )
+    .fetch_one(&mut *connection)
+    .await?)
+}
 
 /// Creates or verifies both baseline schemas in one transaction.
 pub async fn initialize(pool: &PgPool) -> Result<(), SchemaError> {
@@ -233,13 +290,13 @@ pub async fn initialize(pool: &PgPool) -> Result<(), SchemaError> {
                     supported: SCHEMA_VERSION.max(HOST_SCHEMA_VERSION),
                 });
             }
-            if space < OLDEST_SUPPORTED_SPACE_VERSION || host < OLDEST_SUPPORTED_HOST_VERSION {
+            if space < OLDEST_SUPPORTED_SPACE_VERSION || host < OLDEST_STARTUP_HOST_VERSION {
                 return Err(SchemaError::Database(sqlx::Error::Configuration(
                     format!(
                         "unsupported PostgreSQL baseline Space {space}/Host {host}; supported Space versions are {} through {} and Host versions are {} through {}; restore a supported backup or migrate it offline",
                         OLDEST_SUPPORTED_SPACE_VERSION,
                         SCHEMA_VERSION,
-                        OLDEST_SUPPORTED_HOST_VERSION,
+                        OLDEST_STARTUP_HOST_VERSION,
                         HOST_SCHEMA_VERSION
                     )
                     .into(),
@@ -258,13 +315,20 @@ pub async fn initialize(pool: &PgPool) -> Result<(), SchemaError> {
                         .into(),
                 )));
             }
+            if !host_v11_schema_present(&mut transaction).await? {
+                return Err(SchemaError::Database(sqlx::Error::Configuration(
+                    "the PostgreSQL Host baseline has no schema 11 objects; run migrate-schema --expand before startup"
+                        .into(),
+                )));
+            }
             sqlx::query(CREATE_SPACE_MASTER_KEYS)
                 .execute(&mut *transaction)
                 .await?;
             ensure_cluster_schema(&mut transaction).await?;
+            ensure_host_schema(&mut transaction).await?;
             ensure_device_login_schema(&mut transaction).await?;
             // Existing baselines keep their physical version and minimum reader
-            // versions. The presence gate above prevents startup from installing
+            // versions. The presence gates above prevent startup from installing
             // missing rollout tables or columns.
             ensure_v37_schema(&mut transaction).await?;
             ensure_v38_schema(&mut transaction).await?;
@@ -291,6 +355,7 @@ pub async fn initialize(pool: &PgPool) -> Result<(), SchemaError> {
     for statement in HOST_SCHEMA {
         sqlx::query(*statement).execute(&mut *transaction).await?;
     }
+    ensure_host_schema(&mut transaction).await?;
     ensure_cluster_schema(&mut transaction).await?;
     ensure_device_login_schema(&mut transaction).await?;
     check_version(&mut transaction, "neha_schema", SCHEMA_VERSION).await?;
@@ -1445,5 +1510,166 @@ mod tests {
             "{error}"
         );
         pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn postgres_host_v10_baseline_requires_expand_and_preserves_rows() {
+        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+            return;
+        };
+        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+        let account_id = neha::id::Id::new().to_string();
+        let session_id = neha::id::Id::new().to_string();
+        let invitation_id = neha::id::Id::new().to_string();
+        let space_id = neha::id::Id::new().to_string();
+        let token_hash = [7_u8; 32];
+        let invitation_token = "a".repeat(43);
+        let invitation_hash = crate::hosting::store::hash_token(&invitation_token);
+        let now = neha::time::Timestamp::now().as_microseconds();
+        sqlx::query(
+            "INSERT INTO host_accounts \
+             (id, email, display_name, password_hash, is_operator, space_quota, status, \
+              email_verified, created_at) \
+             VALUES ($1, 'owner@example.com', 'Owner', 'hash', 1, 3, 'active', 1, $2)",
+        )
+        .bind(&account_id)
+        .bind(now)
+        .execute(&admin)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO host_sessions \
+             (id, token_hash, account_id, kind, name, created_at, last_seen) \
+             VALUES ($1, $2, $3, 'cli', 'Workstation', $4, $4)",
+        )
+        .bind(&session_id)
+        .bind(token_hash.as_slice())
+        .bind(&account_id)
+        .bind(now)
+        .execute(&admin)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO space_invitations \
+             (id, token_hash, space_id, created_by, created_at, expires_at) \
+             VALUES ($1, $2, $3, $4, $5, $6)",
+        )
+        .bind(&invitation_id)
+        .bind(invitation_hash.as_slice())
+        .bind(&space_id)
+        .bind(&account_id)
+        .bind(now - 1)
+        .bind(now + 60_000_000)
+        .execute(&admin)
+        .await
+        .unwrap();
+        for statement in [
+            "DROP INDEX IF EXISTS host_accounts_username",
+            "ALTER TABLE host_accounts DROP CONSTRAINT IF EXISTS host_accounts_identifier",
+            "ALTER TABLE host_accounts DROP COLUMN IF EXISTS username",
+            "ALTER TABLE host_accounts ALTER COLUMN email SET NOT NULL",
+            "ALTER TABLE host_sessions DROP COLUMN IF EXISTS passkey_id",
+            "ALTER TABLE space_invitations DROP COLUMN IF EXISTS label",
+            "UPDATE host_schema SET version = 10, min_reader_version = 10",
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(statement))
+                .execute(&admin)
+                .await
+                .unwrap();
+        }
+
+        let mut connection = admin.acquire().await.unwrap();
+        assert!(
+            !super::host_v11_schema_present(&mut connection)
+                .await
+                .unwrap(),
+            "the downgraded Host baseline must lack schema 11 objects"
+        );
+        drop(connection);
+        let error = super::initialize(&admin).await.unwrap_err();
+        assert!(
+            error.to_string().contains("run migrate-schema --expand"),
+            "{error}"
+        );
+        let error = crate::postgres::verify_schema_versions(&pool)
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("run migrate-schema --expand"),
+            "{error}"
+        );
+
+        let mut connection = admin.acquire().await.unwrap();
+        crate::postgres::migrate_schema::expand(&mut connection)
+            .await
+            .unwrap();
+        let expanded: (i64, i64) =
+            sqlx::query_as("SELECT version, min_reader_version FROM host_schema")
+                .fetch_one(&mut *connection)
+                .await
+                .unwrap();
+        assert_eq!(expanded, (10, 10));
+        drop(connection);
+        crate::postgres::verify_schema_versions(&pool)
+            .await
+            .unwrap();
+        super::initialize(&admin).await.unwrap();
+        let host_after_start: (i64, i64) =
+            sqlx::query_as("SELECT version, min_reader_version FROM host_schema")
+                .fetch_one(&admin)
+                .await
+                .unwrap();
+        let space_after_start: (i64, i64) =
+            sqlx::query_as("SELECT version, min_reader_version FROM neha_schema")
+                .fetch_one(&admin)
+                .await
+                .unwrap();
+        assert_eq!(host_after_start, (10, 10));
+        assert_eq!(
+            space_after_start,
+            (crate::schema::SCHEMA_VERSION, crate::schema::SCHEMA_VERSION)
+        );
+        super::initialize(&admin).await.unwrap();
+        let host_after_restart: (i64, i64) =
+            sqlx::query_as("SELECT version, min_reader_version FROM host_schema")
+                .fetch_one(&admin)
+                .await
+                .unwrap();
+        let space_after_restart: (i64, i64) =
+            sqlx::query_as("SELECT version, min_reader_version FROM neha_schema")
+                .fetch_one(&admin)
+                .await
+                .unwrap();
+        assert_eq!(host_after_restart, host_after_start);
+        assert_eq!(space_after_restart, space_after_start);
+
+        let host = crate::hosting::HostStore::open_postgres((*pool).clone())
+            .await
+            .unwrap();
+        let account = host
+            .account(account_id.parse().unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(account.email.as_deref(), Some("owner@example.com"));
+        assert_eq!(account.username, None);
+        let (_, session) = host.authenticate(&token_hash).await.unwrap().unwrap();
+        assert_eq!(session.id.to_string(), session_id);
+        assert_eq!(session.kind, "cli");
+        assert_eq!(session.name, "Workstation");
+        assert_eq!(session.passkey_id, None);
+        let invitation = host
+            .space_invitation(&invitation_token)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(invitation.id.to_string(), invitation_id);
+        assert_eq!(invitation.label, None);
+        host.create_local_account("local", "Local", "hash", false, 1)
+            .await
+            .unwrap();
     }
 }

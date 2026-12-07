@@ -355,13 +355,13 @@ async fn members(target: &str) -> Result<()> {
     let members = host::space_members(&credential, &space.id).await?;
     println!(
         "{:<40} {:<30} {:<24} {:<9} {:<5}",
-        "ACCOUNT", "EMAIL", "DISPLAY", "ROLE", "OWNER"
+        "ACCOUNT", "IDENTIFIER", "DISPLAY", "ROLE", "OWNER"
     );
     for member in members {
         println!(
             "{:<40} {:<30} {:<24} {:<9} {:<5}",
             crate::cli::escape_text(&member.account_id),
-            crate::cli::escape_text(&member.email),
+            crate::cli::escape_text(member.identifier()),
             crate::cli::escape_text(&member.display_name),
             crate::cli::escape_text(&member.role),
             if member.account_id == space.owner_account_id {
@@ -413,7 +413,7 @@ async fn member(command: MemberCommand) -> Result<()> {
     println!(
         "Removed {} ({}) from {} ({}).",
         crate::cli::escape_text(&member.display_name),
-        crate::cli::escape_text(&member.email),
+        crate::cli::escape_text(member.identifier()),
         crate::cli::escape_text(&space.name),
         crate::cli::escape_text(&space.address)
     );
@@ -453,7 +453,7 @@ fn owned_space<'a>(
     Ok(space)
 }
 
-/// Resolves an explicit Account identifier before a case-insensitive email.
+/// Resolves an explicit Account identifier before a case-insensitive sign-in name.
 fn pick_member<'a>(members: &'a [HostSpaceMember], target: &str) -> Result<&'a HostSpaceMember> {
     let target = target.trim();
     if target.is_empty() {
@@ -464,7 +464,7 @@ fn pick_member<'a>(members: &'a [HostSpaceMember], target: &str) -> Result<&'a H
     }
     let matching: Vec<_> = members
         .iter()
-        .filter(|member| member.email.eq_ignore_ascii_case(target))
+        .filter(|member| member.identifier().eq_ignore_ascii_case(target))
         .collect();
     match matching.as_slice() {
         [member] => Ok(member),
@@ -473,13 +473,13 @@ fn pick_member<'a>(members: &'a [HostSpaceMember], target: &str) -> Result<&'a H
             crate::cli::escape_text(target)
         ),
         _ => bail!(
-            "more than one Member uses the email {}; use an Account identifier",
+            "more than one Member uses the identifier {}; use an Account identifier",
             crate::cli::escape_text(target)
         ),
     }
 }
 
-/// Prints what removal disposes of and accepts only the Member's exact email.
+/// Prints what removal disposes of and accepts only the Member's exact identifier.
 fn confirm_space_member_remove(
     space: &HostSpace,
     member: &HostSpaceMember,
@@ -490,7 +490,7 @@ fn confirm_space_member_remove(
         output,
         "Remove {} ({}) from {} ({})?",
         crate::cli::escape_text(&member.display_name),
-        crate::cli::escape_text(&member.email),
+        crate::cli::escape_text(member.identifier()),
         crate::cli::escape_text(&space.name),
         crate::cli::escape_text(&space.address)
     )?;
@@ -502,18 +502,18 @@ fn confirm_space_member_remove(
         output,
         "Shared Pages move to the Space Owner as read-only; private Pages are deleted. Their Account and other Spaces are unchanged. This cannot be undone; they need a new invitation to return."
     )?;
-    write!(output, "Type the Member's email to confirm: ")?;
+    write!(output, "Type the Member's identifier to confirm: ")?;
     output.flush()?;
     let mut answer = String::new();
     if input.read_line(&mut answer)? == 0 {
-        bail!("Member removal is not confirmed: no email was entered");
+        bail!("Member removal is not confirmed: no identifier was entered");
     }
     let answer = answer.strip_suffix('\n').unwrap_or(&answer);
     let answer = answer.strip_suffix('\r').unwrap_or(answer);
-    if answer != member.email {
+    if answer != member.identifier() {
         bail!(
-            "Member removal is not confirmed: type the exact email {}",
-            crate::cli::escape_text(&member.email)
+            "Member removal is not confirmed: type the exact identifier {}",
+            crate::cli::escape_text(member.identifier())
         );
     }
     Ok(())
@@ -591,7 +591,7 @@ async fn register(
     println!(
         "Registered {} ({}).",
         crate::cli::escape_text(&account.display_name),
-        crate::cli::escape_text(&account.email)
+        crate::cli::escape_text(account.identifier())
     );
     if let Some(credential) = credential {
         // The new root Session cannot use Space sessions from the previous
@@ -606,7 +606,7 @@ async fn register(
     } else {
         println!(
             "The deployment did not save a sign-in cookie; sign in with `neha login --email {} --server {}`.",
-            crate::cli::escape_text(&account.email),
+            crate::cli::escape_text(account.identifier()),
             url
         );
     }
@@ -1314,13 +1314,15 @@ mod tests {
         let members = vec![
             HostSpaceMember {
                 account_id: "owner-account".to_owned(),
-                email: "owner@example.com".to_owned(),
+                email: Some("owner@example.com".to_owned()),
+                username: None,
                 display_name: "Owner".to_owned(),
                 role: "owner".to_owned(),
             },
             HostSpaceMember {
                 account_id: "member-account".to_owned(),
-                email: "member@example.com".to_owned(),
+                email: Some("member@example.com".to_owned()),
+                username: None,
                 display_name: "Member".to_owned(),
                 role: "member".to_owned(),
             },
@@ -1354,7 +1356,8 @@ mod tests {
         };
         let member = HostSpaceMember {
             account_id: "member-account".to_owned(),
-            email: "member@example.com".to_owned(),
+            email: Some("member@example.com".to_owned()),
+            username: None,
             display_name: "Member".to_owned(),
             role: "member".to_owned(),
         };
@@ -1372,7 +1375,7 @@ mod tests {
             "{prompted}"
         );
         assert!(
-            prompted.contains("Type the Member's email to confirm"),
+            prompted.contains("Type the Member's identifier to confirm"),
             "{prompted}"
         );
         assert!(
