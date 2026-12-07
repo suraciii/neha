@@ -6,7 +6,9 @@ use neha::error::ErrorCode;
 use neha::id::Id;
 use neha::record::{Author, Event, EventDraft, EventKind, PageAccess};
 use neha::seq::Seq;
-use neha::surface::{CommandCall, GroupCreate, Search};
+use neha::surface::{
+    CommandCall, GroupCreate, RunItemDetail, RunItemTarget, RunList, RunTrace, Search,
+};
 use neha::time::Timestamp;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -19,6 +21,7 @@ use crate::home::Home;
 use crate::identity::{Account, Session};
 use crate::server::ApiError;
 use crate::state::{ActionView, RunStatus};
+use crate::store::read::RunListQuery;
 use crate::store::{AppendRequest, StoreError, StoreReader};
 
 const PASSWORD: &str = "correct horse battery staple";
@@ -246,6 +249,9 @@ impl Fixture {
             Self::Postgres { _pool, space, .. } => {
                 let mut connection = _pool.acquire().await.unwrap();
                 let mut transaction = connection.begin().await.unwrap();
+                // Tiny fixtures do not yield natural index plans. This setting
+                // proves index availability and key shape only; it is not a
+                // claim about the production planner's chosen access path.
                 sqlx::query("SET LOCAL enable_seqscan = off")
                     .execute(&mut *transaction)
                     .await
@@ -267,6 +273,117 @@ impl Fixture {
                     .map(|row| row.get::<String, _>("QUERY PLAN"))
                     .collect::<Vec<_>>()
                     .join("\n")
+            }
+        }
+    }
+
+    async fn run_query_plans(&self) -> (String, String, String) {
+        match self {
+            Self::Sqlite { home, .. } => {
+                let options = sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(home.db_path())
+                    .create_if_missing(false);
+                let mut connection = sqlx::SqliteConnection::connect_with(&options)
+                    .await
+                    .unwrap();
+                async fn plan(connection: &mut sqlx::SqliteConnection, sql: &str) -> String {
+                    sqlx::query(sqlx::AssertSqlSafe(sql))
+                        .fetch_all(&mut *connection)
+                        .await
+                        .unwrap()
+                        .iter()
+                        .map(|row| row.get::<String, _>("detail"))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                }
+                let history = plan(
+                    &mut connection,
+                    "EXPLAIN QUERY PLAN SELECT run_id FROM proj_runs \
+                     WHERE acting_id = 'acting' AND subagent IS NULL \
+                       AND status IN ('succeeded', 'failed', 'cancelled') \
+                     ORDER BY COALESCE(started_seq, seq) DESC LIMIT 2",
+                )
+                .await;
+                let subagent = plan(
+                    &mut connection,
+                    "EXPLAIN QUERY PLAN SELECT run_id FROM proj_runs \
+                     WHERE subagent = 'subagent' AND chat_id = 'chat' AND bot_id = 'bot' \
+                       AND acting_id = 'acting' ORDER BY seq DESC LIMIT 1",
+                )
+                .await;
+                let thread = plan(
+                    &mut connection,
+                    "EXPLAIN QUERY PLAN SELECT run_id FROM proj_runs \
+                     INDEXED BY proj_runs_subagent_thread \
+                     WHERE chat_id = 'chat' AND thread_id IS NULL AND bot_id = 'bot' \
+                       AND acting_id = 'acting' AND subagent IS NOT NULL ORDER BY seq DESC",
+                )
+                .await;
+                (history, subagent, thread)
+            }
+            #[cfg(feature = "postgres")]
+            Self::Postgres { _pool, space, .. } => {
+                let mut connection = _pool.acquire().await.unwrap();
+                let mut transaction = connection.begin().await.unwrap();
+                sqlx::query("SET LOCAL enable_seqscan = off")
+                    .execute(&mut *transaction)
+                    .await
+                    .unwrap();
+                async fn plan(
+                    transaction: &mut sqlx::postgres::PgConnection,
+                    space: Id,
+                    sql: &str,
+                    bindings: Vec<String>,
+                ) -> String {
+                    let mut query =
+                        crate::postgres::space_raw_query(space, sql).bind(*space.as_uuid());
+                    for binding in bindings {
+                        query = query.bind(binding);
+                    }
+                    query
+                        .fetch_all(&mut *transaction)
+                        .await
+                        .unwrap()
+                        .iter()
+                        .map(|row| row.get::<String, _>("QUERY PLAN"))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                }
+                let history = plan(
+                    &mut transaction,
+                    *space,
+                    "EXPLAIN (FORMAT TEXT) SELECT run_id FROM proj_runs \
+                     WHERE space_id = $1 AND acting_id = $2 AND subagent IS NULL \
+                       AND status IN ('succeeded', 'failed', 'cancelled') \
+                     ORDER BY COALESCE(started_seq, seq) DESC LIMIT 2",
+                    vec!["acting".to_owned()],
+                )
+                .await;
+                let subagent = plan(
+                    &mut transaction,
+                    *space,
+                    "EXPLAIN (FORMAT TEXT) SELECT run_id FROM proj_runs \
+                     WHERE space_id = $1 AND subagent = $2 AND chat_id = $3 \
+                       AND bot_id = $4 AND acting_id = $5 \
+                     ORDER BY seq DESC LIMIT 1",
+                    vec![
+                        "subagent".to_owned(),
+                        "chat".to_owned(),
+                        "bot".to_owned(),
+                        "acting".to_owned(),
+                    ],
+                )
+                .await;
+                let thread = plan(
+                    &mut transaction,
+                    *space,
+                    "EXPLAIN (FORMAT TEXT) SELECT run_id FROM proj_runs \
+                     WHERE space_id = $1 AND chat_id = $2 AND thread_id IS NULL \
+                       AND bot_id = $3 AND acting_id = $4 AND subagent IS NOT NULL",
+                    vec!["chat".to_owned(), "bot".to_owned(), "acting".to_owned()],
+                )
+                .await;
+                (history, subagent, thread)
             }
         }
     }
@@ -380,6 +497,56 @@ impl Fixture {
             .await
             .unwrap();
         assert!(files.is_empty(), "another Space's File leaked: {files:?}");
+        let foreign_run = Id::new();
+        let foreign_bot = Id::new();
+        let foreign_acting = Id::new();
+        let foreign_command = Id::new();
+        let foreign_message = Id::new();
+        crate::postgres::space_raw_query(
+            foreign_space,
+            "INSERT INTO proj_runs \
+             (space_id, run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, \
+              quiet, standing_manual, status, seq, usage_seq, cwd_writable, usage_uncached_input, \
+              usage_cache_read, usage_cache_write, usage_output, usage_reasoning, steps_json, \
+              actions_json, plan_json, delivered) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, 'user', 0, 0, 'succeeded', 1, 1, 0, \
+                     0, 0, 0, 0, 0, '[]', '[]', '[]', 0)",
+        )
+        .bind(*foreign_space.as_uuid())
+        .bind(foreign_run.to_string())
+        .bind(foreign_chat.to_string())
+        .bind(foreign_bot.to_string())
+        .bind(foreign_acting.to_string())
+        .bind(foreign_command.to_string())
+        .bind(foreign_message.to_string())
+        .execute(&**_pool)
+        .await
+        .unwrap();
+        assert!(
+            self.reader()
+                .run_snapshot(foreign_run)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let runs = self
+            .reader()
+            .run_page(RunListQuery {
+                acting: foreign_acting,
+                chats: vec![foreign_chat],
+                bot: None,
+                chat: None,
+                thread: None,
+                before_seq: None,
+                terminal_limit: 2,
+            })
+            .await
+            .unwrap();
+        assert!(
+            runs.runs.is_empty(),
+            "another Space's Run leaked: {:?}",
+            runs.runs
+        );
         assert_ne!(*space, foreign_space);
     }
 }
@@ -1605,6 +1772,435 @@ async fn terminal_run(
     run
 }
 
+#[allow(clippy::too_many_arguments)]
+async fn subagent_run(
+    fixture: &Fixture,
+    base: &Base,
+    parent: Id,
+    subagent: Id,
+    status: RunStatus,
+    result: Option<&str>,
+    error: Option<&str>,
+    at: Timestamp,
+) -> Id {
+    let run = Id::new();
+    let mut drafts = vec![
+        draft(
+            EventKind::RunQueued,
+            Author::Bot(base.bot),
+            json!({"run": run, "chat": base.chat, "bot": base.bot,
+                   "command": Id::new(), "message": base.message,
+                   "settles_command": false, "origin": "subagent",
+                   "subagent": subagent, "subagent_title": "Research",
+                   "subagent_parent": parent, "input": "Find X"}),
+        )
+        .acting(base.owner.account.id),
+        draft(
+            EventKind::RunStarted,
+            Author::Bot(base.bot),
+            json!({"run": run, "chat": base.chat, "bot": base.bot,
+                   "command": Id::new(), "message": base.message,
+                   "subagent": subagent}),
+        )
+        .acting(base.owner.account.id),
+    ];
+    if let Some(result) = result {
+        drafts.push(
+            draft(
+                EventKind::RunReply,
+                Author::Bot(base.bot),
+                json!({"run": run, "step": 1, "content": result, "calls": [], "usage": null}),
+            )
+            .acting(base.owner.account.id),
+        );
+        drafts.push(
+            draft(
+                EventKind::RunStep,
+                Author::Bot(base.bot),
+                json!({"run": run, "step": 1, "tool_calls": 0}),
+            )
+            .acting(base.owner.account.id),
+        );
+    }
+    if !matches!(
+        status,
+        RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
+    ) {
+        drafts.push(
+            draft(
+                EventKind::RunFinished,
+                Author::Bot(base.bot),
+                json!({"run": run, "status": status, "reply": null,
+                       "usage": null, "error": error}),
+            )
+            .acting(base.owner.account.id),
+        );
+    }
+    fixture.append(drafts, Some(at)).await;
+    run
+}
+
+async fn group_image_contract(fixture: &Fixture, base: &Base) {
+    let group: Id = serde_json::from_value(
+        fixture
+            .command_ok(
+                &base.owner,
+                CommandCall::GroupCreate(GroupCreate {
+                    name: "Images".to_owned(),
+                    users: vec![base.member.account.id],
+                    bots: vec![base.bot],
+                    public: false,
+                }),
+            )
+            .await["group"]
+            .clone(),
+    )
+    .unwrap();
+    let message = Id::new();
+    let run = Id::new();
+    let action = Id::new();
+    let image = blob(fixture, b"group terminal image").await;
+    fixture
+        .append(
+            vec![
+                draft(
+                    EventKind::MessageAdded,
+                    Author::User(base.owner.account.id),
+                    json!({"message": message, "chat": group, "text": "capture"}),
+                ),
+                draft(
+                    EventKind::RunQueued,
+                    Author::Bot(base.bot),
+                    json!({"run": run, "chat": group, "bot": base.bot,
+                           "command": Id::new(), "message": message,
+                           "settles_command": false}),
+                )
+                .acting(base.owner.account.id),
+                draft(
+                    EventKind::RunStarted,
+                    Author::Bot(base.bot),
+                    json!({"run": run, "chat": group, "bot": base.bot,
+                           "command": Id::new(), "message": message}),
+                )
+                .acting(base.owner.account.id),
+                draft(
+                    EventKind::ActionStarted,
+                    Author::Bot(base.bot),
+                    json!({"run": run, "step": 1, "action": action,
+                           "tool": "screenshot", "arguments": {}}),
+                )
+                .acting(base.owner.account.id),
+                draft(
+                    EventKind::ActionFinished,
+                    Author::Bot(base.bot),
+                    json!({"run": run, "step": 1, "action": action,
+                           "tool": "screenshot", "status": "succeeded",
+                           "output": "ok", "image": image}),
+                )
+                .acting(base.owner.account.id),
+                draft(
+                    EventKind::RunFinished,
+                    Author::Bot(base.bot),
+                    json!({"run": run, "status": "succeeded", "reply": null,
+                           "usage": null, "error": null}),
+                )
+                .acting(base.owner.account.id),
+            ],
+            None,
+        )
+        .await;
+    fixture
+        .running()
+        .test_fields()
+        .state
+        .write()
+        .unwrap()
+        .runs
+        .remove(&run);
+    let path = format!("/api/runs/{run}/actions/{action}/image");
+    let picture = http_get(fixture, &base.owner, &path).await;
+    assert_eq!(picture.status(), StatusCode::OK);
+    assert_eq!(
+        picture.bytes().await.unwrap(),
+        b"group terminal image".as_slice()
+    );
+    assert_eq!(
+        http_get(fixture, &base.member, &path).await.status(),
+        StatusCode::NOT_FOUND,
+        "a Group reader cannot read another User's action picture"
+    );
+    fixture
+        .append(
+            vec![draft(
+                EventKind::GroupDeleted,
+                Author::User(base.owner.account.id),
+                json!({"group": group, "deleted_by": base.owner.account.id,
+                       "members": [base.owner.account.id, base.member.account.id]}),
+            )],
+            None,
+        )
+        .await;
+    assert_eq!(
+        http_get(fixture, &base.owner, &path).await.status(),
+        StatusCode::NOT_FOUND,
+        "a deleted Group closes its terminal picture history"
+    );
+    assert!(
+        fixture
+            .command(
+                &base.owner,
+                CommandCall::RunList(RunList {
+                    chat: Some(group),
+                    ..RunList::default()
+                }),
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        fixture
+            .command(&base.owner, CommandCall::SubagentList { chat: group },)
+            .await
+            .is_err()
+    );
+}
+
+async fn subagent_contract(fixture: &Fixture, base: &Base) {
+    let now = Timestamp::from_microseconds(NOW_MICROS).unwrap();
+    let parent = terminal_run(
+        fixture,
+        base,
+        RunStatus::Succeeded,
+        neha::usage::Usage::default(),
+        now,
+        None,
+    )
+    .await;
+    let answered = Id::new();
+    subagent_run(
+        fixture,
+        base,
+        parent,
+        answered,
+        RunStatus::Succeeded,
+        Some("first"),
+        None,
+        now,
+    )
+    .await;
+    let latest = subagent_run(
+        fixture,
+        base,
+        parent,
+        answered,
+        RunStatus::Succeeded,
+        Some("answer"),
+        None,
+        now,
+    )
+    .await;
+    let failed = Id::new();
+    let failed_run = subagent_run(
+        fixture,
+        base,
+        parent,
+        failed,
+        RunStatus::Failed,
+        None,
+        Some("boom"),
+        now,
+    )
+    .await;
+    {
+        let mut state = fixture.running().test_fields().state.write().unwrap();
+        state.runs.remove(&latest);
+        state.runs.remove(&failed_run);
+    }
+    let active = Id::new();
+    let active_run = subagent_run(
+        fixture,
+        base,
+        parent,
+        active,
+        RunStatus::Running,
+        None,
+        None,
+        now,
+    )
+    .await;
+    let listed = fixture
+        .command_ok(&base.owner, CommandCall::SubagentList { chat: base.chat })
+        .await;
+    let item = listed["subagents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["subagent"] == json!(answered))
+        .unwrap();
+    assert_eq!(item["runs"], json!(2));
+    assert_eq!(item["status"], json!("succeeded"));
+    assert_eq!(item["can_stop"], json!(true));
+    let shown = fixture
+        .command_ok(
+            &base.owner,
+            CommandCall::SubagentShow { subagent: answered },
+        )
+        .await;
+    assert_eq!(shown["run"], json!(latest));
+    assert_eq!(shown["output"], json!("answer"));
+    assert_eq!(shown["steps"], json!(1));
+    let failed = fixture
+        .command_ok(&base.owner, CommandCall::SubagentShow { subagent: failed })
+        .await;
+    assert_eq!(failed["error"], json!("boom"));
+    assert!(failed["output"].is_null());
+    assert!(
+        fixture
+            .command(
+                &base.member,
+                CommandCall::SubagentShow { subagent: answered },
+            )
+            .await
+            .is_err()
+    );
+    let stopped = fixture
+        .command_ok(&base.owner, CommandCall::SubagentStop { subagent: active })
+        .await;
+    assert_eq!(stopped["status"], json!("cancelled"));
+    assert_eq!(stopped["runs"], json!([active_run]));
+    fixture
+        .running()
+        .test_fields()
+        .state
+        .write()
+        .unwrap()
+        .runs
+        .remove(&active_run);
+    let repeated = fixture
+        .command_ok(&base.owner, CommandCall::SubagentStop { subagent: active })
+        .await;
+    assert_eq!(repeated["status"], json!("cancelled"));
+    assert!(repeated.get("runs").is_none());
+    let (history_plan, subagent_plan, thread_plan) = fixture.run_query_plans().await;
+    assert!(history_plan.contains("proj_runs_history"), "{history_plan}");
+    assert!(
+        subagent_plan.contains("proj_runs_subagent_history"),
+        "{subagent_plan}"
+    );
+    assert!(
+        thread_plan.contains("proj_runs_subagent_thread"),
+        "{thread_plan}"
+    );
+    let group_message = Id::new();
+    let removed_run = Id::new();
+    fixture
+        .append(
+            vec![
+                draft(
+                    EventKind::MessageAdded,
+                    Author::User(base.member.account.id),
+                    json!({"message": group_message, "chat": base.group, "text": "member work"}),
+                ),
+                draft(
+                    EventKind::RunQueued,
+                    Author::Bot(base.bot),
+                    json!({"run": removed_run, "chat": base.group, "bot": base.bot,
+                           "command": Id::new(), "message": group_message,
+                           "settles_command": false}),
+                )
+                .acting(base.member.account.id),
+                draft(
+                    EventKind::RunStarted,
+                    Author::Bot(base.bot),
+                    json!({"run": removed_run, "chat": base.group, "bot": base.bot,
+                           "command": Id::new(), "message": group_message}),
+                )
+                .acting(base.member.account.id),
+                draft(
+                    EventKind::RunFinished,
+                    Author::Bot(base.bot),
+                    json!({"run": removed_run, "status": "succeeded", "reply": null,
+                           "usage": null, "error": null}),
+                )
+                .acting(base.member.account.id),
+            ],
+            None,
+        )
+        .await;
+    fixture
+        .append(
+            vec![draft(
+                EventKind::UserRemoved,
+                Author::User(base.member.account.id),
+                json!({"user": base.member.account.id, "owner": base.owner.account.id}),
+            )],
+            None,
+        )
+        .await;
+    assert!(
+        fixture
+            .command(&base.member, CommandCall::RunShow { run: removed_run },)
+            .await
+            .is_err()
+    );
+    assert!(
+        fixture
+            .command(&base.member, CommandCall::RunList(RunList::default()))
+            .await
+            .is_err()
+    );
+    assert!(
+        fixture
+            .command(&base.member, CommandCall::SubagentList { chat: base.group },)
+            .await
+            .is_err()
+    );
+    fixture
+        .append(
+            vec![draft(
+                EventKind::BotDeleted,
+                Author::User(base.owner.account.id),
+                json!({"bot": base.bot, "deleted_by": base.owner.account.id,
+                       "groups": [base.group]}),
+            )],
+            None,
+        )
+        .await;
+    assert!(
+        fixture
+            .command(&base.owner, CommandCall::RunShow { run: parent })
+            .await
+            .is_err()
+    );
+    assert!(
+        fixture
+            .command(
+                &base.owner,
+                CommandCall::RunList(RunList {
+                    chat: Some(base.chat),
+                    ..RunList::default()
+                }),
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        fixture
+            .command(&base.owner, CommandCall::SubagentList { chat: base.chat },)
+            .await
+            .is_err()
+    );
+    assert!(
+        fixture
+            .command(
+                &base.owner,
+                CommandCall::SubagentShow { subagent: answered },
+            )
+            .await
+            .is_err()
+    );
+}
+
 async fn run_contract(fixture: &Fixture) {
     let base = base(fixture).await;
     let now = Timestamp::from_microseconds(NOW_MICROS).unwrap();
@@ -1634,6 +2230,7 @@ async fn run_contract(fixture: &Fixture) {
     }
     let projected = fixture.reader().run_by_id(terminal).await.unwrap().unwrap();
     serde_json::to_value(&projected).unwrap();
+    fixture.reader().run_snapshot(terminal).await.unwrap();
     let shown = fixture
         .command_ok(&base.owner, CommandCall::RunShow { run: terminal })
         .await;
@@ -1643,6 +2240,63 @@ async fn run_contract(fixture: &Fixture) {
     assert_eq!(shown["steps"].as_array().unwrap().len(), 1);
     assert!(shown["error"].is_null());
     assert!(shown.get("position").is_none());
+    fixture
+        .running()
+        .test_fields()
+        .state
+        .write()
+        .unwrap()
+        .runs
+        .remove(&terminal);
+    let listed = fixture
+        .command_ok(
+            &base.owner,
+            CommandCall::RunList(RunList {
+                chat: Some(base.chat),
+                ..RunList::default()
+            }),
+        )
+        .await;
+    let header = listed["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|run| run["run"] == json!(terminal))
+        .unwrap();
+    assert_eq!(header["action_count"], json!(1));
+    assert_eq!(header["finished_at"], json!("2025-11-25T23:18:24.123456Z"));
+    let trace = fixture
+        .command_ok(
+            &base.owner,
+            CommandCall::RunTrace(RunTrace {
+                run: terminal,
+                step_cursor: None,
+                action_cursor: None,
+                direction: None,
+                limit: None,
+                include_internal: false,
+            }),
+        )
+        .await;
+    assert_eq!(
+        trace["steps"][0]["actions"][0]["output"]["text"],
+        json!("ok")
+    );
+    let detail = fixture
+        .command_ok(
+            &base.owner,
+            CommandCall::RunItemDetail(RunItemDetail {
+                run: terminal,
+                target: RunItemTarget::Action {
+                    action: serde_json::from_value(
+                        trace["steps"][0]["actions"][0]["action"].clone(),
+                    )
+                    .unwrap(),
+                },
+            }),
+        )
+        .await;
+    assert_eq!(detail["action"]["output"], json!("ok"));
     assert!(
         fixture
             .command(&base.member, CommandCall::RunShow { run: terminal })
@@ -1701,12 +2355,131 @@ async fn run_contract(fixture: &Fixture) {
         .unwrap()
         .runs
         .remove(&cancelled);
-    assert!(
+    assert_eq!(
         fixture
-            .command(&base.owner, CommandCall::RunShow { run: cancelled },)
-            .await
-            .is_err()
+            .command_ok(&base.owner, CommandCall::RunShow { run: cancelled })
+            .await["status"],
+        json!("cancelled"),
+        "terminal history survives removal from Hot memory"
     );
+    let mut page_runs = Vec::new();
+    for _ in 0..3 {
+        page_runs.push(
+            terminal_run(
+                fixture,
+                &base,
+                RunStatus::Succeeded,
+                neha::usage::Usage::default(),
+                now,
+                None,
+            )
+            .await,
+        );
+    }
+    let first_page = fixture
+        .command_ok(
+            &base.owner,
+            CommandCall::RunList(RunList {
+                chat: Some(base.chat),
+                limit: Some(2),
+                ..RunList::default()
+            }),
+        )
+        .await;
+    assert_eq!(
+        first_page["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|run| run["run"].clone())
+            .collect::<Vec<_>>(),
+        vec![json!(page_runs[2]), json!(page_runs[1])]
+    );
+    let second_page = fixture
+        .command_ok(
+            &base.owner,
+            CommandCall::RunList(RunList {
+                chat: Some(base.chat),
+                before_seq: serde_json::from_value(first_page["next_cursor"].clone()).unwrap(),
+                limit: Some(2),
+                ..RunList::default()
+            }),
+        )
+        .await;
+    assert_eq!(second_page["runs"][0]["run"], json!(page_runs[0]));
+
+    let timed = Id::new();
+    let timed_command = Id::new();
+    let started_at = Timestamp::from_microseconds(1_000_000).unwrap();
+    let finished_at = Timestamp::from_microseconds(3_500_000).unwrap();
+    fixture
+        .append(
+            vec![
+                draft(
+                    EventKind::RunQueued,
+                    Author::Bot(base.bot),
+                    json!({"run": timed, "chat": base.chat, "bot": base.bot,
+                           "command": timed_command, "message": base.message,
+                           "settles_command": false}),
+                )
+                .acting(base.owner.account.id),
+                draft(
+                    EventKind::RunStarted,
+                    Author::Bot(base.bot),
+                    json!({"run": timed, "chat": base.chat, "bot": base.bot,
+                           "command": timed_command, "message": base.message}),
+                )
+                .acting(base.owner.account.id),
+                draft(
+                    EventKind::RunStep,
+                    Author::Bot(base.bot),
+                    json!({"run": timed, "step": 1, "tool_calls": 0}),
+                )
+                .acting(base.owner.account.id),
+            ],
+            Some(started_at),
+        )
+        .await;
+    fixture
+        .append(
+            vec![
+                draft(
+                    EventKind::RunFinished,
+                    Author::Bot(base.bot),
+                    json!({"run": timed, "status": "succeeded", "reply": null,
+                       "usage": null, "error": null}),
+                )
+                .acting(base.owner.account.id),
+            ],
+            Some(finished_at),
+        )
+        .await;
+    fixture
+        .running()
+        .test_fields()
+        .state
+        .write()
+        .unwrap()
+        .runs
+        .remove(&timed);
+    let timed_list = fixture
+        .command_ok(
+            &base.owner,
+            CommandCall::RunList(RunList {
+                chat: Some(base.chat),
+                ..RunList::default()
+            }),
+        )
+        .await;
+    let timed_header = timed_list["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|run| run["run"] == json!(timed))
+        .unwrap();
+    assert_eq!(timed_header["started_at"], json!("1970-01-01T00:00:01Z"));
+    assert_eq!(timed_header["finished_at"], json!("1970-01-01T00:00:03.5Z"));
+    assert_eq!(timed_header["duration_ms"], json!(2500));
 
     let first = fixture
         .running()
@@ -1761,6 +2534,24 @@ async fn run_contract(fixture: &Fixture) {
     .await;
     assert_eq!(active.status(), StatusCode::OK);
     assert_eq!(active.bytes().await.unwrap(), b"active image".as_slice());
+    {
+        let mut state = fixture.running().test_fields().state.write().unwrap();
+        state.runs.remove(&first);
+        state.runs.remove(&second);
+    }
+    group_image_contract(fixture, &base).await;
+    subagent_contract(fixture, &base).await;
+    assert_eq!(
+        http_get(
+            fixture,
+            &base.owner,
+            &format!("/api/runs/{terminal}/actions/{terminal_action}/image"),
+        )
+        .await
+        .status(),
+        StatusCode::NOT_FOUND,
+        "a deleted Bot removes the terminal picture read path"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1777,6 +2568,7 @@ async fn postgres_projection_run_readers_contract() {
         return;
     };
     run_contract(&fixture).await;
+    fixture.assert_wrong_space_is_invisible(Id::new()).await;
     fixture.shutdown().await;
 }
 

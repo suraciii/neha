@@ -194,55 +194,47 @@ pub(super) async fn run_action_image(
     let action = action
         .parse()
         .map_err(|_| ApiError::not_found("no such picture"))?;
-    let mut hot = server
+    let hot = server
         .state
         .read()
         .map_err(|_| ApiError::internal("state lock"))?
         .runs
         .get(&run)
         .cloned();
-    let digest = loop {
-        let queried = !hot.as_ref().is_some_and(is_active_run);
-        let projected = if queried {
-            Some(
-                server
-                    .store
-                    .reader()
-                    .action_image(run, action)
-                    .await
-                    .map_err(|_| ApiError::internal("the picture could not be read"))?,
-            )
-        } else {
-            None
-        };
-        let mut needs_sql = false;
-        let digest = {
-            let state = server
-                .state
-                .read()
-                .map_err(|_| ApiError::internal("state lock"))?;
-            let current = state
-                .runs
-                .get(&run)
-                .filter(|run| run.acting == account.id)
-                .ok_or_else(|| ApiError::not_found("no such picture"))?;
-            if is_active_run(current) {
-                picture_for_action(current, action)
-            } else if queried {
-                projected.flatten()
-            } else {
-                needs_sql = true;
-                None
-            }
-        };
-        if !needs_sql {
-            break digest;
-        }
-        // The active Hot read raced a terminal commit. Drop the lock, read the
-        // terminal projection, then recheck the Run's presence and acting ACL.
-        hot = None;
+    if let Some(digest) = hot
+        .as_ref()
+        .filter(|hot| is_active_run(hot) && hot.acting == account.id)
+        .and_then(|hot| picture_for_action(hot, action))
+    {
+        return blob_response(&server.blobs, &headers, &digest, "image/jpeg", None).await;
     }
-    .ok_or_else(|| ApiError::not_found("no such picture"))?;
+    let projected = server
+        .store
+        .reader()
+        .action_image(run, action)
+        .await
+        .map_err(|_| ApiError::internal("the picture could not be read"))?
+        .ok_or_else(|| ApiError::not_found("no such picture"))?;
+    let digest = {
+        let state = server
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        if projected.run != run
+            || !matches!(
+                projected.status,
+                RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled
+            )
+            || projected.acting != account.id
+            || !(state.owned_chat(projected.chat, account.id).is_some()
+                || state.reads_group(projected.chat, account.id).is_some())
+        {
+            return Err(ApiError::not_found("no such picture"));
+        }
+        projected
+            .digest
+            .ok_or_else(|| ApiError::not_found("no such picture"))?
+    };
     blob_response(&server.blobs, &headers, &digest, "image/jpeg", None).await
 }
 

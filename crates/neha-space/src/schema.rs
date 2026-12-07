@@ -531,6 +531,12 @@ pub(crate) const V38_RUN_SEQ_INDEX: &str =
 /// Supports one Subagent's earlier turns without scanning a Chat's Runs.
 pub(crate) const V38_SUBAGENT_HISTORY_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_runs_subagent_history ON proj_runs(subagent, chat_id, bot_id, acting_id, seq DESC)";
 
+/// Supports the acting User's terminal Run page without sorting all history.
+pub(crate) const V38_RUN_HISTORY_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_runs_history ON proj_runs(acting_id, subagent, COALESCE(started_seq, seq) DESC, chat_id, bot_id) WHERE subagent IS NULL AND status IN ('succeeded', 'failed', 'cancelled')";
+
+/// Supports one Conversation or Thread's Subagent catalog by its SQL anchor.
+pub(crate) const V38_SUBAGENT_THREAD_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_runs_subagent_thread ON proj_runs(chat_id, thread_id, bot_id, acting_id, subagent, seq DESC) WHERE subagent IS NOT NULL";
+
 /// Supports the latest matching quiet check without sorting a Work's history.
 pub(crate) const V38_STANDING_BASELINE_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_runs_standing_baseline ON proj_runs(standing_work_id, standing_scheduled_at DESC, seq DESC) WHERE quiet = 1 AND status IN ('succeeded', 'failed')";
 
@@ -782,6 +788,10 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
             sqlx::query(statement).execute(&mut *connection).await?;
         }
     }
+    columns = sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_runs')")
+        .fetch_all(&mut *connection)
+        .await?;
+    columns.sort();
     if [
         "standing_work_id",
         "standing_scheduled_at",
@@ -806,6 +816,29 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
         .all(|column| columns.iter().any(|known| known == column))
     {
         sqlx::query(V38_SUBAGENT_HISTORY_INDEX)
+            .execute(&mut *connection)
+            .await?;
+    }
+    if ["acting_id", "subagent", "started_seq", "seq", "status"]
+        .iter()
+        .all(|column| columns.iter().any(|known| known == column))
+    {
+        sqlx::query(V38_RUN_HISTORY_INDEX)
+            .execute(&mut *connection)
+            .await?;
+    }
+    if [
+        "chat_id",
+        "thread_id",
+        "bot_id",
+        "acting_id",
+        "subagent",
+        "seq",
+    ]
+    .iter()
+    .all(|column| columns.iter().any(|known| known == column))
+    {
+        sqlx::query(V38_SUBAGENT_THREAD_INDEX)
             .execute(&mut *connection)
             .await?;
     }

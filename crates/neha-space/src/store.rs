@@ -734,6 +734,11 @@ pub(crate) trait RecordBackend: ReadBackend + Send + Sync {
         run: Id,
         steps: &'a [u32],
     ) -> BoxFuture<'a, Result<HashMap<u32, ReasoningSummary>, StoreError>>;
+    fn reasoning_texts<'a>(
+        &'a self,
+        run: Id,
+        steps: &'a [u32],
+    ) -> BoxFuture<'a, Result<HashMap<u32, String>, StoreError>>;
     fn run_metadata<'a>(
         &'a self,
         runs: &'a [Id],
@@ -911,6 +916,88 @@ impl StoreReader {
             .run()
     }
 
+    /// Reads only the identity, Thread anchor, and status used by Hot gates.
+    pub(crate) async fn run_identity(
+        &self,
+        run: Id,
+    ) -> Result<Option<read::RunIdentity>, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::RunIdentity { run })
+            .await?
+            .run_identity()
+    }
+
+    /// Reads one Run of any status with its projected actions and auxiliary
+    /// history fields from one SQL snapshot.
+    pub(crate) async fn run_snapshot(
+        &self,
+        run: Id,
+    ) -> Result<Option<read::RunSnapshot>, StoreError> {
+        Ok(self
+            .backend
+            .projection_read(read::ReadRequest::Runs(read::RunReadRequest::One(run)))
+            .await?
+            .runs()?
+            .runs
+            .pop())
+    }
+
+    /// Reads the terminal page and active markers for one Run list scope.
+    pub(crate) async fn run_page(
+        &self,
+        query: read::RunListQuery,
+    ) -> Result<read::RunSnapshotBatch, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::Runs(read::RunReadRequest::List(query)))
+            .await?
+            .runs()
+    }
+
+    /// Reads the child Runs one trace header lists.
+    pub(crate) async fn run_children(
+        &self,
+        parent: Id,
+        acting: Id,
+        chat: Id,
+        limit: usize,
+    ) -> Result<read::RunSnapshotBatch, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::Runs(read::RunReadRequest::Children(
+                read::RunChildrenQuery {
+                    parent,
+                    acting,
+                    chat,
+                    limit,
+                },
+            )))
+            .await?
+            .runs()
+    }
+
+    /// Reads the named Runs needed to fill Message summaries in one batch.
+    pub(crate) async fn runs_by_ids(
+        &self,
+        runs: &[Id],
+    ) -> Result<read::RunSnapshotBatch, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::Runs(read::RunReadRequest::Ids(
+                runs.to_vec(),
+            )))
+            .await?
+            .runs()
+    }
+
+    /// Reads Subagent history without scanning Hot Runs or Messages.
+    pub(crate) async fn subagent_runs(
+        &self,
+        query: read::SubagentQuery,
+    ) -> Result<read::SubagentBatch, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::Subagents(query))
+            .await?
+            .subagents()
+    }
+
     /// Aggregates every Bot's usage from projected Runs.
     pub async fn bot_usages(
         &self,
@@ -948,8 +1035,13 @@ impl StoreReader {
             .file()
     }
 
-    /// Reads one terminal Run action's picture digest.
-    pub async fn action_image(&self, run: Id, action: Id) -> Result<Option<String>, StoreError> {
+    /// Reads one terminal Run action's picture digest with the Run identity
+    /// needed for the route's current Hot ACL check.
+    pub(crate) async fn action_image(
+        &self,
+        run: Id,
+        action: Id,
+    ) -> Result<Option<read::ActionImageSnapshot>, StoreError> {
         self.backend
             .projection_read(read::ReadRequest::ActionImage { run, action })
             .await?
@@ -1294,12 +1386,75 @@ impl Store {
         self.backend.reasoning_summaries(run, steps).await
     }
 
+    /// Returns the bounded stored reasoning text for several Steps in one
+    /// batch, without one query per inline field.
+    pub async fn reasoning_texts(
+        &self,
+        run: Id,
+        steps: &[u32],
+    ) -> Result<HashMap<u32, String>, StoreError> {
+        self.backend.reasoning_texts(run, steps).await
+    }
+
     /// Returns Model metadata and reasoning presence for the requested Runs.
     pub async fn run_metadata(
         &self,
         runs: &[Id],
     ) -> Result<HashMap<Id, StoredRunMetadata>, StoreError> {
         self.backend.run_metadata(runs).await
+    }
+
+    /// Reads only the identity, Thread anchor, and status used by Hot gates.
+    pub(crate) async fn run_identity(
+        &self,
+        run: Id,
+    ) -> Result<Option<read::RunIdentity>, StoreError> {
+        self.reader().run_identity(run).await
+    }
+
+    /// Reads one Run of any status with its projected actions.
+    pub(crate) async fn run_snapshot(
+        &self,
+        run: Id,
+    ) -> Result<Option<read::RunSnapshot>, StoreError> {
+        self.reader().run_snapshot(run).await
+    }
+
+    /// Reads one terminal Run page and its active markers.
+    pub(crate) async fn run_page(
+        &self,
+        query: read::RunListQuery,
+    ) -> Result<read::RunSnapshotBatch, StoreError> {
+        self.reader().run_page(query).await
+    }
+
+    /// Reads the child Runs one trace header lists.
+    pub(crate) async fn run_children(
+        &self,
+        parent: Id,
+        acting: Id,
+        chat: Id,
+        limit: usize,
+    ) -> Result<read::RunSnapshotBatch, StoreError> {
+        self.reader()
+            .run_children(parent, acting, chat, limit)
+            .await
+    }
+
+    /// Reads the named Runs needed to fill Message summaries.
+    pub(crate) async fn runs_by_ids(
+        &self,
+        runs: &[Id],
+    ) -> Result<read::RunSnapshotBatch, StoreError> {
+        self.reader().runs_by_ids(runs).await
+    }
+
+    /// Reads Subagent history without scanning Hot Runs or Messages.
+    pub(crate) async fn subagent_runs(
+        &self,
+        query: read::SubagentQuery,
+    ) -> Result<read::SubagentBatch, StoreError> {
+        self.reader().subagent_runs(query).await
     }
 
     /// Settles a command claimed before its effect ran.

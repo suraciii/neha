@@ -1831,6 +1831,14 @@ async fn sqlite_subagent_answer_and_finished_fields_survive_an_existing_v37_relo
         .execute(&legacy_pool)
         .await
         .unwrap();
+    sqlx::query("DROP INDEX IF EXISTS proj_runs_history")
+        .execute(&legacy_pool)
+        .await
+        .unwrap();
+    sqlx::query("DROP INDEX IF EXISTS proj_runs_subagent_thread")
+        .execute(&legacy_pool)
+        .await
+        .unwrap();
     for column in [
         "delivered",
         "result",

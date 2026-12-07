@@ -288,35 +288,6 @@ impl RunLog<'_> {
         Ok(())
     }
 
-    /// Builds and records one append under the Bot's gate.
-    ///
-    /// A stop reads the child's actions and writes their ends in one critical
-    /// section, so an action cannot start between the read and the append.
-    pub(crate) async fn append_with_gate<T, F>(&self, build: F) -> Result<Option<T>, LoopError>
-    where
-        F: FnOnce(&crate::state::State) -> Result<(Vec<EventDraft>, T), LoopError>,
-    {
-        let _gate = self.runs.gate(self.bot).await;
-        let (drafts, value) = {
-            let state = self
-                .state
-                .read()
-                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
-            build(&state)?
-        };
-        if drafts.is_empty() {
-            return Ok(None);
-        }
-        let command = Id::new();
-        self.record_locked(AppendRequest::new(
-            command,
-            format!("run.record:{command}"),
-            drafts,
-        ))
-        .await?;
-        Ok(Some(value))
-    }
-
     /// Appends the events of the run and streams them to subscribers.
     pub(crate) async fn append(&self, drafts: Vec<EventDraft>) -> Result<(), LoopError> {
         self.record_with_vault(drafts, Vec::new()).await
@@ -1561,7 +1532,7 @@ impl Recorder for RunRecorder<'_> {
             SubagentCall::Spawn { title, prompt } => {
                 self.spawn_subagent(step, call, title, prompt).await?
             }
-            SubagentCall::List { subagent } => self.list_subagents(*subagent)?,
+            SubagentCall::List { subagent } => self.list_subagents(*subagent).await?,
             SubagentCall::Stop { subagent } => self.stop_subagent(step, call, *subagent).await?,
             SubagentCall::Send { subagent, message } => {
                 self.send_subagent(step, call, *subagent, message).await?
@@ -2480,20 +2451,27 @@ impl RunRecorder<'_> {
     }
 
     /// Lists the Conversation's Subagents, or reads one in detail.
-    fn list_subagents(&self, one: Option<Id>) -> Result<ToolOutput, LoopError> {
-        let state = self
+    async fn list_subagents(&self, one: Option<Id>) -> Result<ToolOutput, LoopError> {
+        let parent = self
             .log
-            .state
-            .read()
-            .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
-        Ok(ToolOutput::full(subagent_list_answer(
-            &state,
-            self.log.bot,
-            self.log.chat,
-            self.log.acting,
-            self.log.run,
-            one,
-        )))
+            .store
+            .run_identity(self.log.run)
+            .await
+            .map_err(|error| LoopError::Record(error.to_string()))?
+            .ok_or_else(|| LoopError::Record("the parent run is gone".to_owned()))?;
+        let batch = self
+            .log
+            .store
+            .subagent_runs(crate::store::read::SubagentQuery {
+                chat: Some(self.log.chat),
+                bot: Some(self.log.bot),
+                acting: Some(self.log.acting),
+                thread: Some(parent.thread),
+                ..Default::default()
+            })
+            .await
+            .map_err(|error| LoopError::Record(error.to_string()))?;
+        Ok(ToolOutput::full(subagent_catalog_answer(&batch.runs, one)))
     }
 
     /// Stops one Subagent's latest Run.
@@ -2503,80 +2481,103 @@ impl RunRecorder<'_> {
         call: &LoopCall,
         subagent: Id,
     ) -> Result<ToolOutput, LoopError> {
-        let parent = self.log.run;
-        let (chat, bot, acting, thread) = {
-            let state = self
-                .log
-                .state
-                .read()
-                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
-            let run = state
-                .runs
-                .get(&parent)
-                .ok_or_else(|| LoopError::Record("the parent run is gone".to_owned()))?;
-            if run.subagent.is_some() {
-                return Ok(ToolOutput::full(
-                    "A Subagent cannot stop another Subagent.".to_owned(),
-                ));
-            }
-            let thread = state
-                .messages
-                .iter()
-                .find(|message| message.id == run.message)
-                .and_then(|message| message.thread_id);
-            (run.chat, run.bot, run.acting, thread)
-        };
-        let stopped = self
+        let parent = self
             .log
-            .append_with_gate(|state| {
-                let Some(stopped) = crate::commands::subagents::stop_drafts(
-                    state,
-                    subagent,
-                    bot,
-                    chat,
-                    acting,
-                    Some(thread),
-                ) else {
-                    return Ok((Vec::new(), (String::new(), Vec::new())));
-                };
-                let answer = stopped.answer.clone();
-                let runs = stopped.runs;
-                let mut drafts = stopped.drafts;
-                drafts.push(self.subagent_answer_draft(step, &call.call, &answer)?);
-                Ok((drafts, (answer, runs)))
-            })
-            .await?;
-        if let Some((answer, runs)) = stopped {
-            for run in runs {
-                self.log.runs.release_first_use_for_run(run);
-            }
-            if let Some(deps) = &self.log.deps {
-                deps.runs.wake_queued_subagents(deps, bot, None);
-            }
-            return Ok(ToolOutput::full(answer));
+            .store
+            .run_identity(self.log.run)
+            .await
+            .map_err(|error| LoopError::Record(error.to_string()))?
+            .ok_or_else(|| LoopError::Record("the parent run is gone".to_owned()))?;
+        if parent.subagent.is_some() {
+            return Ok(ToolOutput::full(
+                "A Subagent cannot stop another Subagent.".to_owned(),
+            ));
         }
-        let status = {
+        let bot = parent.bot;
+        let _gate = self.log.runs.gate(bot).await;
+        let batch = self
+            .log
+            .store
+            .subagent_runs(crate::store::read::SubagentQuery {
+                chat: Some(parent.chat),
+                bot: Some(bot),
+                acting: Some(parent.acting),
+                subagent: Some(subagent),
+                thread: Some(parent.thread),
+                active_only: true,
+                ..Default::default()
+            })
+            .await
+            .map_err(|error| LoopError::Record(error.to_string()))?;
+        let latest = if let Some(latest) = batch.runs.iter().max_by_key(|run| run.seq) {
+            latest.clone()
+        } else {
+            let latest = self
+                .log
+                .store
+                .subagent_runs(crate::store::read::SubagentQuery {
+                    chat: Some(parent.chat),
+                    bot: Some(bot),
+                    acting: Some(parent.acting),
+                    subagent: Some(subagent),
+                    thread: Some(parent.thread),
+                    limit: Some(1),
+                    ..Default::default()
+                })
+                .await
+                .map_err(|error| LoopError::Record(error.to_string()))?;
+            let Some(latest) = latest.runs.into_iter().next() else {
+                return Ok(ToolOutput::full(
+                    "No such Subagent belongs to this Conversation.".to_owned(),
+                ));
+            };
+            latest
+        };
+        let active_ids = batch.runs.iter().map(|run| run.id).collect::<Vec<_>>();
+        let stopped = {
             let state = self
                 .log
                 .state
                 .read()
                 .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
-            let latest = state
-                .runs
-                .values()
-                .filter(|run| {
-                    run.subagent == Some(subagent)
-                        && run.bot == bot
-                        && run.chat == chat
-                        && run.acting == acting
-                })
-                .max_by_key(|run| run.seq);
-            match latest {
-                Some(run) => json!({"subagent": subagent, "status": run.status}).to_string(),
-                None => "No such Subagent belongs to this Conversation.".to_owned(),
-            }
+            let runs = active_ids
+                .iter()
+                .filter_map(|id| state.runs.get(id))
+                .cloned()
+                .collect::<Vec<_>>();
+            crate::commands::subagents::stop_drafts(
+                &state,
+                subagent,
+                bot,
+                parent.chat,
+                parent.acting,
+                &runs,
+            )
         };
-        Ok(ToolOutput::full(status))
+        let Some(stopped) = stopped else {
+            return Ok(ToolOutput::full(
+                json!({"subagent": subagent, "status": latest.status}).to_string(),
+            ));
+        };
+        let answer = stopped.answer.clone();
+        let runs = stopped.runs;
+        let mut drafts = stopped.drafts;
+        drafts.push(self.subagent_answer_draft(step, &call.call, &answer)?);
+        let command = Id::new();
+        self.log
+            .record_locked(AppendRequest::new(
+                command,
+                format!("run.record:{command}"),
+                drafts,
+            ))
+            .await?;
+        for run in runs {
+            self.log.runs.release_first_use_for_run(run);
+        }
+        if let Some(deps) = &self.log.deps {
+            deps.runs.wake_queued_subagents(deps, bot, None);
+        }
+        Ok(ToolOutput::full(answer))
     }
 }
 
@@ -2864,28 +2865,52 @@ pub(super) fn clip_summary(text: &str) -> String {
     )
 }
 
-/// Answers one `subagent_list` call from the projection.
-///
-/// The answer is rebuilt from the record on a replay, so a recovered request
-/// reads the same shape even after a restart.
-pub(crate) fn subagent_list_answer(
-    state: &crate::state::State,
-    bot: Id,
-    chat: Id,
-    acting: Id,
-    parent_run: Id,
-    one: Option<Id>,
-) -> String {
-    let thread = parent_thread(state, parent_run);
-    subagent_list_answer_from(
-        state.runs.values(),
-        thread,
-        |message| message_thread(state, message),
-        bot,
-        chat,
-        acting,
-        one,
-    )
+/// Answers one Subagent catalog call from its SQL Thread anchor and rows.
+fn subagent_catalog_answer(runs: &[crate::store::read::SubagentRun], one: Option<Id>) -> String {
+    let mut grouped: std::collections::BTreeMap<Id, Vec<&crate::store::read::SubagentRun>> =
+        std::collections::BTreeMap::new();
+    for run in runs {
+        grouped.entry(run.subagent).or_default().push(run);
+    }
+    for runs in grouped.values_mut() {
+        runs.sort_by_key(|run| run.seq);
+    }
+    if let Some(id) = one {
+        let Some(runs) = grouped.get(&id) else {
+            return "No such Subagent belongs to this Conversation.".to_owned();
+        };
+        let latest = runs
+            .last()
+            .expect("a grouped Subagent has at least one Run");
+        return json!({
+            "subagent": id,
+            "title": latest.title,
+            "status": latest.status,
+            "run": latest.id,
+            "started_at": latest.started_at,
+            "error": latest.error,
+            "steps": latest.steps,
+            "plan": latest.plan,
+            "runs": runs.len(),
+            "output": latest.result,
+        })
+        .to_string();
+    }
+    let mut items = Vec::new();
+    for (id, runs) in grouped.iter().rev().take(20) {
+        let latest = runs
+            .last()
+            .expect("a grouped Subagent has at least one Run");
+        items.push(json!({
+            "subagent": id,
+            "title": latest.title,
+            "status": latest.status,
+            "run": latest.id,
+            "error": latest.error,
+            "runs": runs.len(),
+        }));
+    }
+    json!({"subagents": items}).to_string()
 }
 
 /// Answers one Subagent list call from the same snapshot as recovery history.
