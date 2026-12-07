@@ -6,6 +6,7 @@ use neha::record::{
 };
 use neha::seq::Seq;
 use neha::time::Timestamp;
+use neha::vault::{VaultBots, VaultKind};
 use serde_json::{Value, json};
 
 use crate::commit::CommitPlan;
@@ -291,7 +292,7 @@ fn entity_dto_preserves_all_24_wire_skips_and_rejects_bad_identity() {
         ),
         (
             EntityKindName::Approval,
-            approval_dto.approval.to_string(),
+            approval_dto.card.approval.to_string(),
             EntityPayload::Approval(approval_dto),
         ),
         (
@@ -933,6 +934,177 @@ fn materializer_coalesces_maps_and_rewrites_vec_suffix_ordinals() {
         panic!("wrong payload");
     };
     assert_eq!(dto.ordinal, 0);
+}
+
+#[test]
+fn vault_saved_replacement_ordinals_match_a_full_rebuild() {
+    for replaced_position in [0, 1] {
+        let owner = Id::new();
+        let entries = (0..3)
+            .map(|index| crate::state::VaultView {
+                entry: Id::new(),
+                owner,
+                kind: VaultKind::Secret,
+                name: format!("entry-{index}"),
+                label: format!("Entry {index}"),
+                hint: "used by a Bot".to_owned(),
+                bots: VaultBots::All,
+                sealed: None,
+                seq: seq(1),
+            })
+            .collect::<Vec<_>>();
+        let mut base = State::default();
+        base.vault = entries.clone();
+        let replaced = entries[replaced_position].entry;
+        let replacement = crate::state::VaultView {
+            entry: Id::new(),
+            seq: seq(8),
+            ..entries[replaced_position].clone()
+        };
+
+        // This is the delta produced by VaultSaved { replaced: Some(...) }:
+        // retain removes the old slot and push appends the replacement.
+        let mut overlay = OverlayState::new(&base, ReadSet::all());
+        overlay.begin_event(seq(8));
+        overlay.retain_vault(|entry| entry.entry != replaced);
+        overlay.push_vault_entry(replacement.clone());
+        overlay.commit_event();
+        let delta = overlay.into_delta();
+        let mutations = EntityMaterializer::mutations(&delta, &base).unwrap();
+        let actual = mutations
+            .iter()
+            .filter_map(|mutation| {
+                let EntityChange::Upsert { data_json, .. } = &mutation.change else {
+                    return None;
+                };
+                let EntityPayload::VaultEntry(dto) = EntityPayload::decode(
+                    EntityKindName::VaultEntry,
+                    &mutation.entity_id,
+                    mutation.dto_version,
+                    data_json,
+                )
+                .unwrap() else {
+                    panic!("wrong payload");
+                };
+                Some((dto.entry, dto.ordinal))
+            })
+            .collect::<std::collections::BTreeMap<_, _>>();
+
+        let mut rebuilt = base.clone();
+        delta.apply_to(&mut rebuilt);
+        let mut overlay = OverlayState::new(&rebuilt, ReadSet::all());
+        overlay.begin_event(seq(9));
+        for entry in &rebuilt.vault {
+            overlay
+                .vault_entry_mut(&entry.entry)
+                .unwrap()
+                .label
+                .push('!');
+        }
+        overlay.commit_event();
+        let mutations = EntityMaterializer::mutations(&overlay.into_delta(), &rebuilt).unwrap();
+        let expected = mutations
+            .iter()
+            .filter_map(|mutation| {
+                let EntityChange::Upsert { data_json, .. } = &mutation.change else {
+                    return None;
+                };
+                let EntityPayload::VaultEntry(dto) = EntityPayload::decode(
+                    EntityKindName::VaultEntry,
+                    &mutation.entity_id,
+                    mutation.dto_version,
+                    data_json,
+                )
+                .unwrap() else {
+                    panic!("wrong payload");
+                };
+                Some((dto.entry, dto.ordinal))
+            })
+            .collect::<std::collections::BTreeMap<_, _>>();
+        let expected = expected
+            .into_iter()
+            .filter(|(id, _)| actual.contains_key(id))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        assert_eq!(actual, expected, "replaced position {replaced_position}");
+        assert_eq!(actual.get(&replacement.entry), Some(&2));
+    }
+}
+
+#[test]
+fn active_run_screen_guard_fields_each_trigger_an_entity_update() {
+    for touched in [
+        "observation",
+        "decision",
+        "pictureless_decision",
+        "required",
+    ] {
+        let run = run(Id::new());
+        let mut base = State::default();
+        base.runs.insert(run.id, run.clone());
+        let mut overlay = OverlayState::new(&base, ReadSet::all());
+        overlay.begin_event(seq(8));
+        match touched {
+            "observation" => {
+                overlay.insert_run_observation(run.id, 9);
+            }
+            "decision" => {
+                overlay.insert_run_decision(run.id, Some(9));
+            }
+            "pictureless_decision" => {
+                overlay.insert_run_decision(run.id, None);
+            }
+            "required" => {
+                overlay.insert_observation_required(run.id);
+            }
+            _ => unreachable!(),
+        }
+        overlay.commit_event();
+        let delta = overlay.into_delta();
+        assert!(
+            delta.runs.changes.is_empty(),
+            "{touched} must not need a RunView touch"
+        );
+        let mutations = EntityMaterializer::mutations(&delta, &base).unwrap();
+        let mutation = find(&mutations, EntityKindName::ActiveRun, &run.id.to_string());
+        let EntityChange::Upsert { data_json, .. } = &mutation.change else {
+            panic!("the active Run must be rewritten");
+        };
+        let EntityPayload::ActiveRun(dto) = EntityPayload::decode(
+            EntityKindName::ActiveRun,
+            &run.id.to_string(),
+            mutation.dto_version,
+            data_json,
+        )
+        .unwrap() else {
+            panic!("wrong payload");
+        };
+        assert_eq!(dto.run_observation, (touched == "observation").then_some(9));
+        assert_eq!(
+            dto.run_decision,
+            match touched {
+                "decision" => Some(Some(9)),
+                "pictureless_decision" => Some(None),
+                _ => None,
+            }
+        );
+        assert_eq!(dto.observation_required, touched == "required");
+
+        let mut restored = base;
+        if let Some(observation) = dto.run_observation {
+            restored.insert_run_observation(run.id, observation);
+        }
+        if let Some(decision) = dto.run_decision {
+            restored.insert_run_decision(run.id, decision);
+        }
+        if dto.observation_required {
+            restored.insert_observation_required(run.id);
+        }
+        assert_eq!(
+            restored.screen_input_is_stale(run.id, run.computer.unwrap(), run.bot),
+            touched != "pictureless_decision",
+            "{touched} changed the restored screen guard"
+        );
+    }
 }
 
 #[test]

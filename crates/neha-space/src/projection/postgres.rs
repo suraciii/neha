@@ -409,7 +409,7 @@ async fn refresh_thread_status(
     let rows = space_raw_query(
         space_id,
         "SELECT status FROM proj_runs WHERE space_id = $1 AND chat_id = $2 AND thread_id = $3 \
-         AND origin <> 'subagent' \
+         AND subagent IS NULL \
          ORDER BY seq DESC",
     )
     .bind(*space_id.as_uuid())

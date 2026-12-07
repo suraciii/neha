@@ -1055,24 +1055,30 @@ mod tests {
         assert_eq!(events.recv().await.unwrap().seq, appended.events[0].seq);
         let marker: Option<String> = crate::postgres::space_raw_query_scalar(
             space,
-            "SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'",
+            "SELECT value FROM meta WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
         )
         .bind(*space.as_uuid())
         .fetch_one(&*pool)
         .await
         .unwrap();
-        assert_eq!(marker.as_deref(), Some("1"));
+        assert_eq!(
+            marker.as_deref(),
+            Some(crate::projection::HOT_STATE_MANIFEST_VERSION)
+        );
         let repeated = projected.append(request).await.unwrap();
         assert!(repeated.existing);
         let marker_after_retry: Option<String> = crate::postgres::space_raw_query_scalar(
             space,
-            "SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'",
+            "SELECT value FROM meta WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
         )
         .bind(*space.as_uuid())
         .fetch_one(&*pool)
         .await
         .unwrap();
-        assert_eq!(marker_after_retry.as_deref(), Some("1"));
+        assert_eq!(
+            marker_after_retry.as_deref(),
+            Some(crate::projection::HOT_STATE_MANIFEST_VERSION)
+        );
         projected.publish_recorded(&repeated.events);
         assert_eq!(
             projected.shared_state().lock().unwrap().user_order,
@@ -1107,13 +1113,16 @@ mod tests {
         assert_eq!(record.last_seq().await.unwrap(), Seq::from_i64(1).unwrap());
         let marker_after_rollback: Option<String> = crate::postgres::space_raw_query_scalar(
             space,
-            "SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'",
+            "SELECT value FROM meta WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
         )
         .bind(*space.as_uuid())
         .fetch_one(&*pool)
         .await
         .unwrap();
-        assert_eq!(marker_after_rollback.as_deref(), Some("1"));
+        assert_eq!(
+            marker_after_rollback.as_deref(),
+            Some(crate::projection::HOT_STATE_MANIFEST_VERSION)
+        );
         assert_eq!(projected.wakeup(), before_wakeup);
         assert_eq!(
             serde_json::to_value(&*projected.shared_state().lock().unwrap()).unwrap(),

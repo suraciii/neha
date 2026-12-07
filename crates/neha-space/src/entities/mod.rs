@@ -13,7 +13,7 @@ mod sqlite;
 mod tests;
 
 pub(crate) use dto::EntityPayload;
-pub(crate) use dto::{AccessDto, ActionDto, ApprovalDto, StepDto};
+pub(crate) use dto::{AccessDto, ActionDto, ApprovalCardDto, StepDto};
 pub(crate) use dto::{ENTITY_DTO_VERSION, EntityKindName};
 pub(crate) use materialize::EntityMaterializer;
 #[cfg(all(test, feature = "postgres"))]

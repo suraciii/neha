@@ -37,6 +37,10 @@ static LIVE_PAUSES: std::sync::Mutex<Option<std::collections::HashMap<Id, LivePa
 static RECOVERY_PAUSES: std::sync::Mutex<Option<std::collections::HashMap<Id, LivePause>>> =
     std::sync::Mutex::new(None);
 
+#[cfg(any(test, feature = "test-support"))]
+static RECOVERY_CALLS: std::sync::Mutex<Option<std::collections::HashMap<Id, usize>>> =
+    std::sync::Mutex::new(None);
+
 /// Pauses the next live loop for one Account after its initial catch-up.
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) fn pause_live_for_test(account: Id) -> LivePause {
@@ -88,6 +92,30 @@ async fn recovery_pause(account: Id) {
         release.notified().await;
     }
 }
+
+/// Returns the number of record recoveries started for one Account.
+#[cfg(test)]
+pub(crate) fn recovery_count_for_test(account: Id) -> usize {
+    *RECOVERY_CALLS
+        .lock()
+        .expect("subscription recovery counts")
+        .as_ref()
+        .and_then(|counts| counts.get(&account))
+        .unwrap_or(&0)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn note_recovery(account: Id) {
+    *RECOVERY_CALLS
+        .lock()
+        .expect("subscription recovery counts")
+        .get_or_insert_with(std::collections::HashMap::new)
+        .entry(account)
+        .or_default() += 1;
+}
+
+#[cfg(not(any(test, feature = "test-support")))]
+fn note_recovery(_account: Id) {}
 
 /// The largest cursor gap a subscription catches up from the record.
 const MAX_CATCHUP: i64 = 2000;
@@ -209,10 +237,7 @@ pub(super) fn spawn_forwarder(
             if !queue.is_current() {
                 return;
             }
-            if queue
-                .overflow
-                .swap(false, std::sync::atomic::Ordering::AcqRel)
-            {
+            if queue.take_overflow() {
                 crate::metrics::install().ws_events_lagged();
                 match recover_subscription(&server.store, &context, cursor).await {
                     Ok(Some(next)) => cursor = next,
@@ -501,6 +526,7 @@ async fn recover_subscription(
     context: &CatchUp<'_>,
     cursor: neha::seq::Seq,
 ) -> Result<Option<neha::seq::Seq>, StreamError> {
+    note_recovery(context.account);
     let last_seq = record_last_seq(store).await?;
     recover_at(context, last_seq, cursor).await
 }
@@ -695,7 +721,7 @@ pub(crate) fn event_for_account(
     }
     if matches!(
         event.kind,
-        EventKind::ApprovalRequested | EventKind::ApprovalDecided
+        EventKind::ApprovalRequested | EventKind::ApprovalDecided | EventKind::ApprovalExpired
     ) && event.acting != Some(account)
         && let Some(conversation) = conversation_of_event(&event, view)
         && view.known_groups.contains(&conversation)
@@ -781,6 +807,14 @@ fn approval_audience_data(
             "subagent_title": subagent_title,
             "thread": thread,
             "decided": field("allow"),
+            "can_answer": false,
+        }),
+        EventKind::ApprovalExpired => serde_json::json!({
+            "approval": field("approval"),
+            "conversation": conversation,
+            "subagent_title": subagent_title,
+            "thread": thread,
+            "expired": true,
             "can_answer": false,
         }),
         _ => data.clone(),
@@ -1610,7 +1644,7 @@ fn approval_in_a_readable_group(
 ) -> Option<bool> {
     if !matches!(
         event.kind,
-        EventKind::ApprovalRequested | EventKind::ApprovalDecided
+        EventKind::ApprovalRequested | EventKind::ApprovalDecided | EventKind::ApprovalExpired
     ) {
         return None;
     }
@@ -2062,6 +2096,40 @@ mod tests {
         assert_eq!(shown.data["conversation"], json!(group));
         // The private action details stay out of the member's copy.
         assert!(shown.data.get("chat").is_none());
+    }
+
+    #[test]
+    fn an_expired_group_approval_reaches_members_as_terminal_and_redacted() {
+        let account = reader();
+        let group = Id::new();
+        let run = Id::new();
+        let approval = Id::new();
+        let mut view = view();
+        view.known_groups.insert(group);
+        view.readable_groups.insert(group);
+        view.approval_conversations.insert(approval, group);
+        view.approval_runs.insert(approval, run);
+        let event = event(
+            EventKind::ApprovalExpired,
+            Author::Bot(Id::new()),
+            json!({
+                "approval": approval,
+                "run": run,
+                "arguments": {"command": "private"},
+            }),
+        );
+        assert!(visible_to(account, &event, &view));
+        let shown = event_for_account(
+            account,
+            event,
+            &view,
+            &HashSet::from([neha::surface::EXPIRY_CAPABILITY.to_owned()]),
+        )
+        .expect("a Group member reads the expiry");
+        assert_eq!(shown.data["conversation"], json!(group));
+        assert_eq!(shown.data["expired"], json!(true));
+        assert_eq!(shown.data["can_answer"], json!(false));
+        assert!(shown.data.get("arguments").is_none());
     }
 
     #[test]
@@ -3001,5 +3069,158 @@ mod tests {
             assert!(frames.try_recv().is_err());
         }
         running.shutdown().await;
+    }
+
+    #[cfg(feature = "test-support")]
+    #[tokio::test]
+    async fn overflow_recovery_drains_stale_items_before_one_record_recovery() {
+        use crate::identity::SessionClient;
+        use crate::store::AppendRequest;
+        use neha::record::EventDraft;
+        use neha::surface::ServerFrame;
+        use serde_json::json;
+
+        let directory = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open(directory.path()).unwrap();
+        let running = crate::server::start(home, 0).await.unwrap();
+        let account = running
+            .server
+            .identity
+            .add_account_for_test("Ada", "correct horse battery")
+            .await
+            .unwrap();
+        let (_token, session) = running
+            .server
+            .identity
+            .issue_session(account.id, SessionClient::new("cli", "test"))
+            .await
+            .unwrap();
+        running.server.state.lock().unwrap().users.insert(
+            account.id,
+            crate::state::UserView {
+                id: account.id,
+                display_name: "Ada".to_owned(),
+                role: neha::role::Role::Owner,
+                authenticator: false,
+            },
+        );
+
+        let connection = super::super::super::fanout::ConnectionId::new();
+        running.server.fanout.register(
+            connection,
+            account.id,
+            session.id,
+            Arc::new(HashSet::new()),
+        );
+        let queue = running
+            .server
+            .fanout
+            .subscribe(connection, Arc::new(HashSet::new()))
+            .unwrap();
+        let (out, mut frames) = mpsc::channel(1_024);
+        let (live_reached, live_release) = pause_live_for_test(account.id);
+        let forwarder = spawn_forwarder(
+            queue,
+            Arc::clone(&running.server),
+            out,
+            SubscriptionRequest {
+                cursor: None,
+                tail: true,
+                limit: Some(256),
+            },
+            (account.id, session.id),
+            HashSet::new(),
+        );
+        tokio::time::timeout(Duration::from_secs(5), live_reached.notified())
+            .await
+            .expect("the forwarder did not reach its live loop");
+
+        let drafts = (0..320)
+            .map(|_| {
+                EventDraft::new(
+                    EventKind::InvitationChanged,
+                    Author::User(account.id),
+                    json!({}),
+                )
+            })
+            .collect();
+        running
+            .server
+            .store
+            .append(AppendRequest::new(
+                Id::new(),
+                "overflow:seed".to_owned(),
+                drafts,
+            ))
+            .await
+            .unwrap();
+        assert!(recovery_count_for_test(account.id) == 0);
+
+        let (recovery_reached, recovery_release) = pause_recovery_for_test(account.id);
+        live_release.notify_one();
+        tokio::time::timeout(Duration::from_secs(5), recovery_reached.notified())
+            .await
+            .expect("the overflowing queue did not recover from the record");
+        running
+            .server
+            .store
+            .append(AppendRequest::new(
+                Id::new(),
+                "overflow:during-recovery".to_owned(),
+                vec![EventDraft::new(
+                    EventKind::InvitationChanged,
+                    Author::User(account.id),
+                    json!({}),
+                )],
+            ))
+            .await
+            .unwrap();
+        let appended = running
+            .server
+            .store
+            .append(AppendRequest::new(
+                Id::new(),
+                "overflow:during-recovery".to_owned(),
+                vec![EventDraft::new(
+                    EventKind::InvitationChanged,
+                    Author::User(account.id),
+                    json!({}),
+                )],
+            ))
+            .await
+            .unwrap();
+        recovery_release.notify_one();
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let frame = frames.recv().await.expect("the subscription send closed");
+                match frame {
+                    ServerFrame::Event { event } => {
+                        assert_eq!(event.seq, appended.events[0].seq);
+                        break;
+                    }
+                    ServerFrame::Snapshot { events, .. } => {
+                        if let Some(event) = events
+                            .iter()
+                            .find(|event| event.seq == appended.events[0].seq)
+                        {
+                            assert_eq!(event.seq, appended.events[0].seq);
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .expect("the subscription did not resume after overflow");
+        assert_eq!(
+            recovery_count_for_test(account.id),
+            1,
+            "one buffered arrival must not trigger repeated record recovery"
+        );
+        forwarder.abort();
+        let _ = forwarder.await;
+        running.server.fanout.unregister(connection);
     }
 }

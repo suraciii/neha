@@ -1381,6 +1381,11 @@ impl State {
         self.run_decisions.get(&run).copied().flatten()
     }
 
+    /// The stored decision binding, including a present picture-less binding.
+    pub(crate) fn run_decision_binding(&self, run: Id) -> Option<Option<u64>> {
+        self.run_decisions.get(&run).copied()
+    }
+
     /// Returns whether one run's last picture of its screen is older than the
     /// screen's current control generation.
     ///

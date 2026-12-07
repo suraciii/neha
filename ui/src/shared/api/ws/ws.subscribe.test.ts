@@ -446,7 +446,7 @@ describe("record subscription", () => {
       expect(subscriptions[1]).not.toHaveProperty("cursor");
       expect(onCursorExpired).toHaveBeenCalledTimes(1);
       expect(handlers.onError).not.toHaveBeenCalled();
-      expect(handlers.onSnapshot).toHaveBeenLastCalledWith([], "5", false);
+      expect(handlers.onSnapshot).toHaveBeenLastCalledWith([], "5", true);
       expect(socket.readyState).toBe(FakeSocket.OPEN);
 
       await vi.advanceTimersByTimeAsync(1_000);

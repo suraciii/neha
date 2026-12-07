@@ -108,6 +108,13 @@ fn default_run_status() -> RunStatus {
     RunStatus::Queued
 }
 
+fn deserialize_run_decision<'de, D>(deserializer: D) -> Result<Option<Option<u64>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<u64>::deserialize(deserializer).map(Some)
+}
+
 fn default_action_status() -> ActionStatus {
     ActionStatus::Unknown
 }
@@ -585,6 +592,14 @@ pub(crate) struct ActiveRunDto {
     #[serde(default)]
     pub(crate) waiting: Option<crate::state::RunWaitView>,
     #[serde(default)]
+    pub(crate) run_observation: Option<u64>,
+    #[serde(default)]
+    #[serde(deserialize_with = "deserialize_run_decision")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) run_decision: Option<Option<u64>>,
+    #[serde(default)]
+    pub(crate) observation_required: bool,
+    #[serde(default)]
     pub(crate) resume_note: Option<String>,
     #[serde(default)]
     pub(crate) handoff: bool,
@@ -640,6 +655,9 @@ impl From<&RunView> for ActiveRunDto {
             access: source.access.as_ref().map(AccessDto::from),
             plan: source.plan.clone(),
             waiting: source.waiting.clone(),
+            run_observation: None,
+            run_decision: None,
+            observation_required: false,
             resume_note: None,
             handoff: false,
             handoff_since: None,
@@ -737,7 +755,7 @@ pub(crate) struct WaitSkipDto {
     pub(crate) skipped: neha::record::SkippedCall,
 }
 
-copy_dto!(ApprovalDto, ApprovalView {
+copy_dto!(ApprovalCardDto, ApprovalView {
     approval: Id = "Default::default",
     run: Id = "Default::default",
     bot: Id = "Default::default",
@@ -770,7 +788,24 @@ copy_dto!(ApprovalDto, ApprovalView {
     expired: bool = "Default::default",
     handoff: bool = "Default::default",
     seq: Seq = "seq_zero",
-} + ordinal: u32);
+});
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct ApprovalDto {
+    #[serde(flatten)]
+    pub(crate) card: ApprovalCardDto,
+    #[serde(default)]
+    pub(crate) ordinal: u32,
+}
+
+impl From<&ApprovalView> for ApprovalDto {
+    fn from(source: &ApprovalView) -> Self {
+        Self {
+            card: ApprovalCardDto::from(source),
+            ordinal: 0,
+        }
+    }
+}
 
 copy_dto!(QuestionDto, QuestionView {
     question: Id = "Default::default",
@@ -1413,7 +1448,7 @@ impl EntityPayload {
                 check_tuple_id(kind, entity_id, &tuple[0], dto.run)?;
                 check_tuple_u32(kind, entity_id, &tuple[1], dto.ordinal)?;
             }
-            Self::Approval(dto) => check_id(kind, entity_id, dto.approval)?,
+            Self::Approval(dto) => check_id(kind, entity_id, dto.card.approval)?,
             Self::Question(dto) => check_id(kind, entity_id, dto.question)?,
             Self::VaultRequest(dto) => check_id(kind, entity_id, dto.request)?,
             Self::NotificationMute(dto) => {

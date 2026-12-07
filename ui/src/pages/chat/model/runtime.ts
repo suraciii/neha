@@ -1446,7 +1446,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
             }
             queueCalibrate();
             // A resumed snapshot may have missed ephemeral Computer notices.
-            if (resumed) void refreshAfterResume();
+            if (resumed) {
+              void refreshAfterResume();
+              void notifications.loadMutes();
+            }
           },
           onEvent: (event) => {
             saveCursor(event.seq);

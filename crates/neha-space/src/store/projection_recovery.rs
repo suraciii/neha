@@ -6,6 +6,7 @@ use std::sync::Arc;
 use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind};
 use neha::seq::Seq;
+use neha::time::Timestamp;
 use serde_json::json;
 use sqlx::Row;
 use sqlx::{Value, ValueRef};
@@ -104,6 +105,903 @@ fn recovery_corpus() -> Vec<EventDraft> {
     ]
 }
 
+struct ParityIds {
+    parent_run: Id,
+    child_run: Id,
+    subagent: Id,
+    screenshot_run: Id,
+    vault: [Id; 3],
+    replacement_vault: Id,
+}
+
+type SqliteSubagentRunRow = (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    i64,
+);
+
+#[cfg(feature = "postgres")]
+type PostgresSubagentRunRow = (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    i32,
+);
+
+fn run_start(run: Id, chat: Id, bot: Id, message: Id, acting: Id) -> Vec<EventDraft> {
+    let queued = json!({
+        "run":run,"chat":chat,"bot":bot,"command":Id::new(),"message":message,
+    });
+    vec![
+        EventDraft::new(EventKind::RunQueued, Author::Bot(bot), queued.clone()).acting(acting),
+        EventDraft::new(EventKind::RunStarted, Author::Bot(bot), queued).acting(acting),
+    ]
+}
+
+fn approval_run(bot: Id, computer: Id, group: Id, root: Id, acting: Id) -> Vec<EventDraft> {
+    let run = Id::new();
+    let action = Id::new();
+    let approval = Id::new();
+    let mut drafts = run_start(run, group, bot, root, acting);
+    drafts.extend([
+        EventDraft::new(
+            EventKind::ActionStarted,
+            Author::Bot(bot),
+            json!({
+                "run":run,"step":1,"action":action,"tool":"shell",
+                "arguments":{"command":"true"},
+            }),
+        )
+        .acting(acting),
+        EventDraft::new(
+            EventKind::ApprovalRequested,
+            Author::Bot(bot),
+            json!({
+                "approval":approval,"run":run,"bot":bot,"computer":computer,
+                "chat":group,"acting":acting,"action":action,"index":0,"step":1,
+                "call":"call-1","tool":"shell","arguments":{"command":"true"},
+                "summary":"shell: true","reason":"first_use_local","lasting_scope":null,
+                "cautions":["not_undoable"],"handoff":false,
+            }),
+        )
+        .acting(acting),
+        EventDraft::new(
+            EventKind::ApprovalDecided,
+            Author::User(acting),
+            json!({
+                "approval":approval,"run":run,"allow":true,"lasting":false,"user":acting,
+            }),
+        )
+        .acting(acting),
+        EventDraft::new(
+            EventKind::RunFinished,
+            Author::Bot(bot),
+            json!({"run":run,"status":"succeeded","usage":null,"reply":null}),
+        )
+        .acting(acting),
+    ]);
+    drafts
+}
+
+fn parity_corpus() -> (Vec<Vec<EventDraft>>, ParityIds) {
+    let owner = Id::new();
+    let member = Id::new();
+    let bot = Id::new();
+    let approval_a = Id::new();
+    let approval_b = Id::new();
+    let approval_c = Id::new();
+    let archivist_bot = Id::new();
+    let computer = Id::new();
+    let approval_a_computer = Id::new();
+    let approval_b_computer = Id::new();
+    let approval_c_computer = Id::new();
+    let archivist_computer = Id::new();
+    let chat = Id::new();
+    let member_chat = Id::new();
+    let archive_chat = Id::new();
+    let group = Id::new();
+    let deleted_group = Id::new();
+    let root = Id::new();
+    let deleted_root = Id::new();
+    let parent_run = Id::new();
+    let child_run = Id::new();
+    let subagent = Id::new();
+    let screenshot_run = Id::new();
+    let legacy_run = Id::new();
+    let work = Id::new();
+    let task = Id::new();
+    let deleted_task = Id::new();
+    let memory = Id::new();
+    let delete_page = Id::new();
+    let transfer_page = Id::new();
+    let archive_page = Id::new();
+    let vault = [Id::new(), Id::new(), Id::new()];
+    let replacement_vault = Id::new();
+    let ids = ParityIds {
+        parent_run,
+        child_run,
+        subagent,
+        screenshot_run,
+        vault,
+        replacement_vault,
+    };
+
+    let mut setup = vec![
+        EventDraft::new(
+            EventKind::UserJoined,
+            Author::User(owner),
+            json!({"display_name":"Owner","is_admin":true}),
+        ),
+        EventDraft::new(
+            EventKind::UserJoined,
+            Author::User(member),
+            json!({"display_name":"Member","is_admin":false}),
+        ),
+    ];
+    for (id, workspace) in [
+        (computer, "/tmp/main"),
+        (approval_a_computer, "/tmp/approval-a"),
+        (approval_b_computer, "/tmp/approval-b"),
+        (approval_c_computer, "/tmp/approval-c"),
+        (archivist_computer, "/tmp/archivist"),
+    ] {
+        setup.push(EventDraft::new(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            json!({"computer":id,"owner":owner,"kind":"hosted","workspace":workspace}),
+        ));
+    }
+    setup.extend([
+        EventDraft::new(
+            EventKind::BotCreated,
+            Author::User(owner),
+            json!({"bot":bot,"owner":owner,"name":"Main","computer":computer,"chat":chat}),
+        ),
+        EventDraft::new(
+            EventKind::BotAccessChanged,
+            Author::User(owner),
+            json!({"bot":bot,"access":{"kind":"everyone"}}),
+        ),
+        EventDraft::new(
+            EventKind::ChatCreated,
+            Author::User(owner),
+            json!({"chat":chat,"owner":owner,"bot":bot}),
+        ),
+        EventDraft::new(
+            EventKind::ChatCreated,
+            Author::User(member),
+            json!({"chat":member_chat,"owner":member,"bot":bot}),
+        ),
+    ]);
+    for (approval_bot, approval_computer) in [
+        (approval_a, approval_a_computer),
+        (approval_b, approval_b_computer),
+        (approval_c, approval_c_computer),
+    ] {
+        setup.push(EventDraft::new(
+            EventKind::BotCreated,
+            Author::User(owner),
+            json!({
+                "bot":approval_bot,"owner":owner,"name":"Approval",
+                "computer":approval_computer,"chat":Id::new(),
+            }),
+        ));
+    }
+    setup.extend([
+        EventDraft::new(
+            EventKind::BotCreated,
+            Author::User(member),
+            json!({
+                "bot":archivist_bot,"owner":member,"name":"Archivist",
+                "computer":archivist_computer,"chat":archive_chat,
+            }),
+        ),
+        EventDraft::new(
+            EventKind::BotAccessChanged,
+            Author::User(member),
+            json!({"bot":archivist_bot,"access":{"kind":"everyone"}}),
+        ),
+        EventDraft::new(
+            EventKind::ChatCreated,
+            Author::User(owner),
+            json!({"chat":archive_chat,"owner":owner,"bot":archivist_bot}),
+        ),
+        EventDraft::new(
+            EventKind::GroupCreated,
+            Author::User(owner),
+            json!({"group":group,"owner":owner,"name":"Project"}),
+        ),
+        EventDraft::new(
+            EventKind::GroupCreated,
+            Author::User(owner),
+            json!({"group":deleted_group,"owner":owner,"name":"Temporary"}),
+        ),
+    ]);
+    for member_bot in [bot, approval_a, approval_b, approval_c] {
+        setup.push(EventDraft::new(
+            EventKind::GroupMemberAdded,
+            Author::User(owner),
+            json!({
+                "group":group,"member":{"kind":"bot","id":member_bot},"added_by":owner,
+            }),
+        ));
+    }
+    setup.extend([
+        EventDraft::new(
+            EventKind::GroupMemberAdded,
+            Author::User(owner),
+            json!({"group":group,"member":{"kind":"user","id":member},"added_by":owner}),
+        ),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            json!({"message":root,"chat":group,"text":"Root 中文 %_\\"}),
+        ),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(member),
+            json!({"message":Id::new(),"chat":group,"text":"Reply","reply_to":root}),
+        ),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            json!({"message":deleted_root,"chat":deleted_group,"text":"Deleted group root"}),
+        ),
+        EventDraft::new(
+            EventKind::FileAdded,
+            Author::User(owner),
+            json!({
+                "file":Id::new(),"chat":chat,"name":"Grüße.csv","media_type":"text/csv",
+                "size":7,"sha256":"a".repeat(64),
+            }),
+        ),
+        EventDraft::new(
+            EventKind::StandingWorkAdded,
+            Author::Bot(bot),
+            json!({
+                "work":work,"bot":bot,"creator":owner,"conversation":group,
+                "name":"Watch","trigger":{"kind":"schedule","every_seconds":900},
+                "prompt":"Check","time_zone":"UTC",
+            }),
+        )
+        .acting(owner),
+        EventDraft::new(
+            EventKind::TaskCreated,
+            Author::User(owner),
+            json!({
+                "task":task,"group":group,"root_message":root,"owner":owner,
+                "tags":["project"],"needs":[],"state":"ready",
+            }),
+        ),
+        EventDraft::new(
+            EventKind::TaskCreated,
+            Author::User(owner),
+            json!({
+                "task":deleted_task,"group":deleted_group,"root_message":deleted_root,
+                "owner":owner,"tags":[],"needs":[],"state":"ready",
+            }),
+        ),
+        EventDraft::new(
+            EventKind::MemoryAdded,
+            Author::Bot(bot),
+            json!({
+                "memory":memory,"bot":bot,"kind":"note","scope":"owner",
+                "author":bot,"author_bot":true,"acting":owner,"source":root,
+                "source_kind":"message","text":"Remember this","replaces":[],
+            }),
+        )
+        .acting(owner),
+    ]);
+    for (index, entry) in vault.into_iter().enumerate() {
+        setup.push(
+            EventDraft::new(
+                EventKind::VaultSaved,
+                Author::User(owner),
+                json!({
+                    "entry":entry,"owner":owner,"kind":"secret","name":format!("vault-{index}"),
+                    "label":format!("Vault {index}"),"hint":"used by a Bot",
+                    "bots":"all",
+                }),
+            )
+            .acting(owner),
+        );
+    }
+    for (page, source_chat, page_bot, acting, title) in [
+        (delete_page, chat, bot, owner, "Delete"),
+        (transfer_page, member_chat, bot, member, "Transfer"),
+        (archive_page, archive_chat, archivist_bot, owner, "Archive"),
+    ] {
+        setup.push(
+            EventDraft::new(
+                EventKind::PageCreated,
+                Author::Bot(page_bot),
+                json!({
+                    "page":page,"owner":acting,"bot":page_bot,
+                    "source_chat":source_chat,"title":title,
+                }),
+            )
+            .acting(acting),
+        );
+        setup.push(
+            EventDraft::new(
+                EventKind::PageSaved,
+                Author::Bot(page_bot),
+                json!({
+                    "page":page,"version":1,"media_type":"text/html","size":5,
+                    "sha256":"b".repeat(64),
+                }),
+            )
+            .acting(acting),
+        );
+    }
+
+    let mut lifecycle = run_start(parent_run, group, bot, root, owner);
+    lifecycle.extend([
+        EventDraft::new(
+            EventKind::StandingWorkFired,
+            Author::Bot(bot),
+            json!({
+                "work":work,
+                "scheduled_at":Timestamp::from_microseconds(1_700_000_900_000_000).unwrap(),
+                "outcome":{"kind":"started","run":parent_run},
+            }),
+        )
+        .acting(owner),
+        EventDraft::new(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            json!({
+                "run":child_run,"chat":group,"bot":bot,"command":Id::new(),
+                "message":root,"origin":"subagent","subagent":subagent,
+                "subagent_title":"Research","subagent_parent":parent_run,
+                "input":"delegated input",
+            }),
+        )
+        .acting(owner),
+        EventDraft::new(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            json!({
+                "run":child_run,"chat":group,"bot":bot,"command":Id::new(),
+                "message":root,"subagent":subagent,
+            }),
+        )
+        .acting(owner),
+        EventDraft::new(
+            EventKind::RunReply,
+            Author::Bot(bot),
+            json!({
+                "run":child_run,"step":1,"content":"child result","calls":[],"usage":null,
+            }),
+        )
+        .acting(owner),
+        EventDraft::new(
+            EventKind::RunFinished,
+            Author::Bot(bot),
+            json!({"run":child_run,"status":"succeeded","usage":null,"reply":null}),
+        )
+        .acting(owner),
+        EventDraft::new(
+            EventKind::RunReply,
+            Author::Bot(bot),
+            json!({
+                "run":parent_run,"step":1,"content":"received","calls":[],
+                "consumed_deliveries":[child_run],"usage":null,
+            }),
+        )
+        .acting(owner),
+        EventDraft::new(
+            EventKind::SubagentAnswered,
+            Author::Bot(bot),
+            json!({
+                "run":parent_run,"step":1,"call":"call-subagent","answer":"child result",
+            }),
+        )
+        .acting(owner),
+    ]);
+
+    let finished_screenshot = Id::new();
+    let unfinished_screenshot = Id::new();
+    let mut screenshots = run_start(screenshot_run, chat, bot, root, owner);
+    screenshots.extend([
+        EventDraft::new(
+            EventKind::ActionStarted,
+            Author::Bot(bot),
+            json!({
+                "run":screenshot_run,"step":1,"action":finished_screenshot,
+                "tool":"screenshot","arguments":{},
+            }),
+        )
+        .acting(owner),
+        EventDraft::new(
+            EventKind::ActionFinished,
+            Author::Bot(bot),
+            json!({
+                "run":screenshot_run,"step":1,"action":finished_screenshot,
+                "tool":"screenshot","status":"succeeded","output":"",
+            }),
+        )
+        .acting(owner),
+        EventDraft::new(
+            EventKind::ActionStarted,
+            Author::Bot(bot),
+            json!({
+                "run":screenshot_run,"step":1,"action":unfinished_screenshot,
+                "tool":"screenshot","arguments":{},
+            }),
+        )
+        .acting(owner),
+        EventDraft::new(
+            EventKind::RunFinished,
+            Author::Bot(bot),
+            json!({"run":screenshot_run,"status":"succeeded","usage":null,"reply":null}),
+        )
+        .acting(owner),
+    ]);
+
+    let mut legacy = vec![
+        EventDraft::new(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            json!({
+                "run":legacy_run,"chat":group,"bot":bot,"command":Id::new(),
+                "message":root,"origin":"subagent",
+            }),
+        )
+        .acting(owner),
+    ];
+    legacy.extend(
+        run_start(legacy_run, group, bot, root, owner)
+            .into_iter()
+            .skip(1),
+    );
+    legacy.push(
+        EventDraft::new(
+            EventKind::RunWaiting,
+            Author::Bot(bot),
+            json!({"run":legacy_run,"reason":"control"}),
+        )
+        .acting(owner),
+    );
+
+    let mut approvals = Vec::new();
+    for (approval_bot, approval_computer) in [
+        (approval_a, approval_a_computer),
+        (approval_b, approval_b_computer),
+        (approval_a, approval_a_computer),
+        (approval_b, approval_b_computer),
+        (approval_c, approval_c_computer),
+    ] {
+        approvals.extend(approval_run(
+            approval_bot,
+            approval_computer,
+            group,
+            root,
+            owner,
+        ));
+    }
+
+    let request = Id::new();
+    let vault_replacement = vec![
+        EventDraft::new(
+            EventKind::VaultRequested,
+            Author::Bot(bot),
+            json!({
+                "request":request,"run":parent_run,"chat":group,"bot":bot,
+                "acting":owner,"step":1,"index":0,"call":"call-vault",
+                "kind":"secret","name":"vault-1","label":"Vault 1",
+                "purpose":"used by a Bot","replace":vault[1],
+            }),
+        )
+        .acting(owner),
+        EventDraft::new(
+            EventKind::VaultSaved,
+            Author::User(owner),
+            json!({
+                "entry":replacement_vault,"owner":owner,"kind":"secret",
+                "name":"vault-1","label":"Vault 1 replacement","hint":"used by a Bot",
+                "bots":"all","request":request,"replaced":vault[1],
+            }),
+        )
+        .acting(owner),
+    ];
+
+    let mut cascades = vec![
+        EventDraft::new(
+            EventKind::PageArchived,
+            Author::User(member),
+            json!({"page":archive_page,"bot":archivist_bot,"archived_by":member}),
+        ),
+        EventDraft::new(
+            EventKind::PageAccessChanged,
+            Author::User(member),
+            json!({
+                "page":transfer_page,
+                "previous":{"kind":"owner_only"},"access":{"kind":"space"},
+            }),
+        ),
+        EventDraft::new(
+            EventKind::PageTransferred,
+            Author::User(member),
+            json!({
+                "page":transfer_page,"from":member,"to":owner,"access":{"kind":"space"},
+            }),
+        ),
+        EventDraft::new(
+            EventKind::BotDeleted,
+            Author::User(member),
+            json!({"bot":archivist_bot,"deleted_by":member,"groups":[]}),
+        ),
+        EventDraft::new(
+            EventKind::BotDeleted,
+            Author::User(owner),
+            json!({"bot":approval_a,"deleted_by":owner,"groups":[group]}),
+        ),
+        EventDraft::new(
+            EventKind::MemoryRemoved,
+            Author::Bot(bot),
+            json!({"memory":memory}),
+        )
+        .acting(owner),
+        EventDraft::new(
+            EventKind::PageDeleted,
+            Author::User(owner),
+            json!({"page":delete_page,"access":{"kind":"owner_only"}}),
+        ),
+        EventDraft::new(
+            EventKind::TaskUpdated,
+            Author::User(owner),
+            json!({"task":task,"tags":["late"]}),
+        ),
+        EventDraft::new(
+            EventKind::TaskStateChanged,
+            Author::User(owner),
+            json!({
+                "task":task,"state":"claimed","run":parent_run,"bot":bot,"by":owner,
+            }),
+        ),
+        EventDraft::new(
+            EventKind::TaskStateChanged,
+            Author::User(owner),
+            json!({"task":task,"state":"completed","by":owner}),
+        ),
+        EventDraft::new(
+            EventKind::GroupDeleted,
+            Author::User(owner),
+            json!({
+                "group":deleted_group,"deleted_by":owner,"members":[owner],"was_public":false,
+            }),
+        ),
+        EventDraft::new(
+            EventKind::UserRemoved,
+            Author::User(member),
+            json!({"user":member,"owner":owner}),
+        ),
+    ];
+    cascades.extend(approval_run(
+        approval_c,
+        approval_c_computer,
+        group,
+        root,
+        owner,
+    ));
+
+    (
+        vec![
+            setup,
+            lifecycle,
+            screenshots,
+            legacy,
+            approvals,
+            vault_replacement,
+            cascades,
+        ],
+        ids,
+    )
+}
+
+async fn append_parity_corpus(projected: &ProjectedStore) -> ParityIds {
+    let (batches, ids) = parity_corpus();
+    for (index, drafts) in batches.into_iter().enumerate() {
+        for (draft_index, draft) in drafts.iter().enumerate() {
+            draft.validate().unwrap_or_else(|error| {
+                panic!(
+                    "batch {index} draft {draft_index} {:?} by {:?} acting {:?}: {error}",
+                    draft.kind, draft.author, draft.acting
+                )
+            });
+        }
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                format!("parity:{index}"),
+                drafts,
+            ))
+            .await
+            .unwrap_or_else(|error| panic!("parity batch {index} failed: {error}"));
+    }
+    ids
+}
+
+#[tokio::test]
+async fn sqlite_incremental_projection_rows_match_full_rebuild_for_complex_corpus() {
+    let (directory, _home, record, projected) = sqlite_fixture().await;
+    let ids = append_parity_corpus(&projected).await;
+    let pool = sqlite_pool(&directory).await;
+    let incremental = sqlite_dump(&pool).await;
+    drop(projected);
+    record.rebuild_projections().await.unwrap();
+    let rebuilt = sqlite_dump(&pool).await;
+    let differing = incremental
+        .iter()
+        .filter(|(table, rows)| rebuilt.get(*table) != Some(*rows))
+        .map(|(table, _)| table.as_str())
+        .collect::<Vec<_>>();
+    if !differing.is_empty() {
+        let left = &incremental["space_entities"];
+        let right = &rebuilt["space_entities"];
+        let only_left = left
+            .iter()
+            .filter(|row| !right.contains(row))
+            .collect::<Vec<_>>();
+        let only_right = right
+            .iter()
+            .filter(|row| !left.contains(row))
+            .collect::<Vec<_>>();
+        panic!(
+            "SQLite parity differs in {differing:?}; only incremental: {only_left:#?}; only rebuild: {only_right:#?}"
+        );
+    }
+
+    let vault_rows = sqlx::query_as::<_, (String, String)>(
+        "SELECT entity_id, data_json FROM space_entities WHERE kind = 'vault_entry'",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let ordinals = vault_rows
+        .into_iter()
+        .map(|(id, data)| {
+            let value: serde_json::Value = serde_json::from_str(&data).unwrap();
+            (id, value["ordinal"].as_u64().unwrap())
+        })
+        .collect::<BTreeMap<_, _>>();
+    assert_eq!(
+        ordinals,
+        BTreeMap::from([
+            (ids.vault[0].to_string(), 0),
+            (ids.vault[2].to_string(), 1),
+            (ids.replacement_vault.to_string(), 2),
+        ])
+    );
+
+    let actions_json: String =
+        sqlx::query_scalar("SELECT actions_json FROM proj_runs WHERE run_id = ?")
+            .bind(ids.screenshot_run.to_string())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let actions: serde_json::Value = serde_json::from_str(&actions_json).unwrap();
+    for action in actions.as_array().unwrap() {
+        assert_eq!(action["screenshot_generation"], serde_json::Value::Null);
+    }
+
+    let cards = sqlx::query_scalar::<_, String>("SELECT card_json FROM proj_approvals")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        cards.len(),
+        4,
+        "BotDeleted must remove the deleted Bot's cards"
+    );
+    for card in cards {
+        let value: serde_json::Value = serde_json::from_str(&card).unwrap();
+        assert!(value.get("ordinal").is_none());
+    }
+    pool.close().await;
+    Arc::try_unwrap(record)
+        .ok()
+        .expect("the record is no longer shared")
+        .close()
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn sqlite_manifest_one_upgrade_rebuilds_subagent_projection_and_answers() {
+    let (directory, home, record, projected) = sqlite_fixture().await;
+    let ids = append_parity_corpus(&projected).await;
+    close_sqlite(record, projected).await;
+    let pool = sqlite_pool(&directory).await;
+    sqlx::query("UPDATE meta SET value = '1' WHERE key = 'hot_state_manifest_version'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE proj_runs SET subagent = NULL, subagent_title = NULL, \
+         subagent_parent = NULL, input = NULL, result = NULL, delivered = 0 \
+         WHERE run_id = ?",
+    )
+    .bind(ids.child_run.to_string())
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("DELETE FROM space_entities WHERE kind = 'run_answer'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+
+    let record = Arc::new(Store::open(&home).await.unwrap());
+    let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+    let pool = sqlite_pool(&directory).await;
+    assert_eq!(
+        marker(&pool, "hot_state_manifest_version").await.as_deref(),
+        Some(crate::projection::HOT_STATE_MANIFEST_VERSION)
+    );
+    let child: SqliteSubagentRunRow = sqlx::query_as(
+        "SELECT subagent, subagent_title, subagent_parent, input, result, delivered \
+             FROM proj_runs WHERE run_id = ?",
+    )
+    .bind(ids.child_run.to_string())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(child.0.as_deref(), Some(ids.subagent.to_string().as_str()));
+    assert_eq!(child.1.as_deref(), Some("Research"));
+    assert_eq!(
+        child.2.as_deref(),
+        Some(ids.parent_run.to_string().as_str())
+    );
+    assert_eq!(child.3.as_deref(), Some("delegated input"));
+    assert_eq!(child.4.as_deref(), Some("child result"));
+    assert_eq!(child.5, 1, "the parent consumed the delivered child");
+    let answer_id = json!([ids.parent_run, 1, "call-subagent"]).to_string();
+    let answer: String = sqlx::query_scalar(
+        "SELECT data_json FROM space_entities WHERE kind = 'run_answer' AND entity_id = ?",
+    )
+    .bind(answer_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(answer.contains("\"kind\":\"subagent\""));
+    assert!(answer.contains("child result"));
+    pool.close().await;
+    close_sqlite(record, projected).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn postgres_incremental_projection_rows_match_full_rebuild_for_complex_corpus() {
+    let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        return;
+    };
+    let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let space = Id::new();
+    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+    let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+    append_parity_corpus(&projected).await;
+    let incremental = postgres_dump(&pool, space).await;
+    drop(projected);
+    record.rebuild_projections().await.unwrap();
+    let rebuilt = postgres_dump(&pool, space).await;
+    assert_eq!(
+        incremental, rebuilt,
+        "PostgreSQL incremental rows differ from rebuild"
+    );
+    Arc::try_unwrap(record)
+        .ok()
+        .expect("the record is no longer shared")
+        .close()
+        .await
+        .unwrap();
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn postgres_manifest_one_upgrade_rebuilds_subagent_projection_and_answers() {
+    let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        return;
+    };
+    let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let space = Id::new();
+    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+    let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+    let ids = append_parity_corpus(&projected).await;
+    drop(projected);
+    Arc::try_unwrap(record)
+        .ok()
+        .expect("the record is no longer shared")
+        .close()
+        .await
+        .unwrap();
+    crate::postgres::space_raw_query(
+        space,
+        "UPDATE meta SET value = '1' WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
+    )
+    .bind(*space.as_uuid())
+    .execute(&*pool)
+    .await
+    .unwrap();
+    crate::postgres::space_raw_query(
+        space,
+        "UPDATE proj_runs SET subagent = NULL, subagent_title = NULL, \
+         subagent_parent = NULL, input = NULL, result = NULL, delivered = 0 \
+         WHERE space_id = $1 AND run_id = $2",
+    )
+    .bind(*space.as_uuid())
+    .bind(ids.child_run.to_string())
+    .execute(&*pool)
+    .await
+    .unwrap();
+    crate::postgres::space_raw_query(
+        space,
+        "DELETE FROM space_entities WHERE space_id = $1 AND kind = 'run_answer'",
+    )
+    .bind(*space.as_uuid())
+    .execute(&*pool)
+    .await
+    .unwrap();
+
+    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+    let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+    let manifest: String = crate::postgres::space_raw_query_scalar(
+        space,
+        "SELECT value FROM meta WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
+    )
+    .bind(*space.as_uuid())
+    .fetch_one(&*pool)
+    .await
+    .unwrap();
+    assert_eq!(manifest, crate::projection::HOT_STATE_MANIFEST_VERSION);
+    let child: PostgresSubagentRunRow =
+        crate::postgres::space_raw_query_as::<PostgresSubagentRunRow>(
+            space,
+            "SELECT subagent, subagent_title, subagent_parent, input, result, delivered \
+             FROM proj_runs WHERE space_id = $1 AND run_id = $2",
+        )
+        .bind(*space.as_uuid())
+        .bind(ids.child_run.to_string())
+        .fetch_one(&*pool)
+        .await
+        .unwrap();
+    assert_eq!(child.0.as_deref(), Some(ids.subagent.to_string().as_str()));
+    assert_eq!(child.1.as_deref(), Some("Research"));
+    assert_eq!(
+        child.2.as_deref(),
+        Some(ids.parent_run.to_string().as_str())
+    );
+    assert_eq!(child.3.as_deref(), Some("delegated input"));
+    assert_eq!(child.4.as_deref(), Some("child result"));
+    assert_eq!(child.5, 1, "the parent consumed the delivered child");
+    let answer_id = json!([ids.parent_run, 1, "call-subagent"]).to_string();
+    let answer: String = crate::postgres::space_raw_query_scalar(
+        space,
+        "SELECT data_json FROM space_entities \
+         WHERE space_id = $1 AND kind = 'run_answer' AND entity_id = $2",
+    )
+    .bind(*space.as_uuid())
+    .bind(answer_id)
+    .fetch_one(&*pool)
+    .await
+    .unwrap();
+    assert!(answer.contains("\"kind\":\"subagent\""));
+    assert!(answer.contains("child result"));
+    drop(projected);
+    Arc::try_unwrap(record)
+        .ok()
+        .expect("the record is no longer shared")
+        .close()
+        .await
+        .unwrap();
+}
+
 async fn marker(pool: &sqlx::SqlitePool, key: &str) -> Option<String> {
     sqlx::query_scalar("SELECT value FROM meta WHERE key = ?")
         .bind(key)
@@ -119,7 +1017,12 @@ async fn sqlite_dump(pool: &sqlx::SqlitePool) -> BTreeMap<String, Vec<String>> {
         .chain(PROJECTION_TABLES)
         .chain(["proj_messages_fts"])
     {
-        let rows = sqlx::query(sqlx::AssertSqlSafe(format!("SELECT * FROM {table}")))
+        let sql = if table == "proj_messages_fts" {
+            format!("SELECT message_id, chat_id, text_folded FROM {table}")
+        } else {
+            format!("SELECT * FROM {table}")
+        };
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .fetch_all(pool)
             .await
             .unwrap();
@@ -142,6 +1045,48 @@ async fn sqlite_dump(pool: &sqlx::SqlitePool) -> BTreeMap<String, Vec<String>> {
                         } else {
                             panic!("unsupported SQLite value in projection dump")
                         }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("|")
+            })
+            .collect::<Vec<_>>();
+        values.sort();
+        dump.insert(table.to_owned(), values);
+    }
+    dump
+}
+
+#[cfg(feature = "postgres")]
+async fn postgres_dump(pool: &sqlx::PgPool, space: Id) -> BTreeMap<String, Vec<String>> {
+    let mut dump = BTreeMap::new();
+    for table in ["space_entities"].into_iter().chain(PROJECTION_TABLES) {
+        let columns = sqlx::query_scalar::<_, String>(
+            "SELECT column_name FROM information_schema.columns \
+             WHERE table_schema = current_schema() AND table_name = $1 \
+             AND column_name <> 'space_id' ORDER BY ordinal_position",
+        )
+        .bind(table)
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        let selection = columns
+            .iter()
+            .map(|column| format!("{column}::text AS {column}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let rows =
+            crate::postgres::space_raw_query(space, &format!("SELECT {selection} FROM {table}"))
+                .fetch_all(pool)
+                .await
+                .unwrap();
+        let mut values = rows
+            .iter()
+            .map(|row| {
+                columns
+                    .iter()
+                    .map(|column| {
+                        row.get::<Option<String>, _>(column.as_str())
+                            .map_or_else(|| "null".to_owned(), |value| format!("t:{value}"))
                     })
                     .collect::<Vec<_>>()
                     .join("|")
@@ -314,7 +1259,7 @@ async fn sqlite_marker_trust_repairs_missing_stale_ahead_corrupt_and_bad_dto() {
         );
         assert_eq!(
             marker(&pool, "hot_state_manifest_version").await.as_deref(),
-            Some("1"),
+            Some(crate::projection::HOT_STATE_MANIFEST_VERSION),
             "{case}"
         );
         let sentinel_rows: i64 = sqlx::query_scalar(
@@ -614,6 +1559,57 @@ async fn sqlite_rebuild_rejects_a_missing_physical_authority_row() {
 }
 
 #[tokio::test]
+async fn sqlite_all_unknown_presentation_rebuild_writes_settings_once() {
+    let directory = tempdir().unwrap();
+    let home = Home::open(directory.path()).unwrap();
+    let record = Store::open(&home).await.unwrap();
+    record.close().await.unwrap();
+    let pool = sqlite_pool(&directory).await;
+    sqlx::query(
+        "INSERT INTO events (seq, kind, class, version, at, author, acting, command, data) \
+         VALUES (1, 'future_presentation', 'presentation', 1, 0, '{}', NULL, NULL, '{}')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE meta SET value = '1' WHERE key = 'last_seq'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+
+    let record = Arc::new(Store::open(&home).await.unwrap());
+    let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+    assert_eq!(projected.seq(), Seq::from_i64(1).unwrap());
+    close_sqlite(record, projected).await;
+
+    let pool = sqlite_pool(&directory).await;
+    let settings: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM space_entities WHERE kind = 'space_settings' AND entity_id = 'singleton'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        settings, 1,
+        "unknown Presentation events still need settings"
+    );
+    sqlx::query(
+        "CREATE TRIGGER reject_entity_rebuild BEFORE DELETE ON space_entities \
+         BEGIN SELECT RAISE(ABORT, 'trusted startup rebuilt entities'); END",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    pool.close().await;
+
+    let record = Arc::new(Store::open(&home).await.unwrap());
+    let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+    assert_eq!(projected.seq(), Seq::from_i64(1).unwrap());
+    close_sqlite(record, projected).await;
+}
+
+#[tokio::test]
 async fn sqlite_rebuild_rejects_extra_tail_before_appending_future_state() {
     let directory = tempdir().unwrap();
     let home = Home::open(directory.path()).unwrap();
@@ -780,6 +1776,91 @@ async fn postgres_rebuild_allows_presentation_gaps_across_pages_and_marks_cursor
     .await
     .unwrap();
     assert_eq!(settings, 1);
+    drop(projected);
+    Arc::try_unwrap(record)
+        .ok()
+        .expect("the record is no longer shared")
+        .close()
+        .await
+        .unwrap();
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn postgres_all_unknown_presentation_rebuild_writes_settings_once() {
+    let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        return;
+    };
+    let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let admin = crate::postgres::test_admin_pool(&url, &schema)
+        .await
+        .unwrap();
+    let space = Id::new();
+    let record = Store::open_postgres((*pool).clone(), space).await.unwrap();
+    record.close().await.unwrap();
+    crate::postgres::space_raw_query(
+        space,
+        "INSERT INTO events \
+         (space_id, seq, kind, class, version, at, author, acting, command, data) \
+         VALUES ($1, 1, 'future_presentation', 'presentation', 1, 0, '{}', NULL, NULL, '{}')",
+    )
+    .bind(*space.as_uuid())
+    .execute(&*pool)
+    .await
+    .unwrap();
+    crate::postgres::space_raw_query(
+        space,
+        "UPDATE space_cursors SET last_seq = 1 WHERE space_id = $1",
+    )
+    .bind(*space.as_uuid())
+    .execute(&*pool)
+    .await
+    .unwrap();
+
+    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+    let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+    assert_eq!(projected.seq(), Seq::from_i64(1).unwrap());
+    drop(projected);
+    Arc::try_unwrap(record)
+        .ok()
+        .expect("the record is no longer shared")
+        .close()
+        .await
+        .unwrap();
+
+    let settings: i64 = crate::postgres::space_raw_query_scalar(
+        space,
+        "SELECT COUNT(*) FROM space_entities \
+         WHERE space_id = $1 AND kind = 'space_settings' AND entity_id = 'singleton'",
+    )
+    .bind(*space.as_uuid())
+    .fetch_one(&*pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        settings, 1,
+        "unknown Presentation events still need settings"
+    );
+    sqlx::query(sqlx::AssertSqlSafe(
+        "CREATE FUNCTION reject_entity_rebuild() RETURNS trigger LANGUAGE plpgsql \
+         AS $$ BEGIN RAISE EXCEPTION 'trusted startup rebuilt entities'; END; $$"
+            .to_owned(),
+    ))
+    .execute(&admin)
+    .await
+    .unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(
+        "CREATE TRIGGER reject_entity_rebuild BEFORE DELETE ON space_entities \
+         FOR EACH ROW EXECUTE FUNCTION reject_entity_rebuild()"
+            .to_owned(),
+    ))
+    .execute(&admin)
+    .await
+    .unwrap();
+
+    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+    let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+    assert_eq!(projected.seq(), Seq::from_i64(1).unwrap());
     drop(projected);
     Arc::try_unwrap(record)
         .ok()

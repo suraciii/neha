@@ -1303,7 +1303,7 @@ async fn rebuild_projections(
     let mut transaction = connection
         .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
         .await?;
-    if last == Seq::ZERO {
+    if applied_seq == Seq::ZERO {
         let settings = crate::entities::EntityMaterializer::initial_settings(&state)
             .map_err(|error| StoreError::Corrupt(error.to_string()))?;
         crate::entities::write_sqlite_entities(&mut transaction, &[settings]).await?;

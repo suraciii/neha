@@ -421,14 +421,14 @@ export class Commands {
     });
   }
 
-  private sendSubscribe(tail = false): void {
+  private sendSubscribe(tail = false, resume = false): void {
     const following = this.following;
     const socket = this.socket;
     if (!following || following.frameSent || !socket || socket.readyState !== WebSocket.OPEN) {
       return;
     }
     following.frameSent = true;
-    following.initialSnapshot = following.cursor === null;
+    following.initialSnapshot = !resume && following.cursor === null;
     const frame: Record<string, unknown> = {
       type: "subscribe",
       id: uuidv7(),
@@ -603,7 +603,7 @@ export class Commands {
             following.frameSent = false;
             following.initialSnapshot = true;
             following.handlers.onCursorExpired?.();
-            this.sendSubscribe(true);
+            this.sendSubscribe(true, true);
             return;
           }
           // The Space no longer accepts this session: the page signs in again,

@@ -539,4 +539,4 @@ A real N-1 binary started after a future contract MUST be refused as too new. Ex
 
 - Version negotiation is not implemented: a Space refuses any caller that names another protocol version, so an updated client and an older Space cannot talk at all. Serving an older caller needs a negotiation path.
 - `host_config` is not implemented. Hosting reads its pairwise subject key from `host/host.key` or the `NEHA_HOST_KEY` Secret.
-- Schema 37 creates the entity and projection tables, but their writers and readers are not implemented yet. PostgreSQL still uses transitional versioned `space_snapshots`, and schema 37 contract remains deferred until Phase 1B.
+- Schema 37 entity and projection writers and their watermarks are implemented. Their read paths still use the in-memory State and PostgreSQL still uses transitional versioned `space_snapshots`; reader migration and schema 37 contract remain deferred until Phase 1B.

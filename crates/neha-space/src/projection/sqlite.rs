@@ -452,7 +452,7 @@ async fn refresh_thread_status(
     // SubagentDelivery has no subagent identity and stays visible.
     let statuses = sqlx::query_scalar::<_, String>(
         "SELECT status FROM proj_runs WHERE chat_id = ? AND thread_id = ? \
-         AND origin <> 'subagent' ORDER BY seq DESC",
+         AND subagent IS NULL ORDER BY seq DESC",
     )
     .bind(chat.to_string())
     .bind(thread.to_string())

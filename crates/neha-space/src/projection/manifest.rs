@@ -10,7 +10,7 @@ use crate::schema;
 
 /// The entity/projection writer manifest. Bump this whenever the entity kind
 /// catalog, DTO layout, or thirteen-table writer contract changes.
-pub(crate) const HOT_STATE_MANIFEST_VERSION: &str = "1";
+pub(crate) const HOT_STATE_MANIFEST_VERSION: &str = "2";
 
 /// The greatest authority schema version understood by the v37/1 writer.
 pub(crate) const MAX_AUTHORITY_KIND_VERSION: i64 = 36;
