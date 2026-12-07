@@ -13,6 +13,7 @@ mod key;
 mod membership;
 mod routes;
 mod runtime;
+mod security;
 pub(crate) mod store;
 mod transport;
 
@@ -50,13 +51,15 @@ use crate::space_backend::{SpaceBackend, SpaceBackendError, SqliteSpaceBackend};
 pub(crate) use transport::SharedTransport;
 
 pub use store::{
-    DATABASE_FILE as HOST_DATABASE_FILE, HostAccount, HostError, HostInvitation, HostSession,
-    HostSpace, HostSpaceInvitation, HostSpaceInvitationSummary, HostSpaceMember, HostStore,
+    DATABASE_FILE as HOST_DATABASE_FILE, DeviceApproval, DeviceLoginPreview, DeviceLoginStart,
+    DeviceLoginState, HostAccount, HostError, HostInvitation, HostSession, HostSpace,
+    HostSpaceInvitation, HostSpaceInvitationSummary, HostSpaceMember, HostStore,
     SCHEMA_VERSION as HOST_SCHEMA_VERSION, SessionRevocation, SpaceInvitationStatus, SpaceLeave,
 };
 
 use address::validate;
 use control::ControlRequest;
+pub use security::HostLogin;
 
 /// Returns the `host[:port]` authority of one public origin.
 fn public_authority(value: &str) -> Option<String> {
@@ -208,6 +211,7 @@ pub struct Hosting {
     storage: Storage,
     role: Role,
     store: HostStore,
+    host_schema_version: i64,
     space_backend: Arc<dyn SpaceBackend>,
     key: [u8; 32],
     spaces: tokio::sync::Mutex<HashMap<Id, Arc<SpaceRuntime>>>,
@@ -217,6 +221,8 @@ pub struct Hosting {
     member_cleanup_tasks: tokio::sync::Mutex<HashSet<Id>>,
     restores: RestoreLocks,
     auth_state: Arc<dyn AuthStateBackend>,
+    passkeys: Option<crate::passkey::Passkeys>,
+    authenticators: crate::authenticator::Challenges,
     control_retries: tokio::sync::Mutex<std::collections::VecDeque<control::PendingControl>>,
     proxy: ProxyConfig,
     password_work: Arc<tokio::sync::Semaphore>,
@@ -469,11 +475,16 @@ impl Hosting {
             .expect("a mail client");
         let shared_transport =
             Arc::new(SharedTransport::new(policy.security).expect("the shared HTTP pools"));
+        let auth_state = auth_state::local();
+        let passkeys = security::passkeys(&config.origin, Arc::clone(&auth_state));
+        let authenticators =
+            crate::authenticator::Challenges::with_backend(Arc::clone(&auth_state), "host");
         Arc::new(Self {
             policy,
             storage: config.storage.clone(),
             config,
             role: Role::All,
+            host_schema_version: store.schema_version(),
             store,
             space_backend: Arc::new(SqliteSpaceBackend::new(PathBuf::new())),
             key: [7; 32],
@@ -483,7 +494,9 @@ impl Hosting {
             member_cleanups: tokio::sync::Mutex::new(HashMap::new()),
             member_cleanup_tasks: tokio::sync::Mutex::new(HashSet::new()),
             restores: tokio::sync::Mutex::new(HashMap::new()),
-            auth_state: auth_state::local(),
+            auth_state,
+            passkeys,
+            authenticators,
             control_retries: tokio::sync::Mutex::new(std::collections::VecDeque::new()),
             proxy,
             password_work: Arc::new(tokio::sync::Semaphore::new(4)),
@@ -719,11 +732,15 @@ impl Hosting {
                 HostingError::Message(format!("the shared HTTP pools could not be built: {error}"))
             })?);
         let workers_disabled = crate::workers::workers_disabled_from_env();
+        let passkeys = security::passkeys(&config.origin, Arc::clone(&auth_state));
+        let authenticators =
+            crate::authenticator::Challenges::with_backend(Arc::clone(&auth_state), "host");
         let hosting = Arc::new(Self {
             policy,
             storage,
             config,
             role,
+            host_schema_version: store.schema_version(),
             store,
             space_backend,
             key,
@@ -734,6 +751,8 @@ impl Hosting {
             member_cleanup_tasks: tokio::sync::Mutex::new(HashSet::new()),
             restores: tokio::sync::Mutex::new(HashMap::new()),
             auth_state,
+            passkeys,
+            authenticators,
             control_retries: tokio::sync::Mutex::new(std::collections::VecDeque::new()),
             proxy,
             password_work: Arc::new(tokio::sync::Semaphore::new(4)),
@@ -908,11 +927,16 @@ impl Hosting {
                 HostingError::Message(format!("the shared HTTP pools could not be built: {error}"))
             })?);
         let workers_disabled = crate::workers::workers_disabled_from_env();
+        let auth_state = auth_state::postgres(pool.clone());
+        let passkeys = security::passkeys(&config.origin, Arc::clone(&auth_state));
+        let authenticators =
+            crate::authenticator::Challenges::with_backend(Arc::clone(&auth_state), "host");
         let hosting = Arc::new(Self {
             policy,
             storage: config.storage.clone(),
             config,
             role,
+            host_schema_version: store.schema_version(),
             store,
             space_backend,
             key: host_key,
@@ -922,7 +946,9 @@ impl Hosting {
             member_cleanups: tokio::sync::Mutex::new(HashMap::new()),
             member_cleanup_tasks: tokio::sync::Mutex::new(HashSet::new()),
             restores: tokio::sync::Mutex::new(HashMap::new()),
-            auth_state: auth_state::postgres(pool.clone()),
+            auth_state,
+            passkeys,
+            authenticators,
             control_retries: tokio::sync::Mutex::new(std::collections::VecDeque::new()),
             proxy,
             password_work: Arc::new(tokio::sync::Semaphore::new(4)),
@@ -2312,58 +2338,10 @@ impl Hosting {
         identifier: &str,
         password: &str,
         client: SessionClient,
-    ) -> Result<Option<(HostAccount, String)>, HostingError> {
-        let identifier = if self.policy.security.require_email {
-            store::normalize_email(identifier)?
-        } else {
-            store::normalize_username(identifier)?
-        };
+    ) -> Result<Option<HostLogin>, HostingError> {
+        let identifier = self.normalize_identifier(identifier)?;
         let client = Self::normalize_login_client(client)?;
-        let source_key = format!("ip:{source}");
-        let account_key = if self.policy.security.require_email {
-            identifier.to_owned()
-        } else {
-            format!("account:{identifier}")
-        };
-        // Reserve this attempt before the password work: two requests that
-        // both read the same empty budget cannot both verify. A successful
-        // attempt gives its own slot back, so only failures accumulate.
-        let account_permit = self
-            .auth_state
-            .reserve_rate(
-                "hosting-login",
-                &account_key,
-                15 * 60,
-                5,
-                10_000,
-                auth_state::unix_micros_now(),
-            )
-            .await
-            .map_err(|error| HostingError::Message(error.to_string()))?;
-        if !account_permit.allowed {
-            return Err(HostingError::RateLimited);
-        }
-        // Login identifier and source keys share one kind and one 10,000-key
-        // failure table. Email-code requests use a separate, uncapped kind.
-        let source_permit = self
-            .auth_state
-            .reserve_rate(
-                "hosting-login",
-                &source_key,
-                15 * 60,
-                20,
-                10_000,
-                auth_state::unix_micros_now(),
-            )
-            .await
-            .map_err(|error| HostingError::Message(error.to_string()))?;
-        if !source_permit.allowed {
-            self.auth_state
-                .refund_rate("hosting-login", &account_key, account_permit.window_start)
-                .await
-                .map_err(|error| HostingError::Message(error.to_string()))?;
-            return Err(HostingError::RateLimited);
-        }
+        let budget = self.reserve_login_attempt(source, &identifier).await?;
         let _permit = self
             .password_work
             .acquire()
@@ -2389,23 +2367,43 @@ impl Hosting {
                 return Ok(None);
             }
         };
-        self.auth_state
-            .clear_rate("hosting-login", &account_key)
-            .await
-            .map_err(|error| HostingError::Message(error.to_string()))?;
-        self.auth_state
-            .refund_rate("hosting-login", &source_key, source_permit.window_start)
-            .await
-            .map_err(|error| HostingError::Message(error.to_string()))?;
         let token = match self
             .issue_host_session_checked(account.id, &password_hash, &client.kind, &client.name)
             .await
         {
-            Ok(token) => token,
-            Err(HostingError::Host(HostError::AccountDisabled)) => return Ok(None),
+            Ok(token) => {
+                self.settle_login_success(&budget).await?;
+                token
+            }
+            Err(HostingError::Host(HostError::AuthenticatorRequired)) => {
+                self.refund_login_attempt(&budget).await?;
+                let stored = self
+                    .store
+                    .authenticator(account.id)
+                    .await?
+                    .filter(|stored| stored.confirmed)
+                    .ok_or(HostingError::Host(HostError::SignInChanged))?;
+                let challenge = self
+                    .authenticators
+                    .issue(
+                        crate::passkey::Principal {
+                            id: account.id,
+                            display_name: account.display_name,
+                        },
+                        client,
+                        password_hash,
+                        stored.sealed_seed,
+                    )
+                    .await;
+                return Ok(Some(HostLogin::Authenticator { challenge }));
+            }
+            Err(HostingError::Host(HostError::AccountDisabled)) => {
+                self.refund_login_attempt(&budget).await?;
+                return Ok(None);
+            }
             Err(error) => return Err(error),
         };
-        Ok(Some((account, token)))
+        Ok(Some(HostLogin::Session { account, token }))
     }
 
     fn normalize_login_client(client: SessionClient) -> Result<SessionClient, HostingError> {
@@ -3026,9 +3024,15 @@ pub enum HostingError {
     /// Too many sign-in attempts.
     #[error("too many sign-in attempts")]
     RateLimited,
+    /// Authenticator enrollment must wait for the physical Host schema contract.
+    #[error("Authenticator enrollment requires the completed Host schema upgrade")]
+    SchemaUpgradeRequired,
     /// The committed Session change is waiting for Space notification retry.
     #[error("the Space notification is pending")]
     NotificationPending,
+    /// An authentication answer did not verify.
+    #[error("{0}")]
+    Unauthorized(&'static str),
 }
 
 /// A hash an unknown email is checked against, so the answer takes the same
@@ -3068,6 +3072,18 @@ fn cookie_token<'a>(headers: &'a axum::http::HeaderMap, name: &str) -> Option<&'
         let (cookie_name, value) = cookie.trim().split_once('=')?;
         (cookie_name == name).then_some(value)
     })
+}
+
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub mod test_support {
+    use neha::id::Id;
+
+    /// Seals a test Authenticator seed with the production Host-key format.
+    pub fn seal_authenticator_seed(key: &[u8; 32], account: Id, seed: &[u8]) -> Vec<u8> {
+        crate::crypto::seal(key, seed, &super::security::authenticator_aad(account))
+            .expect("a test Authenticator seed seals")
+    }
 }
 
 #[cfg(test)]

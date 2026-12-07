@@ -740,9 +740,14 @@ For a single Space, the command MUST write the source identity to `state/postgre
 
 After replay, the command MUST rebuild `space_next_wakeups` from the projected Automations, queued Automation Runs, and pending expiries. A Space with no due work MUST have no row.
 
-The target MUST be either Space 38/min38 with Host 10/min10, or expanded Space 37/min37 with the schema 37 and schema 38 objects and Host 10/min10. Any other matrix MUST be refused before row migration.
+The target MUST be Space 38/min38 or expanded Space 37/min37 with the schema 37 and schema 38 objects. The Host dimension MUST be fresh Host 12/min12, expanded Host 11/min11 with the Host schema 12 objects, or expanded Host 10/min10 with both the Host schema 11 and 12 objects. Any other matrix MUST be refused before row migration.
 
-The command MUST write Host version/minimum reader 10/10. Each Space's `meta.min_reader_version` MUST match the target Space matrix.
+If the source Host contains any confirmed Authenticator, the target Host MUST
+be fresh 12/12. Dry-run, migration, and resume MUST refuse an expanded Host
+10/10 or 11/11 target before any target write, so an older Host binary cannot
+serve the copied seed with password-only sign-in.
+
+The command MUST preserve the accepted Host physical version and minimum reader. Each Space's `meta.min_reader_version` MUST match the target Space matrix.
 
 It MUST copy `space_master_keys` under the same KEK, or reseal the same master key under a different target KEK with the same associated data. When the target has no KEK, it MUST write the unchanged master key to an owner-only `secrets/master.key`. It MUST NOT generate a replacement master key or store plaintext in PostgreSQL.
 
@@ -750,7 +755,7 @@ Migration MUST tighten an existing `secrets/master.key` to owner-only permission
 
 The command MUST skip transitional `space_snapshots` and ephemeral `space_leases`; replay rebuilds the projection and runtime startup creates ownership state. Except for the FTS names below, it MUST reject an unknown source table instead of skipping it.
 
-The command MUST accept a Space source at schema 36 or 37. A schema 36 source MUST have empty `space_entities` and projection tables when those tables exist, and the target tables MUST stay empty. A schema 37 source MUST copy `space_entities` and the 13 core projection tables.
+The command MUST accept a Space source at schema 37 or 38. A schema 37 source MUST have empty `space_entities` and projection tables when those tables exist, and the target tables MUST stay empty. A schema 38 source MUST copy `space_entities` and the 13 core projection tables.
 
 The command MUST verify sorted SHA-256 checksums for `space_entities` and all 13 projection tables before commit. It MUST report source and target checksums. Text key ordering MUST use equivalent binary collation on both backends.
 

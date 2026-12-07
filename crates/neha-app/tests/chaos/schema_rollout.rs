@@ -1,6 +1,5 @@
 use anyhow::{Context as _, Result};
 use neha::id::Id;
-use neha_space::hosting::HOST_SCHEMA_VERSION;
 use neha_space::schema::SCHEMA_VERSION;
 use neha_space::test_support::postgres::{V37_TABLES, V38_TABLES};
 use reqwest::Client;
@@ -15,6 +14,9 @@ use tempfile::TempDir;
 use super::pg_test;
 use super::support::{Process, cli, cli_stdout, process_log};
 use super::{BINARY, cluster_env, database_url};
+
+// The real N-1 binary selected by NEHA_TEST_OLD_REF is Host schema 10.
+const OLD_HOST_SCHEMA_VERSION: i64 = 10;
 
 struct Rollout {
     _root: TempDir,
@@ -55,6 +57,13 @@ impl Rollout {
             .execute(&admin)
             .await?;
         }
+        for table in ["host_device_logins", "host_authenticators", "host_passkeys"] {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "DROP TABLE IF EXISTS {table} CASCADE"
+            )))
+            .execute(&admin)
+            .await?;
+        }
         // The old binary is the schema N-1 build. A 37/37 fixture is its fresh
         // baseline; 36/36 with the preserved schema 37 objects is the baseline
         // left by the previous release's expand Job.
@@ -65,7 +74,7 @@ impl Rollout {
         // The pinned N-1 binary is Host 10. Keep the expanded Host 10/min10
         // row and its additive Host 11 objects so both binaries can start.
         sqlx::query("UPDATE host_schema SET version = $1, min_reader_version = $1")
-            .bind(HOST_SCHEMA_VERSION - 1)
+            .bind(OLD_HOST_SCHEMA_VERSION)
             .execute(&admin)
             .await?;
 
@@ -280,8 +289,8 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
         (
             SCHEMA_VERSION - 1,
             SCHEMA_VERSION - 1,
-            HOST_SCHEMA_VERSION - 1,
-            HOST_SCHEMA_VERSION - 1
+            OLD_HOST_SCHEMA_VERSION,
+            OLD_HOST_SCHEMA_VERSION
         )
     );
     let mut old = rollout
@@ -304,8 +313,8 @@ async fn expand_accepts_a_previously_expanded_v36_baseline() -> Result<()> {
         (
             SCHEMA_VERSION - 2,
             SCHEMA_VERSION - 2,
-            HOST_SCHEMA_VERSION - 1,
-            HOST_SCHEMA_VERSION - 1
+            OLD_HOST_SCHEMA_VERSION,
+            OLD_HOST_SCHEMA_VERSION
         )
     );
     for table in V37_TABLES {
@@ -358,8 +367,8 @@ async fn expand_accepts_a_previously_expanded_v36_baseline() -> Result<()> {
         (
             SCHEMA_VERSION - 2,
             SCHEMA_VERSION - 2,
-            HOST_SCHEMA_VERSION - 1,
-            HOST_SCHEMA_VERSION - 1
+            OLD_HOST_SCHEMA_VERSION,
+            OLD_HOST_SCHEMA_VERSION
         ),
         "expand rebased the previous release's expanded database"
     );
@@ -417,8 +426,8 @@ async fn contract_is_deferred_even_with_active_real_n_minus_one() -> Result<()> 
         (
             SCHEMA_VERSION - 1,
             SCHEMA_VERSION - 1,
-            HOST_SCHEMA_VERSION - 1,
-            HOST_SCHEMA_VERSION - 1
+            OLD_HOST_SCHEMA_VERSION,
+            OLD_HOST_SCHEMA_VERSION
         )
     );
 
@@ -448,8 +457,8 @@ async fn new_binary_accepts_expand_and_contract_remains_deferred() -> Result<()>
             == (
                 SCHEMA_VERSION - 1,
                 SCHEMA_VERSION - 1,
-                HOST_SCHEMA_VERSION - 1,
-                HOST_SCHEMA_VERSION - 1
+                OLD_HOST_SCHEMA_VERSION,
+                OLD_HOST_SCHEMA_VERSION
             ),
         "deferred contract changed a version"
     );

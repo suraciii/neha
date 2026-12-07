@@ -1703,7 +1703,7 @@ async fn a_v10_database_gains_usernames_session_metadata_and_invitation_labels()
         .fetch_one(&store.pool)
         .await
         .expect("the schema version");
-    assert_eq!(version, 11);
+    assert_eq!(version, SCHEMA_VERSION);
     let account = store
         .account(account_id)
         .await
@@ -1748,10 +1748,102 @@ async fn a_v10_database_gains_usernames_session_metadata_and_invitation_labels()
             .await
             .expect("the invitation columns");
     assert!(invitation_columns.iter().any(|column| column == "label"));
+    for table in ["passkeys", "authenticators", "device_logins"] {
+        let exists: Option<String> =
+            sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?")
+                .bind(table)
+                .fetch_one(&store.pool)
+                .await
+                .expect("the security table");
+        assert_eq!(exists.as_deref(), Some(table));
+    }
     store
         .create_local_account("local", "Local", "hash", false, 1)
         .await
         .expect("the migrated schema accepts a Local Account");
+}
+
+#[tokio::test]
+async fn a_v11_database_gains_security_tables_without_losing_rows() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let store = SqliteHostStore::open(directory.path())
+        .await
+        .expect("the current store");
+    let account = store
+        .create_local_account("alice", "Alice", "hash", false, 1)
+        .await
+        .expect("the Account");
+    let session = store
+        .create_session(account.id, "browser", "Web", &[11; 32])
+        .await
+        .expect("the Session");
+    for statement in [
+        "DROP INDEX device_logins_code_hash",
+        "DROP TABLE device_logins",
+        "DROP TABLE authenticators",
+        "DROP TABLE passkeys",
+        "PRAGMA user_version = 11",
+    ] {
+        sqlx::query(statement)
+            .execute(&store.pool)
+            .await
+            .expect("downgrade");
+    }
+    store.pool.close().await;
+
+    let upgraded = SqliteHostStore::open(directory.path())
+        .await
+        .expect("the upgraded store");
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&upgraded.pool)
+        .await
+        .expect("the schema version");
+    assert_eq!(version, SCHEMA_VERSION);
+    assert_eq!(
+        upgraded
+            .account(account.id)
+            .await
+            .expect("Account")
+            .expect("preserved Account")
+            .id,
+        account.id
+    );
+    assert_eq!(
+        upgraded
+            .authenticate(&[11; 32])
+            .await
+            .expect("Session")
+            .expect("preserved Session")
+            .1
+            .id,
+        session.id
+    );
+    assert!(
+        upgraded
+            .passkeys(account.id)
+            .await
+            .expect("passkeys")
+            .is_empty()
+    );
+    assert!(
+        upgraded
+            .authenticator(account.id)
+            .await
+            .expect("Authenticator")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn control_plane_security_storage_contract() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let store = SqliteHostStore::open(directory.path())
+        .await
+        .expect("the Host store");
+    let store = crate::hosting::store::HostStore::from_backend(std::sync::Arc::new(store));
+    super::super::security_tests::passkey_contract(&store).await;
+    super::super::security_tests::authenticator_contract(&store).await;
+    super::super::security_tests::device_login_contract(&store).await;
 }
 
 #[tokio::test]

@@ -105,6 +105,7 @@ pub use store::{AppendRequest, AppendResult, EventPage, Projection, Store, Store
 pub mod test_support {
     pub use super::authenticator::test_support as authenticator;
     pub use super::commands::test_support as commands;
+    pub use super::hosting::test_support as hosting;
     pub use super::identity::test_support as identity;
     pub use super::server::test_support as server;
     pub use super::standing::pause_check_handoff_for_test;

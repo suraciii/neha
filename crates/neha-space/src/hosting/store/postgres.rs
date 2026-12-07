@@ -20,6 +20,8 @@ use super::{
     SpaceLeave, SpaceSession, normalize_invitation_label, normalize_username,
 };
 
+mod security;
+
 /// The PostgreSQL Hosting backend.
 pub(crate) struct PostgresHostStore {
     pool: PgPool,
@@ -135,6 +137,13 @@ impl PostgresHostStore {
             .await
             .map_err(|error| HostError::Invalid(error.to_string()))?;
         Ok(Self { pool, control_pool })
+    }
+
+    /// Reads the physical Host baseline version once at startup.
+    pub(crate) async fn schema_version(&self) -> Result<i64, HostError> {
+        Ok(pg_query_scalar("SELECT version FROM host_schema")
+            .fetch_one(&self.control_pool)
+            .await?)
     }
 
     /// Returns whether any account exists.
@@ -1046,6 +1055,16 @@ impl PostgresHostStore {
         .await?;
         if stored.as_deref() != Some(password_hash) {
             return Err(HostError::AccountDisabled);
+        }
+        let confirmed: bool = pg_query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM host_authenticators \
+                           WHERE account_id = ? AND confirmed = 1)",
+        )
+        .bind(account.to_string())
+        .fetch_one(&mut *transaction)
+        .await?;
+        if confirmed {
+            return Err(HostError::AuthenticatorRequired);
         }
         pg_query(
             "INSERT INTO host_sessions \
@@ -3724,6 +3743,164 @@ impl HostBackend for PostgresHostStore {
         token_hash: &'a [u8; 32],
     ) -> BoxFuture<'a, Result<HostSession, HostError>> {
         Box::pin(self.create_session_checked(account, password_hash, kind, name, token_hash))
+    }
+    fn add_passkey<'a>(
+        &'a self,
+        account: Id,
+        session: Id,
+        credential_id: &'a [u8],
+        passkey_json: &'a str,
+        name: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<super::HostPasskey, HostError>> {
+        Box::pin(self.add_passkey(account, session, credential_id, passkey_json, name))
+    }
+    fn passkeys(&self, account: Id) -> BoxFuture<'_, Result<Vec<super::HostPasskey>, HostError>> {
+        Box::pin(self.passkeys(account))
+    }
+    fn passkey_views(
+        &self,
+        account: Id,
+        current_session: Id,
+    ) -> BoxFuture<'_, Result<Vec<crate::passkey::PasskeyView>, HostError>> {
+        Box::pin(self.passkey_views(account, current_session))
+    }
+    fn rename_passkey<'a>(
+        &'a self,
+        account: Id,
+        session: Id,
+        credential_id: &'a [u8],
+        name: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<bool, HostError>> {
+        Box::pin(self.rename_passkey(account, session, credential_id, name))
+    }
+    fn remove_passkey<'a>(
+        &'a self,
+        account: Id,
+        credential_id: &'a [u8],
+    ) -> BoxFuture<'a, Result<Option<SessionRevocation>, HostError>> {
+        Box::pin(self.remove_passkey(account, credential_id))
+    }
+    fn finish_passkey_sign_in<'a>(
+        &'a self,
+        account: Id,
+        credential_id: &'a [u8],
+        kind: &'a str,
+        name: &'a str,
+        token_hash: &'a [u8; 32],
+        update: super::HostPasskeyUpdate<'a>,
+    ) -> BoxFuture<'a, Result<HostSession, HostError>> {
+        Box::pin(self.finish_passkey_sign_in(
+            account,
+            credential_id,
+            kind,
+            name,
+            token_hash,
+            update,
+        ))
+    }
+    fn authenticator(
+        &self,
+        account: Id,
+    ) -> BoxFuture<'_, Result<Option<super::HostAuthenticator>, HostError>> {
+        Box::pin(self.authenticator(account))
+    }
+    fn put_authenticator<'a>(
+        &'a self,
+        account: Id,
+        sealed_seed: &'a [u8],
+        updated_at: i64,
+    ) -> BoxFuture<'a, Result<bool, HostError>> {
+        Box::pin(self.put_authenticator(account, sealed_seed, updated_at))
+    }
+    fn confirm_authenticator<'a>(
+        &'a self,
+        account: Id,
+        sealed_seed: &'a [u8],
+        step: u64,
+        updated_at: i64,
+    ) -> BoxFuture<'a, Result<bool, HostError>> {
+        Box::pin(self.confirm_authenticator(account, sealed_seed, step, updated_at))
+    }
+    fn remove_authenticator<'a>(
+        &'a self,
+        account: Id,
+        sealed_seed: Option<&'a [u8]>,
+        step: Option<u64>,
+    ) -> BoxFuture<'a, Result<bool, HostError>> {
+        Box::pin(self.remove_authenticator(account, sealed_seed, step))
+    }
+    fn has_authenticator(&self, account: Id) -> BoxFuture<'_, Result<bool, HostError>> {
+        Box::pin(self.has_authenticator(account))
+    }
+    fn confirmed_authenticators(&self) -> BoxFuture<'_, Result<Vec<Id>, HostError>> {
+        Box::pin(self.confirmed_authenticators())
+    }
+    fn finish_authenticator_sign_in<'a>(
+        &'a self,
+        account: Id,
+        password_hash: &'a str,
+        sealed_seed: &'a [u8],
+        step: u64,
+        kind: &'a str,
+        name: &'a str,
+        token_hash: &'a [u8; 32],
+    ) -> BoxFuture<'a, Result<HostSession, HostError>> {
+        Box::pin(self.finish_authenticator_sign_in(
+            account,
+            password_hash,
+            sealed_seed,
+            step,
+            kind,
+            name,
+            token_hash,
+        ))
+    }
+    fn begin_device_login<'a>(
+        &'a self,
+        now: i64,
+        client: &'a str,
+        token_hash: &'a [u8; 32],
+        poll_hash: &'a [u8; 32],
+    ) -> BoxFuture<'a, Result<super::DeviceLoginStart, HostError>> {
+        Box::pin(self.begin_device_login(now, client, token_hash, poll_hash))
+    }
+    fn poll_device_login<'a>(
+        &'a self,
+        device: &'a str,
+        secret: &'a str,
+        now: i64,
+    ) -> BoxFuture<'a, Result<Option<super::DeviceLoginState>, HostError>> {
+        Box::pin(self.poll_device_login(device, secret, now))
+    }
+    fn preview_device_login<'a>(
+        &'a self,
+        code: &'a str,
+        now: i64,
+    ) -> BoxFuture<'a, Result<Option<super::DeviceLoginPreview>, HostError>> {
+        Box::pin(self.preview_device_login(code, now))
+    }
+    fn approve_device_login<'a>(
+        &'a self,
+        code: &'a str,
+        account: Id,
+        now: i64,
+    ) -> BoxFuture<'a, Result<Option<super::DeviceApproval>, HostError>> {
+        Box::pin(self.approve_device_login(code, account, now))
+    }
+    fn device_approval<'a>(
+        &'a self,
+        code: &'a str,
+        account: Id,
+        now: i64,
+    ) -> BoxFuture<'a, Result<Option<super::DeviceApproval>, HostError>> {
+        Box::pin(self.device_approval(code, account, now))
+    }
+    fn deny_device_login<'a>(
+        &'a self,
+        code: &'a str,
+        now: i64,
+    ) -> BoxFuture<'a, Result<bool, HostError>> {
+        Box::pin(self.deny_device_login(code, now))
     }
     fn create_session<'a>(
         &'a self,

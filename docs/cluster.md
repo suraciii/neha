@@ -163,17 +163,7 @@ Regular Gateway, Host, and Space Pods must not set
 `NEHA_PG_INIT_DATABASE_URL`. A Cluster Pod performs no implicit destructive
 migration.
 
-## PostgreSQL schema 38 and Host schema 11
-A cluster already expanded by the schema 37 Job uses the 36/36 row. Run the
-schema 38 expand Job before you start schema 38 Pods.
-
-The same expand Job prepares Host schema 11 without advancing an existing Host
-baseline:
-
-| Host state after expand | Host `version` | Host `min_reader_version` |
-| --- | --- | --- |
-| Fresh baseline | 11 | 11 |
-| Existing Host schema 10 baseline | 10 | 10 |
+## PostgreSQL schema 38 and Host schema 12
 
 The schema 38 expand Job installs the schema 37 objects when they are absent.
 Those objects are `space_entities` and the 13 core projection tables:
@@ -196,7 +186,18 @@ grants on every Space table. It preserves existing Spaces, snapshots, and rows.
 A cluster already expanded by the schema 37 Job uses the 36/36 row. Run the
 schema 38 expand Job before you start schema 38 Pods.
 
-Expand accepts Space versions 36 through 38 and Host versions 9 through 11. It
+The same expand Job prepares Host schema 12 without advancing an existing Host
+baseline. Host schema 12 adds `host_passkeys`, `host_authenticators`, and
+`host_device_logins`; `neha migrate-db` copies those three tables from the
+SQLite Host database to their PostgreSQL targets.
+
+| Host state after expand | Host `version` | Host `min_reader_version` |
+| --- | --- | --- |
+| Fresh baseline | 12 | 12 |
+| Existing Host schema 11 baseline | 11 | 11 |
+| Existing Host schema 10 baseline with schema 11 objects | 10 | 10 |
+
+Expand accepts Space versions 36 through 38 and Host versions 10 through 12. It
 changes no physical version, global minimum reader version, or per-Space
 `meta.min_reader_version`.
 
@@ -214,9 +215,16 @@ refuses with `v38 contract is deferred until Phase 1B snapshot retirement` and
 changes no version. Phase 1B enables contract after the projection read and
 write paths are complete and the snapshot retirement is safe.
 
-An N Pod also refuses an unexpanded Host schema 10 database. After expand, the
+An N Pod also refuses an unexpanded Host schema 11 database and a Host schema
+10 database without its schema 11 objects. After expand, the Host 11/min11 or
 Host 10/min10 rows stay unchanged through repeated N Pod startups until a
 future contract Job advances them.
+
+Authenticator enrollment stays fenced during that expanded window. Start and
+confirm return `schema_upgrade_required` until the physical Host baseline is
+12/12, so an older Host binary cannot bypass a seed created by the new build.
+A fresh Host 12 deployment, or a deployment whose contract has completed,
+permits enrollment.
 
 PostgreSQL has no `proj_messages_fts` table. Schema 37 does not install
 `pg_trgm` or a text-only GIN index. Trigram acceleration is deferred. A later
@@ -438,15 +446,20 @@ PostgreSQL. It is an offline logical migration, not the Cluster rolling-upgrade
 command. Stop the source Space first and keep the source backup until the
 target passes verification.
 
-The target must be a fresh/current Space 38/min38 baseline with Host 11/min11,
+The target must be a fresh/current Space 38/min38 baseline with Host 12/min12,
 or an expanded Space 37/min37 baseline that already has the schema 37 and
-schema 38 objects. An expanded Host 10/min10 baseline is also accepted when it
-already has the Host schema 11 objects. Other version matrices are refused
-before any row moves. The per-Space `meta.min_reader_version` follows the
-target Space matrix.
+schema 38 objects. An expanded Host 11/min11 baseline, or an expanded Host
+10/min10 baseline that already has the Host schema 11 and 12 objects, is also
+accepted. Other version matrices are refused before any row moves. The
+per-Space `meta.min_reader_version` follows the target Space matrix.
 
-A schema 36 source must have empty entity and projection tables when those
-tables exist. A schema 37 source copies them and verifies sorted SHA-256
+A source Host with a confirmed Authenticator requires a fresh Host 12/12
+target. Dry-run, migration, and resume refuse expanded Host 10/10 or 11/11
+before any target write; otherwise an older Host binary could serve the copied
+seed with password-only sign-in.
+
+A schema 37 source must have empty entity and projection tables when those
+tables exist. A schema 38 source copies them and verifies sorted SHA-256
 checksums for `space_entities` and all 13 projection tables. FTS tables are
 skipped.
 

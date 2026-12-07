@@ -1,8 +1,14 @@
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use neha::id::Id;
 use serde_json::{Value, json};
+use sha2::Digest as _;
 use std::sync::Arc;
 use tempfile::TempDir;
 use tokio::task::JoinHandle;
+use webauthn_authenticator_rs::AuthenticatorBackend;
+use webauthn_authenticator_rs::softpasskey::SoftPasskey;
+use webauthn_rs::prelude::{CreationChallengeResponse, RequestChallengeResponse, Url};
 
 use super::*;
 
@@ -17,6 +23,10 @@ struct LocalFixture {
 
 impl LocalFixture {
     async fn start() -> Self {
+        Self::start_with_host_schema_version(crate::hosting::HOST_SCHEMA_VERSION).await
+    }
+
+    async fn start_with_host_schema_version(host_schema_version: i64) -> Self {
         let directory = tempfile::tempdir().expect("a temporary directory");
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -35,7 +45,7 @@ impl LocalFixture {
             )
             .await
             .expect("the setup token");
-        let hosting = Hosting::for_test(
+        let mut hosting = Hosting::for_test(
             Config {
                 root: directory.path().to_path_buf(),
                 storage: Storage::Local,
@@ -48,6 +58,9 @@ impl LocalFixture {
             },
             store,
         );
+        Arc::get_mut(&mut hosting)
+            .expect("the test Hosting is not shared yet")
+            .host_schema_version = host_schema_version;
         let router = hosting.router();
         let task = tokio::spawn(async move {
             let _ = axum::serve(
@@ -111,6 +124,64 @@ impl LocalFixture {
         let account = setup.json::<Value>().await.expect("the Local Account");
         (cookie, account)
     }
+
+    async fn account_cookie(&self, username: &str, operator: bool) -> (String, Value) {
+        let password = "correct horse battery";
+        let hash = crate::identity::hash_password(password).expect("the password hash");
+        let _account = self
+            .hosting
+            .store()
+            .create_local_account(username, username, &hash, operator, 1)
+            .await
+            .expect("the Account");
+        let response = self
+            .post(
+                "/api/host/login",
+                None,
+                json!({"identifier": username, "password": password}),
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let cookie = session_cookie(&response, "neha_host");
+        let account: Value = response.json().await.expect("the Account");
+        (cookie, account)
+    }
+}
+
+/// Computes a test Authenticator code without depending on wall-clock sleeps.
+fn totp_code(secret: &str, steps: u64) -> String {
+    let seed = data_encoding::BASE32_NOPAD
+        .decode(secret.as_bytes())
+        .expect("a base32 seed");
+    crate::authenticator::code(
+        &seed,
+        crate::authenticator::unix_now() + steps * crate::authenticator::PERIOD_SECS,
+    )
+}
+
+/// Enables an Authenticator through the real Control Plane routes.
+async fn enable_authenticator(fixture: &LocalFixture, cookie: &str) -> String {
+    let started = fixture
+        .post("/api/host/authenticator/start", Some(cookie), json!({}))
+        .await;
+    assert_eq!(started.status(), StatusCode::OK);
+    let started: Value = started.json().await.expect("Authenticator setup");
+    assert_eq!(started["algorithm"], json!("SHA1"));
+    assert_eq!(started["digits"], json!(6));
+    assert_eq!(started["period"], json!(30));
+    let secret = started["secret"]
+        .as_str()
+        .expect("the one-time seed")
+        .to_owned();
+    let confirmed = fixture
+        .post(
+            "/api/host/authenticator/confirm",
+            Some(cookie),
+            json!({"code": totp_code(&secret, 0)}),
+        )
+        .await;
+    assert_eq!(confirmed.status(), StatusCode::NO_CONTENT);
+    secret
 }
 
 impl Drop for LocalFixture {
@@ -314,6 +385,789 @@ async fn hosted_login_honors_a_host_ten_email_rate_entry() {
         )
         .await;
     assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn malformed_authorization_never_falls_back_to_the_cookie() {
+    let fixture = LocalFixture::start().await;
+    let (cookie, _) = fixture.set_up().await;
+    for authorization in ["Bearer", "Basic abc", "Bearer !!!"] {
+        let refused = fixture
+            .client
+            .get(format!("{}/api/host/me", fixture.base))
+            .header(reqwest::header::HOST, "localhost")
+            .header(reqwest::header::COOKIE, &cookie)
+            .header(reqwest::header::AUTHORIZATION, authorization)
+            .send()
+            .await
+            .expect("the authenticated response");
+        assert_eq!(
+            refused.status(),
+            StatusCode::UNAUTHORIZED,
+            "{authorization}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn credential_mutations_reject_a_sibling_origin_before_writing() {
+    let fixture = LocalFixture::start().await;
+    let (cookie, account) = fixture.set_up().await;
+    let account_id: Id = account["id"]
+        .as_str()
+        .expect("the Account id")
+        .parse()
+        .unwrap();
+    for path in [
+        "/api/host/authenticator/start",
+        "/api/host/passkeys/register/start",
+    ] {
+        let refused = fixture
+            .client
+            .post(format!("{}{path}", fixture.base))
+            .header(reqwest::header::HOST, "localhost")
+            .header(reqwest::header::ORIGIN, "http://sibling.localhost")
+            .header(reqwest::header::COOKIE, &cookie)
+            .json(&json!({}))
+            .send()
+            .await
+            .expect("the cross-origin response");
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN, "{path}");
+    }
+    assert!(
+        fixture
+            .hosting
+            .store()
+            .authenticator(account_id)
+            .await
+            .expect("the Authenticator row")
+            .is_none()
+    );
+    assert!(
+        fixture
+            .hosting
+            .store()
+            .passkeys(account_id)
+            .await
+            .expect("passkeys")
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn authenticator_enrollment_waits_for_the_physical_host_schema_contract() {
+    let fixture = LocalFixture::start_with_host_schema_version(11).await;
+    let (cookie, account) = fixture.set_up().await;
+    let account_id: Id = account["id"]
+        .as_str()
+        .expect("the Account id")
+        .parse()
+        .unwrap();
+    let started = fixture
+        .post("/api/host/authenticator/start", Some(&cookie), json!({}))
+        .await;
+    assert_eq!(started.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        started.json::<Value>().await.expect("the refusal")["code"],
+        json!("schema_upgrade_required")
+    );
+    let confirmed = fixture
+        .post(
+            "/api/host/authenticator/confirm",
+            Some(&cookie),
+            json!({"code": "123456"}),
+        )
+        .await;
+    assert_eq!(confirmed.status(), StatusCode::CONFLICT);
+    assert!(
+        fixture
+            .hosting
+            .store()
+            .authenticator(account_id)
+            .await
+            .expect("the Authenticator row")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn authenticator_start_replays_one_waiting_seed_until_confirmation() {
+    let fixture = LocalFixture::start().await;
+    let (cookie, account) = fixture.set_up().await;
+    let account_id: Id = account["id"]
+        .as_str()
+        .expect("the Account id")
+        .parse()
+        .unwrap();
+    let first = fixture
+        .post("/api/host/authenticator/start", Some(&cookie), json!({}))
+        .await;
+    assert_eq!(first.status(), StatusCode::OK);
+    let first: Value = first.json().await.expect("the first seed");
+    let stored = fixture
+        .hosting
+        .store()
+        .authenticator(account_id)
+        .await
+        .expect("the stored seed")
+        .expect("one waiting seed row");
+    assert!(!stored.confirmed);
+
+    let second = fixture
+        .post("/api/host/authenticator/start", Some(&cookie), json!({}))
+        .await;
+    assert_eq!(second.status(), StatusCode::OK);
+    let second: Value = second.json().await.expect("the replayed seed");
+    assert_eq!(second["secret"], first["secret"]);
+    assert_eq!(second["uri"], first["uri"]);
+    let replayed = fixture
+        .hosting
+        .store()
+        .authenticator(account_id)
+        .await
+        .expect("the replayed row")
+        .expect("the same single row");
+    assert_eq!(replayed.sealed_seed, stored.sealed_seed);
+    assert!(!replayed.confirmed);
+
+    let secret = first["secret"].as_str().expect("the seed");
+    let confirmed = fixture
+        .post(
+            "/api/host/authenticator/confirm",
+            Some(&cookie),
+            json!({"code": totp_code(secret, 0)}),
+        )
+        .await;
+    assert_eq!(confirmed.status(), StatusCode::NO_CONTENT);
+    let refused = fixture
+        .post("/api/host/authenticator/start", Some(&cookie), json!({}))
+        .await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn authenticator_enrollment_second_step_and_single_use_follow_the_control_plane() {
+    let fixture = LocalFixture::start().await;
+    let (cookie, _) = fixture.set_up().await;
+    let before: Value = fixture
+        .get("/api/host/me", Some(&cookie))
+        .await
+        .json()
+        .await
+        .expect("me");
+    assert_eq!(before["has_authenticator"], json!(false));
+    let secret = enable_authenticator(&fixture, &cookie).await;
+    let enabled: Value = fixture
+        .get("/api/host/me", Some(&cookie))
+        .await
+        .json()
+        .await
+        .expect("me");
+    assert_eq!(enabled["has_authenticator"], json!(true));
+    assert!(enabled.get("secret").is_none());
+
+    let password = fixture
+        .post(
+            "/api/host/login",
+            None,
+            json!({"identifier": "alice", "password": "correct horse battery"}),
+        )
+        .await;
+    assert_eq!(password.status(), StatusCode::OK);
+    assert!(password.headers().get("set-cookie").is_none());
+    let password: Value = password.json().await.expect("the second-step challenge");
+    assert_eq!(password["totp_required"], json!(true));
+    let challenge = password["challenge"]
+        .as_str()
+        .expect("the challenge")
+        .to_owned();
+    let code = totp_code(&secret, 1);
+    let signed_in = fixture
+        .post(
+            "/api/host/login/totp",
+            None,
+            json!({"challenge": challenge, "code": code}),
+        )
+        .await;
+    assert_eq!(signed_in.status(), StatusCode::OK);
+    let second_cookie = session_cookie(&signed_in, "neha_host");
+    let retried = fixture
+        .post(
+            "/api/host/login/totp",
+            None,
+            json!({"challenge": challenge, "code": totp_code(&secret, 1)}),
+        )
+        .await;
+    assert_eq!(retried.status(), StatusCode::UNAUTHORIZED);
+    let sessions = fixture
+        .get("/api/host/sessions", Some(&second_cookie))
+        .await
+        .json::<Value>()
+        .await
+        .expect("sessions");
+    assert_eq!(sessions.as_array().expect(" Sessions").len(), 2);
+}
+
+#[tokio::test]
+async fn issuing_an_authenticator_challenge_preserves_failed_totp_attempts() {
+    let fixture = LocalFixture::start().await;
+    let (cookie, _) = fixture.set_up().await;
+    enable_authenticator(&fixture, &cookie).await;
+    let challenge = fixture
+        .post(
+            "/api/host/login",
+            None,
+            json!({"identifier": "alice", "password": "correct horse battery"}),
+        )
+        .await;
+    let challenge: Value = challenge.json().await.expect("the first challenge");
+    let first = challenge["challenge"]
+        .as_str()
+        .expect("the first challenge");
+    for _ in 0..3 {
+        let refused = fixture
+            .post(
+                "/api/host/login/totp",
+                None,
+                json!({"challenge": first, "code": "not-a-code"}),
+            )
+            .await;
+        assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+    }
+    let challenge = fixture
+        .post(
+            "/api/host/login",
+            None,
+            json!({"identifier": "alice", "password": "correct horse battery"}),
+        )
+        .await;
+    assert_eq!(challenge.status(), StatusCode::OK);
+    let challenge: Value = challenge.json().await.expect("the second challenge");
+    let second = challenge["challenge"]
+        .as_str()
+        .expect("the second challenge");
+    for _ in 0..2 {
+        let refused = fixture
+            .post(
+                "/api/host/login/totp",
+                None,
+                json!({"challenge": second, "code": "not-a-code"}),
+            )
+            .await;
+        assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+    }
+    let limited = fixture
+        .post(
+            "/api/host/login/totp",
+            None,
+            json!({"challenge": second, "code": "not-a-code"}),
+        )
+        .await;
+    assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn authenticator_removal_requires_a_fresh_current_code() {
+    let fixture = LocalFixture::start().await;
+    let (cookie, _) = fixture.set_up().await;
+    let secret = enable_authenticator(&fixture, &cookie).await;
+    let wrong = fixture
+        .post(
+            "/api/host/authenticator/remove",
+            Some(&cookie),
+            json!({"code": "not-a-code"}),
+        )
+        .await;
+    assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
+    let removed = fixture
+        .post(
+            "/api/host/authenticator/remove",
+            Some(&cookie),
+            json!({"code": totp_code(&secret, 1)}),
+        )
+        .await;
+    assert_eq!(removed.status(), StatusCode::NO_CONTENT);
+    let me: Value = fixture
+        .get("/api/host/me", Some(&cookie))
+        .await
+        .json()
+        .await
+        .expect("me");
+    assert_eq!(me["has_authenticator"], json!(false));
+}
+
+#[tokio::test]
+async fn five_wrong_authenticator_removals_lock_attempts_and_keep_the_seed() {
+    let fixture = LocalFixture::start().await;
+    let (cookie, _) = fixture.set_up().await;
+    enable_authenticator(&fixture, &cookie).await;
+    for _ in 0..5 {
+        let refused = fixture
+            .post(
+                "/api/host/authenticator/remove",
+                Some(&cookie),
+                json!({"code": "not-a-code"}),
+            )
+            .await;
+        assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+    }
+    let locked = fixture
+        .post(
+            "/api/host/authenticator/remove",
+            Some(&cookie),
+            json!({"code": "not-a-code"}),
+        )
+        .await;
+    assert_eq!(locked.status(), StatusCode::TOO_MANY_REQUESTS);
+    let me: Value = fixture
+        .get("/api/host/me", Some(&cookie))
+        .await
+        .json()
+        .await
+        .expect("me");
+    assert_eq!(me["has_authenticator"], json!(true));
+}
+
+#[tokio::test]
+async fn five_wrong_authenticator_confirmations_lock_the_account() {
+    let fixture = LocalFixture::start().await;
+    let (cookie, _) = fixture.set_up().await;
+    let started = fixture
+        .post("/api/host/authenticator/start", Some(&cookie), json!({}))
+        .await;
+    let started: Value = started.json().await.expect("Authenticator setup");
+    assert!(started["secret"].is_string());
+    for _ in 0..5 {
+        let refused = fixture
+            .post(
+                "/api/host/authenticator/confirm",
+                Some(&cookie),
+                json!({"code": "not-a-code"}),
+            )
+            .await;
+        assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+    }
+    let locked = fixture
+        .post(
+            "/api/host/authenticator/confirm",
+            Some(&cookie),
+            json!({"code": "not-a-code"}),
+        )
+        .await;
+    assert_eq!(locked.status(), StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn only_an_operator_can_reset_another_accounts_authenticator() {
+    let fixture = LocalFixture::start().await;
+    let (operator_cookie, operator) = fixture.set_up().await;
+    let (member_cookie, member) = fixture.account_cookie("member", false).await;
+    enable_authenticator(&fixture, &member_cookie).await;
+    let member_id = member["id"].as_str().expect("the member id").to_owned();
+    let operator_id = operator["id"].as_str().expect("the operator id").to_owned();
+
+    let forbidden = fixture
+        .post(
+            &format!("/api/host/admin/accounts/{operator_id}/reset-authenticator"),
+            Some(&member_cookie),
+            json!({}),
+        )
+        .await;
+    assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
+    let own = fixture
+        .post(
+            &format!("/api/host/admin/accounts/{operator_id}/reset-authenticator"),
+            Some(&operator_cookie),
+            json!({}),
+        )
+        .await;
+    assert_eq!(own.status(), StatusCode::BAD_REQUEST);
+    let unknown = fixture
+        .post(
+            &format!("/api/host/admin/accounts/{}/reset-authenticator", Id::new()),
+            Some(&operator_cookie),
+            json!({}),
+        )
+        .await;
+    assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
+    let reset = fixture
+        .post(
+            &format!("/api/host/admin/accounts/{member_id}/reset-authenticator"),
+            Some(&operator_cookie),
+            json!({}),
+        )
+        .await;
+    assert_eq!(reset.status(), StatusCode::NO_CONTENT);
+    let me: Value = fixture
+        .get("/api/host/me", Some(&member_cookie))
+        .await
+        .json()
+        .await
+        .expect("me");
+    assert_eq!(me["has_authenticator"], json!(false));
+}
+
+#[tokio::test]
+async fn passkey_start_does_not_clear_accumulated_password_failures() {
+    let fixture = LocalFixture::start().await;
+    let (cookie, _) = fixture.set_up().await;
+    let mut authenticator = SoftPasskey::new(true);
+    let started = fixture
+        .post(
+            "/api/host/passkeys/register/start",
+            Some(&cookie),
+            json!({}),
+        )
+        .await;
+    let started: Value = started.json().await.expect("registration options");
+    let options: CreationChallengeResponse =
+        serde_json::from_value(started["options"].clone()).expect("WebAuthn options");
+    let credential = authenticator
+        .perform_register(
+            Url::parse(&fixture.origin).expect("the origin"),
+            options.public_key,
+            60_000,
+        )
+        .expect("the software authenticator registers");
+    let finished = fixture
+        .post(
+            "/api/host/passkeys/register/finish",
+            Some(&cookie),
+            json!({"challenge": started["challenge"], "credential": credential}),
+        )
+        .await;
+    assert_eq!(finished.status(), StatusCode::OK);
+    for _ in 0..4 {
+        let refused = fixture
+            .post(
+                "/api/host/login",
+                None,
+                json!({"identifier": "alice", "password": "wrong password"}),
+            )
+            .await;
+        assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+    }
+    let started = fixture
+        .post(
+            "/api/host/passkeys/login/start",
+            None,
+            json!({"identifier": "alice"}),
+        )
+        .await;
+    assert_eq!(started.status(), StatusCode::OK);
+    let fifth = fixture
+        .post(
+            "/api/host/login",
+            None,
+            json!({"identifier": "alice", "password": "wrong password"}),
+        )
+        .await;
+    assert_eq!(fifth.status(), StatusCode::UNAUTHORIZED);
+    let sixth = fixture
+        .post(
+            "/api/host/login",
+            None,
+            json!({"identifier": "alice", "password": "wrong password"}),
+        )
+        .await;
+    assert_eq!(sixth.status(), StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn a_host_passkey_signs_in_without_the_authenticator_second_step() {
+    let fixture = LocalFixture::start().await;
+    let (cookie, _) = fixture.set_up().await;
+    enable_authenticator(&fixture, &cookie).await;
+    let mut authenticator = SoftPasskey::new(true);
+    let started = fixture
+        .post(
+            "/api/host/passkeys/register/start",
+            Some(&cookie),
+            json!({}),
+        )
+        .await;
+    assert_eq!(started.status(), StatusCode::OK);
+    let started: Value = started.json().await.expect("registration options");
+    let options: CreationChallengeResponse =
+        serde_json::from_value(started["options"].clone()).expect("WebAuthn options");
+    let credential = authenticator
+        .perform_register(
+            Url::parse(&fixture.origin).expect("the origin"),
+            options.public_key,
+            60_000,
+        )
+        .expect("the software authenticator registers");
+    let finished = fixture
+        .post(
+            "/api/host/passkeys/register/finish",
+            Some(&cookie),
+            json!({"challenge": started["challenge"], "credential": credential, "name": " Phone "}),
+        )
+        .await;
+    assert_eq!(finished.status(), StatusCode::OK);
+    let stored: Value = finished.json().await.expect("the stored passkey");
+    assert_eq!(stored["name"], json!("Phone"));
+    assert_eq!(stored["currentSession"], json!(false));
+    assert_eq!(stored["sessionCount"], json!(0));
+    let id = stored["id"].as_str().expect("the passkey id").to_owned();
+
+    let unknown = fixture
+        .post(
+            "/api/host/passkeys/login/start",
+            None,
+            json!({"identifier": "nobody"}),
+        )
+        .await;
+    assert_eq!(unknown.status(), StatusCode::UNAUTHORIZED);
+    let started = fixture
+        .post(
+            "/api/host/passkeys/login/start",
+            None,
+            json!({"identifier": "ALICE"}),
+        )
+        .await;
+    assert_eq!(started.status(), StatusCode::OK);
+    let started: Value = started.json().await.expect("authentication options");
+    let options: RequestChallengeResponse =
+        serde_json::from_value(started["options"].clone()).expect("WebAuthn options");
+    let assertion = authenticator
+        .perform_auth(
+            Url::parse(&fixture.origin).expect("the origin"),
+            options.public_key,
+            60_000,
+        )
+        .expect("the software authenticator signs");
+    let signed_in = fixture
+        .post(
+            "/api/host/passkeys/login/finish",
+            None,
+            json!({"challenge": started["challenge"], "credential": assertion}),
+        )
+        .await;
+    assert_eq!(signed_in.status(), StatusCode::OK);
+    let passkey_cookie = session_cookie(&signed_in, "neha_host");
+    let listed = fixture
+        .get("/api/host/passkeys", Some(&passkey_cookie))
+        .await
+        .json::<Value>()
+        .await
+        .expect("passkeys");
+    let listed = listed.as_array().expect("a passkey list");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["currentSession"], json!(true));
+    assert_eq!(listed[0]["sessionCount"], json!(1));
+
+    let removed = fixture
+        .client
+        .delete(format!("{}/api/host/passkeys/{id}", fixture.base))
+        .header(reqwest::header::HOST, "localhost")
+        .header(reqwest::header::COOKIE, &cookie)
+        .send()
+        .await
+        .expect("remove the passkey");
+    assert_eq!(removed.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        fixture
+            .get("/api/host/me", Some(&passkey_cookie))
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        fixture.get("/api/host/me", Some(&cookie)).await.status(),
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn device_code_attempts_are_account_scoped_and_successes_are_refunded() {
+    let fixture = LocalFixture::start().await;
+    let (cookie, _) = fixture.set_up().await;
+    let started = fixture
+        .post(
+            "/api/host/devices/login",
+            None,
+            json!({
+                "client": "Workstation",
+                "token_hash": URL_SAFE_NO_PAD.encode([51_u8; 32]),
+                "poll_hash": URL_SAFE_NO_PAD.encode([52_u8; 32]),
+            }),
+        )
+        .await;
+    let started: Value = started.json().await.expect("the device login");
+    let code = started["code"].as_str().expect("the code").to_owned();
+    for _ in 0..12 {
+        let preview = fixture
+            .post(
+                "/api/host/devices/preview",
+                Some(&cookie),
+                json!({"code": code}),
+            )
+            .await;
+        assert_eq!(preview.status(), StatusCode::OK);
+    }
+    for _ in 0..10 {
+        let refused = fixture
+            .post(
+                "/api/host/devices/preview",
+                Some(&cookie),
+                json!({"code": "WRONG123"}),
+            )
+            .await;
+        assert_eq!(refused.status(), StatusCode::NOT_FOUND);
+    }
+    let locked = fixture
+        .post(
+            "/api/host/devices/preview",
+            Some(&cookie),
+            json!({"code": code}),
+        )
+        .await;
+    assert_eq!(locked.status(), StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn a_device_code_approval_creates_a_bearer_authenticated_host_session() {
+    let fixture = LocalFixture::start().await;
+    let (cookie, account) = fixture.set_up().await;
+    let token = URL_SAFE_NO_PAD.encode([42_u8; 32]);
+    let poll_secret = URL_SAFE_NO_PAD.encode([43_u8; 32]);
+    let token_hash = URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(token.as_bytes()));
+    let poll_hash = URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(poll_secret.as_bytes()));
+    let started = fixture
+        .post(
+            "/api/host/devices/login",
+            None,
+            json!({"client": "Workstation", "token_hash": token_hash, "poll_hash": poll_hash}),
+        )
+        .await;
+    assert_eq!(started.status(), StatusCode::OK);
+    let started: Value = started.json().await.expect("the device login");
+    let device = started["device"]
+        .as_str()
+        .expect("the device id")
+        .to_owned();
+    let code = started["code"].as_str().expect("the code").to_owned();
+    assert_eq!(started["expires_in"], json!(900));
+    assert_eq!(started["interval"], json!(2));
+    assert_eq!(
+        started["verification_url"],
+        json!(format!("{}/device?code={code}", fixture.origin))
+    );
+    let pending = fixture
+        .post(
+            &format!("/api/host/devices/login/{device}"),
+            None,
+            json!({"secret": poll_secret}),
+        )
+        .await;
+    assert_eq!(
+        pending.json::<Value>().await.expect("poll")["state"],
+        json!("pending")
+    );
+    let preview = fixture
+        .post(
+            "/api/host/devices/preview",
+            Some(&cookie),
+            json!({"code": code}),
+        )
+        .await;
+    assert_eq!(preview.status(), StatusCode::OK);
+    let approved = fixture
+        .post(
+            "/api/host/devices/approve",
+            Some(&cookie),
+            json!({"code": code}),
+        )
+        .await;
+    assert_eq!(approved.status(), StatusCode::OK);
+    let approved: Value = approved.json().await.expect("approval");
+    assert_eq!(approved["already_bound"], json!(false));
+    assert_eq!(approved["account"]["id"], account["id"]);
+    assert!(approved.get("token").is_none());
+    let retried = fixture
+        .post(
+            "/api/host/devices/approve",
+            Some(&cookie),
+            json!({"code": code}),
+        )
+        .await;
+    assert_eq!(
+        retried.json::<Value>().await.expect("retry")["already_bound"],
+        json!(true)
+    );
+    let polled = fixture
+        .post(
+            &format!("/api/host/devices/login/{device}"),
+            None,
+            json!({"secret": poll_secret}),
+        )
+        .await;
+    let polled: Value = polled.json().await.expect("approved poll");
+    assert_eq!(polled["state"], json!("approved"));
+    assert!(polled.get("token").is_none());
+    let me = fixture
+        .client
+        .get(format!("{}/api/host/me", fixture.base))
+        .header(reqwest::header::HOST, "localhost")
+        .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
+        .send()
+        .await
+        .expect("the CLI authenticates");
+    assert_eq!(me.status(), StatusCode::OK);
+    assert_eq!(me.json::<Value>().await.expect("me")["id"], account["id"]);
+
+    let denied = fixture
+        .post(
+            "/api/host/devices/login",
+            None,
+            json!({
+                "client": "Denied",
+                "token_hash": URL_SAFE_NO_PAD.encode([44_u8; 32]),
+                "poll_hash": URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(
+                    URL_SAFE_NO_PAD.encode([45_u8; 32]).as_bytes(),
+                )),
+            }),
+        )
+        .await;
+    let denied: Value = denied.json().await.expect("the denied login");
+    let denied_device = denied["device"].as_str().expect("device").to_owned();
+    let denied_code = denied["code"].as_str().expect("code").to_owned();
+    let response = fixture
+        .post(
+            "/api/host/devices/deny",
+            Some(&cookie),
+            json!({"code": denied_code}),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let polled = fixture
+        .post(
+            &format!("/api/host/devices/login/{denied_device}"),
+            None,
+            json!({"secret": URL_SAFE_NO_PAD.encode([45_u8; 32])}),
+        )
+        .await;
+    assert_eq!(
+        polled.json::<Value>().await.expect("denied poll")["state"],
+        json!("denied")
+    );
+    let replacement = fixture
+        .post(
+            "/api/host/devices/login",
+            None,
+            json!({
+                "client": "Replacement",
+                "token_hash": URL_SAFE_NO_PAD.encode([47_u8; 32]),
+                "poll_hash": URL_SAFE_NO_PAD.encode([48_u8; 32]),
+            }),
+        )
+        .await;
+    assert_eq!(
+        replacement.status(),
+        StatusCode::OK,
+        "a decided code releases its source's pending slot"
+    );
 }
 
 #[tokio::test]

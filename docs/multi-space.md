@@ -144,7 +144,8 @@ Space it opened loses access.
 ```text
 NEHA_HOME/
 ├── host/
-│   ├── host.db        Accounts, Sessions, invitations, and the Space directory
+│   ├── host.db        Accounts, Sessions, passkeys, Authenticators, device
+│   │                  logins, invitations, and the Space directory
 │   ├── host.key       The pairwise subject key
 │   ├── config.toml    The optional deployment File store table
 │   └── operator-token The one-time setup token, until used
@@ -161,7 +162,7 @@ A hosted Space's File objects live in the deployment store under
 record, secrets, workspaces, and any local File bytes when the deployment uses
 the local store.
 
-A deployment migrates `host.db` in place to the current schema (version 9); an
+A deployment migrates `host.db` in place to the current schema (version 12); an
 older binary refuses the newer database by design.
 Back up `host/` and every `spaces/<space-id>/` together. Each Space home is the
 same home a single-Space deployment has.

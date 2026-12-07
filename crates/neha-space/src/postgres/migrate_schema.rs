@@ -13,7 +13,7 @@ use super::PostgresError;
 use super::schema::{
     OLDEST_SUPPORTED_HOST_VERSION, OLDEST_SUPPORTED_SPACE_VERSION, enable_space_security,
     ensure_cluster_schema, ensure_host_schema, ensure_migrate_reader, ensure_v37_schema,
-    ensure_v38_schema, grant_runtime_role,
+    ensure_v38_schema, grant_runtime_role, host_v11_schema_present,
 };
 
 /// Schema 38 stays expanded until Phase 1B retires the snapshot read path.
@@ -180,6 +180,14 @@ async fn apply(
                     space_version,
                     host_version
                 )));
+            }
+            if host_version == HOST_SCHEMA_VERSION - 2
+                && !host_v11_schema_present(connection).await?
+            {
+                return Err(PostgresError::Config(
+                    "the PostgreSQL Host schema 10 baseline has no schema 11 objects; run migrate-schema --expand before startup"
+                        .to_owned(),
+                ));
             }
             let space_minimum = space_min.ok_or_else(|| {
                 PostgresError::Config(
@@ -459,7 +467,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn postgres_expand_accepts_host_nine_but_startup_requires_host_ten() {
+    async fn postgres_expand_refuses_host_nine() {
         let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
             return;
         };
@@ -485,23 +493,14 @@ mod tests {
         assert!(refused.to_string().contains("older than 10"), "{refused}");
 
         let mut transaction = admin.begin().await.unwrap();
-        let report = apply(&mut transaction, SchemaMigration::Expand)
-            .await
-            .unwrap();
-        transaction.commit().await.unwrap();
-        assert_eq!(report.host_version, 9);
-        assert_eq!(report.host_min_reader_version, 9);
-        let mut connection = admin.acquire().await.unwrap();
-        assert!(
-            crate::postgres::schema::host_v11_schema_present(&mut connection)
-                .await
-                .unwrap()
-        );
-        drop(connection);
-        let refused = crate::postgres::verify_schema_versions(&runtime)
+        let refused = apply(&mut transaction, SchemaMigration::Expand)
             .await
             .unwrap_err();
-        assert!(refused.to_string().contains("older than 10"), "{refused}");
+        assert!(
+            refused.to_string().contains("Host 10 through 12"),
+            "{refused}"
+        );
+        transaction.rollback().await.unwrap();
     }
 
     #[tokio::test]

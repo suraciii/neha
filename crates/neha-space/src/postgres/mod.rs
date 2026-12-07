@@ -34,7 +34,8 @@ pub(crate) use query::{
     space_raw_query_scalar,
 };
 pub(crate) use schema::{
-    SPACE_TABLES, host_v11_schema_present, initialize, v37_tables_present, v38_tables_present,
+    SPACE_TABLES, host_v11_schema_present, host_v12_schema_present, initialize, v37_tables_present,
+    v38_tables_present,
 };
 pub(crate) use snapshot::STATE_FORMAT_VERSION;
 
@@ -187,11 +188,6 @@ pub async fn verify_schema_versions(pool: &PgPool) -> Result<(), PostgresError> 
             crate::hosting::store::SCHEMA_VERSION,
         ),
     ] {
-        let oldest_supported = if table == "neha_schema" {
-            schema::OLDEST_SUPPORTED_SPACE_VERSION
-        } else {
-            schema::OLDEST_STARTUP_HOST_VERSION
-        };
         let found: i64 =
             sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT version FROM {table}")))
                 .fetch_one(pool)
@@ -199,6 +195,11 @@ pub async fn verify_schema_versions(pool: &PgPool) -> Result<(), PostgresError> 
         if found > current {
             return Err(crate::schema::SchemaError::TooNew { found, supported }.into());
         }
+        let oldest_supported = if table == "neha_schema" {
+            schema::OLDEST_SUPPORTED_SPACE_VERSION
+        } else {
+            schema::OLDEST_SUPPORTED_HOST_VERSION
+        };
         if found < oldest_supported {
             return Err(PostgresError::Config(format!(
                 "{table} schema version {found} is older than {oldest_supported}; supported {table} versions are {oldest_supported} through {current}; restore a supported backup or migrate it offline"
@@ -252,9 +253,11 @@ pub async fn verify_schema_versions(pool: &PgPool) -> Result<(), PostgresError> 
         }
         if table == "host_schema" && supported == crate::hosting::store::SCHEMA_VERSION {
             let mut connection = pool.acquire().await?;
-            if !schema::host_v11_schema_present(&mut connection).await? {
+            let v11_ready = found != crate::hosting::store::SCHEMA_VERSION - 2
+                || schema::host_v11_schema_present(&mut connection).await?;
+            if !v11_ready || !schema::host_v12_schema_present(&mut connection).await? {
                 return Err(PostgresError::Config(format!(
-                    "{table} schema version {found} has no Host schema 11 objects; run migrate-schema --expand before startup"
+                    "{table} schema version {found} has no Host schema 11/12 objects; run migrate-schema --expand before startup"
                 )));
             }
         }
@@ -684,7 +687,7 @@ mod tests {
         blocked_pool.close().await;
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn postgres_logout_all_serializes_login_and_reports_only_deleted_roots() {
         use sqlx::Connection as _;
 

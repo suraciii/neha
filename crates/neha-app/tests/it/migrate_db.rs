@@ -654,11 +654,30 @@ struct Server {
 
 impl Server {
     fn start(home: &Path, multi: bool, env: &[(String, String)]) -> Self {
+        Self::start_with_extra(home, multi, env, &[])
+    }
+
+    fn start_host(home: &Path, env: &[(String, String)]) -> Self {
+        Self::start_with_extra(
+            home,
+            true,
+            env,
+            &["--role", "host", "--domain", "localhost"],
+        )
+    }
+
+    fn start_with_extra(
+        home: &Path,
+        multi: bool,
+        env: &[(String, String)],
+        extra: &[&str],
+    ) -> Self {
         let mut command = Command::new(BIN);
         command.arg("serve");
         if multi {
             command.arg("--multi-space");
         }
+        command.args(extra);
         command
             .arg("--port")
             .arg("0")
@@ -2123,6 +2142,59 @@ async fn a_host_and_two_spaces_migrate_together() {
     seed_space(&root.join("spaces").join(first_id.to_string()), first_id).await;
     seed_space(&root.join("spaces").join(second_id.to_string()), second_id).await;
     drop(host);
+    let host_key = [0x42_u8; 32];
+    let host_key_path = root.join("host").join("host.key");
+    fs::write(&host_key_path, host_key).unwrap();
+    fs::set_permissions(&host_key_path, fs::Permissions::from_mode(0o600)).unwrap();
+    let totp_seed = [0x11_u8; 20];
+    let sealed_seed = neha_space::test_support::hosting::seal_authenticator_seed(
+        &host_key, account.id, &totp_seed,
+    );
+    let totp_secret = data_encoding::BASE32_NOPAD.encode(&totp_seed);
+    let last_step =
+        neha_space::authenticator::unix_now() / neha_space::authenticator::PERIOD_SECS - 1;
+    let now = Timestamp::now().as_microseconds();
+    {
+        let mut host_db = open_sqlite(&root.join("host").join("host.db")).await;
+        sqlx::query(
+            "INSERT INTO passkeys \
+             (credential_id, account_id, passkey_json, name, created_at) \
+             VALUES (?, ?, '{}', 'migrated key', ?)",
+        )
+        .bind([21_u8; 32].as_slice())
+        .bind(account.id.to_string())
+        .bind(now)
+        .execute(&mut host_db)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO authenticators \
+             (account_id, sealed_seed, confirmed, last_step, updated_at) \
+             VALUES (?, ?, 1, ?, ?)",
+        )
+        .bind(account.id.to_string())
+        .bind(sealed_seed.clone())
+        .bind(i64::try_from(last_step).unwrap())
+        .bind(now)
+        .execute(&mut host_db)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO device_logins \
+             (device_id, code_hash, poll_hash, token_hash, client_name, status, account_id, \
+              expires_at, created_at) \
+             VALUES ('migrated-device', ?, ?, ?, 'migrated cli', 'pending', NULL, ?, ?)",
+        )
+        .bind([22_u8; 32].as_slice())
+        .bind([23_u8; 32].as_slice())
+        .bind([24_u8; 32].as_slice())
+        .bind(now + 15 * 60 * 1_000_000)
+        .bind(now)
+        .execute(&mut host_db)
+        .await
+        .unwrap();
+        host_db.close().await.unwrap();
+    }
     let mut running = Server::start(&root.join("spaces").join(second_id.to_string()), false, &[]);
     let refused = migrate(&target, &root, true, false, &[]);
     assert!(!refused.status.success());
@@ -2149,7 +2221,65 @@ async fn a_host_and_two_spaces_migrate_together() {
             .unwrap();
     assert_eq!(local_email, None);
     assert_eq!(local_username.as_deref(), Some("migrated-user"));
+    let migrated_seed: Vec<u8> =
+        sqlx::query_scalar("SELECT sealed_seed FROM host_authenticators WHERE account_id = $1")
+            .bind(account.id.to_string())
+            .fetch_one(&target.admin)
+            .await
+            .unwrap();
+    assert_eq!(migrated_seed, sealed_seed);
+    let passkeys: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM host_passkeys WHERE account_id = $1")
+            .bind(account.id.to_string())
+            .fetch_one(&target.admin)
+            .await
+            .unwrap();
+    assert_eq!(passkeys, 1);
+    let devices: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM host_device_logins WHERE device_id = 'migrated-device'",
+    )
+    .fetch_one(&target.admin)
+    .await
+    .unwrap();
+    assert_eq!(devices, 1);
     assert_success(&migrate(&target, &root, true, false, &[]));
+
+    let mut host_server = Server::start_host(
+        &root,
+        &[
+            ("NEHA_DEPLOYMENT_MODE".to_owned(), "standalone".to_owned()),
+            ("NEHA_DATABASE_URL".to_owned(), target.runtime_url.clone()),
+            ("NEHA_PUBLIC_URL".to_owned(), "http://localhost".to_owned()),
+        ],
+    );
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let password = client
+        .post(format!("{}/api/host/login", host_server.url))
+        .header(reqwest::header::HOST, "localhost")
+        .header(reqwest::header::ORIGIN, "http://localhost")
+        .json(&json!({"identifier": "owner@example.com", "password": PASSWORD}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(password.status(), reqwest::StatusCode::OK);
+    let password: serde_json::Value = password.json().await.unwrap();
+    assert_eq!(password["totp_required"], json!(true));
+    let challenge = password["challenge"].as_str().unwrap();
+    let code = neha_space::test_support::authenticator::code(&totp_secret);
+    let signed_in = client
+        .post(format!("{}/api/host/login/totp", host_server.url))
+        .header(reqwest::header::HOST, "localhost")
+        .header(reqwest::header::ORIGIN, "http://localhost")
+        .json(&json!({"challenge": challenge, "code": code}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(signed_in.status(), reqwest::StatusCode::OK);
+    assert!(signed_in.headers().get("set-cookie").is_some());
+    host_server.stop();
 
     let unknown = Id::new();
     sqlx::query(
@@ -2167,4 +2297,63 @@ async fn a_host_and_two_spaces_migrate_together() {
     assert!(stderr(&refused).contains("Space ids absent from the source"));
 
     target.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn confirmed_host_authenticator_requires_a_fresh_host_twelve_target() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("deployment");
+    let host = HostStore::open(&root).await.unwrap();
+    let account = host
+        .create_account("totp@example.com", "TOTP", "hash", false, 1)
+        .await
+        .unwrap();
+    drop(host);
+    let host_key = [0x43_u8; 32];
+    fs::write(root.join("host").join("host.key"), host_key).unwrap();
+    let sealed = neha_space::test_support::hosting::seal_authenticator_seed(
+        &host_key,
+        account.id,
+        &[0x12_u8; 20],
+    );
+    let mut source = open_sqlite(&root.join("host").join("host.db")).await;
+    sqlx::query(
+        "INSERT INTO authenticators \
+         (account_id, sealed_seed, confirmed, last_step, updated_at) \
+         VALUES (?, ?, 1, 0, 1)",
+    )
+    .bind(account.id.to_string())
+    .bind(sealed)
+    .execute(&mut source)
+    .await
+    .unwrap();
+    source.close().await.unwrap();
+
+    for version in [11, 10] {
+        let Some(target) = PgTarget::new().await else {
+            return;
+        };
+        initialize_target(&target, &root.join("unused-credential"));
+        sqlx::query("UPDATE host_schema SET version = $1, min_reader_version = $1")
+            .bind(version)
+            .execute(&target.admin)
+            .await
+            .unwrap();
+        for (dry_run, resume) in [(true, false), (false, false), (false, true)] {
+            let refused = migrate(&target, &root, dry_run, resume, &[]);
+            assert!(!refused.status.success());
+            assert!(
+                stderr(&refused)
+                    .contains("confirmed Host Authenticators require a fresh Host 12/12 target"),
+                "{}",
+                stderr(&refused)
+            );
+            let accounts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM host_accounts")
+                .fetch_one(&target.admin)
+                .await
+                .unwrap();
+            assert_eq!(accounts, 0, "the refusal must precede target writes");
+        }
+        target.cleanup().await;
+    }
 }

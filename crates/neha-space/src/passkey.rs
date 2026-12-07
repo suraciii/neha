@@ -1,9 +1,9 @@
 //! Passkeys: a credential the authenticator holds, and the ceremonies that
 //! put one on an account and sign a User in with it.
 //!
-//! The Space never receives a private key. It stores the public key beside the
-//! account and asks the authenticator to sign a challenge, so a record cannot
-//! sign anything by itself.
+//! The Control Plane or a Space never receives a private key. It stores the
+//! public key beside the account and asks the authenticator to sign a
+//! challenge, so a record cannot sign anything by itself.
 //!
 //! A ceremony is a challenge held in memory for five minutes and bound to one
 //! account and one purpose. A ceremony settles once: two responses carrying
@@ -86,6 +86,42 @@ pub fn ceremony_origin(origin: &Url) -> bool {
     }
 }
 
+/// Whether an assertion's counter may settle the credential it verified.
+///
+/// A credential that has only ever reported zero keeps reporting zero (a
+/// synced passkey), and is accepted. Any other credential must move past the
+/// counter the record already holds; an equal or lower one is a replay or a
+/// clone.
+pub(crate) fn counter_moved(stored: u64, seen: u64) -> bool {
+    stored == 0 && seen == 0 || seen > stored
+}
+
+/// Applies one verified assertion to the stored credential, answering the
+/// state to keep, or `None` when the record already holds it.
+pub(crate) fn settle_passkey(
+    stored: &str,
+    result: &webauthn_rs::prelude::AuthenticationResult,
+) -> Result<Option<String>, crate::identity::IdentityError> {
+    let mut passkey: webauthn_rs::prelude::Passkey =
+        serde_json::from_str(stored).map_err(|_| crate::identity::IdentityError::Corrupt)?;
+    let seen = u64::from(result.counter());
+    let stored_counter = serde_json::from_str::<serde_json::Value>(stored)
+        .ok()
+        .and_then(|state| state["cred"]["counter"].as_u64())
+        .ok_or(crate::identity::IdentityError::Corrupt)?;
+    let changed = passkey.update_credential(result);
+    if !counter_moved(stored_counter, seen) {
+        return Err(crate::identity::IdentityError::PasskeyReplayed);
+    }
+    match changed {
+        None => Err(crate::identity::IdentityError::PasskeyMissing),
+        Some(false) => Ok(None),
+        Some(true) => serde_json::to_string(&passkey)
+            .map(Some)
+            .map_err(|_| crate::identity::IdentityError::Corrupt),
+    }
+}
+
 /// What one pending ceremony will do when it is answered.
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 enum Purpose {
@@ -93,6 +129,33 @@ enum Purpose {
     Register,
     /// Sign the account in.
     SignIn,
+}
+
+/// The Account facts a ceremony needs, independent of its storage authority.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Principal {
+    /// The Account the ceremony belongs to.
+    pub id: Id,
+    /// The name the authenticator shows for the Account.
+    pub display_name: String,
+}
+
+impl From<&crate::identity::Account> for Principal {
+    fn from(account: &crate::identity::Account) -> Self {
+        Self {
+            id: account.id,
+            display_name: account.display_name.clone(),
+        }
+    }
+}
+
+impl From<Account> for Principal {
+    fn from(account: Account) -> Self {
+        Self {
+            id: account.id,
+            display_name: account.display_name,
+        }
+    }
 }
 
 /// The state one ceremony answers with.
@@ -105,7 +168,7 @@ enum Step {
 #[derive(Serialize, Deserialize)]
 struct Ceremony {
     purpose: Purpose,
-    account: Account,
+    account: Principal,
     client: SessionClient,
     step: Step,
     expires_at: i64,
@@ -172,7 +235,7 @@ impl Passkeys {
     /// Starts adding a credential to the signed-in account.
     pub async fn start_registration(
         &self,
-        account: &Account,
+        account: &Principal,
         client: &SessionClient,
         existing: &[Vec<u8>],
     ) -> Result<(String, CreationChallengeResponse), PasskeyError> {
@@ -226,7 +289,7 @@ impl Passkeys {
     /// Starts signing an account in with one of its credentials.
     pub async fn start_authentication(
         &self,
-        account: &Account,
+        account: &Principal,
         passkeys: &[Passkey],
         client: &SessionClient,
     ) -> Result<(String, RequestChallengeResponse), PasskeyError> {
@@ -275,7 +338,7 @@ impl Passkeys {
 
     /// Returns the account one live ceremony belongs to, without spending
     /// it: the finishing step charges its budget before it verifies.
-    pub async fn peek(&self, challenge: &str) -> Option<Account> {
+    pub async fn peek(&self, challenge: &str) -> Option<Principal> {
         let bytes = self.state.get(&self.kind(), challenge).await.ok()?;
         let held: Ceremony = serde_json::from_slice(&bytes?).ok()?;
         (held.expires_at > unix_micros_now()).then_some(held.account)
@@ -285,7 +348,7 @@ impl Passkeys {
     async fn hold(
         &self,
         purpose: Purpose,
-        account: &Account,
+        account: &Principal,
         client: &SessionClient,
         step: Step,
     ) -> Result<String, PasskeyError> {
@@ -307,7 +370,9 @@ impl Passkeys {
             .await
             .map_err(|error| PasskeyError::Record(error.to_string()))?;
         // The table holds only live work. A start past the global bound is
-        // refused instead of evicting someone else's ceremony.
+        // refused instead of evicting someone else's ceremony. This admission
+        // check is approximate across replicas: entries and put are separate
+        // AuthState operations, so concurrent starts can both pass the bound.
         if held.len() >= MAX_CEREMONIES {
             return Err(PasskeyError::Busy);
         }
@@ -377,8 +442,8 @@ impl Passkeys {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_CEREMONIES_PER_ACCOUNT, ceremony_origin};
-    use crate::identity::{Account, SessionClient};
+    use super::{MAX_CEREMONIES_PER_ACCOUNT, Principal, ceremony_origin};
+    use crate::identity::SessionClient;
     use neha::id::Id;
     use webauthn_rs::prelude::Url;
 
@@ -403,17 +468,13 @@ mod tests {
         let ceremonies =
             super::Passkeys::new(&Url::parse("http://neha-abc.localhost:7351").unwrap()).unwrap();
         let client = SessionClient::new("browser", "Chrome");
-        let account = Account {
+        let account = Principal {
             id: Id::new(),
             display_name: "Ada".to_owned(),
-            is_admin: false,
-            role: neha::role::Role::Member,
         };
-        let other = Account {
+        let other = Principal {
             id: Id::new(),
             display_name: "Grace".to_owned(),
-            is_admin: false,
-            role: neha::role::Role::Member,
         };
         let (other_challenge, _) = ceremonies
             .start_registration(&other, &client, &[])
