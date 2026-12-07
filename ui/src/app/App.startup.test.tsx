@@ -4,12 +4,22 @@
 // names the wrong shape cannot reach its first Chat.
 import { fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import App from "@/app/App";
-import { ApiError, api } from "@/shared/api";
+import { ApiError, api, type DeploymentConfig, type HostAccount } from "@/shared/api";
 import { space } from "@/test/fakeSpace";
-import { button, drain, element, mobile, openChat, renderApp, useView } from "@/test/view";
+import {
+  button,
+  drain,
+  element,
+  mobile,
+  openChat,
+  openSettingsSection,
+  renderApp,
+  settingsSection,
+  useView,
+} from "@/test/view";
 
 vi.mock("@/shared/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api")>()),
@@ -18,15 +28,55 @@ vi.mock("@/shared/api", async (importOriginal) => ({
 
 useView();
 
+const hostAccount: HostAccount = {
+  id: "a1",
+  email: null,
+  username: "ada",
+  email_verified: false,
+  display_name: "Ada",
+  is_operator: true,
+  space_quota: 1,
+};
+
+const config: DeploymentConfig = {
+  initialized: true,
+  ux_mode: "single",
+  address_mode: "single_origin",
+  require_email: false,
+  email_delivery: false,
+  passkey_enabled: false,
+  default_space_id: "s1",
+  root_origin: window.location.origin,
+};
+
+function answer(body: unknown, status = 200): Response {
+  return new Response(body === null ? null : JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+beforeEach(() => {
+  history.replaceState({}, "", "/");
+  vi.spyOn(api, "deploymentConfig").mockResolvedValue(config);
+});
+
 describe("App startup", () => {
   it("keeps a signed-out device sign-in on the approval page without workspace reads", async () => {
     history.replaceState({}, "", "/device?code=ABCD-2345");
-    vi.spyOn(api, "me").mockRejectedValue(new ApiError(401, "unauthorized", "signed out"));
-    vi.spyOn(api, "login").mockResolvedValue(space.account);
+    vi.spyOn(api, "me")
+      .mockRejectedValueOnce(new ApiError(401, "unauthorized", "signed out"))
+      .mockResolvedValueOnce(space.account);
+    vi.spyOn(api, "login").mockResolvedValue(hostAccount);
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      answer({ client: "pluto · pts-2", expires_in: 900 }),
+    );
     const view = render(() => <App />);
     await waitFor(() => expect(view.container.querySelector(".auth")).toBeTruthy());
+    expect(location.pathname).toBe("/login");
+    expect(new URLSearchParams(location.search).get("return_to")).toBe("/device?code=ABCD-2345");
     flush(() => {
-      fireEvent.input(element(view, 'input[name="display_name"]'), {
+      fireEvent.input(element(view, 'input[name="identifier"]'), {
         target: { value: "Ada" },
       });
       fireEvent.input(element(view, 'input[name="password"]'), {
@@ -39,8 +89,7 @@ describe("App startup", () => {
       expect(element(view, ".terminal-approval__code").textContent).toBe("ABCD-2345"),
     );
     await waitFor(() => {
-      expect(space.asked).toContain("space_settings");
-      expect(space.asked).toContain("device_preview");
+      expect(element(view, ".terminal-approval__title").textContent).toContain("pluto · pts-2");
     });
     expect(space.asked).not.toContain("bot_list");
     expect(space.asked).not.toContain("chat_list");
@@ -52,12 +101,14 @@ describe("App startup", () => {
 
   it("keeps a signed-out device entry on /device without a code", async () => {
     history.replaceState({}, "", "/device");
-    vi.spyOn(api, "me").mockRejectedValue(new ApiError(401, "unauthorized", "signed out"));
-    vi.spyOn(api, "login").mockResolvedValue(space.account);
+    vi.spyOn(api, "me")
+      .mockRejectedValueOnce(new ApiError(401, "unauthorized", "signed out"))
+      .mockResolvedValueOnce(space.account);
+    vi.spyOn(api, "login").mockResolvedValue(hostAccount);
     const view = render(() => <App />);
     await waitFor(() => expect(view.container.querySelector(".auth")).toBeTruthy());
     flush(() => {
-      fireEvent.input(element(view, 'input[name="display_name"]'), {
+      fireEvent.input(element(view, 'input[name="identifier"]'), {
         target: { value: "Ada" },
       });
       fireEvent.input(element(view, 'input[name="password"]'), {
@@ -78,14 +129,16 @@ describe("App startup", () => {
   });
 
   it("returns to Boot while a signed-in workspace is loading", async () => {
-    vi.spyOn(api, "me").mockRejectedValue(new ApiError(401, "unauthorized", "signed out"));
-    vi.spyOn(api, "login").mockResolvedValue(space.account);
+    vi.spyOn(api, "me")
+      .mockRejectedValueOnce(new ApiError(401, "unauthorized", "signed out"))
+      .mockResolvedValueOnce(space.account);
+    vi.spyOn(api, "login").mockResolvedValue(hostAccount);
     const view = render(() => <App />);
     await waitFor(() => expect(view.container.querySelector(".auth")).toBeTruthy());
     const release = space.holdCommand("bot_list");
     try {
       flush(() => {
-        fireEvent.input(element(view, 'input[name="display_name"]'), {
+        fireEvent.input(element(view, 'input[name="identifier"]'), {
           target: { value: "Ada" },
         });
         fireEvent.input(element(view, 'input[name="password"]'), {
@@ -103,18 +156,107 @@ describe("App startup", () => {
     await waitFor(() => expect(view.container.querySelector("form.composer")).toBeTruthy());
   });
 
-  it("shows an invitation even when the browser is already signed in", async () => {
-    history.replaceState({}, "", "/invite#secret1");
+  it("shows a Space invitation even when the browser is already signed in", async () => {
+    space.hosted = true;
+    space.yourSpacesUrl = location.origin;
+    history.replaceState({}, "", "/space-invite#space-secret");
+    vi.spyOn(api, "deploymentConfig").mockResolvedValue({ ...config, account: hostAccount });
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      answer({
+        space_name: "Shared Work",
+        space_address: "default",
+        inviter: "Ada",
+        role: "member",
+        label: "Grace",
+      }),
+    );
     const view = renderApp();
     try {
-      // The Space answers `/api/me` with an account, and the invitation page
-      // still opens: it joins a new User, not the signed-in one.
       await waitFor(() => expect(view.container.querySelector(".auth")).toBeTruthy());
       expect(view.container.textContent).toContain("Join this Space");
+      await waitFor(() => expect(view.getByRole("button", { name: "Join Space" })).toBeTruthy());
       expect(view.container.querySelector(".roster")).toBeNull();
     } finally {
       history.replaceState({}, "", "/");
     }
+  });
+
+  it("redirects an uninitialized SingleOrigin root to one-step setup", async () => {
+    vi.spyOn(api, "deploymentConfig").mockResolvedValue({
+      ...config,
+      initialized: false,
+      default_space_id: null,
+    });
+    const me = vi.spyOn(api, "me");
+    const view = render(() => <App />);
+
+    await waitFor(() => expect(view.getByLabelText("Username")).toBeTruthy());
+    expect(location.pathname).toBe("/setup");
+    expect(me).not.toHaveBeenCalled();
+  });
+
+  it("keeps a SingleOrigin default Space at the root", async () => {
+    const view = renderApp();
+
+    await waitFor(() => expect(view.container.querySelector("form.composer")).toBeTruthy());
+    expect(location.pathname).toBe("/");
+  });
+
+  it("boots a Subdomain Space without asking the root for Host config", async () => {
+    space.hosted = true;
+    space.yourSpacesUrl = "https://neha.test";
+    space.spaceName = "Work";
+    const hostConfig = vi.spyOn(api, "deploymentConfig");
+    const view = renderApp();
+
+    await waitFor(() => expect(view.container.querySelector("form.composer")).toBeTruthy());
+    expect(view.container.querySelector(".offline")).toBeNull();
+    expect(view.container.querySelector(".spacechip-wrap")?.textContent).toContain("Work");
+    await openSettingsSection(view, "Members");
+    expect(view.container.querySelector(".settings-section__title")?.textContent).toBe("Members");
+    flush(() => fireEvent.click(settingsSection(view, "Account")));
+    expect(view.getByRole("link", { name: "Manage Account" })).toBeTruthy();
+    expect(view.container.querySelector('[name="current_password"]')).toBeNull();
+    expect(hostConfig).not.toHaveBeenCalled();
+  });
+
+  it("keeps a delegated SingleOrigin Space on inline Account security", async () => {
+    space.hosted = true;
+    space.yourSpacesUrl = location.origin;
+    const hostConfig = vi.spyOn(api, "deploymentConfig").mockResolvedValue({
+      ...config,
+      root_origin: location.origin,
+      account: hostAccount,
+    });
+    const view = renderApp();
+
+    await waitFor(() => expect(view.container.querySelector("form.composer")).toBeTruthy());
+    await openSettingsSection(view, "Account");
+    expect(view.container.querySelector('[name="current_password"]')).toBeTruthy();
+    expect(view.queryByRole("link", { name: "Manage Account" })).toBeNull();
+    expect(hostConfig).toHaveBeenCalled();
+  });
+
+  it("sends a multi-Space root to Your Spaces", async () => {
+    const multi: DeploymentConfig = {
+      ...config,
+      ux_mode: "multi",
+      address_mode: "subdomain",
+      default_space_id: null,
+      account: hostAccount,
+    };
+    vi.spyOn(api, "deploymentConfig").mockResolvedValue(multi);
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const path = String(input);
+      if (path === "/api/host/config") return answer(multi);
+      if (path === "/api/host/spaces") return answer({ spaces: [] });
+      throw new Error(`unexpected request ${path}`);
+    });
+    const view = render(() => <App />);
+
+    await waitFor(() => expect(view.container.querySelector(".host__join-space")).toBeTruthy());
+    expect(location.pathname).toBe("/your-spaces");
+    expect(view.container.querySelector(".roster")).toBeNull();
   });
 
   it("loads the workspace through frames the Space's decoder accepts", async () => {
@@ -123,7 +265,7 @@ describe("App startup", () => {
     // The fake Space refuses a unit command that carries args and an argument
     // command that carries none, so these four reads arriving is the call sites
     // naming the shape the real decoder needs.
-    expect(space.asked.slice(0, 4)).toEqual([
+    expect(space.asked.filter((name) => name !== "space_settings").slice(0, 4)).toEqual([
       "provider_list",
       "model_list",
       "bot_list",

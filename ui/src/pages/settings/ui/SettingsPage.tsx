@@ -37,6 +37,7 @@ export interface SettingsPageProps {
   // Opens one Bot's Chat and Screen from its Desktop row.
   onOpenDesktop: (bot: string) => void;
   onSessionExpired: () => void;
+  onLeaveSpace: (outcome: "left" | "cleanup_pending") => void;
   onEnterDeviceCode: () => void;
   signOut: () => void;
   signOutEverywhere: () => Promise<boolean>;
@@ -130,6 +131,11 @@ export default function SettingsPage(props: SettingsPageProps) {
     onAuthenticatorConfirm: settings.confirmAuthenticator,
     onAuthenticatorRemove: settings.removeAuthenticator,
     onAuthenticatorReset: settings.resetAuthenticator,
+    onRemoveImpact: settings.memberRemoveImpact,
+    onRemoveMember: settings.removeMember,
+    onLeaveImpact: settings.leaveImpact,
+    onLeave: settings.leaveSpace,
+    onLeaveSpace: props.onLeaveSpace,
     onRevokeSession: settings.revokeSession,
     onRefreshSessions: settings.refreshSessions,
     get onSignOut() {
@@ -154,6 +160,9 @@ export default function SettingsPage(props: SettingsPageProps) {
     <Show when={open()}>
       <SettingsDialog
         state={{
+          get deployment() {
+            return props.state.deployment;
+          },
           get account() {
             return account();
           },
@@ -181,8 +190,14 @@ export default function SettingsPage(props: SettingsPageProps) {
           get yourSpacesUrl() {
             return props.state.yourSpacesUrl;
           },
+          get accountUrl() {
+            return props.state.accountUrl;
+          },
           get users() {
             return props.state.users;
+          },
+          get members() {
+            return props.state.members;
           },
           get invitations() {
             return props.state.invitations;

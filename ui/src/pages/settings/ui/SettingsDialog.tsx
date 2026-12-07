@@ -1,4 +1,5 @@
 import { createEffect, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
+import { AccountSection } from "@/shared/account";
 import type {
   Account,
   AuthenticatorStart,
@@ -7,9 +8,10 @@ import type {
   CatalogStatus,
   CatalogVendor,
   Computer,
-  CreatedInvitation,
+  CreatedSpaceInvitation,
+  DepartureImpact,
+  DeploymentConfig,
   InFlightMode,
-  Invitation,
   Model,
   ModelOverrideField,
   ModelOverrides,
@@ -17,6 +19,8 @@ import type {
   ProviderPreviewResult,
   ProviderProtocol,
   Session,
+  SpaceInvitation,
+  SpaceMember,
   ThinkingLevel,
   User,
   VaultEntry,
@@ -34,7 +38,6 @@ import type {
   SettingsReadStatus,
 } from "../model/store";
 import ModelSection from "./ModelSection";
-import AccountSection from "./settings/AccountSection";
 import ComputersSection from "./settings/ComputersSection";
 import type { DevicePushSettingController } from "./settings/DevicePushSetting";
 import GeneralSection from "./settings/GeneralSection";
@@ -82,6 +85,7 @@ const GROUP_LABEL: Record<SettingsGroup, MessageKey> = {
 };
 
 export interface SettingsDialogState {
+  deployment: DeploymentConfig | null;
   /** From SettingsPage's Account accessor. */
   account: Account;
   /** From SettingsPage's shell Providers. */
@@ -100,10 +104,12 @@ export interface SettingsDialogState {
   hosted: boolean | null;
   /** From SettingsState.yourSpacesUrl. */
   yourSpacesUrl: string | null;
+  accountUrl: string | null;
   /** From SettingsState.users. */
   users: User[];
+  members: SpaceMember[];
   /** From SettingsState.invitations. */
-  invitations: Invitation[];
+  invitations: SpaceInvitation[];
   /** From SettingsState.welcomeBot. */
   welcomeBot: boolean;
   /** From SettingsState.spaceSettingsLoaded. */
@@ -230,7 +236,7 @@ export interface SettingsDialogActions {
   /** From createSettings().refreshCatalog. */
   onCatalog: () => Promise<boolean>;
   /** From createSettings().createInvitation. */
-  onInvite: (label: string) => Promise<CreatedInvitation | null>;
+  onInvite: (label: string) => Promise<CreatedSpaceInvitation | null>;
   /** From createSettings().revokeInvitation. */
   onRevokeInvitation: (invitation: string) => Promise<boolean>;
   /** From createSettings().setUserRole. */
@@ -249,6 +255,11 @@ export interface SettingsDialogActions {
   onAuthenticatorRemove: (code: string) => Promise<boolean>;
   /** From createSettings().resetAuthenticator. */
   onAuthenticatorReset: (user: string) => Promise<boolean>;
+  onRemoveImpact: (user: string) => Promise<DepartureImpact | null>;
+  onRemoveMember: (user: string) => Promise<"removed" | "cleanup_pending" | false>;
+  onLeaveImpact: () => Promise<DepartureImpact | null>;
+  onLeave: () => Promise<"left" | "cleanup_pending" | false>;
+  onLeaveSpace: (outcome: "left" | "cleanup_pending") => void;
   /** From createSettings().revokeSession. */
   onRevokeSession: (session: string) => Promise<boolean>;
   /** From createSettings().refreshSessions. */
@@ -325,8 +336,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   // administer the Space.
   const reads = (section: SettingsSection) =>
     SETTINGS_GROUPS.some(({ sections }) => sections.includes(section)) &&
-    ((section !== "space-computers" && section !== "invitations") || administers()) &&
-    (section !== "invitations" || props.state.hosted === false);
+    ((section !== "space-computers" && section !== "invitations") || administers());
 
   // The same sections under the group that names their context. A group whose
   // only rows this User may not read draws no heading.
@@ -512,7 +522,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 standingWorkPaused={standingPaused()}
                 loaded={props.state.spaceSettingsLoaded}
                 status={props.state.policiesStatus}
-                canManage={administers() && props.state.hosted !== null}
+                canManage={administers() && props.state.deployment !== null}
                 busy={props.state.busy}
                 onRefresh={props.actions.onRefreshPolicies}
                 onWelcomeBot={props.actions.onWelcomeBot}
@@ -582,14 +592,18 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 state={sections.members}
                 shown={shown() === "members"}
                 account={props.state.account}
-                hosted={props.state.hosted}
-                users={props.state.users}
+                members={props.state.members}
                 status={props.state.usersStatus}
-                canManage={administers() && props.state.hosted !== null}
+                canManage={administers() && props.state.deployment !== null}
                 busy={props.state.busy}
                 onSetRole={props.actions.onSetRole}
                 onTransfer={props.actions.onTransfer}
                 onAuthenticatorReset={props.actions.onAuthenticatorReset}
+                onRemoveImpact={props.actions.onRemoveImpact}
+                onRemove={props.actions.onRemoveMember}
+                onLeaveImpact={props.actions.onLeaveImpact}
+                onLeave={props.actions.onLeave}
+                onLeaveSpace={props.actions.onLeaveSpace}
                 onRefresh={props.actions.onRefreshPeople}
                 onNote={showNote}
               />
@@ -598,7 +612,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                   so no other User reads this section or its navigation row. */}
               <InvitationsSection
                 state={sections.invitations}
-                shown={shown() === "invitations" && administers() && props.state.hosted === false}
+                shown={shown() === "invitations" && administers()}
                 invitations={props.state.invitations}
                 status={props.state.invitationsStatus}
                 busy={props.state.busy}
@@ -612,8 +626,9 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 state={sections.account}
                 shown={shown() === "account"}
                 account={props.state.account}
-                hosted={props.state.hosted}
+                deployment={props.state.deployment}
                 yourSpacesUrl={props.state.yourSpacesUrl}
+                accountUrl={props.state.accountUrl}
                 users={props.state.users}
                 sessions={props.state.sessions}
                 sessionsStatus={props.state.sessionsStatus}

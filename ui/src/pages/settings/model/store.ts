@@ -4,9 +4,11 @@
 import type {
   CatalogStatus,
   CatalogVendor,
+  DeploymentConfig,
   InFlightMode,
-  Invitation,
   Session,
+  SpaceInvitation,
+  SpaceMember,
   User,
   VaultEntry,
 } from "@/shared/api";
@@ -39,10 +41,13 @@ export type SettingsReadStatus = "idle" | "loading" | "ready" | "error";
 export type SessionsStatus = SettingsReadStatus;
 
 export interface SettingsState {
+  // The Control Plane's capabilities are the only source for deployment mode.
+  deployment: DeploymentConfig | null;
   // Whether this Space belongs to a hosted deployment, and the root where the
   // Account manages its Spaces. Null means the deployment read has not landed.
   hosted: boolean | null;
   yourSpacesUrl: string | null;
+  accountUrl: string | null;
   // The Settings surface: every vendor the catalog knows, the cache state, and
   // the Vault entries the signed-in User holds.
   vendors: CatalogVendor[];
@@ -50,8 +55,9 @@ export interface SettingsState {
   vault: VaultEntry[];
   // The People section: every User who signed in, and the invitations that still
   // admit a User. A Member reads the Users and no invitations.
+  members: SpaceMember[];
   users: User[];
-  invitations: Invitation[];
+  invitations: SpaceInvitation[];
   // Whether a User receives the initial Bot. Every User reads it; only the
   // Space Owner or an Admin changes it.
   welcomeBot: boolean;
@@ -87,11 +93,14 @@ export interface SettingsState {
 
 export function emptySettingsState(): SettingsState {
   return {
+    deployment: null,
     hosted: null,
     yourSpacesUrl: null,
+    accountUrl: null,
     vendors: [],
     catalog: null,
     vault: [],
+    members: [],
     users: [],
     invitations: [],
     welcomeBot: true,

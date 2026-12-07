@@ -1,0 +1,232 @@
+import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { flush } from "solid-js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { DeploymentConfig } from "@/shared/api";
+import { setLocale } from "@/shared/i18n";
+import SpaceInviteView from "./SpaceInviteView";
+
+const config: DeploymentConfig = {
+  initialized: true,
+  ux_mode: "single",
+  address_mode: "single_origin",
+  require_email: false,
+  email_delivery: false,
+  passkey_enabled: false,
+  default_space_id: "s1",
+  root_origin: "http://neha.test",
+  account: null,
+};
+
+const lookup = {
+  space_name: "Shared Work",
+  space_address: "default",
+  inviter: "Ada",
+  role: "member",
+};
+
+function answer(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+const locationDescriptor = Object.getOwnPropertyDescriptor(window, "location");
+let assign: ReturnType<typeof vi.fn>;
+
+beforeEach(() => {
+  setLocale("en-US");
+  assign = vi.fn();
+  Object.defineProperty(window, "location", {
+    configurable: true,
+    value: {
+      href: "http://localhost:3000/space-invite#space-secret",
+      origin: "http://localhost:3000",
+      pathname: "/space-invite",
+      search: "",
+      hash: "#space-secret",
+      assign,
+    },
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  if (locationDescriptor) Object.defineProperty(window, "location", locationDescriptor);
+  history.replaceState(null, "", "/");
+});
+
+describe("Space invitation", () => {
+  it("registers a Local User with token, username, and password only", async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(answer(lookup))
+      .mockResolvedValueOnce(answer({ account: { id: "a1" }, url: "http://localhost:3000/" }));
+    const view = render(() => <SpaceInviteView config={config} token="space-secret" />);
+
+    await waitFor(() => expect(view.getByLabelText("Username")).toBeTruthy());
+    expect(view.queryByLabelText("Email")).toBeNull();
+    expect(view.queryByText("Invitation")).toBeNull();
+    flush(() => fireEvent.input(view.getByLabelText("Username"), { target: { value: "grace" } }));
+    flush(() =>
+      fireEvent.input(view.getByLabelText("Password"), {
+        target: { value: "correct horse battery" },
+      }),
+    );
+    flush(() => fireEvent.submit(view.container.querySelector("form")!));
+
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("http://localhost:3000/"));
+    expect(fetchSpy).toHaveBeenNthCalledWith(
+      1,
+      "/api/host/space-invitations/lookup",
+      expect.objectContaining({
+        method: "POST",
+        credentials: "include",
+        body: JSON.stringify({ token: "space-secret" }),
+      }),
+    );
+    expect(fetchSpy).toHaveBeenNthCalledWith(
+      2,
+      "/api/host/space-invitations/register",
+      expect.objectContaining({
+        method: "POST",
+        credentials: "include",
+        body: JSON.stringify({
+          token: "space-secret",
+          username: "grace",
+          password: "correct horse battery",
+        }),
+      }),
+    );
+  });
+
+  it("shows the Hosted Space without a label before routing to register or sign-in", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(answer(lookup));
+    const view = render(() => (
+      <SpaceInviteView config={{ ...config, require_email: true }} token="space-secret" />
+    ));
+
+    await waitFor(() => expect(view.getByText("Shared Work")).toBeTruthy());
+    expect(view.queryByText("Invitation")).toBeNull();
+    expect(view.getByRole("link", { name: "Create Account" }).getAttribute("href")).toBe(
+      "/register?invitation=default#space-secret",
+    );
+    expect(view.getByRole("link", { name: "I already have an Account" }).getAttribute("href")).toBe(
+      "/login?join=1#space-secret",
+    );
+    expect(view.queryByLabelText("Email")).toBeNull();
+  });
+
+  it("shows one actionable message for the real not_found lookup response", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      answer({ code: "not_found", message: "the invitation is not valid or has expired" }, 404),
+    );
+    const view = render(() => <SpaceInviteView config={config} token="space-secret" />);
+
+    await waitFor(() =>
+      expect(view.getByRole("alert").textContent).toContain(
+        "This invitation is not valid. Ask for a new link.",
+      ),
+    );
+  });
+
+  it("resumes a name-taken registration with an alternate Space display name", async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(answer(lookup))
+      .mockResolvedValueOnce(
+        answer(
+          {
+            code: "name_taken",
+            message: "that name is already used in this Space",
+            account: {
+              id: "a1",
+              email: "grace@example.test",
+              username: null,
+              email_verified: true,
+              display_name: "Grace",
+              is_operator: false,
+              space_quota: 1,
+            },
+          },
+          409,
+        ),
+      )
+      .mockResolvedValueOnce(answer({ url: "http://localhost:3000/__auth?code=handoff" }));
+    const view = render(() => (
+      <SpaceInviteView config={{ ...config, require_email: true }} token="space-secret" register />
+    ));
+
+    await waitFor(() => expect(view.getByLabelText("Email")).toBeTruthy());
+    flush(() =>
+      fireEvent.input(view.getByLabelText("Email"), { target: { value: "grace@example.test" } }),
+    );
+    flush(() =>
+      fireEvent.input(view.getByLabelText("Display name"), { target: { value: "Grace" } }),
+    );
+    flush(() =>
+      fireEvent.input(view.getByLabelText("Password"), {
+        target: { value: "correct horse battery" },
+      }),
+    );
+    flush(() => fireEvent.submit(view.container.querySelector("form")!));
+
+    await waitFor(() => expect(view.getByLabelText("Name in this Space")).toBeTruthy());
+    flush(() =>
+      fireEvent.input(view.getByLabelText("Name in this Space"), { target: { value: "Grace H" } }),
+    );
+    flush(() => fireEvent.submit(view.container.querySelector("form")!));
+
+    await waitFor(() =>
+      expect(assign).toHaveBeenCalledWith("http://localhost:3000/__auth?code=handoff"),
+    );
+    expect(fetchSpy).toHaveBeenNthCalledWith(
+      3,
+      "/api/host/space-invitations/accept",
+      expect.objectContaining({
+        body: JSON.stringify({ token: "space-secret", display_name: "Grace H" }),
+      }),
+    );
+  });
+
+  it("recovers a signed-in Account name collision without another login", async () => {
+    const signedIn = {
+      id: "a1",
+      email: "ada@example.test",
+      username: null,
+      email_verified: true,
+      display_name: "Ada",
+      is_operator: false,
+      space_quota: 1,
+    };
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(answer(lookup))
+      .mockResolvedValueOnce(answer({ code: "name_taken", message: "name taken" }, 409))
+      .mockResolvedValueOnce(answer({ url: "http://localhost:3000/__auth?code=handoff" }));
+    const view = render(() => (
+      <SpaceInviteView config={{ ...config, account: signedIn }} token="space-secret" />
+    ));
+
+    await waitFor(() => expect(view.getByRole("button", { name: "Join Space" })).toBeTruthy());
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Join Space" })));
+    await waitFor(() => expect(view.getByLabelText("Name in this Space")).toBeTruthy());
+    flush(() =>
+      fireEvent.input(view.getByLabelText("Name in this Space"), { target: { value: "Ada H" } }),
+    );
+    flush(() => fireEvent.submit(view.container.querySelector("form")!));
+
+    await waitFor(() =>
+      expect(assign).toHaveBeenCalledWith("http://localhost:3000/__auth?code=handoff"),
+    );
+    expect(fetchSpy).toHaveBeenNthCalledWith(
+      3,
+      "/api/host/space-invitations/accept",
+      expect.objectContaining({
+        body: JSON.stringify({ token: "space-secret", display_name: "Ada H" }),
+      }),
+    );
+    expect(fetchSpy.mock.calls.some(([path]) => String(path) === "/api/host/login")).toBe(false);
+  });
+});

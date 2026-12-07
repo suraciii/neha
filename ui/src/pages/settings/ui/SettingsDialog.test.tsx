@@ -9,7 +9,9 @@ import {
   api,
   type Bot,
   type Computer,
+  type DeploymentConfig,
   type Session,
+  type SpaceMember,
   type User,
   type VaultEntry,
 } from "@/shared/api";
@@ -34,6 +36,28 @@ const users: User[] = [
   { ...account, authenticator: false },
   { id: "u2", display_name: "Grace", role: "member", authenticator: false },
 ];
+const members: SpaceMember[] = users.map((user, index) => ({
+  local_user_id: user.id,
+  account_id: `a${index + 1}`,
+  email: null,
+  username: user.display_name.toLowerCase(),
+  display_name: user.display_name,
+  role: user.role,
+  joined_at: 0,
+  is_owner: user.role === "owner",
+  is_operator: user.role === "owner",
+  has_authenticator: user.authenticator,
+}));
+const deployment: DeploymentConfig = {
+  initialized: true,
+  ux_mode: "single",
+  address_mode: "single_origin",
+  require_email: false,
+  email_delivery: false,
+  passkey_enabled: false,
+  default_space_id: "s1",
+  root_origin: window.location.origin,
+};
 const bot: Bot = {
   id: "b1",
   owner: "u1",
@@ -112,6 +136,7 @@ function defaults(): Props {
   return {
     state: {
       account,
+      deployment,
       providers: [],
       models: [],
       computers: [computer],
@@ -120,7 +145,9 @@ function defaults(): Props {
       catalog: null,
       hosted: false,
       yourSpacesUrl: null,
+      accountUrl: null,
       users,
+      members,
       invitations: [],
       welcomeBot: true,
       spaceSettingsLoaded: true,
@@ -188,6 +215,11 @@ function defaults(): Props {
       onRevokeInvitation: async () => true,
       onSetRole: async () => true,
       onTransfer: async () => true,
+      onRemoveImpact: async () => null,
+      onRemoveMember: async () => false,
+      onLeaveImpact: async () => null,
+      onLeave: async () => false,
+      onLeaveSpace: () => {},
       onWelcomeBot: async () => true,
       onAuthenticatorStart: async () => null,
       onAuthenticatorConfirm: async () => true,
@@ -300,26 +332,31 @@ afterEach(() => {
 });
 
 describe("SettingsDialog section boundaries", () => {
-  it("removes Invitations and falls back from its old Hosted route", () => {
-    const view = renderDialog("invitations", { state: { hosted: true } });
+  it("keeps Invitations in a Hosted Space", () => {
+    const view = renderDialog("invitations", {
+      state: {
+        hosted: true,
+        deployment: { ...deployment, ux_mode: "multi", address_mode: "subdomain" },
+      },
+    });
 
-    expect(view.container.querySelector('[data-section="invitations"]')).toBeNull();
+    expect(view.container.querySelector('[data-section="invitations"]')).toBeTruthy();
     expect(view.container.querySelector(".settings-section__title")?.textContent).toBe(
-      "Preferences",
+      "Invitations",
     );
-    expect(view.container.textContent).not.toContain("Invitations");
   });
 
-  it("keeps Local-only controls hidden while the deployment is unknown", () => {
+  it("keeps management controls hidden while the deployment is unknown", () => {
     const view = renderDialog("members", {
       state: {
         hosted: null,
+        deployment: null,
         users: [users[0] as User, { ...(users[1] as User), authenticator: true }],
       },
     });
 
     expect(view.container.querySelector(".settings-section__title")?.textContent).toBe("Members");
-    expect(view.container.querySelector('[data-section="invitations"]')).toBeNull();
+    expect(view.container.querySelector('[data-section="invitations"]')).toBeTruthy();
     expect(view.container.textContent).toContain("Grace");
     expect(view.container.textContent).toContain("Member");
     expect(view.container.textContent).not.toContain("Authenticator on");
@@ -344,21 +381,29 @@ describe("SettingsDialog section boundaries", () => {
 
   it("keeps only identity, sign-out, and the Your Spaces guide on a Hosted Account", () => {
     const view = renderDialog("account", {
-      state: { hosted: true, yourSpacesUrl: "https://neha.test" },
+      state: {
+        hosted: true,
+        deployment: { ...deployment, ux_mode: "multi", address_mode: "subdomain" },
+        yourSpacesUrl: "https://neha.test",
+        accountUrl: "https://neha.test/account",
+      },
     });
 
     expect(view.container.textContent).toContain("Ada · Owner");
-    expect(button(view.container, "Sign out this client")).toBeTruthy();
-    expect(button(view.container, "Sign out everywhere")).toBeTruthy();
+    expect(view.queryByRole("button", { name: "Sign out this client" })).toBeNull();
+    expect(view.queryByRole("button", { name: "Sign out everywhere" })).toBeNull();
+    expect(view.getByRole("link", { name: "Manage Account" }).getAttribute("href")).toBe(
+      "https://neha.test/account",
+    );
     expect(view.getByRole("link", { name: "Open Your Spaces" }).getAttribute("href")).toBe(
       "https://neha.test",
     );
     for (const absent of [
-      "Passkeys",
-      "Authenticator",
-      "Sessions",
-      "Terminal sign-in",
-      "Change password",
+      "Add a passkey",
+      "Add an Authenticator",
+      "IP addresses aren't recorded.",
+      "Run this command",
+      "Current password",
     ]) {
       expect(view.container.textContent).not.toContain(absent);
     }
@@ -369,12 +414,16 @@ describe("SettingsDialog section boundaries", () => {
 
   it("explains when a Hosted Account has no Your Spaces link", () => {
     const view = renderDialog("account", {
-      state: { hosted: true, yourSpacesUrl: null },
+      state: {
+        hosted: true,
+        deployment: { ...deployment, ux_mode: "multi", address_mode: "subdomain" },
+        yourSpacesUrl: null,
+      },
     });
 
     expect(view.container.textContent).toContain("Your Spaces is unavailable for this Space.");
     expect(view.queryByRole("link", { name: "Open Your Spaces" })).toBeNull();
-    expect(button(view.container, "Sign out this client")).toBeTruthy();
+    expect(view.queryByRole("button", { name: "Sign out this client" })).toBeNull();
   });
 
   it("keeps General independent of unrelated write errors and retries its own read", async () => {
@@ -509,8 +558,9 @@ describe("SettingsDialog section boundaries", () => {
     const invitation = {
       id: "i1",
       label: "For Grace",
-      created_at: "2026-01-01T00:00:00Z",
-      expires_at: "2026-01-08T00:00:00Z",
+      created_at: Date.parse("2026-01-01T00:00:00Z") * 1_000,
+      expires_at: Date.parse("2026-01-08T00:00:00Z") * 1_000,
+      status: "pending" as const,
     };
     const failed = renderDialog("invitations", {
       state: { invitations: [invitation], invitationsStatus: "error" },
@@ -534,12 +584,18 @@ describe("SettingsDialog section boundaries", () => {
     const invitation = {
       id: "i1",
       label: "For Grace",
-      created_at: "2026-01-01T00:00:00Z",
-      expires_at: "2026-01-08T00:00:00Z",
+      created_at: Date.parse("2026-01-01T00:00:00Z") * 1_000,
+      expires_at: Date.parse("2026-01-08T00:00:00Z") * 1_000,
+      status: "pending" as const,
     };
     const view = renderDialog("invitations", {
       state: { invitations: [invitation] },
-      actions: { onInvite: async () => ({ invitation, secret: "one-time-secret", user: "u1" }) },
+      actions: {
+        onInvite: async () => ({
+          invitation,
+          url: `${location.origin}/space-invite#one-time-secret`,
+        }),
+      },
     });
 
     const input = view.container.querySelector<HTMLInputElement>(
@@ -812,19 +868,25 @@ describe("SettingsDialog section boundaries", () => {
     const invitation = {
       id: "i1",
       label: "For Grace",
-      created_at: "2026-01-01T00:00:00Z",
-      expires_at: "2026-01-08T00:00:00Z",
+      created_at: Date.parse("2026-01-01T00:00:00Z") * 1_000,
+      expires_at: Date.parse("2026-01-08T00:00:00Z") * 1_000,
+      status: "pending" as const,
     };
     const view = renderDialog("invitations", {
       mobile: true,
       state: { invitations: [invitation] },
-      actions: { onInvite: async () => ({ invitation, secret: "one-time-secret", user: "u1" }) },
+      actions: {
+        onInvite: async () => ({
+          invitation,
+          url: `${location.origin}/space-invite#one-time-secret`,
+        }),
+      },
     });
 
     fireEvent.click(button(view.container, "Create invitation"));
     await waitFor(() =>
       expect(view.container.querySelector(".invite__link")?.textContent).toContain(
-        "/invite#one-time-secret",
+        "/space-invite#one-time-secret",
       ),
     );
     expect(view.container.querySelector(".invite__qr")).toBeTruthy();
@@ -835,7 +897,7 @@ describe("SettingsDialog section boundaries", () => {
 
     view.open("invitations");
     expect(view.container.querySelector(".invite__link")?.textContent).toContain(
-      "/invite#one-time-secret",
+      "/space-invite#one-time-secret",
     );
     expect(view.container.querySelector(".invite__qr")).toBeTruthy();
   });

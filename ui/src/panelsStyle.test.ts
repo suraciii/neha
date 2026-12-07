@@ -58,7 +58,7 @@ const spaceComputers = read(
   "settings",
   "SpaceComputersSection.tsx",
 );
-const authenticator = read("src", "pages", "settings", "ui", "AccountAuthenticator.tsx");
+const authenticator = read("src", "shared", "account", "AccountAuthenticator.tsx");
 const invitations = read("src", "pages", "settings", "ui", "settings", "InvitationsSection.tsx");
 const inlineConfirm = read("src", "shared", "ui", "InlineConfirm", "InlineConfirm.tsx");
 const search = read("src", "pages", "search", "ui", "SearchDialog.tsx");

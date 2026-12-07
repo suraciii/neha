@@ -5,8 +5,9 @@ import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { api } from "@/shared/api";
 import { space } from "@/test/fakeSpace";
-import { openChat, renderApp, useView } from "@/test/view";
+import { element, openChat, renderApp, useView } from "@/test/view";
 
 vi.mock("@/shared/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api")>()),
@@ -15,9 +16,12 @@ vi.mock("@/shared/api", async (importOriginal) => ({
 
 useView();
 
+const locationDescriptor = Object.getOwnPropertyDescriptor(window, "location");
+
 afterEach(() => {
   document.title = "";
   delete (window as { nehaDesktop?: unknown }).nehaDesktop;
+  if (locationDescriptor) Object.defineProperty(window, "location", locationDescriptor);
 });
 
 describe("the window title", () => {
@@ -166,5 +170,56 @@ describe("the Hosted Space chip", () => {
     expect(
       view.container.querySelector('[data-section="general"]')?.getAttribute("aria-current"),
     ).toBe("page");
+  });
+});
+
+describe("Subdomain Space sign-out", () => {
+  it("revokes the Space credential before returning to the Deployment root", async () => {
+    space.hosted = true;
+    space.yourSpacesUrl = "https://neha.test";
+    const logoutSpace = vi.spyOn(api, "logoutSpace").mockResolvedValue(undefined);
+    const view = await openChat();
+    const assign = vi.fn();
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      value: {
+        href: window.location.href,
+        origin: window.location.origin,
+        pathname: window.location.pathname,
+        search: window.location.search,
+        hash: window.location.hash,
+        assign,
+      },
+    });
+
+    flush(() => fireEvent.click(element(view, ".roster__account")));
+    const signOut = Array.from(view.container.querySelectorAll<HTMLButtonElement>("button")).find(
+      (known) => known.textContent?.trim() === "Sign out",
+    );
+    expect(signOut).toBeTruthy();
+    flush(() => fireEvent.click(signOut!));
+
+    await waitFor(() => expect(logoutSpace).toHaveBeenCalledOnce());
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("https://neha.test/your-spaces"));
+  });
+});
+
+describe("SingleOrigin Space sign-out", () => {
+  it("uses the same-origin Host logout for an equal root origin", async () => {
+    space.hosted = true;
+    space.yourSpacesUrl = location.origin;
+    const logout = vi.spyOn(api, "logout");
+    const logoutSpace = vi.spyOn(api, "logoutSpace");
+    const view = await openChat();
+
+    flush(() => fireEvent.click(element(view, ".roster__account")));
+    const signOut = Array.from(view.container.querySelectorAll<HTMLButtonElement>("button")).find(
+      (known) => known.textContent?.trim() === "Sign out",
+    );
+    expect(signOut).toBeTruthy();
+    flush(() => fireEvent.click(signOut!));
+
+    await waitFor(() => expect(logout).toHaveBeenCalledWith(false));
+    expect(logoutSpace).not.toHaveBeenCalled();
   });
 });

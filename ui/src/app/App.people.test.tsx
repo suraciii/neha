@@ -220,7 +220,7 @@ describe("Settings Members and Invitations", () => {
     // The link is this Space's invitation page carrying the one-time secret.
     await waitFor(() =>
       expect(view.container.querySelector(".invite__link")?.textContent).toBe(
-        `${location.origin}/invite#secret1`,
+        `${location.origin}/space-invite#secret1`,
       ),
     );
     // The QR code is an inline SVG drawing the code's own modules.
@@ -254,14 +254,14 @@ describe("Settings Members and Invitations", () => {
     press(view, "Create invitation");
     await waitFor(() =>
       expect(view.container.querySelector(".invite__link")?.textContent).toBe(
-        `${location.origin}/invite#secret1`,
+        `${location.origin}/space-invite#secret1`,
       ),
     );
 
     press(view, "Create invitation");
     await waitFor(() =>
       expect(view.container.querySelector(".invite__link")?.textContent).toBe(
-        `${location.origin}/invite#secret2`,
+        `${location.origin}/space-invite#secret2`,
       ),
     );
     // The first answer left with the second create, while both links remain
@@ -285,7 +285,7 @@ describe("Settings Members and Invitations", () => {
 
       press(view, "Copy link");
       await waitFor(() =>
-        expect(writeText).toHaveBeenCalledWith(`${location.origin}/invite#secret1`),
+        expect(writeText).toHaveBeenCalledWith(`${location.origin}/space-invite#secret1`),
       );
       await waitFor(() => expect(button(view, "Link copied")).toBeTruthy());
     } finally {
@@ -312,7 +312,7 @@ describe("Settings Members and Invitations", () => {
     press(view, "Create invitation");
     await waitFor(() => expect(view.container.querySelector(".invite__link")).toBeTruthy());
 
-    const link = `${location.origin}/invite#secret1`;
+    const link = `${location.origin}/space-invite#secret1`;
     const expected = qrcode(0, "M");
     expected.addData(link);
     expected.make();

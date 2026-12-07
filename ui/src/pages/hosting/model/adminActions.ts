@@ -60,7 +60,7 @@ export function createAdminActions(deps: AdminActionsDeps) {
       );
       deps.setNotice(
         t(disabled ? "host.admin.accounts.disabled" : "host.admin.accounts.resumed", {
-          email: updated.email,
+          email: updated.email ?? updated.username ?? "",
         }),
       );
     });

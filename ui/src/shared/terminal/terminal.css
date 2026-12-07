@@ -130,13 +130,6 @@
   line-height: 1.45;
 }
 
-.terminal-approval__unknown {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--sp-3);
-}
-
 .terminal-approval__status {
   position: absolute;
   width: 1px;

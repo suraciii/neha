@@ -85,7 +85,8 @@ const chatView = [
 ].join("\n");
 const approval = read("src", "pages", "chat", "ui", "ApprovalCard.css");
 const activity = read("src", "pages", "chat", "ui", "ActivityCard.css");
-const auth = read("src", "pages", "auth", "ui", "AuthView.tsx");
+const authShell = read("src", "shared", "authentication", "AuthShell.tsx");
+const auth = authShell + read("src", "shared", "authentication", "LoginView.tsx");
 const panel = read("src", "pages", "chat", "ui", "BotPanel.tsx");
 const screenPanel = read("src", "pages", "chat", "ui", "ScreenPanel.tsx");
 const takeover = read("src", "pages", "chat", "ui", "TakeoverCard.tsx");
@@ -647,7 +648,7 @@ describe("the phone sign-in page", () => {
     ).toBe("none");
 
     // The component draws the shapes as two hidden bands holding no control.
-    const authBody = auth.slice(auth.indexOf("return ("), auth.indexOf("function messageFor"));
+    const authBody = authShell.slice(authShell.indexOf("return ("));
     expect(authBody.match(/class="auth__decor auth__decor--top" aria-hidden="true"/g)).toHaveLength(
       1,
     );

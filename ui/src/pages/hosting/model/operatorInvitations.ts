@@ -2,13 +2,11 @@
 
 import { createSignal } from "solid-js";
 import { t } from "@/shared/i18n";
-import { call, HostError } from "./hostApi";
-import type { CreatedInvitation, CreatedSpaceInvitation, Invitation, Space } from "./hostTypes";
+import { call } from "./hostApi";
+import type { CreatedInvitation, Invitation } from "./hostTypes";
 
 export interface OperatorRefs {
   inviteUrl?: HTMLInputElement;
-  spaceInviteUrl?: HTMLInputElement;
-  spaceInviteTrigger?: HTMLButtonElement;
 }
 
 export interface OperatorInvitationsDeps {
@@ -16,7 +14,6 @@ export interface OperatorInvitationsDeps {
   withBusy: <T>(action: () => Promise<T>) => Promise<T | undefined>;
   setError: (message: string | null) => void;
   setNotice: (message: string | null) => void;
-  managesSpace: (space: Space) => boolean;
   invitationStatus: (invitation: Invitation) => "pending" | "used" | "expired";
   refs: OperatorRefs;
 }
@@ -26,13 +23,6 @@ export function createOperatorInvitations(deps: OperatorInvitationsDeps) {
   const [invitationQuota, setInvitationQuota] = createSignal("1");
   const [generated, setGenerated] = createSignal<CreatedInvitation | null>(null);
   const [copied, setCopied] = createSignal(false);
-  const [generatedSpaceInvitation, setGeneratedSpaceInvitation] = createSignal<
-    (CreatedSpaceInvitation & { spaceName: string }) | null
-  >(null);
-  const [spaceInvitationCopied, setSpaceInvitationCopied] = createSignal(false);
-  const [generatingSpaceInvitation, setGeneratingSpaceInvitation] = createSignal<string | null>(
-    null,
-  );
   const [armedRevoke, setArmedRevoke] = createSignal<string | null>(null);
 
   async function loadInvitations() {
@@ -83,63 +73,6 @@ export function createOperatorInvitations(deps: OperatorInvitationsDeps) {
     }
   }
 
-  function generateSpaceInvitation(space: Space, event: MouseEvent) {
-    if (deps.busy() || !deps.managesSpace(space) || space.status !== "active") return;
-    deps.refs.spaceInviteTrigger = event.currentTarget as HTMLButtonElement;
-    setGeneratedSpaceInvitation(null);
-    setSpaceInvitationCopied(false);
-    setGeneratingSpaceInvitation(space.id);
-    void deps
-      .withBusy(async () => {
-        try {
-          const answer = await call<CreatedSpaceInvitation>(
-            "POST",
-            `/api/host/spaces/${encodeURIComponent(space.id)}/invitations`,
-            {},
-          );
-          if (!answer || typeof answer.url !== "string" || !answer.url) {
-            throw new HostError(t("host.error.generic"));
-          }
-          setGeneratedSpaceInvitation({ ...answer, spaceName: space.name });
-          deps.setNotice(t("host.space_invite.generated"));
-          queueMicrotask(() => {
-            deps.refs.spaceInviteUrl?.focus();
-            deps.refs.spaceInviteUrl?.select();
-          });
-        } catch (reason) {
-          if (reason instanceof HostError && (reason.status === 403 || reason.status === 404)) {
-            deps.setError(t("host.space_invite.forbidden"));
-            return;
-          }
-          throw reason;
-        }
-      })
-      .finally(() => setGeneratingSpaceInvitation(null));
-  }
-
-  async function copySpaceInvitation() {
-    const link = generatedSpaceInvitation()?.url;
-    if (!link) return;
-    deps.setError(null);
-    deps.setNotice(null);
-    try {
-      await navigator.clipboard.writeText(link);
-      setSpaceInvitationCopied(true);
-      deps.setNotice(t("host.space_invite.copied"));
-    } catch {
-      deps.refs.spaceInviteUrl?.focus();
-      deps.refs.spaceInviteUrl?.select();
-      deps.setError(t("host.space_invite.copy_failed"));
-    }
-  }
-
-  function dismissSpaceInvitation() {
-    setGeneratedSpaceInvitation(null);
-    setSpaceInvitationCopied(false);
-    deps.setNotice(null);
-    queueMicrotask(() => deps.refs.spaceInviteTrigger?.focus());
-  }
-
   function revokeInvitation(invitation: Invitation) {
     if (deps.busy()) return;
     if (armedRevoke() !== invitation.id) {
@@ -167,20 +100,12 @@ export function createOperatorInvitations(deps: OperatorInvitationsDeps) {
     setGenerated,
     copied,
     setCopied,
-    generatedSpaceInvitation,
-    setGeneratedSpaceInvitation,
-    spaceInvitationCopied,
-    setSpaceInvitationCopied,
-    generatingSpaceInvitation,
     armedRevoke,
     setArmedRevoke,
     loadInvitations,
     generateInvitation,
     generatedLink,
     copyInvitation,
-    generateSpaceInvitation,
-    copySpaceInvitation,
-    dismissSpaceInvitation,
     revokeInvitation,
   };
 }

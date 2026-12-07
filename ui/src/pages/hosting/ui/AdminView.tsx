@@ -177,7 +177,7 @@ export default function AdminView(props: AdminViewProps) {
                                         resuming
                                           ? "host.admin.accounts.resume_aria"
                                           : "host.admin.accounts.disable_aria",
-                                        { email: entry.email },
+                                        { email: entry.email ?? entry.username ?? "" },
                                       )}
                                       confirmLabel={t(
                                         resuming
@@ -188,7 +188,7 @@ export default function AdminView(props: AdminViewProps) {
                                         resuming
                                           ? "host.admin.accounts.resume_hint"
                                           : "host.admin.accounts.disable_hint",
-                                        { email: entry.email },
+                                        { email: entry.email ?? entry.username ?? "" },
                                       )}
                                       tone={resuming ? "neutral" : "danger"}
                                       disabled={props.busy}
