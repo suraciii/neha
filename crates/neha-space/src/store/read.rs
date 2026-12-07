@@ -15,6 +15,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use sqlx::Row;
 
+use crate::entities::{ENTITY_DTO_VERSION, EntityKindName};
 use crate::model::Usage;
 use crate::projection::{FileRow, MessageRow, PageRow, RunRow, ThreadRow};
 use crate::state::{BotUsage, ChatStatus, FileView, MessageView, RunView, ThreadView};
@@ -93,6 +94,8 @@ pub(crate) struct PushRun {
     pub(crate) bot: Id,
     pub(crate) acting: Id,
     pub(crate) message: Id,
+    /// The Message the source replies to, when the source is a Reply.
+    pub(crate) source_reply_to: Option<Id>,
     pub(crate) origin: RunOrigin,
     pub(crate) quiet: bool,
     pub(crate) subagent: Option<Id>,
@@ -118,7 +121,7 @@ pub(crate) struct PushNotifications {
     pub(crate) bot_names: HashMap<Id, String>,
 }
 
-/// The status counts and recent Run rows exported by operations endpoints.
+/// The status counts and recent Run rows exported by diagnostics.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ProjectionMetrics {
     pub(crate) queued: u64,
@@ -128,6 +131,14 @@ pub(crate) struct ProjectionMetrics {
     /// expired but still undecided approvals.
     pub(crate) approvals_pending: u64,
     pub(crate) recent_runs: Vec<ProjectionRecentRun>,
+}
+
+/// The active Run status counts exported by `/metrics`.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct RunStatusCounts {
+    pub(crate) queued: u64,
+    pub(crate) running: u64,
+    pub(crate) waiting: u64,
 }
 
 /// One recent Run without its message text or execution details.
@@ -184,6 +195,7 @@ pub(crate) enum ReadRequest {
     SearchMessages(MessageSearch),
     SearchFiles(FileSearch),
     PushNotifications(PushNotificationRequest),
+    RunStatusCounts,
     Metrics,
 }
 
@@ -202,6 +214,7 @@ pub(crate) enum ReadResponse {
     SearchMessages(Vec<MessageView>),
     SearchFiles(Vec<FileSearchMatch>),
     PushNotifications(PushNotifications),
+    RunStatusCounts(RunStatusCounts),
     Metrics(ProjectionMetrics),
 }
 
@@ -307,6 +320,13 @@ impl ReadResponse {
         match self {
             Self::Metrics(metrics) => Ok(metrics),
             _ => Err(Self::wrong_response("projection metrics")),
+        }
+    }
+
+    pub(crate) fn run_status_counts(self) -> Result<RunStatusCounts, StoreError> {
+        match self {
+            Self::RunStatusCounts(counts) => Ok(counts),
+            _ => Err(Self::wrong_response("Run status counts")),
         }
     }
 }
@@ -712,6 +732,7 @@ pub(crate) trait NotificationRow {
     fn push_message(&self) -> Result<PushMessage, StoreError>;
     fn push_bot_name(&self) -> Result<(Id, String), StoreError>;
     fn projection_recent_run(&self) -> Result<ProjectionRecentRun, StoreError>;
+    fn run_status_count(&self) -> Result<(RunStatus, u64), StoreError>;
 }
 
 macro_rules! impl_notification_row {
@@ -726,6 +747,7 @@ macro_rules! impl_notification_row {
                     bot: id(self.try_get("bot_id")?)?,
                     acting: id(self.try_get("acting_id")?)?,
                     message: id(self.try_get("message_id")?)?,
+                    source_reply_to: optional_id(self.try_get("source_reply_to_id")?)?,
                     origin: scalar(origin)?,
                     quiet: boolean(self.try_get("quiet")?)?,
                     subagent: optional_id(self.try_get("subagent")?)?,
@@ -747,14 +769,28 @@ macro_rules! impl_notification_row {
             }
 
             fn push_bot_name(&self) -> Result<(Id, String), StoreError> {
+                // Push needs only the display name. Validate the authoritative
+                // DTO version and row identity without decoding or returning
+                // instructions and the rest of the Bot configuration.
                 let bot = id(self.try_get("entity_id")?)?;
-                let text: String = self.try_get("data_json")?;
-                let data: Value = json(&text)?;
-                let name = data
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| corrupt("a projected Bot has no name"))?;
-                Ok((bot, name.to_owned()))
+                let dto_version: i64 = self.try_get("dto_version")?;
+                if dto_version != i64::from(ENTITY_DTO_VERSION) {
+                    return Err(corrupt("a projected Bot has an unsupported DTO version"));
+                }
+                let entity: Option<String> = self.try_get("entity")?;
+                let identity: Option<String> = self.try_get("identity")?;
+                if entity.as_deref() != Some(EntityKindName::Bot.as_str())
+                    || identity.as_deref() != Some(bot.to_string().as_str())
+                {
+                    return Err(corrupt("a projected Bot identity does not match its row"));
+                }
+                let name_type: Option<String> = self.try_get("name_type")?;
+                let name: Option<String> = self.try_get("name")?;
+                if name_type.as_deref() != Some("string") {
+                    return Err(corrupt("a projected Bot has no string name"));
+                }
+                let name = name.ok_or_else(|| corrupt("a projected Bot has no name"))?;
+                Ok((bot, name))
             }
 
             fn projection_recent_run(&self) -> Result<ProjectionRecentRun, StoreError> {
@@ -774,6 +810,14 @@ macro_rules! impl_notification_row {
                     started_seq: optional_seq(self.try_get("started_seq")?)?,
                     usage: Some(usage),
                 })
+            }
+
+            fn run_status_count(&self) -> Result<(RunStatus, u64), StoreError> {
+                let status: String = self.try_get("status")?;
+                let status = scalar(status)?;
+                let count = u64::try_from(self.try_get::<i64, _>("count")?)
+                    .map_err(|_| corrupt("projected Run count is negative"))?;
+                Ok((status, count))
             }
         }
     };
@@ -997,7 +1041,9 @@ pub(crate) fn bot_usages(
 
 #[cfg(test)]
 mod tests {
-    use super::{search_like_pattern, sqlite_fts_query};
+    use neha::id::Id;
+
+    use super::{NotificationRow, search_like_pattern, sqlite_fts_query};
 
     #[test]
     fn search_quotes_keep_literal_punctuation() {
@@ -1005,5 +1051,69 @@ mod tests {
         assert_eq!(sqlite_fts_query("say \"hi\""), "\"say \"\"hi\"\"\"");
         assert_eq!(sqlite_fts_query("%_\\"), "\"%_\\\"");
         assert_eq!(search_like_pattern("%_\\"), "%\\%\\_\\\\%");
+    }
+
+    #[tokio::test]
+    async fn push_bot_names_require_the_current_dto_and_matching_identity() {
+        let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        let bot = Id::new();
+        for (version, entity, identity, name_type, valid) in [
+            (
+                1_i64,
+                Some("bot"),
+                Some(bot.to_string()),
+                Some("string"),
+                true,
+            ),
+            (
+                2_i64,
+                Some("bot"),
+                Some(bot.to_string()),
+                Some("string"),
+                false,
+            ),
+            (
+                1_i64,
+                Some("user"),
+                Some(bot.to_string()),
+                Some("string"),
+                false,
+            ),
+            (
+                1_i64,
+                Some("bot"),
+                Some(Id::new().to_string()),
+                Some("string"),
+                false,
+            ),
+            (
+                1_i64,
+                Some("bot"),
+                Some(bot.to_string()),
+                Some("number"),
+                false,
+            ),
+        ] {
+            let row = sqlx::query(
+                "SELECT ? AS entity_id, ? AS dto_version, ? AS entity, \
+                 ? AS identity, ? AS name, ? AS name_type",
+            )
+            .bind(bot.to_string())
+            .bind(version)
+            .bind(entity)
+            .bind(identity)
+            .bind(Some("Scout"))
+            .bind(name_type)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            let decoded = row.push_bot_name();
+            if valid {
+                assert_eq!(decoded.unwrap(), (bot, "Scout".to_owned()));
+            } else {
+                assert!(decoded.is_err());
+            }
+        }
+        pool.close().await;
     }
 }

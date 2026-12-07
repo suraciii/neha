@@ -2343,9 +2343,13 @@ async fn read_projection_snapshot(
             if !request.runs.is_empty() {
                 let rows = space_raw_query(
                     space_id,
-                    "SELECT run_id, chat_id, thread_id, bot_id, acting_id, message_id, \
-                     origin, quiet::BIGINT AS quiet, subagent, reply_id \
-                     FROM proj_runs WHERE space_id = $1 AND run_id = ANY($2)",
+                    "SELECT r.run_id, r.chat_id, r.thread_id, r.bot_id, r.acting_id, \
+                     r.message_id, r.origin, r.quiet::BIGINT AS quiet, r.subagent, \
+                     r.reply_id, m.reply_to_id AS source_reply_to_id \
+                     FROM proj_runs r \
+                     LEFT JOIN proj_messages m ON m.space_id = r.space_id \
+                     AND m.message_id = r.message_id \
+                     WHERE r.space_id = $1 AND r.run_id = ANY($2)",
                 )
                 .bind(*space_id.as_uuid())
                 .bind(request.runs.iter().map(Id::to_string).collect::<Vec<_>>())
@@ -2359,6 +2363,9 @@ async fn read_projection_snapshot(
             let mut messages = request.messages;
             for run in notifications.runs.values() {
                 messages.push(run.message);
+                if let Some(reply_to) = run.source_reply_to {
+                    messages.push(reply_to);
+                }
                 if let Some(reply) = run.reply {
                     messages.push(reply);
                 }
@@ -2388,7 +2395,12 @@ async fn read_projection_snapshot(
             if !bots.is_empty() {
                 let rows = space_raw_query(
                     space_id,
-                    "SELECT entity_id, data_json FROM space_entities \
+                    "SELECT entity_id, dto_version::BIGINT AS dto_version, \
+                     data_json::jsonb ->> 'entity' AS entity, \
+                     data_json::jsonb ->> 'id' AS identity, \
+                     data_json::jsonb ->> 'name' AS name, \
+                     jsonb_typeof(data_json::jsonb -> 'name') AS name_type \
+                     FROM space_entities \
                      WHERE space_id = $1 AND kind = 'bot' AND entity_id = ANY($2)",
                 )
                 .bind(*space_id.as_uuid())
@@ -2407,6 +2419,29 @@ async fn read_projection_snapshot(
             }
             ReadResponse::PushNotifications(notifications)
         }
+        ReadRequest::RunStatusCounts => {
+            let mut counts = super::read::RunStatusCounts::default();
+            let rows = space_raw_query(
+                space_id,
+                "SELECT status, COUNT(*) AS count FROM proj_runs \
+                 WHERE space_id = $1 GROUP BY status",
+            )
+            .bind(*space_id.as_uuid())
+            .fetch_all(&mut *transaction)
+            .await?;
+            for row in rows {
+                let (status, count) = row.run_status_count()?;
+                match status {
+                    neha::record::RunStatus::Queued => counts.queued = count,
+                    neha::record::RunStatus::Running => counts.running = count,
+                    neha::record::RunStatus::Waiting => counts.waiting = count,
+                    neha::record::RunStatus::Succeeded
+                    | neha::record::RunStatus::Failed
+                    | neha::record::RunStatus::Cancelled => {}
+                }
+            }
+            ReadResponse::RunStatusCounts(counts)
+        }
         ReadRequest::Metrics => {
             let mut metrics = super::read::ProjectionMetrics::default();
             let counts = space_raw_query(
@@ -2418,12 +2453,7 @@ async fn read_projection_snapshot(
             .fetch_all(&mut *transaction)
             .await?;
             for row in counts {
-                let status: String = row.try_get("status")?;
-                let status: neha::record::RunStatus =
-                    serde_json::from_value(serde_json::Value::String(status))
-                        .map_err(|_| corrupt("projected Run status is invalid"))?;
-                let count = u64::try_from(row.try_get::<i64, _>("count")?)
-                    .map_err(|_| corrupt("projected Run count is negative"))?;
+                let (status, count) = row.run_status_count()?;
                 match status {
                     neha::record::RunStatus::Queued => metrics.queued = count,
                     neha::record::RunStatus::Running => metrics.running = count,
@@ -5013,6 +5043,28 @@ mod tests {
         );
     }
 
+    async fn insert_push_bot_row(
+        admin: &sqlx::PgPool,
+        space: Id,
+        bot: Id,
+        version: i64,
+        data: String,
+    ) {
+        space_raw_query(
+            space,
+            "INSERT INTO space_entities \
+             (space_id, kind, entity_id, dto_version, data_json, updated_seq) \
+             VALUES ($1, 'bot', $2, $3, $4, 0)",
+        )
+        .bind(*space.as_uuid())
+        .bind(bot.to_string())
+        .bind(i32::try_from(version).unwrap())
+        .bind(data)
+        .execute(admin)
+        .await
+        .unwrap();
+    }
+
     #[tokio::test]
     async fn postgres_notification_and_metrics_reads_are_space_scoped_and_indexes_idempotent() {
         let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
@@ -5055,7 +5107,15 @@ mod tests {
             )
             .bind(*space.as_uuid())
             .bind(bot.to_string())
-            .bind(json!({"entity": "bot", "id": bot, "name": name}).to_string())
+            .bind(
+                json!({
+                    "entity": "bot",
+                    "id": bot,
+                    "name": name,
+                    "instructions": "not part of the push name read",
+                })
+                .to_string(),
+            )
             .execute(&admin)
             .await
             .unwrap();
@@ -5200,5 +5260,33 @@ mod tests {
         assert_eq!(second_metrics.approvals_pending, 0);
         assert_eq!(second_metrics.recent_runs.len(), 1);
         assert_eq!(second_metrics.recent_runs[0].id, run);
+
+        for (version, case) in [
+            (1_i64, "corrupt"),
+            (1_i64, "missing_name"),
+            (2_i64, "future"),
+            (1_i64, "mismatched_identity"),
+        ] {
+            let bad_bot = Id::new();
+            let data = match case {
+                "corrupt" => "{not json".to_owned(),
+                "missing_name" => json!({"entity": "bot", "id": bad_bot}).to_string(),
+                "future" => json!({"entity": "bot", "id": bad_bot, "name": "Future"}).to_string(),
+                "mismatched_identity" => {
+                    json!({"entity": "bot", "id": Id::new(), "name": "Wrong"}).to_string()
+                }
+                other => panic!("unknown Bot row case {other}"),
+            };
+            insert_push_bot_row(&admin, first, bad_bot, version, data).await;
+            let response = first_reader
+                .projection_read(ReadRequest::PushNotifications(
+                    super::super::read::PushNotificationRequest {
+                        bots: vec![bad_bot],
+                        ..Default::default()
+                    },
+                ))
+                .await;
+            assert!(response.is_err());
+        }
     }
 }

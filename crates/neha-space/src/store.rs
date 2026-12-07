@@ -843,6 +843,14 @@ impl StoreReader {
             .metrics()
     }
 
+    /// Reads only the active Run status counts exported by `/metrics`.
+    pub(crate) async fn run_status_counts(&self) -> Result<read::RunStatusCounts, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::RunStatusCounts)
+            .await?
+            .run_status_counts()
+    }
+
     /// Reads a Conversation's Messages after a cursor, oldest first.
     ///
     /// `None` preserves the command contract's unbounded history read. The

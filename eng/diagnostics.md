@@ -165,6 +165,7 @@ identifiers that connect it to the record, and no content.
 | `worker.disabled` | error or warn | `reason`, `error_kind` | the worker Supervisor cannot be built |
 | `worker.fail` | warn | `computer_id`, `operation`, `error_message` | a worker operation fails |
 | `push.disabled` | warn | `reason`, `error_kind` | Web Push is off for this start |
+| `push.disabled_batch` | warn | `reason`, `error_kind` | a notification batch is not sent because its projection read failed |
 | `push.fail` | warn | `endpoint_host`, `error_kind`, `status`, and `hint` for `dns_non_public` | a push delivery fails |
 | `run.stale` | warn | `run_id`, `bot_id`, and `budget_deadline` when recorded | the expiry cycle closes a Running Run whose pump is gone and whose last event is older than the inactivity threshold |
 
@@ -228,8 +229,10 @@ Instruments use OpenTelemetry counters, gauges, and histograms and the official
 registry directly, with no listener. Gauges that describe the moment
 (`neha_runs_queued`, `neha_runs_running`, `neha_runs_waiting`,
 `neha_ws_clients`, `neha_computers_connected`, `neha_record_seq`,
-`neha_record_bytes`) are recorded from the Space's state at scrape time; the
-rest are recorded where the event happens.
+`neha_record_bytes`) are recorded at scrape time. The three Run gauges read
+`proj_runs` status counts; WebSocket and Computer gauges read the live runtime,
+and the record gauges read the Store. The rest are recorded where the event
+happens.
 
 Labels are fixed enums: `route` (the matched template or `unmatched`),
 `method` (or `OTHER`), `status_class`, `protocol`, `outcome`, `status`,

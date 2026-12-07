@@ -176,6 +176,112 @@ impl ReadBackend for SqliteReader {
     }
 }
 
+#[cfg(test)]
+mod push_tests {
+    use neha::id::Id;
+    use serde_json::json;
+
+    use super::{ReadRequest, StoreError, read_projection};
+    use crate::schema;
+    use crate::store::read::PushNotificationRequest;
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    async fn pool() -> sqlx::SqlitePool {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let mut connection = pool.acquire().await.unwrap();
+        schema::migrate(&mut connection).await.unwrap();
+        pool
+    }
+
+    async fn insert_bot(pool: &sqlx::SqlitePool, bot: Id, version: i64, data: String) {
+        sqlx::query(
+            "INSERT INTO space_entities (kind, entity_id, dto_version, data_json, updated_seq) \
+             VALUES ('bot', ?, ?, ?, 0)",
+        )
+        .bind(bot.to_string())
+        .bind(version)
+        .bind(data)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    async fn name(pool: &sqlx::SqlitePool, bot: Id) -> Result<String, StoreError> {
+        let response = read_projection(
+            pool,
+            ReadRequest::PushNotifications(PushNotificationRequest {
+                bots: vec![bot],
+                ..Default::default()
+            }),
+        )
+        .await?;
+        response
+            .push_notifications()?
+            .bot_names
+            .remove(&bot)
+            .ok_or_else(|| StoreError::Corrupt("the Bot name is missing".to_owned()))
+    }
+
+    #[tokio::test]
+    async fn push_reads_valid_bot_names_and_fails_closed_on_bad_rows() {
+        let pool = pool().await;
+        let bot = Id::new();
+        insert_bot(
+            &pool,
+            bot,
+            1,
+            json!({
+                "entity": "bot",
+                "id": bot,
+                "name": "Scout",
+                "instructions": "must not be needed for the name read",
+            })
+            .to_string(),
+        )
+        .await;
+        assert_eq!(name(&pool, bot).await.unwrap(), "Scout");
+
+        let corrupt = Id::new();
+        insert_bot(&pool, corrupt, 1, "{not json".to_owned()).await;
+        assert!(name(&pool, corrupt).await.is_err());
+
+        let missing = Id::new();
+        insert_bot(
+            &pool,
+            missing,
+            1,
+            json!({"entity": "bot", "id": missing}).to_string(),
+        )
+        .await;
+        assert!(name(&pool, missing).await.is_err());
+
+        let future = Id::new();
+        insert_bot(
+            &pool,
+            future,
+            2,
+            json!({"entity": "bot", "id": future, "name": "Future"}).to_string(),
+        )
+        .await;
+        assert!(name(&pool, future).await.is_err());
+
+        let mismatched = Id::new();
+        insert_bot(
+            &pool,
+            mismatched,
+            1,
+            json!({"entity": "bot", "id": Id::new(), "name": "Wrong"}).to_string(),
+        )
+        .await;
+        assert!(name(&pool, mismatched).await.is_err());
+        pool.close().await;
+    }
+}
+
 impl ReadBackend for SqliteStore {
     fn events_from(
         &self,
@@ -2388,9 +2494,12 @@ async fn read_projection(
                     .collect::<Vec<_>>()
                     .join(", ");
                 let sql = format!(
-                    "SELECT run_id, chat_id, thread_id, bot_id, acting_id, message_id, \
-                     origin, quiet, subagent, reply_id \
-                     FROM proj_runs WHERE run_id IN ({placeholders})"
+                    "SELECT r.run_id, r.chat_id, r.thread_id, r.bot_id, r.acting_id, \
+                     r.message_id, r.origin, r.quiet, r.subagent, r.reply_id, \
+                     m.reply_to_id AS source_reply_to_id \
+                     FROM proj_runs r \
+                     LEFT JOIN proj_messages m ON m.message_id = r.message_id \
+                     WHERE r.run_id IN ({placeholders})"
                 );
                 let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()));
                 for run in chunk {
@@ -2404,6 +2513,9 @@ async fn read_projection(
             let mut messages = request.messages;
             for run in notifications.runs.values() {
                 messages.push(run.message);
+                if let Some(reply_to) = run.source_reply_to {
+                    messages.push(reply_to);
+                }
                 if let Some(reply) = run.reply {
                     messages.push(reply);
                 }
@@ -2432,8 +2544,13 @@ async fn read_projection(
                     .collect::<Vec<_>>()
                     .join(", ");
                 let sql = format!(
-                    "SELECT entity_id, data_json FROM space_entities \
-                     WHERE kind = 'bot' AND entity_id IN ({placeholders})"
+                    "SELECT entity_id, dto_version, \
+                     json_extract(data_json, '$.entity') AS entity, \
+                     json_extract(data_json, '$.id') AS identity, \
+                     json_extract(data_json, '$.name') AS name, \
+                     CASE WHEN json_type(data_json, '$.name') = 'text' THEN 'string' \
+                          ELSE json_type(data_json, '$.name') END AS name_type \
+                     FROM space_entities WHERE kind = 'bot' AND entity_id IN ({placeholders})"
                 );
                 let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()));
                 for bot in chunk {
@@ -2446,6 +2563,25 @@ async fn read_projection(
             }
             ReadResponse::PushNotifications(notifications)
         }
+        ReadRequest::RunStatusCounts => {
+            let mut counts = super::read::RunStatusCounts::default();
+            let rows =
+                sqlx::query("SELECT status, COUNT(*) AS count FROM proj_runs GROUP BY status")
+                    .fetch_all(&mut *transaction)
+                    .await?;
+            for row in rows {
+                let (status, count) = row.run_status_count()?;
+                match status {
+                    neha::record::RunStatus::Queued => counts.queued = count,
+                    neha::record::RunStatus::Running => counts.running = count,
+                    neha::record::RunStatus::Waiting => counts.waiting = count,
+                    neha::record::RunStatus::Succeeded
+                    | neha::record::RunStatus::Failed
+                    | neha::record::RunStatus::Cancelled => {}
+                }
+            }
+            ReadResponse::RunStatusCounts(counts)
+        }
         ReadRequest::Metrics => {
             let mut metrics = super::read::ProjectionMetrics::default();
             let counts =
@@ -2453,12 +2589,7 @@ async fn read_projection(
                     .fetch_all(&mut *transaction)
                     .await?;
             for row in counts {
-                let status: String = row.try_get("status")?;
-                let status: neha::record::RunStatus =
-                    serde_json::from_value(serde_json::Value::String(status))
-                        .map_err(|_| corrupt("projected Run status is invalid"))?;
-                let count = u64::try_from(row.try_get::<i64, _>("count")?)
-                    .map_err(|_| corrupt("projected Run count is negative"))?;
+                let (status, count) = row.run_status_count()?;
                 match status {
                     neha::record::RunStatus::Queued => metrics.queued = count,
                     neha::record::RunStatus::Running => metrics.running = count,

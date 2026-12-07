@@ -190,6 +190,37 @@ fn event(kind: EventKind, acting: Id, data: serde_json::Value) -> Event {
     }
 }
 
+#[test]
+fn push_requests_skip_batches_that_cannot_notify() {
+    let empty = push_request(&[event(
+        EventKind::RunStep,
+        Id::new(),
+        serde_json::json!({"run": Id::new(), "step": 1, "tool_calls": 0}),
+    )]);
+    assert!(empty.runs.is_empty() && empty.messages.is_empty() && empty.bots.is_empty());
+
+    let chat = Id::new();
+    let message = Id::new();
+    let ordinary = push_request(&[event(
+        EventKind::MessageAdded,
+        Id::new(),
+        serde_json::json!({"message": message, "chat": chat, "text": "ordinary"}),
+    )]);
+    assert!(ordinary.runs.is_empty() && ordinary.messages.is_empty() && ordinary.bots.is_empty());
+
+    let user = Id::new();
+    let bot = Id::new();
+    let mut mentioned = event(
+        EventKind::MessageAdded,
+        user,
+        serde_json::json!({"message": message, "chat": chat, "text": "@user", "mentions": [user]}),
+    );
+    mentioned.author = Author::Bot(bot);
+    let request = push_request(&[mentioned]);
+    assert_eq!(request.messages, vec![message]);
+    assert_eq!(request.bots, vec![bot]);
+}
+
 #[tokio::test]
 async fn mute_scopes_cover_the_space_group_or_bot_without_changing_state() {
     use neha::record::NotificationScope::{Bot, Group, Space};

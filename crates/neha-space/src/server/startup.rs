@@ -1748,8 +1748,8 @@ async fn metrics(
 
     let instruments = crate::metrics::install();
     instruments.scrape();
-    let (queued, running, waiting) = match server.store.reader().projection_metrics().await {
-        Ok(metrics) => (metrics.queued, metrics.running, metrics.waiting),
+    let (queued, running, waiting) = match server.store.reader().run_status_counts().await {
+        Ok(counts) => (counts.queued, counts.running, counts.waiting),
         Err(_) => {
             instruments.store_error("metrics");
             (0, 0, 0)
@@ -2486,6 +2486,12 @@ mod projected_store_tests {
             axum::http::header::AUTHORIZATION,
             axum::http::HeaderValue::from_static("Bearer projection-metrics-token"),
         );
+        // `/metrics` reads only Run status counts; it must not depend on the
+        // diagnostics-only Approval and recent-Run queries.
+        sqlx::query("ALTER TABLE proj_approvals RENAME TO proj_approvals_saved")
+            .execute(&pool)
+            .await
+            .unwrap();
         let response = metrics(State(server.clone()), axum::http::Method::GET, headers).await;
         assert_eq!(response.status(), axum::http::StatusCode::OK);
         let body = axum::body::to_bytes(response.into_body(), usize::MAX)
@@ -2503,6 +2509,10 @@ mod projected_store_tests {
         assert_eq!(gauge("neha_runs_queued"), 2);
         assert_eq!(gauge("neha_runs_running"), 2);
         assert_eq!(gauge("neha_runs_waiting"), 2);
+        sqlx::query("ALTER TABLE proj_approvals_saved RENAME TO proj_approvals")
+            .execute(&pool)
+            .await
+            .unwrap();
 
         let account = crate::identity::Account {
             id: Id::new(),

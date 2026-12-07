@@ -562,40 +562,46 @@ impl Push {
             return Vec::new();
         }
         let request = push_request(events);
-        let runs_before = {
+        let mut projections = PushNotifications::default();
+        if !request.runs.is_empty() || !request.messages.is_empty() || !request.bots.is_empty() {
+            let runs_before = {
+                let Ok(state) = server.state.read() else {
+                    return Vec::new();
+                };
+                request
+                    .runs
+                    .iter()
+                    .filter(|run| state.runs.contains_key(run))
+                    .copied()
+                    .collect::<HashSet<_>>()
+            };
+            projections = match server.store.reader().push_notifications(request).await {
+                Ok(projections) => projections,
+                Err(_) => {
+                    crate::metrics::install().store_error("push_notifications");
+                    tracing::warn!(
+                        target: "neha::push",
+                        event = "push.disabled_batch",
+                        reason = "projection_read_failed",
+                        error_kind = "database",
+                        "a notification batch was not sent because its projection read failed"
+                    );
+                    return Vec::new();
+                }
+            };
             let Ok(state) = server.state.read() else {
                 return Vec::new();
             };
-            request
+            // A Run present before SQL but absent afterwards was deleted in the
+            // read window. A Run absent at both observations is historical/evicted
+            // state and keeps its projected route.
+            projections
                 .runs
-                .iter()
-                .filter(|run| state.runs.contains_key(run))
-                .copied()
-                .collect::<HashSet<_>>()
-        };
-        let mut projections = match server.store.reader().push_notifications(request).await {
-            Ok(projections) => projections,
-            Err(_) => {
-                crate::metrics::install().store_error("push_notifications");
-                tracing::warn!(
-                    target: "neha::push",
-                    event = "push.disabled_batch",
-                    reason = "projection_read_failed",
-                    error_kind = "database",
-                    "a notification batch was not sent because its projection read failed"
-                );
-                return Vec::new();
-            }
-        };
+                .retain(|run, _| !runs_before.contains(run) || state.runs.contains_key(run));
+        }
         let Ok(state) = server.state.read() else {
             return Vec::new();
         };
-        // A Run present before SQL but absent afterwards was deleted in the
-        // read window. A Run absent at both observations is historical/evicted
-        // state and keeps its projected route.
-        projections
-            .runs
-            .retain(|run, _| !runs_before.contains(run) || state.runs.contains_key(run));
         let mut notices = events
             .iter()
             .flat_map(|event| event_notices(event, &state, &projections))
@@ -1187,7 +1193,8 @@ fn event_notices(event: &Event, state: &State, projections: &PushNotifications) 
 }
 
 /// Collects every projection identifier one batch can name. The backend adds
-/// each Run's source/reply Message and Bot, so this stays constant-query work.
+/// each Run's source/reply/replied Message and Bot, so this stays
+/// constant-query work.
 fn push_request(events: &[Event]) -> PushNotificationRequest {
     let mut runs = HashSet::new();
     let mut messages = HashSet::new();
@@ -1222,6 +1229,9 @@ fn push_request(events: &[Event]) -> PushNotificationRequest {
             }
             EventKind::MessageAdded => {
                 if let Ok(data) = serde_json::from_value::<MessageAdded>(event.data.clone()) {
+                    if data.mentions.is_empty() {
+                        continue;
+                    }
                     messages.insert(data.message);
                     if let Author::Bot(bot) = event.author {
                         bots.insert(bot);
@@ -1265,6 +1275,7 @@ fn projections_from_state(state: &State) -> PushNotifications {
                 bot: run.bot,
                 acting: run.acting,
                 message: run.message,
+                source_reply_to: source.and_then(|message| message.reply_to),
                 origin: run.origin,
                 quiet: run.quiet,
                 subagent: run.subagent,
