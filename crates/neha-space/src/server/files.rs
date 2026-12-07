@@ -211,11 +211,15 @@ async fn bot_bearer(
         )
     })?;
     let token = {
-        let mut state = server
+        let state = server
             .state
             .lock()
             .map_err(|_| ApiError::internal("state lock"))?;
-        state.bot_token(token).ok_or_else(|| {
+        let mut runtime = server
+            .runtime
+            .lock()
+            .map_err(|_| ApiError::internal("runtime state lock"))?;
+        runtime.bot_token(&state, token).ok_or_else(|| {
             ApiError::new(
                 StatusCode::UNAUTHORIZED,
                 ErrorCode::Unauthorized,
@@ -289,6 +293,7 @@ pub(super) async fn bot_message(
             commands::HandoffDeps {
                 store: &server.store,
                 state: &server.state,
+                runtime: &server.runtime,
                 groups: &server.groups,
                 runs: &server.runs,
             },
@@ -319,6 +324,7 @@ pub(super) async fn bot_message(
         commands::bot_message(
             &server.store,
             &server.state,
+            &server.runtime,
             &token,
             chat,
             request.text,
@@ -387,13 +393,7 @@ pub(super) async fn bot_file_upload(
         let _admit = server.runs.admit(token.bot).await;
         let upload_lock = server.upload_lock(token.chat);
         let _upload = upload_lock.lock().await;
-        {
-            let state = server
-                .state
-                .lock()
-                .map_err(|_| ApiError::internal("state lock"))?;
-            commands::ensure_bot_token_live(&state, &token)?;
-        }
+        commands::ensure_bot_token_live(&server.state, &server.runtime, &token)?;
         commands::record_prepared_file(
             &server.store,
             &server.state,

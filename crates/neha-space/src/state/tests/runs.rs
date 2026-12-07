@@ -1699,11 +1699,17 @@ fn a_run_that_stands_aside_waits_and_resumes_from_the_record() {
     assert!(state.runs[&run].waiting.is_none());
     assert!(state.is_recovering(&state.runs[&run]));
     assert!(state.is_handoff_resume(run));
+    let mut runtime = crate::state::runtime::RuntimeEphemeralState::default();
     assert_eq!(
-        state.take_resume_note(run),
+        runtime.take_resume_note(&state, run),
         Some(AFTER_CONTROL_NOTE.to_owned())
     );
-    assert_eq!(state.take_resume_note(run), None, "the note is read once");
+    assert_eq!(
+        runtime.take_resume_note(&state, run),
+        None,
+        "the note is read once per process"
+    );
+    assert_eq!(state.resume_note(run), Some(AFTER_CONTROL_NOTE));
     assert_eq!(
         chat_projection(&state, chat),
         (ChatStatus::Working, Some(run))
@@ -1788,8 +1794,11 @@ fn a_run_that_stands_aside_waits_and_resumes_from_the_record() {
         ))
         .unwrap();
     assert!(state.runs[&run].waiting.is_none());
+    // The committed RunResumed replaces the Hot note, so this process may
+    // consume the new sentence once.
+    runtime.consumed_resume_notes.clear();
     assert_eq!(
-        state.take_resume_note(run),
+        runtime.take_resume_note(&state, run),
         Some(TAKEOVER_DECLINED_NOTE.to_owned())
     );
 
@@ -2470,107 +2479,6 @@ fn a_quiet_watcher_run_never_enters_chat_state_or_failure_count() {
     assert_eq!(state.chats[&chat].status, ChatStatus::Idle);
     assert_eq!(state.standing_work[&work].failures, 0);
     assert!(!state.standing_firings.contains_key(&work));
-}
-
-#[test]
-fn a_run_token_lapses_only_after_an_hour_of_silence() {
-    let mut state = State::default();
-    let binding = BotToken {
-        subagent: None,
-        bot: Id::new(),
-        chat: Id::new(),
-        run: Id::new(),
-        acting: Id::new(),
-        expires: std::time::Instant::now() + std::time::Duration::from_secs(120),
-    };
-    let token = state.issue_bot_token(binding.clone());
-
-    // A use keeps the token: the deadline moves an hour past it, so a
-    // shell that reaches the Space at intervals under an hour never holds
-    // a dead one. The bound is sampled around the call, so a descheduled
-    // test still asserts the same deadline.
-    let before = state.bot_tokens[&token].expires;
-    let earliest = std::time::Instant::now();
-    let used = state.bot_token(&token).expect("the token is valid");
-    let latest = std::time::Instant::now();
-    assert_eq!(
-        (used.bot, used.chat, used.run, used.acting),
-        (binding.bot, binding.chat, binding.run, binding.acting),
-        "the use answers the binding the run was issued"
-    );
-    let after = state.bot_tokens[&token].expires;
-    assert!(after > before, "a token in use is extended");
-    assert_eq!(used.expires, after, "the answer carries the new deadline");
-    assert!(
-        earliest + BOT_TOKEN_TTL <= after && after <= latest + BOT_TOKEN_TTL,
-        "the deadline is an hour past the use"
-    );
-
-    // A token nobody used for an hour is gone, binding and all.
-    state.bot_tokens.get_mut(&token).unwrap().expires = std::time::Instant::now();
-    assert!(state.bot_token(&token).is_none());
-    assert!(!state.bot_tokens.contains_key(&token));
-    assert!(state.bot_token("unknown").is_none());
-}
-
-#[test]
-fn a_token_is_never_issued_for_an_ended_run() {
-    let owner = Id::new();
-    let mut state = State::default();
-    a_user(&mut state, owner, 1);
-    let bot = a_bot(&mut state, owner, 2);
-    let chat = Id::new();
-    state
-        .apply(&event(
-            EventKind::ChatCreated,
-            Author::User(owner),
-            serde_json::json!({"chat": chat, "owner": owner, "bot": bot}),
-            3,
-        ))
-        .unwrap();
-    let run = Id::new();
-    state
-        .apply(&acted_event(
-            EventKind::RunQueued,
-            Author::Bot(bot),
-            owner,
-            serde_json::json!({
-                "run": run,
-                "chat": chat,
-                "bot": bot,
-                "command": Id::new(),
-                "message": Id::new(),
-            }),
-            4,
-        ))
-        .unwrap();
-    let binding = || BotToken {
-        subagent: None,
-        bot,
-        chat,
-        run,
-        acting: owner,
-        expires: std::time::Instant::now() + BOT_TOKEN_TTL,
-    };
-
-    // A run that is still queued receives one.
-    let token = state.issue_run_token(binding()).expect("a queued run");
-    assert!(state.bot_tokens.contains_key(&token));
-
-    // A run the User stopped receives none, and no entry outlives it.
-    state
-        .apply(&event(
-            EventKind::RunFinished,
-            Author::Bot(bot),
-            serde_json::json!({"run": run, "status": "cancelled"}),
-            5,
-        ))
-        .unwrap();
-    assert!(state.issue_run_token(binding()).is_none());
-    assert!(
-        state.bot_tokens.is_empty(),
-        "a stopped run leaves no credential behind"
-    );
 }
 
 #[test]

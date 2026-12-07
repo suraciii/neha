@@ -131,7 +131,12 @@ pub(super) async fn computer_add(
         path_style: Default::default(),
         sandboxed: None,
     };
-    let result = json!(viewed_computer(&added, context.links, context.worker));
+    let result = json!(viewed_computer(
+        &added,
+        context.runtime,
+        context.links,
+        context.worker
+    ));
     let appended = match append(
         context.store,
         context.state,
@@ -215,6 +220,7 @@ async fn approve_pairing(
 /// Returns the Computers a User owns, in creation order.
 pub(super) fn list_computers(
     state: &State,
+    runtime: &crate::state::SharedRuntime,
     links: &ComputerLinks,
     worker: Option<&WorkerRuntime>,
     owner: Id,
@@ -224,7 +230,7 @@ pub(super) fn list_computers(
         .iter()
         .filter_map(|computer| state.computers.get(computer))
         .filter(|computer| computer.owner == owner)
-        .map(|computer| viewed_computer(computer, links, worker))
+        .map(|computer| viewed_computer(computer, runtime, links, worker))
         .collect();
     serde_json::to_value(computers).map_err(json_error)
 }
@@ -506,7 +512,12 @@ pub(super) async fn computer_create(
     check_desktop_quota(context, account)?;
     let view = new_hosted(context, account, name, arguments.sharing, false)?;
     let workspace = std::path::PathBuf::from(&view.workspace);
-    let result = json!(viewed_computer(&view, context.links, context.worker));
+    let result = json!(viewed_computer(
+        &view,
+        context.runtime,
+        context.links,
+        context.worker
+    ));
     let draft = computer_created(account.id, &view);
     let appended = match append(
         context.store,
@@ -534,6 +545,9 @@ pub(super) async fn computer_create(
         return replay_owned_computer(context.store, command_id, &fingerprint, account)
             .await?
             .ok_or_else(|| ApiError::not_found("no such Computer"));
+    }
+    if let Ok(mut runtime) = context.runtime.lock() {
+        runtime.insert_hosted_workspace(view.id, workspace);
     }
 
     Ok(Outcome {
@@ -600,7 +614,12 @@ pub(super) async fn computer_update(
     };
     let mut updated = current.clone();
     updated.sharing = arguments.sharing;
-    let result = json!(viewed_computer(&updated, context.links, context.worker));
+    let result = json!(viewed_computer(
+        &updated,
+        context.runtime,
+        context.links,
+        context.worker
+    ));
     let draft = EventDraft::new(
         EventKind::ComputerUpdated,
         Author::User(account.id),
@@ -678,7 +697,12 @@ pub(super) async fn computer_rename(
     };
     let mut updated = current.clone();
     updated.name = name.clone();
-    let result = json!(viewed_computer(&updated, context.links, context.worker));
+    let result = json!(viewed_computer(
+        &updated,
+        context.runtime,
+        context.links,
+        context.worker
+    ));
     let draft = EventDraft::new(
         EventKind::ComputerRenamed,
         Author::User(account.id),
@@ -743,10 +767,14 @@ pub(super) async fn computer_reset(
         return reset_replayed(record, account, computer);
     }
     let (workspace, bots) = {
-        let mut state = context
+        let state = context
             .state
             .lock()
             .map_err(|_| ApiError::internal("state lock"))?;
+        let mut runtime = context
+            .runtime
+            .lock()
+            .map_err(|_| ApiError::internal("runtime state lock"))?;
         let view = state
             .computers
             .get(&computer)
@@ -759,7 +787,7 @@ pub(super) async fn computer_reset(
                 "only a Hosted Computer can be reset; a Local Computer belongs to its machine",
             ));
         }
-        if state.is_resetting(computer) {
+        if runtime.is_resetting(computer) {
             return Err(ApiError::conflict("this Computer is already being reset"));
         }
         // A started run stays on the Computer it started on, even after its
@@ -789,11 +817,12 @@ pub(super) async fn computer_reset(
             .collect();
         // From here the pump must not start a run on this Computer: the clear
         // would race the run's first write. The mark is dropped before return.
-        state.begin_reset(computer);
         // The runtime and the reset both derive the folder from the Computer,
         // not from a recorded path a stale or edited record could redirect at
         // the Space's own data.
-        let workspace = if context.worker.is_some() {
+        let workspace = if let Some(workspace) = runtime.hosted_workspace(computer) {
+            workspace.clone()
+        } else if context.worker.is_some() {
             PathBuf::from(crate::workers::workspace_path(
                 context.auth_mode.space_id(),
                 computer,
@@ -804,6 +833,7 @@ pub(super) async fn computer_reset(
                 .ok_or_else(|| ApiError::internal("this Space has no local sandbox root"))?
                 .workspace_dir(computer)
         };
+        runtime.begin_reset(computer);
         (workspace, bots)
     };
     let claimed = context.store.claim_command(command_id, &fingerprint).await;
@@ -1287,7 +1317,12 @@ pub(super) async fn computer_revoke(
 
     Ok(Outcome {
         committed: None,
-        result: json!(viewed_computer(&view, context.links, context.worker)),
+        result: json!(viewed_computer(
+            &view,
+            context.runtime,
+            context.links,
+            context.worker
+        )),
         queued: Vec::new(),
         events: Vec::new(),
     })
@@ -1337,7 +1372,12 @@ pub(super) async fn computer_wake(
 
     Ok(Outcome {
         committed: None,
-        result: json!({"computer": viewed_computer(&view, context.links, context.worker)}),
+        result: json!({"computer": viewed_computer(
+            &view,
+            context.runtime,
+            context.links,
+            context.worker
+        )}),
         queued: Vec::new(),
         events: Vec::new(),
     })
@@ -1402,7 +1442,12 @@ pub(super) async fn computer_stop(
 
     Ok(Outcome {
         committed: None,
-        result: json!({"computer": viewed_computer(&view, context.links, context.worker)}),
+        result: json!({"computer": viewed_computer(
+            &view,
+            context.runtime,
+            context.links,
+            context.worker
+        )}),
         queued: Vec::new(),
         events: Vec::new(),
     })
@@ -1453,7 +1498,7 @@ pub(super) fn computer_admin_inventory(
     let rows = computers
         .into_iter()
         .map(|computer| {
-            let viewed = viewed_computer(computer, context.links, context.worker);
+            let viewed = viewed_computer(computer, context.runtime, context.links, context.worker);
             let mut bots: Vec<&BotView> = state
                 .bots
                 .values()
@@ -1536,7 +1581,12 @@ pub(super) async fn computer_admin_stop(
 
     Ok(Outcome {
         committed: None,
-        result: json!({"computer": viewed_computer(&view, context.links, context.worker)}),
+        result: json!({"computer": viewed_computer(
+            &view,
+            context.runtime,
+            context.links,
+            context.worker
+        )}),
         queued: Vec::new(),
         events: Vec::new(),
     })
@@ -1607,7 +1657,7 @@ async fn computer_delete_with_space(
     {
         return Ok(outcome);
     }
-    let view = {
+    {
         let state = context
             .state
             .lock()
@@ -1615,7 +1665,6 @@ async fn computer_delete_with_space(
         let view = state
             .computers
             .get(&computer)
-            .cloned()
             .ok_or_else(|| ApiError::not_found("no such Computer"))?;
         if view.owner != account.id {
             return Err(ApiError::not_found("no such Computer"));
@@ -1635,18 +1684,36 @@ async fn computer_delete_with_space(
                 "move its Bots off the Desktop before deleting it",
             ));
         }
-        view
     };
     if let Some(worker) = context.worker {
         worker
-            .delete(computer, context.state)
+            .delete(computer, context.runtime)
             .await
             .map_err(|error| {
                 ApiError::unavailable(format!("the Desktop could not be deleted: {error}"))
             })?;
     }
+    let workspace = {
+        let runtime = context
+            .runtime
+            .lock()
+            .map_err(|_| ApiError::internal("runtime state lock"))?;
+        if let Some(workspace) = runtime.hosted_workspace(computer) {
+            workspace.clone()
+        } else if context.worker.is_some() {
+            PathBuf::from(crate::workers::workspace_path(
+                context.auth_mode.space_id(),
+                computer,
+            ))
+        } else {
+            context
+                .local
+                .ok_or_else(|| ApiError::internal("this Space has no local sandbox root"))?
+                .workspace_dir(computer)
+        }
+    };
     if context.worker.is_none() && remove_workspace_first {
-        remove_computer_workspace(&view.workspace).map_err(|error| {
+        remove_computer_workspace(&workspace).map_err(|error| {
             ApiError::internal(format!(
                 "the departed Member's Computer Workspace could not be removed: {error}"
             ))
@@ -1671,11 +1738,14 @@ async fn computer_delete_with_space(
     if appended.existing {
         return recorded_outcome(context.store, command_id).await;
     }
+    if let Ok(mut runtime) = context.runtime.lock() {
+        runtime.remove_hosted_workspace(computer);
+    }
     // The worker is gone and the record no longer names the Desktop, so its
     // Workspace is a leftover. A failure to remove it leaves a directory but
     // must not undo the deletion.
     if context.worker.is_none() && !remove_workspace_first {
-        let _ = remove_computer_workspace(&view.workspace);
+        let _ = remove_computer_workspace(&workspace);
     }
 
     Ok(Outcome {
@@ -1686,7 +1756,7 @@ async fn computer_delete_with_space(
     })
 }
 
-fn remove_computer_workspace(path: &str) -> std::io::Result<()> {
+fn remove_computer_workspace(path: &Path) -> std::io::Result<()> {
     match std::fs::remove_dir_all(path) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -1696,11 +1766,11 @@ fn remove_computer_workspace(path: &str) -> std::io::Result<()> {
 
 /// Drops the in-memory reset mark after a command's effect finished or failed.
 fn end_reset(context: &CommandContext<'_>, computer: Id) -> Result<(), ApiError> {
-    let mut state = context
-        .state
+    let mut runtime = context
+        .runtime
         .lock()
-        .map_err(|_| ApiError::internal("state lock"))?;
-    state.end_reset(computer);
+        .map_err(|_| ApiError::internal("runtime state lock"))?;
+    runtime.end_reset(computer);
 
     Ok(())
 }
@@ -1753,12 +1823,13 @@ fn clear_workspace(path: &std::path::Path) -> std::io::Result<()> {
 /// who does not own the Computer learns that it runs there, not the path.
 pub(super) fn viewed_computer_for(
     computer: &ComputerView,
+    runtime: &crate::state::SharedRuntime,
     links: &ComputerLinks,
     worker: Option<&WorkerRuntime>,
     owner: Id,
     viewer: Id,
 ) -> ComputerView {
-    let mut view = viewed_computer(computer, links, worker);
+    let mut view = viewed_computer(computer, runtime, links, worker);
     if viewer != owner {
         view.workspace = String::new();
     }
@@ -1776,10 +1847,22 @@ pub(super) fn viewed_computer_for(
 /// runs inside the Space and is always online.
 pub(super) fn viewed_computer(
     computer: &ComputerView,
+    runtime: &crate::state::SharedRuntime,
     links: &ComputerLinks,
     worker: Option<&WorkerRuntime>,
 ) -> ComputerView {
     let mut computer = computer.clone();
+    if computer.kind == "hosted"
+        && let Some(workspace) = runtime
+            .lock()
+            .ok()
+            .and_then(|runtime| runtime.hosted_workspace(computer.id).cloned())
+    {
+        // N-1 and older records may name an absolute Hosted path. Hot keeps
+        // that recorded value for replay compatibility, but this process's
+        // derived root is the only path commands and clients may use.
+        computer.workspace = workspace.to_string_lossy().into_owned();
+    }
     // A process-local Hosted Computer is online whenever the Space is; a
     // worker-backed one is online only while its channel is up.
     let remote = computer.kind == "local" || (computer.kind == "hosted" && links.hosted_workers());
@@ -1858,4 +1941,45 @@ async fn replay_owned_computer(
     }
 
     Ok(Some(existing_outcome(store, command_id, record).await?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn computer(kind: &str, workspace: &str) -> ComputerView {
+        serde_json::from_value(json!({
+            "id": Id::new(),
+            "owner": Id::new(),
+            "kind": kind,
+            "online": false,
+            "workspace": workspace,
+            "name": "Test",
+            "sharing": "shared",
+            "space": false,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn hosted_views_use_the_runtime_root_while_local_views_keep_the_recorded_path() {
+        let hosted = computer("hosted", "/old/snapshot/workspace");
+        let local = computer("local", "/machine/workspace");
+        let runtime = crate::state::SharedRuntime::default();
+        runtime
+            .lock()
+            .unwrap()
+            .insert_hosted_workspace(hosted.id, PathBuf::from("/current/workspace"));
+        let links = ComputerLinks::default();
+
+        assert_eq!(
+            viewed_computer(&hosted, &runtime, &links, None).workspace,
+            "/current/workspace"
+        );
+        assert_eq!(
+            viewed_computer(&local, &runtime, &links, None).workspace,
+            "/machine/workspace"
+        );
+    }
 }

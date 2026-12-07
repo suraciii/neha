@@ -164,22 +164,6 @@ where
 }
 
 impl State {
-    /// Returns whether a Hosted Computer's Workspace is being reset.
-    #[must_use]
-    pub fn is_resetting(&self, computer: Id) -> bool {
-        self.resetting_computers.contains(&computer)
-    }
-
-    /// Marks a Hosted Computer's Workspace as being reset.
-    pub fn begin_reset(&mut self, computer: Id) {
-        self.resetting_computers.insert(computer);
-    }
-
-    /// Clears the reset mark once the Workspace is ready again.
-    pub fn end_reset(&mut self, computer: Id) {
-        self.resetting_computers.remove(&computer);
-    }
-
     /// Returns the Space's Desktop quotas, or the deployment defaults.
     #[must_use]
     pub fn desktop_limits(&self, defaults: (u32, u32)) -> (u32, u32) {

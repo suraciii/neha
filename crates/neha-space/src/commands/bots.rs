@@ -235,7 +235,7 @@ pub(super) async fn bot_create(
             })?;
             (
                 view.id,
-                viewed_computer(&view, context.links, context.worker),
+                viewed_computer(&view, context.runtime, context.links, context.worker),
                 None,
                 None,
             )
@@ -245,7 +245,7 @@ pub(super) async fn bot_create(
             let workspace = local_workspace_rollback(context, true, &view.workspace);
             (
                 view.id,
-                viewed_computer(&view, context.links, context.worker),
+                viewed_computer(&view, context.runtime, context.links, context.worker),
                 Some(draft),
                 workspace,
             )
@@ -273,7 +273,7 @@ pub(super) async fn bot_create(
             };
             (
                 computer,
-                viewed_computer(&view, context.links, context.worker),
+                viewed_computer(&view, context.runtime, context.links, context.worker),
                 None,
                 None,
             )
@@ -283,7 +283,7 @@ pub(super) async fn bot_create(
             let workspace = local_workspace_rollback(context, draft.is_some(), &view.workspace);
             (
                 view.id,
-                viewed_computer(&view, context.links, context.worker),
+                viewed_computer(&view, context.runtime, context.links, context.worker),
                 draft,
                 workspace,
             )
@@ -357,6 +357,12 @@ pub(super) async fn bot_create(
         return replay_owned_bot_create(context.store, command_id, &fingerprint, account)
             .await?
             .ok_or_else(|| ApiError::internal("the recorded Bot create vanished"));
+    }
+    if computer_view.kind == "hosted"
+        && let Ok(mut runtime) = context.runtime.lock()
+    {
+        runtime
+            .insert_hosted_workspace(computer, std::path::PathBuf::from(&computer_view.workspace));
     }
 
     Ok(Outcome {
@@ -455,7 +461,7 @@ pub async fn ensure_primary_bot(
             "picture": picture,
             "usage": crate::state::BotUsage::default(),
         },
-        "computer": viewed_computer(&computer, context.links, context.worker),
+        "computer": viewed_computer(&computer, context.runtime, context.links, context.worker),
         "chat": {"id": chat, "owner": account.id, "bot": bot},
         "primary_bot": bot,
         "user": account.id,
@@ -489,6 +495,11 @@ pub async fn ensure_primary_bot(
             let _ = std::fs::remove_dir_all(workspace);
         }
         return Ok(None);
+    }
+    if computer.kind == "hosted"
+        && let Ok(mut runtime) = context.runtime.lock()
+    {
+        runtime.insert_hosted_workspace(computer.id, std::path::PathBuf::from(&computer.workspace));
     }
 
     Ok(Some(Outcome {
@@ -673,8 +684,8 @@ pub(super) async fn bot_move(
     moved.computer = computer;
     let result = json!({
         "bot": moved,
-        "from": viewed_computer(&from_view, context.links, context.worker),
-        "to": viewed_computer(&to_view, context.links, context.worker),
+        "from": viewed_computer(&from_view, context.runtime, context.links, context.worker),
+        "to": viewed_computer(&to_view, context.runtime, context.links, context.worker),
     });
     let draft = EventDraft::new(
         EventKind::BotMoved,
@@ -1704,6 +1715,7 @@ pub(super) fn bot_show(
             )?,
             "computer": viewed_computer_for(
                 computer,
+                context.runtime,
                 context.links,
                 context.worker,
                 bot.owner,

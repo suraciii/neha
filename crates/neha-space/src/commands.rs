@@ -57,7 +57,9 @@ pub(crate) use crate::runs::memory_pause;
 
 use crate::secrets::Secrets;
 use crate::server::{ApiError, PairingAttempts};
-use crate::state::{BotView, ComputerView, ModelView, ProviderView, RuleView, RunStatus, State};
+use crate::state::{
+    BotView, ComputerView, ModelView, ProviderView, RuleView, RunStatus, SharedRuntime, State,
+};
 use crate::store::{CommandRecord, ProjectedStore, Store};
 use crate::workers::WorkerRuntime;
 
@@ -338,6 +340,8 @@ pub struct CommandContext<'a> {
     pub store: &'a ProjectedStore,
     /// The in-process projection.
     pub state: &'a Mutex<State>,
+    /// Process-local state shared by this Space's commands and Run pumps.
+    pub(crate) runtime: &'a SharedRuntime,
     /// The configuration values this running Space uses.
     pub config: &'a SpaceConfig,
     /// The path root for a process-local sandbox; absent for Worker-backed Spaces.
@@ -618,7 +622,13 @@ pub async fn execute(
             computer_add(context, account, command_id, fingerprint, code).await
         }
         CommandCall::ComputerList => read(context.state, |state| {
-            list_computers(state, context.links, context.worker, account.id)
+            list_computers(
+                state,
+                context.runtime,
+                context.links,
+                context.worker,
+                account.id,
+            )
         }),
         CommandCall::ComputerCreate(arguments) => {
             computer_create(context, account, command_id, fingerprint, arguments).await
@@ -1516,17 +1526,15 @@ fn can_use_bot_or_not_found(
 }
 
 pub(crate) fn ensure_bot_token_live(
-    state: &State,
+    state: &Mutex<State>,
+    runtime: &SharedRuntime,
     token: &crate::state::BotToken,
 ) -> Result<(), ApiError> {
-    let live = state.bot_tokens.values().any(|live| {
-        live.run == token.run
-            && live.bot == token.bot
-            && live.chat == token.chat
-            && live.acting == token.acting
-            && live.expires > std::time::Instant::now()
-    });
-    if live {
+    let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+    let runtime = runtime
+        .lock()
+        .map_err(|_| ApiError::internal("runtime state lock"))?;
+    if runtime.token_is_live(&state, token) {
         Ok(())
     } else {
         Err(ApiError::forbidden(
@@ -1749,9 +1757,10 @@ fn check_page_replay(result: &Value, token: &crate::state::BotToken) -> Result<(
 ///
 /// The Message names the Run whose token posted it, so a client can show the
 /// File with that Run's work.
-pub async fn bot_message(
+pub(crate) async fn bot_message(
     store: &ProjectedStore,
     state: &Mutex<State>,
+    runtime: &SharedRuntime,
     token: &crate::state::BotToken,
     chat: Id,
     text: String,
@@ -1762,10 +1771,7 @@ pub async fn bot_message(
             "a Bot's run token is bound to its own Chat",
         ));
     }
-    {
-        let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
-        ensure_bot_token_live(&state, token)?;
-    }
+    ensure_bot_token_live(state, runtime, token)?;
     let Some(file) = file else {
         return Err(ApiError::invalid_argument(
             "a Bot's run token may send only a File Message",

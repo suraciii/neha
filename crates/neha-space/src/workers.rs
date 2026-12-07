@@ -19,6 +19,7 @@ use serde_json::json;
 
 use crate::diagnostics::scrub_error;
 use crate::server::SpaceServer;
+use crate::state::SharedRuntime;
 
 /// Returns the Supervisor's base URL when the deployment named a usable one.
 fn supervisor_url_from_env() -> Option<String> {
@@ -896,17 +897,13 @@ impl WorkerRuntime {
 
     /// Removes a Desktop's worker. A worker the Supervisor no longer has is
     /// already in the state the caller asked for.
-    pub async fn delete(
-        &self,
-        computer: Id,
-        state: &Mutex<crate::state::State>,
-    ) -> Result<(), String> {
+    pub(crate) async fn delete(&self, computer: Id, runtime: &SharedRuntime) -> Result<(), String> {
         let result = self.client.delete(computer, self.epoch()).await;
         if result.is_ok() {
             self.forget_resets(computer);
             self.reconciled(computer);
-            if let Ok(mut state) = state.lock() {
-                state.end_reset(computer);
+            if let Ok(mut runtime) = runtime.lock() {
+                runtime.end_reset(computer);
             }
             if let Ok(mut phases) = self.phases.lock() {
                 phases.remove(&computer);
@@ -1042,8 +1039,8 @@ impl WorkerRuntime {
         if !self.is_current_reset(computer, tracking.op_id) {
             return;
         }
-        if let Ok(mut state) = server.state.lock() {
-            state.end_reset(computer);
+        if let Ok(mut runtime) = server.runtime.lock() {
+            runtime.end_reset(computer);
         }
         self.forget_reset(computer, tracking.op_id);
         server.runs.wake_all_deps(&server.run_deps());
@@ -1152,9 +1149,9 @@ pub fn spawn(server: Arc<SpaceServer>, runtime: Arc<WorkerRuntime>) -> tokio::ta
         }
         while !server.is_closed() {
             let mut resetting: Vec<Id> = server
-                .state
+                .runtime
                 .lock()
-                .map(|state| state.resetting_computers.iter().copied().collect())
+                .map(|runtime| runtime.resetting_computers.iter().copied().collect())
                 .unwrap_or_default();
             resetting.extend(runtime.tracked_reset_computers());
             resetting.sort_unstable();
@@ -1300,6 +1297,9 @@ fn snapshot(server: &SpaceServer) -> (Vec<(Id, String)>, HashSet<Id>) {
     let Ok(state) = server.state.lock() else {
         return (Vec::new(), HashSet::new());
     };
+    let Ok(runtime) = server.runtime.lock() else {
+        return (Vec::new(), HashSet::new());
+    };
     let computers = state
         .computers
         .values()
@@ -1307,7 +1307,10 @@ fn snapshot(server: &SpaceServer) -> (Vec<(Id, String)>, HashSet<Id>) {
         .map(|computer| {
             (
                 computer.id,
-                workspace_path(server.auth_mode.space_id(), computer.id),
+                runtime
+                    .hosted_workspace(computer.id)
+                    .map(|workspace| workspace.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| workspace_path(server.auth_mode.space_id(), computer.id)),
             )
         })
         .collect();
@@ -1447,6 +1450,7 @@ mod tests {
         WorkerRuntime, active_computers, build_http_client, stop_space_workers, workspace_path,
     };
     use crate::screens::Screens;
+    use crate::state::SharedRuntime;
     use crate::state::State;
 
     #[tokio::test]
@@ -2264,9 +2268,9 @@ mod tests {
                 foreground: false,
             },
         );
-        let state = std::sync::Mutex::new(crate::state::State::default());
+        let process = SharedRuntime::default();
 
-        assert!(runtime.delete(computer, &state).await.is_err());
+        assert!(runtime.delete(computer, &process).await.is_err());
         assert!(runtime.resets.lock().unwrap().contains_key(&op_id));
     }
 
@@ -2302,13 +2306,13 @@ mod tests {
                 foreground: false,
             },
         );
-        let state = std::sync::Mutex::new(crate::state::State::default());
-        state.lock().unwrap().begin_reset(computer);
+        let process = SharedRuntime::default();
+        process.lock().unwrap().begin_reset(computer);
 
-        runtime.delete(computer, &state).await.unwrap();
+        runtime.delete(computer, &process).await.unwrap();
 
         assert!(runtime.resets.lock().unwrap().is_empty());
-        assert!(!state.lock().unwrap().is_resetting(computer));
+        assert!(!process.lock().unwrap().is_resetting(computer));
     }
 
     #[tokio::test]

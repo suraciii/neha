@@ -581,11 +581,6 @@ fn a_seeded_two_hundred_event_batch_materializes_to_the_direct_state() {
     for event in &events {
         direct.apply(event).unwrap();
     }
-    assert_eq!(direct.url, base.url, "the reducer wrote State::url");
-    assert_eq!(
-        direct.resetting_computers, base.resetting_computers,
-        "the reducer wrote State::resetting_computers"
-    );
     assert_state_eq_ignoring_ephemeral(&direct, &generator);
     let wakeup = WakeupState::from_state(&base).unwrap();
     let plan = CommitPlan::build(&base, seq(3), events, &wakeup, Timestamp::UNIX_EPOCH).unwrap();
@@ -1191,7 +1186,7 @@ fn delta_test_registry_covers_every_event_kind() {
 
 #[test]
 fn state_delta_covers_every_non_ephemeral_state_field() {
-    const EPHEMERAL_STATE_FIELDS: &[&str] = &["url", "resetting_computers"];
+    const EPHEMERAL_STATE_FIELDS: &[&str] = &[];
 
     let state_source = include_str!("../../state.rs");
     let state_body = state_source

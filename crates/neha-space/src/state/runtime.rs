@@ -1,0 +1,388 @@
+//! Process-local state that must never enter the record projection.
+//!
+//! These values either belong to one process (the bound address and short-lived
+//! credentials), describe an in-flight side effect (a Workspace reset), or keep
+//! an at-most-once prompt marker for this process. The record remains the
+//! authority for everything that must survive a restart.
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use neha::id::Id;
+use neha::record::{Event, EventData, RunStatus};
+use rand::RngExt as _;
+
+use super::{BOT_TOKEN_TTL, BotToken, State};
+
+/// The runtime state shared by commands, Run pumps, and background workers.
+pub(crate) type SharedRuntime = Arc<Mutex<RuntimeEphemeralState>>;
+
+/// The Space values that are deliberately absent from `State` and snapshots.
+#[derive(Default)]
+pub(crate) struct RuntimeEphemeralState {
+    /// The address this Space answers at, once it is bound.
+    pub(crate) url: Option<String>,
+    /// Short-lived credentials a Bot's shell uses to reach this Space.
+    pub(crate) bot_tokens: HashMap<String, BotToken>,
+    /// Hosted Computers whose Workspaces are being reset.
+    pub(crate) resetting_computers: HashSet<Id>,
+    /// Runs whose Hot resume note this process already put in a Model prompt.
+    pub(crate) consumed_resume_notes: HashSet<Id>,
+    /// The authoritative Hosted Workspace roots for this process.
+    pub(crate) hosted_workspaces: HashMap<Id, PathBuf>,
+}
+
+impl RuntimeEphemeralState {
+    /// Returns a Hosted Computer's process-local Workspace root.
+    pub(crate) fn hosted_workspace(&self, computer: Id) -> Option<&PathBuf> {
+        self.hosted_workspaces.get(&computer)
+    }
+
+    /// Records the authoritative Workspace root for a Hosted Computer.
+    pub(crate) fn insert_hosted_workspace(&mut self, computer: Id, workspace: PathBuf) {
+        self.hosted_workspaces.insert(computer, workspace);
+    }
+
+    /// Forgets a Hosted Computer's process-local Workspace root.
+    pub(crate) fn remove_hosted_workspace(&mut self, computer: Id) {
+        self.hosted_workspaces.remove(&computer);
+    }
+
+    /// Returns whether a Hosted Computer's Workspace is being reset.
+    pub(crate) fn is_resetting(&self, computer: Id) -> bool {
+        self.resetting_computers.contains(&computer)
+    }
+
+    /// Marks a Hosted Computer's Workspace as being reset.
+    pub(crate) fn begin_reset(&mut self, computer: Id) {
+        self.resetting_computers.insert(computer);
+    }
+
+    /// Clears the reset mark once the Workspace is ready again.
+    pub(crate) fn end_reset(&mut self, computer: Id) {
+        self.resetting_computers.remove(&computer);
+    }
+
+    /// Issues a token bound to one Run and its Chat.
+    pub(crate) fn issue_bot_token(&mut self, binding: BotToken) -> String {
+        let mut bytes = [0_u8; 32];
+        rand::rng().fill(&mut bytes);
+        let token = URL_SAFE_NO_PAD.encode(bytes);
+        self.bot_tokens
+            .insert(token.clone(), BotToken { ..binding });
+        token
+    }
+
+    /// Issues a token only while the Hot projection still accepts its Run.
+    ///
+    /// The Hot check and the mint cannot be one atomic operation with a stop
+    /// commit: they own different locks. A stop that lands between them is still
+    /// safe because every token use repeats the Hot check before acting.
+    pub(crate) fn issue_run_token(&mut self, state: &State, binding: BotToken) -> Option<String> {
+        if !state.bots.contains_key(&binding.bot)
+            || !state.runs.get(&binding.run).is_some_and(|run| {
+                matches!(
+                    run.status,
+                    RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
+                ) && run.bot == binding.bot
+                    && run.chat == binding.chat
+                    && run.acting == binding.acting
+                    && run.subagent == binding.subagent
+            })
+        {
+            return None;
+        }
+        Some(self.issue_bot_token(binding))
+    }
+
+    /// Returns a token binding after checking its lifetime and Hot authority.
+    pub(crate) fn bot_token(&mut self, state: &State, token: &str) -> Option<BotToken> {
+        let now = Instant::now();
+        let expired = self
+            .bot_tokens
+            .get(token)
+            .is_none_or(|entry| entry.expires <= now);
+        if expired {
+            self.bot_tokens.remove(token);
+            return None;
+        }
+        if !self.token_is_live(state, &self.bot_tokens[token]) {
+            self.bot_tokens.remove(token);
+            return None;
+        }
+        let entry = self
+            .bot_tokens
+            .get_mut(token)
+            .expect("the token was just found");
+        entry.expires = now + BOT_TOKEN_TTL;
+        Some(entry.clone())
+    }
+
+    /// Returns whether a token still names an active Bot and Run in Hot state.
+    pub(crate) fn token_is_live(&self, state: &State, token: &BotToken) -> bool {
+        let live = self.bot_tokens.values().any(|live| {
+            live.bot == token.bot
+                && live.chat == token.chat
+                && live.run == token.run
+                && live.acting == token.acting
+                && live.subagent == token.subagent
+                && live.expires > Instant::now()
+        });
+        live && state.bots.contains_key(&token.bot)
+            && state.runs.get(&token.run).is_some_and(|run| {
+                matches!(
+                    run.status,
+                    RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
+                ) && run.bot == token.bot
+                    && run.chat == token.chat
+                    && run.acting == token.acting
+                    && run.subagent == token.subagent
+            })
+    }
+
+    /// Returns one Hot resume note once per process.
+    ///
+    /// The note stays in Hot state so a restart can rebuild it from the record.
+    /// If the process stops after consuming it but before recording a newer
+    /// event, the next process may read it again: this marker deliberately
+    /// provides at-most-once delivery only within one process.
+    pub(crate) fn take_resume_note(&mut self, state: &State, run: Id) -> Option<String> {
+        if self.consumed_resume_notes.contains(&run) {
+            return None;
+        }
+        let note = state.resume_notes.get(&run)?.clone();
+        self.consumed_resume_notes.insert(run);
+        Some(note)
+    }
+
+    /// Applies the process-local consequences of committed record events.
+    pub(crate) fn observe_events(&mut self, events: &[Event]) {
+        for event in events {
+            let Ok(data) = event.kind.decode(&event.data) else {
+                continue;
+            };
+            match data {
+                EventData::BotDeleted(data) => {
+                    self.bot_tokens.retain(|_, token| token.bot != data.bot);
+                }
+                EventData::RunFinished(data) => {
+                    self.bot_tokens.retain(|_, token| token.run != data.run);
+                    self.consumed_resume_notes.remove(&data.run);
+                }
+                EventData::RunResumed(data) => {
+                    // A later wait/resume replaces the Hot note, so this
+                    // process may consume the new sentence once.
+                    self.consumed_resume_notes.remove(&data.run);
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use neha::record::{Author, EventKind, KIND_VERSION};
+    use neha::seq::Seq;
+    use neha::time::Timestamp;
+    use serde_json::json;
+
+    use super::*;
+    use crate::store::Projection as _;
+
+    fn event(
+        kind: EventKind,
+        author: Author,
+        acting: Option<Id>,
+        data: serde_json::Value,
+        seq: i64,
+    ) -> Event {
+        Event {
+            seq: Seq::from_i64(seq).unwrap(),
+            kind,
+            version: KIND_VERSION,
+            at: Timestamp::from_microseconds(0).unwrap(),
+            author,
+            acting,
+            command: Some(Id::new()),
+            data,
+        }
+    }
+
+    fn active_state() -> (State, BotToken) {
+        let owner = Id::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let run = Id::new();
+        let mut state = State::default();
+        state
+            .apply(&event(
+                EventKind::UserJoined,
+                Author::User(owner),
+                None,
+                json!({"display_name": "Ada", "is_admin": true}),
+                1,
+            ))
+            .unwrap();
+        state
+            .apply(&event(
+                EventKind::ComputerCreated,
+                Author::User(owner),
+                None,
+                json!({"computer": computer, "owner": owner, "kind": "hosted", "workspace": "/old/recorded/path"}),
+                2,
+            ))
+            .unwrap();
+        state
+            .apply(&event(
+                EventKind::BotCreated,
+                Author::User(owner),
+                None,
+                json!({"bot": bot, "owner": owner, "name": "Scout", "computer": computer, "chat": chat}),
+                3,
+            ))
+            .unwrap();
+        state
+            .apply(&event(
+                EventKind::ChatCreated,
+                Author::User(owner),
+                None,
+                json!({"chat": chat, "owner": owner, "bot": bot}),
+                4,
+            ))
+            .unwrap();
+        state
+            .apply(&event(
+                EventKind::RunQueued,
+                Author::Bot(bot),
+                Some(owner),
+                json!({"run": run, "chat": chat, "bot": bot, "command": Id::new(), "message": Id::new()}),
+                5,
+            ))
+            .unwrap();
+        let binding = BotToken {
+            subagent: None,
+            bot,
+            chat,
+            run,
+            acting: owner,
+            expires: Instant::now() + BOT_TOKEN_TTL,
+        };
+        (state, binding)
+    }
+
+    fn finish(state: &mut State, binding: &BotToken) -> Event {
+        let event = event(
+            EventKind::RunFinished,
+            Author::Bot(binding.bot),
+            Some(binding.acting),
+            json!({"run": binding.run, "status": "cancelled"}),
+            6,
+        );
+        state.apply(&event).unwrap();
+        event
+    }
+
+    #[test]
+    fn a_run_token_lapses_only_after_an_hour_of_silence() {
+        let (state, binding) = active_state();
+        let mut runtime = RuntimeEphemeralState::default();
+        let token = runtime.issue_run_token(&state, binding.clone()).unwrap();
+
+        let before = runtime.bot_tokens[&token].expires;
+        let earliest = Instant::now();
+        let used = runtime.bot_token(&state, &token).unwrap();
+        let latest = Instant::now();
+        assert_eq!(used.run, binding.run);
+        let after = runtime.bot_tokens[&token].expires;
+        assert!(after > before);
+        assert_eq!(used.expires, after);
+        assert!(earliest + BOT_TOKEN_TTL <= after && after <= latest + BOT_TOKEN_TTL);
+
+        runtime.bot_tokens.get_mut(&token).unwrap().expires = Instant::now();
+        assert!(runtime.bot_token(&state, &token).is_none());
+        assert!(!runtime.bot_tokens.contains_key(&token));
+        assert!(runtime.bot_token(&state, "unknown").is_none());
+    }
+
+    #[test]
+    fn a_token_minted_across_a_stop_commit_is_rejected_by_the_hot_recheck() {
+        let (mut state, binding) = active_state();
+        let mut runtime = RuntimeEphemeralState::default();
+        let token = runtime.issue_run_token(&state, binding.clone()).unwrap();
+        let finished = finish(&mut state, &binding);
+
+        // The stop committed and changed Hot after the mint. Even before the
+        // best-effort observer purges the entry, no request may use it.
+        assert!(runtime.bot_tokens.contains_key(&token));
+        assert!(!runtime.token_is_live(&state, &binding));
+        assert!(runtime.issue_run_token(&state, binding.clone()).is_none());
+        runtime.observe_events(&[finished]);
+        assert!(runtime.bot_tokens.is_empty());
+    }
+
+    #[test]
+    fn a_deleted_bot_purges_and_rejects_its_tokens() {
+        let (mut state, binding) = active_state();
+        let mut runtime = RuntimeEphemeralState::default();
+        let token = runtime.issue_run_token(&state, binding.clone()).unwrap();
+        finish(&mut state, &binding);
+        let deleted = event(
+            EventKind::BotDeleted,
+            Author::User(binding.acting),
+            None,
+            json!({"bot": binding.bot, "deleted_by": binding.acting, "groups": []}),
+            7,
+        );
+        state.apply(&deleted).unwrap();
+        runtime.observe_events(&[deleted]);
+
+        assert!(runtime.bot_tokens.is_empty());
+        assert!(!runtime.token_is_live(&state, &binding));
+        assert!(runtime.bot_token(&state, &token).is_none());
+    }
+
+    #[test]
+    fn a_resume_note_is_consumed_once_per_process_and_finish_clears_it() {
+        let (mut state, binding) = active_state();
+        state.resume_notes.insert(binding.run, "resume".to_owned());
+        let mut runtime = RuntimeEphemeralState::default();
+
+        assert_eq!(
+            runtime.take_resume_note(&state, binding.run),
+            Some("resume".to_owned())
+        );
+        assert_eq!(runtime.take_resume_note(&state, binding.run), None);
+        assert_eq!(state.resume_note(binding.run), Some("resume"));
+
+        // A process restart loses only the marker. Until a newer event clears
+        // the Hot note, the rebuilt note may be delivered again.
+        let mut restarted = RuntimeEphemeralState::default();
+        assert_eq!(
+            restarted.take_resume_note(&state, binding.run),
+            Some("resume".to_owned())
+        );
+
+        let finished = finish(&mut state, &binding);
+        runtime.observe_events(&[finished]);
+        assert!(state.resume_note(binding.run).is_none());
+        assert!(!runtime.consumed_resume_notes.contains(&binding.run));
+    }
+
+    #[test]
+    fn reset_marks_are_process_local_and_idempotent() {
+        let computer = Id::new();
+        let mut runtime = RuntimeEphemeralState::default();
+        runtime.begin_reset(computer);
+        runtime.begin_reset(computer);
+        assert!(runtime.is_resetting(computer));
+        runtime.end_reset(computer);
+        runtime.end_reset(computer);
+        assert!(!runtime.is_resetting(computer));
+    }
+}

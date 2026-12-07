@@ -42,6 +42,7 @@ use crate::expiry::Expiry;
 use crate::memory::{MemoryWrite, plan_memory, plan_remember};
 use crate::runs::RunQueue;
 use crate::runs::prompt_for;
+use crate::state::SharedRuntime;
 use crate::state::{RuleView, RunStatus, State, VaultRequestView};
 use crate::store::{AppendRequest, ContinuationWrite, Store, VaultValueWrite};
 
@@ -66,6 +67,8 @@ pub(crate) struct PromptParts {
     pub(crate) run: Id,
     pub(crate) acting: Id,
     pub(crate) skills: String,
+    /// Process-local prompt consumption and credential state.
+    pub(crate) runtime: SharedRuntime,
 }
 
 /// Rebuilds one run's prompt from the current record.
@@ -320,11 +323,20 @@ impl RunLog<'_> {
         to: Id,
         text: String,
     ) -> Result<Value, LoopError> {
+        let runtime = self
+            .deps
+            .as_ref()
+            .map(|deps| deps.runtime.clone())
+            .or_else(|| self.plane.map(|plane| plane.runtime.clone()))
+            .unwrap_or_default();
         let token = {
-            let mut state = self
+            let state = self
                 .state
                 .lock()
                 .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+            let mut runtime = runtime
+                .lock()
+                .map_err(|_| LoopError::Record("the runtime state is locked".to_owned()))?;
             let token = crate::state::BotToken {
                 bot: self.bot,
                 chat: self.chat,
@@ -333,7 +345,9 @@ impl RunLog<'_> {
                 subagent: None,
                 expires: Instant::now() + Duration::from_secs(60),
             };
-            state.issue_bot_token(token.clone());
+            runtime
+                .issue_run_token(&state, token.clone())
+                .ok_or_else(|| LoopError::Record("the run is no longer active".to_owned()))?;
             token
         };
         crate::commands::bot_handoff_message(
@@ -343,6 +357,7 @@ impl RunLog<'_> {
                     .expect("a production RunLog has a command plane")
                     .store,
                 state: self.state,
+                runtime: &runtime,
                 groups,
                 runs: self.runs,
             },

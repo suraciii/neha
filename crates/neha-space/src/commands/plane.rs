@@ -23,7 +23,7 @@ use crate::screens::Screens;
 use crate::secrets::Secrets;
 use crate::server::{ApiError, AuthMode, FanoutRouter, PairingAttempts, identity_error};
 use crate::standing::StandingControl;
-use crate::state::State;
+use crate::state::{SharedRuntime, State};
 use crate::store::ProjectedStore;
 use crate::workers::WorkerRuntime;
 
@@ -145,6 +145,7 @@ impl DepartureImpact {
 pub struct CommandPlane {
     pub(crate) store: Arc<ProjectedStore>,
     pub(crate) state: Arc<Mutex<State>>,
+    pub(crate) runtime: SharedRuntime,
     pub(crate) closed: Arc<AtomicBool>,
     pub(crate) config: Arc<SpaceConfig>,
     pub(crate) local: Option<LocalSandboxRoot>,
@@ -215,6 +216,7 @@ impl CommandPlane {
         CommandContext {
             store: &self.store,
             state: &self.state,
+            runtime: &self.runtime,
             config: &self.config,
             local: self.local.as_ref(),
             blobs: &self.blobs,
@@ -278,10 +280,10 @@ impl CommandPlane {
             return public_url.clone();
         }
         let port = self
-            .state
+            .runtime
             .lock()
             .ok()
-            .and_then(|state| state.url.clone())
+            .and_then(|runtime| runtime.url.clone())
             .and_then(|url| reqwest::Url::parse(&url).ok())
             .and_then(|url| url.port());
         match port {

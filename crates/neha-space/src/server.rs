@@ -967,6 +967,99 @@ pub mod test_support {
     }
 
     impl Running {
+        /// Issues a process-local Bot token for an integration test.
+        pub fn issue_bot_token_for_test(&self, binding: crate::state::BotToken) -> String {
+            self.server
+                .runtime
+                .lock()
+                .expect("runtime state lock")
+                .issue_bot_token(binding)
+        }
+
+        /// Returns the process-local Bot tokens an integration test inspects.
+        pub fn bot_tokens_for_test(
+            &self,
+        ) -> std::collections::HashMap<String, crate::state::BotToken> {
+            self.server
+                .runtime
+                .lock()
+                .expect("runtime state lock")
+                .bot_tokens
+                .clone()
+        }
+
+        /// Returns whether a Worker Workspace reset is in progress.
+        pub fn is_resetting_for_test(&self, computer: neha::id::Id) -> bool {
+            self.server
+                .runtime
+                .lock()
+                .expect("runtime state lock")
+                .is_resetting(computer)
+        }
+
+        /// Adds one active queued Run to Hot state without waking a pump.
+        pub fn queue_run_for_test(
+            &self,
+            bot: neha::id::Id,
+            chat: neha::id::Id,
+            acting: neha::id::Id,
+        ) -> neha::id::Id {
+            self.queue_run_for_test_with_subagent(bot, chat, acting, None)
+        }
+
+        /// Adds one active Subagent Run to Hot state without waking a pump.
+        pub fn queue_run_for_test_with_subagent(
+            &self,
+            bot: neha::id::Id,
+            chat: neha::id::Id,
+            acting: neha::id::Id,
+            subagent: Option<neha::id::Id>,
+        ) -> neha::id::Id {
+            let run = neha::id::Id::new();
+            let event = neha::record::Event {
+                seq: neha::seq::Seq::from_i64(1).unwrap(),
+                kind: neha::record::EventKind::RunQueued,
+                version: neha::record::KIND_VERSION,
+                at: neha::time::Timestamp::from_microseconds(0).unwrap(),
+                author: neha::record::Author::Bot(bot),
+                acting: Some(acting),
+                command: Some(neha::id::Id::new()),
+                data: serde_json::json!({
+                    "run": run,
+                    "chat": chat,
+                    "bot": bot,
+                    "command": neha::id::Id::new(),
+                    "message": neha::id::Id::new(),
+                    "subagent": subagent,
+                }),
+            };
+            crate::state::apply_event::<crate::state::State>(
+                &mut self.server.state.lock().expect("state lock"),
+                &event,
+            )
+            .expect("the test Run is valid");
+            run
+        }
+
+        /// Ends one test Run in Hot state without waking a pump.
+        pub fn finish_run_for_test(&self, run: neha::id::Id) {
+            let event = neha::record::Event {
+                seq: neha::seq::Seq::from_i64(2).unwrap(),
+                kind: neha::record::EventKind::RunFinished,
+                version: neha::record::KIND_VERSION,
+                at: neha::time::Timestamp::from_microseconds(0).unwrap(),
+                author: neha::record::Author::Bot(neha::id::Id::new()),
+                acting: None,
+                command: Some(neha::id::Id::new()),
+                data: serde_json::json!({"run": run, "status": "cancelled"}),
+            };
+            crate::state::apply_event::<crate::state::State>(
+                &mut self.server.state.lock().expect("state lock"),
+                &event,
+            )
+            .expect("the test Run is active");
+        }
+
         /// Returns the number of registered WebSocket connections.
         pub fn connection_count(&self) -> usize {
             self.server.fanout.connection_count()
@@ -1068,9 +1161,9 @@ pub mod test_support {
     /// does, so a test can inspect the result.
     pub fn migrate_legacy_hosted_workspaces(
         home: &Home,
-        state: &mut State,
+        state: &State,
         worker_backed: bool,
-    ) -> Result<(), ServerError> {
+    ) -> Result<std::collections::HashMap<neha::id::Id, PathBuf>, ServerError> {
         super::migrate_legacy_hosted_workspaces(home, state, worker_backed, None)
     }
 

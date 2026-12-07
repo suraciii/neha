@@ -1193,12 +1193,7 @@ async fn an_unknown_reset_result_keeps_the_computer_reserved() {
             .is_err()
     );
     assert!(
-        running
-            .test_fields()
-            .state
-            .lock()
-            .unwrap()
-            .is_resetting(computer),
+        running.is_resetting_for_test(computer),
         "an unknown Supervisor result must keep Runs out"
     );
     assert_eq!(
@@ -1231,13 +1226,7 @@ async fn a_reset_post_502_is_confirmed_by_manager_coordination() {
             .is_err()
     );
     let deadline = Instant::now() + Duration::from_secs(5);
-    while running
-        .test_fields()
-        .state
-        .lock()
-        .unwrap()
-        .is_resetting(computer)
-    {
+    while running.is_resetting_for_test(computer) {
         assert!(
             Instant::now() < deadline,
             "the manager did not confirm reset"
@@ -1282,13 +1271,7 @@ async fn a_failed_delete_during_reset_keeps_manager_coordination() {
         "a failed delete keeps the Computer"
     );
     let deadline = Instant::now() + Duration::from_secs(5);
-    while running
-        .test_fields()
-        .state
-        .lock()
-        .unwrap()
-        .is_resetting(computer)
-    {
+    while running.is_resetting_for_test(computer) {
         assert!(Instant::now() < deadline, "reset tracking was lost");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
@@ -1338,12 +1321,7 @@ async fn a_delete_append_failure_does_not_leave_a_dead_reset_mark() {
         "the failed append leaves the Computer record"
     );
     assert!(
-        !running
-            .test_fields()
-            .state
-            .lock()
-            .unwrap()
-            .is_resetting(computer),
+        !running.is_resetting_for_test(computer),
         "remote deletion clears the reset mark with its tracking"
     );
     command(&mut socket, CommandCall::ComputerDelete { computer }).await;
@@ -1376,24 +1354,12 @@ async fn the_manager_does_not_release_a_foreground_reset_while_its_post_is_pendi
         .expect("the reset POST reached the Supervisor");
     tokio::time::sleep(Duration::from_millis(1100)).await;
     assert!(
-        running
-            .test_fields()
-            .state
-            .lock()
-            .unwrap()
-            .is_resetting(computer),
+        running.is_resetting_for_test(computer),
         "the manager must not judge a foreground-owned POST lost"
     );
     gates.release_reset_post.notify_one();
     reset.await.expect("the reset finishes");
-    assert!(
-        !running
-            .test_fields()
-            .state
-            .lock()
-            .unwrap()
-            .is_resetting(computer)
-    );
+    assert!(!running.is_resetting_for_test(computer));
 
     running.shutdown().await;
 }
@@ -1420,13 +1386,7 @@ async fn the_manager_recovers_an_unknown_reset_result() {
             .is_err()
     );
     let deadline = Instant::now() + Duration::from_secs(5);
-    while running
-        .test_fields()
-        .state
-        .lock()
-        .unwrap()
-        .is_resetting(computer)
-    {
+    while running.is_resetting_for_test(computer) {
         assert!(
             Instant::now() < deadline,
             "the manager did not recover reset"
@@ -1527,13 +1487,7 @@ async fn the_manager_wakes_a_queued_run_after_reset_recovery() {
         "the Run must not reach the Worker while reset is unresolved"
     );
     let deadline = Instant::now() + Duration::from_secs(5);
-    while running
-        .test_fields()
-        .state
-        .lock()
-        .unwrap()
-        .is_resetting(computer)
-    {
+    while running.is_resetting_for_test(computer) {
         assert!(
             Instant::now() < deadline,
             "the manager did not recover reset"
@@ -1585,12 +1539,7 @@ async fn a_lost_reset_can_be_retried_after_the_mark_is_released() {
             .is_err()
     );
     assert!(
-        !running
-            .test_fields()
-            .state
-            .lock()
-            .unwrap()
-            .is_resetting(computer),
+        !running.is_resetting_for_test(computer),
         "a reset the Supervisor lost releases the Computer"
     );
     command(&mut socket, CommandCall::ComputerReset { computer }).await;

@@ -57,8 +57,9 @@ async fn a_legacy_hosted_workspace_moves_to_the_current_layout() {
     store.replay(&mut state).await.unwrap();
     store.close().await.unwrap();
 
-    neha_space::test_support::server::migrate_legacy_hosted_workspaces(&home, &mut state, false)
-        .unwrap();
+    let workspaces =
+        neha_space::test_support::server::migrate_legacy_hosted_workspaces(&home, &state, false)
+            .unwrap();
 
     let target = home.bot_workspace_dir(computer, bot);
     assert_eq!(
@@ -66,13 +67,15 @@ async fn a_legacy_hosted_workspace_moves_to_the_current_layout() {
         "old work"
     );
     assert!(!legacy.exists());
+    assert_eq!(workspaces[&computer], home.workspace_dir(computer));
     assert_eq!(
         state.computers[&computer].workspace,
-        home.workspace_dir(computer).to_string_lossy()
+        legacy.to_string_lossy(),
+        "Hot keeps the recorded N-1 path; the runtime overlay is authoritative"
     );
 
     // A second start has nothing to move.
-    neha_space::test_support::server::migrate_legacy_hosted_workspaces(&home, &mut state, false)
+    neha_space::test_support::server::migrate_legacy_hosted_workspaces(&home, &state, false)
         .unwrap();
 }
 
@@ -116,8 +119,9 @@ fn worker_startup_leaves_legacy_workspace_files_to_the_supervisor() {
         },
     );
 
-    neha_space::test_support::server::migrate_legacy_hosted_workspaces(&home, &mut state, true)
-        .unwrap();
+    let workspaces =
+        neha_space::test_support::server::migrate_legacy_hosted_workspaces(&home, &state, true)
+            .unwrap();
 
     assert_eq!(
         std::fs::read_to_string(legacy.join("sentinel.txt")).unwrap(),
@@ -125,8 +129,13 @@ fn worker_startup_leaves_legacy_workspace_files_to_the_supervisor() {
     );
     assert!(!home.workspace_dir(computer).exists());
     assert_eq!(
+        workspaces[&computer],
+        std::path::PathBuf::from(format!("workspaces/{computer}"))
+    );
+    assert_eq!(
         state.computers[&computer].workspace,
-        format!("workspaces/{computer}")
+        legacy.to_string_lossy(),
+        "Hot keeps the recorded N-1 path; the runtime overlay is authoritative"
     );
 }
 
@@ -223,7 +232,7 @@ async fn a_legacy_migration_does_not_follow_an_in_home_alias() {
     // rather than moving one owner's work into the other's Workspace.
     let alias = home.workspace_dir(first);
     std::os::unix::fs::symlink(home.workspace_dir(second), &alias).unwrap();
-    neha_space::test_support::server::migrate_legacy_hosted_workspaces(&home, &mut state, false)
+    neha_space::test_support::server::migrate_legacy_hosted_workspaces(&home, &state, false)
         .unwrap();
 
     assert_eq!(

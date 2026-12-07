@@ -616,10 +616,11 @@ async fn a_hosted_space_creates_its_worker_with_its_own_authority() {
     assert_eq!(
         runtime
             .server
-            .state
+            .runtime
             .lock()
-            .expect("state lock")
+            .unwrap()
             .url
+            .clone()
             .as_deref(),
         Some(expected_origin.as_str())
     );

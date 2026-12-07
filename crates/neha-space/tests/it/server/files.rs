@@ -826,9 +826,9 @@ async fn a_bot_run_token_only_reaches_its_own_chat() {
         let state = running.test_fields().state.lock().unwrap();
         state.bots[&bot].owner
     };
-    let issued = |run, chat, expires| {
-        let mut state = running.test_fields().state.lock().unwrap();
-        state.issue_bot_token(neha_space::state::BotToken {
+    let issued = |_run, chat, expires| {
+        let run = running.queue_run_for_test(bot, chat, acting);
+        running.issue_bot_token_for_test(neha_space::state::BotToken {
             subagent: None,
             bot,
             chat,
@@ -962,13 +962,13 @@ async fn a_bot_page_save_posts_a_card_and_serves_current_html() {
         let state = running.test_fields().state.lock().unwrap();
         state.bots[&bot].owner
     };
+    let run = running.queue_run_for_test(bot, chat, acting);
     let bot_token = {
-        let mut state = running.test_fields().state.lock().unwrap();
-        state.issue_bot_token(neha_space::state::BotToken {
+        running.issue_bot_token_for_test(neha_space::state::BotToken {
             subagent: None,
             bot,
             chat,
-            run: Id::new(),
+            run,
             acting,
             expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
         })
@@ -1056,14 +1056,13 @@ async fn a_bot_file_message_names_the_run_that_sent_it() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
     let (bot, chat, _computer) = create_bot(&mut socket).await;
-    let run = Id::new();
     let acting = {
         let state = running.test_fields().state.lock().unwrap();
         state.bots[&bot].owner
     };
+    let run = running.queue_run_for_test(bot, chat, acting);
     let bot_token = {
-        let mut state = running.test_fields().state.lock().unwrap();
-        state.issue_bot_token(neha_space::state::BotToken {
+        running.issue_bot_token_for_test(neha_space::state::BotToken {
             subagent: None,
             bot,
             chat,
@@ -1401,12 +1400,13 @@ async fn a_subagent_run_token_can_read_files_but_never_writes_to_the_chat() {
         state.bots[&bot].owner
     };
     let token = {
-        let mut state = running.test_fields().state.lock().unwrap();
-        state.issue_bot_token(neha_space::state::BotToken {
-            subagent: Some(Id::new()),
+        let subagent = Id::new();
+        let run = running.queue_run_for_test_with_subagent(bot, chat, acting, Some(subagent));
+        running.issue_bot_token_for_test(neha_space::state::BotToken {
+            subagent: Some(subagent),
             bot,
             chat,
-            run: Id::new(),
+            run,
             acting,
             expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
         })

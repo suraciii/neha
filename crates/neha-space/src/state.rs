@@ -7,9 +7,6 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Instant;
 use ts_rs::TS;
 
-use base64::Engine as _;
-use rand::RngExt as _;
-
 use neha::id::Id;
 use neha::memory::{MemoryKind, MemoryScope, MemorySourceKind};
 use neha::record::{
@@ -66,12 +63,14 @@ mod plugins;
 mod providers;
 mod questions;
 mod runs;
+pub(crate) mod runtime;
 mod skills;
 mod standing;
 mod users;
 mod vault;
 pub(crate) mod wakeup;
 pub(crate) use providers::{LEGACY_THINKING_LEVELS, legacy_thinking_levels};
+pub(crate) use runtime::SharedRuntime;
 pub(crate) use wakeup::WakeupState;
 /// A person in the Space.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
@@ -2005,18 +2004,6 @@ pub struct State {
     /// The end of a moved screen's control belongs to the screen the Bot left,
     /// and the record writes the move before that end.
     screen_moved_from: HashMap<Id, Id>,
-    /// The address this Space answers at, once it is bound.
-    #[serde(skip)]
-    pub url: Option<String>,
-    /// Short-lived credentials a Bot's shell uses to reach this Space. They
-    /// live in memory only: a restart drops them and a later run issues new
-    /// ones.
-    #[serde(skip)]
-    pub bot_tokens: HashMap<String, BotToken>,
-    /// Hosted Computers whose Workspace is being reset. The pumps skip them
-    /// until the clear finishes, so no run starts on a half-emptied folder.
-    #[serde(skip)]
-    pub resetting_computers: HashSet<Id>,
 }
 
 impl State {

@@ -69,14 +69,6 @@ fn apply_both(
         event.kind.as_str(),
         event.seq
     );
-    assert_eq!(
-        direct.url, direct_before.url,
-        "the reducer wrote runtime-ephemeral State::url"
-    );
-    assert_eq!(
-        direct.resetting_computers, direct_before.resetting_computers,
-        "the reducer wrote runtime-ephemeral State::resetting_computers"
-    );
     assert_eq!(overlay.base(), &base_before, "the immutable base changed");
     let wakeup = WakeupState::from_state(&direct_before).unwrap();
     let base_seq = Seq::from_i64(event.seq.as_i64().checked_sub(1).unwrap()).unwrap();

@@ -53,6 +53,7 @@ pub(crate) async fn finish_quiet_run(
     let RunDeps {
         store,
         state,
+        runtime,
         local,
         blobs,
         config,
@@ -129,7 +130,7 @@ pub(crate) async fn finish_quiet_run(
         )
         .await;
     }
-    let system_env = bot_environment(state, &pending, links.hosted_workers(), links)?;
+    let system_env = bot_environment(state, runtime, &pending, links.hosted_workers(), links)?;
     let kind = state.lock().ok().and_then(|state| {
         state
             .computers
@@ -163,7 +164,11 @@ pub(crate) async fn finish_quiet_run(
         _ => {
             let local =
                 local.ok_or_else(|| ApiError::internal("this Space has no local sandbox root"))?;
-            let workspace = local.workspace_dir(pending.computer);
+            let workspace = runtime
+                .lock()
+                .ok()
+                .and_then(|runtime| runtime.hosted_workspace(pending.computer).cloned())
+                .unwrap_or_else(|| local.workspace_dir(pending.computer));
             let bot_dir = local.bot_workspace_dir(pending.computer, pending.bot.id);
             std::fs::create_dir_all(&bot_dir)
                 .map_err(|error| ApiError::internal(error.to_string()))?;
@@ -206,6 +211,7 @@ pub(crate) async fn finish_quiet_run(
             run: pending.run,
             acting: pending.acting,
             skills: String::new(),
+            runtime: deps.runtime.clone(),
         },
     };
     let runtime = RedactingRuntime {
@@ -544,6 +550,7 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
             run: pending.run,
             acting: pending.acting,
             skills: offered.skills.clone(),
+            runtime: deps.runtime.clone(),
         },
     };
     let budget = || match log.budget_exceeded() {
@@ -602,6 +609,7 @@ pub(super) async fn finish_run_with(
     let RunDeps {
         store,
         state,
+        runtime,
         local,
         blobs,
         config,
@@ -641,7 +649,7 @@ pub(super) async fn finish_run_with(
     // A Vault entry that cannot be read no longer stops the run: each
     // action resolves its own entries, delivers the readable ones, and leaves
     // an unreadable one out.
-    let system_env = bot_environment(state, &pending, links.hosted_workers(), links)?;
+    let system_env = bot_environment(state, runtime, &pending, links.hosted_workers(), links)?;
     let secret = system_env
         .iter()
         .find(|(key, _)| key == "NEHA_BOT_TOKEN")
@@ -712,7 +720,11 @@ pub(super) async fn finish_run_with(
                 };
                 return finish_completion(store, state, &pending, outcome, runs).await;
             };
-            let workspace = local.workspace_dir(computer);
+            let workspace = runtime
+                .lock()
+                .ok()
+                .and_then(|runtime| runtime.hosted_workspace(computer).cloned())
+                .unwrap_or_else(|| local.workspace_dir(computer));
             let bot_dir = local.bot_workspace_dir(computer, pending.bot.id);
             let bot_path = bot_dir.to_string_lossy().into_owned();
             let prepared = std::fs::create_dir_all(&bot_dir)
@@ -767,6 +779,7 @@ pub(super) async fn finish_run_with(
             run: pending.run,
             acting: pending.acting,
             skills: offered.skills.clone(),
+            runtime: deps.runtime.clone(),
         },
     };
     let runtime = RedactingRuntime {

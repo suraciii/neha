@@ -9,9 +9,9 @@ use neha::time::Timestamp;
 use neha::vault::{VaultBots, VaultKind};
 
 use super::{
-    AFTER_CONTROL_NOTE, AccessView, BOT_TOKEN_TTL, BotToken, ChatStatus, ChatView,
-    FULL_ACCESS_CONSENT_VERSION, Lookup, MaterializeStateDelta, OverlayState, PlanProgress,
-    ReadSet, RunStatus, State, TAKEOVER_DECLINED_NOTE, apply_event,
+    AFTER_CONTROL_NOTE, AccessView, ChatStatus, ChatView, FULL_ACCESS_CONSENT_VERSION, Lookup,
+    MaterializeStateDelta, OverlayState, PlanProgress, ReadSet, RunStatus, State,
+    TAKEOVER_DECLINED_NOTE, apply_event,
 };
 use crate::store::Projection as _;
 
@@ -19,10 +19,7 @@ use crate::store::Projection as _;
 /// StateDelta intentionally does not carry these fields; reducers must leave
 /// them unchanged, and the overlay A/B helper asserts that separately.
 fn state_without_ephemeral(state: &State) -> State {
-    let mut state = state.clone();
-    state.url = None;
-    state.resetting_computers.clear();
-    state
+    state.clone()
 }
 
 /// Compares reducer state without hiding changes to non-ephemeral fields.

@@ -4,7 +4,6 @@
 //! creation, move, settings, name, and sharing changes are projected here;
 //! live channel state and the Run's current work stay in their own owners.
 
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use neha::id::Id;
 use neha::record::{
     Author, BotAccess, BotAccessChanged, BotCreated, BotDeleted, BotMoved, BotRenamed, BotUpdated,
@@ -224,7 +223,7 @@ where
     state.retain_rules(|rule| rule.bot != data.bot);
     state.retain_skills(|skill| skill.bot != Some(data.bot));
     state.retain_compactions(|(chat, _, _), _| !chats.contains(chat));
-    state.retain_bot_tokens(|_, token| token.bot != data.bot);
+    // The commit observer purges this Bot's process-local credentials.
     state.retain_standing_work(|_, work| work.bot != data.bot);
     state.remove_screen_moved_from(&data.bot);
     // A deleted Bot leaves no pointer. The init event that gave it stays in
@@ -274,28 +273,6 @@ impl State {
         self.welcome_bot_setting.unwrap_or(true)
     }
 
-    /// Issues a token bound to one run and its Chat.
-    pub fn issue_bot_token(&mut self, binding: BotToken) -> String {
-        let mut bytes = [0_u8; 32];
-        rand::rng().fill(&mut bytes);
-        let token = URL_SAFE_NO_PAD.encode(bytes);
-        self.bot_tokens
-            .insert(token.clone(), BotToken { ..binding });
-
-        token
-    }
-
-    /// Issues a token for a run, or none when the run has ended.
-    ///
-    /// A start and a stop may cross: the stop applies the Run's end and
-    /// purges the tokens it finds, so a token minted afterwards would belong
-    /// to no run. The check and the mint hold one lock, so either the stop
-    /// wins and no token is made, or the token is made and the stop purges it.
-    pub fn issue_run_token(&mut self, binding: BotToken) -> Option<String> {
-        self.run_accepts_actions(binding.run)
-            .then(|| self.issue_bot_token(binding))
-    }
-
     /// Returns whether a run can still act, so a credential is issued for it.
     ///
     /// A run that has not started yet can, because the environment is minted
@@ -308,30 +285,5 @@ impl State {
                 RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
             )
         })
-    }
-
-    /// Returns the binding of a token that is still valid.
-    ///
-    /// A token that acts is kept alive: a run's shell may work for longer
-    /// than one token lifetime, so each use that passes this check moves the
-    /// deadline an hour ahead and a token lapses only after an hour without
-    /// one.
-    pub fn bot_token(&mut self, token: &str) -> Option<BotToken> {
-        let now = Instant::now();
-        if self
-            .bot_tokens
-            .get(token)
-            .is_none_or(|entry| entry.expires <= now)
-        {
-            self.bot_tokens.remove(token);
-            return None;
-        }
-        let entry = self
-            .bot_tokens
-            .get_mut(token)
-            .expect("the token was just found");
-        entry.expires = now + BOT_TOKEN_TTL;
-
-        Some(entry.clone())
     }
 }

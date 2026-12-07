@@ -306,6 +306,7 @@ pub(super) fn vault_runtime<'a>(
             run,
             acting: owner,
             skills: String::new(),
+            runtime: space.runtime.clone(),
         },
     };
     static GROUPS: std::sync::OnceLock<super::super::GroupLocks> = std::sync::OnceLock::new();
@@ -493,6 +494,7 @@ pub(super) fn vault_recorder<'a>(
             run,
             acting: owner,
             skills: String::new(),
+            runtime: space.runtime.clone(),
         },
     };
     let mut calls_by_step = HashMap::new();

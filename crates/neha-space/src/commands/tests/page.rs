@@ -131,7 +131,6 @@ async fn a_bot_page_save_writes_versions_and_one_card() {
         assert_eq!(state.messages.len(), 1, "an update posts no new Card");
     }
 
-    space.state.lock().unwrap().issue_bot_token(token.clone());
     let prepared = super::super::prepare_file(
         &space.state,
         &space.blobs,

@@ -1629,7 +1629,7 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
         );
         server.push.fail_account_cleanup_for_test();
         let bot_token = server
-            .state
+            .runtime
             .lock()
             .unwrap()
             .issue_bot_token(crate::state::BotToken {

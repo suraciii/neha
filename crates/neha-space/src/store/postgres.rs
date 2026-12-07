@@ -3092,7 +3092,12 @@ mod tests {
             Seq::from_i64(2).unwrap()
         );
         assert_eq!(cold_state.resume_note(run), Some("resume"));
-        assert_eq!(cold_state.take_resume_note(run), Some("resume".to_owned()));
+        let mut runtime = crate::state::runtime::RuntimeEphemeralState::default();
+        assert_eq!(
+            runtime.take_resume_note(&cold_state, run),
+            Some("resume".to_owned())
+        );
+        assert_eq!(cold_state.resume_note(run), Some("resume"));
         assert!(cold_state.recovered_runs.contains(&run));
         assert_eq!(
             cold_state
