@@ -693,7 +693,7 @@ fn now() -> i64 {
     Timestamp::now().as_microseconds()
 }
 
-fn normalize_code(code: &str) -> String {
+pub(crate) fn normalize_code(code: &str) -> String {
     // A User may type the code the way it was shown: `XXXX-XXXX`, with the
     // dash and any spaces. The hash names the eight letters alone.
     code.chars()
@@ -702,7 +702,7 @@ fn normalize_code(code: &str) -> String {
         .to_ascii_uppercase()
 }
 
-fn random_code() -> String {
+pub(crate) fn random_code() -> String {
     let mut rng = rand::rng();
 
     (0..CODE_CHARS)
@@ -710,7 +710,7 @@ fn random_code() -> String {
         .collect()
 }
 
-fn random_base64(bytes: usize) -> String {
+pub(crate) fn random_base64(bytes: usize) -> String {
     let mut value = vec![0_u8; bytes];
     rand::rng().fill_bytes(&mut value);
 

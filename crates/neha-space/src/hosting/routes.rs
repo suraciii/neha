@@ -10,8 +10,10 @@ use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::{any, delete, get, patch, post};
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use neha::id::Id;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::identity::SessionClient;
@@ -37,6 +39,40 @@ pub(super) fn router(hosting: Arc<Hosting>) -> Router {
         .route("/api/host/config", get(config))
         .route("/api/host/setup", post(setup))
         .route("/api/host/login", post(login))
+        .route("/api/host/login/totp", post(login_totp))
+        .route("/api/host/passkeys", get(list_passkeys))
+        .route(
+            "/api/host/passkeys/register/start",
+            post(start_passkey_registration),
+        )
+        .route(
+            "/api/host/passkeys/register/finish",
+            post(finish_passkey_registration),
+        )
+        .route("/api/host/passkeys/login/start", post(start_passkey_login))
+        .route(
+            "/api/host/passkeys/login/finish",
+            post(finish_passkey_login),
+        )
+        .route(
+            "/api/host/passkeys/{id}",
+            patch(rename_passkey).delete(remove_passkey),
+        )
+        .route("/api/host/authenticator/start", post(start_authenticator))
+        .route(
+            "/api/host/authenticator/confirm",
+            post(confirm_authenticator),
+        )
+        .route("/api/host/authenticator/remove", post(remove_authenticator))
+        .route(
+            "/api/host/admin/accounts/{id}/reset-authenticator",
+            post(reset_authenticator),
+        )
+        .route("/api/host/devices/login", post(start_device_login))
+        .route("/api/host/devices/login/{device}", post(poll_device_login))
+        .route("/api/host/devices/preview", post(preview_device_login))
+        .route("/api/host/devices/approve", post(approve_device_login))
+        .route("/api/host/devices/deny", post(deny_device_login))
         .route("/api/host/password/request", post(request_password_reset))
         .route("/api/host/password/reset", post(reset_password))
         .route("/api/host/password/change", post(change_password))
@@ -250,6 +286,32 @@ impl From<HostingError> for HostApiError {
                 code: "invitation_not_pending",
                 message: super::HostError::InvitationNotPending.to_string(),
             },
+            HostingError::Host(super::HostError::SessionEnded) => {
+                Self::unauthorized("this session was removed")
+            }
+            HostingError::Host(super::HostError::PasskeyMissing) => {
+                Self::not_found("no such passkey")
+            }
+            HostingError::Host(super::HostError::PasskeyLimit) => {
+                Self::conflict("this Account holds as many passkeys as it may")
+            }
+            HostingError::Host(super::HostError::PasskeyTaken) => {
+                Self::conflict("that passkey is already registered")
+            }
+            HostingError::Host(super::HostError::InvalidCode)
+            | HostingError::Host(super::HostError::AuthenticatorRequired) => {
+                Self::unauthorized("the sign-in was refused")
+            }
+            HostingError::Host(super::HostError::DeviceNotFound) => {
+                Self::not_found("no such device login")
+            }
+            HostingError::Host(super::HostError::DeviceCapacity) => {
+                Self::rate_limited("too many device logins are waiting")
+            }
+            HostingError::Host(super::HostError::TokenTaken) => {
+                Self::conflict("that token is already in use")
+            }
+            HostingError::Unauthorized(message) => Self::unauthorized(message),
             HostingError::Forbidden(message) => Self::forbidden(message),
             HostingError::NotFound(message) => Self::not_found(message),
             HostingError::Host(super::HostError::ConfirmationMismatch)
@@ -290,6 +352,12 @@ impl From<HostingError> for HostApiError {
             HostingError::Host(super::HostError::Invalid(message))
             | HostingError::Message(message) => Self::invalid(message),
             HostingError::RateLimited => Self::rate_limited("too many requests"),
+            HostingError::SchemaUpgradeRequired => Self {
+                status: StatusCode::CONFLICT,
+                code: "schema_upgrade_required",
+                message: "Authenticator enrollment requires the completed Host schema upgrade"
+                    .to_owned(),
+            },
             HostingError::FreezeIncomplete(message) => Self {
                 status: StatusCode::SERVICE_UNAVAILABLE,
                 code: "freeze_incomplete",
@@ -358,13 +426,44 @@ impl FromRequestParts<Arc<Hosting>> for HostAuthed {
         parts: &mut Parts,
         hosting: &Arc<Hosting>,
     ) -> Result<Self, Self::Rejection> {
-        let Some((account, session)) = hosting.session_from_cookie(&parts.headers).await else {
+        let authenticated = if parts
+            .headers
+            .contains_key(axum::http::header::AUTHORIZATION)
+        {
+            let Some(token) = bearer_token(&parts.headers) else {
+                return Err(HostApiError::unauthorized(
+                    "sign in to the deployment first",
+                ));
+            };
+            hosting
+                .store()
+                .authenticate(&super::store::hash_token(token))
+                .await
+                .ok()
+                .flatten()
+        } else {
+            hosting.session_from_cookie(&parts.headers).await
+        };
+        let Some((account, session)) = authenticated else {
             return Err(HostApiError::unauthorized(
                 "sign in to the deployment first",
             ));
         };
         Ok(Self { account, session })
     }
+}
+
+/// Returns the bearer token a non-browser client sends.
+fn bearer_token(headers: &HeaderMap) -> Option<&str> {
+    let value = headers
+        .get(axum::http::header::AUTHORIZATION)?
+        .to_str()
+        .ok()?;
+    let (scheme, token) = value.split_once(' ')?;
+    scheme
+        .eq_ignore_ascii_case("bearer")
+        .then_some(token.trim())
+        .filter(|token| !token.is_empty())
 }
 
 #[derive(Deserialize)]
@@ -414,6 +513,75 @@ impl From<LoginClient> for SessionClient {
     fn from(client: LoginClient) -> Self {
         Self::new(&client.kind, &client.name)
     }
+}
+
+#[derive(Deserialize)]
+struct PasskeyLoginStart {
+    identifier: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PasskeyLoginFinish {
+    challenge: String,
+    credential: webauthn_rs::prelude::PublicKeyCredential,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PasskeyRegisterFinish {
+    challenge: String,
+    credential: webauthn_rs::prelude::RegisterPublicKeyCredential,
+    #[serde(default)]
+    name: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct PasskeyRename {
+    name: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PasskeyOptions<T> {
+    challenge: String,
+    options: T,
+}
+
+#[derive(Deserialize)]
+struct AuthenticatorCode {
+    code: String,
+}
+
+#[derive(Deserialize)]
+struct AuthenticatorLogin {
+    challenge: String,
+    code: String,
+}
+
+#[derive(Deserialize)]
+struct DeviceLoginStart {
+    client: String,
+    token_hash: String,
+    poll_hash: String,
+}
+
+#[derive(Deserialize)]
+struct DeviceLoginPoll {
+    secret: String,
+}
+
+#[derive(Deserialize)]
+struct DeviceCode {
+    code: String,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+enum DeviceLoginReply {
+    Pending,
+    Approved { account: Value },
+    Denied,
 }
 
 #[derive(Deserialize)]
@@ -706,7 +874,7 @@ async fn login(
         .as_deref()
         .or(request.email.as_deref())
         .ok_or_else(|| HostApiError::invalid("enter your sign-in identifier"))?;
-    let Some((account, token)) = hosting
+    let Some(result) = hosting
         .login(source, identifier, &request.password, request.client.into())
         .await?
     else {
@@ -714,9 +882,343 @@ async fn login(
             "the email or password is not correct",
         ));
     };
+    let (account, token) = match result {
+        super::HostLogin::Session { account, token } => (account, token),
+        super::HostLogin::Authenticator { challenge } => {
+            return Ok(Json(json!({"totp_required": true, "challenge": challenge})).into_response());
+        }
+    };
     let mut response = Json(account_json(&account)).into_response();
     set_cookie(&mut response, hosting.session_cookie(&token));
     Ok(response)
+}
+
+async fn login_totp(
+    State(hosting): State<Arc<Hosting>>,
+    ConnectInfo(source): ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
+    Json(request): Json<AuthenticatorLogin>,
+) -> Result<Response, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    let source = hosting.client_ip(source.ip(), &method, &uri, &headers);
+    let Some((account, token)) = hosting
+        .finish_authenticator_login(source, &request.challenge, &request.code)
+        .await?
+    else {
+        return Err(HostApiError::unauthorized("the sign-in was refused"));
+    };
+    let mut response = Json(account_json(&account)).into_response();
+    set_cookie(&mut response, hosting.session_cookie(&token));
+    Ok(response)
+}
+
+async fn list_passkeys(
+    State(hosting): State<Arc<Hosting>>,
+    authed: HostAuthed,
+) -> Result<Json<Value>, HostApiError> {
+    let passkeys = hosting
+        .list_passkeys(authed.account.id, authed.session.id)
+        .await?;
+    Ok(Json(json!(passkeys)))
+}
+
+async fn start_passkey_registration(
+    State(hosting): State<Arc<Hosting>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+) -> Result<Json<PasskeyOptions<webauthn_rs::prelude::CreationChallengeResponse>>, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    let (challenge, options) = hosting
+        .start_passkey_registration(&authed.account, &authed.session)
+        .await?;
+    Ok(Json(PasskeyOptions { challenge, options }))
+}
+
+async fn finish_passkey_registration(
+    State(hosting): State<Arc<Hosting>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    Json(request): Json<PasskeyRegisterFinish>,
+) -> Result<Json<crate::passkey::PasskeyView>, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    let passkey = hosting
+        .finish_passkey_registration(
+            &authed.account,
+            &authed.session,
+            &request.challenge,
+            &request.credential,
+            request.name.as_deref(),
+        )
+        .await?;
+    Ok(Json(passkey))
+}
+
+async fn start_passkey_login(
+    State(hosting): State<Arc<Hosting>>,
+    ConnectInfo(source): ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
+    Json(request): Json<PasskeyLoginStart>,
+) -> Result<Json<PasskeyOptions<webauthn_rs::prelude::RequestChallengeResponse>>, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    let source = hosting.client_ip(source.ip(), &method, &uri, &headers);
+    hosting
+        .start_passkey_login(source, &request.identifier)
+        .await?
+        .map(|(challenge, options)| Json(PasskeyOptions { challenge, options }))
+        .ok_or_else(|| HostApiError::unauthorized("the sign-in was refused"))
+}
+
+async fn finish_passkey_login(
+    State(hosting): State<Arc<Hosting>>,
+    ConnectInfo(source): ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
+    Json(request): Json<PasskeyLoginFinish>,
+) -> Result<Response, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    let source = hosting.client_ip(source.ip(), &method, &uri, &headers);
+    let Some((account, token)) = hosting
+        .finish_passkey_login(source, &request.challenge, &request.credential)
+        .await?
+    else {
+        return Err(HostApiError::unauthorized("the sign-in was refused"));
+    };
+    let mut response = Json(account_json(&account)).into_response();
+    set_cookie(&mut response, hosting.session_cookie(&token));
+    Ok(response)
+}
+
+async fn rename_passkey(
+    State(hosting): State<Arc<Hosting>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    AxumPath(id): AxumPath<String>,
+    Json(request): Json<PasskeyRename>,
+) -> Result<StatusCode, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    let credential_id = URL_SAFE_NO_PAD
+        .decode(id)
+        .map_err(|_| HostApiError::not_found("no such passkey"))?;
+    hosting
+        .rename_passkey(
+            authed.account.id,
+            authed.session.id,
+            &credential_id,
+            Some(&request.name),
+        )
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn remove_passkey(
+    State(hosting): State<Arc<Hosting>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Response, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    let credential_id = URL_SAFE_NO_PAD
+        .decode(id)
+        .map_err(|_| HostApiError::not_found("no such passkey"))?;
+    committed_no_content(
+        hosting
+            .remove_passkey(authed.account.id, &credential_id)
+            .await,
+    )
+}
+
+async fn start_authenticator(
+    State(hosting): State<Arc<Hosting>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+) -> Result<Json<Value>, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    let started = hosting.start_authenticator(&authed.account).await?;
+    Ok(Json(json!({
+        "uri": started.uri,
+        "secret": started.secret,
+        "algorithm": "SHA1",
+        "digits": 6,
+        "period": 30,
+    })))
+}
+
+async fn confirm_authenticator(
+    State(hosting): State<Arc<Hosting>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    Json(request): Json<AuthenticatorCode>,
+) -> Result<StatusCode, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    hosting
+        .confirm_authenticator(authed.account.id, &request.code)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn remove_authenticator(
+    State(hosting): State<Arc<Hosting>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    Json(request): Json<AuthenticatorCode>,
+) -> Result<StatusCode, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    hosting
+        .remove_authenticator(authed.account.id, &request.code)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn reset_authenticator(
+    State(hosting): State<Arc<Hosting>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    AxumPath(id): AxumPath<String>,
+) -> Result<StatusCode, HostApiError> {
+    require_admin_origin(&headers, &hosting)?;
+    let id: Id = id
+        .parse()
+        .map_err(|_| HostApiError::not_found("no such Account"))?;
+    hosting.reset_authenticator(&authed.account, id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn start_device_login(
+    State(hosting): State<Arc<Hosting>>,
+    ConnectInfo(source): ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
+    Json(request): Json<DeviceLoginStart>,
+) -> Result<Json<Value>, HostApiError> {
+    let source = hosting.client_ip(source.ip(), &method, &uri, &headers);
+    let client = request.client.trim();
+    if client.is_empty() || client.len() > 256 || client.chars().any(char::is_control) {
+        return Err(HostApiError::invalid(
+            "the client name is at most 256 bytes and has no control characters",
+        ));
+    }
+    let token_hash = pairing_hash(&request.token_hash)
+        .ok_or_else(|| HostApiError::invalid("token_hash must be a base64url SHA-256 digest"))?;
+    let poll_hash = pairing_hash(&request.poll_hash)
+        .ok_or_else(|| HostApiError::invalid("poll_hash must be a base64url SHA-256 digest"))?;
+    let token_hash: [u8; 32] = token_hash
+        .try_into()
+        .map_err(|_| HostApiError::invalid("token_hash must be a base64url SHA-256 digest"))?;
+    let poll_hash: [u8; 32] = poll_hash
+        .try_into()
+        .map_err(|_| HostApiError::invalid("poll_hash must be a base64url SHA-256 digest"))?;
+    let started = hosting
+        .start_device_login(source, client, &token_hash, &poll_hash)
+        .await?;
+    Ok(Json(json!({
+        "device": started.device,
+        "code": started.code,
+        "expires_in": crate::identity::PAIRING_TTL_SECS,
+        "interval": crate::identity::PAIRING_POLL_SECS,
+        "verification_url": format!("{}/device?code={}", hosting.public_origin(), started.code),
+    })))
+}
+
+async fn poll_device_login(
+    State(hosting): State<Arc<Hosting>>,
+    ConnectInfo(source): ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
+    AxumPath(device): AxumPath<String>,
+    Json(request): Json<DeviceLoginPoll>,
+) -> Result<Json<DeviceLoginReply>, HostApiError> {
+    if !pairing_device(&device) || !pairing_secret(&request.secret) {
+        return Err(HostApiError::not_found("no such device login"));
+    }
+    let source = hosting.client_ip(source.ip(), &method, &uri, &headers);
+    match hosting
+        .poll_device_login(source, &device, &request.secret)
+        .await?
+    {
+        Some(super::DeviceLoginState::Pending) => Ok(Json(DeviceLoginReply::Pending)),
+        Some(super::DeviceLoginState::Approved { account }) => {
+            Ok(Json(DeviceLoginReply::Approved {
+                account: account_json(&account),
+            }))
+        }
+        Some(super::DeviceLoginState::Denied) => Ok(Json(DeviceLoginReply::Denied)),
+        None => Err(HostApiError::not_found("no such device login")),
+    }
+}
+
+async fn preview_device_login(
+    State(hosting): State<Arc<Hosting>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    Json(request): Json<DeviceCode>,
+) -> Result<Json<Value>, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    let preview = hosting
+        .preview_device_login(authed.account.id, &request.code)
+        .await?;
+    Ok(Json(
+        json!({"client": preview.client, "expires_in": preview.expires_in}),
+    ))
+}
+
+async fn approve_device_login(
+    State(hosting): State<Arc<Hosting>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    Json(request): Json<DeviceCode>,
+) -> Result<Json<Value>, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    let approval = hosting
+        .approve_device_login(authed.account.id, &request.code)
+        .await?;
+    Ok(Json(json!({
+        "account": account_json(&approval.account),
+        "already_bound": approval.already_bound,
+    })))
+}
+
+async fn deny_device_login(
+    State(hosting): State<Arc<Hosting>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    Json(request): Json<DeviceCode>,
+) -> Result<StatusCode, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    hosting
+        .deny_device_login(authed.account.id, &request.code)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Decodes one base64url SHA-256 digest sent by a CLI.
+fn pairing_hash(value: &str) -> Option<Vec<u8>> {
+    if !pairing_secret(value) {
+        return None;
+    }
+    URL_SAFE_NO_PAD.decode(value).ok()
+}
+
+/// Returns whether a value is a 32-byte URL-safe base64 secret.
+fn pairing_secret(value: &str) -> bool {
+    value.len() == 43
+        && URL_SAFE_NO_PAD
+            .decode(value)
+            .is_ok_and(|bytes| bytes.len() == 32)
+}
+
+/// Returns whether a value has the shape of an issued device identifier.
+fn pairing_device(value: &str) -> bool {
+    value.len() == 22
+        && URL_SAFE_NO_PAD
+            .decode(value)
+            .is_ok_and(|bytes| bytes.len() == 16)
 }
 
 async fn request_password_reset(
@@ -882,8 +1384,14 @@ fn committed_no_content(result: Result<(), super::HostingError>) -> Result<Respo
     }
 }
 
-async fn me(authed: HostAuthed) -> Json<Value> {
-    Json(account_json(&authed.account))
+async fn me(
+    State(hosting): State<Arc<Hosting>>,
+    authed: HostAuthed,
+) -> Result<Json<Value>, HostApiError> {
+    let has_authenticator = hosting.has_authenticator(authed.account.id).await?;
+    let mut account = account_json(&authed.account);
+    account["has_authenticator"] = json!(has_authenticator);
+    Ok(Json(account))
 }
 
 async fn admin_accounts(
@@ -1188,6 +1696,21 @@ async fn list_space_members(
         .map_err(|_| HostApiError::not_found("no such Space"))?;
     hosting.sync_space_id(id).await?;
     let members = hosting.space_members(&authed.account, id).await?;
+    let confirmed = hosting.store().confirmed_authenticators().await?;
+    let members: Vec<Value> = members
+        .into_iter()
+        .map(|member| {
+            json!({
+                "account_id": member.account_id,
+                "email": member.email,
+                "username": member.username,
+                "display_name": member.display_name,
+                "role": member.role,
+                "joined_at": member.joined_at,
+                "has_authenticator": confirmed.contains(&member.account_id),
+            })
+        })
+        .collect();
     Ok(Json(json!({"members": members})))
 }
 

@@ -24,6 +24,7 @@ use neha::record::{Author, EventDraft, EventKind};
 use crate::commands;
 use crate::diagnostics::sanitize_value;
 use crate::identity::{Account, IdentityError, Login, SessionClient, normalize_passkey_name};
+use crate::passkey::settle_passkey;
 use crate::store::AppendRequest;
 
 use super::{
@@ -330,7 +331,7 @@ pub(super) async fn login(
         }) => {
             let challenge = server
                 .authenticators
-                .issue(account, client, password_hash, sealed)
+                .issue(account.into(), client, password_hash, sealed)
                 .await;
             Ok(Json(json!({ "mfa_required": true, "challenge": challenge })).into_response())
         }
@@ -469,7 +470,11 @@ pub(super) async fn passkey_register_start(
         .map_err(identity_error)?;
     let existing: Vec<Vec<u8>> = rows.into_iter().map(|(id, _, _)| id).collect();
     let (challenge, options) = ceremonies
-        .start_registration(&account, &browser_session_client(&session), &existing)
+        .start_registration(
+            &crate::passkey::Principal::from(account),
+            &browser_session_client(&session),
+            &existing,
+        )
         .await
         .map_err(passkey_error)?;
 
@@ -555,7 +560,11 @@ pub(super) async fn passkey_login_start(
         return Err(sign_in_failed(&server, &request.display_name, source));
     };
     let (challenge, options) = ceremonies
-        .start_authentication(&account, &passkeys, &client)
+        .start_authentication(
+            &crate::passkey::Principal::from(&account),
+            &passkeys,
+            &client,
+        )
         .await
         .map_err(|error| match error {
             // A full table is capacity, not a wrong password: it spends no
@@ -626,6 +635,12 @@ pub(super) async fn passkey_login_finish(
         "a User signed in with a passkey"
     );
 
+    let account = server
+        .identity
+        .authenticate(&token)
+        .await
+        .map_err(identity_error)?
+        .ok_or_else(|| ApiError::internal("the signed-in Account is unavailable"))?;
     Ok(session_answer(&server, account, token, browser_request(&server, &headers)).await)
 }
 
@@ -660,46 +675,6 @@ async fn account_passkeys(
     }
 
     Ok(Some((account, passkeys)))
-}
-
-/// Whether an assertion's counter may settle the credential it verified.
-///
-/// A credential that has only ever reported zero keeps reporting zero (a
-/// synced passkey), and is accepted. Any other credential must move past the
-/// counter the record already holds; an equal or lower one is a replay or a
-/// clone.
-pub(super) fn counter_moved(stored: u64, seen: u64) -> bool {
-    stored == 0 && seen == 0 || seen > stored
-}
-
-/// Applies one verified assertion to the stored credential, answering the
-/// state to keep, or `None` when the record already holds it.
-///
-/// The library's update always runs, so a credential whose counter did not
-/// move but whose backup state changed keeps the new state. The counter policy
-/// decides whether the assertion may settle the credential at all.
-pub(super) fn settle_passkey(
-    stored: &str,
-    result: &webauthn_rs::prelude::AuthenticationResult,
-) -> Result<Option<String>, IdentityError> {
-    let mut passkey: webauthn_rs::prelude::Passkey =
-        serde_json::from_str(stored).map_err(|_| IdentityError::Corrupt)?;
-    let seen = u64::from(result.counter());
-    let stored_counter = serde_json::from_str::<serde_json::Value>(stored)
-        .ok()
-        .and_then(|state| state["cred"]["counter"].as_u64())
-        .ok_or(IdentityError::Corrupt)?;
-    let changed = passkey.update_credential(result);
-    if !counter_moved(stored_counter, seen) {
-        return Err(IdentityError::PasskeyReplayed);
-    }
-    match changed {
-        None => Err(IdentityError::PasskeyMissing),
-        Some(false) => Ok(None),
-        Some(true) => serde_json::to_string(&passkey)
-            .map(Some)
-            .map_err(|_| IdentityError::Corrupt),
-    }
 }
 
 /// The refusal a sign-in that spent its budget earns.
@@ -906,6 +881,12 @@ async fn finish_login(
         account = %account.id,
         "a User signed in with an Authenticator code"
     );
+    let account = server
+        .identity
+        .authenticate(&token)
+        .await
+        .map_err(identity_error)?
+        .ok_or_else(|| ApiError::internal("the signed-in Account is unavailable"))?;
     Ok(session_answer(server, account, token, browser).await)
 }
 

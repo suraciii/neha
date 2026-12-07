@@ -13,7 +13,7 @@ use crate::schema::{SCHEMA_VERSION, SchemaError, V37_TABLES, V38_TABLES};
 
 pub(crate) const OLDEST_SUPPORTED_SPACE_VERSION: i64 = SCHEMA_VERSION - 2;
 pub(crate) const OLDEST_SUPPORTED_HOST_VERSION: i64 = HOST_SCHEMA_VERSION - 2;
-pub(crate) const OLDEST_STARTUP_HOST_VERSION: i64 = HOST_SCHEMA_VERSION - 1;
+pub(crate) const OLDEST_STARTUP_HOST_VERSION: i64 = HOST_SCHEMA_VERSION - 2;
 
 const BASELINE_V36_TABLE_NAMES: [&str; 24] = [
     "meta",
@@ -216,6 +216,11 @@ const HOST_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS rate_limit_attempts (id BIGSERIAL PRIMARY KEY, kind TEXT NOT NULL, key TEXT NOT NULL, at BIGINT NOT NULL)",
     "CREATE INDEX IF NOT EXISTS rate_limit_attempts_key ON rate_limit_attempts(kind, key, at)",
     "CREATE INDEX IF NOT EXISTS rate_limit_attempts_kind ON rate_limit_attempts(kind, at)",
+    "CREATE TABLE IF NOT EXISTS host_passkeys (credential_id BYTEA PRIMARY KEY, account_id TEXT NOT NULL, passkey_json TEXT NOT NULL, name TEXT, created_at BIGINT NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS host_passkeys_account ON host_passkeys(account_id)",
+    "CREATE TABLE IF NOT EXISTS host_authenticators (account_id TEXT PRIMARY KEY, sealed_seed BYTEA NOT NULL, confirmed BIGINT NOT NULL DEFAULT 0, last_step BIGINT, updated_at BIGINT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS host_device_logins (device_id TEXT PRIMARY KEY, code_hash BYTEA NOT NULL UNIQUE, poll_hash BYTEA NOT NULL, token_hash BYTEA NOT NULL, client_name TEXT NOT NULL, status TEXT NOT NULL, account_id TEXT, expires_at BIGINT NOT NULL, created_at BIGINT NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS host_device_logins_code_hash ON host_device_logins(code_hash)",
 ];
 
 /// Additive Host schema 11 objects applied to an expanded v10 baseline.
@@ -235,6 +240,15 @@ const HOST_V11_SCHEMA: [&str; 6] = [
     "ALTER TABLE space_invitations ADD COLUMN IF NOT EXISTS label TEXT",
 ];
 
+/// Additive Host schema 12 security tables applied to an expanded v11 baseline.
+const HOST_V12_SCHEMA: [&str; 5] = [
+    "CREATE TABLE IF NOT EXISTS host_passkeys (credential_id BYTEA PRIMARY KEY, account_id TEXT NOT NULL, passkey_json TEXT NOT NULL, name TEXT, created_at BIGINT NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS host_passkeys_account ON host_passkeys(account_id)",
+    "CREATE TABLE IF NOT EXISTS host_authenticators (account_id TEXT PRIMARY KEY, sealed_seed BYTEA NOT NULL, confirmed BIGINT NOT NULL DEFAULT 0, last_step BIGINT, updated_at BIGINT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS host_device_logins (device_id TEXT PRIMARY KEY, code_hash BYTEA NOT NULL UNIQUE, poll_hash BYTEA NOT NULL, token_hash BYTEA NOT NULL, client_name TEXT NOT NULL, status TEXT NOT NULL, account_id TEXT, expires_at BIGINT NOT NULL, created_at BIGINT NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS host_device_logins_code_hash ON host_device_logins(code_hash)",
+];
+
 /// Adds the Host schema 11 columns, constraint, and partial index in place.
 pub(super) async fn ensure_host_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
     for statement in HOST_V11_SCHEMA {
@@ -242,7 +256,31 @@ pub(super) async fn ensure_host_schema(connection: &mut PgConnection) -> Result<
             .execute(&mut *connection)
             .await?;
     }
+    for statement in HOST_V12_SCHEMA {
+        sqlx::query(sqlx::AssertSqlSafe(statement))
+            .execute(&mut *connection)
+            .await?;
+    }
     Ok(())
+}
+
+/// Returns whether a Host baseline already has every schema 12 object.
+pub(crate) async fn host_v12_schema_present(
+    connection: &mut PgConnection,
+) -> Result<bool, SchemaError> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM information_schema.tables \
+                       WHERE table_schema = current_schema() AND table_name = 'host_passkeys') \
+          AND EXISTS(SELECT 1 FROM information_schema.tables \
+                     WHERE table_schema = current_schema() AND table_name = 'host_authenticators') \
+          AND EXISTS(SELECT 1 FROM information_schema.tables \
+                     WHERE table_schema = current_schema() AND table_name = 'host_device_logins') \
+          AND EXISTS(SELECT 1 FROM pg_indexes \
+                     WHERE schemaname = current_schema() \
+                     AND indexname = 'host_device_logins_code_hash')",
+    )
+    .fetch_one(&mut *connection)
+    .await?)
 }
 
 /// Returns whether a Host baseline already has every schema 11 object.
@@ -302,41 +340,49 @@ pub async fn initialize(pool: &PgPool) -> Result<(), SchemaError> {
                     .into(),
                 )));
             }
-            if !space_tables_present(&mut transaction).await? {
-                return Err(SchemaError::Database(sqlx::Error::Configuration(
-                    format!("the PostgreSQL schema {space} baseline is incomplete").into(),
-                )));
+            if space < SCHEMA_VERSION || host < HOST_SCHEMA_VERSION {
+                if !space_tables_present(&mut transaction).await? {
+                    return Err(SchemaError::Database(sqlx::Error::Configuration(
+                        format!("the PostgreSQL schema {space} baseline is incomplete").into(),
+                    )));
+                }
+                if !v37_tables_present(&mut transaction).await?
+                    || !v38_tables_present(&mut transaction).await?
+                {
+                    return Err(SchemaError::Database(sqlx::Error::Configuration(
+                        "the PostgreSQL schema has no schema 37 or 38 objects; run migrate-schema --expand before startup"
+                            .into(),
+                    )));
+                }
+                if host < HOST_SCHEMA_VERSION {
+                    let v11_ready = host != HOST_SCHEMA_VERSION - 2
+                        || host_v11_schema_present(&mut transaction).await?;
+                    if !v11_ready || !host_v12_schema_present(&mut transaction).await? {
+                        return Err(SchemaError::Database(sqlx::Error::Configuration(
+                            format!(
+                                "the PostgreSQL Host schema {host} baseline has no schema 11/12 objects; run migrate-schema --expand before startup"
+                            )
+                            .into(),
+                        )));
+                    }
+                }
+                sqlx::query(CREATE_SPACE_MASTER_KEYS)
+                    .execute(&mut *transaction)
+                    .await?;
+                ensure_cluster_schema(&mut transaction).await?;
+                ensure_host_schema(&mut transaction).await?;
+                ensure_device_login_schema(&mut transaction).await?;
+                // Existing baselines keep their physical version and minimum reader
+                // versions. The presence gates above prevent startup from installing
+                // missing rollout tables or columns.
+                ensure_v37_schema(&mut transaction).await?;
+                ensure_v38_schema(&mut transaction).await?;
+                ensure_migrate_reader(&mut transaction).await?;
+                enable_space_security(&mut transaction).await?;
+                grant_runtime_role(&mut transaction).await?;
+                transaction.commit().await?;
+                return Ok(());
             }
-            if !v37_tables_present(&mut transaction).await?
-                || !v38_tables_present(&mut transaction).await?
-            {
-                return Err(SchemaError::Database(sqlx::Error::Configuration(
-                    "the PostgreSQL schema has no schema 37 or 38 objects; run migrate-schema --expand before startup"
-                        .into(),
-                )));
-            }
-            if !host_v11_schema_present(&mut transaction).await? {
-                return Err(SchemaError::Database(sqlx::Error::Configuration(
-                    "the PostgreSQL Host baseline has no schema 11 objects; run migrate-schema --expand before startup"
-                        .into(),
-                )));
-            }
-            sqlx::query(CREATE_SPACE_MASTER_KEYS)
-                .execute(&mut *transaction)
-                .await?;
-            ensure_cluster_schema(&mut transaction).await?;
-            ensure_host_schema(&mut transaction).await?;
-            ensure_device_login_schema(&mut transaction).await?;
-            // Existing baselines keep their physical version and minimum reader
-            // versions. The presence gates above prevent startup from installing
-            // missing rollout tables or columns.
-            ensure_v37_schema(&mut transaction).await?;
-            ensure_v38_schema(&mut transaction).await?;
-            ensure_migrate_reader(&mut transaction).await?;
-            enable_space_security(&mut transaction).await?;
-            grant_runtime_role(&mut transaction).await?;
-            transaction.commit().await?;
-            return Ok(());
         }
         (None, None) => {}
         _ => {
@@ -1513,7 +1559,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn postgres_host_v10_baseline_requires_expand_and_preserves_rows() {
+    async fn postgres_host_v11_baseline_requires_expand_and_preserves_rows() {
         let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
             return;
         };
@@ -1567,13 +1613,10 @@ mod tests {
         .await
         .unwrap();
         for statement in [
-            "DROP INDEX IF EXISTS host_accounts_username",
-            "ALTER TABLE host_accounts DROP CONSTRAINT IF EXISTS host_accounts_identifier",
-            "ALTER TABLE host_accounts DROP COLUMN IF EXISTS username",
-            "ALTER TABLE host_accounts ALTER COLUMN email SET NOT NULL",
-            "ALTER TABLE host_sessions DROP COLUMN IF EXISTS passkey_id",
-            "ALTER TABLE space_invitations DROP COLUMN IF EXISTS label",
-            "UPDATE host_schema SET version = 10, min_reader_version = 10",
+            "DROP TABLE IF EXISTS host_device_logins",
+            "DROP TABLE IF EXISTS host_authenticators",
+            "DROP TABLE IF EXISTS host_passkeys",
+            "UPDATE host_schema SET version = 11, min_reader_version = 11",
         ] {
             sqlx::query(sqlx::AssertSqlSafe(statement))
                 .execute(&admin)
@@ -1583,10 +1626,14 @@ mod tests {
 
         let mut connection = admin.acquire().await.unwrap();
         assert!(
-            !super::host_v11_schema_present(&mut connection)
+            super::host_v11_schema_present(&mut connection)
                 .await
-                .unwrap(),
-            "the downgraded Host baseline must lack schema 11 objects"
+                .unwrap()
+        );
+        assert!(
+            !super::host_v12_schema_present(&mut connection)
+                .await
+                .unwrap()
         );
         drop(connection);
         let error = super::initialize(&admin).await.unwrap_err();
@@ -1611,7 +1658,18 @@ mod tests {
                 .fetch_one(&mut *connection)
                 .await
                 .unwrap();
-        assert_eq!(expanded, (10, 10));
+        assert_eq!(expanded, (11, 11));
+        // The production expand command grants newly added tables through
+        // NEHA_PG_RUNTIME_ROLE. This fixture connects directly as the owner
+        // without that environment setting, so grant its fixed runtime role
+        // the same privileges before opening the restricted pool.
+        sqlx::query(
+            "GRANT SELECT, INSERT, UPDATE, DELETE \
+             ON host_passkeys, host_authenticators, host_device_logins TO neha_runtime",
+        )
+        .execute(&mut *connection)
+        .await
+        .unwrap();
         drop(connection);
         crate::postgres::verify_schema_versions(&pool)
             .await
@@ -1627,7 +1685,7 @@ mod tests {
                 .fetch_one(&admin)
                 .await
                 .unwrap();
-        assert_eq!(host_after_start, (10, 10));
+        assert_eq!(host_after_start, (11, 11));
         assert_eq!(
             space_after_start,
             (crate::schema::SCHEMA_VERSION, crate::schema::SCHEMA_VERSION)
@@ -1649,6 +1707,7 @@ mod tests {
         let host = crate::hosting::HostStore::open_postgres((*pool).clone())
             .await
             .unwrap();
+        assert_eq!(host.schema_version(), 11);
         let account = host
             .account(account_id.parse().unwrap())
             .await
@@ -1671,5 +1730,114 @@ mod tests {
         host.create_local_account("local", "Local", "hash", false, 1)
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn postgres_host_v10_without_v11_objects_is_refused() {
+        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+            return;
+        };
+        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+        for statement in [
+            "DROP TABLE IF EXISTS host_device_logins",
+            "DROP TABLE IF EXISTS host_authenticators",
+            "DROP TABLE IF EXISTS host_passkeys",
+            "DROP INDEX IF EXISTS host_accounts_username",
+            "ALTER TABLE host_accounts DROP CONSTRAINT IF EXISTS host_accounts_identifier",
+            "ALTER TABLE host_accounts DROP COLUMN IF EXISTS username",
+            "ALTER TABLE host_accounts ALTER COLUMN email SET NOT NULL",
+            "ALTER TABLE host_sessions DROP COLUMN IF EXISTS passkey_id",
+            "ALTER TABLE space_invitations DROP COLUMN IF EXISTS label",
+            "UPDATE host_schema SET version = 10, min_reader_version = 10",
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(statement))
+                .execute(&admin)
+                .await
+                .unwrap();
+        }
+        let error = super::initialize(&admin).await.unwrap_err();
+        assert!(
+            error.to_string().contains("run migrate-schema --expand"),
+            "{error}"
+        );
+        let error = crate::postgres::verify_schema_versions(&pool)
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("run migrate-schema --expand"),
+            "{error}"
+        );
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn postgres_host_v10_with_v11_objects_expands_to_v12_without_advancing() {
+        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+            return;
+        };
+        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+        for statement in [
+            "DROP TABLE IF EXISTS host_device_logins",
+            "DROP TABLE IF EXISTS host_authenticators",
+            "DROP TABLE IF EXISTS host_passkeys",
+            "UPDATE host_schema SET version = 10, min_reader_version = 10",
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(statement))
+                .execute(&admin)
+                .await
+                .unwrap();
+        }
+        let mut connection = admin.acquire().await.unwrap();
+        assert!(
+            super::host_v11_schema_present(&mut connection)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !super::host_v12_schema_present(&mut connection)
+                .await
+                .unwrap()
+        );
+        drop(connection);
+        assert!(super::initialize(&admin).await.is_err());
+        assert!(
+            crate::postgres::verify_schema_versions(&pool)
+                .await
+                .is_err()
+        );
+
+        let mut connection = admin.acquire().await.unwrap();
+        crate::postgres::migrate_schema::expand(&mut connection)
+            .await
+            .unwrap();
+        sqlx::query(
+            "GRANT SELECT, INSERT, UPDATE, DELETE \
+             ON host_passkeys, host_authenticators, host_device_logins TO neha_runtime",
+        )
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+        drop(connection);
+        crate::postgres::verify_schema_versions(&pool)
+            .await
+            .unwrap();
+        super::initialize(&admin).await.unwrap();
+        let versions: (i64, i64) =
+            sqlx::query_as("SELECT version, min_reader_version FROM host_schema")
+                .fetch_one(&admin)
+                .await
+                .unwrap();
+        assert_eq!(versions, (10, 10));
+        let host = crate::hosting::HostStore::open_postgres((*pool).clone())
+            .await
+            .unwrap();
+        assert_eq!(host.schema_version(), 10);
+        pool.close().await;
     }
 }

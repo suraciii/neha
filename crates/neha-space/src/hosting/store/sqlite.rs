@@ -27,6 +27,8 @@ pub(crate) struct SqliteHostStore {
     pool: SqlitePool,
 }
 
+mod security;
+
 impl HostAccount {
     fn from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Self, sqlx::Error> {
         let id: String = row.try_get("id")?;
@@ -1067,7 +1069,9 @@ impl SqliteHostStore {
             "INSERT INTO sessions (id, token_hash, account_id, kind, name, created_at, last_seen) \
              SELECT ?, ?, ?, ?, ?, ?, ? \
              WHERE EXISTS (SELECT 1 FROM accounts \
-                           WHERE id = ? AND status = 'active' AND password_hash = ?)",
+                           WHERE id = ? AND status = 'active' AND password_hash = ?) \
+                AND NOT EXISTS (SELECT 1 FROM authenticators \
+                                WHERE account_id = ? AND confirmed = 1)",
         )
         .bind(id.to_string())
         .bind(token_hash.as_slice())
@@ -1078,9 +1082,23 @@ impl SqliteHostStore {
         .bind(now)
         .bind(account.to_string())
         .bind(password_hash)
+        .bind(account.to_string())
         .execute(&self.pool)
         .await?;
         if inserted.rows_affected() == 0 {
+            let (matches, confirmed): (i64, i64) = sqlx::query_as(
+                "SELECT COUNT(*), \
+                   (SELECT COUNT(*) FROM authenticators WHERE account_id = ? AND confirmed = 1) \
+                 FROM accounts WHERE id = ? AND status = 'active' AND password_hash = ?",
+            )
+            .bind(account.to_string())
+            .bind(account.to_string())
+            .bind(password_hash)
+            .fetch_one(&self.pool)
+            .await?;
+            if matches == 1 && confirmed != 0 {
+                return Err(HostError::AuthenticatorRequired);
+            }
             return Err(HostError::AccountDisabled);
         }
         Ok(HostSession {
@@ -3519,6 +3537,9 @@ async fn migrate(pool: &SqlitePool) -> Result<(), HostError> {
                     .await?;
             }
         }
+        if version < 12 {
+            ensure_security_schema(&mut transaction).await?;
+        }
     }
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {SCHEMA_VERSION}"
@@ -3530,7 +3551,54 @@ async fn migrate(pool: &SqlitePool) -> Result<(), HostError> {
     Ok(())
 }
 
-const SCHEMA: [&str; 15] = [
+/// Adds the schema 12 security tables idempotently to an older Host database.
+/// Introspection keeps a retried or partially expanded v11 database usable.
+async fn ensure_security_schema(connection: &mut SqliteConnection) -> Result<(), HostError> {
+    for (kind, name, statement) in [
+        (
+            "table",
+            "passkeys",
+            "CREATE TABLE IF NOT EXISTS passkeys (\
+                credential_id BLOB PRIMARY KEY, account_id TEXT NOT NULL, \
+                passkey_json TEXT NOT NULL, name TEXT, created_at INTEGER NOT NULL)",
+        ),
+        (
+            "table",
+            "authenticators",
+            "CREATE TABLE IF NOT EXISTS authenticators (\
+                account_id TEXT PRIMARY KEY, sealed_seed BLOB NOT NULL, \
+                confirmed INTEGER NOT NULL DEFAULT 0, last_step INTEGER, \
+                updated_at INTEGER NOT NULL)",
+        ),
+        (
+            "table",
+            "device_logins",
+            "CREATE TABLE IF NOT EXISTS device_logins (\
+                device_id TEXT PRIMARY KEY, code_hash BLOB NOT NULL UNIQUE, \
+                poll_hash BLOB NOT NULL, token_hash BLOB NOT NULL, \
+                client_name TEXT NOT NULL, status TEXT NOT NULL, account_id TEXT, \
+                expires_at INTEGER NOT NULL, created_at INTEGER NOT NULL)",
+        ),
+        (
+            "index",
+            "device_logins_code_hash",
+            "CREATE INDEX IF NOT EXISTS device_logins_code_hash ON device_logins(code_hash)",
+        ),
+    ] {
+        let exists: Option<String> =
+            sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = ? AND name = ?")
+                .bind(kind)
+                .bind(name)
+                .fetch_optional(&mut *connection)
+                .await?;
+        if exists.is_none() {
+            sqlx::query(statement).execute(&mut *connection).await?;
+        }
+    }
+    Ok(())
+}
+
+const SCHEMA: [&str; 19] = [
     "CREATE TABLE IF NOT EXISTS accounts (\
         id TEXT PRIMARY KEY, email TEXT UNIQUE, username TEXT, \
         display_name TEXT NOT NULL, password_hash TEXT NOT NULL, \
@@ -3582,6 +3650,19 @@ const SCHEMA: [&str; 15] = [
     "CREATE INDEX IF NOT EXISTS space_members_account ON space_members(account_id, space_id)",
     "CREATE INDEX IF NOT EXISTS space_invitations_space \
      ON space_invitations(space_id, used_at, expires_at)",
+    "CREATE TABLE IF NOT EXISTS passkeys (\
+         credential_id BLOB PRIMARY KEY, account_id TEXT NOT NULL, \
+         passkey_json TEXT NOT NULL, name TEXT, created_at INTEGER NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS authenticators (\
+         account_id TEXT PRIMARY KEY, sealed_seed BLOB NOT NULL, \
+         confirmed INTEGER NOT NULL DEFAULT 0, last_step INTEGER, \
+         updated_at INTEGER NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS device_logins (\
+         device_id TEXT PRIMARY KEY, code_hash BLOB NOT NULL UNIQUE, \
+         poll_hash BLOB NOT NULL, token_hash BLOB NOT NULL, \
+         client_name TEXT NOT NULL, status TEXT NOT NULL, account_id TEXT, \
+         expires_at INTEGER NOT NULL, created_at INTEGER NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS device_logins_code_hash ON device_logins(code_hash)",
 ];
 
 const ACCOUNT_USERNAME_INDEX: &str = "CREATE UNIQUE INDEX IF NOT EXISTS accounts_username \
@@ -3964,6 +4045,164 @@ impl HostBackend for SqliteHostStore {
         token_hash: &'a [u8; 32],
     ) -> BoxFuture<'a, Result<HostSession, HostError>> {
         Box::pin(self.create_session_checked(account, password_hash, kind, name, token_hash))
+    }
+    fn add_passkey<'a>(
+        &'a self,
+        account: Id,
+        session: Id,
+        credential_id: &'a [u8],
+        passkey_json: &'a str,
+        name: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<super::HostPasskey, HostError>> {
+        Box::pin(self.add_passkey(account, session, credential_id, passkey_json, name))
+    }
+    fn passkeys(&self, account: Id) -> BoxFuture<'_, Result<Vec<super::HostPasskey>, HostError>> {
+        Box::pin(self.passkeys(account))
+    }
+    fn passkey_views(
+        &self,
+        account: Id,
+        current_session: Id,
+    ) -> BoxFuture<'_, Result<Vec<crate::passkey::PasskeyView>, HostError>> {
+        Box::pin(self.passkey_views(account, current_session))
+    }
+    fn rename_passkey<'a>(
+        &'a self,
+        account: Id,
+        session: Id,
+        credential_id: &'a [u8],
+        name: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<bool, HostError>> {
+        Box::pin(self.rename_passkey(account, session, credential_id, name))
+    }
+    fn remove_passkey<'a>(
+        &'a self,
+        account: Id,
+        credential_id: &'a [u8],
+    ) -> BoxFuture<'a, Result<Option<SessionRevocation>, HostError>> {
+        Box::pin(self.remove_passkey(account, credential_id))
+    }
+    fn finish_passkey_sign_in<'a>(
+        &'a self,
+        account: Id,
+        credential_id: &'a [u8],
+        kind: &'a str,
+        name: &'a str,
+        token_hash: &'a [u8; 32],
+        update: super::HostPasskeyUpdate<'a>,
+    ) -> BoxFuture<'a, Result<HostSession, HostError>> {
+        Box::pin(self.finish_passkey_sign_in(
+            account,
+            credential_id,
+            kind,
+            name,
+            token_hash,
+            update,
+        ))
+    }
+    fn authenticator(
+        &self,
+        account: Id,
+    ) -> BoxFuture<'_, Result<Option<super::HostAuthenticator>, HostError>> {
+        Box::pin(self.authenticator(account))
+    }
+    fn put_authenticator<'a>(
+        &'a self,
+        account: Id,
+        sealed_seed: &'a [u8],
+        updated_at: i64,
+    ) -> BoxFuture<'a, Result<bool, HostError>> {
+        Box::pin(self.put_authenticator(account, sealed_seed, updated_at))
+    }
+    fn confirm_authenticator<'a>(
+        &'a self,
+        account: Id,
+        sealed_seed: &'a [u8],
+        step: u64,
+        updated_at: i64,
+    ) -> BoxFuture<'a, Result<bool, HostError>> {
+        Box::pin(self.confirm_authenticator(account, sealed_seed, step, updated_at))
+    }
+    fn remove_authenticator<'a>(
+        &'a self,
+        account: Id,
+        sealed_seed: Option<&'a [u8]>,
+        step: Option<u64>,
+    ) -> BoxFuture<'a, Result<bool, HostError>> {
+        Box::pin(self.remove_authenticator(account, sealed_seed, step))
+    }
+    fn has_authenticator(&self, account: Id) -> BoxFuture<'_, Result<bool, HostError>> {
+        Box::pin(self.has_authenticator(account))
+    }
+    fn confirmed_authenticators(&self) -> BoxFuture<'_, Result<Vec<Id>, HostError>> {
+        Box::pin(self.confirmed_authenticators())
+    }
+    fn finish_authenticator_sign_in<'a>(
+        &'a self,
+        account: Id,
+        password_hash: &'a str,
+        sealed_seed: &'a [u8],
+        step: u64,
+        kind: &'a str,
+        name: &'a str,
+        token_hash: &'a [u8; 32],
+    ) -> BoxFuture<'a, Result<HostSession, HostError>> {
+        Box::pin(self.finish_authenticator_sign_in(
+            account,
+            password_hash,
+            sealed_seed,
+            step,
+            kind,
+            name,
+            token_hash,
+        ))
+    }
+    fn begin_device_login<'a>(
+        &'a self,
+        now: i64,
+        client: &'a str,
+        token_hash: &'a [u8; 32],
+        poll_hash: &'a [u8; 32],
+    ) -> BoxFuture<'a, Result<super::DeviceLoginStart, HostError>> {
+        Box::pin(self.begin_device_login(now, client, token_hash, poll_hash))
+    }
+    fn poll_device_login<'a>(
+        &'a self,
+        device: &'a str,
+        secret: &'a str,
+        now: i64,
+    ) -> BoxFuture<'a, Result<Option<super::DeviceLoginState>, HostError>> {
+        Box::pin(self.poll_device_login(device, secret, now))
+    }
+    fn preview_device_login<'a>(
+        &'a self,
+        code: &'a str,
+        now: i64,
+    ) -> BoxFuture<'a, Result<Option<super::DeviceLoginPreview>, HostError>> {
+        Box::pin(self.preview_device_login(code, now))
+    }
+    fn approve_device_login<'a>(
+        &'a self,
+        code: &'a str,
+        account: Id,
+        now: i64,
+    ) -> BoxFuture<'a, Result<Option<super::DeviceApproval>, HostError>> {
+        Box::pin(self.approve_device_login(code, account, now))
+    }
+    fn device_approval<'a>(
+        &'a self,
+        code: &'a str,
+        account: Id,
+        now: i64,
+    ) -> BoxFuture<'a, Result<Option<super::DeviceApproval>, HostError>> {
+        Box::pin(self.device_approval(code, account, now))
+    }
+    fn deny_device_login<'a>(
+        &'a self,
+        code: &'a str,
+        now: i64,
+    ) -> BoxFuture<'a, Result<bool, HostError>> {
+        Box::pin(self.deny_device_login(code, now))
     }
     fn create_session<'a>(
         &'a self,

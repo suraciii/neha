@@ -42,6 +42,9 @@ use crate::model::{ModelClient, ModelError};
 use crate::ownership::OwnershipGuard;
 use crate::proxy::ProxyConfig;
 
+#[cfg(test)]
+#[cfg(test)]
+use crate::passkey::{counter_moved, settle_passkey};
 use crate::secrets::SecretsError;
 pub use crate::space::Running;
 use crate::state::State as SpaceState;
@@ -92,8 +95,6 @@ use sessions::{
     passkey_login_start, passkey_register_finish, passkey_register_start, passkey_remove,
     passkey_rename,
 };
-#[cfg(test)]
-use sessions::{counter_moved, settle_passkey};
 use sign_in::{mcp_sign_in_bind, mcp_sign_in_callback};
 #[cfg(any(test, feature = "test-support"))]
 use sign_in::{sign_in_cookie, sign_in_cookie_cleared, sign_in_cookie_name};

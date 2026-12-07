@@ -97,6 +97,12 @@ The resolved deployment policy selects the identifier class. A Space does not in
 
 Every Deployment stores its Authenticator seeds in the Control Plane. The seed is 160 random bits sealed with the Control Plane key and stored unconfirmed until one code confirms it; the creating answer is the only place the seed appears.
 
+Authenticator enrollment is fenced while the physical Host schema is older
+than this build's target. Start and confirm MUST refuse with
+`schema_upgrade_required` until a fresh Host 12 baseline or a completed
+contract reaches Host 12. An expanded Host 10 or Host 11 baseline therefore
+cannot create a confirmed seed while an older binary can still serve it.
+
 The sealed seed is bound to its Account as associated data, so a copied row cannot be opened under another Account. No seed or unsealed secret appears in a Space database or Record Event.
 
 A code is RFC 6238: HMAC-SHA1 over the thirty-second counter, six digits, accepted one step either side of the Control Plane's clock. The row keeps the last accepted step, and a code passes only for a greater step in the same transaction as what it authorizes.

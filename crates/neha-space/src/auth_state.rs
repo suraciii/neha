@@ -283,7 +283,13 @@ impl AuthStateBackend for LocalAuthState {
                 .checked_mul(1_000_000)
                 .unwrap_or(i64::MAX);
             let mut rates = self.rates.lock().await;
-            rates.retain(|_, attempts| attempts.iter().any(|at| *at > now - window));
+            rates.retain(|(held_kind, _), attempts| {
+                if held_kind != &kind {
+                    return true;
+                }
+                attempts.retain(|at| *at > now - window);
+                !attempts.is_empty()
+            });
             let index = (kind, key);
             let new_key = rates.get(&index).is_none_or(|attempts| attempts.is_empty());
             let keys = rates
@@ -316,7 +322,7 @@ impl AuthStateBackend for LocalAuthState {
         &'a self,
         kind: &'a str,
         key: &'a str,
-        _window_start: i64,
+        window_start: i64,
     ) -> BoxFuture<'a, Result<(), AuthStateError>> {
         Box::pin(async move {
             let kind = kind.to_owned();
@@ -324,7 +330,12 @@ impl AuthStateBackend for LocalAuthState {
             let mut rates = self.rates.lock().await;
             let index = (kind.to_owned(), key.to_owned());
             if let Some(attempts) = rates.get_mut(&index) {
-                attempts.pop();
+                if let Some(position) = attempts
+                    .iter()
+                    .rposition(|attempt| *attempt == window_start)
+                {
+                    attempts.remove(position);
+                }
                 if attempts.is_empty() {
                     rates.remove(&index);
                 }
@@ -689,15 +700,16 @@ mod tests {
     #[tokio::test]
     async fn local_rate_limits_are_atomic_and_refundable() {
         let state = local();
-        for _ in 0..2 {
-            assert!(
-                state
-                    .reserve_rate("login", "one", 900, 2, 10, unix_micros_now())
-                    .await
-                    .unwrap()
-                    .allowed
-            );
-        }
+        let now = unix_micros_now();
+        let first = state
+            .reserve_rate("login", "one", 900, 2, 10, now)
+            .await
+            .unwrap();
+        let second = state
+            .reserve_rate("login", "one", 900, 2, 10, now + 1)
+            .await
+            .unwrap();
+        assert!(first.allowed && second.allowed);
         assert!(
             !state
                 .reserve_rate("login", "one", 900, 2, 10, unix_micros_now())
@@ -705,13 +717,63 @@ mod tests {
                 .unwrap()
                 .allowed
         );
-        state.refund_rate("login", "one", 0).await.unwrap();
+        state
+            .refund_rate("login", "one", first.window_start)
+            .await
+            .unwrap();
         assert!(
             state
-                .reserve_rate("login", "one", 900, 2, 10, unix_micros_now())
+                .reserve_rate("login", "one", 900, 2, 10, now + 2)
                 .await
                 .unwrap()
                 .allowed
+        );
+        assert!(
+            !state
+                .reserve_rate("login", "one", 900, 2, 10, now + 3)
+                .await
+                .unwrap()
+                .allowed
+        );
+        state
+            .refund_rate("login", "one", second.window_start)
+            .await
+            .unwrap();
+        assert!(
+            state
+                .reserve_rate("login", "one", 900, 2, 10, now + 4)
+                .await
+                .unwrap()
+                .allowed,
+            "the recorded older reservation, not the newest one, was refunded"
+        );
+    }
+
+    #[tokio::test]
+    async fn local_rate_limit_pruning_is_scoped_to_the_requested_kind() {
+        let state = local();
+        let now = unix_micros_now();
+        assert!(
+            state
+                .reserve_rate("hosting-login", "same", 900, 1, 10, now)
+                .await
+                .unwrap()
+                .allowed
+        );
+        assert!(
+            state
+                .reserve_rate("hosting-device-poll", "same", 60, 1, 10, now + 61_000_000)
+                .await
+                .unwrap()
+                .allowed
+        );
+        assert!(
+            !state
+                .reserve_rate("hosting-login", "same", 900, 1, 10, now + 62_000_000)
+                .await
+                .unwrap()
+                .allowed,
+            "a short device window must not erase the password budget"
         );
     }
 

@@ -15,18 +15,33 @@ use thiserror::Error;
 
 #[cfg(feature = "postgres")]
 pub(crate) mod postgres;
+#[cfg(test)]
+mod security_tests;
 pub(crate) mod sqlite;
 
+pub(crate) use crate::identity::{
+    normalize_code as normalize_device_code, random_code as random_device_code,
+};
 pub(crate) use sqlite::{
     canonical_invitation_token, hash_token, normalize_email, random_token,
     space_invitation_code_purpose,
 };
 
+/// Makes a 16-byte URL-safe device identifier.
+pub(crate) fn random_device_id() -> String {
+    crate::identity::random_base64(16)
+}
+
+/// Returns the digest that binds a device code without retaining it.
+pub(crate) fn device_code_hash(code: &str) -> [u8; 32] {
+    hash_token(&normalize_device_code(code))
+}
+
 /// The file the deployment database lives in.
 pub const DATABASE_FILE: &str = "host.db";
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 11;
+pub const SCHEMA_VERSION: i64 = 12;
 
 /// Returns the Host schema version this process presents during a PostgreSQL
 /// mixed-version rollout.
@@ -100,10 +115,118 @@ pub enum HostError {
     /// A value did not fit.
     #[error("{0}")]
     Invalid(String),
+    /// The Session that authorized a credential change ended.
+    #[error("this session was removed")]
+    SessionEnded,
+    /// The credential is already registered.
+    #[error("that passkey is already registered")]
+    PasskeyTaken,
+    /// The Account already holds ten passkeys.
+    #[error("this Account holds as many passkeys as it may")]
+    PasskeyLimit,
+    /// The credential is absent or belongs to another Account.
+    #[error("no such passkey")]
+    PasskeyMissing,
+    /// The credential's signature counter did not advance.
+    #[error("that passkey was already used")]
+    PasskeyReplayed,
+    /// A password alone cannot sign in an Account with an Authenticator.
+    #[error("an Authenticator code is required")]
+    AuthenticatorRequired,
+    /// The password or Authenticator changed during sign-in.
+    #[error("the sign-in changed; start again")]
+    SignInChanged,
+    /// An Authenticator code is wrong or was already used.
+    #[error("the Authenticator code is not valid")]
+    InvalidCode,
+    /// The device code is unknown, expired, or already claimed.
+    #[error("no such device login")]
+    DeviceNotFound,
+    /// Too many device logins are waiting.
+    #[error("too many device logins are waiting")]
+    DeviceCapacity,
+    /// The CLI token is already a Session.
+    #[error("that token is already in use")]
+    TokenTaken,
+}
+
+/// One stored passkey credential and its Account-facing metadata.
+#[derive(Clone, Debug)]
+pub struct HostPasskey {
+    /// The credential identifier bytes.
+    pub credential_id: Vec<u8>,
+    /// The Account that owns it.
+    pub account_id: Id,
+    /// The serialized WebAuthn public credential.
+    pub passkey_json: String,
+    /// The optional human-readable name.
+    pub name: Option<String>,
+    /// When the Account added it, in Unix microseconds.
+    pub created_at: i64,
+}
+
+/// The atomic state transition a verified passkey assertion performs.
+pub(crate) type HostPasskeyUpdate<'a> =
+    Box<dyn FnOnce(&str) -> Result<Option<String>, HostError> + Send + 'a>;
+
+/// One sealed Authenticator seed and its replay-protection state.
+#[derive(Clone, Debug)]
+pub struct HostAuthenticator {
+    /// The Account that owns the seed.
+    pub account_id: Id,
+    /// `nonce || ciphertext || tag`, bound to the Account as AAD.
+    pub sealed_seed: Vec<u8>,
+    /// Whether a valid code enabled the seed.
+    pub confirmed: bool,
+    /// The last accepted RFC 6238 step.
+    pub last_step: Option<i64>,
+    /// When the row last changed, in Unix microseconds.
+    pub updated_at: i64,
+}
+
+/// The one-time answer that starts a CLI device login.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceLoginStart {
+    /// The identifier the CLI polls with.
+    pub device: String,
+    /// The code a signed-in User enters.
+    pub code: String,
+}
+
+/// The state a CLI observes for its device login.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DeviceLoginState {
+    /// No User has decided yet.
+    Pending,
+    /// A User approved it; the CLI's own token is now a Host Session.
+    Approved {
+        /// The Account bound to the terminal.
+        account: HostAccount,
+    },
+    /// A User declined it.
+    Denied,
+}
+
+/// The public facts about a pending terminal sign-in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceLoginPreview {
+    /// The terminal's self-reported name.
+    pub client: String,
+    /// The remaining lifetime in whole seconds.
+    pub expires_in: u64,
+}
+
+/// The Account bound by one device-code approval.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceApproval {
+    /// The Account whose ordinary Host Session was created.
+    pub account: HostAccount,
+    /// Whether this answer replays an earlier approval by the same Account.
+    pub already_bound: bool,
 }
 
 /// One account of the deployment.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct HostAccount {
     /// The account identifier.
     pub id: Id,
@@ -438,6 +561,135 @@ pub trait HostBackend: Send + Sync {
         name: &'a str,
         token_hash: &'a [u8; 32],
     ) -> BoxFuture<'a, Result<HostSession, HostError>>;
+    /// Adds one passkey for a live Session, enforcing the Account's limit.
+    fn add_passkey<'a>(
+        &'a self,
+        account: Id,
+        session: Id,
+        credential_id: &'a [u8],
+        passkey_json: &'a str,
+        name: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<HostPasskey, HostError>>;
+    /// Returns one Account's passkeys, newest first.
+    fn passkeys(&self, account: Id) -> BoxFuture<'_, Result<Vec<HostPasskey>, HostError>>;
+    /// Returns passkey metadata with live Session counts.
+    fn passkey_views(
+        &self,
+        account: Id,
+        current_session: Id,
+    ) -> BoxFuture<'_, Result<Vec<crate::passkey::PasskeyView>, HostError>>;
+    /// Renames one of an Account's passkeys.
+    fn rename_passkey<'a>(
+        &'a self,
+        account: Id,
+        session: Id,
+        credential_id: &'a [u8],
+        name: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<bool, HostError>>;
+    /// Removes a passkey and every Session it signed in, with their Spaces.
+    fn remove_passkey<'a>(
+        &'a self,
+        account: Id,
+        credential_id: &'a [u8],
+    ) -> BoxFuture<'a, Result<Option<SessionRevocation>, HostError>>;
+    /// Re-reads and updates a verified credential while inserting its Session.
+    #[allow(clippy::too_many_arguments)]
+    fn finish_passkey_sign_in<'a>(
+        &'a self,
+        account: Id,
+        credential_id: &'a [u8],
+        kind: &'a str,
+        name: &'a str,
+        token_hash: &'a [u8; 32],
+        update: HostPasskeyUpdate<'a>,
+    ) -> BoxFuture<'a, Result<HostSession, HostError>>;
+    /// Returns one Account's sealed Authenticator row.
+    fn authenticator(
+        &self,
+        account: Id,
+    ) -> BoxFuture<'_, Result<Option<HostAuthenticator>, HostError>>;
+    /// Stores a waiting seed only when the Account has no seed yet.
+    fn put_authenticator<'a>(
+        &'a self,
+        account: Id,
+        sealed_seed: &'a [u8],
+        updated_at: i64,
+    ) -> BoxFuture<'a, Result<bool, HostError>>;
+    /// Confirms the same waiting seed and consumes its step atomically.
+    fn confirm_authenticator<'a>(
+        &'a self,
+        account: Id,
+        sealed_seed: &'a [u8],
+        step: u64,
+        updated_at: i64,
+    ) -> BoxFuture<'a, Result<bool, HostError>>;
+    /// Removes the exact seed a current code authorized, or resets another
+    /// Account when both the seed and step are absent.
+    fn remove_authenticator<'a>(
+        &'a self,
+        account: Id,
+        sealed_seed: Option<&'a [u8]>,
+        step: Option<u64>,
+    ) -> BoxFuture<'a, Result<bool, HostError>>;
+    /// Returns whether an Account has a confirmed Authenticator.
+    fn has_authenticator(&self, account: Id) -> BoxFuture<'_, Result<bool, HostError>>;
+    /// Returns every Account with a confirmed Authenticator.
+    fn confirmed_authenticators(&self) -> BoxFuture<'_, Result<Vec<Id>, HostError>>;
+    /// Completes a password-plus-code sign-in while checking the password,
+    /// sealed seed, and unconsumed step under one write lock.
+    #[allow(clippy::too_many_arguments)]
+    fn finish_authenticator_sign_in<'a>(
+        &'a self,
+        account: Id,
+        password_hash: &'a str,
+        sealed_seed: &'a [u8],
+        step: u64,
+        kind: &'a str,
+        name: &'a str,
+        token_hash: &'a [u8; 32],
+    ) -> BoxFuture<'a, Result<HostSession, HostError>>;
+    /// Starts a device login, retaining only the CLI's digests.
+    #[allow(clippy::too_many_arguments)]
+    fn begin_device_login<'a>(
+        &'a self,
+        now: i64,
+        client: &'a str,
+        token_hash: &'a [u8; 32],
+        poll_hash: &'a [u8; 32],
+    ) -> BoxFuture<'a, Result<DeviceLoginStart, HostError>>;
+    /// Polls one device login with its plaintext polling secret.
+    fn poll_device_login<'a>(
+        &'a self,
+        device: &'a str,
+        secret: &'a str,
+        now: i64,
+    ) -> BoxFuture<'a, Result<Option<DeviceLoginState>, HostError>>;
+    /// Previews a pending code without claiming it.
+    fn preview_device_login<'a>(
+        &'a self,
+        code: &'a str,
+        now: i64,
+    ) -> BoxFuture<'a, Result<Option<DeviceLoginPreview>, HostError>>;
+    /// Claims a code and inserts its token as an ordinary CLI Session.
+    fn approve_device_login<'a>(
+        &'a self,
+        code: &'a str,
+        account: Id,
+        now: i64,
+    ) -> BoxFuture<'a, Result<Option<DeviceApproval>, HostError>>;
+    /// Returns an unexpired approval already bound to this Account and code.
+    fn device_approval<'a>(
+        &'a self,
+        code: &'a str,
+        account: Id,
+        now: i64,
+    ) -> BoxFuture<'a, Result<Option<DeviceApproval>, HostError>>;
+    /// Declines a pending code.
+    fn deny_device_login<'a>(
+        &'a self,
+        code: &'a str,
+        now: i64,
+    ) -> BoxFuture<'a, Result<bool, HostError>>;
     fn create_session<'a>(
         &'a self,
         account: Id,
@@ -763,6 +1015,7 @@ pub enum HostMaintenanceLock {
 /// The deployment's accounts, sessions, and Space directory.
 pub struct HostStore {
     backend: Arc<dyn HostBackendInternal>,
+    schema_version: i64,
 }
 
 impl HostStore {
@@ -793,9 +1046,9 @@ impl HostStore {
     #[cfg(feature = "postgres")]
     #[cfg(test)]
     pub(crate) async fn open_postgres(pool: sqlx::PgPool) -> Result<Self, HostError> {
-        Ok(Self::from_backend(Arc::new(
-            postgres::PostgresHostStore::open_postgres(pool).await?,
-        )))
+        let backend = postgres::PostgresHostStore::open_postgres(pool).await?;
+        let schema_version = backend.schema_version().await?;
+        Ok(Self::from_backend_at(Arc::new(backend), schema_version))
     }
 
     /// Opens the deployment tables with an isolated control pool.
@@ -804,9 +1057,10 @@ impl HostStore {
         pool: sqlx::PgPool,
         control_pool: sqlx::PgPool,
     ) -> Result<Self, HostError> {
-        Ok(Self::from_backend(Arc::new(
-            postgres::PostgresHostStore::open_postgres_with_control(pool, control_pool).await?,
-        )))
+        let backend =
+            postgres::PostgresHostStore::open_postgres_with_control(pool, control_pool).await?;
+        let schema_version = backend.schema_version().await?;
+        Ok(Self::from_backend_at(Arc::new(backend), schema_version))
     }
 
     /// Opens the deployment database under `root/host`.
@@ -818,7 +1072,21 @@ impl HostStore {
 
     /// Wraps an already opened backend.
     pub(crate) fn from_backend(backend: Arc<dyn HostBackendInternal>) -> Self {
-        Self { backend }
+        Self::from_backend_at(backend, SCHEMA_VERSION)
+    }
+
+    /// Wraps an opened backend with its physical schema version.
+    fn from_backend_at(backend: Arc<dyn HostBackendInternal>, schema_version: i64) -> Self {
+        Self {
+            backend,
+            schema_version,
+        }
+    }
+
+    /// Returns the physical Host schema version observed at startup.
+    #[must_use]
+    pub(crate) fn schema_version(&self) -> i64 {
+        self.schema_version
     }
 
     /// Changes a password and revokes Sessions in one transaction.

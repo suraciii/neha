@@ -66,7 +66,7 @@ const SPACE_SOURCE_TABLES: [&str; 19] = [
 const SPACE_TARGET_ONLY_TABLES: [&str; 3] = ["tokens", "space_cursors", "space_next_wakeups"];
 const SPACE_SKIPPED_TABLES: [&str; 2] = ["space_snapshots", "space_leases"];
 
-const HOST_TABLE_MAP: [(&str, &str); 11] = [
+const HOST_TABLE_MAP: [(&str, &str); 14] = [
     ("accounts", "host_accounts"),
     ("sessions", "host_sessions"),
     ("spaces", "host_spaces"),
@@ -78,6 +78,9 @@ const HOST_TABLE_MAP: [(&str, &str); 11] = [
     ("email_codes", "email_codes"),
     ("space_members", "space_members"),
     ("space_invitations", "space_invitations"),
+    ("passkeys", "host_passkeys"),
+    ("authenticators", "host_authenticators"),
+    ("device_logins", "host_device_logins"),
 ];
 
 const COPY_BATCH_ROWS: usize = 500;
@@ -224,6 +227,7 @@ async fn migrate_locked(
     } else {
         None
     };
+    require_authenticator_target(&source, existing_target)?;
     let target_versions = if !dry_run {
         // Validate an existing target before initialize can fill a missing
         // minimum reader version. A fresh target is initialized and then put
@@ -231,6 +235,7 @@ async fn migrate_locked(
         postgres::initialize(&owner).await?;
         postgres::verify_runtime_role(&runtime).await?;
         let versions = verify_target_versions(&mut owner_connection).await?;
+        require_authenticator_target(&source, Some(versions))?;
         if existing_target.is_some_and(|existing| existing != versions) {
             return Err(invalid(
                 "unsupported PostgreSQL target schema: initialize changed the target version matrix"
@@ -413,6 +418,32 @@ async fn migrate_locked(
     Ok(MigrationReport { text: report })
 }
 
+/// Refuses to copy a confirmed Authenticator onto a Host baseline an older
+/// binary can still serve with password-only sign-in.
+fn require_authenticator_target(
+    source: &SourceLayout,
+    target: Option<TargetVersions>,
+) -> Result<(), MigrationError> {
+    if source
+        .host
+        .as_ref()
+        .is_some_and(|host| host.has_confirmed_authenticator)
+        && let Some(target) = target
+    {
+        require(
+            target.host_version == HOST_SCHEMA_VERSION
+                && target.host_min_reader_version == HOST_SCHEMA_VERSION,
+            || {
+                format!(
+                    "confirmed Host Authenticators require a fresh Host {HOST_SCHEMA_VERSION}/{HOST_SCHEMA_VERSION} target; found Host {}/{}; complete the Host schema upgrade before migration",
+                    target.host_version, target.host_min_reader_version
+                )
+            },
+        )?;
+    }
+    Ok(())
+}
+
 async fn validate_source_keys(
     source: &SourceLayout,
     config: &MigrationConfig,
@@ -514,6 +545,7 @@ struct SourceHost {
     counts: BTreeMap<String, i64>,
     columns: BTreeMap<String, BTreeSet<String>>,
     space_ids: BTreeSet<Id>,
+    has_confirmed_authenticator: bool,
 }
 
 struct SourceSpace {
@@ -675,11 +707,16 @@ impl SourceHost {
             .into_iter()
             .map(|id| parse_id(&id))
             .collect::<Result<_, _>>()?;
+        let has_confirmed_authenticator: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM authenticators WHERE confirmed <> 0)")
+                .fetch_one(&mut connection)
+                .await?;
         Ok(Self {
             path: path.to_path_buf(),
             counts,
             columns,
             space_ids,
+            has_confirmed_authenticator,
         })
     }
 }
@@ -1637,14 +1674,18 @@ async fn verify_target_versions(
     let space_supported = (space_version == SCHEMA_VERSION
         && space_minimum == Some(SCHEMA_VERSION))
         || (space_version == SCHEMA_VERSION - 1 && space_minimum == Some(SCHEMA_VERSION - 1));
-    let host_schema_ready = postgres::host_v11_schema_present(connection).await?;
+    let host_v11_ready = host_version == HOST_SCHEMA_VERSION
+        || postgres::host_v11_schema_present(connection).await?;
+    let host_schema_ready = host_v11_ready && postgres::host_v12_schema_present(connection).await?;
     let host_supported = host_schema_ready
         && ((host_version == HOST_SCHEMA_VERSION && host_minimum == Some(HOST_SCHEMA_VERSION))
             || (host_version == HOST_SCHEMA_VERSION - 1
-                && host_minimum == Some(HOST_SCHEMA_VERSION - 1)));
+                && host_minimum == Some(HOST_SCHEMA_VERSION - 1))
+            || (host_version == HOST_SCHEMA_VERSION - 2
+                && host_minimum == Some(HOST_SCHEMA_VERSION - 2)));
     require(space_supported && host_supported, || {
         format!(
-            "unsupported PostgreSQL target schema versions: Space {}/{}, Host {}/{}; expected Space {}/{} or expanded {}/{} with schema 38 objects, and Host {}/{} or expanded {}/{} with Host schema 11 objects; run migrate-schema --expand before migration",
+            "unsupported PostgreSQL target schema versions: Space {}/{}, Host {}/{}; expected Space {}/{} or expanded {}/{} with schema 38 objects, and Host {}/{} or expanded {}/{} or {}/{} with Host schema 11 and 12 objects; run migrate-schema --expand before migration",
             space_version,
             version_label(space_minimum),
             host_version,
@@ -1656,7 +1697,9 @@ async fn verify_target_versions(
             HOST_SCHEMA_VERSION,
             HOST_SCHEMA_VERSION,
             HOST_SCHEMA_VERSION - 1,
-            HOST_SCHEMA_VERSION - 1
+            HOST_SCHEMA_VERSION - 1,
+            HOST_SCHEMA_VERSION - 2,
+            HOST_SCHEMA_VERSION - 2
         )
     })?;
     if !postgres::v37_tables_present(connection).await?

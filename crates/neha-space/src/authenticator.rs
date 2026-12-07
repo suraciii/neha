@@ -22,7 +22,8 @@ use sha1::Sha1;
 use tracing::warn;
 
 use crate::auth_state::{self, AuthStateBackend, unix_micros_now};
-use crate::identity::{Account, SessionClient};
+use crate::identity::SessionClient;
+use crate::passkey::Principal;
 
 /// How long a code stays current, in seconds.
 pub const PERIOD_SECS: u64 = 30;
@@ -55,7 +56,7 @@ const BASE32: &data_encoding::Encoding = &data_encoding::BASE32_NOPAD;
 #[derive(Serialize, Deserialize)]
 pub struct Challenge {
     /// The account whose password checked out.
-    pub account: Account,
+    pub account: Principal,
     /// The client the session will name.
     pub client: SessionClient,
     /// The password hash the password was checked against; a password change
@@ -74,7 +75,7 @@ pub struct Challenge {
 
 /// What a live challenge names: its account, the client the session will
 /// name, the password hash it was issued against, and the sealed seed.
-pub type Waiting = (Account, SessionClient, String, Vec<u8>);
+pub type Waiting = (Principal, SessionClient, String, Vec<u8>);
 
 /// The challenges waiting for a code, and the confirmation attempts each
 /// account made.
@@ -95,7 +96,7 @@ impl Challenges {
     /// Holds a second step for the account and returns its identifier.
     pub async fn issue(
         &self,
-        account: Account,
+        account: Principal,
         client: SessionClient,
         password_hash: String,
         sealed: Vec<u8>,
@@ -460,13 +461,11 @@ mod tests {
     #[tokio::test]
     async fn a_challenge_settles_once_and_spends_after_five_wrong_codes() {
         let challenges = Challenges::default();
-        let account = Account {
+        let account = Principal {
             id: Id::new(),
             display_name: "Ada".to_owned(),
-            is_admin: false,
-            role: neha::role::Role::Member,
         };
-        async fn issue(challenges: &Challenges, account: &Account) -> String {
+        async fn issue(challenges: &Challenges, account: &Principal) -> String {
             challenges
                 .issue(
                     account.clone(),
@@ -526,11 +525,9 @@ mod tests {
     #[tokio::test]
     async fn an_account_holds_at_most_eight_live_challenges() {
         let challenges = Challenges::default();
-        let account = Account {
+        let account = Principal {
             id: Id::new(),
             display_name: "Ada".to_owned(),
-            is_admin: false,
-            role: neha::role::Role::Member,
         };
         let mut ids = Vec::new();
         for _ in 0..(MAX_CHALLENGES_PER_ACCOUNT + 2) {
