@@ -48,6 +48,7 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_INCREMENTAL: "0"
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      NEHA_DESKTOP_UPDATE_CHANNEL: nightly
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -275,6 +276,7 @@ jobs:
     env:
       NEHA_ANDROID_VERSION_NAME: 0.1.0
       NEHA_ANDROID_VERSION_CODE: ${{ github.run_number }}
+      NEHA_ANDROID_UPDATE_CHANNEL: nightly
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
