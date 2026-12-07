@@ -395,20 +395,9 @@ pub(super) async fn execute_screen_action(
     // the action postpones the idle stop. The action counts as running before
     // it acquires the desktop and until after it is done.
     reclaim_screen_tasks(context.draining);
-    let activity = begin_screen_action(context.activities, bot).await;
+    let activity = ScreenActionGuard::begin(context, bot).await;
     let (result, picture) = screen_action(context, bot, command).await;
-    end_screen_action(&activity).await;
-    if let Some(stop) = context.stop {
-        schedule_idle_stop(
-            context.activities,
-            context.desktops,
-            context.screens,
-            context.controls,
-            bot,
-            stop,
-        )
-        .await;
-    }
+    activity.finish().await;
     DeviceFrame::Result {
         id,
         status: result.status,
@@ -577,6 +566,97 @@ async fn begin_screen_action(activities: &Activities, bot: &str) -> Arc<DesktopS
     drop(activity);
 
     state
+}
+
+/// Parameters needed to schedule a Bot's desktop idle stop after an action.
+struct IdleStop {
+    activities: Activities,
+    desktops: Arc<Desktops>,
+    screens: Screens,
+    controls: Controls,
+    bot: String,
+    stop: watch::Receiver<bool>,
+}
+
+/// Decrements a Bot's in-flight screen action count and ensures idle-stop
+/// scheduling still runs even when the action future is dropped mid-flight.
+struct ScreenActionGuard {
+    state: Option<Arc<DesktopState>>,
+    idle_stop: Option<IdleStop>,
+}
+
+impl ScreenActionGuard {
+    async fn begin(context: FrameContext<'_>, bot: &str) -> Self {
+        let state = begin_screen_action(context.activities, bot).await;
+        let idle_stop = context.stop.map(|stop| IdleStop {
+            activities: Arc::clone(context.activities),
+            desktops: Arc::clone(context.desktops),
+            screens: Arc::clone(context.screens),
+            controls: Arc::clone(context.controls),
+            bot: bot.to_owned(),
+            stop: stop.clone(),
+        });
+        Self {
+            state: Some(state),
+            idle_stop,
+        }
+    }
+
+    async fn finish(mut self) {
+        if let Some(state) = self.state.as_ref() {
+            // Keep `self.state` armed across the await so dropping `finish`
+            // while waiting on the lock still decrements `in_flight`.
+            end_screen_action(state).await;
+            self.state = None;
+        }
+        if let Some(idle) = self.idle_stop.as_ref() {
+            schedule_idle_stop(
+                &idle.activities,
+                &idle.desktops,
+                &idle.screens,
+                &idle.controls,
+                &idle.bot,
+                &idle.stop,
+            )
+            .await;
+            self.idle_stop = None;
+        }
+    }
+}
+
+impl Drop for ScreenActionGuard {
+    fn drop(&mut self) {
+        let pending_state = self.state.take().and_then(|state| {
+            if let Ok(mut activity) = state.try_lock() {
+                activity.in_flight = activity.in_flight.saturating_sub(1);
+                activity.last = Some(std::time::Instant::now());
+                None
+            } else {
+                Some(state)
+            }
+        });
+        let idle_stop = self.idle_stop.take();
+        if (pending_state.is_some() || idle_stop.is_some())
+            && let Ok(handle) = tokio::runtime::Handle::try_current()
+        {
+            handle.spawn(async move {
+                if let Some(state) = pending_state {
+                    end_screen_action(&state).await;
+                }
+                if let Some(idle) = idle_stop {
+                    schedule_idle_stop(
+                        &idle.activities,
+                        &idle.desktops,
+                        &idle.screens,
+                        &idle.controls,
+                        &idle.bot,
+                        &idle.stop,
+                    )
+                    .await;
+                }
+            });
+        }
+    }
 }
 
 /// Marks one screen action as finished.
@@ -1600,5 +1680,78 @@ mod tests {
             state.release_input("session-2").is_none(),
             "session-2 owes no release"
         );
+    }
+
+    #[tokio::test]
+    async fn dropping_a_screen_action_guard_releases_activity_and_schedules_idle_stop() {
+        let activities: super::Activities = Default::default();
+        let desktops = Arc::new(Desktops::new(
+            std::env::temp_dir(),
+            DesktopSettings::default(),
+        ));
+        let screens: super::Screens = Default::default();
+        let controls: super::Controls = Default::default();
+        let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+
+        let state = super::begin_screen_action(&activities, "bot-1").await;
+        let guard = super::ScreenActionGuard {
+            state: Some(Arc::clone(&state)),
+            idle_stop: Some(super::IdleStop {
+                activities: Arc::clone(&activities),
+                desktops: Arc::clone(&desktops),
+                screens: Arc::clone(&screens),
+                controls: Arc::clone(&controls),
+                bot: "bot-1".to_owned(),
+                stop: stop_rx,
+            }),
+        };
+        assert_eq!(state.lock().await.in_flight, 1);
+
+        // Dropping mid-flight simulates Cancel during `screen_action().await`.
+        drop(guard);
+        assert_eq!(
+            state.lock().await.in_flight,
+            0,
+            "uncontended drop decrements in_flight immediately"
+        );
+        // Let the spawned idle-stop scheduler mark `reaping = true`.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !state.lock().await.reaping {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "dropping a cancelled screen action must still schedule idle stop"
+            );
+            tokio::task::yield_now().await;
+        }
+        let _ = stop_tx.send(true);
+    }
+
+    #[tokio::test]
+    async fn cancelling_finish_while_state_lock_is_contended_still_releases_activity() {
+        let activities: super::Activities = Default::default();
+        let state = super::begin_screen_action(&activities, "bot-1").await;
+        let guard = super::ScreenActionGuard {
+            state: Some(Arc::clone(&state)),
+            idle_stop: None,
+        };
+
+        // Hold the state lock so `guard.finish()` suspends at `state.lock().await`.
+        let held = state.lock().await;
+        let finish = tokio::spawn(async move {
+            guard.finish().await;
+        });
+        tokio::task::yield_now().await;
+        finish.abort();
+        let _ = finish.await;
+        drop(held);
+
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        while state.lock().await.in_flight != 0 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "aborting finish() while contended must not leak in_flight"
+            );
+            tokio::task::yield_now().await;
+        }
     }
 }

@@ -465,7 +465,36 @@ impl ComputerLink {
     }
 
     /// Sends one request and waits for the answer that names its id.
+    ///
+    /// Dropping this future after the frame has been queued cancels the
+    /// request on the Computer too, so a timed-out action or a stopped Run
+    /// does not hold the Computer's serial action queue behind it.
     async fn request(&self, id: u64, frame: HostFrame) -> Answer {
+        struct RequestGuard<'a> {
+            link: &'a ComputerLink,
+            id: u64,
+            sent: bool,
+            armed: bool,
+        }
+
+        impl Drop for RequestGuard<'_> {
+            fn drop(&mut self) {
+                if !self.armed {
+                    return;
+                }
+                if self.sent {
+                    self.link.cancel(self.id);
+                } else {
+                    let _ = self
+                        .link
+                        .pending
+                        .lock()
+                        .expect("computer link lock")
+                        .remove(&self.id);
+                }
+            }
+        }
+
         let (sender, receiver) = oneshot::channel();
         {
             let mut pending = self.pending.lock().expect("computer link lock");
@@ -476,10 +505,15 @@ impl ComputerLink {
                 return Answer::Failed(format!("request {id} is already pending"));
             }
         }
+        let mut guard = RequestGuard {
+            link: self,
+            id,
+            sent: false,
+            armed: true,
+        };
         // `close` may run between the insert and this check: it drains the map,
         // so a request that lost the race is answered here or by that drain.
         if self.is_closed() {
-            self.cancel(id);
             return Answer::Gone(OFFLINE.to_owned());
         }
         // The writer's queue is bounded: a Computer that stops reading must
@@ -488,18 +522,31 @@ impl ComputerLink {
         // instead of waiting forever.
         let queued = tokio::time::timeout(FRAME_TIMEOUT, self.frames.send(frame)).await;
         if !matches!(queued, Ok(Ok(()))) {
+            guard.armed = false;
             self.close();
             return Answer::Gone(OFFLINE.to_owned());
         }
-        match receiver.await {
+        guard.sent = true;
+        let answer = match receiver.await {
             Ok(answer) => answer,
             Err(_) => Answer::Gone(OFFLINE.to_owned()),
-        }
+        };
+        guard.armed = false;
+        answer
     }
 
-    /// Forgets a request whose caller stopped waiting.
+    /// Forgets a request whose caller stopped waiting and tells the Computer
+    /// to stop it if the channel is still open.
     pub fn cancel(&self, id: u64) {
-        let _ = self.pending.lock().expect("computer link lock").remove(&id);
+        let removed = self
+            .pending
+            .lock()
+            .expect("computer link lock")
+            .remove(&id)
+            .is_some();
+        if removed {
+            let _ = self.notify(HostFrame::Cancel { id });
+        }
     }
 
     /// Resolves the request an answer names; an unknown id is ignored.

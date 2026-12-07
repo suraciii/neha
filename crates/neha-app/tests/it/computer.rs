@@ -1604,6 +1604,124 @@ fn channel_config(workspace: &Path) -> TestConfig {
     config_at(workspace.to_path_buf())
 }
 
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancel_frame_stops_running_and_queued_actions_without_blocking_later_work() {
+    let workspace = tempfile::tempdir().unwrap();
+    let bot = Id::new();
+    let (folder, runtimes) = managed_bot(workspace.path(), bot);
+    let config = channel_config(workspace.path());
+    let (listener, address) = space_listener().await;
+    let started = folder.join("running");
+    let skipped = folder.join("skipped");
+    let space = tokio::spawn({
+        let started = started.clone();
+        let skipped = skipped.clone();
+        async move {
+            let mut socket = accept_space(listener).await;
+            // Action 1 starts a long shell; action 2 is queued behind it and
+            // cancelled before it runs; action 3 must run promptly once 1 is
+            // cancelled.
+            send_space_frame(
+                &mut socket,
+                HostFrame::Action {
+                    id: 1,
+                    bot: bot.to_string(),
+                    action: WireAction::Shell {
+                        command: format!("touch '{}'; sleep 20", started.display()),
+                    },
+                    working_dir: None,
+                    access: Default::default(),
+                    env: Vec::new(),
+                    traceparent: None,
+                    screen_generation: None,
+                },
+            )
+            .await;
+            send_space_frame(
+                &mut socket,
+                HostFrame::Action {
+                    id: 2,
+                    bot: bot.to_string(),
+                    action: WireAction::Shell {
+                        command: format!("touch '{}'", skipped.display()),
+                    },
+                    working_dir: None,
+                    access: Default::default(),
+                    env: Vec::new(),
+                    traceparent: None,
+                    screen_generation: None,
+                },
+            )
+            .await;
+            send_space_frame(
+                &mut socket,
+                HostFrame::Action {
+                    id: 3,
+                    bot: bot.to_string(),
+                    action: WireAction::Shell {
+                        command: "echo fast".to_owned(),
+                    },
+                    working_dir: None,
+                    access: Default::default(),
+                    env: Vec::new(),
+                    traceparent: None,
+                    screen_generation: None,
+                },
+            )
+            .await;
+
+            // Wait until action 1 has actually spawned before cancelling 2
+            // (still queued) and 1 (in flight).
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            while !started.exists() {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "action 1 did not start in time"
+                );
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            send_space_frame(&mut socket, HostFrame::Cancel { id: 2 }).await;
+            send_space_frame(&mut socket, HostFrame::Cancel { id: 1 }).await;
+
+            let Message::Text(reply) = tokio::time::timeout(Duration::from_secs(5), socket.next())
+                .await
+                .expect("action 3 must not wait for action 1's 20s sleep")
+                .unwrap()
+                .unwrap()
+            else {
+                panic!("expected a text result frame");
+            };
+            let DeviceFrame::Result {
+                id, status, output, ..
+            } = serde_json::from_str(&reply).unwrap()
+            else {
+                panic!("expected DeviceFrame::Result, got {reply}");
+            };
+            assert_eq!(
+                id, 3,
+                "cancelled actions 1 and 2 must produce no result frame"
+            );
+            assert_eq!(status, ActionStatus::Succeeded);
+            assert!(output.text.contains("fast"), "{}", output.text);
+            let _ = socket.close(None).await;
+        }
+    });
+
+    let daemon = connect_daemon(address, workspace.path()).await;
+    let _ = tokio::time::timeout(
+        Duration::from_secs(10),
+        serve_channel(&config, &[], &[], daemon, runtimes),
+    )
+    .await
+    .expect("channel must close cleanly after test completes");
+    space.await.unwrap();
+    assert!(
+        !skipped.exists(),
+        "a queued action cancelled before start must never run"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_space_that_sends_faster_than_the_worker_is_disconnected() {
     let workspace = tempfile::tempdir().unwrap();

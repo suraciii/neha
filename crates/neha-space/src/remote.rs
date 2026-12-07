@@ -199,17 +199,14 @@ impl RemoteRuntime {
                     },
                     None,
                 ),
-                Err(_) => {
-                    self.link.cancel(id);
-                    (
-                        ActionResult {
-                            status: ActionStatus::TimedOut,
-                            output: ToolOutput::full("timed out"),
-                            error: Some("timed out".to_owned()),
-                        },
-                        None,
-                    )
-                }
+                Err(_) => (
+                    ActionResult {
+                        status: ActionStatus::TimedOut,
+                        output: ToolOutput::full("timed out"),
+                        error: Some("timed out".to_owned()),
+                    },
+                    None,
+                ),
             };
             self.keep_picture(may_carry_picture, result.status, picture);
             result
@@ -257,12 +254,9 @@ impl ComputerRuntime for RemoteRuntime {
                 )),
                 Ok(Answer::Failed(message)) => Err(ByteError::Failed(message)),
                 Ok(Answer::Gone(message)) => Err(ByteError::Lost(message)),
-                Err(_) => {
-                    self.link.cancel(id);
-                    Err(ByteError::TimedOut(
-                        "the Computer did not answer in time".to_owned(),
-                    ))
-                }
+                Err(_) => Err(ByteError::TimedOut(
+                    "the Computer did not answer in time".to_owned(),
+                )),
             }
         }
     }
@@ -297,12 +291,9 @@ impl ComputerRuntime for RemoteRuntime {
                 }
                 Ok(Answer::Failed(message)) => Err(ByteError::Failed(message)),
                 Ok(Answer::Gone(message)) => Err(ByteError::Lost(message)),
-                Err(_) => {
-                    self.link.cancel(id);
-                    Err(ByteError::TimedOut(
-                        "the Computer did not answer in time".to_owned(),
-                    ))
-                }
+                Err(_) => Err(ByteError::TimedOut(
+                    "the Computer did not answer in time".to_owned(),
+                )),
             }
         }
     }
