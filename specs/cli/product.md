@@ -356,7 +356,7 @@ Run <run>: <status>
     shell (succeeded)  printf hello
       arguments {"command":"printf hello"}
       output hello
-  error: <summary>
+  error <summary>
 ```
 
 The CLI reads every Step page and every call page. The default view shows external actions, the first argument line, and at most eight output lines per action. It reads a call in full when the trace page carried only its size.

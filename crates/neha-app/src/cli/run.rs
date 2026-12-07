@@ -457,7 +457,7 @@ fn write_trace(out: &mut impl Write, result: &Value, raw: bool) -> Result<()> {
                 write_action_preview(out, action)?;
             }
             if let Some(error) = action["error"].as_str().filter(|error| !error.is_empty()) {
-                writeln!(out, "      error: {}", visible_text(error))?;
+                writeln!(out, "      error {}", visible_text(error))?;
             }
             if let Some(image) = action["image"].as_str() {
                 writeln!(out, "      image {}", visible_text(image))?;
@@ -465,7 +465,7 @@ fn write_trace(out: &mut impl Write, result: &Value, raw: bool) -> Result<()> {
         }
     }
     if let Some(error) = run["error"].as_str().filter(|error| !error.is_empty()) {
-        writeln!(out, "  error: {}", visible_text(error))?;
+        writeln!(out, "  error {}", visible_text(error))?;
     }
 
     Ok(())
@@ -801,7 +801,7 @@ mod tests {
         assert!(shown.contains("      output 8\n"), "{shown}");
         assert!(!shown.contains("output 9"), "{shown}");
         assert!(!shown.contains("output 10"), "{shown}");
-        assert!(shown.contains("  error: run failed\\nnow\n"), "{shown}");
+        assert!(shown.contains("  error run failed\\nnow\n"), "{shown}");
     }
 
     #[test]
