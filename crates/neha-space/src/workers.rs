@@ -2683,7 +2683,7 @@ mod tests {
                 "workspace": "/old/snapshot/workspace",
                 "name": "Old Hosted Computer",
                 "sharing": "exclusive",
-                "space": false,
+                "default_computer": false,
             }))
             .unwrap(),
         );

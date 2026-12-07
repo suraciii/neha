@@ -2330,7 +2330,7 @@ mod projected_store_tests {
                 "workspace": "/old/snapshot/workspace",
                 "name": "Old Desktop",
                 "sharing": "exclusive",
-                "space": false,
+                "default_computer": false,
             }))
             .unwrap(),
         );

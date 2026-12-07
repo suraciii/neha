@@ -645,7 +645,7 @@ async fn a_stdio_launch_refuses_a_record_name_that_differs_from_the_manifest() {
         )
         .await
         .expect_err("a restored record cannot redirect the extraction or data path");
-        assert!(error.contains("names another package"), "{error}");
+        assert!(error.contains("names another Plugin"), "{error}");
     }
 }
 

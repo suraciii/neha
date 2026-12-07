@@ -132,9 +132,9 @@ pub const LEFT_MOUSE_UP: &str = "left_mouse_up";
 pub const REQUEST_CONTROL: &str = "request_control";
 /// The tool that asks the acting User a Question.
 pub const ASK_USER: &str = "ask_user";
-/// Creates Automation for the acting User.
+/// Creates an Automation for the acting User.
 pub const AUTOMATION_CREATE: &str = "automation_create";
-/// Lists Automation for this Bot.
+/// Lists the Automations for this Bot.
 pub const AUTOMATION_LIST: &str = "automation_list";
 /// Changes Automation.
 pub const AUTOMATION_UPDATE: &str = "automation_update";
@@ -142,7 +142,7 @@ pub const AUTOMATION_UPDATE: &str = "automation_update";
 pub const AUTOMATION_PAUSE: &str = "automation_pause";
 /// Removes Automation.
 pub const AUTOMATION_REMOVE: &str = "automation_remove";
-/// Runs Automation once now.
+/// Runs an Automation once now.
 pub const AUTOMATION_RUN: &str = "automation_run";
 
 mod apps;
@@ -1316,7 +1316,7 @@ pub enum TaskCall {
 /// What one Automation tool call asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AutomationCall {
-    /// Creates Automation for the acting User.
+    /// Creates an Automation for the acting User.
     Create {
         /// Its short display name.
         name: String,

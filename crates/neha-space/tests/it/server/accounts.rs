@@ -671,7 +671,7 @@ async fn a_member_joining_a_space_with_a_model_receives_neha() {
     assert_eq!(computer["owner"], json!(member));
     assert_eq!(computer["kind"], "hosted");
     assert_eq!(computer["name"], "Default Computer");
-    assert_eq!(computer["space"], true);
+    assert_eq!(computer["default_computer"], true);
 
     socket.close(None).await.unwrap();
     owner.close(None).await.unwrap();

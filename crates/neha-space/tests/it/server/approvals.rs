@@ -366,7 +366,7 @@ async fn only_the_acting_user_answers_once() {
     assert!(matches!(
         refused,
         Err((ErrorCode::InvalidArgument, message))
-            if message == "a lasting rule cannot cover the first use of a Local Computer"
+            if message == "a lasting Approval rule cannot cover the first use of a Local Computer"
     ));
 
     // Only the User the Bot acts for answers.
@@ -2381,7 +2381,7 @@ async fn an_all_space_path_is_not_the_workspace_root() {
     assert!(matches!(
         lasting,
         Err((ErrorCode::InvalidArgument, message))
-            if message == "the approval records no path scope to make a rule from"
+            if message == "the approval records no path scope to make an Approval rule from"
     ));
     let decided = decide_approval(&mut local.socket, approval_id, false, false).await;
     assert_eq!(decided["status"], "denied");

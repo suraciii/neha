@@ -183,11 +183,16 @@ fn write_list(out: &mut impl Write, result: &Value) -> Result<()> {
             .filter(|error| !error.is_empty())
             .map(|error| format!(" — {}", visible_text(error)))
             .unwrap_or_default();
+        let origin = match text_of(run, "origin")? {
+            // The record keeps the name it was written with.
+            "standing_work" => "automation",
+            other => other,
+        };
         let mut line = format!(
             "{}  {}  {}",
             id_of(run, "run")?,
             text_of(run, "status")?,
-            text_of(run, "origin")?,
+            origin,
         );
         if !started.is_empty() {
             line.push_str("  ");

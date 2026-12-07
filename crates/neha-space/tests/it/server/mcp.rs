@@ -1416,7 +1416,7 @@ async fn a_rule_is_refused_when_its_server_is_replaced_during_discovery() {
     let refused = rule.await.unwrap();
     assert!(
         matches!(refused, Err((ErrorCode::InvalidArgument, ref message))
-                if message == "the MCP server changed while the rule was being checked"),
+                if message == "the MCP server changed while the Approval rule was being checked"),
         "a rule validated against the replaced server is refused: {refused:?}"
     );
     let rules = approvals_of(&mut other, bot).await;

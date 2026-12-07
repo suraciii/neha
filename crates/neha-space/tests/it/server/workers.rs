@@ -674,7 +674,7 @@ async fn a_bot_defaults_to_hosted_and_takes_choices() {
     let (computer, _machine) = paired_computer(&mut socket, &running).await;
     let default = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
     assert_eq!(default["computer"]["kind"], "hosted");
-    assert_eq!(default["computer"]["space"], true);
+    assert_eq!(default["computer"]["default_computer"], true);
     assert_ne!(default["computer"]["id"], json!(computer));
     let second_default = command(&mut socket, Id::new(), add_bot("Second", None)).await;
     assert_eq!(
@@ -780,7 +780,7 @@ async fn the_space_computer_stays_shared() {
     let mut socket = admin_socket(&running, &invite).await;
     let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
     let computer: Id = serde_json::from_value(created["computer"]["id"].clone()).unwrap();
-    assert_eq!(created["computer"]["space"], true);
+    assert_eq!(created["computer"]["default_computer"], true);
     let refused = try_command(
         &mut socket,
         Id::new(),

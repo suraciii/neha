@@ -2017,7 +2017,7 @@ mod tests {
             "workspace": workspace,
             "name": "Test",
             "sharing": "shared",
-            "space": false,
+            "default_computer": false,
         }))
         .unwrap()
     }

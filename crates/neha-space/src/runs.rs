@@ -2389,7 +2389,7 @@ mod tests {
                 "workspace": "workspaces/test",
                 "name": "Test",
                 "sharing": "exclusive",
-                "space": false,
+                "default_computer": false,
             }))
             .unwrap(),
         );

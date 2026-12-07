@@ -3309,7 +3309,7 @@ async fn space_registration_cli_explains_existing_accounts_name_conflicts_and_ra
     let stdout = String::from_utf8_lossy(&conflict.stdout);
     assert!(stdout.contains("The Account was created"), "{stdout}");
     assert!(
-        stdout.contains("neha space accept <invitation> --name"),
+        stdout.contains("neha space accept <space-invitation> --name"),
         "{stdout}"
     );
     assert!(stdout.contains("Registered New Member"), "{stdout}");

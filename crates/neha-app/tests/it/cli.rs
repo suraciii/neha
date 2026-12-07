@@ -4978,7 +4978,7 @@ async fn computer_control_release_prints_a_withdrawn_takeover() {
     );
     assert_eq!(
         stdout.trim(),
-        format!("Withdrew the takeover request for Bot {bot}.")
+        format!("Withdrew the Control request for Bot {bot}.")
     );
     space.abort();
 }

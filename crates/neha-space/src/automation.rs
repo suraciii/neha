@@ -153,7 +153,7 @@ pub(crate) struct AutomationOps<'a> {
 }
 
 impl<'a> AutomationOps<'a> {
-    /// Creates Automation for the acting User.
+    /// Creates an Automation for the acting User.
     #[allow(clippy::too_many_arguments)]
     pub async fn create(
         &self,

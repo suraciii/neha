@@ -241,7 +241,7 @@ enum Top {
         #[command(subcommand)]
         command: approvals::QuestionCommand,
     },
-    /// List and manage Automation.
+    /// List and manage Automations.
     Automation {
         #[command(subcommand)]
         command: automation::AutomationCommand,

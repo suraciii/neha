@@ -25,7 +25,7 @@ fn ops<'a>(context: &'a CommandContext<'a>) -> AutomationOps<'a> {
     }
 }
 
-/// Lists the caller's manageable Automation for one Bot.
+/// Lists the Automations the caller may manage for one Bot.
 pub(super) fn list(
     context: &CommandContext<'_>,
     account: Id,
@@ -55,7 +55,7 @@ pub(super) fn list(
     })
 }
 
-/// Updates Automation for its creator or the Bot owner.
+/// Updates an Automation for its creator or the Bot owner.
 pub(super) async fn update(
     context: &CommandContext<'_>,
     account: &Account,
@@ -84,7 +84,7 @@ pub(super) async fn update(
     })
 }
 
-/// Removes Automation for its creator or the Bot owner.
+/// Removes an Automation for its creator or the Bot owner.
 pub(super) async fn remove(
     context: &CommandContext<'_>,
     account: &Account,

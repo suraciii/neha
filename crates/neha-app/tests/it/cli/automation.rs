@@ -275,7 +275,7 @@ async fn automation_mutations_require_the_creator_or_bot_owner() {
         assert!(!refused.status.success(), "a non-creator may not {command}");
         let stderr = String::from_utf8_lossy(&refused.stderr);
         assert!(
-            stderr.contains("only the Automation creator or the Bot owner"),
+            stderr.contains("only the Automation's creator or the Bot owner"),
             "stderr: {stderr}"
         );
     }

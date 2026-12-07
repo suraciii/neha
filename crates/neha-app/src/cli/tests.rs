@@ -1862,7 +1862,7 @@ fn approval_show_prints_the_full_arguments() {
     write_approval_details(&mut out, &approval).unwrap();
     let out = String::from_utf8(out).unwrap();
     assert!(out.contains("  index 3"), "{out}");
-    assert!(out.contains(&format!("  rule {rule}")), "{out}");
+    assert!(out.contains(&format!("  Approval rule {rule}")), "{out}");
     assert!(out.contains("  ambiguous false"), "{out}");
     let expected = escape_text(&serde_json::to_string(&approval["arguments"]).unwrap());
     assert!(out.contains(&format!("  arguments {expected}")), "{out}");
@@ -1891,7 +1891,7 @@ fn approval_show_marks_an_ambiguous_approval() {
     write_approval_details(&mut out, &approval).unwrap();
     let out = String::from_utf8(out).unwrap();
     assert!(out.contains("  ambiguous true"), "{out}");
-    assert!(!out.contains("  rule "), "{out}");
+    assert!(!out.contains("  Approval rule "), "{out}");
 
     // A view without the field is not called ambiguous.
     approval.as_object_mut().unwrap().remove("ambiguous");
@@ -2016,7 +2016,7 @@ fn a_waiting_run_names_the_command_to_answer_it() {
     );
     assert_eq!(
         control_request_advice(run),
-        format!("run {run} is waiting for control_request; answer it in the web app")
+        format!("run {run} is waiting for a Control request; answer it in the web app")
     );
     // A screen wait says how to give the screen back, naming the Bot when
     // the view carries it.
@@ -2099,7 +2099,7 @@ fn approval_and_rule_rows_show_the_pinned_columns() {
             None,
             None
         ),
-        format!("Added rule {rule} for Bot {bot}: ask shell (command-prefix \"git\")")
+        format!("Added Approval rule {rule} for Bot {bot}: ask shell (command-prefix \"git\")")
     );
     assert_eq!(
         rule_add_line(
@@ -2113,7 +2113,7 @@ fn approval_and_rule_rows_show_the_pinned_columns() {
             None,
             None
         ),
-        format!("Added rule {rule} for Bot {bot}: allow read_file (path-prefix \"/tmp\")")
+        format!("Added Approval rule {rule} for Bot {bot}: allow read_file (path-prefix \"/tmp\")")
     );
     assert_eq!(
         decision_line(true, approval, Some(&run.to_string())),
@@ -2228,7 +2228,7 @@ fn chat_read_marks_the_compacted_span_and_never_shows_a_summary() {
             "compacted": true,
             // A summary is not a Message; a fixture that carries one must
             // not make the CLI print it.
-            "summary": "an earlier summary automation in for the span",
+            "summary": "a short summary of the span",
         },
         {
             "id": Id::new(),
@@ -2297,7 +2297,7 @@ fn a_rule_add_reports_the_normalized_prefixes() {
             None
         )
         .unwrap(),
-        format!("Added rule {rule} for Bot {bot}: ask write_file (path-prefix \"logs\")")
+        format!("Added Approval rule {rule} for Bot {bot}: ask write_file (path-prefix \"logs\")")
     );
 
     // The same for shell commands: print what the Space kept.
@@ -2319,7 +2319,7 @@ fn a_rule_add_reports_the_normalized_prefixes() {
             None
         )
         .unwrap(),
-        format!("Added rule {rule} for Bot {bot}: allow shell (command-prefix \"git\")")
+        format!("Added Approval rule {rule} for Bot {bot}: allow shell (command-prefix \"git\")")
     );
 
     // A server's tool rule names the server, so two servers that offer the
@@ -2343,7 +2343,7 @@ fn a_rule_add_reports_the_normalized_prefixes() {
             Some("weather")
         )
         .unwrap(),
-        format!("Added rule {rule} for Bot {bot}: ask get_weather (server \"weather\")")
+        format!("Added Approval rule {rule} for Bot {bot}: ask get_weather (server \"weather\")")
     );
 
     // A Space answer without the fields falls back to what was typed.
@@ -2361,7 +2361,7 @@ fn a_rule_add_reports_the_normalized_prefixes() {
             None
         )
         .unwrap(),
-        format!("Added rule {rule} for Bot {bot}: ask shell (command-prefix \"git\")")
+        format!("Added Approval rule {rule} for Bot {bot}: ask shell (command-prefix \"git\")")
     );
 }
 

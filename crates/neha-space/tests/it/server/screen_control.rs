@@ -716,7 +716,7 @@ async fn a_control_request_waits_and_not_now_continues_the_run() {
     wait_status(&mut socket, run, "waiting").await;
     let shown = command(&mut socket, Id::new(), CommandCall::RunShow { run }).await;
     assert_eq!(shown["status"], "waiting");
-    assert_eq!(shown["waiting"]["reason"], "control_request");
+    assert_eq!(shown["waiting"]["reason"], "takeover");
     assert_eq!(
         shown["waiting"]["text"], "Sign in to the bank, then tell me.",
         "the card reads what the User should do: {shown}"
@@ -729,7 +729,7 @@ async fn a_control_request_waits_and_not_now_continues_the_run() {
     assert_eq!(actions[0].data["tool"], "request_control");
     let waits = run_events(&running, run, EventKind::RunWaiting).await;
     assert_eq!(waits.len(), 1);
-    assert_eq!(waits[0].data["reason"], "control_request");
+    assert_eq!(waits[0].data["reason"], "takeover");
     assert_eq!(waits[0].data["text"], "Sign in to the bank, then tell me.");
     assert_eq!(
         waits[0].data["request"],
@@ -966,7 +966,7 @@ async fn a_control_request_the_user_accepts_waits_for_the_claim_then_resumes() {
     let shown = command(&mut socket, Id::new(), CommandCall::RunShow { run }).await;
     assert_eq!(shown["status"], "waiting");
     assert_eq!(
-        shown["waiting"]["reason"], "control_request",
+        shown["waiting"]["reason"], "takeover",
         "accepting does not silently convert the wait: {shown}"
     );
     assert_eq!(shown["waiting"]["answer"], "take_control");
@@ -1095,7 +1095,7 @@ async fn a_control_request_resume_requires_a_screenshot_after_the_handoff() {
     );
     wait_status(&mut socket, run, "waiting").await;
     let shown = command(&mut socket, Id::new(), CommandCall::RunShow { run }).await;
-    assert_eq!(shown["waiting"]["reason"], "control_request");
+    assert_eq!(shown["waiting"]["reason"], "takeover");
     let request: Id = serde_json::from_value(shown["waiting"]["request"].clone())
         .expect("the request names its identity");
 
@@ -2269,9 +2269,7 @@ async fn a_withdrawal_that_races_a_claim_answers_the_control_request_once() {
     );
     assert_eq!(waits[2].data["answer"], "not_now");
     assert!(
-        waits
-            .iter()
-            .all(|event| event.data["reason"] == "control_request"),
+        waits.iter().all(|event| event.data["reason"] == "takeover"),
         "the claim did not convert the answered request: {waits:?}"
     );
     let mut replayed = neha_space::state::State::default();

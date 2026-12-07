@@ -136,11 +136,19 @@ async fn a_skill_runs_its_script_after_one_answer() {
     );
 
     // The rule names the skill and the script, and only that pair.
-    let rules = run(&home, &credential, &["rule", "list", "--bot", &bot]);
+    let rules = run(
+        &home,
+        &credential,
+        &["approval-rule", "list", "--bot", &bot],
+    );
     assert!(rules.contains("run_skill_script"), "{rules}");
 
     // The derived rule names the skill and the script it covers.
-    let rules = run(&home, &credential, &["rule", "list", "--bot", &bot]);
+    let rules = run(
+        &home,
+        &credential,
+        &["approval-rule", "list", "--bot", &bot],
+    );
     assert!(
         rules.contains("run_skill_script  skill weekly-report  script collect.sh"),
         "{rules}"
@@ -151,7 +159,7 @@ async fn a_skill_runs_its_script_after_one_answer() {
         &home,
         &credential,
         &[
-            "rule",
+            "approval-rule",
             "add",
             "--bot",
             &bot,
@@ -169,20 +177,28 @@ async fn a_skill_runs_its_script_after_one_answer() {
         asked.contains("(skill \"weekly-report\", script \"collect.sh\")"),
         "{asked}"
     );
-    let removed_rule = first_word(&field(&asked, "Added rule "));
-    let listed = run(&home, &credential, &["rule", "list", "--bot", &bot]);
+    let removed_rule = first_word(&field(&asked, "Added Approval rule "));
+    let listed = run(
+        &home,
+        &credential,
+        &["approval-rule", "list", "--bot", &bot],
+    );
     assert!(
         listed.contains(&format!("{removed_rule}  {bot}  ask")),
         "{listed}"
     );
-    run(&home, &credential, &["rule", "remove", &removed_rule]);
+    run(
+        &home,
+        &credential,
+        &["approval-rule", "remove", &removed_rule],
+    );
 
     // `rule add` asks for the pair: the tool alone names nothing to match.
     let refused = cli(
         &home,
         &credential,
         &[
-            "rule",
+            "approval-rule",
             "add",
             "--bot",
             &bot,

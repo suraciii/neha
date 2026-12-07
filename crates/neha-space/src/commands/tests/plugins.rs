@@ -4784,7 +4784,7 @@ async fn an_index_update_refuses_a_stale_installed_digest() {
     assert_eq!(error.code(), ErrorCode::InvalidArgument);
     assert_eq!(
         error.to_string(),
-        "the installed package changed; review the update again"
+        "the installed Plugin changed; review the update again"
     );
     assert_eq!(space.state.read().unwrap().plugins, before);
     assert_eq!(space.store.last_seq().await.unwrap(), before_seq);
@@ -4832,7 +4832,7 @@ async fn an_index_update_refuses_a_stale_installed_digest() {
     assert_eq!(error.code(), ErrorCode::InvalidArgument);
     assert_eq!(
         error.to_string(),
-        "the installed package changed; review the update again"
+        "the installed Plugin changed; review the update again"
     );
     assert_eq!(space.state.read().unwrap().plugins, before);
     assert_eq!(space.store.last_seq().await.unwrap(), before_seq);
@@ -4866,7 +4866,7 @@ async fn an_index_update_refuses_a_stale_installed_digest() {
     assert_eq!(error.code(), ErrorCode::InvalidArgument);
     assert_eq!(
         error.to_string(),
-        "the installed package changed; review the update again"
+        "the installed Plugin changed; review the update again"
     );
     assert!(space.state.read().unwrap().plugins.is_empty());
     assert_eq!(space.store.last_seq().await.unwrap(), before_seq);
@@ -4974,7 +4974,7 @@ async fn an_update_from_the_same_source_requires_strictly_newer_precedence() {
         assert_eq!(error.code(), ErrorCode::InvalidArgument);
         assert_eq!(
             error.to_string(),
-            "the package offers an older version; remove it first or install a newer one"
+            "the Plugin offers an older version; remove it first or install a newer one"
         );
         assert_eq!(space.state.read().unwrap().plugins, before);
         assert_eq!(space.store.last_seq().await.unwrap(), before_seq);

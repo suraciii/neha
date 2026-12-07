@@ -1903,7 +1903,7 @@ async fn admin_inventory_lists_every_managed_computer() {
     assert!(ada_box.get("workspace").is_none());
     let space_row = rows
         .iter()
-        .find(|row| row["space"] == true)
+        .find(|row| row["default_computer"] == true)
         .expect("the owner's Default Computer is listed");
     assert_eq!(space_row["owner_name"], "Ada");
     assert_eq!(space_row["bots"], json!([{"id": home, "name": "Ada Home"}]));

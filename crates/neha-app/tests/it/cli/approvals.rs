@@ -575,7 +575,7 @@ async fn a_waiting_approval_survives_a_space_restart() {
             "touch",
         ],
     );
-    let ask = first_word(&field(&added, "Added rule "));
+    let ask = first_word(&field(&added, "Added Approval rule "));
     // A plain command: with a shell rule, a redirection would be ambiguous and
     // would ask without naming that rule.
     script.call(
@@ -787,7 +787,7 @@ async fn a_compound_command_asks_only_when_a_shell_rule_exists() {
             "printf",
         ],
     );
-    let ask = first_word(&field(&added, "Added rule "));
+    let ask = first_word(&field(&added, "Added Approval rule "));
     script.call("shell", serde_json::json!({"command": "  printf padded"}));
     script.say("The padded command ran.");
     let sent = run(
