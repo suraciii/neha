@@ -828,16 +828,13 @@ pub(crate) async fn record_prepared_file(
     } = prepared;
     // A retried upload answers with the File it already recorded: the same
     // bytes, name, and type in the same Chat are the same File.
-    let recorded = {
-        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
-        state
-            .files_of(chat, None)
-            .into_iter()
-            .find(|view| {
-                view.sha256 == sha256 && view.name == name && view.media_type == media_type
-            })
-            .cloned()
-    };
+    let recorded = store
+        .reader()
+        .files_after(chat, Seq::ZERO)
+        .await
+        .map_err(store_error)?
+        .into_iter()
+        .find(|view| view.sha256 == sha256 && view.name == name && view.media_type == media_type);
     if let Some(recorded) = recorded {
         return Ok(Outcome {
             committed: None,
@@ -1386,80 +1383,112 @@ pub(super) async fn group_bot_subscribe(
 }
 
 /// Lists a Group's Threads, most recently active first.
-pub(super) fn group_threads_list(
+pub(super) async fn group_threads_list(
     context: &CommandContext<'_>,
     account: &Account,
     group: Id,
 ) -> Result<Outcome, ApiError> {
+    let threads = context
+        .store
+        .reader()
+        .threads_for_group(group)
+        .await
+        .map_err(store_error)?;
     read(context.state, |state| {
         state
             .reads_group(group, account.id)
             .ok_or_else(|| ApiError::not_found("no such Group"))?;
-        serde_json::to_value(state.threads_of(group)).map_err(json_error)
+        let threads = threads
+            .into_iter()
+            .filter(|snapshot| state.thread(group, snapshot.thread.id).is_some())
+            .map(|snapshot| {
+                let background = state.background_for_thread(group, snapshot.thread.id);
+                crate::state::ThreadSummary {
+                    thread: snapshot.thread,
+                    status: snapshot.status,
+                    background: Some(background),
+                }
+            })
+            .collect::<Vec<_>>();
+        serde_json::to_value(threads).map_err(json_error)
     })
 }
 
 /// Lists the Files in a Conversation the caller may read.
-pub(super) fn file_list(
+pub(super) async fn file_list(
     context: &CommandContext<'_>,
     account: &Account,
     chat: Id,
 ) -> Result<Outcome, ApiError> {
+    let files = context
+        .store
+        .reader()
+        .files_after(chat, Seq::ZERO)
+        .await
+        .map_err(store_error)?;
     read(context.state, |state| {
         if state.owned_chat(chat, account.id).is_none()
             && state.reads_group(chat, account.id).is_none()
         {
             return Err(ApiError::not_found("no such Conversation"));
         }
-        serde_json::to_value(state.files_of(chat, None)).map_err(json_error)
+        serde_json::to_value(files).map_err(json_error)
     })
 }
 
 /// Reads a Chat's Messages after the caller's cursor.
-pub(super) fn chat_read(
+pub(super) async fn chat_read(
     context: &CommandContext<'_>,
     account: &Account,
     chat: Id,
     from: Option<Seq>,
 ) -> Result<Outcome, ApiError> {
+    let mut messages = context
+        .store
+        .reader()
+        .messages_after(chat, None, from.unwrap_or(Seq::ZERO), None)
+        .await
+        .map_err(store_error)?;
     read(context.state, |state| {
         state
             .owned_chat(chat, account.id)
             .ok_or_else(|| ApiError::not_found("no such Chat"))?;
-        let mut messages = state.messages_of(chat, from);
         fill_run_summaries(state, account.id, &mut messages);
         serde_json::to_value(messages).map_err(json_error)
     })
 }
 
 /// Reads a Conversation's Messages after the caller's cursor.
-pub(super) fn conversation_read(
+pub(super) async fn conversation_read(
     context: &CommandContext<'_>,
     account: &Account,
     conversation: Id,
     from: Option<Seq>,
     thread: Option<Id>,
 ) -> Result<Outcome, ApiError> {
+    let mut messages = context
+        .store
+        .reader()
+        .messages_after(conversation, thread, from.unwrap_or(Seq::ZERO), None)
+        .await
+        .map_err(store_error)?;
     read(context.state, |state| {
         if state.owned_chat(conversation, account.id).is_none()
             && state.reads_group(conversation, account.id).is_none()
         {
             return Err(ApiError::not_found("no such Conversation"));
         }
-        let messages = state.messages_of(conversation, from);
-        let messages = match thread {
-            None => messages,
-            Some(thread) => {
-                if state.thread(conversation, thread).is_none() {
-                    return Err(ApiError::not_found("no such Thread"));
-                }
-                messages
-                    .into_iter()
-                    .filter(|message| message.thread_id == Some(thread))
-                    .collect()
+        if let Some(thread) = thread
+            && state.thread(conversation, thread).is_none()
+        {
+            return Err(ApiError::not_found("no such Thread"));
+        }
+        if state.groups.contains_key(&conversation) {
+            for message in &mut messages {
+                message.compacted = None;
+                message.compacted_summary = None;
             }
-        };
-        let mut messages = messages;
+        }
         fill_run_summaries(state, account.id, &mut messages);
         serde_json::to_value(messages).map_err(json_error)
     })

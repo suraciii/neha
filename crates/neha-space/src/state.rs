@@ -2064,9 +2064,19 @@ impl State {
     }
 
     /// Whether one Page's access lets the account read it.
-    fn page_readable(&self, page: &PageView, account: Id) -> bool {
-        page.access.allows(page.owner, account)
-            || (page.access == PageAccess::Group && self.user_in_group(page.chat, account))
+    pub(crate) fn page_readable(&self, page: &PageView, account: Id) -> bool {
+        self.page_audience_readable(&page.access, page.owner, page.chat, account)
+    }
+
+    fn page_audience_readable(
+        &self,
+        access: &PageAccess,
+        owner: Id,
+        chat: Id,
+        account: Id,
+    ) -> bool {
+        access.allows(owner, account)
+            || (*access == PageAccess::Group && self.user_in_group(chat, account))
     }
 
     /// Returns the Subagents working in one Conversation.

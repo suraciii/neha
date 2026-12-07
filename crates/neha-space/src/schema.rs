@@ -341,6 +341,9 @@ const VERSION_THIRTY_FIVE_STATEMENTS: [&str; 3] = [
 /// `neha migrate-schema --expand`.
 const VERSION_THIRTY_SIX_STATEMENTS: [&str; 0] = [];
 
+pub(crate) const V37_EVENT_INDEX: &str =
+    "CREATE INDEX IF NOT EXISTS events_kind_seq ON events(kind, seq)";
+
 /// Version 37 adds the entity cache and the core projection tables.
 ///
 /// Every table keeps SQLite's standard rowid so the offline migrator can page
@@ -672,6 +675,18 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
 /// databases aligned with the current projection row without advancing the
 /// physical version that N-1 readers already understand.
 async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
+    // Legacy restore fixtures may declare the current version while carrying
+    // the pre-kind events shape. Do not reference a column that is not there;
+    // a later normal open creates the additive index once kind exists.
+    let event_columns: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('events')")
+            .fetch_all(&mut *connection)
+            .await?;
+    if event_columns.iter().any(|column| column == "kind") {
+        sqlx::query(V37_EVENT_INDEX)
+            .execute(&mut *connection)
+            .await?;
+    }
     // A restored or partially-created database may predate the projection
     // table; it has no Subagent columns to add yet.
     let present: i64 = sqlx::query_scalar(

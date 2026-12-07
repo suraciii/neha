@@ -2381,64 +2381,61 @@ async fn recorded_removals(
     context: &CommandContext<'_>,
     command_id: Id,
 ) -> Result<Vec<RemovedPackage>, ApiError> {
-    /// The page one record scan reads.
-    const PAGE: usize = 256;
     let mut touched = HashSet::new();
     let mut histories: HashMap<Id, RemovedPackage> = HashMap::new();
-    let mut cursor = Seq::ZERO;
-    loop {
-        let page = context
-            .store
-            .events_from(cursor, PAGE)
-            .await
-            .map_err(store_error)?;
-        for event in &page.events {
-            match event.kind {
-                EventKind::PluginInstalled => {
-                    let Ok(data) =
-                        serde_json::from_value::<neha::record::PluginInstalled>(event.data.clone())
-                    else {
-                        continue;
-                    };
-                    if event.command == Some(command_id) {
-                        touched.insert(data.plugin);
-                    }
-                    histories
-                        .entry(data.plugin)
-                        .or_default()
-                        .remember(&data.name, &data.servers);
+    let events = context
+        .store
+        .reader()
+        .plugin_events(
+            &[
+                EventKind::PluginInstalled,
+                EventKind::PluginUpdated,
+                EventKind::PluginRemoved,
+            ],
+            Seq::ZERO,
+            None,
+        )
+        .await
+        .map_err(store_error)?;
+    for event in events {
+        match event.kind {
+            EventKind::PluginInstalled => {
+                let Ok(data) = serde_json::from_value::<neha::record::PluginInstalled>(event.data)
+                else {
+                    continue;
+                };
+                if event.command == Some(command_id) {
+                    touched.insert(data.plugin);
                 }
-                EventKind::PluginUpdated => {
-                    let Ok(data) =
-                        serde_json::from_value::<neha::record::PluginUpdated>(event.data.clone())
-                    else {
-                        continue;
-                    };
-                    if event.command == Some(command_id) {
-                        touched.insert(data.plugin);
-                    }
-                    histories
-                        .entry(data.plugin)
-                        .or_default()
-                        .remember(&data.name, &data.servers);
-                }
-                EventKind::PluginRemoved => {
-                    let Ok(data) =
-                        serde_json::from_value::<neha::record::PluginRemoved>(event.data.clone())
-                    else {
-                        continue;
-                    };
-                    if event.command == Some(command_id) {
-                        touched.insert(data.plugin);
-                    }
-                }
-                _ => {}
+                histories
+                    .entry(data.plugin)
+                    .or_default()
+                    .remember(&data.name, &data.servers);
             }
+            EventKind::PluginUpdated => {
+                let Ok(data) = serde_json::from_value::<neha::record::PluginUpdated>(event.data)
+                else {
+                    continue;
+                };
+                if event.command == Some(command_id) {
+                    touched.insert(data.plugin);
+                }
+                histories
+                    .entry(data.plugin)
+                    .or_default()
+                    .remember(&data.name, &data.servers);
+            }
+            EventKind::PluginRemoved => {
+                let Ok(data) = serde_json::from_value::<neha::record::PluginRemoved>(event.data)
+                else {
+                    continue;
+                };
+                if event.command == Some(command_id) {
+                    touched.insert(data.plugin);
+                }
+            }
+            _ => {}
         }
-        if page.next <= cursor {
-            break;
-        }
-        cursor = page.next;
     }
     Ok(touched
         .into_iter()
@@ -2456,60 +2453,57 @@ async fn removed_package(
     context: &CommandContext<'_>,
     plugin: Id,
 ) -> Result<Option<RemovedPackage>, ApiError> {
-    /// The page one record scan reads.
-    const PAGE: usize = 256;
     let mut history: Option<RemovedPackage> = None;
     let mut removed = false;
-    let mut cursor = Seq::ZERO;
-    loop {
-        let page = context
-            .store
-            .events_from(cursor, PAGE)
-            .await
-            .map_err(store_error)?;
-        for event in &page.events {
-            match event.kind {
-                EventKind::PluginInstalled => {
-                    let Ok(data) =
-                        serde_json::from_value::<neha::record::PluginInstalled>(event.data.clone())
-                    else {
-                        continue;
-                    };
-                    if data.plugin == plugin {
-                        history
-                            .get_or_insert_with(RemovedPackage::default)
-                            .remember(&data.name, &data.servers);
-                    }
+    let events = context
+        .store
+        .reader()
+        .plugin_events(
+            &[
+                EventKind::PluginInstalled,
+                EventKind::PluginUpdated,
+                EventKind::PluginRemoved,
+            ],
+            Seq::ZERO,
+            None,
+        )
+        .await
+        .map_err(store_error)?;
+    for event in events {
+        match event.kind {
+            EventKind::PluginInstalled => {
+                let Ok(data) = serde_json::from_value::<neha::record::PluginInstalled>(event.data)
+                else {
+                    continue;
+                };
+                if data.plugin == plugin {
+                    history
+                        .get_or_insert_with(RemovedPackage::default)
+                        .remember(&data.name, &data.servers);
                 }
-                EventKind::PluginUpdated => {
-                    let Ok(data) =
-                        serde_json::from_value::<neha::record::PluginUpdated>(event.data.clone())
-                    else {
-                        continue;
-                    };
-                    if data.plugin == plugin {
-                        history
-                            .get_or_insert_with(RemovedPackage::default)
-                            .remember(&data.name, &data.servers);
-                    }
-                }
-                EventKind::PluginRemoved => {
-                    let Ok(data) =
-                        serde_json::from_value::<neha::record::PluginRemoved>(event.data.clone())
-                    else {
-                        continue;
-                    };
-                    if data.plugin == plugin {
-                        removed = true;
-                    }
-                }
-                _ => {}
             }
+            EventKind::PluginUpdated => {
+                let Ok(data) = serde_json::from_value::<neha::record::PluginUpdated>(event.data)
+                else {
+                    continue;
+                };
+                if data.plugin == plugin {
+                    history
+                        .get_or_insert_with(RemovedPackage::default)
+                        .remember(&data.name, &data.servers);
+                }
+            }
+            EventKind::PluginRemoved => {
+                let Ok(data) = serde_json::from_value::<neha::record::PluginRemoved>(event.data)
+                else {
+                    continue;
+                };
+                if data.plugin == plugin {
+                    removed = true;
+                }
+            }
+            _ => {}
         }
-        if page.next <= cursor {
-            break;
-        }
-        cursor = page.next;
     }
     Ok(if removed { history } else { None })
 }
