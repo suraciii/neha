@@ -1,6 +1,6 @@
 //! PostgreSQL offline Space access for Hosting.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
@@ -41,13 +41,28 @@ struct Roster {
 impl Roster {
     fn from_rows(rows: &[PgRow], projection_seq: Seq) -> Option<Self> {
         let mut roster = Self::default();
+        let mut user_order = None;
         for row in rows {
-            let EntityPayload::User(user) = decode_entity(row, projection_seq)? else {
-                return None;
-            };
-            if roster.roles.insert(user.id, user.role).is_some() {
-                return None;
+            match decode_entity(row, projection_seq)? {
+                EntityPayload::User(user) => {
+                    if roster.roles.insert(user.id, user.role).is_some() {
+                        return None;
+                    }
+                }
+                EntityPayload::SpaceSettings(settings) => {
+                    if user_order.is_some() {
+                        return None;
+                    }
+                    user_order = Some(settings.user_order);
+                }
+                _ => return None,
             }
+        }
+        let user_order = user_order?;
+        let ordered: HashSet<Id> = user_order.iter().copied().collect();
+        let current: HashSet<Id> = roster.roles.keys().copied().collect();
+        if ordered.len() != user_order.len() || ordered != current {
+            return None;
         }
         if roster.roles.values().filter(|role| role.owns()).count() > 1 {
             return None;
@@ -209,9 +224,10 @@ impl PgSpaceBackend {
             let rows = space_raw_query(
                 space_id,
                 "SELECT kind, entity_id, dto_version, data_json, updated_seq \
-                 FROM space_entities WHERE space_id = $1 AND kind = 'user' ORDER BY entity_id",
+                 FROM space_entities WHERE space_id = $1 AND kind = ANY($2) ORDER BY kind, entity_id",
             )
             .bind(*space_id.as_uuid())
+            .bind(["user", "space_settings"])
             .fetch_all(&mut *transaction)
             .await?;
             let Some(mut roster) = Roster::from_rows(&rows, projection_seq) else {
@@ -672,6 +688,14 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(role, "neha_runtime");
+        let (superuser, bypass_rls): (bool, bool) = sqlx::query_as(
+            "SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user",
+        )
+        .fetch_one(&*pool)
+        .await
+        .unwrap();
+        assert!(!superuser, "the test runtime role must not be a superuser");
+        assert!(!bypass_rls, "the test runtime role must not bypass RLS");
         Some(Fixture {
             pool: pool.clone(),
             backend: PgSpaceBackend::new((*pool).clone(), control_pool),
@@ -901,16 +925,54 @@ mod tests {
         .bind(*space.as_uuid())
         .fetch_one(pool)
         .await
-        .unwrap()
+            .unwrap()
     }
 
-    async fn user_rows(pool: &PgPool, space: Id) -> Vec<StoredEntityRow> {
+    async fn break_history_before_marker(pool: &PgPool, space: Id) -> String {
+        space_raw_query(space, "DELETE FROM space_snapshots WHERE space_id = $1")
+            .bind(*space.as_uuid())
+            .execute(pool)
+            .await
+            .unwrap();
+        let original: String = space_raw_query_scalar(
+            space,
+            "SELECT data FROM events WHERE space_id = $1 AND seq = 1",
+        )
+        .bind(*space.as_uuid())
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        space_raw_query(
+            space,
+            "UPDATE events SET data = '{' WHERE space_id = $1 AND seq = 1",
+        )
+        .bind(*space.as_uuid())
+        .execute(pool)
+        .await
+        .unwrap();
+        original
+    }
+
+    async fn restore_history_event(pool: &PgPool, space: Id, data: String) {
+        space_raw_query(
+            space,
+            "UPDATE events SET data = $2 WHERE space_id = $1 AND seq = 1",
+        )
+        .bind(*space.as_uuid())
+        .bind(data)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    async fn roster_rows(pool: &PgPool, space: Id) -> Vec<StoredEntityRow> {
         space_raw_query(
             space,
             "SELECT kind, entity_id, dto_version, data_json, updated_seq \
-             FROM space_entities WHERE space_id = $1 AND kind = 'user' ORDER BY entity_id",
+             FROM space_entities WHERE space_id = $1 AND kind = ANY($2) ORDER BY kind, entity_id",
         )
         .bind(*space.as_uuid())
+        .bind(["user", "space_settings"])
         .fetch_all(pool)
         .await
         .unwrap()
@@ -925,12 +987,13 @@ mod tests {
         .collect()
     }
 
-    async fn restore_users(pool: &PgPool, space: Id, rows: &[StoredEntityRow]) {
+    async fn restore_roster_rows(pool: &PgPool, space: Id, rows: &[StoredEntityRow]) {
         space_raw_query(
             space,
-            "DELETE FROM space_entities WHERE space_id = $1 AND kind = 'user'",
+            "DELETE FROM space_entities WHERE space_id = $1 AND kind = ANY($2)",
         )
         .bind(*space.as_uuid())
+        .bind(["user", "space_settings"])
         .execute(pool)
         .await
         .unwrap();
@@ -939,9 +1002,10 @@ mod tests {
                 space,
                 "INSERT INTO space_entities \
                  (space_id, kind, entity_id, dto_version, data_json, updated_seq) \
-                 VALUES ($1, 'user', $2, $3, $4, $5)",
+                 VALUES ($1, $2, $3, $4, $5, $6)",
             )
             .bind(*space.as_uuid())
+            .bind(row.kind.clone())
             .bind(row.entity_id.clone())
             .bind(i32::try_from(row.dto_version).unwrap())
             .bind(row.data_json.clone())
@@ -1018,6 +1082,11 @@ mod tests {
             ),
             expected
         );
+        break_history_before_marker(&fixture.pool, fixture.space).await;
+        assert!(
+            read_projection(&fixture.pool, fixture.space).await.is_err(),
+            "the fallback sentinel must reject the broken pre-marker history"
+        );
         let before = database_snapshot(&fixture.pool, fixture.space).await;
         let directory = fixture.backend.read_directory(fixture.space).await.unwrap();
         assert_eq!(
@@ -1068,6 +1137,27 @@ mod tests {
                 .unwrap(),
             DepartureImpact::default()
         );
+        let wrong_account = PostgresIdentity::open_read_only((*fixture.pool).clone(), wrong_space)
+            .delegated_account(crate::server::DELEGATED_ISSUER, "member-subject")
+            .await
+            .unwrap();
+        assert!(
+            wrong_account.is_none(),
+            "a real Subject in another Space must not leak through Identity RLS"
+        );
+        let leaked_accounts: i64 = space_raw_query_scalar(
+            wrong_space,
+            "SELECT count(*) FROM account_identities i \
+             JOIN accounts a ON a.space_id = i.space_id AND a.id = i.account_id \
+             WHERE i.space_id = $1 AND i.issuer = $2 AND i.subject = $3",
+        )
+        .bind(*fixture.space.as_uuid())
+        .bind(crate::server::DELEGATED_ISSUER)
+        .bind("member-subject")
+        .fetch_one(&*fixture.pool)
+        .await
+        .unwrap();
+        assert_eq!(leaked_accounts, 0, "RLS must hide another Space's Subject");
         let leaked: i64 = space_raw_query_scalar(
             wrong_space,
             "SELECT count(*) FROM space_entities WHERE space_id = $1 AND kind = 'user'",
@@ -1087,24 +1177,6 @@ mod tests {
         .unwrap();
         assert_eq!(leaked_pages, 0, "RLS must hide another Space's Pages");
 
-        // Membership lookup precedes projection access: a missing Subject is
-        // default even when the Record itself can no longer be replayed.
-        space_raw_query(
-            fixture.space,
-            "UPDATE events SET data = '{' WHERE space_id = $1 AND seq = 1",
-        )
-        .bind(*fixture.space.as_uuid())
-        .execute(&*fixture.pool)
-        .await
-        .unwrap();
-        assert_eq!(
-            fixture
-                .backend
-                .departure_impact(fixture.space, "missing-subject")
-                .await
-                .unwrap(),
-            DepartureImpact::default()
-        );
         fixture.close().await;
     }
 
@@ -1113,7 +1185,7 @@ mod tests {
         let Some(fixture) = fixture().await else {
             return;
         };
-        let original_users = user_rows(&fixture.pool, fixture.space).await;
+        let original_roster = roster_rows(&fixture.pool, fixture.space).await;
         let last_seq = fixture.projected.seq().as_i64();
         let expected = sorted_roles(vec![
             (fixture.owner, Role::Owner),
@@ -1124,20 +1196,34 @@ mod tests {
             "stale",
             "ahead",
             "corrupt",
+            "negative_cursor",
+            "overflow_cursor",
             "manifest",
+            "missing_manifest",
             "authority",
+            "missing_authority",
+            "malformed_authority",
+            "negative_authority",
             "bad_dto",
             "bad_identity",
             "unknown_version",
+            "updated_seq_ahead",
+            "missing_user",
+            "missing_settings",
+            "missing_user_order",
+            "extra_user_order",
+            "duplicate_user_order",
         ] {
             match case {
                 "missing" => {
                     set_marker(&fixture.pool, fixture.space, "projection_seq", None).await;
                 }
-                "stale" | "ahead" | "corrupt" => {
+                "stale" | "ahead" | "corrupt" | "negative_cursor" | "overflow_cursor" => {
                     let value = match case {
                         "stale" => "0",
                         "ahead" => "999",
+                        "negative_cursor" => "-1",
+                        "overflow_cursor" => "9223372036854775808",
                         _ => "broken",
                     };
                     set_marker(&fixture.pool, fixture.space, "projection_seq", Some(value)).await;
@@ -1151,12 +1237,48 @@ mod tests {
                     )
                     .await;
                 }
+                "missing_manifest" => {
+                    set_marker(
+                        &fixture.pool,
+                        fixture.space,
+                        "hot_state_manifest_version",
+                        None,
+                    )
+                    .await;
+                }
                 "authority" => {
                     set_marker(
                         &fixture.pool,
                         fixture.space,
                         "max_authority_kind_version",
                         Some("999"),
+                    )
+                    .await;
+                }
+                "missing_authority" => {
+                    set_marker(
+                        &fixture.pool,
+                        fixture.space,
+                        "max_authority_kind_version",
+                        None,
+                    )
+                    .await;
+                }
+                "malformed_authority" => {
+                    set_marker(
+                        &fixture.pool,
+                        fixture.space,
+                        "max_authority_kind_version",
+                        Some("broken"),
+                    )
+                    .await;
+                }
+                "negative_authority" => {
+                    set_marker(
+                        &fixture.pool,
+                        fixture.space,
+                        "max_authority_kind_version",
+                        Some("-1"),
                     )
                     .await;
                 }
@@ -1195,6 +1317,86 @@ mod tests {
                     .await
                     .unwrap();
                 }
+                "updated_seq_ahead" => {
+                    space_raw_query(
+                        fixture.space,
+                        "UPDATE space_entities SET updated_seq = $2 \
+                         WHERE space_id = $1 AND kind = 'user' AND entity_id = $3",
+                    )
+                    .bind(*fixture.space.as_uuid())
+                    .bind(last_seq + 1)
+                    .bind(fixture.member.to_string())
+                    .execute(&*fixture.pool)
+                    .await
+                    .unwrap();
+                }
+                "missing_user" => {
+                    space_raw_query(
+                        fixture.space,
+                        "DELETE FROM space_entities \
+                         WHERE space_id = $1 AND kind = 'user' AND entity_id = $2",
+                    )
+                    .bind(*fixture.space.as_uuid())
+                    .bind(fixture.member.to_string())
+                    .execute(&*fixture.pool)
+                    .await
+                    .unwrap();
+                }
+                "missing_settings" => {
+                    space_raw_query(
+                        fixture.space,
+                        "DELETE FROM space_entities \
+                         WHERE space_id = $1 AND kind = 'space_settings'",
+                    )
+                    .bind(*fixture.space.as_uuid())
+                    .execute(&*fixture.pool)
+                    .await
+                    .unwrap();
+                }
+                "missing_user_order" => {
+                    space_raw_query(
+                        fixture.space,
+                        "UPDATE space_entities \
+                         SET data_json = (data_json::jsonb - 'user_order')::text \
+                         WHERE space_id = $1 AND kind = 'space_settings'",
+                    )
+                    .bind(*fixture.space.as_uuid())
+                    .execute(&*fixture.pool)
+                    .await
+                    .unwrap();
+                }
+                "extra_user_order" => {
+                    space_raw_query(
+                        fixture.space,
+                        "UPDATE space_entities \
+                         SET data_json = jsonb_set( \
+                           data_json::jsonb, '{user_order}', \
+                           (data_json::jsonb->'user_order') || to_jsonb($2::text) \
+                         )::text \
+                         WHERE space_id = $1 AND kind = 'space_settings'",
+                    )
+                    .bind(*fixture.space.as_uuid())
+                    .bind(Id::new().to_string())
+                    .execute(&*fixture.pool)
+                    .await
+                    .unwrap();
+                }
+                "duplicate_user_order" => {
+                    space_raw_query(
+                        fixture.space,
+                        "UPDATE space_entities \
+                         SET data_json = jsonb_set( \
+                           data_json::jsonb, '{user_order}', \
+                           (data_json::jsonb->'user_order') || \
+                             jsonb_build_array(data_json::jsonb->'user_order'->0) \
+                         )::text \
+                         WHERE space_id = $1 AND kind = 'space_settings'",
+                    )
+                    .bind(*fixture.space.as_uuid())
+                    .execute(&*fixture.pool)
+                    .await
+                    .unwrap();
+                }
                 _ => unreachable!(),
             }
             let before = database_snapshot(&fixture.pool, fixture.space).await;
@@ -1205,7 +1407,7 @@ mod tests {
                 before,
                 "{case}"
             );
-            restore_users(&fixture.pool, fixture.space, &original_users).await;
+            restore_roster_rows(&fixture.pool, fixture.space, &original_roster).await;
             restore_markers(&fixture.pool, fixture.space, last_seq).await;
         }
         fixture.close().await;
@@ -1216,7 +1418,7 @@ mod tests {
         let Some(fixture) = fixture().await else {
             return;
         };
-        let initial_users = user_rows(&fixture.pool, fixture.space).await;
+        let initial_roster = roster_rows(&fixture.pool, fixture.space).await;
         let initial_seq = fixture.projected.seq();
         let transient = Id::new();
         fixture
@@ -1255,7 +1457,7 @@ mod tests {
             ))
             .await
             .unwrap();
-        restore_users(&fixture.pool, fixture.space, &initial_users).await;
+        restore_roster_rows(&fixture.pool, fixture.space, &initial_roster).await;
         set_marker(
             &fixture.pool,
             fixture.space,
@@ -1263,6 +1465,11 @@ mod tests {
             Some(&initial_seq.as_i64().to_string()),
         )
         .await;
+        let original_history = break_history_before_marker(&fixture.pool, fixture.space).await;
+        assert!(
+            read_projection(&fixture.pool, fixture.space).await.is_err(),
+            "the stale fallback sentinel must reject the broken pre-marker history"
+        );
         let before = database_snapshot(&fixture.pool, fixture.space).await;
         let directory = fixture.backend.read_directory(fixture.space).await.unwrap();
         assert_eq!(
@@ -1276,6 +1483,7 @@ mod tests {
             database_snapshot(&fixture.pool, fixture.space).await,
             before
         );
+        restore_history_event(&fixture.pool, fixture.space, original_history).await;
 
         let unknown_seq = fixture.projected.seq().as_i64() + 1;
         space_raw_query(
@@ -1440,30 +1648,21 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn postgres_cold_reads_tolerate_concurrent_appends() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(fixture) = fixture().await else {
             return;
         };
-        let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
-        let control_pool = crate::postgres::control_pool_from(&pool).await.unwrap();
-        let space = Id::new();
-        let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-        let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
-        let owner = Id::new();
-        projected
-            .append(AppendRequest::new(
-                Id::new(),
-                "cold-read:owner".to_owned(),
-                vec![EventDraft::new(
-                    EventKind::UserJoined,
-                    Author::User(owner),
-                    serde_json::json!({"display_name":"Owner","is_admin":true}),
-                )],
-            ))
-            .await
-            .unwrap();
-        let backend = PgSpaceBackend::new((*pool).clone(), control_pool);
+        append_departure_corpus(&fixture).await;
+        let expected = DepartureImpact {
+            owned_bots: 2,
+            shared_bots: 1,
+            affected_other_standing_work: 1,
+            shared_pages_to_archive: 3,
+            private_pages_deleted: 1,
+            groups_needing_successor: 1,
+        };
+        break_history_before_marker(&fixture.pool, fixture.space).await;
         let writer = {
-            let projected = projected.clone();
+            let projected = fixture.projected.clone();
             tokio::spawn(async move {
                 for batch in 0..20 {
                     let drafts = (0..25)
@@ -1491,21 +1690,35 @@ mod tests {
             })
         };
         for _ in 0..100 {
-            backend.read_directory(space).await.unwrap();
-            backend
-                .departure_impact(space, "missing-subject")
-                .await
-                .unwrap();
+            let directory = fixture.backend.read_directory(fixture.space).await.unwrap();
+            assert!(
+                directory
+                    .roles
+                    .iter()
+                    .any(|(id, role)| *id == fixture.owner && *role == Role::Owner),
+                "every concurrent directory must include the Owner"
+            );
+            let count = directory.roles.len();
+            assert!(
+                (2..=502).contains(&count) && (count - 2) % 25 == 0,
+                "directory size {count} is not a committed batch boundary"
+            );
+            assert_eq!(
+                directory.accounts.get("member-subject"),
+                Some(&fixture.member)
+            );
+            assert_eq!(
+                fixture
+                    .backend
+                    .departure_impact(fixture.space, "member-subject")
+                    .await
+                    .unwrap(),
+                expected
+            );
         }
         writer.await.unwrap();
-        let directory = backend.read_directory(space).await.unwrap();
-        assert_eq!(directory.roles.len(), 501);
-        drop(projected);
-        Arc::try_unwrap(record)
-            .ok()
-            .expect("the record is no longer shared")
-            .close()
-            .await
-            .unwrap();
+        let directory = fixture.backend.read_directory(fixture.space).await.unwrap();
+        assert_eq!(directory.roles.len(), 502);
+        fixture.close().await;
     }
 }
