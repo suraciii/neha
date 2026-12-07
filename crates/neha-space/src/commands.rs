@@ -1587,6 +1587,38 @@ async fn pause_bot_page_save_before_live_check(command: Id) {
     }
 }
 
+#[cfg(test)]
+type HostedCreatePause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+#[cfg(test)]
+static HOSTED_CREATE_PAUSES: Mutex<Option<HashMap<Id, HostedCreatePause>>> = Mutex::new(None);
+
+/// Pauses one Hosted Computer create after its runtime root is installed.
+#[cfg(test)]
+pub(crate) fn pause_hosted_create_for_test(command: Id) -> HostedCreatePause {
+    let pause = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    HOSTED_CREATE_PAUSES
+        .lock()
+        .expect("Hosted create pauses")
+        .get_or_insert_with(HashMap::new)
+        .insert(command, pause.clone());
+    pause
+}
+
+#[cfg(test)]
+async fn pause_hosted_create_before_append(command: Id) {
+    let pause = HOSTED_CREATE_PAUSES
+        .lock()
+        .ok()
+        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&command)));
+    if let Some((reached, release)) = pause {
+        reached.notify_one();
+        release.notified().await;
+    }
+}
+
 /// Saves a Page version and, on creation, posts the Page Card.
 ///
 /// The library lock is held by the caller across this read, the append, and

@@ -1011,37 +1011,6 @@ pub mod test_support {
         run
     }
 
-    /// Marks one test Run started so a real stop command can end it.
-    pub fn start_run_for_test(
-        server: &SpaceServer,
-        run: neha::id::Id,
-        bot: neha::id::Id,
-        chat: neha::id::Id,
-        acting: neha::id::Id,
-    ) {
-        let event = neha::record::Event {
-            seq: neha::seq::Seq::from_i64(2).unwrap(),
-            kind: neha::record::EventKind::RunStarted,
-            version: neha::record::KIND_VERSION,
-            at: neha::time::Timestamp::from_microseconds(0).unwrap(),
-            author: neha::record::Author::Bot(bot),
-            acting: Some(acting),
-            command: Some(neha::id::Id::new()),
-            data: serde_json::json!({
-                "run": run,
-                "chat": chat,
-                "bot": bot,
-                "command": neha::id::Id::new(),
-                "message": neha::id::Id::new(),
-            }),
-        };
-        crate::state::apply_event::<crate::state::State>(
-            &mut server.state.lock().expect("state lock"),
-            &event,
-        )
-        .expect("the test Run is queued");
-    }
-
     /// Records one active Run through the production append path.
     pub async fn record_active_run_for_test(
         server: &SpaceServer,
@@ -1129,17 +1098,6 @@ pub mod test_support {
             subagent: Option<neha::id::Id>,
         ) -> neha::id::Id {
             queue_run_for_test_with_subagent(&self.server, bot, chat, acting, subagent)
-        }
-
-        /// Marks one test Run started so a real stop command can end it.
-        pub fn start_run_for_test(
-            &self,
-            run: neha::id::Id,
-            bot: neha::id::Id,
-            chat: neha::id::Id,
-            acting: neha::id::Id,
-        ) {
-            start_run_for_test(&self.server, run, bot, chat, acting)
         }
 
         /// Records one active Run through the production append path.

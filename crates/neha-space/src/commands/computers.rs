@@ -519,6 +519,13 @@ pub(super) fn hosted_workspace(
     Ok(workspace)
 }
 
+/// Rolls back the runtime root installed before a Hosted create commits.
+pub(super) fn discard_hosted_workspace(context: &CommandContext<'_>, computer: Id) {
+    if let Ok(mut runtime) = context.runtime.lock() {
+        runtime.remove_hosted_workspace(computer);
+    }
+}
+
 /// Creates a Hosted Computer the owner names.
 pub(super) async fn computer_create(
     context: &CommandContext<'_>,
@@ -559,6 +566,8 @@ pub(super) async fn computer_create(
         context.worker
     ));
     let draft = computer_created(account.id, &view);
+    #[cfg(test)]
+    pause_hosted_create_before_append(command_id).await;
     let appended = match append(
         context.store,
         context.state,
@@ -572,6 +581,7 @@ pub(super) async fn computer_create(
     {
         Ok(appended) => appended,
         Err(error) => {
+            discard_hosted_workspace(context, view.id);
             if context.worker.is_none() {
                 let _ = std::fs::remove_dir_all(&workspace);
             }
@@ -579,6 +589,7 @@ pub(super) async fn computer_create(
         }
     };
     if appended.existing {
+        discard_hosted_workspace(context, view.id);
         if context.worker.is_none() {
             let _ = std::fs::remove_dir_all(&workspace);
         }
@@ -1956,8 +1967,42 @@ async fn replay_owned_computer(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use super::super::fixtures::TestSpace;
     use super::*;
     use serde_json::json;
+
+    async fn computer_space() -> (TestSpace, Account) {
+        let space = TestSpace::open().await;
+        let owner = Id::new();
+        space
+            .record(
+                Id::new(),
+                "computer-setup",
+                vec![EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    json!({"display_name": "Ada", "is_admin": true}),
+                )],
+                json!({}),
+            )
+            .await;
+        let account = Account {
+            id: owner,
+            display_name: "Ada".to_owned(),
+            is_admin: true,
+            role: neha::role::Role::Owner,
+        };
+        (space, account)
+    }
+
+    fn create(name: &str) -> neha::surface::ComputerCreate {
+        neha::surface::ComputerCreate {
+            name: name.to_owned(),
+            sharing: ComputerSharing::Exclusive,
+        }
+    }
 
     fn computer(kind: &str, workspace: &str) -> ComputerView {
         serde_json::from_value(json!({
@@ -1998,5 +2043,77 @@ mod tests {
             "",
             "a missing hosted root fails closed instead of trusting Hot"
         );
+    }
+
+    #[tokio::test]
+    async fn a_failed_computer_create_rolls_back_its_runtime_workspace() {
+        let (space, account) = computer_space().await;
+        space.store.refuse_next_append_matching_for_test("");
+
+        let result = computer_create(
+            &space.context(),
+            &account,
+            Id::new(),
+            "create".to_owned(),
+            create("Failed"),
+        )
+        .await;
+
+        assert!(result.is_err());
+        assert!(space.runtime.lock().unwrap().hosted_workspaces.is_empty());
+        assert!(space.state.lock().unwrap().computers.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_existing_command_rolls_back_the_uncommitted_runtime_workspace() {
+        let (space, account) = computer_space().await;
+        let space = Arc::new(space);
+        let command = Id::new();
+        let (reached, release) = crate::commands::pause_hosted_create_for_test(command);
+        let first_space = Arc::clone(&space);
+        let first_account = account.clone();
+        let first = tokio::spawn(async move {
+            computer_create(
+                &first_space.context(),
+                &first_account,
+                command,
+                "create".to_owned(),
+                create("First"),
+            )
+            .await
+        });
+
+        tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified())
+            .await
+            .expect("the first create installed its runtime root");
+        let first_computer = space
+            .runtime
+            .lock()
+            .unwrap()
+            .hosted_workspaces
+            .keys()
+            .next()
+            .copied()
+            .expect("the first runtime root");
+        assert!(
+            space
+                .store
+                .claim_command(command, "create")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        space
+            .store
+            .settle_command(command, json!({"owner": account.id}))
+            .await
+            .unwrap();
+
+        release.notify_one();
+        first.await.unwrap().unwrap();
+
+        let runtime = space.runtime.lock().unwrap();
+        assert!(runtime.hosted_workspaces.is_empty());
+        assert!(!runtime.hosted_workspaces.contains_key(&first_computer));
     }
 }

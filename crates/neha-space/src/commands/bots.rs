@@ -23,8 +23,8 @@ use crate::state::{BotUsage, BotView, State, primary_bot_offer_command};
 use crate::store::Store;
 
 use super::computers::{
-    bots_on, ensure_space_computer, fresh_hosted, hosted_workspace, local_computer,
-    viewed_computer, viewed_computer_for,
+    bots_on, discard_hosted_workspace, ensure_space_computer, fresh_hosted, hosted_workspace,
+    local_computer, viewed_computer, viewed_computer_for,
 };
 use super::{
     CommandContext, Outcome, append, append_confirming, check_model_capability,
@@ -294,6 +294,7 @@ pub(super) async fn bot_create(
             )
         }
     };
+    let computer_created = created_computer.is_some();
     let mut drafts = Vec::new();
     if let Some(draft) = created_computer {
         drafts.push(draft);
@@ -349,6 +350,9 @@ pub(super) async fn bot_create(
     {
         Ok(appended) => appended,
         Err(error) => {
+            if computer_created {
+                discard_hosted_workspace(context, computer);
+            }
             if let Some(workspace) = &created_workspace {
                 let _ = std::fs::remove_dir_all(workspace);
             }
@@ -356,6 +360,9 @@ pub(super) async fn bot_create(
         }
     };
     if appended.existing {
+        if computer_created {
+            discard_hosted_workspace(context, computer);
+        }
         if let Some(workspace) = &created_workspace {
             let _ = std::fs::remove_dir_all(workspace);
         }
@@ -421,6 +428,7 @@ pub async fn ensure_primary_bot(
     let name = "Neha".to_owned();
     let picture = random_bot_picture();
     let (computer, created_computer) = ensure_space_computer(context, account)?;
+    let computer_created = created_computer.is_some();
     let workspace =
         local_workspace_rollback(context, created_computer.is_some(), &computer.workspace);
     let mut drafts = Vec::new();
@@ -479,6 +487,9 @@ pub async fn ensure_primary_bot(
     {
         Ok(appended) => appended,
         Err(error) => {
+            if computer_created {
+                discard_hosted_workspace(context, computer.id);
+            }
             if let Some(workspace) = &workspace {
                 let _ = std::fs::remove_dir_all(workspace);
             }
@@ -486,6 +497,9 @@ pub async fn ensure_primary_bot(
         }
     };
     if appended.existing {
+        if computer_created {
+            discard_hosted_workspace(context, computer.id);
+        }
         // The offer already happened. The trigger before the append cannot see
         // that when the recorded command is older than the projection's Bot,
         // so the cleanup above covers the Workspace this attempt made.
@@ -1967,5 +1981,45 @@ mod tests {
             &space, &account, computer, bot, &derived, &legacy,
         )
         .await;
+    }
+
+    #[tokio::test]
+    async fn a_failed_bot_create_rolls_back_its_new_computer_runtime_workspace() {
+        let (space, account, _, _, _) = primary_space(false).await;
+        space.store.refuse_next_append_matching_for_test("");
+
+        let result = bot_create(
+            &space.context(),
+            &account,
+            Id::new(),
+            "create-bot".to_owned(),
+            neha::surface::BotCreate {
+                name: "Scout".to_owned(),
+                computer: Some(neha::surface::BotComputer::Hosted),
+                thinking: None,
+                model: None,
+                picture: None,
+                instructions: None,
+            },
+        )
+        .await;
+
+        assert!(result.is_err());
+        assert!(space.runtime.lock().unwrap().hosted_workspaces.is_empty());
+        assert!(space.state.lock().unwrap().computers.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_failed_primary_offer_rolls_back_its_new_computer_runtime_workspace() {
+        let (space, account, _, _, _) = primary_space(false).await;
+        space
+            .store
+            .refuse_next_append_matching_for_test("primary_bot_init:");
+
+        let result = ensure_primary_bot(&space.context(), &account).await;
+
+        assert!(result.is_err());
+        assert!(space.runtime.lock().unwrap().hosted_workspaces.is_empty());
+        assert!(space.state.lock().unwrap().computers.is_empty());
     }
 }
