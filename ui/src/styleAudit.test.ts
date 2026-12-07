@@ -87,6 +87,12 @@ describe("the static style audit", () => {
       ["app/styles.css", ".spaces__close", "40px", "40px"],
       ["app/styles.css", ".spacelist__action", "40px", "40px"],
       ["pages/library/ui/LibraryPage.css", ".package-detail__tool-toggle", "40px"],
+      ["pages/chat/ui/RunDetailsView.css", ".run-details__back", "44px", "44px"],
+      ["pages/chat/ui/RunDetailsView.css", ".run-details__toggle", "40px"],
+      ["pages/chat/ui/RunDetailsView.css", ".run-details__retry", "40px"],
+      ["pages/chat/ui/RunDetailsView.css", ".run-details__page", "40px"],
+      ["pages/chat/ui/RunDetailsView.css", ".run-details__image", "40px"],
+      ["pages/chat/ui/RunDetailsView.css", ".run-details__subagent", "40px"],
       // The Hosted Space chip and its inline invitation form keep the same
       // floor on a phone as the rest of the roster.
       ["app/styles.css", ".spacechip", "44px"],
@@ -141,6 +147,15 @@ describe("the static style audit", () => {
       const body = styles.slice(styles.indexOf("{", at) + 1, styles.indexOf("}", at));
       expect(declaration(body, "border-radius")).toBe("var(--r-sm)");
     }
+  });
+
+  it("keeps Run details on the phone sheet and its reading measure", () => {
+    const sheet = phoneRule("pages/chat/ui/RunDetailsView.css", ".run-details");
+    expect(declaration(sheet, "border-radius")).toBe("20px 20px 0 0");
+    const css = all.find((known) => known.path === "pages/chat/ui/RunDetailsView.css")?.css ?? "";
+    const start = css.indexOf(".run-details__column {");
+    const column = css.slice(start, css.indexOf("}", start) + 1);
+    expect(declaration(column, "width")).toContain("--measure-read");
   });
 
   it("leaves no uppercase kickers, sub-13px type, or bare colour literals", () => {

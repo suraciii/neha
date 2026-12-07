@@ -11,4 +11,5 @@ export { default as BotPanel } from "./ui/BotPanel";
 export { default as ChatPage } from "./ui/ChatPage";
 export { COMPUTER_PANEL_MEDIA } from "./ui/ComputerPanel";
 export { default as DeleteBotDialog } from "./ui/DeleteBotDialog";
+export { default as RunDetailsView } from "./ui/RunDetailsView";
 export { default as WorkspaceFailure } from "./ui/WorkspaceFailure";

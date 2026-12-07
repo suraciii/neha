@@ -45,6 +45,11 @@ import type {
   QuestionView,
   RecordEvent,
   Rule,
+  RunItemDetail,
+  RunItemDetailResult,
+  RunListItem,
+  RunListResult,
+  RunTraceResult,
   RunView,
   RunWait,
   SearchResults,
@@ -189,6 +194,38 @@ export function botUsageOf(overrides: Partial<Bot["usage"]> = {}): Bot["usage"] 
     last_7_days: usageOf(),
     last_30_days: usageOf(),
     since: null,
+    ...overrides,
+  };
+}
+
+export function runListItem(overrides: Partial<RunListItem> = {}): RunListItem {
+  return {
+    run: "r1",
+    chat: chat.id,
+    bot: bot.id,
+    message: "m1",
+    origin: "user",
+    status: "succeeded",
+    started_at: "2026-01-01T00:00:00.000Z",
+    finished_at: "2026-01-01T00:00:01.000Z",
+    duration_ms: 1_000,
+    action_count: 1,
+    has_reasoning: false,
+    has_details: true,
+    total_tokens: 10,
+    ...overrides,
+  };
+}
+
+export function runTraceResult(
+  run: RunListItem,
+  overrides: Partial<RunTraceResult> = {},
+): RunTraceResult {
+  return {
+    run,
+    steps: [],
+    has_earlier: false,
+    has_later: false,
     ...overrides,
   };
 }
@@ -1577,6 +1614,14 @@ export const space = {
     }
   >,
   runShows: [] as string[],
+  // The Run inspection commands' configurable answers. `run_listPages` is keyed
+  // by the requested `before_seq` (the empty key is the first page); a test can
+  // instead set `runList` for the fake's ordinary bot/chat/limit filtering.
+  runList: [] as RunListItem[],
+  runListNextCursor: null as string | null,
+  runListPages: {} as Record<string, RunListResult>,
+  runTraces: {} as Record<string, RunTraceResult>,
+  runItemDetails: {} as Record<string, RunItemDetailResult>,
   // The Runs the page stopped, in order.
   stoppedRuns: [] as string[],
   // A run_show answer can be held open, so a test can act while it is in flight.
@@ -1881,6 +1926,11 @@ export const space = {
     space.handlers = null;
     space.runs = {};
     space.runShows = [];
+    space.runList = [];
+    space.runListNextCursor = null;
+    space.runListPages = {};
+    space.runTraces = {};
+    space.runItemDetails = {};
     space.stoppedRuns = [];
     space.runHolds = {};
     space.sendsDone = 0;
@@ -3694,6 +3744,41 @@ export class FakeCommands {
           waiting: space.waiting[requested] ?? null,
         } as T;
       }
+      case "run_list": {
+        const asked = args as {
+          bot?: string;
+          chat?: string;
+          thread?: string;
+          before_seq?: string;
+          limit?: number;
+        };
+        const cursor = asked.before_seq ?? "";
+        if (space.runListPages[cursor]) return space.runListPages[cursor] as T;
+        const runs = space.runList
+          .filter((entry) => asked.bot === undefined || entry.bot === asked.bot)
+          .filter((entry) => asked.chat === undefined || entry.chat === asked.chat)
+          .filter((entry) => asked.thread === undefined || entry.chat === asked.thread)
+          .slice(0, asked.limit ?? 20);
+        return {
+          runs,
+          ...(cursor === "" && space.runListNextCursor !== null
+            ? { next_cursor: space.runListNextCursor }
+            : {}),
+        } as T;
+      }
+      case "run_trace": {
+        const asked = args as { run: string };
+        const answer = space.runTraces[asked.run];
+        if (!answer) throw refuseCommand("not_found", "no such Run");
+        return answer as T;
+      }
+      case "run_item_detail": {
+        const asked = args as RunItemDetail;
+        const id = asked.target.kind === "step" ? asked.target.step : asked.target.action;
+        const answer = space.runItemDetails[`${asked.run}:${asked.target.kind}:${id}`];
+        if (!answer) throw refuseCommand("not_found", "no such Run item");
+        return answer as T;
+      }
       case "mcp_list": {
         const snapshot = space.servers.map((server) => ({ ...server }));
         if (listGate) await listGate;
@@ -4558,10 +4643,7 @@ export class FakeCommands {
           | "control_release"
           | "vault_set"
           | "subagent_show"
-          | "subagent_stop"
-          | "run_list"
-          | "run_trace"
-          | "run_item_detail";
+          | "subagent_stop";
         const unsupported: UnsupportedCommandName = name;
         throw new Error(`the fake Space cannot answer ${unsupported}`);
       }

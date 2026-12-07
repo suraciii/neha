@@ -165,6 +165,8 @@ export interface ChatViewProps {
     subscription: "mentions" | "new_threads",
   ) => Promise<string | null>;
   onOpenThreads?: () => void;
+  // Opens the app-level Run details reader over this mounted Chat.
+  onOpenRun?: (run: string, trigger: HTMLElement) => void;
   onOpenBoards?: () => void;
   onOpenTask?: (task: TaskView) => void;
   onGroupAction?: (action: GroupAction) => Promise<string | null>;

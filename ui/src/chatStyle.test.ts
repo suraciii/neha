@@ -66,6 +66,7 @@ const component = [
 ].join("\n");
 const approvals = read("src", "pages", "chat", "ui", "ApprovalCard.css");
 const activity = read("src", "pages", "chat", "ui", "ActivityCard.css");
+const activityTab = read("src", "pages", "chat", "ui", "botPanel", "ActivityTab.css");
 const taskCard = read("src", "shared", "ui", "TaskCard", "TaskCard.css");
 
 describe("the turn's actions and the composer's mode", () => {
@@ -119,6 +120,37 @@ describe("the Group header with an open Thread", () => {
     expect(
       declaration(media(view, "(max-width: 1280px)", ".chat--thread .chat__titles"), "flex"),
     ).toBe("1 1 auto");
+  });
+});
+
+describe("the opt-in Run details entries", () => {
+  it("reveals a reply entry with opacity only and keeps its phone target", () => {
+    const entry = rule(view, ".chat__run-entry");
+    expect(declaration(entry, "opacity")).toBe("0");
+    expect(declaration(entry, "pointer-events")).toBe("none");
+    const shown = ruleWith(view, ".chat__turn:hover .chat__run-entry", "opacity");
+    expect(declaration(shown, "opacity")).toBe("1");
+    expect(shown).not.toMatch(/(?:^|;)\s*(?:height|min-height|margin|padding):/);
+    expect(
+      declaration(
+        ruleWith(view, ".chat__turn:focus-within .chat__run-entry", "opacity"),
+        "opacity",
+      ),
+    ).toBe("1");
+    const phone = media(view, "(max-width: 900px)", ".chat__run-entry");
+    expect(declaration(phone, "opacity")).toBe("1");
+    expect(declaration(phone, "min-height")).toBe("40px");
+  });
+
+  it("keeps Activity and Recent runs row actions at the touch floor", () => {
+    expect(declaration(rule(activity, ".activity__details"), "min-height")).toBe("40px");
+    expect(declaration(rule(activityTab, ".bot-recent-runs__row"), "min-height")).toBe("40px");
+    expect(
+      declaration(
+        rule(activityTab, ".bot-recent-runs__retry,\n.bot-recent-runs__more"),
+        "min-height",
+      ),
+    ).toBe("40px");
   });
 });
 

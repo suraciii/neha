@@ -23,6 +23,7 @@ interface ActivityCardProps {
   stopped: boolean;
   // A Group holds several Bots' Runs, so each activity row names its own Bot.
   showBot?: boolean;
+  onOpenRun?: (run: string, trigger: HTMLElement) => void;
 }
 
 // How one action ended, in the reader's language.
@@ -211,6 +212,15 @@ export default function ActivityCard(props: ActivityCardProps) {
         </Show>
         <Show when={reason()}>
           {(why) => <p class="activity__reason">{t("chat.activity.reason", { reason: why() })}</p>}
+        </Show>
+        <Show when={props.onOpenRun}>
+          <button
+            class="activity__details"
+            type="button"
+            onClick={(event) => props.onOpenRun?.(props.activity.run, event.currentTarget)}
+          >
+            {t("runDetails.viewDetails")}
+          </button>
         </Show>
       </Show>
     </article>

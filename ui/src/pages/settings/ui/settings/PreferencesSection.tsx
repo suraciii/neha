@@ -1,7 +1,9 @@
 import { For, Show } from "solid-js";
 import type { InFlightMode } from "@/shared/api";
 import { locale, type MessageKey, setLocale, t } from "@/shared/i18n";
+import { runDetailsEnabled, setRunDetailsEnabled } from "@/shared/lib/runDetails";
 import { setTheme, type ThemePreference, themePreference } from "@/shared/lib/theme";
+import CheckRow from "@/shared/ui/CheckRow";
 import Icon from "@/shared/ui/Icon";
 
 const SENDING_CHOICES: {
@@ -152,6 +154,23 @@ export default function PreferencesSection(props: {
                 </label>
               )}
             </For>
+          </div>
+        </div>
+
+        <div class="settings-preferences__group">
+          <div class="rows">
+            <CheckRow
+              label={t("settings.runDetails.label")}
+              note={t("settings.runDetails.note")}
+              name="run_details"
+              checked={runDetailsEnabled()}
+              status={
+                runDetailsEnabled()
+                  ? t("settings.general.state.on")
+                  : t("settings.general.state.off")
+              }
+              onChange={setRunDetailsEnabled}
+            />
           </div>
         </div>
       </section>

@@ -342,12 +342,20 @@ describe("i18n", () => {
     expect(t("settings.appearance.system.hint")).toBe(
       "Switch between light and dark with your device.",
     );
+    expect(t("settings.runDetails.label")).toBe("Run details");
+    expect(t("settings.runDetails.note")).toBe(
+      "Show an entry in conversations to inspect a Bot's reasoning and tool calls.",
+    );
     flush(() => setLocale("zh-CN"));
     expect(t("settings.section.preferences")).toBe("偏好设置");
     expect(t("settings.appearance.system")).toBe("跟随系统");
     expect(t("settings.appearance.light")).toBe("浅色");
     expect(t("settings.appearance.dark")).toBe("深色");
     expect(t("settings.appearance.system.hint")).toBe("随设备的浅色或深色外观切换。");
+    expect(t("settings.runDetails.label")).toBe("运行详情");
+    expect(t("settings.runDetails.note")).toBe(
+      "在对话中显示入口，用于查看 Bot 的思考过程与工具调用。",
+    );
   });
 
   it("names per-User notification scopes separately from the device switch", () => {
@@ -407,7 +415,7 @@ describe("i18n", () => {
 
   it("names the moved Settings blocks and states", () => {
     expect(t("settings.preferences.note")).toBe(
-      "Appearance and language apply to this browser; Sending applies to every client.",
+      "Appearance, language, and Run details apply to this browser; Sending applies to every client.",
     );
     expect(t("settings.devices.title")).toBe("Terminal sign-in");
     expect(t("settings.catalog.title")).toBe("Model catalog");
@@ -421,7 +429,7 @@ describe("i18n", () => {
     );
     flush(() => setLocale("zh-CN"));
     expect(t("settings.preferences.note")).toBe(
-      "外观与语言仅影响当前浏览器；发送方式应用于你的全部客户端。",
+      "外观、语言与运行详情仅影响当前浏览器；发送方式应用于你的全部客户端。",
     );
     expect(t("settings.devices.title")).toBe("终端登录");
     expect(t("settings.catalog.title")).toBe("模型目录");

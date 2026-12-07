@@ -1,0 +1,55 @@
+/* Recent runs is a hairline list in the Activity tab, never a card in the
+   panel. Its rows keep the standard details-row geometry and touch floor. */
+.bot-recent-runs__row {
+  width: 100%;
+  min-height: 40px;
+  text-align: left;
+}
+
+.bot-recent-runs__row:hover {
+  background: var(--ink-hover-soft);
+}
+
+.bot-recent-runs__dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 8px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.bot-recent-runs__error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  color: var(--danger);
+  font-size: var(--text-sm);
+}
+
+.bot-recent-runs__retry,
+.bot-recent-runs__more {
+  min-height: 40px;
+}
+
+.bot-recent-runs__more {
+  justify-self: start;
+}
+
+.bot-recent-runs__status {
+  margin-left: var(--sp-2);
+  color: var(--ink-4);
+  font-size: var(--text-sm);
+}
+
+.bot-recent-runs__status--failed {
+  color: var(--danger);
+}
+
+.bot-recent-runs__chev {
+  margin-left: auto;
+  color: var(--ink-4);
+  font-size: var(--text-lg);
+}
