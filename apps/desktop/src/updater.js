@@ -531,9 +531,31 @@ function createUpdater(options) {
     }
   }
 
+  function databaseSources(root) {
+    const sources = [];
+    const legacy = path.join(root, "db", "neha.sqlite3");
+    if (fs.existsSync(legacy)) sources.push({ source: legacy, relative: "neha.sqlite3" });
+    const host = path.join(root, "host", "host.db");
+    if (fs.existsSync(host)) sources.push({ source: host, relative: path.join("host", "host.db") });
+    const spaces = path.join(root, "spaces");
+    if (fs.existsSync(spaces)) {
+      for (const entry of fs.readdirSync(spaces, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const source = path.join(spaces, entry.name, "db", "neha.sqlite3");
+        if (fs.existsSync(source)) {
+          sources.push({
+            source,
+            relative: path.join("spaces", entry.name, "neha.sqlite3"),
+          });
+        }
+      }
+    }
+    return sources.sort((left, right) => left.relative.localeCompare(right.relative));
+  }
+
   async function backupDatabase() {
-    const source = path.join(spaceHome(), "db", "neha.sqlite3");
-    if (!fs.existsSync(source)) return;
+    const sources = databaseSources(spaceHome());
+    if (sources.length === 0) return;
 
     const directory = userDataDir();
     const temporary = path.join(directory, "space-db-backup.tmp");
@@ -542,9 +564,14 @@ function createUpdater(options) {
     fs.rmSync(temporary, { recursive: true, force: true });
     fs.mkdirSync(temporary, { recursive: true });
     try {
-      for (const suffix of ["", "-wal", "-shm"]) {
-        const from = `${source}${suffix}`;
-        if (fs.existsSync(from)) fs.copyFileSync(from, path.join(temporary, `neha.sqlite3${suffix}`));
+      for (const { source, relative } of sources) {
+        for (const suffix of ["", "-wal", "-shm"]) {
+          const from = `${source}${suffix}`;
+          if (!fs.existsSync(from)) continue;
+          const target = path.join(temporary, `${relative}${suffix}`);
+          fs.mkdirSync(path.dirname(target), { recursive: true });
+          fs.copyFileSync(from, target);
+        }
       }
 
       // Publish a complete directory with one rename. A .old entry left by an

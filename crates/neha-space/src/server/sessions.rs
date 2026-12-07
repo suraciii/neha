@@ -85,13 +85,13 @@ struct SessionResponse {
 pub(super) async fn revocation_ends(
     server: &Arc<SpaceServer>,
     account: Id,
-    session: Id,
+    session: &crate::identity::Session,
     revoked: Result<Id, broadcast::error::RecvError>,
 ) -> bool {
     match revoked {
-        Ok(ended) => ended == session,
+        Ok(ended) => ended == session.id,
         Err(broadcast::error::RecvError::Lagged(_)) => !server
-            .session_is_live(account, session)
+            .session_is_live_with_source(account, session)
             .await
             .unwrap_or(false),
         Err(broadcast::error::RecvError::Closed) => false,

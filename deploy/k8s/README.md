@@ -8,8 +8,10 @@ The `cluster-single` overlay keeps that Cluster topology and serves one default
 Space at the root origin.
 The operator guide is [Cluster operations](../../docs/cluster.md).
 
-The Space runs in multi-Space mode behind one wildcard Ingress. Its SQLite home
-and all Space directories live on one ReadWriteOnce PVC. Worker Pods run in a
+The base, Kind, and production overlays run the unified single-Space runtime on
+one domain. Their SQLite home and Space directories live on one ReadWriteOnce
+PVC. The `cluster` overlay opts into multi-Space subdomains; `cluster-single`
+keeps the stateless Cluster roles on one root origin. Worker Pods run in a
 separate namespace and receive one PVC per Computer from the Supervisor.
 
 ## Layout
@@ -19,8 +21,8 @@ separate namespace and receive one PVC per Computer from the Supervisor.
 | `base/` | Namespaces, RBAC, Deployments, Services, Space PVC, and NetworkPolicies |
 | `overlays/kind/` | Local images, the Kind StorageClass, and a disposable token |
 | `overlays/production/` | Registry images, Kata, an EBS StorageClass, NGINX Ingress, and cert-manager DNS-01 |
-| `overlays/cluster/` | PostgreSQL/S3/KEK Gateway, Host, and multi-replica Space overlay |
-| `overlays/cluster-single/` | The same Cluster images with one default Space at the root origin |
+| `overlays/cluster/` | PostgreSQL/S3/KEK Gateway, Host, and multi-Space overlay |
+| `overlays/cluster-single/` | The same Cluster roles with one root origin and default Space |
 | `overlays/cluster/jobs/` | Explicit pre-upgrade expand and post-rollout contract Jobs |
 | `chaos.sh` | Three-node Kind rolling-update and node-drain exercise |
 | `supervisor.Dockerfile` | Non-root Kubernetes Supervisor image |
@@ -35,7 +37,8 @@ separate namespace and receive one PVC per Computer from the Supervisor.
 ## Deployment prerequisites
 
 The production overlay assumes Kubernetes 1.33 or later, NGINX Ingress,
-cert-manager, the Kata RuntimeClass, and the EBS CSI driver. Replace the example
+cert-manager, the Kata RuntimeClass, and the EBS CSI driver. It uses one domain;
+only the multi-Space overlays need a wildcard certificate. Replace the example
 registry, domain, email, and DNS solver for another platform.
 
 Before the first Space start, the PostgreSQL DBA must run `catalog-reader.sql`.
@@ -117,9 +120,10 @@ apply.
    kubectl -n neha-system rollout status deployment/neha-space
    ```
 
-On first start, complete Operator setup at `https://<domain>/setup`. The
-one-time token is in `/data/host/operator-token` inside the Space Pod and is
-printed in its startup logs.
+On first start, open the printed `Setup: https://<domain>/setup#<token>` link.
+The first Account becomes Space Owner and Operator, and setup creates the
+default Space in one step. The old flat Space home is refused; archive it and
+start with an empty data root.
 
 The Space image must implement the Supervisor contract in
 [`specs/computer/design.md`](../../specs/computer/design.md), including

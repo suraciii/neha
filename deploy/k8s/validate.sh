@@ -94,6 +94,10 @@ cluster_expand = load(sys.argv[5])
 cluster_contract = load(sys.argv[6])
 
 assert not any(document["kind"] == "Job" for document in cluster)
+for name in ("neha-host", "neha-space"):
+    deployment = one(cluster, "Deployment", name, "neha-system")
+    settings = env(deployment["spec"]["template"]["spec"]["containers"][0])
+    assert settings["NEHA_MULTI_SPACE"] == "1"
 
 for name, documents in (
     ("neha-schema-expand", cluster_expand),
@@ -115,6 +119,10 @@ for documents in (kind, production):
         "Worker Pods and reset Jobs must be created by the Supervisor"
     )
     assert sum(document["kind"] == "ServiceAccount" for document in documents) == 1
+    space = one(documents, "Deployment", "neha-space", "neha-system")
+    space_env = env(space["spec"]["template"]["spec"]["containers"][0])
+    assert space_env["NEHA_DEPLOYMENT_MODE"] == "standalone"
+    assert "NEHA_MULTI_SPACE" not in space_env
 
     role = one(documents, "Role", "neha-supervisor", "neha-workers")
     verbs = {}
@@ -277,10 +285,7 @@ ingress = one(production, "Ingress", "neha-space", "neha-system")
 annotations = ingress["metadata"]["annotations"]
 assert int(annotations["nginx.ingress.kubernetes.io/proxy-read-timeout"]) >= 300
 assert int(annotations["nginx.ingress.kubernetes.io/proxy-send-timeout"]) >= 300
-assert ingress["spec"]["tls"][0]["hosts"] == [
-    "neha.example.com",
-    "*.neha.example.com",
-]
+assert ingress["spec"]["tls"][0]["hosts"] == ["neha.example.com"]
 one(production, "Certificate", "neha-space", "neha-system")
 one(production, "ClusterIssuer", "neha-letsencrypt-dns01")
 
@@ -452,7 +457,7 @@ assert single_gateway_env["NEHA_GATEWAY_ROOT_UPSTREAMS"] == (
 for name, role in (("neha-host", "host"), ("neha-space", "space")):
     deployment = one(cluster_single, "Deployment", name, "neha-system")
     container = deployment["spec"]["template"]["spec"]["containers"][0]
-    assert container["args"] == ["--role", role, "--single-origin"]
+    assert container["args"] == ["--role", role]
     settings = env(container)
     assert settings["NEHA_MULTI_SPACE"] == "0"
     assert "NEHA_MASTER_KEY" not in settings

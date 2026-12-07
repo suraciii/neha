@@ -3,7 +3,10 @@
 This guide covers the multi-node Kubernetes deployment in
 [`deploy/k8s/overlays/cluster/`](../deploy/k8s/overlays/cluster/). The Cluster
 overlay runs stateless Gateway and Host replicas, three Space replicas, and one
-Kubernetes Supervisor. PostgreSQL holds the Record and the Space leases. An
+Kubernetes Supervisor. For a Hosted single-Space Cluster, use the adjacent
+`cluster-single` overlay: it keeps the
+same stateless roles but sends `/api/host/*` to Host replicas and all other root
+traffic to the default Space Owner, on one domain. PostgreSQL holds the Record and the Space leases. An
 S3-compatible store holds File bytes. A deployment key-encryption key (KEK)
 seals each Space master key.
 
@@ -50,8 +53,9 @@ heartbeat, before the database lease expires.
 - An S3-compatible bucket and endpoint reachable from Space Pods.
 - A 32-byte KEK for Space Pods, stored as 64 hexadecimal characters or base64url.
 - A 64-character hexadecimal Host key.
-- A wildcard TLS certificate and an Ingress or load balancer that preserves the
-  `Host` header. WebSocket idle timeouts must be at least 300 seconds.
+- For multi-Space, a wildcard TLS certificate and an Ingress or load balancer
+  that preserves the `Host` header. The single-Space overlay needs only its one
+  domain. WebSocket idle timeouts must be at least 300 seconds.
 - A CNI that enforces NetworkPolicy.
 - A `neha-rwo` StorageClass with `volumeBindingMode: WaitForFirstConsumer` for
   Worker PVCs, or another StorageClass name set in `NEHA_WORKER_STORAGE_CLASS`.
@@ -156,8 +160,11 @@ spec:
    kubectl -n neha-system rollout status deployment/neha-supervisor
    ```
 
-6. Complete Operator setup at the root domain. The one-time token is in
-   `/data/host/operator-token` inside a Host Pod and in its startup log.
+6. Complete setup at the root domain. A single-Space Cluster prints a one-time
+   `Setup: <root>/setup#<token>` line and creates the Operator Account with its
+   default Space in one step. The multi-Space overlay keeps the Operator-token
+   flow: the token is in `/data/host/operator-token` inside a Host Pod and in its
+   startup log.
 
 Regular Gateway, Host, and Space Pods must not set
 `NEHA_PG_INIT_DATABASE_URL`. A Cluster Pod performs no implicit destructive
@@ -174,11 +181,8 @@ with one surge and zero unavailable replicas. It requires no
 `NEHA_MASTER_KEY`.
 
 The overlay sets the default Space address to `default` and starts both Host
-and Space roles with the transitional `--single-origin` flag
-(`NEHA_SINGLE_ORIGIN=1` is the environment form). Do not set
-`NEHA_MULTI_SPACE=1` for this overlay. The flag remains until the client
-convergence release makes SingleOrigin the normal Hosted single-Space entry;
-the default `neha serve` path is unchanged.
+and Space roles without a mode flag. Do not set `NEHA_MULTI_SPACE=1` for this
+overlay: SingleOrigin is the normal Hosted single-Space `neha serve` path.
 
 Roll out in the same expand-then-apply order:
 

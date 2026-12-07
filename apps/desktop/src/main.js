@@ -26,9 +26,10 @@ const readline = require("node:readline");
 const { pathToFileURL } = require("node:url");
 
 const selection = require("./selection");
-const { probe, send } = require("./probe");
+const { probe, request: sendSpaceRequest, send } = require("./probe");
 const { parseSpaceTitle } = require("./title");
-const { parseStartupLine } = require("./startup");
+const { parseStartupLine, startupUrl } = require("./startup");
+const { archiveLegacyHome, hasLegacyLayout } = require("./data-layout");
 const { localComputerId, localComputerStatus, stopComputerDaemon, STATUS_TARGET } = require("./local-computer");
 const { ensureAgentDesktop, MANIFEST } = require("./agent-desktop");
 const logs = require("./logs");
@@ -266,8 +267,49 @@ function archiveLegacyAutoAdmin() {
     fs.renameSync(source, target);
     log(`archived the old ${name} folder at ${target}`);
   }
-  fs.rmSync(legacyAccountFile(), { force: true });
-  log("removed the old automatic account; the next local Space starts with a normal sign-in");
+  const archivedAccount = `${legacyAccountFile()}.alpha-${stamp}`;
+  fs.renameSync(legacyAccountFile(), archivedAccount);
+  log(`archived the old automatic account at ${archivedAccount}`);
+}
+
+/** Archives pre-unification flat Space data before the bundled server starts. */
+function archiveLegacySpaceHome() {
+  const source = spaceHome();
+  if (!hasLegacyLayout(source)) return;
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  for (const name of ["computer", "workspace"]) {
+    const old = path.join(userDataDir(), name);
+    if (!fs.existsSync(old)) continue;
+    let archived = path.join(userDataDir(), `${name}.alpha-${stamp}`);
+    for (let suffix = 1; fs.existsSync(archived); suffix += 1) {
+      archived = path.join(userDataDir(), `${name}.alpha-${stamp}-${suffix}`);
+    }
+    fs.renameSync(old, archived);
+    log(`archived the old ${name} data at ${archived}; the Local Computer will pair with the fresh deployment`);
+  }
+  const target = archiveLegacyHome(source, stamp);
+  if (target) {
+    log(`archived the old flat Space data at ${target}; the next local Space starts with the unified layout`);
+  }
+}
+
+/** Archive failures must not trap the user before the remote chooser opens. */
+function archiveLegacyData() {
+  for (const archive of [archiveLegacySpaceHome, archiveLegacyAutoAdmin]) {
+    try {
+      archive();
+    } catch (error) {
+      const location = spaceHome();
+      const message = `The old local data at ${location} could not be archived: ${error.message}. Neha will continue, but the Local Computer may need to be paired again.`;
+      log(message);
+      void dialog.showMessageBox(mainWindow, {
+        type: "warning",
+        title: "Old local data was not archived",
+        message,
+        buttons: ["Continue"],
+      }).catch(() => {});
+    }
+  }
 }
 
 // ------------------------------------------------------------------- protocol ---
@@ -604,6 +646,7 @@ function startSpace(useLocalComputer) {
 
     let listening;
     let invite;
+    let setup;
     let browser;
     let settled = false;
     const child = spawn(binary, ["serve", "--port", "0", "--ui", ui], {
@@ -618,7 +661,7 @@ function startSpace(useLocalComputer) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve({ child, listening, invite, browser });
+      resolve({ child, listening, invite, setup, browser });
     };
     const fail = (error) => {
       if (settled) return;
@@ -639,6 +682,7 @@ function startSpace(useLocalComputer) {
         setTimeout(finish, READY_GRACE_MS);
       }
       if (parsed.invite) invite = parsed.invite;
+      if (parsed.setup) setup = parsed.setup;
       if (parsed.browser) browser = parsed.browser;
     });
     child.stderr.on("data", (chunk) => {
@@ -723,8 +767,8 @@ async function ensureLocalSpace(useLocalComputer) {
   log(`the browser origin is ${origin}`);
   localOrigin = origin;
   localListening = started.listening;
-  localUrl = started.invite ? (started.browser || started.invite) : `${origin}/`;
-  if (useLocalComputer) watchForLocalLogin(origin, started.listening);
+  localUrl = startupUrl(started, origin);
+  if (useLocalComputer) watchForLocalLogin(origin);
   markLocalServiceStarted();
   return localUrl;
 }
@@ -1200,7 +1244,7 @@ function stopLocalComputerFromMenu() {
 
 function installDriver() {
   const signal = loginWatcher?.signal;
-  const spaceUrl = localListening;
+  const spaceUrl = localOrigin;
   if (!signal || signal.aborted || driverState === "installing") return;
   const retry = driverState === "unavailable";
   driverState = "installing";
@@ -1238,9 +1282,11 @@ function installDriver() {
 }
 
 function sessionCookieName(origin) {
-  const match = /^neha-([^.]+)\.localhost$/.exec(new URL(origin).hostname);
-  if (!match) throw new Error(`${origin} is not a local Space origin`);
-  return `neha_session_${match[1]}`;
+  const url = new URL(origin);
+  if (url.protocol !== "http:" || !/^neha-[^.]+\.localhost$/.test(url.hostname)) {
+    throw new Error(`${origin} is not a local Space origin`);
+  }
+  return "neha_host";
 }
 
 function wait(ms, signal) {
@@ -1261,7 +1307,7 @@ function wait(ms, signal) {
   });
 }
 
-function watchForLocalLogin(origin, spaceUrl) {
+function watchForLocalLogin(origin) {
   if (loginWatcher || stoppedFromMenu) return;
   const cookieName = sessionCookieName(origin);
   const controller = new AbortController();
@@ -1275,7 +1321,7 @@ function watchForLocalLogin(origin, spaceUrl) {
         const cookie = cookies.find((item) => item.name === cookieName && item.value);
         if (cookie) {
           if (controller.signal.aborted) return;
-          await startLocalComputer(spaceUrl, origin, cookie, controller.signal);
+          await startLocalComputer(origin, cookie, controller.signal);
           return;
         }
         await wait(500, controller.signal);
@@ -1288,34 +1334,36 @@ function watchForLocalLogin(origin, spaceUrl) {
   })();
 }
 
-async function requestTicket(spaceUrl, cookie, signal) {
-  // The session cookie is scoped to the Space's browser host, while this
-  // trusted main-process request goes to loopback. Send its token the way the
-  // CLI does, so the ticket endpoint authenticates without a browser Host.
-  const response = await fetch(`${spaceUrl}/api/computer/ticket`, {
+async function requestTicket(origin, cookie, signal) {
+  // The unified Local Host cookie is scoped to the browser host, while this
+  // trusted main-process request connects to loopback while preserving that
+  // Host. Send its token the way the CLI does, so no redirect can strip it.
+  const response = await sendSpaceRequest(origin, {
     method: "POST",
+    path: "/api/computer/ticket",
     headers: { authorization: `Bearer ${cookie.value}` },
+    body: "",
     signal,
   });
-  if (!response.ok) {
+  if (response.status < 200 || response.status >= 300) {
     throw new Error(`the Space did not issue a Local Computer ticket (${response.status})`);
   }
-  const body = await response.json();
+  const body = JSON.parse(response.body);
   if (typeof body?.ticket !== "string" || body.ticket.length === 0) {
     throw new Error("the Space returned no Local Computer ticket");
   }
   return body.ticket;
 }
 
-async function writeTicketFile(origin, spaceUrl, ticket) {
+async function writeTicketFile(origin, ticket) {
   const file = ticketFileFor(origin) || path.join(computerHome(), "local-computer.ticket");
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify({ ticket, url: spaceUrl }), { mode: 0o600 });
+  fs.writeFileSync(file, JSON.stringify({ ticket, url: origin }), { mode: 0o600 });
   try { fs.chmodSync(file, 0o600); } catch {}
   return file;
 }
 
-async function runPairing(spaceUrl, ticketFile, signal) {
+async function runPairing(origin, ticketFile, signal) {
   if (signal.aborted) return false;
   fs.mkdirSync(computerHome(), { recursive: true });
   fs.mkdirSync(computerWorkspace(), { recursive: true });
@@ -1324,7 +1372,7 @@ async function runPairing(spaceUrl, ticketFile, signal) {
     "pair",
     "--yes",
     "--space",
-    spaceUrl,
+    origin,
     "--ticket-file",
     ticketFile,
     "--workspace",
@@ -1363,7 +1411,7 @@ async function runPairing(spaceUrl, ticketFile, signal) {
  * a daemon that pointed elsewhere would act in a Space this shell is not showing.
  * A Space the User wants on this machine pairs on its own, from that Space.
  */
-async function startLocalComputer(spaceUrl, origin, cookie, signal) {
+async function startLocalComputer(origin, cookie, signal) {
   if (signal.aborted) return;
   let paired = fs.existsSync(computerConfigFile());
   if (paired) {
@@ -1375,26 +1423,26 @@ async function startLocalComputer(spaceUrl, origin, cookie, signal) {
     }
   }
   if (!paired) {
-    const ticket = await requestTicket(spaceUrl, cookie, signal);
+    const ticket = await requestTicket(origin, cookie, signal);
     if (signal.aborted) return;
-    const file = await writeTicketFile(origin, spaceUrl, ticket);
-    if (!(await runPairing(spaceUrl, file, signal))) {
+    const file = await writeTicketFile(origin, ticket);
+    if (!(await runPairing(origin, file, signal))) {
       if (!signal.aborted) log("the Local Computer could not pair; Chat is still available");
       return;
     }
   }
   if (signal.aborted) return;
-  runLocalComputer(spaceUrl);
+  runLocalComputer(origin);
 }
 
-function runLocalComputer(spaceUrl) {
+function runLocalComputer(origin) {
   const child = spawn(binaryPath(), [
     "computer",
     "run",
     "--workspace",
     computerWorkspace(),
   ], {
-    env: { ...computerEnv(), NEHA_DESKTOP_PID: String(process.pid), NEHA_DESKTOP_SPACE_URL: spaceUrl,
+    env: { ...computerEnv(), NEHA_DESKTOP_PID: String(process.pid), NEHA_DESKTOP_SPACE_URL: origin,
       NEHA_DESKTOP_STOP_ON_EOF: "1",
       NEHA_LOG_FORMAT: "json", NEHA_LOG: `${process.env.NEHA_LOG ?? "info"},${STATUS_TARGET}=debug` },
     // Give the managed daemon its own Unix process group for forced teardown.
@@ -2224,7 +2272,7 @@ if (!app.requestSingleInstanceLock()) {
     model = readModel();
     installTray();
     createWindow();
-    archiveLegacyAutoAdmin();
+    archiveLegacyData();
     registerIpc();
     desktopUpdater = updater.createDesktopUpdater({
       app,

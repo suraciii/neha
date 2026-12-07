@@ -106,7 +106,10 @@ async fn handle_socket(
     // lands between the request's authentication and this point must still
     // end the socket. Subscribe first, and state the session is live.
     let mut revocations = server.revocations.subscribe();
-    match server.session_is_live(account.id, session.id).await {
+    match server
+        .session_is_live_with_source(account.id, &session)
+        .await
+    {
         Ok(true) => {}
         Ok(false) => {
             close_with(
@@ -142,7 +145,7 @@ async fn handle_socket(
             }
             revoked = revocations.recv() => {
                 let removed =
-                    super::sessions::revocation_ends(&server, account.id, session.id, revoked).await;
+                    super::sessions::revocation_ends(&server, account.id, &session, revoked).await;
                 if removed {
                     close_with(
                         &mut socket,
@@ -155,7 +158,7 @@ async fn handle_socket(
             }
             _ = handshake_heartbeat.tick() => {
                 if !server
-                    .session_is_live(account.id, session.id)
+                    .session_is_live_with_source(account.id, &session)
                     .await
                     .unwrap_or(false)
                 {
@@ -322,7 +325,7 @@ async fn handle_socket(
                         || state.bots.values().any(|bot| bot.computer == computer && state.can_use_bot(bot.id, account.id).is_some())
                 };
                 if readable {
-                    if !server.session_is_live(account.id, session.id).await.unwrap_or(false) {
+                    if !server.session_is_live_with_source(account.id, &session).await.unwrap_or(false) {
                         break;
                     }
                     if send(&out, ServerFrame::ComputerChanged { computer }).await.is_err() { break; }
@@ -333,7 +336,7 @@ async fn handle_socket(
                 // already queued and tell the client why its next request will
                 // fail, rather than letting a removed session act.
                 let removed =
-                    super::sessions::revocation_ends(&server, account.id, session.id, revoked).await;
+                    super::sessions::revocation_ends(&server, account.id, &session, revoked).await;
                 if removed {
                     let _ = send(
                         &out,
@@ -374,7 +377,7 @@ async fn handle_socket(
                     }) => {
                         // A removed session must read no snapshots and no live
                         // events, whether its broadcast arrived or not.
-                        match server.session_is_live(account.id, session.id).await {
+                        match server.session_is_live_with_source(account.id, &session).await {
                             Ok(true) => {}
                             Ok(false) => {
                                 let _ = send(
@@ -420,7 +423,7 @@ async fn handle_socket(
                             server.clone(),
                             out.clone(),
                             SubscriptionRequest { cursor, tail, limit },
-                            (account.id, session.id),
+                            (account.id, session.clone()),
                             capabilities.clone(),
                         ));
                     }
@@ -434,7 +437,7 @@ async fn handle_socket(
                         }
                         // A session a command ended must not act again even if
                         // the broadcast of its removal was lost.
-                        match server.session_is_live(account.id, session.id).await {
+                        match server.session_is_live_with_source(account.id, &session).await {
                             Ok(true) => {}
                             Ok(false) => {
                                 let _ = send(
@@ -620,7 +623,7 @@ async fn handle_socket(
                 }
             }
             _ = heartbeat.tick() => {
-                if send_heartbeat(&server, account.id, session.id, &out)
+                if send_heartbeat(&server, account.id, &session, &out)
                     .await
                     .is_err()
                 {

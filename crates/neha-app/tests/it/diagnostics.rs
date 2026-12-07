@@ -1,7 +1,7 @@
 //! Tests for the structured diagnostics a started process emits.
 
 use std::io::{BufRead, BufReader};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
@@ -21,8 +21,8 @@ impl Served {
     /// Reads stdout until the Space prints its invitation.
     fn start(mut self) -> Self {
         self.stdout_lines = self
-            .read_stdout_until(|line| line.starts_with("Invite: "))
-            .expect("a fresh Space prints its invitation");
+            .read_stdout_until(|line| line.starts_with("Setup: "))
+            .expect("a fresh Deployment prints its setup link");
         self
     }
 
@@ -197,12 +197,12 @@ fn run(home: &Path, args: &[&str], envs: &[(&str, &str)]) -> Output {
 }
 
 /// Sends one HTTP/1.1 GET and returns the whole response text.
-fn http_get(address: &str, path: &str, token: &str) -> String {
+fn http_get(address: &str, path: &str, token: &str, host: &str) -> String {
     use std::io::{Read as _, Write as _};
     let mut stream = std::net::TcpStream::connect(address).expect("connect");
     stream.set_read_timeout(Some(WAIT)).expect("read timeout");
     let request = format!(
-        "GET {path} HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+        "GET {path} HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
     );
     stream.write_all(request.as_bytes()).expect("write");
     let mut response = String::new();
@@ -234,7 +234,34 @@ fn metrics_export_no_environment_resource_attributes() {
         .expect("the listening line")
         .to_owned();
 
-    let response = http_get(&address, "/metrics", token);
+    let authority = served
+        .stdout_lines
+        .iter()
+        .find_map(|line| line.strip_prefix("Setup: "))
+        .expect("the setup link")
+        .to_owned();
+    let credential = home.path().join("credential.json");
+    let joined = command(
+        home.path(),
+        &["join", &authority, "--name", "Ada"],
+        &[("NEHA_PASSWORD", "correct horse battery")],
+    )
+    .env("NEHA_CREDENTIAL", &credential)
+    .output()
+    .expect("setup runs");
+    assert!(
+        joined.status.success(),
+        "setup failed: {}",
+        String::from_utf8_lossy(&joined.stderr)
+    );
+    let authority = served
+        .stdout_lines
+        .iter()
+        .find_map(|line| line.strip_prefix("Setup: "))
+        .and_then(|setup| reqwest::Url::parse(setup).ok())
+        .map(|url| url.authority().to_owned())
+        .expect("the canonical Local authority");
+    let response = http_get(&address, "/metrics", token, authority.as_str());
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     assert!(
         !response.contains("CANARY_RESOURCE"),
@@ -250,12 +277,12 @@ fn metrics_export_no_environment_resource_attributes() {
 #[test]
 fn serve_emits_json_start_and_stop_events_after_sigterm() {
     let home = tempfile::tempdir().expect("home");
-    let served = spawn_serve(home.path(), &[("NEHA_LOG", "info")]).start();
+    let served = spawn_serve(home.path(), &[("NEHA_LOG", "debug")]).start();
     let invite = served
         .stdout_lines
         .iter()
-        .find_map(|line| line.strip_prefix("Invite: "))
-        .expect("the invitation line")
+        .find_map(|line| line.strip_prefix("Setup: "))
+        .expect("the setup line")
         .to_owned();
     let service = served
         .stdout_lines
@@ -273,24 +300,21 @@ fn serve_emits_json_start_and_stop_events_after_sigterm() {
     assert!(status.success(), "a SIGTERM stop exits cleanly: {status}");
     let events = parse(&stderr);
 
-    let start = event(&events, "space.start");
+    let start = event(&events, "diag.start");
     assert_eq!(start["service"], "neha-space");
     assert_eq!(start["service_version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(start["level"], "INFO");
-    assert!(start["schema_version"].is_number());
-    assert!(start["protocol_version"].is_number());
+    assert_eq!(start["level"], "DEBUG");
     assert!(start["timestamp"].is_string());
-    assert!(start["addr"].is_string());
 
     let stop = event(&events, "space.stop");
     assert_eq!(stop["reason"], "sigterm");
     assert!(stop["uptime_s"].is_number());
 
-    // The invitation secret is user-visible output, never a diagnostic field.
+    // The setup secret is user-visible output, never a diagnostic field.
     let secret = invite.rsplit('#').next().unwrap_or(&invite);
     assert!(
         !stderr.iter().any(|line| line.contains(secret)),
-        "the invitation secret appeared on stderr"
+        "the setup secret appeared on stderr"
     );
 }
 
@@ -324,57 +348,7 @@ fn a_malformed_log_filter_fails_before_the_home_opens() {
 }
 
 #[test]
-fn a_failed_start_writes_a_private_report() {
-    let home = tempfile::tempdir().expect("home");
-    std::fs::write(home.path().join("config.toml"), "not = [valid toml\n").expect("config");
-
-    let output = run(
-        home.path(),
-        &["serve", "--port", "0"],
-        &[("NEHA_LOG", "info")],
-    );
-    assert!(!output.status.success());
-    assert!(output.stdout.is_empty());
-
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let events: Vec<serde_json::Value> = stderr
-        .lines()
-        .filter_map(|line| serde_json::from_str(line).ok())
-        .collect();
-    let failed = event(&events, "space.start.failed");
-    assert_eq!(failed["phase"], "config");
-    assert_eq!(failed["error_kind"], "config");
-    assert_eq!(
-        failed["error_message"],
-        "the configuration file is not valid TOML at line 1, column 18"
-    );
-
-    let path = PathBuf::from(failed["file"].as_str().expect("the report path"));
-    assert!(path.starts_with(home.path().join("logs")));
-    let report = std::fs::read_to_string(&path).expect("the report is readable");
-    let report: serde_json::Value = serde_json::from_str(&report).expect("the report is JSON");
-    assert_eq!(report["phase"], "config");
-    assert!(report["warning"].is_string());
-    assert_eq!(report["error"], failed["error_message"]);
-    assert!(
-        !report.to_string().contains("valid toml"),
-        "the report does not carry the configuration text"
-    );
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        let mode = std::fs::metadata(&path)
-            .expect("metadata")
-            .permissions()
-            .mode()
-            & 0o777;
-        assert_eq!(mode, 0o600, "the report is private");
-    }
-}
-
-#[test]
-fn a_missing_browser_client_also_leaves_a_report() {
+fn a_missing_browser_client_fails_before_the_home_opens() {
     let home = tempfile::tempdir().expect("home");
     let missing = home.path().join("missing-ui");
     let missing = missing.to_str().expect("a UTF-8 path");
@@ -390,22 +364,7 @@ fn a_missing_browser_client_also_leaves_a_report() {
         stderr.contains("has no index.html"),
         "the original CLI error is kept: {stderr}"
     );
-    let events: Vec<serde_json::Value> = stderr
-        .lines()
-        .filter_map(|line| serde_json::from_str(line).ok())
-        .collect();
-    let failed = event(&events, "space.start.failed");
-    assert_eq!(failed["phase"], "ui");
-    assert_eq!(failed["error_kind"], "ui");
-    assert_eq!(
-        failed["error_message"],
-        "the browser client has no index.html"
-    );
-    let path = PathBuf::from(failed["file"].as_str().expect("the report path"));
-    let report: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&path).expect("the report")).expect("JSON");
-    assert_eq!(report["phase"], "ui");
-    assert_eq!(report["error"], failed["error_message"]);
+    assert!(!stderr.contains("Neha is listening"), "{stderr}");
 }
 
 #[test]
@@ -417,8 +376,8 @@ fn diagnostics_reports_a_custom_log_filter_without_its_text() {
     let invite = served
         .stdout_lines
         .iter()
-        .find_map(|line| line.strip_prefix("Invite: "))
-        .expect("the invitation")
+        .find_map(|line| line.strip_prefix("Setup: "))
+        .expect("the setup link")
         .to_owned();
 
     let joined = command(

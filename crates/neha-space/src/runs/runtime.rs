@@ -710,7 +710,7 @@ pub(crate) fn bot_environment(
         ("NEHA_SPACE_URL".to_owned(), url),
         ("NEHA_CHAT".to_owned(), pending.chat.id().to_string()),
     ];
-    if worker_hosted && let Some(host) = links.public_host() {
+    if let Some(host) = links.public_host() {
         environment.push(("NEHA_BOT_HOST".to_owned(), host));
     }
 

@@ -283,6 +283,30 @@ pub struct Startup {
 }
 
 impl SpaceServer {
+    /// Writes the Local Computer ticket for a delegated Space Owner.
+    ///
+    /// Hosting opens delegated Spaces directly rather than through the standalone
+    /// startup helper, so it calls this after the Owner Membership is provisioned.
+    pub(crate) async fn issue_local_ticket(
+        &self,
+        path: Option<PathBuf>,
+        url: &str,
+    ) -> Result<Option<PathBuf>, ServerError> {
+        let Some(path) = path else {
+            return Ok(None);
+        };
+        crate::ticket::clear(&self.identity).await?;
+        crate::ticket::remove_file(&path).await?;
+        let Some(owner) = self.identity.owner_account().await? else {
+            return Ok(None);
+        };
+        let start = crate::ticket::issue_for_start(&self.identity, &path, owner.id, url).await?;
+        *self.start_ticket.lock().map_err(|_| {
+            ServerError::IdentityOutOfStep("the start ticket is unavailable".to_owned())
+        })? = Some(start.clone());
+        Ok(Some(start.path))
+    }
+
     /// The authority one command reads and writes through.
     pub(crate) fn command_context(&self) -> crate::commands::CommandContext<'_> {
         self.command_context_for_connection(Id::new())
@@ -729,6 +753,7 @@ pub mod test_support {
             name: String::new(),
             created_at: 0,
             last_seen: 0,
+            credential_source: None,
         };
         crate::commands::execute(
             &server.command_context(),

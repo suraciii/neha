@@ -108,7 +108,7 @@ target/debug/neha computer list
 Each line gives one Computer's id, name, kind, sharing, online state, and workspace. The kind is `local` for a paired machine and `hosted` for one the Space runs; the sharing is `shared` when any of the owner's Bots may use the Computer and `exclusive` when it is limited to one Bot:
 
 ```text
-<computer-id>  Space Computer    hosted  shared  online  $NEHA_HOME/workspaces/<computer-id>
+<computer-id>  Space Computer    hosted  shared  online  $NEHA_HOME/spaces/<space_id>/workspaces/<computer-id>
 <computer-id>  Computer          local   shared  offline
 ```
 
@@ -130,7 +130,7 @@ RUNNER_ID=$(target/debug/neha bot list | awk '$2 == "Runner" {print $1; exit}')
 | `hosted` | A new exclusive Hosted Computer for this Bot |
 | A Computer id | The Computer with that id that the owner owns; a shared Computer takes another Bot, and an exclusive one that already has a Bot is refused |
 
-A Local Computer's workspace column is empty when the Space recorded no path for it; a Local Computer paired with `computer pair` records none, and `neha bot show` then omits its Workspace line. For a Hosted Computer, `neha bot show` prints the Computer's Workspace root, and the Bot starts in a directory of its own inside it: `$NEHA_HOME/workspaces/<computer-id>/<bot-id>`. The root that `neha computer run` prints as `Workspace root:` is the one its actions use on a Local Computer.
+A Local Computer's workspace column is empty when the Space recorded no path for it; a Local Computer paired with `computer pair` records none, and `neha bot show` then omits its Workspace line. For a Hosted Computer, `neha bot show` prints the Computer's Workspace root, and the Bot starts in a directory of its own inside it: `$NEHA_HOME/spaces/<space_id>/workspaces/<computer-id>/<bot-id>`. The root that `neha computer run` prints as `Workspace root:` is the one its actions use on a Local Computer.
 
 Without `--computer`, a new Bot starts on its owner's Default Computer. `--computer hosted` creates a new exclusive Hosted Computer for this Bot. `--computer local` names your paired Local Computer, and a Computer id names any Computer you own.
 
@@ -168,7 +168,7 @@ In a process-local Hosted Computer the folder holding the `neha` binary is mount
 A Hosted Computer keeps one Workspace root in the Space's home, and each Bot works in a directory of its own inside it:
 
 ```text
-$NEHA_HOME/workspaces/<computer-id>/<bot-id>
+$NEHA_HOME/spaces/<space_id>/workspaces/<computer-id>/<bot-id>
 ```
 
 The Space creates that directory when the Bot first works there. A Space restart keeps the root and the directories, and no command is needed. A process-local Hosted Computer is not an independent image: the system directories are the machine's and read-only, so a system package cannot be installed.

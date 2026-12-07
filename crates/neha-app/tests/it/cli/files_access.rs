@@ -99,7 +99,7 @@ async fn a_file_travels_between_a_user_and_a_bot() {
     // Workspace, then sends one back as a Bot Message.
     // Run from another directory: without --out, the CLI still writes into
     // the Bot's Workspace (its HOME), not the shell's current directory.
-    let get = format!("cd /tmp && neha file get {file}");
+    let get = format!("cd /tmp && neha file get {file} > \"$HOME/get.log\" 2>&1");
     script.call("shell", serde_json::json!({"command": get}));
     script.call(
         "shell",
@@ -116,11 +116,27 @@ async fn a_file_travels_between_a_user_and_a_bot() {
         &["chat", "send", "--chat", &chat, "please answer"],
     );
     assert!(answered.contains("Done."), "{answered}");
-    let workspace = home.join("workspaces").join(&computer).join(&bot);
+    let workspace = deployed_space_home(&home, &credential)
+        .join("workspaces")
+        .join(&computer)
+        .join(&bot);
     // The implicit download landed in the Bot's Workspace even though the
     // shell's current directory was /tmp.
     assert_eq!(
-        std::fs::read_to_string(workspace.join("notes.txt")).unwrap(),
+        std::fs::read_to_string(workspace.join("notes.txt")).unwrap_or_else(|error| {
+            let log = std::fs::read_to_string(workspace.join("get.log"))
+                .unwrap_or_else(|error| format!("cannot read the download log: {error}"));
+            panic!(
+                "cannot read {}: {error}; download log: {log}; workspace entries: {:?}",
+                workspace.display(),
+                std::fs::read_dir(&workspace)
+                    .map(|entries| entries
+                        .flatten()
+                        .map(|entry| entry.file_name())
+                        .collect::<Vec<_>>())
+                    .unwrap_or_default()
+            )
+        }),
         "the quick brown fox\n"
     );
     assert_eq!(
@@ -279,13 +295,23 @@ async fn a_download_needs_a_space_name_only_when_the_destination_is_implicit() {
     std::fs::write(
         &credential,
         serde_json::json!({
-            "url": space,
+            "version": 1,
+            "kind": "host",
+            "url": space.clone(),
             "token": "test-token",
             "account": {
                 "id": neha::id::Id::new().to_string(),
                 "display_name": "Ada",
-                "is_admin": true,
+                "is_operator": true,
             },
+            "space_id": "space-1",
+            "spaces": [{
+                "id": "space-1",
+                "address": "default",
+                "name": "Ada",
+                "url": space,
+                "role": "owner",
+            }],
         })
         .to_string(),
     )

@@ -9,7 +9,8 @@ use neha::id::Id;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
-use super::{SPACE_UNREACHABLE, SignedIn, accepted, text_field};
+use super::{SPACE_UNREACHABLE, accepted, text_field};
+use crate::host::HostAccount;
 
 /// One approval code's deadline and retry schedule.
 ///
@@ -76,6 +77,8 @@ pub struct StartedDeviceLogin {
     pub expires_in: u64,
     /// How often the CLI should poll.
     pub interval: u64,
+    /// The Control Plane page where a signed-in User approves the terminal.
+    pub verification_url: String,
 }
 
 /// What a device-login poll answers.
@@ -86,7 +89,7 @@ pub enum DeviceLoginPoll {
     /// A User approved the CLI; its own token is now a session.
     Approved {
         /// The account that approved the terminal.
-        account: SignedIn,
+        account: HostAccount,
     },
     /// The Space no longer knows the login: it expired or was replaced.
     Gone,
@@ -211,7 +214,7 @@ pub async fn start_device_login(
 ) -> Result<StartedDeviceLogin> {
     let response = remote_pairing_client()?
         .post(format!(
-            "{}/api/devices/login",
+            "{}/api/host/devices/login",
             space_url.trim_end_matches('/')
         ))
         .json(&serde_json::json!({
@@ -233,6 +236,7 @@ pub async fn start_device_login(
     Ok(StartedDeviceLogin {
         device: pairing_device(&text_field(&body, "device")?)?,
         code: pairing_code(&text_field(&body, "code")?)?,
+        verification_url: text_field(&body, "verification_url")?,
         expires_in,
         interval,
     })
@@ -246,7 +250,7 @@ pub async fn poll_device_login(
 ) -> Result<DeviceLoginPoll> {
     let response = remote_pairing_client()?
         .post(format!(
-            "{}/api/devices/login/{device}",
+            "{}/api/host/devices/login/{device}",
             space_url.trim_end_matches('/')
         ))
         .json(&serde_json::json!({"secret": poll_secret}))
@@ -342,6 +346,7 @@ mod tests {
                         "code": "ABCD2345",
                         "expires_in": 900,
                         "interval": 2,
+                        "verification_url": "http://localhost/device?code=ABCD2345",
                     }))
                 }
             }
@@ -351,7 +356,7 @@ mod tests {
         let server = tokio::spawn(async move {
             axum::serve(
                 listener,
-                axum::Router::new().route("/api/devices/login", post(handler)),
+                axum::Router::new().route("/api/host/devices/login", post(handler)),
             )
             .await
             .unwrap();
@@ -398,7 +403,7 @@ mod tests {
         let server = tokio::spawn(async move {
             axum::serve(
                 listener,
-                axum::Router::new().route("/api/devices/login/{device}", post(handler)),
+                axum::Router::new().route("/api/host/devices/login/{device}", post(handler)),
             )
             .await
             .unwrap();

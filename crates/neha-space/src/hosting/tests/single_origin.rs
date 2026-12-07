@@ -937,6 +937,7 @@ async fn failed_single_origin_transfer_reconciles_the_only_operator_offline_and_
         name: String::new(),
         created_at: 0,
         last_seen: 0,
+        credential_source: None,
     };
     crate::hosting::test_support::fail_next_directory_sync_for_test(space_id);
     let failed = match crate::commands::execute(
@@ -1145,6 +1146,7 @@ async fn paused_offline_refresh_cannot_overwrite_a_newer_transfer_or_restore_ope
         name: String::new(),
         created_at: 0,
         last_seen: 0,
+        credential_source: None,
     };
     let transferring = Arc::clone(&server);
     let transfer = tokio::spawn(async move {
@@ -1335,6 +1337,7 @@ async fn postgres_offline_refresh_cannot_overwrite_a_cross_host_transfer() {
         name: String::new(),
         created_at: 0,
         last_seen: 0,
+        credential_source: None,
     };
     let transferring = Arc::clone(&server);
     let mut transfer = tokio::spawn(async move {

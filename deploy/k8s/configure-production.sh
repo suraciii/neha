@@ -96,10 +96,10 @@ def env(container):
     return {entry["name"]: entry.get("value") for entry in container.get("env", [])}
 
 ingress = one("Ingress", "neha-space")
-assert ingress["spec"]["tls"][0]["hosts"] == [domain, f"*.{domain}"]
-assert {rule["host"] for rule in ingress["spec"]["rules"]} == {domain, f"*.{domain}"}
+assert ingress["spec"]["tls"][0]["hosts"] == [domain]
+assert {rule["host"] for rule in ingress["spec"]["rules"]} == {domain}
 certificate = one("Certificate", "neha-space")
-assert certificate["spec"]["dnsNames"] == [domain, f"*.{domain}"]
+assert certificate["spec"]["dnsNames"] == [domain]
 space = one("Deployment", "neha-space")
 container = space["spec"]["template"]["spec"]["containers"][0]
 settings = env(container)
@@ -108,6 +108,7 @@ assert settings["NEHA_PUBLIC_HOST"] == domain
 assert settings["NEHA_PUBLIC_URL"] == f"https://{domain}"
 assert settings["NEHA_BOT_HOST"] == domain
 assert settings["NEHA_TRUSTED_PROXIES"] == proxies
+assert "NEHA_MULTI_SPACE" not in settings
 for probe in ("startupProbe", "readinessProbe", "livenessProbe"):
     assert {"name": "Host", "value": domain} in container[probe]["httpGet"]["httpHeaders"]
 supervisor = one("Deployment", "neha-supervisor")

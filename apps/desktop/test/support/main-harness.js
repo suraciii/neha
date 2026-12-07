@@ -31,7 +31,12 @@ function loadMain(t, options = {}) {
       on: (name, handler) => handlers.set(name, handler),
       once: () => {},
       removeListener: () => {},
-      whenReady: () => ({ then: () => ({ catch: () => {} }) }),
+      whenReady: () => ({
+        then: (callback) => {
+          options.onReady?.(callback);
+          return { catch: () => {} };
+        },
+      }),
       getPath: () => home,
       setPath: () => {},
       quit: () => {
@@ -70,6 +75,7 @@ function loadMain(t, options = {}) {
       if (name === "electron") return electron;
       if (name === "./logs") return logs;
       if (name === "node:child_process") return childProcess;
+      if (options.modules?.[name]) return options.modules[name];
       if (name.startsWith("./")) return require(path.join(source, name.slice(2)));
       return require(name);
     },

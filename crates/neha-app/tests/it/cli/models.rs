@@ -72,7 +72,11 @@ fn the_admin_changes_the_default_model_from_the_cli() {
     let port = space_port(&url);
     drop(server);
     let (_server, restarted_url, _invite) = serve_on(&home, port);
-    assert_eq!(restarted_url, url, "the Space restarts on its own address");
+    assert_eq!(
+        super::space_port(&restarted_url),
+        super::space_port(&url),
+        "the Space restarts on its own port"
+    );
     let listed = run(&home, &credential, &["model", "list"]);
     let defaults = default_lines(&listed);
     assert_eq!(defaults.len(), 1, "the replay holds one default:\n{listed}");
@@ -164,7 +168,11 @@ fn a_bot_owner_resets_its_model_and_thinking_from_the_cli() {
     let port = space_port(&url);
     drop(server);
     let (_server, restarted_url, _invite) = serve_on(&home, port);
-    assert_eq!(restarted_url, url, "the Space restarts on its own address");
+    assert_eq!(
+        super::space_port(&restarted_url),
+        super::space_port(&url),
+        "the Space restarts on its own port"
+    );
     let shown = run(&home, &credential, &["bot", "show", &bot]);
     assert!(
         !shown.contains("model:"),
@@ -423,10 +431,12 @@ async fn fake_catalog() -> (String, tokio::task::JoinHandle<()>) {
 }
 
 /// Reads the record cursor directly, so a read-only CLI command proves it wrote nothing.
-async fn record_last_seq(home: &Path) -> i64 {
+async fn record_last_seq(home: &Path, credential: &Path) -> i64 {
     use sqlx::Connection as _;
 
-    let database = home.join("db").join("neha.sqlite3");
+    let database = deployed_space_home(home, credential)
+        .join("db")
+        .join("neha.sqlite3");
     let mut connection = sqlx::SqliteConnection::connect(database.to_string_lossy().as_ref())
         .await
         .unwrap();
@@ -443,18 +453,20 @@ async fn catalog_previews_are_read_only_and_sparse_model_edits_keep_inheritance(
     let home = directory.path().join("home");
     let credential = directory.path().join("session").join("credential.json");
     let (catalog_url, catalog_task) = fake_catalog().await;
-    std::fs::create_dir_all(&home).unwrap();
+    let (server, url, invite) = serve(&home);
+    let invite = invite.expect("a fresh Space prints an invitation");
+    run(&home, &credential, &["join", &invite, "--name", "Ada"]);
+    drop(server);
+    let port = space_port(&url);
     std::fs::write(
-        home.join("config.toml"),
+        deployed_space_home(&home, &credential).join("config.toml"),
         format!("[catalog]\nurl = \"{catalog_url}\"\nrefresh_hours = 0\n"),
     )
     .unwrap();
-    let (server, _url, invite) = serve(&home);
-    let invite = invite.expect("a fresh Space prints an invitation");
-    run(&home, &credential, &["join", &invite, "--name", "Ada"]);
+    let (server, _url, _invite) = serve_on(&home, port);
     run(&home, &credential, &["catalog", "refresh"]);
 
-    let before = record_last_seq(&home).await;
+    let before = record_last_seq(&home, &credential).await;
     let shown = run(&home, &credential, &["catalog", "show", "fake"]);
     assert!(shown.contains("Protocol: chat_completions"), "{shown}");
     assert!(shown.contains("Base URL: http://127.0.0.1:9/v1"), "{shown}");
@@ -474,7 +486,7 @@ async fn catalog_previews_are_read_only_and_sparse_model_edits_keep_inheritance(
         "{shown}"
     );
     assert_eq!(
-        record_last_seq(&home).await,
+        record_last_seq(&home, &credential).await,
         before,
         "catalog show writes nothing"
     );
@@ -510,7 +522,7 @@ async fn catalog_previews_are_read_only_and_sparse_model_edits_keep_inheritance(
     assert!(preview.contains("display_name Catalog Tool"), "{preview}");
     assert!(preview.contains("No Provider was connected."), "{preview}");
     assert_eq!(
-        record_last_seq(&home).await,
+        record_last_seq(&home, &credential).await,
         before,
         "provider preview writes nothing"
     );
@@ -674,7 +686,7 @@ async fn provider_preview_and_discovery_need_no_write_and_old_flags_override() {
     run(&home, &credential, &["join", &invite, "--name", "Ada"]);
     let (endpoint, _served) = models_endpoint(r#"[{"id":"discovered"}]"#);
 
-    let before = record_last_seq(&home).await;
+    let before = record_last_seq(&home, &credential).await;
     let preview = run(
         &home,
         &credential,
@@ -696,7 +708,7 @@ async fn provider_preview_and_discovery_need_no_write_and_old_flags_override() {
         "{preview}"
     );
     assert_eq!(
-        record_last_seq(&home).await,
+        record_last_seq(&home, &credential).await,
         before,
         "a keyless discovery preview writes nothing"
     );

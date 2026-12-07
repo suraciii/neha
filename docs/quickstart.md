@@ -30,24 +30,25 @@ export NEHA_HOME="$HOME/.local/share/neha/demo"
 target/debug/neha serve
 ```
 
-The CLI prints the address and, for a Space with no User, one Space invitation link:
+`neha serve` starts the unified Deployment runtime: one Control Plane and one default Space on one origin. On an empty home it prints a one-time setup link:
 
 ```text
 Neha is listening on http://127.0.0.1:7337
-Invite: http://127.0.0.1:7337/invite#<secret>
-Open in a browser: http://neha-<hash>.localhost:7337/invite#<secret>
-Or join from the CLI: neha join 'http://127.0.0.1:7337/invite#<secret>' --name <your name>
+Setup: http://neha-<hash>.localhost:7337/setup#<secret>
+Open in a browser: http://neha-<hash>.localhost:7337
+Files are stored in ...
+Press Ctrl-C to stop.
 ```
 
-The browser hostname is stable for this Space and keeps its cookie off shared loopback addresses. Use the `Open in a browser` line the CLI prints.
+The browser hostname is stable for this Deployment and keeps its cookie off shared loopback addresses. Use the `Setup` or `Open in a browser` line the CLI prints. The setup token is valid once; keep the terminal open until setup finishes.
 
-The Space invitation is valid once and only while this Space runs. Keep the terminal open.
+The default is single-Space. `neha serve --multi-space --domain <domain>` keeps the existing multi-Space subdomain deployment.
 
 ## Join as the Space Owner in the browser
 
-Open the `Open in a browser` Space invitation link. The client asks for a display name and a password of at least eight characters; the Space checks at least eight bytes.
+Open the `Setup` link. A Local Deployment asks for a username and a password of at least eight characters; no email is required. The first User becomes the Space Owner and Operator, and setup creates the default Space in the same step.
 
-The first User is the Space Owner. The browser keeps the session in an HttpOnly cookie; no token appears in the page or its URL.
+The browser keeps the Host Session in an HttpOnly cookie shared by the Control Plane and default Space; no token appears in the page or its URL.
 
 The browser client is served from `ui/dist`. `neha serve` finds it automatically, or takes `--ui <directory>` or `NEHA_UI_DIR`.
 
@@ -55,19 +56,23 @@ The sign-in page has a language switch for English and Simplified Chinese. After
 
 ## Join as the Space Owner from the CLI
 
-In a second terminal, join with the same Space invitation link:
+In a second terminal, join with the same setup link:
 
 ```bash
-target/debug/neha join 'http://127.0.0.1:7337/invite#<secret>' --name Ada
+target/debug/neha join 'http://neha-<hash>.localhost:7337/setup#<secret>' --name Ada
 ```
 
-The CLI asks for a password of eight bytes or more, then saves a device token in `$XDG_CONFIG_HOME/neha/credential.json` with mode 0600. Later commands use the saved Space URL and token.
+The CLI asks for a password of eight bytes or more, then saves one unified Host credential in `$XDG_CONFIG_HOME/neha/credential.json` with mode 0600. It holds the root origin, Host Session token, Account, reachable Spaces, and selected Space. Later commands send that Host token to both the Control Plane and the selected Space.
 
 Check the session:
 
 ```bash
 target/debug/neha whoami
 ```
+
+## Old flat data
+
+The unified runtime stores Control Plane state in `$NEHA_HOME/host/` and each Space in `$NEHA_HOME/spaces/<space_id>/`. If an older release left a Space home at the root — including `db/neha.sqlite3`, `db.sqlite`, `home.json`, `attachments/`, `pages/`, `space.json`, `identity.db`, or its `db/` directory — `neha serve` refuses to start and asks you to archive that directory. It does not migrate or delete the old data. Start with an empty `NEHA_HOME` after archiving it.
 
 ## Connect a Provider
 
@@ -91,9 +96,9 @@ NEHA_PROVIDER_KEY=sk-... target/debug/neha provider add \
 
 `--protocol` selects `chat-completions` (the default), `openai-responses`, or `anthropic-messages`. Add `--thinks` when the Model can think, `--no-tools` when it cannot call tools, and `--thinking off|minimal|low|medium|high|max` to set the Space's default level (default `medium`). `neha provider refresh <provider>` reads the Models again.
 
-The API key is sealed with AES-256-GCM under a master key. The master key comes from `NEHA_MASTER_KEY`, or from `$NEHA_HOME/secrets/master.key`, which the Space creates with mode 0600.
+The API key is sealed with AES-256-GCM under the Space's own master key at `$NEHA_HOME/spaces/<space_id>/secrets/master.key`, created with mode 0600. `NEHA_MASTER_KEY` is not read.
 
-A fetched catalog is cached at `$NEHA_HOME/catalog/catalog.json`; without a cache, the built-in snapshot is used. `config.toml` can point at another catalog and change the background refresh interval; `refresh_hours = 0` disables it:
+A fetched catalog is cached at `$NEHA_HOME/spaces/<space_id>/cache/catalog.json`; without a cache, the built-in snapshot is used. The Space home's `config.toml` can point at another catalog and change the background refresh interval; `refresh_hours = 0` disables it:
 
 ```toml
 [catalog]
@@ -133,7 +138,7 @@ The output names the Bot, its Chat, and its Computer. Show them again, including
 target/debug/neha bot show "$BOT_ID"
 ```
 
-For a Hosted Computer, `neha bot show` prints the Workspace root, and the Bot works in a directory of its own inside it: `$NEHA_HOME/workspaces/<computer-id>/<bot-id>`.
+For a Hosted Computer, `neha bot show` prints the Workspace root, and the Bot works in a directory of its own inside it: `$NEHA_HOME/spaces/<space_id>/workspaces/<computer-id>/<bot-id>`.
 
 Send a Message and wait for the Bot's reply, including any steps it took on its Computer. Without `--bot` or `--chat`, the command uses your Primary Bot, which is Scout here:
 
@@ -287,7 +292,7 @@ target/debug/neha invitation list
 target/debug/neha invitation revoke <invitation-id>
 ```
 
-The invited person opens the link in an app or a browser, sets a display name and a password, and joins as a Member. A used or revoked Space invitation admits no one. In a Local Space, the link works only from a device that can reach the machine that runs the Space.
+The invited person opens the link in an app or a browser, chooses a username and password, and joins as a Member. An existing Account signs in and accepts the invitation. A used or revoked Space invitation admits no one. In a Local Space, the link works only from a device that can reach the machine that runs the Space.
 
 On a Space that already has a default Model, the join also creates Neha on the Member's own Default Computer, with a Chat the browser opens on a wide viewport. It becomes the Member's Primary Bot. Rename it from its details panel, or with `neha bot rename`. The Space Owner or an Admin can turn First Bot off in Settings → Space → General, so joining creates no Bot.
 
@@ -395,20 +400,20 @@ target/debug/neha serve
 The record, the Provider, the Bot, and the Messages survive. A new Space run prints no invitation. Sign in with the saved account:
 
 ```bash
-target/debug/neha login --name Ada
+target/debug/neha login --url http://neha-<hash>.localhost:7337 --name Ada
 ```
 
-When the Space has a new address, or the saved credential is gone, pass `--server` with the API address the Space prints. Then read the old Chat again; it contains every recorded Message.
+When the Deployment has a new root origin, or the saved credential is gone, pass `--url` with the root origin the CLI prints. Then read the old Chat again; it contains every recorded Message.
 
 On a terminal with no password prompt, sign in with a device code instead. Settings → Personal → Account shows a copyable command for the current Space. Run it on that terminal, then open the printed link and allow the sign-in once; the page shows the code so you can match it with the terminal's. Running `neha device approve <code>` on another signed-in terminal does the same:
 
 ```bash
-target/debug/neha login --server http://127.0.0.1:7337 --device-code
+target/debug/neha login --url http://neha-<hash>.localhost:7337 --device-code
 ```
 
 The terminal's session lasts until it signs out; closing the terminal does not end it. End it from Settings → Personal → Account → Sessions when you no longer need it, and keep its credential private.
 
-Signing in saves a Space beside the others on this machine, so a second terminal does not sign in again. `neha space list` names the saved Spaces, and `neha space use <address>` picks one without a new code.
+Signing in saves the Deployment credential on this machine, so a second terminal does not sign in again. `neha space list` names the reachable Spaces, and `neha space use <address>` picks one without a new code. `neha whoami` prints the live Account and selected Space Membership; `neha logout` ends the Host Session and removes the credential.
 
 ## Limits
 

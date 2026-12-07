@@ -69,17 +69,17 @@ impl Hosting {
             .map_err(directory_error)?
             .filter(|space| space.status == "active" && space.deleted_at.is_none())
             .ok_or_else(|| SpaceDirectoryError::not_found("no such Space"))?;
-        let account_id = if self.single_origin() {
-            self.store
-                .host_session_account(space_id, caller_session)
-                .await
-        } else {
-            self.store
+        let account_id = self
+            .store
+            .host_session_account(space_id, caller_session)
+            .await
+            .map_err(directory_error)?
+            .or(self
+                .store
                 .space_session_account(space_id, caller_session)
                 .await
-        }
-        .map_err(directory_error)?
-        .ok_or_else(|| SpaceDirectoryError::not_found("no such Member"))?;
+                .map_err(directory_error)?)
+            .ok_or_else(|| SpaceDirectoryError::not_found("no such Member"))?;
         let account = self
             .store
             .account(account_id)

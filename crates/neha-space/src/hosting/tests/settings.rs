@@ -743,6 +743,21 @@ async fn subdomain_push_enumeration_requires_a_live_space_credential() {
         .expect("live Space Sessions");
     assert!(live.contains(&first));
     assert!(!live.contains(&second.id));
+    let mut credential = crate::identity::Session {
+        id: first,
+        kind: "browser".to_owned(),
+        name: String::new(),
+        created_at: 0,
+        last_seen: 0,
+        credential_source: Some(crate::identity::DelegatedCredentialSource::SpaceSession),
+    };
+    assert!(
+        runtime
+            .server
+            .session_is_live_with_source(local.id, &credential)
+            .await
+            .expect("the derived Space credential is live")
+    );
     assert_eq!(
         runtime
             .server
@@ -801,6 +816,128 @@ async fn subdomain_push_enumeration_requires_a_live_space_credential() {
             .await
             .expect("the Member's live Space Sessions after logout")
             .is_empty()
+    );
+    assert!(
+        !runtime
+            .server
+            .session_is_live_with_source(local.id, &credential)
+            .await
+            .expect("the revoked derived Space credential is refused"),
+        "Space-only logout must end the browser credential even while its Host Session lives"
+    );
+    credential.credential_source = Some(crate::identity::DelegatedCredentialSource::HostSession);
+    assert!(
+        runtime
+            .server
+            .session_is_live_with_source(local.id, &credential)
+            .await
+            .expect("the native Host credential stays live")
+    );
+}
+
+#[tokio::test]
+async fn a_revoked_browser_session_cannot_command_or_replay_while_host_lives() {
+    use futures_util::{SinkExt as _, StreamExt as _};
+    use neha::surface::{ClientFrame, ServerFrame};
+    use tokio_tungstenite::tungstenite::Message;
+
+    let fixture = Fixture::start().await;
+    let owner_cookie = fixture.set_up().await;
+    let (space_id, address, host, _) =
+        open_settings_space(&fixture, &owner_cookie, "Revoked Browser").await;
+    let space_key: Id = space_id.parse().expect("a Space id");
+    let (member, _, _, member_cookie) = join_space(
+        &fixture,
+        &owner_cookie,
+        &space_id,
+        &address,
+        "revoked-browser@example.com",
+    )
+    .await;
+    let host_session = fixture
+        ._running
+        .hosting
+        .store()
+        .sessions_for(member.id)
+        .await
+        .expect("Host Sessions")[0]
+        .id;
+    let mut commands = authenticated_space_socket(&fixture, &host, &member_cookie).await;
+    let mut replay = authenticated_space_socket(&fixture, &host, &member_cookie).await;
+    fixture
+        ._running
+        .hosting
+        .store()
+        .revoke_space_session(space_key, host_session)
+        .await
+        .expect("revoke only the derived Space Session");
+    assert!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .session_active(host_session)
+            .await
+            .expect("the Host Session stays live")
+    );
+
+    let command_id = Id::new();
+    commands
+        .send(Message::Text(
+            serde_json::to_string(&ClientFrame::Command {
+                id: command_id,
+                command: CommandCall::VaultList { chat: None },
+            })
+            .unwrap()
+            .into(),
+        ))
+        .await
+        .expect("the command");
+    assert!(matches!(
+        super::next_space_frame(&mut commands).await,
+        ServerFrame::Accepted { id } if id == command_id
+    ));
+    assert!(matches!(
+        super::next_space_frame(&mut commands).await,
+        ServerFrame::Error {
+            id: None,
+            code: neha::error::ErrorCode::Unauthorized,
+            ..
+        }
+    ));
+    assert!(
+        tokio::time::timeout(Duration::from_secs(2), commands.next())
+            .await
+            .expect("the command socket closes")
+            .is_none_or(|frame| matches!(frame, Ok(Message::Close(_))))
+    );
+
+    replay
+        .send(Message::Text(
+            serde_json::to_string(&ClientFrame::Subscribe {
+                id: Id::new(),
+                cursor: None,
+                tail: false,
+                limit: Some(1),
+            })
+            .unwrap()
+            .into(),
+        ))
+        .await
+        .expect("the replay request");
+    assert!(matches!(
+        super::next_space_frame(&mut replay).await,
+        ServerFrame::Error {
+            id: None,
+            code: neha::error::ErrorCode::Unauthorized,
+            ..
+        }
+    ));
+    assert!(
+        tokio::time::timeout(Duration::from_secs(2), replay.next())
+            .await
+            .expect("the replay socket closes without a Snapshot")
+            .is_none_or(|frame| matches!(frame, Ok(Message::Close(_))))
     );
 }
 
@@ -1116,6 +1253,7 @@ async fn role_and_transfer_events_sync_the_directory_and_sync_failure_is_retryab
         name: String::new(),
         created_at: 0,
         last_seen: 0,
+        credential_source: None,
     };
     let failed = match crate::commands::execute(
         &server.command_context(),

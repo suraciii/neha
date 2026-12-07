@@ -11,7 +11,7 @@ use neha::id::Id;
 use neha::role::Role;
 use serde::Deserialize;
 
-use crate::identity::{Authenticated, Session, SessionClient};
+use crate::identity::{Authenticated, DelegatedCredentialSource, Session, SessionClient};
 
 use super::{ApiError, DELEGATED_ISSUER, DelegatedSignIn, SpaceServer, identity_error};
 
@@ -61,7 +61,12 @@ impl SpaceServer {
             return Ok(None);
         };
         if !auth
-            .space_session_active(space_id, &identity.subject, identity.host_session_id)
+            .space_session_active(
+                space_id,
+                &identity.subject,
+                identity.host_session_id,
+                identity.credential_source,
+            )
             .await
             .map_err(delegated_error)?
         {
@@ -76,12 +81,14 @@ impl SpaceServer {
                 name: identity.name,
                 created_at: identity.created_at,
                 last_seen: identity.last_seen,
+                credential_source: Some(identity.credential_source),
             },
         }))
     }
 
     /// Returns whether a session still signs its account in, without marking
-    /// it seen, and checks the host session in a delegated Space.
+    /// it seen. Callers that have the original credential use the source-aware
+    /// method below; this compatibility path treats the id as a Host Session.
     pub(crate) async fn session_exists(&self, account: Id, session: Id) -> Result<bool, ApiError> {
         if !self.delegated() {
             return self
@@ -90,7 +97,24 @@ impl SpaceServer {
                 .await
                 .map_err(identity_error);
         }
-        self.host_session_active(account, session).await
+        self.host_session_active(account, session, DelegatedCredentialSource::HostSession)
+            .await
+    }
+
+    /// Returns whether the exact credential that admitted a Session is live.
+    pub(crate) async fn session_exists_with_source(
+        &self,
+        account: Id,
+        session: &Session,
+    ) -> Result<bool, ApiError> {
+        if !self.delegated() {
+            return self
+                .identity
+                .session_exists(account, session.id)
+                .await
+                .map_err(identity_error);
+        }
+        self.host_session_active_source(account, session).await
     }
 
     /// Extends the host session when a Space connection uses it.
@@ -100,24 +124,33 @@ impl SpaceServer {
         }
     }
 
-    /// Returns whether a session still signs its account in, and marks it seen.
-    pub(crate) async fn session_is_live(&self, account: Id, session: Id) -> Result<bool, ApiError> {
+    /// Returns whether the exact credential that admitted a Session is live,
+    /// and marks its Host Session seen.
+    pub(crate) async fn session_is_live_with_source(
+        &self,
+        account: Id,
+        session: &Session,
+    ) -> Result<bool, ApiError> {
         if !self.delegated() {
             return self
                 .identity
-                .session_is_live(account, session)
+                .session_is_live(account, session.id)
                 .await
                 .map_err(identity_error);
         }
-        let active = self.host_session_active(account, session).await?;
+        let active = self.host_session_active_source(account, session).await?;
         if active {
-            self.touch_host_session(session).await;
+            self.touch_host_session(session.id).await;
         }
         Ok(active)
     }
 
-    /// Returns whether the Control Plane still admits this session.
-    async fn host_session_active(&self, account: Id, session: Id) -> Result<bool, ApiError> {
+    /// Returns whether the Control Plane still admits the exact credential.
+    async fn host_session_active_source(
+        &self,
+        account: Id,
+        session: &Session,
+    ) -> Result<bool, ApiError> {
         let Some((space_id, auth)) = self.auth_mode.delegated() else {
             return Ok(true);
         };
@@ -129,7 +162,35 @@ impl SpaceServer {
         let Some(subject) = subject else {
             return Ok(false);
         };
-        auth.space_session_active(space_id, &subject, session)
+        let source = session
+            .credential_source
+            .unwrap_or(DelegatedCredentialSource::HostSession);
+        auth.space_session_active(space_id, &subject, session.id, source)
+            .await
+            .map_err(delegated_error)
+    }
+
+    /// Returns whether a Session id is live when the caller has no credential
+    /// source. Native Host Sessions remain authoritative on this compatibility
+    /// path; socket and viewer liveness use the source-aware methods above.
+    async fn host_session_active(
+        &self,
+        account: Id,
+        session: Id,
+        source: DelegatedCredentialSource,
+    ) -> Result<bool, ApiError> {
+        let Some((space_id, auth)) = self.auth_mode.delegated() else {
+            return Ok(true);
+        };
+        let subject = self
+            .identity
+            .delegated_subject(account)
+            .await
+            .map_err(identity_error)?;
+        let Some(subject) = subject else {
+            return Ok(false);
+        };
+        auth.space_session_active(space_id, &subject, session, source)
             .await
             .map_err(delegated_error)
     }
@@ -220,6 +281,7 @@ impl SpaceServer {
                 space_id,
                 &sign_in.identity.subject,
                 sign_in.identity.host_session_id,
+                DelegatedCredentialSource::HostSession,
             )
             .await
             .map_err(delegated_error)?;

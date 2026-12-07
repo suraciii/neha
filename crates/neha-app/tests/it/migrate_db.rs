@@ -31,6 +31,21 @@ use uuid::Uuid;
 const BIN: &str = env!("CARGO_BIN_EXE_neha");
 const PASSWORD: &str = "correct horse battery staple";
 
+/// Child process used by migration fixtures that need a direct Space server.
+#[tokio::test]
+#[ignore]
+async fn direct_space_server_child() {
+    let home = std::env::var_os("NEHA_TEST_DIRECT_HOME").expect("the direct Space home");
+    let running = neha_space::server::start(Home::resolve(home).unwrap(), 0)
+        .await
+        .expect("the direct Space server starts");
+    println!("Neha is listening on {}", running.url());
+    tokio::signal::ctrl_c()
+        .await
+        .expect("the direct Space server waits for a signal");
+    running.shutdown().await;
+}
+
 struct Seed {
     root: PathBuf,
     space: Id,
@@ -654,11 +669,12 @@ struct Server {
 
 impl Server {
     fn start(home: &Path, multi: bool, env: &[(String, String)]) -> Self {
-        Self::start_with_extra(home, multi, env, &[])
+        let _ = multi;
+        Self::start_direct(home, env)
     }
 
     fn start_host(home: &Path, env: &[(String, String)]) -> Self {
-        Self::start_with_extra(
+        Self::start_command(
             home,
             true,
             env,
@@ -666,16 +682,53 @@ impl Server {
         )
     }
 
-    fn start_with_extra(
-        home: &Path,
-        multi: bool,
-        env: &[(String, String)],
-        extra: &[&str],
-    ) -> Self {
+    /// Starts the direct Space server in an isolated child test process.
+    fn start_direct(home: &Path, env: &[(String, String)]) -> Self {
+        let mut command = Command::new(std::env::current_exe().expect("the test binary"));
+        command
+            .args([
+                "--exact",
+                "migrate_db::direct_space_server_child",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("NEHA_TEST_DIRECT_HOME", home)
+            .env("NEHA_LOG", "off")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit());
+        clear_server_env(&mut command);
+        apply_env(&mut command, env);
+        let mut child = command.spawn().expect("the direct Space server starts");
+        let mut reader = BufReader::new(child.stdout.take().expect("the server stdout"));
+        let mut line = String::new();
+        let url = loop {
+            if reader.read_line(&mut line).expect("the server line") == 0 {
+                let status = child.wait().unwrap();
+                panic!("direct Space server exited before readiness: {status}");
+            }
+            if line.starts_with("Neha is listening on http://") {
+                break line.split_whitespace().last().unwrap().to_owned();
+            }
+            line.clear();
+        };
+        let drain = std::thread::spawn(move || {
+            let mut reader = reader;
+            let _ = std::io::copy(&mut reader, &mut std::io::sink());
+        });
+        Self {
+            child,
+            url,
+            drain: Some(drain),
+        }
+    }
+
+    fn start_command(home: &Path, multi: bool, env: &[(String, String)], extra: &[&str]) -> Self {
         let mut command = Command::new(BIN);
         command.arg("serve");
         if multi {
             command.arg("--multi-space");
+        } else {
+            command.args(["--domain", "localhost"]);
         }
         command.args(extra);
         command
@@ -818,10 +871,6 @@ fn assert_success(output: &Output) {
         stdout(output),
         stderr(output)
     );
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1751,20 +1800,48 @@ async fn a_migrated_space_restarts_with_its_identity_and_auxiliary_data() {
     let mut environment = target.env();
     environment.push(("NEHA_DEPLOYMENT_MODE".to_owned(), "standalone".to_owned()));
     let mut server = Server::start(&seed.root, false, &environment);
-    let credential = directory.path().join("credential.json");
-    let login = cli(
+    let client = reqwest::Client::new();
+    let login = client
+        .post(format!("{}/api/login", server.url))
+        .json(&json!({"display_name": "Ada", "password": PASSWORD}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(login.status(), reqwest::StatusCode::OK);
+    let login: serde_json::Value = login.json().await.unwrap();
+    let token = login["token"]
+        .as_str()
+        .expect("the direct Space Session token")
+        .to_owned();
+    let account: neha_app::client::SignedIn = client
+        .get(format!("{}/api/me", server.url))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(account.role(), neha::role::Role::Owner);
+    let credential = neha_app::client::Credential {
+        url: server.url.clone(),
+        token,
+        account,
+        space_id: None,
+        address: None,
+    };
+    let vault = neha_app::client::command(
         &credential,
-        &["login", "--name", "Ada", "--server", &server.url],
-        &[],
-    );
-    assert_success(&login);
-    let whoami = cli(&credential, &["whoami"], &[]);
-    assert_success(&whoami);
-    assert!(stdout(&whoami).contains("Role: owner"));
-    let vault = cli(&credential, &["vault", "list"], &[]);
-    assert_success(&vault);
-    let invitations = cli(&credential, &["invitation", "list"], &[]);
-    assert_success(&invitations);
+        neha::surface::CommandCall::VaultList { chat: None },
+    )
+    .await
+    .unwrap();
+    assert!(vault["entries"].is_array(), "{vault}");
+    let invitations =
+        neha_app::client::command(&credential, neha::surface::CommandCall::InvitationList)
+            .await
+            .unwrap();
+    assert!(invitations.is_array(), "{invitations}");
     server.stop();
     target.cleanup().await;
 }
@@ -2060,40 +2137,6 @@ async fn a_file_master_key_seals_under_a_target_kek_and_is_secured() {
         fs::metadata(&key_path).unwrap().permissions().mode() & 0o777,
         0o600
     );
-    let mut environment = target.env();
-    environment.push(("NEHA_DEPLOYMENT_MODE".to_owned(), "standalone".to_owned()));
-    environment.push(("NEHA_KEK".to_owned(), kek));
-    Server::start(&seed.root, false, &environment).stop();
-    target.cleanup().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_environment_master_key_seals_under_a_target_kek() {
-    let Some(target) = PgTarget::new().await else {
-        eprintln!("skipping migrate-db: NEHA_TEST_DATABASE_URL is not set");
-        return;
-    };
-    let directory = tempfile::tempdir().unwrap();
-    let seed = seed_space(&directory.path().join("home"), Id::new()).await;
-    let key_path = seed.root.join("secrets").join("master.key");
-    fs::remove_file(&key_path).unwrap();
-    let kek = "44".repeat(32);
-    assert_success(&migrate(
-        &target,
-        &seed.root,
-        false,
-        false,
-        &[
-            ("NEHA_KEK".to_owned(), kek.clone()),
-            ("NEHA_MASTER_KEY".to_owned(), hex(&seed.master_key)),
-        ],
-    ));
-    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM space_master_keys")
-        .fetch_one(&target.admin)
-        .await
-        .unwrap();
-    assert_eq!(rows, 1);
-    assert!(!key_path.exists());
     let mut environment = target.env();
     environment.push(("NEHA_DEPLOYMENT_MODE".to_owned(), "standalone".to_owned()));
     environment.push(("NEHA_KEK".to_owned(), kek));

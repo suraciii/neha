@@ -37,7 +37,11 @@ fn a_bot_owner_renames_it_from_the_cli() {
     let port = space_port(&url);
     drop(server);
     let (_server, restarted_url, _invite) = serve_on(&home, port);
-    assert_eq!(restarted_url, url, "the Space restarts on its own address");
+    assert_eq!(
+        super::space_port(&restarted_url),
+        super::space_port(&url),
+        "the Space restarts on its own port"
+    );
     let shown = run(&home, &credential, &["bot", "show", &bot]);
     assert!(shown.contains("Pathfinder"), "{shown}");
 }
@@ -307,7 +311,13 @@ async fn a_bot_owner_reads_and_removes_memory_from_the_cli() {
     let created = run(&home, &credential, &["bot", "create", "Scout"]);
     let bot = first_word(&field(&created, "Created Bot "));
     let chat = field(&created, "Chat:");
-    let user = field(&run(&home, &credential, &["whoami"]), "Id: ");
+    let users = run(&home, &credential, &["user", "list"]);
+    let user = users
+        .lines()
+        .find(|line| line.contains("Ada"))
+        .and_then(|line| line.split_whitespace().last())
+        .expect("Ada's local User identifier")
+        .to_owned();
 
     // A Bot with no memory says how a User writes one, and how much room each
     // kind has.

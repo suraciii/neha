@@ -9,11 +9,14 @@
  * line protocol testable without spawning a Space.
  *
  * @param {string} line
- * @returns {{ listening?: string, invite?: string, browser?: string } | null}
+ * @returns {{ listening?: string, setup?: string, invite?: string, browser?: string } | null}
  */
 function parseStartupLine(line) {
   const listening = line.match(/Neha is listening on (http:\/\/\S+)/);
   if (listening) return { listening: listening[1] };
+
+  const setup = line.match(/Setup: (http:\/\/\S+)/);
+  if (setup) return { setup: setup[1] };
 
   const invite = line.match(/Invite: (http:\/\/\S+)/);
   if (invite) return { invite: invite[1] };
@@ -24,4 +27,9 @@ function parseStartupLine(line) {
   return null;
 }
 
-module.exports = { parseStartupLine };
+/** Prefers the one-time Setup/Invite URL over a plain browser origin. */
+function startupUrl(started, origin) {
+  return started.setup || started.invite || started.browser || `${origin}/`;
+}
+
+module.exports = { parseStartupLine, startupUrl };

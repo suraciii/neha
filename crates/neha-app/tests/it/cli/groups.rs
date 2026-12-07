@@ -139,7 +139,13 @@ async fn group_commands_manage_members_and_a_send_follows_every_run() {
         !run(&home, &credential, &["group", "show", &group]).contains("Eve"),
         "the User was removed by name"
     );
-    let eve = field(&run(&home, &member_credential, &["whoami"]), "Id: ");
+    let users = run(&home, &credential, &["user", "list"]);
+    let eve = users
+        .lines()
+        .find(|line| line.contains("Eve"))
+        .and_then(|line| line.split_whitespace().last())
+        .expect("Eve's local User identifier")
+        .to_owned();
     run(
         &home,
         &credential,

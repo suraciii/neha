@@ -81,7 +81,7 @@ sudo chown -R 10001:10001 data
 
 The one-shot `init` service repeats the directory and ownership setup before the Space and Supervisor start. It repairs a fresh host where Docker created `data/workspaces` as root, and it is why a first `up` does not need a second one.
 
-A single-Space deployment mounts only `data/workspaces` at `/workspaces`, read-write. A multi-Space deployment mounts `data/spaces` at `/spaces`, read-write, because each Workspace lives under its Space home. The Supervisor is trusted deployment infrastructure and manages that tree; it resolves and verifies one Computer's Workspace, then maps the verified path onto the host path in `NEHA_HOST_DATA_DIR` for Docker. It creates a missing Workspace root as UID/GID 10001 and clears or removes Workspaces for reset and deletion. It never passes another Space's home to a worker. It runs as root only because the Docker socket and Workspace management need that authority.
+Both modes use the unified layout: each Workspace lives under `data/spaces/<space_id>/workspaces`, mounted at `/spaces` read-write for the Supervisor. The Supervisor is trusted deployment infrastructure and manages that tree; it resolves and verifies one Computer's Workspace, then maps the verified path onto the host path in `NEHA_HOST_DATA_DIR` for Docker. It creates a missing Workspace root as UID/GID 10001 and clears or removes Workspaces for reset and deletion. It never passes another Space's home to a worker. It runs as root only because the Docker socket and Workspace management need that authority.
 
 The Space container keeps its existing `./data:/data` mount, but Worker mode does not read or write the Workspace paths under it. The Supervisor owns those paths. During a rolling upgrade, a batch delete without `keep_data` removes containers and preserves Workspace data; only `keep_data=false` purges it.
 
@@ -92,13 +92,16 @@ docker compose up -d
 docker compose logs -f space
 ```
 
-The Space prints its Space invitation link when it has no User yet:
+The default Compose stack is single-Space Unified. The Space prints a one-time setup link when it has no Account yet:
 
 ```text
-Open in a browser: https://neha.example.com/invite#<secret>
+Setup: https://neha.example.com/setup#<secret>
+Open in a browser: https://neha.example.com
 ```
 
-Open it, create the Space Owner account, and connect a Provider. A Provider is needed before a Bot can answer. [Quick start](quickstart.md) covers the first Chat.
+Open it, create the Space Owner account with email, display name, and password, and connect a Provider. Setup creates the default Space in the same step. A Provider is needed before a Bot can answer. [Quick start](quickstart.md) covers the first Chat.
+
+For multi-Space, set `NEHA_MULTI_SPACE=1` and `NEHA_CADDYFILE=./Caddyfile.multi` in `.env`, and provide the wildcard DNS record and certificate. The multi-Space root keeps the Operator-token setup flow.
 
 If the Space has a User already, the log prints the sign-in address instead. The first start can take a few seconds while SQLite and the browser client are prepared.
 
@@ -232,7 +235,7 @@ Back up the data directory before an upgrade. The schema migration runs when the
 
 | Symptom | What to check |
 | --- | --- |
-| The Space invitation link does not open | DNS points at the host, ports 80 and 443 are open, and `docker compose logs caddy` shows a certificate. |
+| The setup or invitation link does not open | DNS points at the host, ports 80 and 443 are open, and `docker compose logs caddy` shows a certificate. |
 | The Space exits at start | `data` must be writable by UID 10001; check its ownership. A `space.start.failed` line names the failing phase and the private report under `data/logs`; [Diagnostics](diagnostics.md) covers the report. |
 | A Hosted Computer stays offline | `docker compose logs supervisor` shows the Docker API error. A missing worker image, an unavailable Docker socket, or a Workspace path that leaves `/workspaces` or `/spaces` appears there. A wrong `NEHA_HOST_DATA_DIR` lets Docker create the missing host directory, so look for worker permission errors and check that the value is the absolute `deploy/data` path. |
 | A worker starts and immediately exits | `docker compose logs <worker container>`; check the Space URL and the public `Host` value the Supervisor injected. |

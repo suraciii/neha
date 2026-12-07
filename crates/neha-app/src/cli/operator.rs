@@ -51,6 +51,11 @@ pub(super) enum OperatorCommand {
 
 #[derive(Subcommand)]
 pub(super) enum AccountCommand {
+    /// Remove another Account's Authenticator under Operator authority.
+    ResetAuthenticator {
+        /// The Account identifier or email.
+        account: String,
+    },
     /// Disable an Account and revoke its deployment Sessions.
     Disable {
         /// The Account identifier or email.
@@ -106,7 +111,7 @@ pub(super) async fn run(command: OperatorCommand) -> Result<()> {
 }
 
 async fn accounts() -> Result<()> {
-    let credential = load_operator()?;
+    let credential = load_operator().await?;
     let accounts = host::admin_accounts(&credential).await?;
     if accounts.is_empty() {
         println!("No Accounts.");
@@ -135,8 +140,17 @@ async fn accounts() -> Result<()> {
 }
 
 async fn account(command: AccountCommand) -> Result<()> {
-    let credential = load_operator()?;
+    let credential = load_operator().await?;
     let (target, disabled) = match command {
+        AccountCommand::ResetAuthenticator { account } => {
+            let id = match account.parse::<Id>() {
+                Ok(id) => id.to_string(),
+                Err(_) => account_id(&credential, &account).await?,
+            };
+            host::reset_authenticator(&credential, &id).await?;
+            println!("Reset the Authenticator for Account {id}.");
+            return Ok(());
+        }
         AccountCommand::Disable { account } => (account, true),
         AccountCommand::Resume { account } => (account, false),
     };
@@ -171,7 +185,7 @@ async fn account_id(credential: &HostCredential, target: &str) -> Result<String>
 }
 
 async fn spaces() -> Result<()> {
-    let credential = load_operator()?;
+    let credential = load_operator().await?;
     let spaces = host::admin_spaces(&credential).await?;
     if spaces.is_empty() {
         println!("No Spaces.");
@@ -197,7 +211,7 @@ async fn spaces() -> Result<()> {
 }
 
 async fn space(command: SpaceCommand) -> Result<()> {
-    let credential = load_operator()?;
+    let credential = load_operator().await?;
     if let SpaceCommand::Restore { space } = command {
         let id = space_target(&credential, &space).await?;
         host::restore_deleted_space(&credential, &id).await?;
@@ -250,7 +264,7 @@ async fn space_target(credential: &HostCredential, target: &str) -> Result<Strin
 
 async fn address(command: AddressCommand) -> Result<()> {
     let AddressCommand::Release { address } = command;
-    let credential = load_operator()?;
+    let credential = load_operator().await?;
     host::release_sealed_address(&credential, &address).await?;
     println!(
         "Released address {}. A retained deleted Space still holds it until purge; only then may a new Space use it.",
@@ -260,7 +274,7 @@ async fn address(command: AddressCommand) -> Result<()> {
 }
 
 async fn invite(quota: u32) -> Result<()> {
-    let credential = load_operator()?;
+    let credential = load_operator().await?;
     let (url, invitation) = host::invite(&credential, quota).await?;
     println!("Invitation: {url}");
     println!("Quota: {}", invitation.quota);
@@ -269,7 +283,7 @@ async fn invite(quota: u32) -> Result<()> {
 }
 
 async fn invitations() -> Result<()> {
-    let credential = load_operator()?;
+    let credential = load_operator().await?;
     let invitations = host::invitations(&credential).await?;
     if invitations.is_empty() {
         println!("No Account invitations.");
@@ -294,7 +308,7 @@ async fn invitations() -> Result<()> {
 }
 
 async fn revoke(id: &str) -> Result<()> {
-    let credential = load_operator()?;
+    let credential = load_operator().await?;
     let id: Id = id
         .parse()
         .context("an invitation identifier looks like an Id")?;
@@ -323,8 +337,10 @@ async fn accept(link_or_token: &str) -> Result<()> {
     Ok(())
 }
 
-fn load_operator() -> Result<HostCredential> {
-    let credential = HostCredential::load()?;
+async fn load_operator() -> Result<HostCredential> {
+    let mut credential = HostCredential::load()?;
+    credential.account = host::me(&credential).await?;
+    credential.save()?;
     if !credential.account.is_operator {
         bail!("only an Operator can manage Accounts, Spaces, and Account invitations");
     }
@@ -421,6 +437,23 @@ mod tests {
                     command: AccountCommand::Resume { account }
                 }
             } if account == "account-id"
+        ));
+
+        assert!(matches!(
+            Cli::try_parse_from([
+                "neha",
+                "operator",
+                "account",
+                "reset-authenticator",
+                "member@example.com",
+            ])
+            .unwrap()
+            .command,
+            Top::Operator {
+                command: OperatorCommand::Account {
+                    command: AccountCommand::ResetAuthenticator { account }
+                }
+            } if account == "member@example.com"
         ));
 
         assert!(matches!(
