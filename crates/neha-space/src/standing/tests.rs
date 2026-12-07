@@ -1180,6 +1180,171 @@ async fn a_changed_check_uses_the_sixtieth_slot_and_throttling_keeps_its_baselin
     }));
 }
 
+async fn insert_projected_previous(
+    pool: &sqlx::SqlitePool,
+    work: Id,
+    previous: &crate::state::RunView,
+    legacy: bool,
+) {
+    let actions = serde_json::to_string(
+        &previous
+            .actions
+            .iter()
+            .map(crate::entities::ActionDto::from)
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    if legacy {
+        sqlx::query(
+            "INSERT INTO proj_runs (\
+             run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, quiet, \
+             standing_work_id, standing_scheduled_at, status, seq, usage_seq, cwd_writable, \
+             usage_uncached_input, usage_cache_read, usage_cache_write, usage_output, \
+             usage_reasoning, steps_json, actions_json, plan_json\
+             ) VALUES (?, ?, ?, ?, ?, ?, 'standing_work', 1, ?, ?, 'succeeded', ?, 0, 0, \
+             0, 0, 0, 0, 0, '[]', ?, '[]')",
+        )
+        .bind(previous.id.to_string())
+        .bind(previous.chat.to_string())
+        .bind(previous.bot.to_string())
+        .bind(previous.acting.to_string())
+        .bind(previous.command.to_string())
+        .bind(previous.message.to_string())
+        .bind(work.to_string())
+        .bind(previous.standing_scheduled_at.unwrap().as_microseconds())
+        .bind(previous.seq.as_i64())
+        .bind(actions)
+        .execute(pool)
+        .await
+        .unwrap();
+    } else {
+        sqlx::query(
+            "INSERT INTO proj_runs (\
+             run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, quiet, \
+             standing_work_id, standing_scheduled_at, standing_command, standing_interval, \
+             standing_generation, standing_manual, status, seq, usage_seq, cwd_writable, \
+             usage_uncached_input, usage_cache_read, usage_cache_write, usage_output, \
+             usage_reasoning, steps_json, actions_json, plan_json\
+             ) VALUES (?, ?, ?, ?, ?, ?, 'standing_work', 1, ?, ?, ?, ?, ?, 0, 'succeeded', \
+             ?, 0, 0, 0, 0, 0, 0, 0, '[]', ?, '[]')",
+        )
+        .bind(previous.id.to_string())
+        .bind(previous.chat.to_string())
+        .bind(previous.bot.to_string())
+        .bind(previous.acting.to_string())
+        .bind(previous.command.to_string())
+        .bind(previous.message.to_string())
+        .bind(work.to_string())
+        .bind(previous.standing_scheduled_at.unwrap().as_microseconds())
+        .bind(previous.standing_command.as_deref())
+        .bind(previous.standing_interval.map(|value| value as i64))
+        .bind(previous.standing_generation.map(|value| value as i64))
+        .bind(previous.seq.as_i64())
+        .bind(actions)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO proj_standing_firings \
+         (work_id, scheduled_at, fired_at, outcome_json, run_id) VALUES (?, ?, 0, ?, ?)",
+    )
+    .bind(work.to_string())
+    .bind(previous.standing_scheduled_at.unwrap().as_microseconds())
+    .bind(serde_json::to_string(&StandingOutcome::Checked { run: previous.id }).unwrap())
+    .bind(previous.id.to_string())
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn complete_check_uses_projected_baseline_and_legacy_rows_fall_back_to_hot() {
+    for legacy in [false, true] {
+        let (_directory, store) = store().await;
+        let (state, user, bot, chat) = base_state();
+        let (events, _) = tokio::sync::broadcast::channel(64);
+        let runs = crate::runs::RunQueue::new();
+        let links = crate::computer_link::ComputerLinks::new();
+        let expiry = Expiry::with_clock(
+            Arc::new(crate::expiry::ManualClock::default()),
+            Duration::from_secs(30 * 60),
+        );
+        let control = StandingControl::new(LimitsConfig::default());
+        let ops = StandingOps {
+            store: &store,
+            state: &state,
+            events: &events,
+            runs: &runs,
+            links: &links,
+            expiry: &expiry,
+            control: &control,
+            server: None,
+        };
+        let work = ops
+            .create(
+                Id::new(),
+                "watch".to_owned(),
+                bot,
+                chat,
+                user,
+                "watch".to_owned(),
+                StandingTrigger::Watch(neha::record::StandingWatch {
+                    command: "check".to_owned(),
+                    every_seconds: 300,
+                }),
+                "do it".to_owned(),
+                "UTC".to_owned(),
+            )
+            .await
+            .unwrap();
+        let due = work.next_due.unwrap();
+        let previous_at =
+            Timestamp::from_microseconds(due.as_microseconds() - 300_000_000).unwrap();
+        let previous = quiet_shell_run(work.work, bot, chat, user, previous_at, 1, "old");
+        let current = quiet_shell_run(work.work, bot, chat, user, due, 2, "new");
+        {
+            let mut state = state.write().unwrap();
+            state.runs.insert(current.id, current.clone());
+            if legacy {
+                state.runs.insert(previous.id, previous.clone());
+                state.standing_firings.insert(
+                    work.work,
+                    vec![firing(
+                        work.work,
+                        previous_at,
+                        StandingOutcome::Checked { run: previous.id },
+                        1,
+                    )],
+                );
+            }
+        }
+        let pool = sqlx::SqlitePool::connect(&format!(
+            "sqlite://{}",
+            store.database_file().unwrap().display()
+        ))
+        .await
+        .unwrap();
+        insert_projected_previous(&pool, work.work, &previous, legacy).await;
+
+        ops.complete_check(current.id).await.unwrap();
+
+        assert!(
+            state
+                .read()
+                .unwrap()
+                .standing_history(work.work, 20)
+                .iter()
+                .any(|firing| matches!(
+                    firing.outcome,
+                    StandingOutcome::Started { check: Some(check), .. } if check == current.id
+                )),
+            "legacy={legacy} must compare against the previous shell"
+        );
+        pool.close().await;
+    }
+}
+
 #[tokio::test]
 async fn five_failed_started_runs_auto_pause_and_explain_once() {
     let (_directory, store) = store().await;

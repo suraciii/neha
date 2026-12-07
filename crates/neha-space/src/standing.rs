@@ -30,15 +30,24 @@ use crate::server::{ApiError, FanoutRouter, SpaceServer};
 use crate::state::{RunStatus, StandingWorkView, State};
 #[cfg(any(test, feature = "test-support"))]
 use crate::store::Store;
+use crate::store::read::StandingBaselineRequest;
 use crate::store::{AppendRequest, AppendResult, ProjectedStore, StoreError};
 
-/// The append seam Standing Operations use in production and focused tests.
+/// The record seam Standing Operations use in production and focused tests.
 pub(crate) trait StandingAppend: Send + Sync {
     /// Appends and reports whether the store already applied and published it.
     fn append_for_standing(
         &self,
         request: AppendRequest,
     ) -> BoxFuture<'_, Result<(AppendResult, bool), StoreError>>;
+
+    /// Reads the projected baseline when the backend supports projection reads.
+    fn standing_baseline(
+        &self,
+        _request: StandingBaselineRequest,
+    ) -> BoxFuture<'_, Result<Option<neha_computer::ShellOutput>, StoreError>> {
+        Box::pin(async { Ok(None) })
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -49,6 +58,13 @@ impl StandingAppend for Store {
     ) -> BoxFuture<'_, Result<(AppendResult, bool), StoreError>> {
         Box::pin(async move { Ok((self.append(request).await?, false)) })
     }
+
+    fn standing_baseline(
+        &self,
+        request: StandingBaselineRequest,
+    ) -> BoxFuture<'_, Result<Option<neha_computer::ShellOutput>, StoreError>> {
+        Box::pin(async move { self.reader().standing_baseline(request).await })
+    }
 }
 
 impl StandingAppend for ProjectedStore {
@@ -58,6 +74,13 @@ impl StandingAppend for ProjectedStore {
     ) -> BoxFuture<'_, Result<(AppendResult, bool), StoreError>> {
         Box::pin(async move { Ok((self.append(request).await?, true)) })
     }
+
+    fn standing_baseline(
+        &self,
+        request: StandingBaselineRequest,
+    ) -> BoxFuture<'_, Result<Option<neha_computer::ShellOutput>, StoreError>> {
+        Box::pin(async move { self.record().reader().standing_baseline(request).await })
+    }
 }
 
 impl StandingAppend for Arc<ProjectedStore> {
@@ -66,6 +89,13 @@ impl StandingAppend for Arc<ProjectedStore> {
         request: AppendRequest,
     ) -> BoxFuture<'_, Result<(AppendResult, bool), StoreError>> {
         self.as_ref().append_for_standing(request)
+    }
+
+    fn standing_baseline(
+        &self,
+        request: StandingBaselineRequest,
+    ) -> BoxFuture<'_, Result<Option<neha_computer::ShellOutput>, StoreError>> {
+        self.as_ref().standing_baseline(request)
     }
 }
 
@@ -904,7 +934,7 @@ impl<'a> StandingOps<'a> {
     /// comparison baseline. A crash between the fingerprint append and the
     /// firing append therefore cannot turn a real change into a silent check.
     pub async fn complete_check(&self, check: Id) -> Result<(), ApiError> {
-        let (work_id, bot, scheduled_at, manual, current, previous) = {
+        let (work_id, bot, scheduled_at, manual, current, run, baseline_request) = {
             let state = self
                 .state
                 .read()
@@ -927,7 +957,34 @@ impl<'a> StandingOps<'a> {
                 return Ok(());
             }
             let current = state.standing_run_shell(check).cloned();
-            let previous = state
+            let baseline_request = StandingBaselineRequest::for_run(work_id, &run)
+                .ok_or_else(|| ApiError::internal("the check has no scheduled time"))?;
+            (
+                work_id,
+                run.bot,
+                scheduled_at,
+                run.standing_manual,
+                current,
+                run,
+                baseline_request,
+            )
+        };
+        // Terminal history can leave Hot state. Legacy rows without Watcher
+        // identity return None and keep the existing Hot comparison below.
+        let projected = if current.is_some() {
+            self.store
+                .standing_baseline(baseline_request)
+                .await
+                .map_err(crate::commands::store_error)?
+        } else {
+            None
+        };
+        let previous = if current.is_some() && projected.is_none() {
+            let state = self
+                .state
+                .read()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            state
                 .runs
                 .values()
                 .filter(|other| {
@@ -948,15 +1005,9 @@ impl<'a> StandingOps<'a> {
                 })
                 .max_by_key(|other| other.standing_scheduled_at)
                 .and_then(|other| state.standing_run_shell(other.id))
-                .cloned();
-            (
-                work_id,
-                run.bot,
-                scheduled_at,
-                run.standing_manual,
-                current,
-                previous,
-            )
+                .cloned()
+        } else {
+            projected
         };
         // This is the same Bot gate GroupMemberRemoved takes. Admission and
         // every append below are one serial boundary for membership changes.

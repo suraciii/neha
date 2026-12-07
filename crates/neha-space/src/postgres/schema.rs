@@ -136,7 +136,7 @@ const V37_SCHEMA: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS proj_files_chat_seq ON proj_files(space_id, chat_id, seq DESC)",
     "CREATE INDEX IF NOT EXISTS proj_files_author_seq ON proj_files(space_id, author, seq DESC)",
     "CREATE INDEX IF NOT EXISTS proj_files_sha256 ON proj_files(space_id, sha256)",
-    "CREATE TABLE IF NOT EXISTS proj_runs (space_id UUID NOT NULL, run_id TEXT NOT NULL, chat_id TEXT NOT NULL, thread_id TEXT, bot_id TEXT NOT NULL, acting_id TEXT NOT NULL, command_id TEXT NOT NULL, message_id TEXT NOT NULL, origin TEXT NOT NULL, quiet INTEGER NOT NULL, standing_work_id TEXT, standing_scheduled_at BIGINT, status TEXT NOT NULL, started_at BIGINT, started_seq BIGINT, seq BIGINT NOT NULL, usage_seq BIGINT NOT NULL, reply_id TEXT, error TEXT, approval_id TEXT, vault_request_id TEXT, question_id TEXT, cwd TEXT, cwd_writable INTEGER NOT NULL, computer_id TEXT, access_json TEXT, usage_uncached_input BIGINT NOT NULL, usage_cache_read BIGINT NOT NULL, usage_cache_write BIGINT NOT NULL, usage_output BIGINT NOT NULL, usage_reasoning BIGINT NOT NULL, steps_json TEXT NOT NULL, actions_json TEXT NOT NULL, plan_json TEXT NOT NULL, waiting_json TEXT, subagent TEXT, subagent_title TEXT, subagent_parent TEXT, input TEXT, result TEXT, delivered INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(space_id, run_id))",
+    "CREATE TABLE IF NOT EXISTS proj_runs (space_id UUID NOT NULL, run_id TEXT NOT NULL, chat_id TEXT NOT NULL, thread_id TEXT, bot_id TEXT NOT NULL, acting_id TEXT NOT NULL, command_id TEXT NOT NULL, message_id TEXT NOT NULL, origin TEXT NOT NULL, quiet INTEGER NOT NULL, standing_work_id TEXT, standing_scheduled_at BIGINT, standing_command TEXT, standing_interval BIGINT, standing_generation BIGINT, standing_manual INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL, started_at BIGINT, started_seq BIGINT, seq BIGINT NOT NULL, usage_seq BIGINT NOT NULL, reply_id TEXT, error TEXT, approval_id TEXT, vault_request_id TEXT, question_id TEXT, cwd TEXT, cwd_writable INTEGER NOT NULL, computer_id TEXT, access_json TEXT, usage_uncached_input BIGINT NOT NULL, usage_cache_read BIGINT NOT NULL, usage_cache_write BIGINT NOT NULL, usage_output BIGINT NOT NULL, usage_reasoning BIGINT NOT NULL, steps_json TEXT NOT NULL, actions_json TEXT NOT NULL, plan_json TEXT NOT NULL, waiting_json TEXT, subagent TEXT, subagent_title TEXT, subagent_parent TEXT, input TEXT, result TEXT, delivered INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(space_id, run_id))",
     "CREATE INDEX IF NOT EXISTS proj_runs_bot_started ON proj_runs(space_id, bot_id, started_at)",
     "CREATE INDEX IF NOT EXISTS proj_runs_standing_seq ON proj_runs(space_id, standing_work_id, seq DESC)",
     "CREATE INDEX IF NOT EXISTS proj_runs_chat_seq ON proj_runs(space_id, chat_id, seq DESC)",
@@ -181,6 +181,8 @@ const V38_RUN_SEQ_INDEX: &str =
 
 const V38_SUBAGENT_HISTORY_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_runs_subagent_history ON proj_runs(space_id, subagent, chat_id, bot_id, acting_id, seq DESC)";
 
+const V38_STANDING_BASELINE_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_runs_standing_baseline ON proj_runs(space_id, standing_work_id, standing_scheduled_at DESC, seq DESC) WHERE quiet = 1 AND status IN ('succeeded', 'failed')";
+
 const V37_EVENT_INDEX: &str =
     "CREATE INDEX IF NOT EXISTS events_kind_seq ON events(space_id, kind, seq)";
 
@@ -194,6 +196,14 @@ const V37_RUN_COLUMN_SCHEMA: [(&str, &str); 6] = [
     ("input", "TEXT"),
     ("result", "TEXT"),
     ("delivered", "INTEGER NOT NULL DEFAULT 0"),
+];
+
+/// Additive Watcher identity columns kept in the expanded v38 contract.
+const V38_RUN_BASELINE_COLUMN_SCHEMA: [(&str, &str); 4] = [
+    ("standing_command", "TEXT"),
+    ("standing_interval", "BIGINT"),
+    ("standing_generation", "BIGINT"),
+    ("standing_manual", "INTEGER NOT NULL DEFAULT 0"),
 ];
 
 const V37_ENTITY_INDEX: &str = "CREATE INDEX IF NOT EXISTS space_entities_entity_c ON space_entities(space_id, kind, entity_id COLLATE \"C\")";
@@ -462,6 +472,40 @@ pub(super) async fn ensure_v38_schema(connection: &mut PgConnection) -> Result<(
     .await?;
     if history_columns == 5 {
         sqlx::query(V38_SUBAGENT_HISTORY_INDEX)
+            .execute(&mut *connection)
+            .await?;
+    }
+    ensure_v38_columns(connection).await?;
+    Ok(())
+}
+
+/// Adds Watcher baseline identity without advancing either schema baseline.
+async fn ensure_v38_columns(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    let has_runs: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM information_schema.tables \
+         WHERE table_schema = current_schema() AND table_name = 'proj_runs')",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if !has_runs {
+        return Ok(());
+    }
+    for (column, definition) in V38_RUN_BASELINE_COLUMN_SCHEMA {
+        let statement =
+            format!("ALTER TABLE proj_runs ADD COLUMN IF NOT EXISTS {column} {definition}");
+        sqlx::query(sqlx::AssertSqlSafe(statement.as_str()))
+            .execute(&mut *connection)
+            .await?;
+    }
+    let index_columns: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM information_schema.columns \
+         WHERE table_schema = current_schema() AND table_name = 'proj_runs' \
+           AND column_name IN ('standing_work_id', 'standing_scheduled_at', 'seq', 'quiet', 'status')",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if index_columns == 5 {
+        sqlx::query(V38_STANDING_BASELINE_INDEX)
             .execute(&mut *connection)
             .await?;
     }
@@ -816,6 +860,19 @@ pub(crate) async fn v38_tables_present(connection: &mut PgConnection) -> Result<
             return Ok(false);
         }
     }
+    for (column, _) in V38_RUN_BASELINE_COLUMN_SCHEMA {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM information_schema.columns \
+             WHERE table_schema = current_schema() AND table_name = 'proj_runs' \
+             AND column_name = $1)",
+        )
+        .bind(column)
+        .fetch_one(&mut *connection)
+        .await?;
+        if !exists {
+            return Ok(false);
+        }
+    }
     Ok(true)
 }
 
@@ -892,8 +949,9 @@ mod tests {
         V37_SEARCH_INDEX, V38_SCHEMA,
     };
     use crate::schema::{
-        V37_EVENT_INDEX as SQLITE_V37_EVENT_INDEX, V37_SEARCH_INDEX as SQLITE_V37_SEARCH_INDEX,
-        V37_TABLES, V38_TABLES, VERSION_THIRTY_EIGHT_STATEMENTS, VERSION_THIRTY_SEVEN_STATEMENTS,
+        SCHEMA_VERSION, V37_EVENT_INDEX as SQLITE_V37_EVENT_INDEX,
+        V37_SEARCH_INDEX as SQLITE_V37_SEARCH_INDEX, V37_TABLES, V38_TABLES,
+        VERSION_THIRTY_EIGHT_STATEMENTS, VERSION_THIRTY_SEVEN_STATEMENTS,
     };
 
     async fn assert_search_indexes(connection: &mut sqlx::postgres::PgConnection) {
@@ -1446,7 +1504,7 @@ mod tests {
         }
     }
     #[tokio::test]
-    async fn postgres_v37_ensure_adds_subagent_columns_to_existing_runs() {
+    async fn postgres_ensure_adds_expanded_run_columns_idempotently() {
         let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
             return;
         };
@@ -1459,6 +1517,10 @@ mod tests {
         let mut connection = admin.acquire().await.unwrap();
         let mut transaction = connection.begin().await.unwrap();
         for column in [
+            "standing_manual",
+            "standing_generation",
+            "standing_interval",
+            "standing_command",
             "delivered",
             "result",
             "input",
@@ -1475,6 +1537,8 @@ mod tests {
         }
 
         super::ensure_v37_schema(&mut transaction).await.unwrap();
+        super::ensure_v38_schema(&mut transaction).await.unwrap();
+        super::ensure_v38_schema(&mut transaction).await.unwrap();
 
         for column in [
             "subagent",
@@ -1507,6 +1571,44 @@ mod tests {
         assert_eq!(data_type, "integer");
         assert_eq!(nullable, "NO");
         assert_eq!(default.as_deref(), Some("0"));
+        for (column, data_type, nullable, default) in [
+            ("standing_command", "text", "YES", None),
+            ("standing_interval", "bigint", "YES", None),
+            ("standing_generation", "bigint", "YES", None),
+            ("standing_manual", "integer", "NO", Some("0")),
+        ] {
+            let shape: (String, String, Option<String>) = sqlx::query_as(
+                "SELECT data_type, is_nullable, column_default FROM information_schema.columns \
+                 WHERE table_schema = current_schema() AND table_name = 'proj_runs' \
+                 AND column_name = $1",
+            )
+            .bind(column)
+            .fetch_one(&mut *transaction)
+            .await
+            .unwrap();
+            assert_eq!(
+                shape,
+                (
+                    data_type.to_owned(),
+                    nullable.to_owned(),
+                    default.map(str::to_owned)
+                )
+            );
+        }
+        let baseline_indexes: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pg_indexes \
+             WHERE schemaname = current_schema() \
+               AND indexname = 'proj_runs_standing_baseline'",
+        )
+        .fetch_one(&mut *transaction)
+        .await
+        .unwrap();
+        assert_eq!(baseline_indexes, 1);
+        let version: i64 = sqlx::query_scalar("SELECT version FROM neha_schema")
+            .fetch_one(&mut *transaction)
+            .await
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
         transaction.commit().await.unwrap();
         drop(connection);
         pool.close().await;

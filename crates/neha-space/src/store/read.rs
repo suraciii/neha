@@ -4,7 +4,7 @@
 //! current Hot ACL after this snapshot read and recheck resource presence before
 //! answering, so a deletion that won the race fails closed.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 #[cfg(any(test, feature = "test-support"))]
 use std::sync::{Arc, LazyLock, Mutex};
 
@@ -13,7 +13,7 @@ use futures_util::future::BoxFuture;
 use neha::id::Id;
 #[cfg(test)]
 use neha::record::EventDraft;
-use neha::record::{Author, Event, EventKind, RunOrigin, RunStatus};
+use neha::record::{Author, Event, EventKind, RunOrigin, RunStatus, StandingOutcome};
 use neha::seq::Seq;
 use neha::surface::{PageSummary, PageView};
 use neha::time::Timestamp;
@@ -21,7 +21,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use sqlx::Row;
 
-use crate::entities::{ENTITY_DTO_VERSION, EntityKindName};
+use crate::entities::{ActionDto, ENTITY_DTO_VERSION, EntityKindName};
 use crate::model::Usage;
 use crate::projection::{CompactionRow, FileRow, MessageRow, PageRow, RunRow, ThreadRow};
 use crate::state::{
@@ -69,6 +69,34 @@ pub(crate) struct HistoryRequest {
     pub(crate) run_ids: Vec<Id>,
     /// Recovery may replay a Subagent list or stop over the whole Thread.
     pub(crate) include_subagent_catalog: bool,
+}
+
+/// The Hot Run identity one projected Watcher baseline lookup compares against.
+#[derive(Clone, Debug)]
+pub(crate) struct StandingBaselineRequest {
+    pub(crate) work: Id,
+    pub(crate) current_run: Id,
+    pub(crate) command: Option<String>,
+    pub(crate) interval: Option<u64>,
+    pub(crate) generation: Option<u64>,
+    pub(crate) manual: bool,
+    pub(crate) scheduled_at: Timestamp,
+    pub(crate) seq: Seq,
+}
+
+impl StandingBaselineRequest {
+    pub(crate) fn for_run(work: Id, run: &RunView) -> Option<Self> {
+        Some(Self {
+            work,
+            current_run: run.id,
+            command: run.standing_command.clone(),
+            interval: run.standing_interval,
+            generation: run.standing_generation,
+            manual: run.standing_manual,
+            scheduled_at: run.standing_scheduled_at?,
+            seq: run.seq,
+        })
+    }
 }
 
 impl HistoryRequest {
@@ -432,6 +460,7 @@ pub(crate) enum ReadRequest {
     SearchMessages(MessageSearch),
     SearchFiles(FileSearch),
     HistorySnapshot(HistoryRequest),
+    StandingBaseline(StandingBaselineRequest),
     PushNotifications(PushNotificationRequest),
     RunStatusCounts,
     Metrics,
@@ -452,6 +481,7 @@ pub(crate) enum ReadResponse {
     SearchMessages(Vec<MessageView>),
     SearchFiles(Vec<FileSearchMatch>),
     HistorySnapshot(HistorySnapshot),
+    StandingBaseline(Option<neha_computer::ShellOutput>),
     PushNotifications(PushNotifications),
     RunStatusCounts(RunStatusCounts),
     Metrics(ProjectionMetrics),
@@ -555,6 +585,15 @@ impl ReadResponse {
         }
     }
 
+    pub(crate) fn standing_baseline(
+        self,
+    ) -> Result<Option<neha_computer::ShellOutput>, StoreError> {
+        match self {
+            Self::StandingBaseline(shell) => Ok(shell),
+            _ => Err(Self::wrong_response("Standing Work baseline")),
+        }
+    }
+
     pub(crate) fn push_notifications(self) -> Result<PushNotifications, StoreError> {
         match self {
             Self::PushNotifications(rows) => Ok(rows),
@@ -581,7 +620,7 @@ pub(crate) const MESSAGE_COLUMNS: &str = "message_id, chat_id, thread_id, run_id
 pub(crate) const THREAD_COLUMNS: &str = "thread_id, group_id, author, preview, card_kind, file_id, created, created_seq, reply_count, latest_json, participants_json, last_activity, last_activity_seq, last_run_status";
 pub(crate) const FILE_COLUMNS: &str =
     "file_id, chat_id, name, name_folded, media_type, sha256, size, author, acting_id, at, seq";
-pub(crate) const RUN_COLUMNS: &str = "run_id, chat_id, thread_id, bot_id, acting_id, command_id, message_id, origin, quiet, standing_work_id, standing_scheduled_at, status, started_at, started_seq, seq, usage_seq, reply_id, error, approval_id, vault_request_id, question_id, cwd, cwd_writable, computer_id, access_json, usage_uncached_input, usage_cache_read, usage_cache_write, usage_output, usage_reasoning, steps_json, actions_json, plan_json, waiting_json, subagent, subagent_title, subagent_parent, input, result, delivered";
+pub(crate) const RUN_COLUMNS: &str = "run_id, chat_id, thread_id, bot_id, acting_id, command_id, message_id, origin, quiet, standing_work_id, standing_scheduled_at, standing_command, standing_interval, standing_generation, standing_manual, status, started_at, started_seq, seq, usage_seq, reply_id, error, approval_id, vault_request_id, question_id, cwd, cwd_writable, computer_id, access_json, usage_uncached_input, usage_cache_read, usage_cache_write, usage_output, usage_reasoning, steps_json, actions_json, plan_json, waiting_json, subagent, subagent_title, subagent_parent, input, result, delivered";
 pub(crate) const PAGE_COLUMNS: &str = "page_id, chat_id, owner_id, bot_id, title, access, read_only, current_version, media_type, size, sha256, created, updated, seq";
 
 // PostgreSQL stores the portable boolean/count columns as INTEGER. Decode them
@@ -591,7 +630,7 @@ pub(crate) const PG_MESSAGE_COLUMNS: &str = "message_id, chat_id, thread_id, run
 #[cfg(feature = "postgres")]
 pub(crate) const PG_THREAD_COLUMNS: &str = "thread_id, group_id, author, preview, card_kind, file_id, created, created_seq, reply_count::BIGINT AS reply_count, latest_json, participants_json, last_activity, last_activity_seq, last_run_status";
 #[cfg(feature = "postgres")]
-pub(crate) const PG_RUN_COLUMNS: &str = "run_id, chat_id, thread_id, bot_id, acting_id, command_id, message_id, origin, quiet::BIGINT AS quiet, standing_work_id, standing_scheduled_at, status, started_at, started_seq, seq, usage_seq, reply_id, error, approval_id, vault_request_id, question_id, cwd, cwd_writable::BIGINT AS cwd_writable, computer_id, access_json, usage_uncached_input, usage_cache_read, usage_cache_write, usage_output, usage_reasoning, steps_json, actions_json, plan_json, waiting_json, subagent, subagent_title, subagent_parent, input, result, delivered::BIGINT AS delivered";
+pub(crate) const PG_RUN_COLUMNS: &str = "run_id, chat_id, thread_id, bot_id, acting_id, command_id, message_id, origin, quiet::BIGINT AS quiet, standing_work_id, standing_scheduled_at, standing_command, standing_interval, standing_generation, standing_manual::BIGINT AS standing_manual, status, started_at, started_seq, seq, usage_seq, reply_id, error, approval_id, vault_request_id, question_id, cwd, cwd_writable::BIGINT AS cwd_writable, computer_id, access_json, usage_uncached_input, usage_cache_read, usage_cache_write, usage_output, usage_reasoning, steps_json, actions_json, plan_json, waiting_json, subagent, subagent_title, subagent_parent, input, result, delivered::BIGINT AS delivered";
 #[cfg(feature = "postgres")]
 pub(crate) const PG_PAGE_COLUMNS: &str = "page_id, chat_id, owner_id, bot_id, title, access, read_only::BIGINT AS read_only, current_version::BIGINT AS current_version, media_type, size, sha256, created, updated, seq";
 
@@ -816,6 +855,10 @@ impl_projection_row!(
     quiet,
     standing_work_id,
     standing_scheduled_at,
+    standing_command,
+    standing_interval,
+    standing_generation,
+    standing_manual,
     status,
     started_at,
     started_seq,
@@ -861,6 +904,10 @@ impl_projection_row!(
     quiet,
     standing_work_id,
     standing_scheduled_at,
+    standing_command,
+    standing_interval,
+    standing_generation,
+    standing_manual,
     status,
     started_at,
     started_seq,
@@ -1110,6 +1157,57 @@ fn optional_json<T: DeserializeOwned>(text: Option<String>) -> Result<Option<T>,
     text.map(|text| json(&text)).transpose()
 }
 
+/// One projected candidate, decoded without trusting malformed legacy JSON.
+#[derive(Debug)]
+pub(crate) enum StandingBaselineCandidate {
+    /// The firing proves baseline ownership; the last Action may still omit a shell.
+    Shell(Option<neha_computer::ShellOutput>),
+    /// A malformed candidate makes the projection fall back to Hot state.
+    Invalid,
+}
+
+/// Decodes the same Checked/Started proof that Hot `standing_check_is_baseline`
+/// uses. A malformed outcome makes the projection fall back rather than guess.
+pub(crate) fn standing_baseline_runs(
+    outcomes: impl IntoIterator<Item = String>,
+) -> Option<HashSet<Id>> {
+    let mut runs = HashSet::new();
+    for outcome in outcomes {
+        let Ok(outcome) = serde_json::from_str::<StandingOutcome>(&outcome) else {
+            return None;
+        };
+        match outcome {
+            StandingOutcome::Checked { run } => {
+                runs.insert(run);
+            }
+            StandingOutcome::Started {
+                check: Some(check), ..
+            } => {
+                runs.insert(check);
+            }
+            StandingOutcome::Started { check: None, .. } | StandingOutcome::Skipped { .. } => {}
+        }
+    }
+    Some(runs)
+}
+
+pub(crate) fn standing_baseline_shell(
+    run_id: String,
+    actions_json: String,
+) -> StandingBaselineCandidate {
+    if run_id.parse::<Id>().is_err() {
+        return StandingBaselineCandidate::Invalid;
+    }
+    let Ok(actions) = serde_json::from_str::<Vec<ActionDto>>(&actions_json) else {
+        return StandingBaselineCandidate::Invalid;
+    };
+    StandingBaselineCandidate::Shell(
+        actions
+            .last()
+            .and_then(|action| action.shell.as_deref().cloned()),
+    )
+}
+
 impl MessageRow {
     pub(crate) fn into_view(self) -> Result<MessageView, StoreError> {
         Ok(MessageView {
@@ -1210,11 +1308,11 @@ impl RunRow {
             origin: scalar(self.origin)?,
             standing_work: optional_id(self.standing_work_id)?,
             quiet: boolean(self.quiet)?,
-            standing_command: None,
-            standing_interval: None,
-            standing_generation: None,
+            standing_command: self.standing_command,
+            standing_interval: self.standing_interval.map(bytes).transpose()?,
+            standing_generation: self.standing_generation.map(bytes).transpose()?,
             standing_scheduled_at: optional_timestamp(self.standing_scheduled_at)?,
-            standing_manual: false,
+            standing_manual: boolean(self.standing_manual)?,
             standing_instruction: None,
             session_time_zone: None,
             budget_deadline: None,
@@ -1507,8 +1605,259 @@ pub(crate) fn history_update_events(
 }
 
 #[cfg(test)]
+pub(crate) mod standing_baseline_fixture {
+    use super::*;
+    use serde_json::json;
+
+    #[derive(Clone, Debug)]
+    pub(crate) struct Seed {
+        pub(crate) run: Id,
+        pub(crate) scheduled_at: i64,
+        pub(crate) firing_scheduled_at: i64,
+        pub(crate) seq: i64,
+        pub(crate) command: Option<&'static str>,
+        pub(crate) interval: Option<i64>,
+        pub(crate) generation: Option<i64>,
+        pub(crate) manual: i64,
+        pub(crate) quiet: i64,
+        pub(crate) status: &'static str,
+        pub(crate) outcome_json: Option<String>,
+        pub(crate) actions_json: String,
+        pub(crate) legacy: bool,
+    }
+
+    impl Seed {
+        fn new(
+            run: Id,
+            scheduled_at: i64,
+            seq: i64,
+            outcome: Option<StandingOutcome>,
+            outputs: &[Option<&str>],
+        ) -> Self {
+            Self {
+                run,
+                scheduled_at,
+                firing_scheduled_at: scheduled_at,
+                seq,
+                command: Some("check"),
+                interval: Some(300),
+                generation: Some(0),
+                manual: 0,
+                quiet: 1,
+                status: "succeeded",
+                outcome_json: outcome.map(|outcome| serde_json::to_string(&outcome).unwrap()),
+                actions_json: json!(
+                    outputs
+                        .iter()
+                        .map(|output| match output {
+                            Some(stdout) => json!({"shell": {
+                                "exit_code": 0,
+                                "stdout_sha256": "a".repeat(64),
+                                "stdout": stdout,
+                                "stdout_truncated": false,
+                                "stdout_complete": true,
+                            }}),
+                            None => json!({}),
+                        })
+                        .collect::<Vec<_>>()
+                )
+                .to_string(),
+                legacy: false,
+            }
+        }
+    }
+
+    pub(crate) struct Fixture {
+        pub(crate) work: Id,
+        pub(crate) current_run: Id,
+        pub(crate) seeds: Vec<Seed>,
+    }
+
+    impl Fixture {
+        pub(crate) fn request(&self, seq: i64, manual: bool) -> StandingBaselineRequest {
+            StandingBaselineRequest {
+                work: self.work,
+                current_run: self.current_run,
+                command: Some("check".to_owned()),
+                interval: Some(300),
+                generation: Some(0),
+                manual,
+                scheduled_at: Timestamp::from_microseconds(1_000).unwrap(),
+                seq: Seq::from_i64(seq).unwrap(),
+            }
+        }
+    }
+
+    pub(crate) fn contract_fixture() -> Fixture {
+        let same_time = Id::new();
+        let started = Id::new();
+        let tie = Id::new();
+        let older = Id::new();
+        let manual = Id::new();
+        let mut seeds = vec![
+            Seed::new(
+                same_time,
+                1_000,
+                99,
+                Some(StandingOutcome::Checked { run: same_time }),
+                &[Some("same-time")],
+            ),
+            Seed::new(
+                started,
+                950,
+                40,
+                Some(StandingOutcome::Started {
+                    run: Id::new(),
+                    check: Some(started),
+                }),
+                &[Some("first"), Some("last")],
+            ),
+            Seed::new(
+                tie,
+                950,
+                30,
+                Some(StandingOutcome::Checked { run: tie }),
+                &[Some("tie-loser")],
+            ),
+            Seed::new(
+                older,
+                900,
+                20,
+                Some(StandingOutcome::Checked { run: older }),
+                &[Some("older")],
+            ),
+            Seed::new(
+                manual,
+                980,
+                50,
+                Some(StandingOutcome::Checked { run: manual }),
+                &[Some("manual")],
+            ),
+        ];
+        seeds[4].manual = 1;
+        seeds[2].firing_scheduled_at = 951;
+        let mut decoys = Vec::new();
+        for index in 0..7 {
+            let run = Id::new();
+            decoys.push(Seed::new(
+                run,
+                995,
+                90,
+                Some(StandingOutcome::Checked { run }),
+                &[Some("decoy")],
+            ));
+            let seed = decoys.last_mut().expect("decoy");
+            seed.firing_scheduled_at = 2_000 + index as i64;
+            match index {
+                0 => seed.command = Some("other"),
+                1 => seed.interval = Some(301),
+                2 => seed.generation = Some(1),
+                3 => seed.manual = 1,
+                4 => seed.quiet = 0,
+                5 => seed.status = "running",
+                6 => seed.scheduled_at = 1_100,
+                _ => unreachable!(),
+            }
+        }
+        let missing_firing = Id::new();
+        decoys.push(Seed::new(missing_firing, 960, 80, None, &[Some("missing")]));
+        decoys.push(Seed::new(
+            Id::new(),
+            970,
+            70,
+            Some(StandingOutcome::Started {
+                run: Id::new(),
+                check: None,
+            }),
+            &[Some("not-a-check")],
+        ));
+        let mut legacy = Seed::new(
+            Id::new(),
+            940,
+            60,
+            Some(StandingOutcome::Checked { run: Id::new() }),
+            &[Some("legacy")],
+        );
+        legacy.legacy = true;
+        decoys.push(legacy);
+        seeds.extend(decoys);
+        Fixture {
+            work: Id::new(),
+            current_run: Id::new(),
+            seeds,
+        }
+    }
+
+    pub(crate) fn legacy_fixture() -> Fixture {
+        let run = Id::new();
+        let mut seed = Seed::new(
+            run,
+            900,
+            20,
+            Some(StandingOutcome::Checked { run }),
+            &[Some("legacy")],
+        );
+        seed.legacy = true;
+        Fixture {
+            work: Id::new(),
+            current_run: Id::new(),
+            seeds: vec![seed],
+        }
+    }
+
+    pub(crate) fn manual_fixture() -> Fixture {
+        let run = Id::new();
+        let mut seed = Seed::new(
+            run,
+            980,
+            50,
+            Some(StandingOutcome::Checked { run }),
+            &[Some("manual")],
+        );
+        seed.manual = 1;
+        Fixture {
+            work: Id::new(),
+            current_run: Id::new(),
+            seeds: vec![seed],
+        }
+    }
+
+    pub(crate) fn malformed_fixture(actions: bool) -> Fixture {
+        let older = Id::new();
+        let broken = Id::new();
+        let mut seed = Seed::new(
+            broken,
+            990,
+            90,
+            Some(StandingOutcome::Checked { run: broken }),
+            &[Some("broken")],
+        );
+        if actions {
+            seed.actions_json = "{not json".to_owned();
+        } else {
+            seed.outcome_json = Some("{not json".to_owned());
+        }
+        Fixture {
+            work: Id::new(),
+            current_run: Id::new(),
+            seeds: vec![
+                seed,
+                Seed::new(
+                    older,
+                    900,
+                    20,
+                    Some(StandingOutcome::Checked { run: older }),
+                    &[Some("older")],
+                ),
+            ],
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use neha::id::Id;
+    use neha::record::StandingOutcome;
 
     use super::{NotificationRow, search_like_pattern, sqlite_fts_query};
 
@@ -1518,6 +1867,36 @@ mod tests {
         assert_eq!(sqlite_fts_query("say \"hi\""), "\"say \"\"hi\"\"\"");
         assert_eq!(sqlite_fts_query("%_\\"), "\"%_\\\"");
         assert_eq!(search_like_pattern("%_\\"), "%\\%\\_\\\\%");
+    }
+
+    #[test]
+    fn standing_baseline_requires_firing_proof_and_uses_the_last_action() {
+        let run = Id::new();
+        let started = StandingOutcome::Started {
+            run: Id::new(),
+            check: Some(run),
+        };
+        let actions = serde_json::json!([
+            {"shell": {"exit_code": 0, "stdout_sha256": "a".repeat(64), "stdout": "first", "stdout_truncated": false, "stdout_complete": true}},
+            {"shell": {"exit_code": 0, "stdout_sha256": "b".repeat(64), "stdout": "last", "stdout_truncated": false, "stdout_complete": true}},
+        ])
+        .to_string();
+        let baselines = super::standing_baseline_runs([
+            serde_json::to_string(&started).unwrap(),
+            serde_json::to_string(&StandingOutcome::Checked { run }).unwrap(),
+            serde_json::to_string(&StandingOutcome::Started {
+                run: Id::new(),
+                check: None,
+            })
+            .unwrap(),
+        ])
+        .unwrap();
+        assert_eq!(baselines, [run].into_iter().collect());
+        assert!(matches!(
+            super::standing_baseline_shell(run.to_string(), actions),
+            super::StandingBaselineCandidate::Shell(Some(shell)) if shell.stdout == "last"
+        ));
+        assert!(super::standing_baseline_runs(["{not json".to_owned()]).is_none());
     }
 
     #[tokio::test]

@@ -40,8 +40,9 @@ use crate::state::{MessageView, State, WakeupState};
 use super::read::{
     FILE_COLUMNS, FileSearch, FileSearchMatch, HistoryRequest, HistorySnapshot, MessageSearch,
     NotificationRow, PG_MESSAGE_COLUMNS, PG_PAGE_COLUMNS, PG_RUN_COLUMNS, PG_THREAD_COLUMNS,
-    ReadRequest, ReadResponse, RunUsageRow, bot_usages, ordered_events, read_limit,
-    search_like_pattern, sorted_unique_ids,
+    ReadRequest, ReadResponse, RunUsageRow, StandingBaselineRequest, bot_usages, ordered_events,
+    read_limit, search_like_pattern, sorted_unique_ids, standing_baseline_runs,
+    standing_baseline_shell,
 };
 use super::{
     AppendPlanner, AppendRequest, AppendResult, ApprovalRouting, CommandRecord, EventPage,
@@ -2564,6 +2565,9 @@ async fn read_projection_snapshot(
             })
             .await?,
         ),
+        ReadRequest::StandingBaseline(request) => ReadResponse::StandingBaseline(
+            read_standing_baseline(&mut transaction, space_id, request).await?,
+        ),
         ReadRequest::PushNotifications(request) => {
             let mut notifications = super::read::PushNotifications::default();
             if !request.runs.is_empty() {
@@ -2719,6 +2723,79 @@ async fn read_projection_snapshot(
     };
     transaction.commit().await?;
     Ok(response)
+}
+
+async fn read_standing_baseline(
+    connection: &mut PgConnection,
+    space_id: Id,
+    request: StandingBaselineRequest,
+) -> Result<Option<neha_computer::ShellOutput>, StoreError> {
+    let (Some(command), Some(interval), Some(generation)) =
+        (request.command, request.interval, request.generation)
+    else {
+        return Ok(None);
+    };
+    let (Ok(interval), Ok(generation)) = (i64::try_from(interval), i64::try_from(generation))
+    else {
+        return Ok(None);
+    };
+    let scheduled_at = request.scheduled_at.as_microseconds();
+    let rows = space_raw_query(
+        space_id,
+        "SELECT run_id, actions_json FROM proj_runs \
+         WHERE space_id = $1 AND standing_work_id = $2 AND run_id <> $3 \
+           AND quiet = 1 AND status IN ('succeeded', 'failed') \
+           AND standing_command = $4 AND standing_interval = $5 \
+           AND standing_generation = $6 AND standing_manual = $7 \
+           AND (standing_scheduled_at < $8 \
+                OR (standing_scheduled_at = $8 AND seq < $9)) \
+         ORDER BY standing_scheduled_at DESC, seq DESC",
+    )
+    .bind(*space_id.as_uuid())
+    .bind(request.work.to_string())
+    .bind(request.current_run.to_string())
+    .bind(command)
+    .bind(interval)
+    .bind(generation)
+    .bind(i64::from(request.manual))
+    .bind(scheduled_at)
+    .bind(request.seq.as_i64())
+    .fetch_all(&mut *connection)
+    .await?;
+    let outcomes: Vec<String> = space_raw_query_scalar(
+        space_id,
+        "SELECT outcome_json FROM proj_standing_firings WHERE space_id = $1 AND work_id = $2",
+    )
+    .bind(*space_id.as_uuid())
+    .bind(request.work.to_string())
+    .fetch_all(&mut *connection)
+    .await?;
+    let Some(baselines) = standing_baseline_runs(outcomes) else {
+        return Ok(None);
+    };
+    for row in rows {
+        let (Ok(run_id), Ok(actions_json)) = (
+            row.try_get::<String, _>("run_id"),
+            row.try_get::<String, _>("actions_json"),
+        ) else {
+            return Ok(None);
+        };
+        let Ok(run) = run_id.parse::<Id>() else {
+            return Ok(None);
+        };
+        if !baselines.contains(&run) {
+            continue;
+        }
+        match standing_baseline_shell(run_id, actions_json) {
+            super::read::StandingBaselineCandidate::Shell(shell) => {
+                if shell.is_some() {
+                    return Ok(shell);
+                }
+            }
+            super::read::StandingBaselineCandidate::Invalid => return Ok(None),
+        }
+    }
+    Ok(None)
 }
 
 async fn search_postgres_messages(
@@ -3356,6 +3433,7 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
     use std::time::Duration;
 
+    use crate::projection::ProjectionMutation;
     use crate::schema::SCHEMA_VERSION;
     use neha::record::{Author, EventDraft, EventKind};
     use neha::seq::Seq;
@@ -3367,6 +3445,262 @@ mod tests {
         expire_lease_for_test, fencing_token_for_test, stop_heartbeat_for_test,
     };
     use crate::postgres::{space_query, space_raw_query, test_admin_pool, test_pool};
+
+    async fn insert_standing_seed(
+        pool: &PgPool,
+        space: Id,
+        work: Id,
+        seed: &crate::store::read::standing_baseline_fixture::Seed,
+    ) {
+        if seed.legacy {
+            space_raw_query(
+                space,
+                "INSERT INTO proj_runs (\
+                 space_id, run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, \
+                 quiet, standing_work_id, standing_scheduled_at, status, seq, usage_seq, \
+                 cwd_writable, usage_uncached_input, usage_cache_read, usage_cache_write, \
+                 usage_output, usage_reasoning, steps_json, actions_json, plan_json\
+                 ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'standing_work', $8, $9, $10, $11, \
+                 $12, 0, 0, 0, 0, 0, 0, 0, '[]', $13, '[]')",
+            )
+            .bind(*space.as_uuid())
+            .bind(seed.run.to_string())
+            .bind(Id::new().to_string())
+            .bind(Id::new().to_string())
+            .bind(Id::new().to_string())
+            .bind(Id::new().to_string())
+            .bind(Id::new().to_string())
+            .bind(seed.quiet)
+            .bind(work.to_string())
+            .bind(seed.scheduled_at)
+            .bind(seed.status)
+            .bind(seed.seq)
+            .bind(&seed.actions_json)
+            .execute(pool)
+            .await
+            .unwrap();
+        } else {
+            space_raw_query(
+                space,
+                "INSERT INTO proj_runs (\
+                 space_id, run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, \
+                 quiet, standing_work_id, standing_scheduled_at, standing_command, \
+                 standing_interval, standing_generation, standing_manual, status, seq, \
+                 usage_seq, cwd_writable, usage_uncached_input, usage_cache_read, \
+                 usage_cache_write, usage_output, usage_reasoning, steps_json, actions_json, \
+                 plan_json\
+                 ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'standing_work', $8, $9, $10, $11, \
+                 $12, $13, $14, $15, $16, 0, 0, 0, 0, 0, 0, 0, '[]', $17, '[]')",
+            )
+            .bind(*space.as_uuid())
+            .bind(seed.run.to_string())
+            .bind(Id::new().to_string())
+            .bind(Id::new().to_string())
+            .bind(Id::new().to_string())
+            .bind(Id::new().to_string())
+            .bind(Id::new().to_string())
+            .bind(seed.quiet)
+            .bind(work.to_string())
+            .bind(seed.scheduled_at)
+            .bind(seed.command)
+            .bind(seed.interval)
+            .bind(seed.generation)
+            .bind(seed.manual)
+            .bind(seed.status)
+            .bind(seed.seq)
+            .bind(&seed.actions_json)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+        if let Some(outcome) = &seed.outcome_json {
+            space_raw_query(
+                space,
+                "INSERT INTO proj_standing_firings \
+                 (space_id, work_id, scheduled_at, fired_at, outcome_json) \
+                 VALUES ($1, $2, $3, 0, $4)",
+            )
+            .bind(*space.as_uuid())
+            .bind(work.to_string())
+            .bind(seed.firing_scheduled_at)
+            .bind(outcome)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+    }
+
+    async fn insert_standing_fixture(
+        pool: &PgPool,
+        space: Id,
+        fixture: &crate::store::read::standing_baseline_fixture::Fixture,
+    ) {
+        for seed in &fixture.seeds {
+            insert_standing_seed(pool, space, fixture.work, seed).await;
+        }
+    }
+
+    async fn standing_stdout(
+        pool: &PgPool,
+        space: Id,
+        request: StandingBaselineRequest,
+    ) -> Option<String> {
+        let mut connection = pool.acquire().await.unwrap();
+        let mut transaction = connection.begin().await.unwrap();
+        read_standing_baseline(&mut transaction, space, request)
+            .await
+            .unwrap()
+            .map(|shell| shell.stdout)
+    }
+
+    #[tokio::test]
+    async fn postgres_standing_baseline_filters_identity_and_orders_by_schedule_then_seq() {
+        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+            return;
+        };
+        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let space = Id::new();
+        let fixture = crate::store::read::standing_baseline_fixture::contract_fixture();
+        insert_standing_fixture(&pool, space, &fixture).await;
+
+        assert_eq!(
+            standing_stdout(&pool, space, fixture.request(100, false))
+                .await
+                .as_deref(),
+            Some("same-time")
+        );
+        assert_eq!(
+            standing_stdout(&pool, space, fixture.request(50, false))
+                .await
+                .as_deref(),
+            Some("last")
+        );
+        let mut empty = crate::store::read::standing_baseline_fixture::contract_fixture();
+        empty.work = Id::new();
+        assert_eq!(
+            standing_stdout(&pool, space, empty.request(100, false)).await,
+            None
+        );
+        let manual = crate::store::read::standing_baseline_fixture::manual_fixture();
+        insert_standing_fixture(&pool, space, &manual).await;
+        assert_eq!(
+            standing_stdout(&pool, space, manual.request(100, false)).await,
+            None
+        );
+        assert_eq!(
+            standing_stdout(&pool, space, manual.request(100, true))
+                .await
+                .as_deref(),
+            Some("manual")
+        );
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn postgres_standing_baseline_is_space_scoped_and_legacy_safe() {
+        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+            return;
+        };
+        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let space = Id::new();
+        let other_space = Id::new();
+        let fixture = crate::store::read::standing_baseline_fixture::contract_fixture();
+        insert_standing_fixture(&pool, other_space, &fixture).await;
+        assert_eq!(
+            standing_stdout(&pool, space, fixture.request(100, false)).await,
+            None,
+            "another Space's baseline is invisible through the runtime RLS role"
+        );
+
+        for fixture in [
+            crate::store::read::standing_baseline_fixture::legacy_fixture(),
+            crate::store::read::standing_baseline_fixture::malformed_fixture(false),
+            crate::store::read::standing_baseline_fixture::malformed_fixture(true),
+        ] {
+            insert_standing_fixture(&pool, space, &fixture).await;
+            assert_eq!(
+                standing_stdout(&pool, space, fixture.request(100, false)).await,
+                None
+            );
+        }
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn postgres_run_writer_roundtrips_standing_baseline_identity() {
+        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+            return;
+        };
+        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let space = Id::new();
+        let run = Id::new();
+        let row = RunRow {
+            run_id: run.to_string(),
+            chat_id: Id::new().to_string(),
+            thread_id: None,
+            bot_id: Id::new().to_string(),
+            acting_id: Id::new().to_string(),
+            command_id: Id::new().to_string(),
+            message_id: Id::new().to_string(),
+            origin: "standing_work".to_owned(),
+            quiet: 1,
+            standing_work_id: Some(Id::new().to_string()),
+            standing_scheduled_at: Some(1_700_000_000_000_000),
+            standing_command: Some("check".to_owned()),
+            standing_interval: Some(300),
+            standing_generation: Some(7),
+            standing_manual: 1,
+            status: "succeeded".to_owned(),
+            started_at: Some(1_700_000_000_000_001),
+            started_seq: Some(2),
+            seq: 1,
+            usage_seq: 3,
+            reply_id: None,
+            error: None,
+            approval_id: None,
+            vault_request_id: None,
+            question_id: None,
+            cwd: None,
+            cwd_writable: 0,
+            computer_id: None,
+            access_json: None,
+            usage_uncached_input: 0,
+            usage_cache_read: 0,
+            usage_cache_write: 0,
+            usage_output: 0,
+            usage_reasoning: 0,
+            steps_json: "[]".to_owned(),
+            actions_json: "[]".to_owned(),
+            plan_json: "[]".to_owned(),
+            waiting_json: None,
+            subagent: None,
+            subagent_title: None,
+            subagent_parent: None,
+            input: None,
+            result: None,
+            delivered: 0,
+        };
+        let mut connection = pool.acquire().await.unwrap();
+        let mut transaction = connection.begin().await.unwrap();
+        crate::projection::write_postgres_projections(
+            &mut transaction,
+            space,
+            &[ProjectionMutation::RunUpsert(Box::new(row))],
+        )
+        .await
+        .unwrap();
+        transaction.commit().await.unwrap();
+        drop(connection);
+        let response = read_projection_snapshot(&pool, space, ReadRequest::Run { run })
+            .await
+            .unwrap();
+        let stored = response.run().unwrap().expect("the projected quiet Run");
+        assert_eq!(stored.standing_command.as_deref(), Some("check"));
+        assert_eq!(stored.standing_interval, Some(300));
+        assert_eq!(stored.standing_generation, Some(7));
+        assert!(stored.standing_manual);
+        pool.close().await;
+    }
 
     #[test]
     fn search_chat_chunks_fit_the_postgres_bind_limit() {
