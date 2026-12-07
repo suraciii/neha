@@ -2567,3 +2567,78 @@ async fn a_resumed_run_rebuilds_the_history_it_first_saw() {
     provider_task.abort();
     running.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_waiting_subagent_lane_sleeps_and_retires() {
+    use neha::record::RunStatus;
+
+    let (_directory, running, _invite) = running().await;
+    let bot = Id::new();
+    let chat = Id::new();
+    let acting = Id::new();
+    let subagent = Id::new();
+    let child = Id::new();
+    let view: neha_space::RunView = serde_json::from_value(serde_json::json!({
+        "id": child,
+        "chat": chat,
+        "bot": bot,
+        "acting": acting,
+        "command": child,
+        "message": Id::new(),
+        "seq": "1",
+        "status": RunStatus::Waiting,
+        "reply": null,
+        "usage": null,
+        "error": null,
+        "approval": null,
+        "vault_request": null,
+        "question": null,
+        "cwd": null,
+        "cwd_writable": false,
+        "once_grant": null,
+        "steps": [],
+        "actions": [],
+        "plan": [],
+        "subagent": subagent,
+        "subagent_title": "Research",
+        "input": "Find X",
+    }))
+    .unwrap();
+    running
+        .test_fields()
+        .state
+        .lock()
+        .unwrap()
+        .runs
+        .insert(child, view);
+    running.reset_child_iterations_for_test();
+    running.enqueue_subagent_for_test(bot, subagent);
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let first = running.child_iterations_for_test();
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let second = running.child_iterations_for_test();
+    assert_eq!(
+        first, second,
+        "a Waiting child lane parks instead of waking itself"
+    );
+
+    running
+        .test_fields()
+        .state
+        .lock()
+        .unwrap()
+        .runs
+        .remove(&child);
+    running.enqueue_subagent_for_test(bot, subagent);
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            if running.subagent_lanes_for_test() == 0 {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("a drained child lane removes its pump");
+    running.shutdown().await;
+}

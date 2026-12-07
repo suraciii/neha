@@ -1807,6 +1807,27 @@ describe("App Groups", () => {
     expect(view.container.querySelector(".computer--group")).not.toBeNull();
   });
 
+  it("lists a Group's background Subagents in the wide side panel", async () => {
+    desktop();
+    flush(() => setViewWidth(1280));
+    const view = await openGroup([], {
+      ...groupFixture(),
+      background: [
+        {
+          subagent: "s-group",
+          title: "Group research",
+          status: "running",
+          run: "run-group",
+        },
+      ],
+    });
+    await waitFor(() =>
+      expect(view.container.querySelector(".computer--group")?.textContent).toContain(
+        "Group research",
+      ),
+    );
+  });
+
   it("shows a spectator a read-only Group Approval with no private action details", async () => {
     space.groups = [{ ...groupFixture(), status: "waiting" }];
     space.groupApprovals = [

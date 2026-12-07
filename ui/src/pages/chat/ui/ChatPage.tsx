@@ -32,6 +32,7 @@ import { localComputerId as readLocalComputerId } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import { computerCanControl } from "../model/computer";
 import type { ChatPane, FrozenChat } from "../model/panes";
+import type { SubagentItem, SubagentListItem } from "../model/runtime";
 import { type ChatSetter, type ChatState, setDraft } from "../model/store";
 import ChatView from "./ChatView";
 import ComputerPanel from "./ComputerPanel";
@@ -176,6 +177,42 @@ export default function ChatPage(props: ChatPageProps) {
       });
     },
   );
+  // A Group's wide panel mirrors the Chat Computer panel's Subagent section:
+  // active background first, then the recent list, without reviving a terminal
+  // row as active.
+  const [groupRecent, setGroupRecent] = createSignal<SubagentListItem[]>([]);
+  const [groupRevision, setGroupRevision] = createSignal(0);
+  let groupGeneration = 0;
+  createEffect(
+    () =>
+      [
+        props.chat.activeGroup?.id,
+        groupRevision(),
+        (props.chat.activeGroup?.background ?? [])
+          .map((item) => `${item.subagent}:${item.status}`)
+          .join("|"),
+      ] as const,
+    ([group]) => {
+      const current = ++groupGeneration;
+      if (!group) {
+        setGroupRecent([]);
+        return;
+      }
+      void props.commands
+        .command<{ subagents: SubagentListItem[] }>("subagent_list", { chat: group })
+        .then((answer) => {
+          if (current === groupGeneration) setGroupRecent(answer.subagents.slice(0, 20));
+        })
+        .catch(() => {
+          // The active background projection is still useful.
+        });
+    },
+  );
+  const groupSubagents = (): SubagentItem[] => {
+    const active = props.chat.activeGroup?.background ?? [];
+    const activeIds = new Set(active.map((item) => item.subagent));
+    return [...active, ...groupRecent().filter((item) => !activeIds.has(item.subagent))];
+  };
   // Accepting a takeover is only useful while this client can reach a
   // controllable Screen. A same-machine identity, an older daemon, an offline
   // Computer, or a grant withdrawn while the answer is in flight cancels the
@@ -580,12 +617,13 @@ export default function ChatPage(props: ChatPageProps) {
               {t("chat.subagent.title")}
             </h2>
           </div>
-          <Show when={(chat.activeGroup?.background ?? []).length > 0}>
+          <Show when={groupSubagents().length > 0}>
             <section class="computer__subagents">
               <SubagentList
-                items={chat.activeGroup?.background ?? []}
+                items={groupSubagents()}
                 commands={props.commands}
                 accountId={account().id}
+                onChanged={() => setGroupRevision((value) => value + 1)}
               />
             </section>
           </Show>

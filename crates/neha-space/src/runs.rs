@@ -148,6 +148,45 @@ type FirstUseKey = (Id, Id, Id);
 /// The claims in flight and the Run that owns each card.
 type FirstUseClaims = HashMap<FirstUseKey, (Id, tokio::sync::watch::Sender<u64>)>;
 
+/// One held Local first-use claim. Dropping it releases the claim, so every
+/// error return between the claim and the card append wakes the next Lane.
+pub(crate) struct FirstUseClaim<'a> {
+    runs: &'a RunQueue,
+    key: FirstUseKey,
+    held: bool,
+}
+
+impl FirstUseClaim<'_> {
+    /// Keeps the claim after the card was recorded; its decision releases it.
+    pub(crate) fn keep(mut self) {
+        self.held = false;
+    }
+}
+
+impl Drop for FirstUseClaim<'_> {
+    fn drop(&mut self) {
+        if self.held {
+            self.runs.release_first_use(self.key);
+        }
+    }
+}
+
+/// The child pump iterations a test can inspect.
+#[cfg(any(test, feature = "test-support"))]
+static CHILD_ITERATIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Resets the child-pump iteration counter.
+#[cfg(any(test, feature = "test-support"))]
+pub fn reset_child_iterations_for_test() {
+    CHILD_ITERATIONS.store(0, Ordering::SeqCst);
+}
+
+/// Returns the child-pump iteration counter.
+#[cfg(any(test, feature = "test-support"))]
+pub fn child_iterations_for_test() -> u64 {
+    CHILD_ITERATIONS.load(Ordering::SeqCst)
+}
+
 /// The pumps that work the runs of each Bot.
 pub struct RunQueue {
     bots: Mutex<HashMap<Id, Pump>>,
@@ -246,7 +285,7 @@ impl RunQueue {
     /// The first caller inserts a claim and returns; a later caller subscribes
     /// to the claim's watch before releasing the lock, so a release that lands
     /// between the check and the wait still wakes it.
-    pub(crate) async fn claim_first_use(&self, key: (Id, Id, Id), owner: Id) {
+    pub(crate) async fn claim_first_use(&self, key: FirstUseKey, owner: Id) -> FirstUseClaim<'_> {
         loop {
             let wait = {
                 let mut claims = self.first_use.lock().expect("first use lock");
@@ -261,7 +300,11 @@ impl RunQueue {
                 }
             };
             let Some(mut receiver) = wait else {
-                return;
+                return FirstUseClaim {
+                    runs: self,
+                    key,
+                    held: true,
+                };
             };
             let _ = receiver.changed().await;
         }
@@ -397,6 +440,18 @@ impl RunQueue {
                 }
             }
         }
+    }
+
+    /// Starts one Subagent lane for a test without a full command.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn enqueue_subagent_for_test(&self, deps: &RunDeps, bot: Id, subagent: Id) {
+        self.enqueue_subagent_deps(deps, bot, subagent);
+    }
+
+    /// Returns how many Subagent lanes the queue holds.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn subagent_lanes_for_test(&self) -> usize {
+        self.subagents.lock().expect("subagent queue lock").len()
     }
 
     /// Clears the Bot's executing Run when it is the one named.
@@ -1073,6 +1128,8 @@ async fn work(
             // here leaves a permit on this lane's own Notify, so a lane that
             // parks on an approval or the concurrency limit would spin.
             if lane != Lane::Main {
+                #[cfg(any(test, feature = "test-support"))]
+                CHILD_ITERATIONS.fetch_add(1, Ordering::SeqCst);
                 deps.runs.wake_main(&deps, bot);
             }
             if lane == Lane::Main
@@ -2284,10 +2341,14 @@ mod tests {
             neha::id::Id::new(),
             neha::id::Id::new(),
         );
-        queue.claim_first_use(key, neha::id::Id::new()).await;
+        queue.claim_first_use(key, neha::id::Id::new()).await.keep();
         let waiting = Arc::clone(&queue);
-        let second =
-            tokio::spawn(async move { waiting.claim_first_use(key, neha::id::Id::new()).await });
+        let second = tokio::spawn(async move {
+            waiting
+                .claim_first_use(key, neha::id::Id::new())
+                .await
+                .keep();
+        });
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         assert!(
             !second.is_finished(),
@@ -2311,10 +2372,14 @@ mod tests {
             neha::id::Id::new(),
             neha::id::Id::new(),
         );
-        queue.claim_first_use(key, run).await;
+        queue.claim_first_use(key, run).await.keep();
         let waiting = Arc::clone(&queue);
-        let second =
-            tokio::spawn(async move { waiting.claim_first_use(key, neha::id::Id::new()).await });
+        let second = tokio::spawn(async move {
+            waiting
+                .claim_first_use(key, neha::id::Id::new())
+                .await
+                .keep();
+        });
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         assert!(!second.is_finished());
         queue.release_first_use_for_run(run);
@@ -2322,5 +2387,85 @@ mod tests {
             .await
             .expect("a terminal Run releases its claim")
             .expect("the waiter does not panic");
+    }
+
+    #[tokio::test]
+    async fn dropping_a_first_use_claim_releases_it() {
+        use std::sync::Arc;
+
+        let queue = Arc::new(super::RunQueue::new());
+        let key = (
+            neha::id::Id::new(),
+            neha::id::Id::new(),
+            neha::id::Id::new(),
+        );
+        let claim = queue.claim_first_use(key, neha::id::Id::new()).await;
+        drop(claim);
+        let waiting = Arc::clone(&queue);
+        tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            waiting.claim_first_use(key, neha::id::Id::new()),
+        )
+        .await
+        .expect("dropping an unkept claim releases the next lane")
+        .keep();
+    }
+
+    fn delivery_view(
+        run: neha::id::Id,
+        subagent: Option<neha::id::Id>,
+        status: RunStatus,
+    ) -> crate::state::RunView {
+        serde_json::from_value(serde_json::json!({
+            "id": run,
+            "chat": neha::id::Id::new(),
+            "bot": neha::id::Id::new(),
+            "acting": neha::id::Id::new(),
+            "command": run,
+            "message": neha::id::Id::new(),
+            "seq": "1",
+            "status": status,
+            "reply": null,
+            "usage": null,
+            "error": null,
+            "approval": null,
+            "vault_request": null,
+            "question": null,
+            "cwd": null,
+            "cwd_writable": false,
+            "once_grant": null,
+            "steps": [],
+            "actions": [],
+            "plan": [],
+            "subagent": subagent,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_cancelled_queued_user_run_no_longer_suppresses_delivery() {
+        let bot = neha::id::Id::new();
+        let child = delivery_view(
+            neha::id::Id::new(),
+            Some(neha::id::Id::new()),
+            RunStatus::Succeeded,
+        );
+        let mut user = delivery_view(neha::id::Id::new(), None, RunStatus::Queued);
+        user.bot = bot;
+        user.chat = child.chat;
+        user.acting = child.acting;
+        let mut state = crate::state::State::default();
+        state.runs.insert(child.id, child.clone());
+        state.runs.insert(user.id, user.clone());
+        assert!(
+            !super::delivery_needed(&state, bot, &child),
+            "a queued User Run reads the child when it starts"
+        );
+        user.status = RunStatus::Cancelled;
+        state.runs.insert(user.id, user);
+        assert!(
+            super::delivery_needed(&state, bot, &child),
+            "a cancelled queued Run must not suppress the fallback delivery"
+        );
     }
 }

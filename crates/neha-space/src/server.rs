@@ -984,6 +984,28 @@ pub mod test_support {
                 .load(std::sync::atomic::Ordering::Relaxed)
         }
 
+        /// Starts one Subagent lane for the queue tests without a command.
+        pub fn enqueue_subagent_for_test(&self, bot: neha::id::Id, subagent: neha::id::Id) {
+            self.server
+                .runs
+                .enqueue_subagent_for_test(&self.server.run_deps(), bot, subagent);
+        }
+
+        /// Resets the child-pump iteration counter.
+        pub fn reset_child_iterations_for_test(&self) {
+            crate::runs::reset_child_iterations_for_test();
+        }
+
+        /// Returns the child-pump iteration counter.
+        pub fn child_iterations_for_test(&self) -> u64 {
+            crate::runs::child_iterations_for_test()
+        }
+
+        /// Returns how many Subagent lanes the queue holds.
+        pub fn subagent_lanes_for_test(&self) -> usize {
+            self.server.runs.subagent_lanes_for_test()
+        }
+
         /// Returns the private state a test inspects without moving the Space.
         pub fn test_fields(&self) -> Fields<'_> {
             let server = &self.server;

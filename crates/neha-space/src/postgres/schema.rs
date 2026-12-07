@@ -899,6 +899,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn postgres_v36_with_expanded_v37_objects_gains_the_run_columns() {
+        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+            return;
+        };
+        let (_pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+        let mut connection = admin.acquire().await.unwrap();
+        sqlx::query("UPDATE neha_schema SET version = 36, min_reader_version = 36")
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        for column in [
+            "delivered",
+            "result",
+            "input",
+            "subagent_parent",
+            "subagent_title",
+            "subagent",
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "ALTER TABLE proj_runs DROP COLUMN IF EXISTS {column}"
+            )))
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        }
+        drop(connection);
+        super::initialize(&admin).await.unwrap();
+        let mut connection = admin.acquire().await.unwrap();
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM information_schema.columns              WHERE table_schema = current_schema() AND table_name = 'proj_runs'              AND column_name = ANY($1)",
+        )
+        .bind(vec![
+            "subagent",
+            "subagent_title",
+            "subagent_parent",
+            "input",
+            "result",
+            "delivered",
+        ])
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+        assert_eq!(count, 6);
+    }
+    #[tokio::test]
     async fn postgres_v37_ensure_adds_subagent_columns_to_existing_runs() {
         let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
             return;
