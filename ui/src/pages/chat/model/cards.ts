@@ -3,6 +3,8 @@ import { MAX_FILE_BYTES } from "@/shared/api";
 import type { ResolvedTheme } from "@/shared/lib/theme";
 import { resolvedTheme } from "@/shared/lib/theme";
 
+export { externalLink as cardLink } from "@/shared/lib/domain";
+
 // The MCP Apps protocol version the host answers with.
 export const CARD_PROTOCOL_VERSION = "2026-01-26";
 
@@ -162,28 +164,6 @@ export function cardMessageText(params: Record<string, unknown>): string | null 
     .join("\n")
     .trim();
   return text === "" ? null : text;
-}
-
-// The URL a Card may open: the web over TLS, and the loopback address a
-// developer runs the Space on. A data:, javascript:, file:, or any other
-// scheme is refused, as is a URL that carries another account's credentials.
-export function cardLink(url: unknown): string | null {
-  if (typeof url !== "string") return null;
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    return null;
-  }
-  if (parsed.username !== "" || parsed.password !== "") return null;
-  if (parsed.protocol === "https:") return parsed.href;
-  if (
-    parsed.protocol === "http:" &&
-    (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost")
-  ) {
-    return parsed.href;
-  }
-  return null;
 }
 
 // The Card a record event or a read names, when it names a usable one.

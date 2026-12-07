@@ -1,4 +1,5 @@
 export { compareBotIds, orderBots } from "./botOrder";
+export { externalLink } from "./externalLink";
 export { canManageGroup, canManageTask, canPostGroup } from "./groupAuthority";
 export { type InvitationKind, type InvitationLink, readInvitationLink } from "./invitationLink";
 export {

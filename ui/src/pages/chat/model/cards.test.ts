@@ -71,7 +71,11 @@ describe("cards", () => {
       "data:text/html,hi",
       "file:///etc/passwd",
       "http://example.com/a",
+      "//example.com/a",
+      "mailto:user@example.com",
       "ftp://example.com/a",
+      "blob:https://example.com/a",
+      "vbscript:msgbox(1)",
       "https://user:pass@example.com/a",
       "not a url",
     ]) {
