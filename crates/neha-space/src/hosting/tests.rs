@@ -28,6 +28,7 @@ mod identity;
 mod invitations;
 mod membership;
 mod security;
+mod settings;
 mod single_origin;
 mod spaces;
 

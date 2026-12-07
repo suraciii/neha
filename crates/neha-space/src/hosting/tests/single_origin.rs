@@ -599,6 +599,631 @@ async fn single_origin_routes_pages_and_apis_and_shares_the_host_cookie_without_
     restarted.shutdown().await;
 }
 
+impl SingleFixture {
+    async fn space_id(&self) -> Id {
+        let config = self
+            .get("/api/host/config", None)
+            .await
+            .json::<Value>()
+            .await
+            .expect("config");
+        serde_json::from_value(config["default_space_id"].clone()).expect("the default Space id")
+    }
+
+    async fn add_member(&self, name: &str) -> (crate::hosting::HostAccount, String) {
+        let space_id = self.space_id().await;
+        let password =
+            crate::identity::hash_password("correct horse battery").expect("a password hash");
+        let account = self
+            ._running
+            .hosting
+            .store()
+            .create_local_account(name, name, &password, false, 1)
+            .await
+            .expect("the Member Account");
+        self._running
+            .hosting
+            .store()
+            .ensure_space_member(space_id, account.id, "member")
+            .await
+            .expect("the Membership");
+        let token = format!("single-member-{name}");
+        let session = self
+            ._running
+            .hosting
+            .store()
+            .create_session(
+                account.id,
+                "browser",
+                "",
+                &crate::hosting::store::hash_token(&token),
+            )
+            .await
+            .expect("the Host Session");
+        self._running
+            .hosting
+            .enter_space(&account, &session, space_id)
+            .await
+            .expect("provision the local Member");
+        (account, format!("neha_host={token}"))
+    }
+
+    async fn local_account(&self, space_id: Id, account: Id) -> crate::identity::Account {
+        let runtime = self
+            ._running
+            .hosting
+            .spaces
+            .lock()
+            .await
+            .get(&space_id)
+            .cloned()
+            .expect("the open default Space");
+        let subject = self._running.hosting.subject(space_id, account);
+        runtime
+            .server
+            .identity
+            .delegated_account(crate::server::DELEGATED_ISSUER, &subject)
+            .await
+            .expect("the local mapping")
+            .expect("the local Member")
+    }
+}
+
+#[tokio::test]
+async fn single_origin_role_and_transfer_sync_directory_and_move_operator() {
+    let fixture = SingleFixture::start(crate::config::DeploymentMode::Local, false).await;
+    let owner_cookie = fixture.set_up(false).await;
+    let space_id = fixture.space_id().await;
+    let owner = fixture
+        ._running
+        .hosting
+        .store()
+        .all_accounts()
+        .await
+        .expect("Accounts")
+        .into_iter()
+        .find(|account| account.is_operator)
+        .expect("the Operator");
+    let (member, _member_cookie) = fixture.add_member("Member").await;
+    let owner_local = fixture.local_account(space_id, owner.id).await;
+    let member_local = fixture.local_account(space_id, member.id).await;
+    let runtime = fixture
+        ._running
+        .hosting
+        .spaces
+        .lock()
+        .await
+        .get(&space_id)
+        .cloned()
+        .expect("the open default Space");
+
+    super::execute_test_command(
+        &runtime.server,
+        &owner_local,
+        CommandCall::UserSetRole {
+            user: member_local.id,
+            role: neha::role::Role::Admin,
+        },
+    )
+    .await
+    .expect("the role change syncs immediately");
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .space_role(space_id, member.id)
+            .await
+            .expect("the synced role"),
+        Some("admin".to_owned())
+    );
+    super::execute_test_command(
+        &runtime.server,
+        &owner_local,
+        CommandCall::UserTransfer {
+            user: member_local.id,
+        },
+    )
+    .await
+    .expect("the transfer syncs immediately");
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .space(space_id)
+            .await
+            .expect("the Space")
+            .expect("the row")
+            .owner_account_id,
+        member.id
+    );
+    assert!(
+        !fixture
+            ._running
+            .hosting
+            .store()
+            .account(owner.id)
+            .await
+            .expect("the previous Owner")
+            .expect("the Account")
+            .is_operator
+    );
+    assert!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .account(member.id)
+            .await
+            .expect("the new Owner")
+            .expect("the Account")
+            .is_operator
+    );
+    let events = runtime
+        .server
+        .store
+        .events_from(neha::seq::Seq::ZERO, 1000)
+        .await
+        .expect("the Record");
+    assert_eq!(
+        events
+            .events
+            .iter()
+            .filter(|event| event.kind == neha::record::EventKind::UserUpdated)
+            .count(),
+        1
+    );
+    assert_eq!(
+        events
+            .events
+            .iter()
+            .filter(|event| event.kind == neha::record::EventKind::UserTransferred)
+            .count(),
+        1
+    );
+
+    let members = fixture.get("/api/space/members", Some(&owner_cookie)).await;
+    assert_eq!(members.status(), StatusCode::OK);
+    let members = members
+        .json::<Vec<Value>>()
+        .await
+        .expect("the Member array");
+    assert_eq!(members.len(), 2);
+    let member_row = members
+        .iter()
+        .find(|row| row["account_id"] == json!(member.id.to_string()))
+        .expect("the transferred Owner");
+    assert_eq!(
+        member_row["local_user_id"],
+        json!(member_local.id.to_string())
+    );
+    assert_eq!(member_row["role"], json!("owner"));
+    assert_eq!(member_row["is_owner"], json!(true));
+    assert_eq!(member_row["email"], Value::Null);
+    assert_eq!(member_row["username"], json!("member"));
+    for path in [
+        "/api/login",
+        "/api/join",
+        "/api/passkey",
+        "/api/passkey/register/start",
+        "/api/devices/login",
+    ] {
+        assert_eq!(
+            fixture.post(path, None, json!({})).await.status(),
+            StatusCode::NOT_FOUND,
+            "{path}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn local_space_invitation_registration_uses_the_username_path_and_is_idempotent() {
+    let fixture = SingleFixture::start(crate::config::DeploymentMode::Local, false).await;
+    let owner_cookie = fixture.set_up(false).await;
+    let first = fixture
+        .post(
+            "/api/space/invitations",
+            Some(&owner_cookie),
+            json!({"label": "Colleague", "request_id": "create-colleague"}),
+        )
+        .await;
+    assert_eq!(first.status(), StatusCode::OK);
+    let first = first.json::<Value>().await.expect("the first invitation");
+    let retry = fixture
+        .post(
+            "/api/space/invitations",
+            Some(&owner_cookie),
+            json!({"label": "Colleague", "request_id": "create-colleague"}),
+        )
+        .await;
+    assert_eq!(retry.status(), StatusCode::OK);
+    let retry = retry.json::<Value>().await.expect("the retried invitation");
+    assert_eq!(retry["invitation"]["id"], first["invitation"]["id"]);
+    assert_eq!(retry["url"], Value::Null);
+    assert!(retry["invitation"].get("token").is_none());
+    let token = reqwest::Url::parse(first["url"].as_str().expect("the invitation URL"))
+        .expect("an invitation URL")
+        .fragment()
+        .expect("the token fragment")
+        .to_owned();
+
+    let registered = fixture
+        .post(
+            "/api/host/space-invitations/register",
+            None,
+            json!({
+                "token": token,
+                "username": "colleague",
+                "password": "correct horse battery",
+            }),
+        )
+        .await;
+    assert_eq!(registered.status(), StatusCode::OK);
+    let member_cookie = session_cookie(&registered, "neha_host");
+    let registered = registered.json::<Value>().await.expect("the registration");
+    assert_eq!(registered["account"]["username"], json!("colleague"));
+    assert_eq!(registered["account"]["display_name"], json!("colleague"));
+    let me = fixture.get("/api/me", Some(&member_cookie)).await;
+    assert_eq!(me.status(), StatusCode::OK);
+    assert_eq!(
+        me.json::<Value>().await.expect("the signed-in Member")["display_name"],
+        json!("colleague")
+    );
+
+    let next = fixture
+        .post(
+            "/api/space/invitations",
+            Some(&owner_cookie),
+            json!({"label": "Colleague"}),
+        )
+        .await;
+    assert_eq!(next.status(), StatusCode::OK);
+    let next = next.json::<Value>().await.expect("the next invitation");
+    assert_ne!(next["invitation"]["id"], first["invitation"]["id"]);
+    assert_ne!(next["url"], first["url"]);
+}
+
+#[tokio::test]
+async fn failed_single_origin_transfer_reconciles_the_only_operator_offline_and_on_replay() {
+    let fixture = SingleFixture::start(crate::config::DeploymentMode::Local, false).await;
+    let owner_cookie = fixture.set_up(false).await;
+    let space_id = fixture.space_id().await;
+    let owner = fixture
+        ._running
+        .hosting
+        .store()
+        .all_accounts()
+        .await
+        .expect("Accounts")
+        .into_iter()
+        .find(|account| account.is_operator)
+        .expect("the Operator");
+    let (member, _) = fixture.add_member("Member").await;
+    assert!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .put_authenticator(member.id, b"transfer-target-seed", 1)
+            .await
+            .expect("store the target Authenticator")
+    );
+    assert!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .confirm_authenticator(member.id, b"transfer-target-seed", 1, 2)
+            .await
+            .expect("confirm the target Authenticator")
+    );
+    let owner_local = fixture.local_account(space_id, owner.id).await;
+    let member_local = fixture.local_account(space_id, member.id).await;
+    let runtime = fixture
+        ._running
+        .hosting
+        .spaces
+        .lock()
+        .await
+        .get(&space_id)
+        .cloned()
+        .expect("the open default Space");
+    let server = Arc::clone(&runtime.server);
+    let command_id = Id::new();
+    let command = CommandCall::UserTransfer {
+        user: member_local.id,
+    };
+    let session = crate::identity::Session {
+        id: Id::new(),
+        kind: "test".to_owned(),
+        name: String::new(),
+        created_at: 0,
+        last_seen: 0,
+    };
+    crate::hosting::test_support::fail_next_directory_sync_for_test(space_id);
+    let failed = match crate::commands::execute(
+        &server.command_context(),
+        &owner_local,
+        &session,
+        command_id,
+        command.clone(),
+    )
+    .await
+    {
+        Ok(_) => panic!("the injected sync failure must refuse the transfer"),
+        Err(error) => error,
+    };
+    assert_eq!(failed.test_code(), neha::error::ErrorCode::Unavailable);
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .space(space_id)
+            .await
+            .expect("the cached Space")
+            .expect("the row")
+            .owner_account_id,
+        owner.id
+    );
+    let reset_path = format!("/api/host/admin/accounts/{}/reset-authenticator", member.id);
+    crate::hosting::test_support::fail_next_directory_sync_for_test(space_id);
+    let unavailable = fixture
+        .post(&reset_path, Some(&owner_cookie), json!({}))
+        .await;
+    assert_eq!(unavailable.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .has_authenticator(member.id)
+            .await
+            .expect("the Authenticator survives a failed reconciliation")
+    );
+    let refused = fixture
+        .post(&reset_path, Some(&owner_cookie), json!({}))
+        .await;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    assert!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .has_authenticator(member.id)
+            .await
+            .expect("the previous Owner cannot reset the new Owner's Authenticator")
+    );
+    drop(server);
+    drop(runtime);
+    drop(
+        fixture
+            ._running
+            .hosting
+            .spaces
+            .lock()
+            .await
+            .remove(&space_id),
+    );
+    fixture
+        ._running
+        .hosting
+        .opening
+        .lock()
+        .await
+        .remove(&space_id);
+
+    fixture
+        ._running
+        .hosting
+        .sync_space_id(space_id)
+        .await
+        .expect("offline reconciliation reads the committed Record");
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .space(space_id)
+            .await
+            .expect("the reconciled Space")
+            .expect("the row")
+            .owner_account_id,
+        member.id
+    );
+    assert!(
+        !fixture
+            ._running
+            .hosting
+            .store()
+            .account(owner.id)
+            .await
+            .expect("the previous Owner")
+            .expect("the Account")
+            .is_operator
+    );
+    assert!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .account(member.id)
+            .await
+            .expect("the new Owner")
+            .expect("the Account")
+            .is_operator
+    );
+
+    let runtime = fixture
+        ._running
+        .hosting
+        .open_runtime("default")
+        .await
+        .expect("reopen the default Space");
+    crate::commands::execute(
+        &runtime.server.command_context(),
+        &owner_local,
+        &session,
+        command_id,
+        command,
+    )
+    .await
+    .expect("replaying the recorded transfer is idempotent");
+    let operators = fixture
+        ._running
+        .hosting
+        .store()
+        .all_accounts()
+        .await
+        .expect("Accounts")
+        .into_iter()
+        .filter(|account| account.is_operator)
+        .map(|account| account.id)
+        .collect::<Vec<_>>();
+    assert_eq!(operators, [member.id]);
+}
+
+#[tokio::test]
+async fn paused_offline_refresh_cannot_overwrite_a_newer_transfer_or_restore_operator_access() {
+    let fixture = SingleFixture::start(crate::config::DeploymentMode::Local, false).await;
+    let owner_cookie = fixture.set_up(false).await;
+    let space_id = fixture.space_id().await;
+    let owner = fixture
+        ._running
+        .hosting
+        .store()
+        .all_accounts()
+        .await
+        .expect("Accounts")
+        .into_iter()
+        .find(|account| account.is_operator)
+        .expect("the Operator");
+    let (member, _) = fixture.add_member("Member").await;
+    let owner_local = fixture.local_account(space_id, owner.id).await;
+    let member_local = fixture.local_account(space_id, member.id).await;
+    let runtime = fixture
+        ._running
+        .hosting
+        .spaces
+        .lock()
+        .await
+        .get(&space_id)
+        .cloned()
+        .expect("the open default Space");
+    let server = Arc::clone(&runtime.server);
+    drop(runtime);
+    drop(
+        fixture
+            ._running
+            .hosting
+            .spaces
+            .lock()
+            .await
+            .remove(&space_id),
+    );
+    fixture
+        ._running
+        .hosting
+        .opening
+        .lock()
+        .await
+        .remove(&space_id);
+
+    let (reached, release) =
+        crate::hosting::test_support::pause_offline_directory_for_test(space_id);
+    let refreshing = Arc::clone(&fixture._running.hosting);
+    let refresh = tokio::spawn(async move { refreshing.sync_space_id(space_id).await });
+    tokio::time::timeout(Duration::from_secs(1), reached.notified())
+        .await
+        .expect("offline reconciliation reaches its ordered pause");
+
+    let command_id = Id::new();
+    let command = CommandCall::UserTransfer {
+        user: member_local.id,
+    };
+    let session = crate::identity::Session {
+        id: Id::new(),
+        kind: "test".to_owned(),
+        name: String::new(),
+        created_at: 0,
+        last_seen: 0,
+    };
+    let transferring = Arc::clone(&server);
+    let transfer = tokio::spawn(async move {
+        crate::commands::execute(
+            &transferring.command_context(),
+            &owner_local,
+            &session,
+            command_id,
+            command,
+        )
+        .await
+    });
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let transferred = server
+                .state
+                .read()
+                .expect("state")
+                .users
+                .get(&member_local.id)
+                .is_some_and(|user| user.role.owns());
+            if transferred {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the transfer commits while offline refresh is paused");
+    release.notify_one();
+    refresh
+        .await
+        .expect("offline refresh completes")
+        .expect("offline refresh reconciles the latest Record");
+    transfer
+        .await
+        .expect("transfer completes")
+        .expect("transfer synchronizes the latest Record");
+    drop(server);
+
+    let runtime = fixture
+        ._running
+        .hosting
+        .open_runtime("default")
+        .await
+        .expect("reopen the default Space");
+    let operators = fixture
+        ._running
+        .hosting
+        .store()
+        .all_accounts()
+        .await
+        .expect("Accounts")
+        .into_iter()
+        .filter(|account| account.is_operator)
+        .map(|account| account.id)
+        .collect::<Vec<_>>();
+    assert_eq!(operators, [member.id]);
+    let refused = fixture
+        .post(
+            &format!("/api/space/members/{}/reset-authenticator", member_local.id),
+            Some(&owner_cookie),
+            json!({}),
+        )
+        .await;
+    assert_eq!(
+        refused.status(),
+        StatusCode::FORBIDDEN,
+        "the previous Owner cannot reset another Account's Authenticator"
+    );
+    assert_eq!(
+        runtime.server.state.read().expect("state").users[&member_local.id].role,
+        neha::role::Role::Owner
+    );
+}
+
 #[tokio::test]
 async fn hosted_single_origin_setup_uses_email_and_the_same_shared_cookie() {
     let fixture = SingleFixture::start(crate::config::DeploymentMode::Standalone, true).await;

@@ -19,7 +19,7 @@ use super::{
     HostError, HostInvitation, HostSession, HostSpace, HostSpaceInvitation,
     HostSpaceInvitationSummary, HostSpaceMember, SCHEMA_VERSION, SessionRevocation,
     SpaceInvitationLookup, SpaceLeave, SpaceSession, normalize_invitation_label,
-    normalize_username,
+    normalize_username, space_invitation_token,
 };
 
 /// The SQLite Hosting backend.
@@ -1310,6 +1310,41 @@ impl SqliteHostStore {
             .transpose()
     }
 
+    /// Returns every live Subdomain credential with its Account and Host Session.
+    /// A root Session whose Space credential ended is deliberately absent.
+    pub async fn live_space_sessions(&self, space_id: Id) -> Result<Vec<(Id, Id)>, HostError> {
+        let (idle, aged) = liveness_cutoffs(Timestamp::now().as_microseconds());
+        let rows = sqlx::query(
+            "SELECT ss.account_id, ss.host_session_id FROM space_sessions ss \
+             JOIN sessions s ON s.id = ss.host_session_id AND s.account_id = ss.account_id \
+             JOIN accounts a ON a.id = s.account_id \
+             JOIN spaces sp ON sp.id = ss.space_id \
+             JOIN space_members m ON m.space_id = ss.space_id AND m.account_id = ss.account_id \
+             WHERE ss.space_id = ? AND m.left_at IS NULL AND sp.status = 'active' \
+               AND sp.deleted_at IS NULL AND s.last_seen > ? AND s.created_at > ? \
+               AND a.status = 'active'",
+        )
+        .bind(space_id.to_string())
+        .bind(idle)
+        .bind(aged)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                let account: String = row.try_get("account_id")?;
+                let session: String = row.try_get("host_session_id")?;
+                Ok((
+                    account
+                        .parse()
+                        .map_err(|_| HostError::Invalid("bad account id".to_owned()))?,
+                    session
+                        .parse()
+                        .map_err(|_| HostError::Invalid("bad session id".to_owned()))?,
+                ))
+            })
+            .collect()
+    }
+
     /// Returns whether one Account still has a current Membership row,
     /// including a frozen Account whose Membership is otherwise inactive.
     pub async fn space_member_present(
@@ -1910,15 +1945,25 @@ impl SqliteHostStore {
     }
 
     /// Replaces the host's cached role rows and Owner for one Space from the
-    /// Space Record. Only roles and the Owner change; an existing Membership
-    /// row keeps its joined time and left state.
+    /// Space Record. An existing Membership keeps its joined time and left
+    /// state. A single-Space Owner becomes the only Operator atomically.
     pub async fn apply_space_directory(
         &self,
         space_id: Id,
         owner: Id,
         roles: &[(Id, &str)],
+        operator_owner: Option<Id>,
     ) -> Result<(), HostError> {
         let mut transaction = self.pool.begin().await?;
+        if let Some(operator_owner) = operator_owner {
+            sqlx::query("UPDATE accounts SET is_operator = 0")
+                .execute(&mut *transaction)
+                .await?;
+            sqlx::query("UPDATE accounts SET is_operator = 1 WHERE id = ?")
+                .bind(operator_owner.to_string())
+                .execute(&mut *transaction)
+                .await?;
+        }
         sqlx::query("UPDATE spaces SET owner_account_id = ? WHERE id = ?")
             .bind(owner.to_string())
             .bind(space_id.to_string())
@@ -2047,46 +2092,115 @@ impl SqliteHostStore {
         ttl: Duration,
         label: Option<&str>,
     ) -> Result<(String, HostSpaceInvitation), HostError> {
+        let (token, invitation) = self
+            .create_space_invitation_impl(created_by, space_id, ttl, label, None)
+            .await?;
+        Ok((
+            token.ok_or(HostError::Invitation("the invitation was not created"))?,
+            invitation,
+        ))
+    }
+
+    /// Creates one invitation for an explicit request id. A replay returns the
+    /// stored row without its secret; without a request id every call is new.
+    pub async fn create_space_invitation_idempotent(
+        &self,
+        created_by: Id,
+        space_id: Id,
+        ttl: Duration,
+        label: Option<&str>,
+        requested_id: Option<Id>,
+        token_key: &[u8; 32],
+    ) -> Result<(Option<String>, HostSpaceInvitation), HostError> {
+        self.create_space_invitation_impl(
+            created_by,
+            space_id,
+            ttl,
+            label,
+            requested_id.map(|id| (id, token_key)),
+        )
+        .await
+    }
+
+    async fn create_space_invitation_impl(
+        &self,
+        created_by: Id,
+        space_id: Id,
+        ttl: Duration,
+        label: Option<&str>,
+        request: Option<(Id, &[u8; 32])>,
+    ) -> Result<(Option<String>, HostSpaceInvitation), HostError> {
         let label = normalize_invitation_label(label)?;
-        let token = random_token();
-        let token_hash = hash_token(&token);
-        let id = Id::new();
-        let created_at = Timestamp::now().as_microseconds();
-        let expires_at = created_at
+        let now = Timestamp::now().as_microseconds();
+        let mut transaction = self
+            .pool
+            .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
+            .await?;
+        let allowed: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM spaces s WHERE s.id = ? AND (s.owner_account_id = ? \
+             OR EXISTS (SELECT 1 FROM space_members m WHERE m.space_id = s.id \
+                   AND m.account_id = ? AND m.left_at IS NULL AND m.role IN ('owner', 'admin')))",
+        )
+        .bind(space_id.to_string())
+        .bind(created_by.to_string())
+        .bind(created_by.to_string())
+        .fetch_optional(&mut *transaction)
+        .await?;
+        if allowed.is_none() {
+            return Err(HostError::Invitation("the Space is no longer available"));
+        }
+        if let Some((requested_id, _)) = request {
+            let existing = sqlx::query(space_invitations_query("WHERE id = ?"))
+                .bind(requested_id.to_string())
+                .fetch_optional(&mut *transaction)
+                .await?;
+            if let Some(row) = existing {
+                let invitation = HostSpaceInvitation::from_row(&row)?;
+                if invitation.space_id != space_id
+                    || invitation.created_by != created_by
+                    || invitation.label != label
+                {
+                    return Err(HostError::Invitation(
+                        "the request_id was used for a different invitation",
+                    ));
+                }
+                transaction.commit().await?;
+                return Ok((None, invitation));
+            }
+        }
+        let (id, token) = match request {
+            Some((requested_id, token_key)) => {
+                let token = space_invitation_token(token_key, requested_id)?;
+                (requested_id, Some(token))
+            }
+            None => (Id::new(), Some(random_token())),
+        };
+        let token_hash = hash_token(token.as_deref().unwrap_or_default());
+        let expires_at = now
             .checked_add(i64::try_from(ttl.as_micros()).unwrap_or(i64::MAX))
             .ok_or_else(|| HostError::Invitation("the invitation lifetime is too long"))?;
-        let inserted = sqlx::query(
+        sqlx::query(
             "INSERT INTO space_invitations \
              (id, token_hash, space_id, created_by, created_at, expires_at, revoked_at, label) \
-             SELECT ?, ?, ?, ?, ?, ?, NULL, ? \
-             WHERE EXISTS (SELECT 1 FROM spaces s WHERE s.id = ? AND (s.owner_account_id = ? \
-                   OR EXISTS (SELECT 1 FROM space_members m WHERE m.space_id = s.id \
-                         AND m.account_id = ? AND m.left_at IS NULL \
-                         AND m.role IN ('owner', 'admin'))))",
+             VALUES (?, ?, ?, ?, ?, ?, NULL, ?)",
         )
         .bind(id.to_string())
         .bind(token_hash.as_slice())
         .bind(space_id.to_string())
         .bind(created_by.to_string())
-        .bind(created_at)
+        .bind(now)
         .bind(expires_at)
         .bind(label.as_deref())
-        .bind(space_id.to_string())
-        .bind(created_by.to_string())
-        .bind(created_by.to_string())
-        .execute(&self.pool)
+        .execute(&mut *transaction)
         .await?;
-        if inserted.rows_affected() == 0 {
-            return Err(HostError::Invitation("the Space is no longer available"));
-        }
-
+        transaction.commit().await?;
         Ok((
             token,
             HostSpaceInvitation {
                 id,
                 space_id,
                 created_by,
-                created_at,
+                created_at: now,
                 expires_at,
                 used_at: None,
                 used_by: None,
@@ -4267,6 +4381,9 @@ impl HostBackend for SqliteHostStore {
         Box::pin(self.session_active(session))
     }
 
+    fn live_space_sessions(&self, space_id: Id) -> BoxFuture<'_, Result<Vec<(Id, Id)>, HostError>> {
+        Box::pin(self.live_space_sessions(space_id))
+    }
     fn host_session_account(
         &self,
         space_id: Id,
@@ -4403,8 +4520,9 @@ impl HostBackend for SqliteHostStore {
         space_id: Id,
         owner: Id,
         roles: &'a [(Id, &'a str)],
+        operator_owner: Option<Id>,
     ) -> BoxFuture<'a, Result<(), HostError>> {
-        Box::pin(self.apply_space_directory(space_id, owner, roles))
+        Box::pin(self.apply_space_directory(space_id, owner, roles, operator_owner))
     }
     fn space_role(
         &self,
@@ -4438,6 +4556,24 @@ impl HostBackend for SqliteHostStore {
         label: Option<&'a str>,
     ) -> BoxFuture<'a, Result<(String, HostSpaceInvitation), HostError>> {
         Box::pin(self.create_space_invitation(created_by, space_id, ttl, label))
+    }
+    fn create_space_invitation_idempotent<'a>(
+        &'a self,
+        created_by: Id,
+        space_id: Id,
+        ttl: Duration,
+        label: Option<&'a str>,
+        requested_id: Option<Id>,
+        token_key: &'a [u8; 32],
+    ) -> BoxFuture<'a, Result<(Option<String>, HostSpaceInvitation), HostError>> {
+        Box::pin(self.create_space_invitation_idempotent(
+            created_by,
+            space_id,
+            ttl,
+            label,
+            requested_id,
+            token_key,
+        ))
     }
     fn list_space_invitations(
         &self,

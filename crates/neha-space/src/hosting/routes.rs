@@ -706,13 +706,15 @@ struct VerifySpaceInvitationRequest {
 #[derive(Deserialize)]
 struct RegisterSpaceInvitationRequest {
     token: String,
-    email: String,
-    display_name: String,
+    email: Option<String>,
+    display_name: Option<String>,
     password: String,
     #[serde(default)]
     code: Option<String>,
     #[serde(default)]
     local_name: Option<String>,
+    #[serde(default)]
+    username: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1136,10 +1138,35 @@ async fn reset_authenticator(
     AxumPath(id): AxumPath<String>,
 ) -> Result<StatusCode, HostApiError> {
     require_admin_origin(&headers, &hosting)?;
+    if hosting.single_origin() {
+        let space_id = hosting
+            .default_space_id()
+            .await?
+            .ok_or(HostApiError::not_found("no such Space"))?;
+        // The Record owns the single-Space Owner. Never authorize a reset
+        // from a cached Operator grant that a failed transfer left behind.
+        hosting.sync_space_id(space_id).await.map_err(|error| {
+            tracing::warn!(
+                target: "neha::hosting",
+                event = "hosting.reset_authenticator.sync_failed",
+                error = %error,
+                "an Authenticator reset was refused before directory authorization"
+            );
+            HostApiError::service_unavailable("the Space directory is unavailable; try again")
+        })?;
+    }
+    let account = hosting
+        .store()
+        .account(authed.account.id)
+        .await?
+        .filter(|account| account.status == "active")
+        .ok_or(HostApiError::unauthorized(
+            "sign in to the deployment first",
+        ))?;
     let id: Id = id
         .parse()
         .map_err(|_| HostApiError::not_found("no such Account"))?;
-    hosting.reset_authenticator(&authed.account, id).await?;
+    hosting.reset_authenticator(&account, id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1911,14 +1938,28 @@ async fn register_space_invitation(
     Json(request): Json<RegisterSpaceInvitationRequest>,
 ) -> Result<Response, HostApiError> {
     require_origin(&headers, &hosting)?;
+    let (display_name, local_name) = if hosting.policy.security.require_email {
+        (
+            request.display_name.clone().unwrap_or_default(),
+            request.local_name.clone(),
+        )
+    } else {
+        let local_name = request.username.clone().or(request.local_name.clone());
+        let display_name = request
+            .display_name
+            .clone()
+            .or_else(|| local_name.clone())
+            .unwrap_or_default();
+        (display_name, local_name)
+    };
     let registration = hosting
         .register_space_invitation(
             &request.token,
-            &request.email,
-            &request.display_name,
+            request.email.as_deref(),
+            &display_name,
             &request.password,
             request.code.as_deref(),
-            request.local_name.as_deref(),
+            local_name.as_deref(),
         )
         .await?;
     match registration {

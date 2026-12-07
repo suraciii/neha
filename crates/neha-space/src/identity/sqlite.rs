@@ -573,6 +573,9 @@ impl IdentityBackend for SqliteIdentity {
     fn forget_account(&self, account: Id) -> BoxFuture<'_, Result<(), IdentityError>> {
         Box::pin(self.forget_account(account))
     }
+    fn forget_delegated_account(&self, account: Id) -> BoxFuture<'_, Result<(), IdentityError>> {
+        Box::pin(self.forget_delegated_account(account))
+    }
     fn set_role(&self, account: Id, role: Role) -> BoxFuture<'_, Result<bool, IdentityError>> {
         Box::pin(self.set_role(account, role))
     }
@@ -743,24 +746,6 @@ impl IdentityBackend for SqliteIdentity {
         role: Role,
     ) -> BoxFuture<'a, Result<Account, IdentityError>> {
         Box::pin(self.create_delegated_account(issuer, subject, display_name, role))
-    }
-    fn ensure_delegated_session<'a>(
-        &'a self,
-        account: Id,
-        session: Id,
-        token: &'a str,
-        client: SessionClient,
-    ) -> BoxFuture<'a, Result<(), IdentityError>> {
-        Box::pin(self.ensure_delegated_session(account, session, token, client))
-    }
-    fn forget_session(&self, session: Id) -> BoxFuture<'_, Result<(), IdentityError>> {
-        Box::pin(self.forget_session(session))
-    }
-    fn end_sessions_for_account(
-        &self,
-        account: Id,
-    ) -> BoxFuture<'_, Result<Vec<Id>, IdentityError>> {
-        Box::pin(self.end_sessions_for_account(account))
     }
     fn delegated_account_ids(&self) -> BoxFuture<'_, Result<Vec<Id>, IdentityError>> {
         Box::pin(self.delegated_account_ids())

@@ -41,6 +41,8 @@ pub(super) enum ControlRequest {
         session_id: Id,
         stop_work: bool,
     },
+    /// Refetch invitation metadata in an already-open remote Space.
+    InvitationRefresh { space_id: Id },
 }
 
 impl ControlRequest {
@@ -50,7 +52,8 @@ impl ControlRequest {
             | Self::Delete { space_id, .. }
             | Self::MemberCleanup { space_id, .. }
             | Self::AccountFreeze { space_id, .. }
-            | Self::SessionRevoke { space_id, .. } => space_id,
+            | Self::SessionRevoke { space_id, .. }
+            | Self::InvitationRefresh { space_id } => space_id,
         }
     }
 
@@ -61,6 +64,7 @@ impl ControlRequest {
             Self::MemberCleanup { .. } => "member-cleanup",
             Self::AccountFreeze { .. } => "account-freeze",
             Self::SessionRevoke { .. } => "session-revoke",
+            Self::InvitationRefresh { .. } => "invitation-refresh",
         }
     }
 
@@ -83,6 +87,7 @@ impl ControlRequest {
                 "session_id": session_id,
                 "stop_work": stop_work,
             }),
+            Self::InvitationRefresh { .. } => json!({}),
         }
     }
 
@@ -483,6 +488,12 @@ impl Hosting {
                 }
                 Ok(StatusCode::NO_CONTENT)
             }
+            ControlRequest::InvitationRefresh { .. } => {
+                let runtime = self.local_runtime(space_id).await?;
+                self.refresh_invitations_on_open(space_id, &runtime.server)
+                    .await;
+                Ok(StatusCode::NO_CONTENT)
+            }
         }
     }
 
@@ -778,6 +789,7 @@ impl Hosting {
                     stop_work: body.stop_work,
                 }
             }
+            "invitation-refresh" => ControlRequest::InvitationRefresh { space_id },
             _ => return StatusCode::NOT_FOUND.into_response(),
         };
         match self.internal_control(control).await {

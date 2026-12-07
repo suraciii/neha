@@ -167,6 +167,11 @@ impl Hosting {
             if target_id == space.owner_account_id {
                 return Err(HostingError::Forbidden("the Space Owner cannot be removed"));
             }
+            if self.store.space_role(id, caller).await?.as_deref() == Some("admin")
+                && self.store.space_role(id, target_id).await?.as_deref() != Some("member")
+            {
+                return Err(HostingError::Forbidden("an Admin removes only a Member"));
+            }
             if !self.store.space_member_present(id, target_id).await? {
                 return Err(HostingError::NotFound("no such Member"));
             }

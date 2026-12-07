@@ -10,9 +10,7 @@ use neha::time::Timestamp;
 use sqlx::Row;
 
 use super::account::validate_display_name;
-use super::{
-    Account, IdentityError, PostgresIdentity, SessionClient, digest, finish_transaction, now,
-};
+use super::{Account, IdentityError, PostgresIdentity, finish_transaction};
 
 impl PostgresIdentity {
     /// Returns the local Membership one delegated Account subject belongs to.
@@ -133,87 +131,6 @@ impl PostgresIdentity {
         finish_transaction(transaction, result).await
     }
 
-    /// Stores the local session a host handoff or a resolved token signs in.
-    ///
-    /// The session's identifier is the host session's, so the Space checks one
-    /// identifier against both tables. The token itself is stored only as its
-    /// digest.
-    pub async fn ensure_delegated_session(
-        &self,
-        account: Id,
-        session: Id,
-        token: &str,
-        client: SessionClient,
-    ) -> Result<(), IdentityError> {
-        let token_hash = digest(token);
-        let now = now();
-        self.execute_write(
-            space_query(
-                self.space_id,
-                "INSERT INTO sessions \
-                 (id, token_hash, account_id, kind, name, created_at, last_seen) \
-                 VALUES (?, ?, ?, ?, ?, ?, ?) \
-                 ON CONFLICT(space_id, id) DO UPDATE SET \
-                     token_hash = excluded.token_hash, \
-                     account_id = excluded.account_id, \
-                     kind = excluded.kind, \
-                     name = excluded.name, \
-                     last_seen = excluded.last_seen",
-            )
-            .bind(session.to_string())
-            .bind(token_hash.as_slice())
-            .bind(account.to_string())
-            .bind(&client.kind)
-            .bind(&client.name)
-            .bind(now)
-            .bind(now),
-        )
-        .await?;
-
-        Ok(())
-    }
-
-    /// Ends one local session by identifier, without checking its account.
-    ///
-    /// A delegated Space calls this after the hosting layer says the host
-    /// session is gone; the row is only a projection of that authority.
-    pub async fn forget_session(&self, session: Id) -> Result<(), IdentityError> {
-        self.execute_write(
-            space_query(self.space_id, "DELETE FROM sessions WHERE id = ?")
-                .bind(session.to_string()),
-        )
-        .await?;
-
-        Ok(())
-    }
-
-    /// Ends every local session of one Account without requiring a live
-    /// caller. The hosting layer uses this after it has authoritatively
-    /// removed the Account from one Space.
-    pub async fn end_sessions_for_account(&self, account: Id) -> Result<Vec<Id>, IdentityError> {
-        let (_identity_permit, mut transaction) = self.begin_permitted().await?;
-        let result = async {
-            let rows = space_query_scalar::<String>(
-                self.space_id,
-                "SELECT id FROM sessions WHERE account_id = ?",
-            )
-            .bind(account.to_string())
-            .fetch_all(&mut *transaction)
-            .await?;
-            let mut sessions = Vec::with_capacity(rows.len());
-            for id in rows {
-                sessions.push(id.parse().map_err(|_| IdentityError::Corrupt)?);
-            }
-            space_query(self.space_id, "DELETE FROM sessions WHERE account_id = ?")
-                .bind(account.to_string())
-                .execute(&mut *transaction)
-                .await?;
-            Ok(sessions)
-        }
-        .await;
-        finish_transaction(transaction, result).await
-    }
-
     /// Returns the account identifiers that hold a delegated identity.
     pub async fn delegated_account_ids(&self) -> Result<Vec<Id>, IdentityError> {
         let rows = space_query_scalar::<String>(
@@ -225,6 +142,38 @@ impl PostgresIdentity {
         rows.into_iter()
             .map(|id| id.parse().map_err(|_| IdentityError::Corrupt))
             .collect()
+    }
+
+    /// Drops an unrecorded delegated Membership without touching Space Sessions.
+    pub async fn forget_delegated_account(&self, account: Id) -> Result<(), IdentityError> {
+        let (_identity_permit, mut transaction) = self.begin_permitted().await?;
+        let result = async {
+            space_query(
+                self.space_id,
+                "DELETE FROM authenticators WHERE account_id = ?",
+            )
+            .bind(account.to_string())
+            .execute(&mut *transaction)
+            .await?;
+            space_query(self.space_id, "DELETE FROM passkeys WHERE account_id = ?")
+                .bind(account.to_string())
+                .execute(&mut *transaction)
+                .await?;
+            space_query(
+                self.space_id,
+                "DELETE FROM account_identities WHERE account_id = ?",
+            )
+            .bind(account.to_string())
+            .execute(&mut *transaction)
+            .await?;
+            space_query(self.space_id, "DELETE FROM accounts WHERE id = ?")
+                .bind(account.to_string())
+                .execute(&mut *transaction)
+                .await?;
+            Ok(())
+        }
+        .await;
+        finish_transaction(transaction, result).await
     }
 
     /// Returns the delegated subject bound to one local Membership.

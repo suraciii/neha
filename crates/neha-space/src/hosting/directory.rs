@@ -1,0 +1,586 @@
+//! The Hosting implementation of Space-scoped Settings directory operations.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use neha::id::Id;
+use neha::record::{Author, EventDraft, EventKind};
+
+use crate::commands::plane::DepartureImpact;
+use crate::identity::Account;
+use crate::server::{
+    BoxFuture, SpaceDirectory, SpaceDirectoryError, SpaceDirectoryInvitation,
+    SpaceDirectoryInvitationCreated, SpaceDirectoryMember,
+};
+
+use super::{HostAccount, HostSpace, HostSpaceInvitationSummary, Hosting, HostingError};
+
+/// Owns the Hosting handle behind a Space's scoped directory seam.
+pub(super) struct HostingDirectory(Arc<Hosting>);
+
+impl std::ops::Deref for HostingDirectory {
+    type Target = Hosting;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl Hosting {
+    /// Returns this deployment's Space-scoped Settings directory seam.
+    pub(super) fn directory(self: &Arc<Self>) -> Arc<dyn SpaceDirectory> {
+        Arc::new(HostingDirectory(Arc::clone(self)))
+    }
+
+    /// Resolves a live Space Session to its caller and checks that it still
+    /// belongs to this active Space.
+    async fn directory_caller(
+        &self,
+        space_id: &str,
+        caller_session: Id,
+    ) -> Result<(HostSpace, HostAccount), SpaceDirectoryError> {
+        let space_id = parse_space(space_id)?;
+        let _space = self
+            .store
+            .space(space_id)
+            .await
+            .map_err(directory_error)?
+            .filter(|space| space.status == "active" && space.deleted_at.is_none())
+            .ok_or_else(|| SpaceDirectoryError::not_found("no such Space"))?;
+        // Cached roles are only an index. Reconcile before authorizing any
+        // Settings action so a demotion whose first sync failed cannot leave an
+        // Admin usable until an unrelated Host read happens.
+        self.sync_space_id(space_id).await.map_err(|error| {
+            tracing::warn!(
+                target: "neha::hosting",
+                event = "hosting.space.settings_sync_failed",
+                space = %space_id,
+                error = %error,
+                "a Settings request was refused before directory authorization"
+            );
+            SpaceDirectoryError::unavailable(
+                "the Space directory is unavailable; retry the request",
+            )
+        })?;
+        let space = self
+            .store
+            .space(space_id)
+            .await
+            .map_err(directory_error)?
+            .filter(|space| space.status == "active" && space.deleted_at.is_none())
+            .ok_or_else(|| SpaceDirectoryError::not_found("no such Space"))?;
+        let account_id = if self.single_origin() {
+            self.store
+                .host_session_account(space_id, caller_session)
+                .await
+        } else {
+            self.store
+                .space_session_account(space_id, caller_session)
+                .await
+        }
+        .map_err(directory_error)?
+        .ok_or_else(|| SpaceDirectoryError::not_found("no such Member"))?;
+        let account = self
+            .store
+            .account(account_id)
+            .await
+            .map_err(directory_error)?
+            .filter(|account| account.status == "active")
+            .ok_or_else(|| SpaceDirectoryError::not_found("no such Member"))?;
+        if self
+            .store
+            .space_membership(space_id, account.id)
+            .await
+            .map_err(directory_error)?
+            .is_none()
+        {
+            return Err(SpaceDirectoryError::not_found("no such Member"));
+        }
+        Ok((space, account))
+    }
+
+    /// Translates one local User id to a Host Account in this Space only.
+    async fn directory_target(
+        &self,
+        space_id: Id,
+        local_user_id: Id,
+    ) -> Result<Id, SpaceDirectoryError> {
+        for (member, local) in self.directory_mappings(space_id).await? {
+            if local.id == local_user_id {
+                return Ok(member.account_id);
+            }
+        }
+        Err(SpaceDirectoryError::not_found("no such Member"))
+    }
+
+    /// Returns joined Host Members with their Space-local Account ids. Host
+    /// Accounts without a local Membership are deliberately absent.
+    async fn directory_mappings(
+        &self,
+        space_id: Id,
+    ) -> Result<Vec<(super::HostSpaceMember, Account)>, SpaceDirectoryError> {
+        let members = self
+            .store
+            .space_members(space_id)
+            .await
+            .map_err(directory_error)?;
+        let mut mapped = Vec::with_capacity(members.len());
+        for member in members {
+            if let Some(local) = self
+                .directory_local_account(space_id, member.account_id)
+                .await?
+            {
+                mapped.push((member, local));
+            }
+        }
+        Ok(mapped)
+    }
+
+    /// Reads the existing `account_identities` mapping without deriving ids.
+    async fn directory_local_account(
+        &self,
+        space_id: Id,
+        account_id: Id,
+    ) -> Result<Option<Account>, SpaceDirectoryError> {
+        let runtime = self.spaces.lock().await.get(&space_id).cloned();
+        let Some(runtime) = runtime else {
+            return Err(SpaceDirectoryError::unavailable(
+                "the Space directory is unavailable; try again",
+            ));
+        };
+        runtime
+            .server
+            .identity
+            .delegated_account(
+                crate::server::DELEGATED_ISSUER,
+                &self.subject(space_id, account_id),
+            )
+            .await
+            .map_err(directory_error)
+    }
+
+    /// Marks that connected clients need an authoritative invitation refresh.
+    fn mark_invitation_refresh(&self, space_id: Id) {
+        if let Ok(mut pending) = self.invitation_refreshes.lock() {
+            pending.insert(space_id);
+        }
+    }
+
+    /// Appends the secret-free change Event after the Control Plane commits.
+    /// A lost append changes no invitation and the next runtime open converges
+    /// the view, so it does not turn a committed create into a retry that would
+    /// make a second invitation.
+    pub(super) async fn record_invitation_changed(&self, space_id: Id, caller: Id, command: &str) {
+        let Some(runtime) = self.spaces.lock().await.get(&space_id).cloned() else {
+            self.mark_invitation_refresh(space_id);
+            if self.proxy.deployment().is_cluster() {
+                // The state is already committed. A remote Owner receives a
+                // secret-free refresh through the same retryable control path
+                // as Session and Membership notifications.
+                let _ = self
+                    .deliver_control(super::control::ControlRequest::InvitationRefresh { space_id })
+                    .await;
+            }
+            return;
+        };
+        let Ok(Some(local)) = self.directory_local_account(space_id, caller).await else {
+            self.mark_invitation_refresh(space_id);
+            return;
+        };
+        let appended = runtime
+            .server
+            .store
+            .append(crate::store::AppendRequest::new(
+                Id::new(),
+                command.to_owned(),
+                vec![EventDraft::new(
+                    EventKind::InvitationChanged,
+                    Author::User(local.id),
+                    serde_json::json!({}),
+                )],
+            ))
+            .await;
+        match appended {
+            Ok(appended) => runtime.server.publish(&appended.events),
+            Err(error) => {
+                self.mark_invitation_refresh(space_id);
+                tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.space.invitation_event_pending",
+                    space = %space_id,
+                    error = %error,
+                    "the invitation committed; its Record notification will converge"
+                )
+            }
+        }
+    }
+
+    /// Emits an idempotent refetch notice whenever a Space runtime opens.
+    /// The Event names no invitation, so repeating it after a lost append is
+    /// harmless; Members and Invitations GETs always read the Control Plane.
+    pub(super) async fn refresh_invitations_on_open(
+        &self,
+        space_id: Id,
+        server: &Arc<crate::server::SpaceServer>,
+    ) {
+        if let Ok(mut pending) = self.invitation_refreshes.lock() {
+            pending.remove(&space_id);
+        }
+        let Ok(Some(owner)) = server.identity.owner_account().await else {
+            self.mark_invitation_refresh(space_id);
+            return;
+        };
+        let appended = server
+            .store
+            .append(crate::store::AppendRequest::new(
+                Id::new(),
+                format!("space-invitation-refresh:{}", Id::new()),
+                vec![EventDraft::new(
+                    EventKind::InvitationChanged,
+                    Author::User(owner.id),
+                    serde_json::json!({}),
+                )],
+            ))
+            .await;
+        match appended {
+            Ok(appended) => server.publish(&appended.events),
+            Err(error) => {
+                self.mark_invitation_refresh(space_id);
+                tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.space.invitation_refresh_pending",
+                    space = %space_id,
+                    error = %error,
+                    "the runtime opened; its invitation refresh will retry on the next open"
+                );
+            }
+        }
+    }
+}
+
+impl SpaceDirectory for HostingDirectory {
+    fn space_members<'a>(
+        &'a self,
+        space_id: &'a str,
+        caller_session: Id,
+    ) -> BoxFuture<'a, Result<Vec<SpaceDirectoryMember>, SpaceDirectoryError>> {
+        Box::pin(async move {
+            let (space, caller) = self.directory_caller(space_id, caller_session).await?;
+            // The caller must still belong after reconciliation.
+            if self
+                .store
+                .space_membership(space.id, caller.id)
+                .await
+                .map_err(directory_error)?
+                .is_none()
+            {
+                return Err(SpaceDirectoryError::not_found("no such Member"));
+            }
+            let confirmed = self
+                .store
+                .confirmed_authenticators()
+                .await
+                .map_err(directory_error)?;
+            let operators = self
+                .store
+                .all_accounts()
+                .await
+                .map_err(directory_error)?
+                .into_iter()
+                .filter(|account| account.is_operator)
+                .map(|account| account.id)
+                .collect::<HashSet<_>>();
+            Ok(self
+                .directory_mappings(space.id)
+                .await?
+                .into_iter()
+                .map(|(member, local)| SpaceDirectoryMember {
+                    local_user_id: local.id,
+                    account_id: member.account_id,
+                    display_name: local.display_name,
+                    email: member.email,
+                    username: member.username,
+                    is_owner: member.role == "owner",
+                    is_operator: operators.contains(&member.account_id),
+                    has_authenticator: confirmed.contains(&member.account_id),
+                    role: member.role,
+                    joined_at: member.joined_at,
+                })
+                .collect())
+        })
+    }
+
+    fn remove_impact<'a>(
+        &'a self,
+        space_id: &'a str,
+        caller_session: Id,
+        local_user_id: Id,
+    ) -> BoxFuture<'a, Result<DepartureImpact, SpaceDirectoryError>> {
+        Box::pin(async move {
+            let (space, caller) = self.directory_caller(space_id, caller_session).await?;
+            let target = self.directory_target(space.id, local_user_id).await?;
+            Hosting::remove_impact(&self.0, &caller, space.id, target)
+                .await
+                .map_err(directory_error)
+        })
+    }
+
+    fn remove_member<'a>(
+        &'a self,
+        space_id: &'a str,
+        caller_session: Id,
+        local_user_id: Id,
+    ) -> BoxFuture<'a, Result<(), SpaceDirectoryError>> {
+        Box::pin(async move {
+            let (space, caller) = self.directory_caller(space_id, caller_session).await?;
+            let target = self.directory_target(space.id, local_user_id).await?;
+            Hosting::remove_space_member(&self.0, &caller, space.id, target)
+                .await
+                .map_err(directory_error)
+        })
+    }
+
+    fn leave_impact<'a>(
+        &'a self,
+        space_id: &'a str,
+        caller_session: Id,
+    ) -> BoxFuture<'a, Result<DepartureImpact, SpaceDirectoryError>> {
+        Box::pin(async move {
+            let (space, caller) = self.directory_caller(space_id, caller_session).await?;
+            Hosting::leave_impact(&self.0, &caller, space.id)
+                .await
+                .map_err(directory_error)
+        })
+    }
+
+    fn leave_space<'a>(
+        &'a self,
+        space_id: &'a str,
+        caller_session: Id,
+    ) -> BoxFuture<'a, Result<(), SpaceDirectoryError>> {
+        Box::pin(async move {
+            let (space, caller) = self.directory_caller(space_id, caller_session).await?;
+            Hosting::leave_space(&self.0, &caller, space.id)
+                .await
+                .map_err(directory_error)
+        })
+    }
+
+    fn reset_authenticator<'a>(
+        &'a self,
+        space_id: &'a str,
+        caller_session: Id,
+        local_user_id: Id,
+    ) -> BoxFuture<'a, Result<(), SpaceDirectoryError>> {
+        Box::pin(async move {
+            let (space, caller) = self.directory_caller(space_id, caller_session).await?;
+            if !caller.is_operator {
+                return Err(SpaceDirectoryError::forbidden(
+                    "only an Operator can reset an Authenticator",
+                ));
+            }
+            let target = self.directory_target(space.id, local_user_id).await?;
+            if caller.id == target {
+                return Err(SpaceDirectoryError::invalid(
+                    "an Operator cannot reset their own Authenticator",
+                ));
+            }
+            Hosting::reset_authenticator(&self.0, &caller, target)
+                .await
+                .map_err(directory_error)
+        })
+    }
+
+    fn invitations<'a>(
+        &'a self,
+        space_id: &'a str,
+        caller_session: Id,
+    ) -> BoxFuture<'a, Result<Vec<SpaceDirectoryInvitation>, SpaceDirectoryError>> {
+        Box::pin(async move {
+            let (space, caller) = self.directory_caller(space_id, caller_session).await?;
+            Ok(self
+                .list_space_invitations(&caller, space.id)
+                .await
+                .map_err(directory_error)?
+                .into_iter()
+                .map(invitation_summary)
+                .collect())
+        })
+    }
+
+    fn create_invitation<'a>(
+        &'a self,
+        space_id: &'a str,
+        caller_session: Id,
+        label: Option<&'a str>,
+        request_id: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<SpaceDirectoryInvitationCreated, SpaceDirectoryError>> {
+        Box::pin(async move {
+            let (space, caller) = self.directory_caller(space_id, caller_session).await?;
+            let (url, invitation) = self
+                .create_space_invitation_idempotent(&caller, space.id, label, request_id)
+                .await
+                .map_err(directory_error)?;
+            let status = match invitation.status(neha::time::Timestamp::now().as_microseconds()) {
+                super::SpaceInvitationStatus::Pending => "pending",
+                super::SpaceInvitationStatus::Used => "used",
+                super::SpaceInvitationStatus::Expired => "expired",
+                super::SpaceInvitationStatus::Revoked => "revoked",
+            };
+            Ok(SpaceDirectoryInvitationCreated {
+                url,
+                invitation: SpaceDirectoryInvitation {
+                    id: invitation.id,
+                    created_at: invitation.created_at,
+                    expires_at: invitation.expires_at,
+                    status: status.to_owned(),
+                    label: invitation.label,
+                },
+            })
+        })
+    }
+
+    fn revoke_invitation<'a>(
+        &'a self,
+        space_id: &'a str,
+        caller_session: Id,
+        invitation_id: Id,
+    ) -> BoxFuture<'a, Result<(), SpaceDirectoryError>> {
+        Box::pin(async move {
+            let (space, caller) = self.directory_caller(space_id, caller_session).await?;
+            match self
+                .revoke_space_invitation(&caller, space.id, invitation_id)
+                .await
+            {
+                Ok(()) => Ok(()),
+                Err(HostingError::Host(super::HostError::InvitationNotPending)) => {
+                    let revoked = self
+                        .store
+                        .list_space_invitations(space.id)
+                        .await
+                        .map_err(directory_error)?
+                        .into_iter()
+                        .any(|invitation| {
+                            invitation.id == invitation_id
+                                && matches!(
+                                    invitation.status,
+                                    super::SpaceInvitationStatus::Revoked
+                                )
+                        });
+                    if !revoked {
+                        return Err(SpaceDirectoryError::new(
+                            axum::http::StatusCode::CONFLICT,
+                            "invitation_not_pending",
+                            "the invitation is no longer pending",
+                        ));
+                    }
+                    self.record_invitation_changed(
+                        space.id,
+                        caller.id,
+                        &format!("space-invitation-revoke:{invitation_id}"),
+                    )
+                    .await;
+                    Ok(())
+                }
+                Err(error) => Err(directory_error(error)),
+            }
+        })
+    }
+
+    fn sync_record_directory<'a>(
+        &'a self,
+        space_id: &'a str,
+    ) -> BoxFuture<'a, Result<(), SpaceDirectoryError>> {
+        Box::pin(async move {
+            let space_id = parse_space(space_id)?;
+            self.sync_space_id(space_id).await.map_err(|error| {
+                tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.space.directory_sync_failed",
+                    space = %space_id,
+                    error = %error,
+                    "the Record committed; its directory sync can be retried"
+                );
+                SpaceDirectoryError::unavailable(
+                    "the Space directory sync failed; retry the command",
+                )
+            })
+        })
+    }
+}
+
+fn parse_space(space_id: &str) -> Result<Id, SpaceDirectoryError> {
+    space_id
+        .parse()
+        .map_err(|_| SpaceDirectoryError::not_found("no such Space"))
+}
+
+fn invitation_summary(invitation: HostSpaceInvitationSummary) -> SpaceDirectoryInvitation {
+    SpaceDirectoryInvitation {
+        id: invitation.id,
+        created_at: invitation.created_at,
+        expires_at: invitation.expires_at,
+        status: match invitation.status {
+            super::SpaceInvitationStatus::Pending => "pending",
+            super::SpaceInvitationStatus::Used => "used",
+            super::SpaceInvitationStatus::Expired => "expired",
+            super::SpaceInvitationStatus::Revoked => "revoked",
+        }
+        .to_owned(),
+        label: invitation.label,
+    }
+}
+
+fn directory_error(error: impl Into<HostingError>) -> SpaceDirectoryError {
+    let error = error.into();
+    match error {
+        HostingError::NotFound(message) => SpaceDirectoryError::not_found(message),
+        HostingError::Forbidden(message) => SpaceDirectoryError::forbidden(message),
+        HostingError::Host(super::HostError::SpaceOwnerCannotLeave) => {
+            SpaceDirectoryError::forbidden("the Space Owner cannot leave")
+        }
+        HostingError::Host(super::HostError::InvitationNotPending) => SpaceDirectoryError::new(
+            axum::http::StatusCode::CONFLICT,
+            "invitation_not_pending",
+            "the invitation is no longer pending",
+        ),
+        HostingError::Host(super::HostError::Invitation(message)) => {
+            SpaceDirectoryError::invalid(message)
+        }
+        HostingError::Host(super::HostError::Invalid(message)) => {
+            SpaceDirectoryError::invalid(message)
+        }
+        HostingError::CleanupPending => {
+            SpaceDirectoryError::cleanup_pending("你已离开，清理将在后台完成")
+        }
+        HostingError::MemberRemovalCleanupPending => {
+            SpaceDirectoryError::cleanup_pending("成员已移除，清理将在后台完成")
+        }
+        HostingError::DirectoryUnavailable => {
+            SpaceDirectoryError::unavailable("the Space directory is unavailable; try again")
+        }
+        HostingError::Unavailable(ref message) => {
+            tracing::warn!(
+                target: "neha::hosting",
+                event = "hosting.space.directory_unavailable",
+                error = %message,
+                "a Space Settings dependency is unavailable"
+            );
+            SpaceDirectoryError::unavailable("the Space directory is unavailable; try again")
+        }
+        HostingError::Message(message) => SpaceDirectoryError::invalid(message),
+        other => {
+            tracing::warn!(
+                target: "neha::hosting",
+                event = "hosting.space.directory_failed",
+                error = %other,
+                "a Space Settings directory request failed"
+            );
+            SpaceDirectoryError::new(
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                "internal",
+                "the deployment hit an internal error",
+            )
+        }
+    }
+}

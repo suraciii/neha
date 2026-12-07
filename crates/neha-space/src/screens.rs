@@ -37,6 +37,11 @@ use serde::Deserialize;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::sync::mpsc;
 
+#[cfg(any(test, feature = "test-support"))]
+type ReleasePause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+#[cfg(any(test, feature = "test-support"))]
+static ACCOUNT_RELEASE_PAUSES: Mutex<Option<HashMap<Id, ReleasePause>>> = Mutex::new(None);
+
 /// The shortest interval between two pointer moves the Space forwards.
 ///
 /// A desktop does not need pointer motion faster than a screen can show it;
@@ -313,6 +318,82 @@ impl Screens {
             .unwrap_or_default()
     }
 
+    /// Cancels every screen reader belonging to one Account, then settles any
+    /// held or reconnect-grace control through the recorded release path.
+    ///
+    /// Readers stop immediately. A failed release leaves the lease in place for
+    /// an idempotent cleanup retry instead of stranding a Run waiting on it.
+    pub(crate) async fn close_account(
+        &self,
+        server: &Arc<crate::server::SpaceServer>,
+        account: Id,
+    ) -> Result<usize, crate::store::StoreError> {
+        let (sessions, mut controls) = {
+            let Ok(inner) = self.inner.lock() else {
+                return Ok(0);
+            };
+            let sessions = inner
+                .sessions
+                .iter()
+                .filter(|(_, entry)| entry.account == account)
+                .map(|(session, _)| session.clone())
+                .collect::<Vec<_>>();
+            let controls = inner
+                .controls
+                .iter()
+                .filter(|(_, control)| control.account == account)
+                .map(|(&(computer, bot), _)| (computer, bot))
+                .collect::<Vec<_>>();
+            (sessions, controls)
+        };
+        let cancelled = sessions.len();
+        if let Ok(mut inner) = self.inner.lock() {
+            for session in sessions {
+                if let Some(entry) = inner.sessions.remove(&session) {
+                    let _ = entry.cancel.send(true);
+                    let _ = entry.to_viewer.try_send(ScreenEvent::Stopped);
+                }
+            }
+        }
+        controls.sort_unstable();
+        controls.dedup();
+        for (computer, bot) in controls {
+            let ordering = self.lock_control(computer, bot).await;
+            let Some(change) = self.release_held_intent(computer, bot, account) else {
+                continue;
+            };
+            #[cfg(any(test, feature = "test-support"))]
+            pause_account_release(account).await;
+            let settled = control::control_resume_drafts(&server.state, computer, bot);
+            let resumed = control::record_control_change(server, &change, settled).await?;
+            self.release_held(computer, bot, account);
+            control::notify_control_change(&server.links, &server.state, &change);
+            drop(ordering);
+            for bot in resumed {
+                server.runs.enqueue_deps(&server.run_deps(), bot);
+            }
+        }
+        Ok(cancelled)
+    }
+
+    /// Pauses one Account's recorded screen-control release for tests.
+    #[cfg(any(test, feature = "test-support"))]
+    #[allow(dead_code)]
+    pub(crate) fn pause_account_release_for_test(
+        account: Id,
+    ) -> (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>) {
+        let pause = (
+            Arc::new(tokio::sync::Notify::new()),
+            Arc::new(tokio::sync::Notify::new()),
+        );
+        if let Ok(mut pauses) = ACCOUNT_RELEASE_PAUSES.lock() {
+            pauses
+                .get_or_insert_with(HashMap::new)
+                .insert(account, pause.clone());
+        }
+        pause
+    }
+
     /// The shortest interval between two pointer moves the Space forwards.
     #[must_use]
     pub fn pointer_interval(&self) -> Duration {
@@ -324,6 +405,322 @@ impl Screens {
     pub fn set_pointer_interval(&self, interval: Duration) {
         self.pointer_interval
             .store(interval.as_micros() as u64, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod departure_tests {
+    use super::*;
+    use crate::home::Home;
+    use crate::identity::SessionClient;
+    use crate::server::SpaceServer;
+    use crate::store::AppendRequest;
+    use neha::record::{Author, EventDraft, EventKind};
+    use neha::seq::Seq;
+    use neha::surface::ServerFrame;
+    use serde_json::json;
+
+    type TestSocket = tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >;
+
+    async fn next_socket_frame(socket: &mut TestSocket) -> Option<ServerFrame> {
+        use futures_util::StreamExt as _;
+        use tokio_tungstenite::tungstenite::Message;
+        loop {
+            let message = tokio::time::timeout(Duration::from_secs(10), socket.next())
+                .await
+                .expect("a socket frame");
+            match message {
+                Some(Ok(Message::Text(text))) => {
+                    return Some(serde_json::from_str(text.as_str()).expect("a server frame"));
+                }
+                Some(Ok(Message::Close(_))) | None => return None,
+                Some(Ok(_)) => {}
+                Some(Err(error)) => panic!("the socket failed: {error}"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn account_departure_records_a_screen_release_and_resumes_the_waiting_run() {
+        let directory = tempfile::tempdir().unwrap();
+        let server = Arc::new(
+            SpaceServer::open(Home::open(directory.path()).unwrap())
+                .await
+                .unwrap(),
+        );
+        let (owner, _) = server
+            .identity
+            .create_owner_with("Owner", "correct horse battery", SessionClient::default())
+            .await
+            .unwrap();
+        let (other, _) = server
+            .identity
+            .create_invited(Id::new(), "Other", "correct horse battery")
+            .await
+            .unwrap();
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let run = Id::new();
+        let command = Id::new();
+        let user = Author::User(owner.id);
+        let run_data = json!({
+            "run": run,
+            "chat": chat,
+            "bot": bot,
+            "command": command,
+            "message": Id::new(),
+        });
+        server
+            .store
+            .append(AppendRequest::new(
+                Id::new(),
+                "screen-departure-seed",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        user,
+                        json!({"display_name": "Owner", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(other.id),
+                        json!({"display_name": "Other", "is_admin": false}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        user,
+                        json!({
+                            "computer": computer,
+                            "owner": other.id,
+                            "kind": "managed",
+                            "workspace": "/tmp/workspace",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        user,
+                        json!({
+                            "bot": bot,
+                            "owner": other.id,
+                            "name": "Scout",
+                            "computer": computer,
+                            "chat": chat,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        user,
+                        json!({"chat": chat, "owner": other.id, "bot": bot}),
+                    ),
+                    EventDraft::new(EventKind::RunQueued, Author::Bot(bot), run_data.clone())
+                        .acting(other.id),
+                    EventDraft::new(EventKind::RunStarted, Author::Bot(bot), run_data.clone())
+                        .acting(other.id),
+                    EventDraft::new(
+                        EventKind::RunWaiting,
+                        Author::Bot(bot),
+                        json!({"run": run, "reason": "control"}),
+                    )
+                    .acting(other.id),
+                ],
+            ))
+            .await
+            .unwrap();
+        let viewer = server.screens.open(computer, bot, owner.id);
+        let mut cancelled = viewer.cancelled;
+        assert!(matches!(
+            control::claim_control_with_pause(&server, &viewer.session, owner.id, |_| async {})
+                .await,
+            control::ClaimOutcome::Claimed
+        ));
+        assert!(server.screens.controlled(computer, bot));
+        assert_eq!(
+            server.state.read().unwrap().runs[&run].status,
+            crate::state::RunStatus::Waiting
+        );
+
+        server.end_delegated_sessions(owner.id).await.unwrap();
+
+        tokio::time::timeout(Duration::from_secs(1), cancelled.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(*cancelled.borrow());
+        assert!(!server.screens.controlled(computer, bot));
+        let events = server.store.events_from(Seq::ZERO, 1000).await.unwrap();
+        assert!(events.events.iter().any(|event| {
+            event.kind == EventKind::ScreenControl
+                && event.data["action"] == json!("released")
+                && event.data["controller"] == json!(owner.id.to_string())
+        }));
+        assert!(events.events.iter().any(|event| {
+            event.kind == EventKind::RunResumed
+                && event.data["run"] == json!(run.to_string())
+                && event.data["reason"] == json!("control")
+        }));
+    }
+
+    #[tokio::test]
+    async fn a_stalled_screen_release_does_not_delay_command_socket_revocation() {
+        use futures_util::SinkExt as _;
+        use neha::surface::{ClientFrame, PROTOCOL_VERSION, ServerFrame};
+        use tokio_tungstenite::tungstenite::Message;
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+        let directory = tempfile::tempdir().unwrap();
+        let running = crate::server::start(Home::open(directory.path()).unwrap(), 0)
+            .await
+            .unwrap();
+        let server = &running.server;
+        let (owner, token) = server
+            .identity
+            .create_owner_with("Owner", "correct horse battery", SessionClient::default())
+            .await
+            .unwrap();
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        server
+            .store
+            .append(AppendRequest::new(
+                Id::new(),
+                "stalled-screen-release-seed",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner.id),
+                        json!({"display_name": "Owner", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner.id),
+                        json!({
+                            "computer": computer,
+                            "owner": owner.id,
+                            "kind": "managed",
+                            "workspace": "/tmp/workspace",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner.id),
+                        json!({
+                            "bot": bot,
+                            "owner": owner.id,
+                            "name": "Scout",
+                            "computer": computer,
+                            "chat": chat,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner.id),
+                        json!({"chat": chat, "owner": owner.id, "bot": bot}),
+                    ),
+                ],
+            ))
+            .await
+            .unwrap();
+        let viewer = server.screens.open(computer, bot, owner.id);
+        assert!(matches!(
+            control::claim_control_with_pause(server, &viewer.session, owner.id, |_| async {})
+                .await,
+            control::ClaimOutcome::Claimed
+        ));
+
+        let socket_url = format!("ws://{}/api/socket", running.addr);
+        let mut request = socket_url
+            .into_client_request()
+            .expect("a command socket request");
+        request.headers_mut().insert(
+            axum::http::header::AUTHORIZATION,
+            format!("Bearer {token}").parse().expect("the bearer token"),
+        );
+        let (mut socket, _) = tokio_tungstenite::connect_async(request)
+            .await
+            .expect("the command socket");
+        socket
+            .send(Message::Text(
+                serde_json::to_string(&ClientFrame::Hello {
+                    version: PROTOCOL_VERSION,
+                    capabilities: Vec::new(),
+                    time_zone: None,
+                    release: None,
+                })
+                .expect("a hello frame")
+                .into(),
+            ))
+            .await
+            .expect("the hello");
+        assert!(matches!(
+            next_socket_frame(&mut socket).await,
+            Some(ServerFrame::Hello { .. })
+        ));
+        let cursor = server.store.last_seq().await.unwrap();
+        socket
+            .send(Message::Text(
+                serde_json::to_string(&ClientFrame::Subscribe {
+                    id: Id::new(),
+                    cursor: Some(cursor),
+                    tail: false,
+                    limit: Some(1),
+                })
+                .expect("a subscribe frame")
+                .into(),
+            ))
+            .await
+            .expect("the subscription");
+        loop {
+            if matches!(
+                next_socket_frame(&mut socket).await,
+                Some(ServerFrame::Snapshot { .. })
+            ) {
+                break;
+            }
+        }
+
+        let (reached, release) = Screens::pause_account_release_for_test(owner.id);
+        let cleaning = Arc::clone(server);
+        let cleanup = tokio::spawn(async move { cleaning.end_delegated_sessions(owner.id).await });
+        tokio::time::timeout(Duration::from_secs(1), reached.notified())
+            .await
+            .expect("the recorded release stalls");
+        assert!(!cleanup.is_finished());
+        tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                match next_socket_frame(&mut socket).await {
+                    Some(ServerFrame::Error { code, .. }) => {
+                        assert_eq!(code, neha::error::ErrorCode::Unauthorized);
+                        return;
+                    }
+                    None => return,
+                    Some(_) => {}
+                }
+            }
+        })
+        .await
+        .expect("the command socket closes while release is stalled");
+        assert!(!cleanup.is_finished());
+        release.notify_one();
+        cleanup
+            .await
+            .expect("cleanup completes")
+            .expect("the recorded release settles");
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+async fn pause_account_release(account: Id) {
+    let pause = ACCOUNT_RELEASE_PAUSES
+        .lock()
+        .ok()
+        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&account)));
+    if let Some((reached, release)) = pause {
+        reached.notify_one();
+        release.notified().await;
     }
 }
 

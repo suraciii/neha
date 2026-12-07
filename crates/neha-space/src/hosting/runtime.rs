@@ -846,6 +846,7 @@ impl Hosting {
                 self.proxy.for_delegated_space(),
                 space.id.to_string(),
                 Arc::clone(self) as Arc<dyn DelegatedAuth>,
+                self.directory(),
                 cluster_node,
                 self.policy.clone(),
                 pool.clone(),
@@ -863,6 +864,7 @@ impl Hosting {
                 self.proxy.for_delegated_space(),
                 space.id.to_string(),
                 Arc::clone(self) as Arc<dyn DelegatedAuth>,
+                self.directory(),
                 cluster_node,
                 self.policy.clone(),
                 Arc::clone(&self.shared_transport),
@@ -879,6 +881,7 @@ impl Hosting {
             self.proxy.for_delegated_space(),
             space.id.to_string(),
             Arc::clone(self) as Arc<dyn DelegatedAuth>,
+            self.directory(),
             cluster_node,
             self.policy.clone(),
             Arc::clone(&self.shared_transport),
@@ -898,6 +901,7 @@ impl Hosting {
             // The Record may be ahead of the host cache after an ownership
             // transfer committed while this Space was closed.
             self.sync_directory(space.id, &server).await?;
+            self.refresh_invitations_on_open(space.id, &server).await;
             server.catalog.clone().spawn_background();
             // Take the cursor before recovery: a Run this recovery fails must be
             // seen by the push follower too.

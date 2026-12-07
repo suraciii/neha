@@ -66,9 +66,6 @@ pub trait DelegatedAuth: Send + Sync {
         code: &'a str,
     ) -> BoxFuture<'a, Result<Option<DelegatedSignIn>, String>>;
 
-    /// Returns whether the host session still admits its Account.
-    fn session_active<'a>(&'a self, session: Id) -> BoxFuture<'a, Result<bool, String>>;
-
     /// Returns the live Control Plane Session identifiers for one Membership.
     fn live_sessions<'a>(
         &'a self,
@@ -139,6 +136,8 @@ pub enum AuthMode {
         space_id: String,
         /// The hosting layer this Space asks.
         auth: Arc<dyn DelegatedAuth>,
+        /// The Space-scoped Settings directory.
+        directory: Arc<dyn crate::server::SpaceDirectory>,
     },
 }
 
@@ -154,7 +153,20 @@ impl AuthMode {
     pub fn delegated(&self) -> Option<(&str, &Arc<dyn DelegatedAuth>)> {
         match self {
             Self::Local => None,
-            Self::Delegated { space_id, auth } => Some((space_id, auth)),
+            Self::Delegated {
+                space_id,
+                auth,
+                directory: _,
+            } => Some((space_id, auth)),
+        }
+    }
+
+    /// Returns the Space-scoped Settings directory, when delegated.
+    #[must_use]
+    pub fn space_directory(&self) -> Option<&Arc<dyn crate::server::SpaceDirectory>> {
+        match self {
+            Self::Local => None,
+            Self::Delegated { directory, .. } => Some(directory),
         }
     }
 
