@@ -2,9 +2,9 @@ use super::super::*;
 use super::test_support::*;
 use crate::store::Projection as _;
 
-fn empty_history_snapshot() -> crate::store::HistorySnapshot {
-    crate::store::HistorySnapshot::from_state(
-        crate::store::HistoryRequest {
+fn empty_history_snapshot() -> crate::store::read::HistorySnapshot {
+    crate::store::read::HistorySnapshot::from_state(
+        crate::store::read::HistoryRequest {
             run: Id::new(),
             chat: Id::new(),
             thread: None,
@@ -3773,7 +3773,15 @@ async fn prompt_and_recovery_read_the_same_history_snapshot() {
         view.message
     };
     let steer = Id::new();
-    let child = Id::new();
+    let child = Id::from_deterministic(
+        0,
+        &[
+            b"subagent-run",
+            run.as_uuid().as_bytes(),
+            &1_u32.to_be_bytes(),
+            b"spawn-1",
+        ],
+    );
     let subagent = Id::new();
     let delivery_child = Id::new();
     let delivery_subagent = Id::new();
@@ -3970,77 +3978,92 @@ async fn prompt_and_recovery_read_the_same_history_snapshot() {
         ],
     };
     set_history_snapshot_hook_for_test(run, std::sync::Arc::new(hook));
-    let loaded = crate::runs::load_history_snapshot(&space.store, &space.state, run).await;
-    clear_history_snapshot_hook_for_test(run);
-    let (snapshot, state) = loaded.unwrap();
-    let mut request = pending(&state, bot, chat, owner);
-    request.run = run;
-    request.message = parent_message;
-    let history = crate::runs::build_history_from_snapshot(&snapshot, &state, &request);
-    assert!(
-        history
-            .iter()
-            .all(|message| message.content.as_deref() != Some("future summary")),
-        "prompt history keeps the snapshot's old compaction boundary"
-    );
-    assert!(
-        snapshot.message(steer).is_some(),
-        "the snapshot keeps the consumed steer: {:?}",
-        snapshot
-            .messages
-            .iter()
-            .map(|message| message.id)
-            .collect::<Vec<_>>()
-    );
-    assert!(
-        snapshot.run(child).is_some(),
-        "the snapshot keeps the spawned child: {:?}",
-        snapshot.runs.keys().collect::<Vec<_>>()
-    );
-    assert!(snapshot.run(delivery_child).is_some());
-
-    let current = state.runs[&run].clone();
-    let input = crate::runs::RecoveryInput {
-        history: history.clone(),
-        snapshot,
-        mcp: &McpCatalog::default(),
+    let request = {
+        let shared = space.store.shared_state();
+        let state = shared.read().unwrap();
+        crate::store::read::HistoryRequest::for_run(state.runs.get(&run).unwrap(), &state)
     };
-    let (messages, resume, _usage) =
-        crate::runs::plan_resume(&state, &current, input, &std::collections::HashMap::new())
-            .unwrap();
-    assert_eq!(resume.from, 1);
-    assert!(
-        messages
-            .iter()
-            .any(|message| message.content.as_deref() == Some("steer input")),
-        "recovery reads the consumed steer from the same snapshot"
-    );
-    assert!(
-        messages.iter().any(|message| {
-            message
-                .content
-                .as_deref()
-                .is_some_and(|content| content.contains("\"status\":\"queued\""))
-        }),
-        "recovery keeps the snapshot's queued Subagent result"
-    );
-    assert!(
-        messages.iter().any(|message| {
-            message
-                .content
-                .as_deref()
-                .is_some_and(|content| content.contains("delivery result"))
-        }),
-        "recovery reads the consumed delivery from the same snapshot"
-    );
-    assert!(messages.iter().all(|message| {
-        message
-            .content
-            .as_deref()
-            .is_none_or(|content| !content.contains("new result"))
-    }));
+    let snapshot = space
+        .store
+        .record()
+        .reader()
+        .history_snapshot(request)
+        .await;
+    clear_history_snapshot_hook_for_test(run);
+    let snapshot = snapshot.unwrap();
+    {
+        let state_guard = space.state.read().unwrap();
+        let mut request = pending(&state_guard, bot, chat, owner);
+        request.run = run;
+        request.message = parent_message;
+        let history = crate::runs::build_history_from_snapshot(&snapshot, &state_guard, &request);
+        assert!(
+            history
+                .iter()
+                .all(|message| message.content.as_deref() != Some("future summary")),
+            "prompt history keeps the snapshot's old compaction boundary"
+        );
+        assert!(
+            snapshot.message(steer).is_some(),
+            "the snapshot keeps the consumed steer: {:?}",
+            snapshot
+                .messages
+                .iter()
+                .map(|message| message.id)
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            snapshot.run(child).is_some(),
+            "the snapshot keeps the spawned child: {:?}",
+            snapshot.runs.keys().collect::<Vec<_>>()
+        );
+        assert!(snapshot.run(delivery_child).is_some());
 
-    drop(state);
+        let current = state_guard.runs[&run].clone();
+        let input = crate::runs::RecoveryInput {
+            history: history.clone(),
+            snapshot,
+            mcp: &McpCatalog::default(),
+        };
+        let (messages, resume, _usage) = crate::runs::plan_resume(
+            &state_guard,
+            &current,
+            input,
+            &std::collections::HashMap::new(),
+        )
+        .unwrap();
+        assert_eq!(resume.from, 1);
+        assert!(
+            messages
+                .iter()
+                .any(|message| message.content.as_deref() == Some("steer input")),
+            "recovery reads the consumed steer from the same snapshot"
+        );
+        assert!(
+            messages.iter().any(|message| {
+                message
+                    .content
+                    .as_deref()
+                    .is_some_and(|content| content.contains("\"status\":\"queued\""))
+            }),
+            "recovery keeps the snapshot's queued Subagent result"
+        );
+        assert!(
+            messages.iter().any(|message| {
+                message
+                    .content
+                    .as_deref()
+                    .is_some_and(|content| content.contains("delivery result"))
+            }),
+            "recovery reads the consumed delivery from the same snapshot"
+        );
+        assert!(messages.iter().all(|message| {
+            message
+                .content
+                .as_deref()
+                .is_none_or(|content| !content.contains("new result"))
+        }));
+    }
     let (fresh, _state_guard) = crate::runs::load_history_snapshot(&space.store, &space.state, run)
         .await
         .unwrap();

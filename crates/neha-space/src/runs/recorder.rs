@@ -45,7 +45,7 @@ use crate::runs::RunQueue;
 use crate::runs::prompt_for;
 use crate::state::SharedRuntime;
 use crate::state::{RuleView, RunStatus, State, VaultRequestView};
-use crate::store::HistorySnapshot;
+use crate::store::read::HistorySnapshot;
 use crate::store::{
     AppendRequest, ContinuationWrite, ReasoningRow, ReasoningWrite, RunMetadataWrite, Store,
     VaultValueWrite,

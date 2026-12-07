@@ -158,6 +158,7 @@ pub enum Finished {
 /// replaces the oldest span, and the request reads the summary and the text
 /// after the cut. A conversation with no span to cut, or one whose summary
 /// failed, keeps its whole history: the run goes on either way.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn compact_history(
     store: &ProjectedStore,
     state: crate::state::StateRef<'_>,
@@ -166,7 +167,7 @@ pub(crate) async fn compact_history(
     pending: &PendingRun,
     offered: &OfferedTools,
     history: Vec<LoopMessage>,
-    snapshot: &crate::store::HistorySnapshot,
+    snapshot: &crate::store::read::HistorySnapshot,
 ) -> Vec<LoopMessage> {
     if pending.subagent.is_some() || pending.model.context_limit == 0 {
         return history;

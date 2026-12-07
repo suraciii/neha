@@ -25,21 +25,25 @@ use crate::local::LocalSandboxRoot;
 use crate::runs::PendingRun;
 use crate::runs::RunDeps;
 #[cfg(test)]
+use crate::runs::plan_recovery;
+#[cfg(test)]
 use crate::runs::record_recovered_action as record_recovered_action_with;
 use crate::runs::{
     ContinuePlan, Finished, McpCatalog, RecordedToolNames, RecoveryInput, RecoveryPlan, RunQueue,
     RunRecoveryPlanner, fail_resume, fail_run, finish_recovered_final,
-    history_messages_from_snapshot, load_history_snapshot, load_resume_continuation, plan_recovery,
-    plan_resume, replay_pictures, resume_pending, screens_offered, subagent_history_from_snapshot,
+    history_messages_from_snapshot, load_history_snapshot, load_resume_continuation, plan_resume,
+    prepare_recovery_snapshot, replay_pictures, resume_pending, screens_offered,
+    subagent_history_from_snapshot,
 };
 use crate::secrets::Secrets;
 use crate::server::ApiError;
 #[cfg(test)]
 use crate::server::FanoutRouter;
 use crate::state::State;
+use crate::store::ProjectedStore;
 #[cfg(test)]
-use crate::store::HistoryRequest;
-use crate::store::{HistorySnapshot, ProjectedStore};
+use crate::store::read::HistoryRequest;
+use crate::store::read::HistorySnapshot;
 
 use super::execution::{FinishInput, finish_quiet_run, finish_run_with, offered_tools};
 #[cfg(test)]
@@ -418,16 +422,7 @@ pub(crate) async fn prepare_recovery(
     mcp: &McpCatalog,
     pictures: &HashMap<String, Picture>,
 ) -> Result<RecoveryPlan, String> {
-    let (snapshot, state) = load_history_snapshot(store, state, run.id)
-        .await
-        .map_err(|error| error.to_string())?;
-    let run = state
-        .runs
-        .get(&run.id)
-        .cloned()
-        .ok_or_else(|| "the Run is gone".to_owned())?;
-    let input = recovery_input_from_snapshot(&snapshot, &state, &run, mcp);
-    plan_recovery(&state, &run, input, pictures)
+    prepare_recovery_snapshot(store, state, run, mcp, pictures).await
 }
 
 #[cfg(test)]

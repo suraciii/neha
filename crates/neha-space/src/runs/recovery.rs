@@ -16,14 +16,15 @@ use serde_json::json;
 use crate::runs::{ContinuePlan, RecoveryPlan};
 use crate::server::ApiError;
 use crate::state::{State, StateCollections as _};
-use crate::store::HistorySnapshot;
+use crate::store::ProjectedStore;
+use crate::store::read::HistorySnapshot;
 
 /// The read-only MCP catalog query a recovery replay needs.
 ///
 /// The caller owns the catalog and supplies this query so recovery planning
 /// does not depend on the command surface. Recovery keeps the recorded-name
 /// precedence and deterministic fallback in [`recorded_model_name`].
-pub(crate) trait RecordedToolNames {
+pub(crate) trait RecordedToolNames: Send + Sync {
     /// Returns the Model-facing name for one server tool, when the catalog
     /// still offers it.
     fn model_name(&self, server: Id, tool: &str) -> Option<&str>;
@@ -1357,4 +1358,33 @@ pub(crate) fn prepare_recovery(
         base_usage,
         unknown: None,
     })))
+}
+
+/// Loads one history snapshot and plans an interrupted Run from it.
+pub(crate) async fn prepare_recovery_snapshot(
+    store: &ProjectedStore,
+    state: crate::state::StateRef<'_>,
+    run: &crate::state::RunView,
+    mcp: &dyn RecordedToolNames,
+    pictures: &HashMap<String, Picture>,
+) -> Result<RecoveryPlan, String> {
+    let (snapshot, state) = super::prompt::load_history_snapshot(store, state, run.id)
+        .await
+        .map_err(|error| error.to_string())?;
+    let run = state
+        .runs
+        .get(&run.id)
+        .cloned()
+        .ok_or_else(|| "the Run is gone".to_owned())?;
+    let history = if run.subagent.is_some() {
+        super::prompt::subagent_history_from_snapshot(&snapshot, &run)
+    } else {
+        super::prompt::history_messages_from_snapshot(&snapshot, &state, Some(run.message))
+    };
+    let input = RecoveryInput {
+        history,
+        snapshot,
+        mcp,
+    };
+    prepare_recovery(&state, &run, input, pictures)
 }

@@ -1709,6 +1709,13 @@ async fn sqlite_subagent_and_delivery_runs_keep_reducer_thread_status_semantics(
 async fn sqlite_subagent_answer_and_finished_fields_survive_an_existing_v37_reload() {
     let (directory, record, projected) = sqlite_store().await;
     let legacy_pool = pool(&directory).await;
+    // The additive Subagent history index belongs to the expanded shape. A
+    // legacy table simulation drops it before removing the indexed column;
+    // the normal reopen must restore both the columns and the index.
+    sqlx::query("DROP INDEX IF EXISTS proj_runs_subagent_history")
+        .execute(&legacy_pool)
+        .await
+        .unwrap();
     for column in [
         "delivered",
         "result",
@@ -1731,6 +1738,16 @@ async fn sqlite_subagent_answer_and_finished_fields_survive_an_existing_v37_relo
     let home = Home::open(directory.path()).unwrap();
     let record = Arc::new(Store::open(&home).await.unwrap());
     let projected = ProjectedStore::open(record).await.unwrap();
+    let reopened_pool = pool(&directory).await;
+    let history_index: Option<String> = sqlx::query_scalar(
+        "SELECT sql FROM sqlite_master \
+         WHERE type = 'index' AND name = 'proj_runs_subagent_history'",
+    )
+    .fetch_one(&reopened_pool)
+    .await
+    .unwrap();
+    assert!(history_index.is_some());
+    reopened_pool.close().await;
     let (setup, ids) = group_setup();
     projected
         .append(AppendRequest::new(

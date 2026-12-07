@@ -16,7 +16,8 @@ use neha_loop::model::Message as LoopMessage;
 use crate::memory::memory_applies;
 use crate::server::ApiError;
 use crate::state::State;
-use crate::store::{HistoryRequest, HistorySnapshot, ProjectedStore};
+use crate::store::ProjectedStore;
+use crate::store::read::{HistoryRequest, HistorySnapshot};
 
 use super::lifecycle::PendingRun;
 use super::recorder::{

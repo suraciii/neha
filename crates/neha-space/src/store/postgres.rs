@@ -2133,11 +2133,8 @@ async fn read_history_snapshot(
     } else {
         None
     };
-    let thread_predicate = if thread_parameter.is_some() {
-        format!(
-            "thread_id = ${}",
-            thread_parameter.expect("thread parameter")
-        )
+    let thread_predicate = if let Some(parameter) = thread_parameter {
+        format!("thread_id = ${parameter}")
     } else {
         "thread_id IS NULL".to_owned()
     };
@@ -3369,7 +3366,7 @@ mod tests {
     use crate::postgres::lease::{
         expire_lease_for_test, fencing_token_for_test, stop_heartbeat_for_test,
     };
-    use crate::postgres::{space_query, space_raw_query, test_pool};
+    use crate::postgres::{space_query, space_raw_query, test_admin_pool, test_pool};
 
     #[test]
     fn search_chat_chunks_fit_the_postgres_bind_limit() {
@@ -3616,18 +3613,19 @@ mod tests {
         let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
             return;
         };
-        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let (pool, schema) = test_pool(&url).await.unwrap();
+        let admin = test_admin_pool(&url, &schema).await.unwrap();
         let before: i64 = sqlx::query_scalar("SELECT version FROM neha_schema")
-            .fetch_one(&*pool)
+            .fetch_one(&admin)
             .await
             .unwrap();
         sqlx::query("DROP INDEX proj_runs_subagent_history")
-            .execute(&*pool)
+            .execute(&admin)
             .await
             .unwrap();
-        crate::postgres::initialize(&pool).await.unwrap();
+        crate::postgres::initialize(&admin).await.unwrap();
         let after: i64 = sqlx::query_scalar("SELECT version FROM neha_schema")
-            .fetch_one(&*pool)
+            .fetch_one(&admin)
             .await
             .unwrap();
         assert_eq!(after, before);
@@ -3636,10 +3634,11 @@ mod tests {
              WHERE schemaname = current_schema() \
                AND indexname = 'proj_runs_subagent_history'",
         )
-        .fetch_one(&*pool)
+        .fetch_one(&admin)
         .await
         .unwrap();
         assert!(definition.contains("subagent, chat_id, bot_id, acting_id, seq DESC"));
+        admin.close().await;
         pool.close().await;
     }
 

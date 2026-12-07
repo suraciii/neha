@@ -10,7 +10,7 @@ use serde_json::Value;
 use crate::model::{ModelClient, SpaceModel};
 use crate::runs::PendingRun;
 use crate::state::{MessageView, State};
-use crate::store::HistorySnapshot;
+use crate::store::read::HistorySnapshot;
 
 /// The instruction the silent turn before a compaction reads.
 const FLUSH_PROMPT: &str = "Write down the important facts from this conversation \

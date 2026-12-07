@@ -186,8 +186,8 @@ impl HistorySnapshot {
         if let Some(run) = state.runs.get(&request.run) {
             runs.insert(run.id, run.clone());
         }
-        for id in request.run_ids.iter().copied() {
-            if let Some(run) = state.runs.get(&id) {
+        for id in &request.run_ids {
+            if let Some(run) = state.runs.get(id) {
                 runs.insert(run.id, run.clone());
             }
         }
@@ -224,6 +224,20 @@ impl HistorySnapshot {
             compactions,
             runs,
         }
+    }
+}
+
+impl super::StoreReader {
+    /// Reads every projected row one prompt or recovery history needs in a
+    /// single repeatable-read transaction.
+    pub(crate) async fn history_snapshot(
+        &self,
+        request: HistoryRequest,
+    ) -> Result<HistorySnapshot, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::HistorySnapshot(request))
+            .await?
+            .history_snapshot()
     }
 }
 

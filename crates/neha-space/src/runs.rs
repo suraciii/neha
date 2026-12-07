@@ -66,13 +66,14 @@ pub(crate) use recorder::{
     MAX_TOOL_NAME_BYTES, mcp_call_identity_matches, plan_credential_request,
 };
 #[cfg(test)]
+pub(crate) use recovery::prepare_recovery as plan_recovery;
+#[cfg(test)]
 pub(crate) use recovery::{
     REPLAYED_MEMORY_RESULT, a_write_can_be_verified, allows_silent, append_replay, is_memory_call,
     is_plan_call, recorded_model_name,
 };
 pub(crate) use recovery::{
-    RecordedToolNames, RecoveryInput, prepare_recovery as plan_recovery,
-    prepare_resume as plan_resume,
+    RecordedToolNames, RecoveryInput, prepare_recovery_snapshot, prepare_resume as plan_resume,
 };
 pub use runtime::Finished;
 pub(crate) use runtime::{
