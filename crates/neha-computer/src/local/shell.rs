@@ -56,8 +56,17 @@ const SCRIPT_DIR: &str = "/tmp/neha-script";
 /// The name the anonymous file holding a skill script's bytes carries.
 #[cfg(target_os = "linux")]
 const SCRIPT_MEMFD_NAME: &std::ffi::CStr = c"neha-script";
-/// The system directories a shell searches for its commands.
-#[cfg(not(windows))]
+/// The system directories a macOS shell searches for its commands.
+///
+/// A macOS app starts with a minimal `PATH`, and Homebrew installs its
+/// programs under `/opt/homebrew` on Apple silicon and `/usr/local` on Intel.
+/// Both prefixes and the system directories are searched, so a command finds
+/// the same tools the User's own terminal does.
+#[cfg(target_os = "macos")]
+const SHELL_PATH: &str =
+    "/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
+/// The system directories a shell searches on the other Unix platforms.
+#[cfg(all(not(windows), not(target_os = "macos")))]
 const SHELL_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
 /// The sandbox's own `/tmp`, which a fenced shell gets instead of the host's.
 const SANDBOX_TMPDIR: &str = "/tmp";
@@ -2305,5 +2314,19 @@ mod windows_command {
         fn cmd_fallback_switches_the_code_page_before_the_command() {
             assert_eq!(cmd_command("echo 你好"), "chcp 65001>nul & echo 你好");
         }
+    }
+}
+
+/// A macOS shell must find the programs the User's terminal finds.
+#[cfg(all(test, target_os = "macos"))]
+mod macos_tests {
+    use super::SHELL_PATH;
+
+    #[test]
+    fn shell_path_searches_homebrew_and_the_local_prefix() {
+        let directories: Vec<&str> = SHELL_PATH.split(':').collect();
+        assert!(directories.contains(&"/opt/homebrew/bin"));
+        assert!(directories.contains(&"/opt/homebrew/sbin"));
+        assert!(directories.contains(&"/usr/local/bin"));
     }
 }

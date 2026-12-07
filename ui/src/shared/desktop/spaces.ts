@@ -54,10 +54,13 @@ export interface SpacesBridge {
 }
 
 // The trusted page's half of the shell: start a Space here, or connect one by
-// address. `connectRemote` opens the Space it adds.
+// address. `connectRemote` opens the Space it adds. `platform` is the shell's
+// `process.platform`, so the launcher can say what the Local Computer enables
+// without guessing from the browser's user agent.
 export interface LauncherBridge {
   chooseLocal(useLocalComputer: boolean): Promise<BridgeResult>;
   connectRemote(url: string): Promise<BridgeResult>;
+  platform: string;
 }
 
 // Where a Space page's chip sits, in CSS pixels. The shell places the picker

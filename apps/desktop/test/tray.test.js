@@ -1,0 +1,100 @@
+const assert = require("node:assert/strict");
+const { test } = require("node:test");
+
+const { createTray } = require("../src/tray");
+
+function fixture(overrides = {}) {
+  const instances = [];
+  const calls = { show: 0, stop: 0, quit: 0 };
+  class Tray {
+    constructor(iconPath) {
+      this.iconPath = iconPath;
+      this.tooltip = "";
+      this.menu = null;
+      this.destroyCalls = 0;
+      this.tooltipUpdates = 0;
+      this.menuUpdates = 0;
+      instances.push(this);
+    }
+    setToolTip(value) {
+      this.tooltip = value;
+      this.tooltipUpdates += 1;
+    }
+    setContextMenu(value) {
+      this.menu = value;
+      this.menuUpdates += 1;
+    }
+    destroy() {
+      this.destroyCalls += 1;
+    }
+  }
+  const options = {
+    Tray,
+    Menu: { buildFromTemplate: (template) => template },
+    platform: "darwin",
+    iconPath: "/tmp/trayTemplate.png",
+    show: () => calls.show++,
+    stop: () => calls.stop++,
+    quit: () => calls.quit++,
+    ...overrides,
+  };
+  return { options, instances, calls };
+}
+
+test("tray is not created outside macOS, without Tray, or during capture", () => {
+  for (const overrides of [
+    { platform: "linux" },
+    { platform: "win32" },
+    { Tray: undefined },
+    { capture: "/tmp/capture.png" },
+  ]) {
+    const { options, instances } = fixture(overrides);
+    assert.equal(createTray(options), null);
+    assert.equal(instances.length, 0);
+  }
+});
+
+test("tray is created once and refreshes its tooltip, status, and Stop action", () => {
+  const { options, instances, calls } = fixture({ status: "Offline", canStopComputer: false });
+  const tray = createTray(options);
+  assert.equal(instances.length, 1);
+  const native = instances[0];
+  assert.equal(native.iconPath, "/tmp/trayTemplate.png");
+  assert.equal(native.tooltip, "Neha — Local Computer: Offline");
+  assert.deepEqual(
+    native.menu.map((item) => item.label ?? item.type),
+    ["Show Neha", "Local Computer: Offline", "Stop Local Computer", "separator", "Quit Neha"],
+  );
+  assert.equal(native.menu[1].enabled, false);
+  assert.equal(native.menu[2].enabled, false);
+
+  tray.update({ status: "Controlled remotely", canStopComputer: true });
+  tray.update({ status: "Controlled remotely", canStopComputer: true });
+  assert.equal(instances.length, 1);
+  assert.equal(native.tooltip, "Neha — Local Computer: Controlled remotely");
+  assert.equal(native.menu[1].label, "Local Computer: Controlled remotely");
+  assert.equal(native.menu[2].enabled, true);
+  native.menu[0].click();
+  native.menu[2].click();
+  native.menu[4].click();
+  assert.deepEqual(calls, { show: 1, stop: 1, quit: 1 });
+
+  tray.update({ status: "Online", canStopComputer: false });
+  assert.equal(native.tooltip, "Neha — Local Computer: Online");
+  assert.equal(native.menu[2].enabled, false);
+});
+
+test("tray destroy is idempotent and a later update cannot recreate it", () => {
+  const { options, instances } = fixture();
+  const tray = createTray(options);
+  const native = instances[0];
+  tray.destroy();
+  tray.destroy();
+  assert.equal(native.destroyCalls, 1);
+  const tooltipUpdates = native.tooltipUpdates;
+  const menuUpdates = native.menuUpdates;
+  tray.update({ status: "Online", canStopComputer: true });
+  assert.equal(instances.length, 1);
+  assert.equal(native.tooltipUpdates, tooltipUpdates);
+  assert.equal(native.menuUpdates, menuUpdates);
+});

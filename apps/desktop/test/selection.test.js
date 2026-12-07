@@ -24,6 +24,7 @@ const {
   rootNavigationAllowed,
   rename,
   serialize,
+  setQuitOnClose,
   settledRemoteUrl,
   spaceEntries,
   spaceLabel,
@@ -238,6 +239,31 @@ test("writes back the shape it read", () => {
   const body = serialize(model);
   assert.equal(body.version, 3);
   assert.deepEqual(readModel(body), model);
+});
+
+test("quitOnClose defaults to false and old v3 files stay compatible", () => {
+  assert.equal(emptyModel().quitOnClose, false);
+  const model = readModel({ version: 3, remotes: [{ url: "https://acme.example/" }] });
+  assert.equal(model.quitOnClose, false);
+  assert.equal(Object.hasOwn(serialize(model), "quitOnClose"), false);
+  assert.equal(readModel({ version: 3, quitOnClose: "true" }).quitOnClose, false);
+});
+
+test("setQuitOnClose is the single strict-boolean write rule", () => {
+  const original = withRemote(emptyModel(), "https://acme.example/");
+  const enabled = setQuitOnClose(original, true);
+  assert.equal(original.quitOnClose, false);
+  assert.equal(enabled.quitOnClose, true);
+  assert.deepEqual(serialize(enabled), {
+    version: 3,
+    quitOnClose: true,
+    remotes: [{ url: "https://acme.example/" }],
+    last: "https://acme.example",
+  });
+  assert.equal(readModel(serialize(enabled)).quitOnClose, true);
+  for (const value of [false, undefined, null, 1, "true"]) {
+    assert.equal(setQuitOnClose(enabled, value).quitOnClose, false);
+  }
 });
 
 test("only a clean deployment origin may receive the catalog request", () => {

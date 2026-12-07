@@ -156,6 +156,20 @@ The native **Local Computer** menu shows **Offline**, **Online**, **Being watche
 
 **Stop Local Computer** MUST end its daemon and disconnect its viewers and controller. Switching Spaces or finishing a driver installation MUST NOT restart it during that app session. The menu opens no floating window and adds no screen border or privacy black screen.
 
+On macOS and Windows a Local Space starts no Hosted Computer. The launcher says that **Local Computer** is what lets the Space's Bots run commands and use files.
+
+### macOS window and menu bar
+
+The macOS app runs on macOS 13 or later.
+
+On macOS the menu bar holds one **Neha** menu, then **Spaces**, **Local Computer**, **Edit**, and **Window**. The **Neha** menu holds the standard application commands, **Quit when window closes**, and **Open Logs Folder**.
+
+Closing the window MUST hide it and keep the Local Space and Local Computer running. The Dock icon and the menu bar status item MUST show the window again.
+
+**Quit when window closes** MUST quit the app when the User closes the window. The choice is off by default and persists across launches.
+
+The menu bar status item MUST show the Local Computer state and offer **Show Neha**, **Stop Local Computer**, and **Quit Neha**. **Quit Neha** and `Cmd+Q` MUST stop the Local Space and Local Computer before the app exits.
+
 The shell archives data from an older desktop alpha whose Admin was created
 automatically with an unknown generated password; it never silently signs that
 account in.

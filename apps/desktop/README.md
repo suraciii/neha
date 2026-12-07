@@ -60,10 +60,11 @@ A Hosted Space must be served over `https`, normally by a trusted TLS proxy in
 front of its loopback listener with `NEHA_PUBLIC_URL` set; see
 [Quick start](../../docs/quickstart.md#connect-a-client-over-the-network).
 
-**Neha → Spaces…** (`Ctrl/Cmd+Shift+K`) opens the Spaces page: the same list,
-beside the Space chip, without forgetting anything. The roster's top line holds
-that chip in the desktop app: the Space's label, and how many Bots wait in the
-other Spaces. Choosing it opens the Spaces page too.
+**Spaces → Spaces…** on macOS, or **Neha → Spaces…** elsewhere
+(`Ctrl/Cmd+Shift+K`), opens the Spaces page: the same list, beside the Space
+chip, without forgetting anything. The roster's top line holds that chip in the
+desktop app: the Space's label, and how many Bots wait in the other Spaces.
+Choosing it opens the Spaces page too.
 
 A synced Space shows its Account name; a Space added by address shows its host.
 Renaming sets this computer's label, and clearing it falls back to the Account
@@ -114,6 +115,23 @@ Chat remains available.
 On Windows a restricted token at Low integrity fences granted shell commands.
 The Bot folder, private temporary directory, and accepted grants and run directory
 are writable. See [the platform write fences](../../docs/computer.md#the-local-computers-workspace-and-the-write-fence).
+
+On macOS and Windows the Local Space starts no Hosted Computer. The launcher says
+that the Local Computer is what lets its Bots run commands and use files on this
+machine.
+
+### macOS window and menu
+
+On macOS the window closes to the Dock instead of quitting: the Local Space and
+Local Computer keep running. The Dock icon or the menu bar status item shows the
+window again.
+
+**Neha → Quit when window closes** makes the red close button quit the app
+instead. It is off by default and is saved with the Space list.
+
+The menu bar has one **Neha** menu, then **Spaces**, **Local Computer**, **Edit**,
+and **Window**. The menu bar status item shows the Local Computer state and offers
+**Show Neha**, **Stop Local Computer**, and **Quit Neha**.
 
 ## Updates
 
@@ -179,6 +197,34 @@ The script builds the release sidecar (`x86_64-pc-windows-gnu` on Linux,
 `resources/`, and runs electron-builder NSIS. The result is
 `dist/Neha-Setup-<version>.exe`; it is unsigned.
 
+## Package for macOS
+
+The app runs on macOS 13 or later, the minimum Electron 45 supports. On macOS
+with the Xcode command line tools, from this directory:
+
+```sh
+pnpm install
+pnpm --dir ../../ui install --frozen-lockfile
+pnpm package:mac
+```
+
+The script builds the release sidecar for the host architecture
+(`aarch64-apple-darwin` on Apple Silicon, `x86_64-apple-darwin` on Intel), builds
+the UI, stages both under `resources/`, and runs electron-builder for `dmg` and
+`zip`. Use `--arch arm64` or `--arch x64` to choose an architecture, and
+`--version X.Y.Z` to package a Stable version without editing `package.json`.
+The result is `dist/Neha-<version>-mac-<arch>.dmg` and `.zip`. Add
+`x86_64-apple-darwin` with `rustup target add` before packaging `--arch x64` on
+Apple Silicon.
+
+Signing reads `CSC_LINK` and `CSC_KEY_PASSWORD`. Notarization also needs
+`APPLE_API_KEY`, `APPLE_API_KEY_ID`, and `APPLE_API_ISSUER`, with `APPLE_API_KEY`
+naming the `.p8` file. Without a certificate the script disables identity
+discovery and builds an ad-hoc-signed preview package. `--publish always`
+requires signing and notarization credentials; it verifies the app and sidecar
+first, then uploads the release files to the draft release `v<version>` with
+`gh`.
+
 ## Test
 
 ```sh
@@ -189,11 +235,12 @@ The unit tests cover startup-line parsing, Space-address validation, the saved
 Space list and its first shape, the title a Space page and the shell share, the
 launcher's consent and remote choices, and the update state machine: build
 filtering, forward-only SemVer, check deduplication, dismissal, shutdown,
-database backup, and installer ordering. The nightly Windows installer job
-installs the app, captures the chooser, opens the local invitation page, and
-opens a remote invitation page. Windows runtime tests cover the Local Computer
-fence. A GUI session on a developer machine is still the place to inspect the
-window chrome and exercise a real release-to-release update.
+database backup, and installer ordering. The nightly installer jobs install the
+app, capture the chooser, open the local invitation page, and open a remote
+invitation page. The macOS job also mounts the DMG and checks the sidecar
+architecture. Windows runtime tests cover the Local Computer fence. A GUI session
+on a developer machine is still the place to inspect the window chrome and
+exercise a real release-to-release update.
 
 ## Logs
 

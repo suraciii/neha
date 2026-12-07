@@ -5,7 +5,7 @@ import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DesktopUpdaterBridge, SpaceEntry } from "@/shared/desktop";
-import { setLocale } from "@/shared/i18n";
+import { setLocale, t } from "@/shared/i18n";
 import DesktopLauncher from "./DesktopLauncher";
 
 const local: SpaceEntry = {
@@ -29,12 +29,12 @@ const acme: SpaceEntry = {
 };
 
 // The bridges the shell hands a trusted page.
-function bridges(spaces: SpaceEntry[] = []) {
+function bridges(spaces: SpaceEntry[] = [], platform = "linux") {
   const chooseLocal = vi.fn().mockResolvedValue({ ok: true });
   const connectRemote = vi.fn().mockResolvedValue({ ok: true });
   const list = vi.fn().mockResolvedValue({ spaces, last: null });
   const open = vi.fn().mockResolvedValue(undefined);
-  (window as Window).nehaDesktop = { chooseLocal, connectRemote };
+  (window as Window).nehaDesktop = { chooseLocal, connectRemote, platform };
   (window as Window).nehaSpaces = {
     list,
     open,
@@ -126,14 +126,32 @@ describe("DesktopLauncher", () => {
     await waitFor(() => expect(shell.chooseLocal).toHaveBeenCalledWith(true));
   });
 
-  it("describes the same fenced Local Computer on Windows", async () => {
-    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0");
+  it.each(["darwin", "win32"] as const)(
+    "says what the Local Computer is for on %s",
+    async (platform) => {
+      const shell = bridges([], platform);
+      const view = render(() => <DesktopLauncher />);
+      await waitFor(() =>
+        expect(view.container.querySelector(".desktop__consent-note")).toBeTruthy(),
+      );
+      expect(view.container.querySelector(".desktop__consent-note")?.textContent).toBe(
+        t("desktop.localComputer.hostedNote"),
+      );
+      const consent = view.container.querySelector<HTMLInputElement>(".desktop__consent input");
+      expect(consent?.checked).toBe(false);
+
+      // The note explains the consent; it does not make the choice for the User.
+      flush(() => fireEvent.click(consent!));
+      flush(() => fireEvent.click(view.container.querySelector(".desktop__choice")!));
+      await waitFor(() => expect(shell.chooseLocal).toHaveBeenCalledWith(true));
+    },
+  );
+
+  it("does not say a Local Space has no Hosted Computer on Linux", async () => {
     bridges();
     const view = render(() => <DesktopLauncher />);
     await waitFor(() => expect(view.container.querySelector(".desktop__consent")).toBeTruthy());
-    const text = view.container.querySelector(".desktop__consent-text")?.textContent;
-    expect(text).toContain("Commands run under this platform's Local Computer fence.");
-    expect(text).not.toContain("no other sandbox");
+    expect(view.container.querySelector(".desktop__consent-note")).toBeNull();
   });
 
   it("offers This computer while this computer has no Local Space, and not after", async () => {
