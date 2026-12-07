@@ -1816,7 +1816,7 @@ async fn unknown_thinking_levels_do_not_fail_a_metadata_batch() {
 }
 
 #[tokio::test]
-async fn reasoning_reads_reject_text_and_previews_over_their_limits() {
+async fn reasoning_reads_bound_text_and_previews_over_their_limits() {
     let (_dir, home, store) = open().await;
     let pool = SqlitePool::connect(home.db_path().to_str().unwrap())
         .await
@@ -1844,14 +1844,28 @@ async fn reasoning_reads_reject_text_and_previews_over_their_limits() {
         .execute(&pool)
         .await
         .unwrap();
-        assert!(matches!(
-            store.reasoning(run, step).await,
-            Err(StoreError::Corrupt(_))
-        ));
-        assert!(matches!(
-            store.reasoning_summaries(run, &[step]).await,
-            Err(StoreError::Corrupt(_))
-        ));
+        // SQL bounds the returned fields: an oversized body is absent rather
+        // than materialized and rejected, and an oversized preview is empty.
+        let stored = store.reasoning(run, step).await.unwrap().unwrap();
+        assert!(
+            stored
+                .row
+                .text
+                .as_deref()
+                .is_none_or(|text| text.len() <= super::MAX_REASONING_BYTES)
+        );
+        assert!(stored.row.preview.chars().count() <= super::MAX_REASONING_PREVIEW_CHARS);
+        let summaries = store.reasoning_summaries(run, &[step]).await.unwrap();
+        let summary = &summaries[&step];
+        assert!(summary.preview.chars().count() <= super::MAX_REASONING_PREVIEW_CHARS);
+        assert_eq!(summary.provided, step == 2);
+        if step == 2 {
+            assert_eq!(stored.row.text.as_deref(), Some("ok"));
+            assert_eq!(stored.row.preview, "");
+        } else {
+            assert_eq!(stored.row.text, None);
+            assert_eq!(stored.row.preview, "");
+        }
     }
 
     pool.close().await;

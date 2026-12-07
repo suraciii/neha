@@ -626,7 +626,12 @@ async fn read_anthropic_stream(
         }
     }
     let reasoning = if reasoning_text.is_empty() && !redacted {
-        None
+        // Reasoning tokens without plaintext or a redacted block mean the
+        // Provider hid the reasoning; keep that state instead of dropping it.
+        (usage.reasoning > 0).then_some(ReasoningCapture {
+            text: None,
+            redacted: true,
+        })
     } else {
         Some(ReasoningCapture {
             text: (!reasoning_text.is_empty()).then_some(reasoning_text),
