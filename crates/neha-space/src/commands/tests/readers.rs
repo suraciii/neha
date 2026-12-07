@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use neha::error::ErrorCode;
 use neha::id::Id;
 use neha::record::{Author, Event, EventDraft, EventKind, PageAccess};
 use neha::seq::Seq;
@@ -18,7 +19,7 @@ use crate::home::Home;
 use crate::identity::{Account, Session};
 use crate::server::ApiError;
 use crate::state::{ActionView, RunStatus};
-use crate::store::{AppendRequest, StoreReader};
+use crate::store::{AppendRequest, StoreError, StoreReader};
 
 const PASSWORD: &str = "correct horse battery staple";
 const DAY: i64 = 24 * 60 * 60 * 1_000_000;
@@ -1019,6 +1020,70 @@ async fn socket_search(fixture: &Fixture, user: &User, arguments: Search) -> Val
 
 async fn search_contract(fixture: &Fixture) {
     let base = base(fixture).await;
+    let nul_message = Id::new();
+    let error = fixture
+        .running()
+        .append_for_test(AppendRequest::new(
+            Id::new(),
+            "nul-message",
+            vec![draft(
+                EventKind::MessageAdded,
+                Author::User(base.owner.account.id),
+                json!({"message": nul_message, "chat": base.chat, "text": "before\0after"}),
+            )],
+        ))
+        .await
+        .unwrap_err();
+    assert!(matches!(&error, StoreError::InvalidEvent(_)), "{error}");
+    let error = fixture
+        .command(
+            &base.owner,
+            CommandCall::MessageSend(neha::surface::MessageSend {
+                chat: base.chat,
+                text: "before\0after".to_owned(),
+                file: None,
+                cwd: None,
+                cwd_writable: None,
+                mentions: Vec::new(),
+                all_bots: false,
+                reply_to: None,
+                in_flight_mode: None,
+            }),
+        )
+        .await
+        .err()
+        .expect("a NUL Message send is refused");
+    assert_eq!(error.code(), ErrorCode::InvalidArgument, "{error}");
+    let error = fixture
+        .command(
+            &base.owner,
+            CommandCall::Search(search_args("before\0after")),
+        )
+        .await
+        .err()
+        .expect("a NUL search query is refused");
+    assert_eq!(error.code(), ErrorCode::InvalidArgument, "{error}");
+    let error = fixture
+        .running()
+        .append_for_test(AppendRequest::new(
+            Id::new(),
+            "nul-file-name",
+            vec![draft(
+                EventKind::FileAdded,
+                Author::User(base.owner.account.id),
+                json!({
+                    "file": Id::new(),
+                    "chat": base.chat,
+                    "name": "before\0after.txt",
+                    "media_type": "text/plain",
+                    "size": 1,
+                    "sha256": "a".repeat(64),
+                }),
+            )],
+        ))
+        .await
+        .unwrap_err();
+    assert!(matches!(&error, StoreError::InvalidEvent(_)), "{error}");
     assert!(
         fixture
             .command(

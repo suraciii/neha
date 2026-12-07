@@ -189,6 +189,45 @@ async fn the_message_carrier_index_waits_for_legacy_columns_and_is_idempotent() 
     .await
     .unwrap();
     assert_eq!(columns, ["chat_id", "file_id", "seq"]);
+    let definition: String = sqlx::query_scalar(
+        "SELECT sql FROM sqlite_master \
+         WHERE type = 'index' AND name = 'proj_messages_chat_file_seq'",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert!(
+        definition
+            .to_ascii_uppercase()
+            .contains("WHERE FILE_ID IS NOT NULL"),
+        "{definition}"
+    );
+
+    sqlx::query("DROP INDEX proj_messages_chat_file_seq")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query(
+        "CREATE INDEX proj_messages_chat_file_seq \
+         ON proj_messages(chat_id, file_id, seq)",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    migrate(&mut connection).await.unwrap();
+    let definition: String = sqlx::query_scalar(
+        "SELECT sql FROM sqlite_master \
+         WHERE type = 'index' AND name = 'proj_messages_chat_file_seq'",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert!(
+        definition
+            .to_ascii_uppercase()
+            .contains("WHERE FILE_ID IS NOT NULL"),
+        "the old full index was not replaced: {definition}"
+    );
 }
 
 #[tokio::test]

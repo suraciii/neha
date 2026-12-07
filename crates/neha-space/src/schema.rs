@@ -351,9 +351,9 @@ const VERSION_THIRTY_SIX_STATEMENTS: [&str; 0] = [];
 pub(crate) const V37_EVENT_INDEX: &str =
     "CREATE INDEX IF NOT EXISTS events_kind_seq ON events(kind, seq)";
 
-/// Supports the first-carrier lookup used by File search without scanning a
-/// Conversation's complete Message history.
-pub(crate) const V37_SEARCH_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_messages_chat_file_seq ON proj_messages(chat_id, file_id, seq)";
+/// Supports the first-carrier lookup used by File search without indexing
+/// Messages that cannot carry a File.
+pub(crate) const V37_SEARCH_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_messages_chat_file_seq ON proj_messages(chat_id, file_id, seq) WHERE file_id IS NOT NULL";
 
 /// Version 37 adds the entity cache and the core projection tables.
 ///
@@ -713,20 +713,7 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
             .execute(&mut *connection)
             .await?;
     }
-    // A legacy or partially restored projection may not have the File carrier
-    // columns yet. Add the search index only once all three columns exist.
-    let message_columns: Vec<String> =
-        sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_messages')")
-            .fetch_all(&mut *connection)
-            .await?;
-    if ["chat_id", "file_id", "seq"]
-        .iter()
-        .all(|column| message_columns.iter().any(|known| known == column))
-    {
-        sqlx::query(V37_SEARCH_INDEX)
-            .execute(&mut *connection)
-            .await?;
-    }
+    ensure_v37_search_index(connection).await?;
     // A restored or partially-created database may predate the projection
     // table; it has no Subagent columns to add yet.
     let present: i64 = sqlx::query_scalar(
@@ -757,6 +744,39 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
             sqlx::query(statement).execute(&mut *connection).await?;
         }
     }
+    Ok(())
+}
+
+/// Adds the partial File-carrier index once its columns exist. An index from
+/// the earlier full shape is replaced so existing databases converge too.
+async fn ensure_v37_search_index(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
+    let message_columns: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_messages')")
+            .fetch_all(&mut *connection)
+            .await?;
+    if !["chat_id", "file_id", "seq"]
+        .iter()
+        .all(|column| message_columns.iter().any(|known| known == column))
+    {
+        return Ok(());
+    }
+    let definition: Option<String> = sqlx::query_scalar(
+        "SELECT sql FROM sqlite_master \
+         WHERE type = 'index' AND name = 'proj_messages_chat_file_seq'",
+    )
+    .fetch_optional(&mut *connection)
+    .await?;
+    if definition.is_some_and(|sql| {
+        !sql.to_ascii_uppercase()
+            .contains("WHERE FILE_ID IS NOT NULL")
+    }) {
+        sqlx::query("DROP INDEX proj_messages_chat_file_seq")
+            .execute(&mut *connection)
+            .await?;
+    }
+    sqlx::query(V37_SEARCH_INDEX)
+        .execute(&mut *connection)
+        .await?;
     Ok(())
 }
 

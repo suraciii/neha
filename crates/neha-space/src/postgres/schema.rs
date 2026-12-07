@@ -178,7 +178,7 @@ const V38_SCHEMA: &[&str] = &[
 const V37_EVENT_INDEX: &str =
     "CREATE INDEX IF NOT EXISTS events_kind_seq ON events(space_id, kind, seq)";
 
-const V37_SEARCH_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_messages_chat_file_seq ON proj_messages(space_id, chat_id, file_id, seq)";
+const V37_SEARCH_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_messages_chat_file_seq ON proj_messages(space_id, chat_id, file_id, seq) WHERE file_id IS NOT NULL";
 
 /// Additive columns applied to an already expanded schema 37 database.
 const V37_RUN_COLUMN_SCHEMA: [(&str, &str); 6] = [
@@ -347,8 +347,8 @@ async fn ensure_v37_event_index(connection: &mut PgConnection) -> Result<(), Sch
     Ok(())
 }
 
-/// Adds the File-carrier index only after a legacy projection has all of its
-/// lookup columns. The statement is idempotent for normal repeated opens.
+/// Adds the partial File-carrier index only after a legacy projection has all
+/// of its lookup columns. An earlier full index is replaced on convergence.
 async fn ensure_v37_search_index(connection: &mut PgConnection) -> Result<(), SchemaError> {
     let columns: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM information_schema.columns \
@@ -358,6 +358,18 @@ async fn ensure_v37_search_index(connection: &mut PgConnection) -> Result<(), Sc
     .fetch_one(&mut *connection)
     .await?;
     if columns == 3 {
+        let definition: Option<String> = sqlx::query_scalar(
+            "SELECT indexdef FROM pg_indexes \
+             WHERE schemaname = current_schema() \
+               AND indexname = 'proj_messages_chat_file_seq'",
+        )
+        .fetch_optional(&mut *connection)
+        .await?;
+        if definition.is_some_and(|sql| !sql.to_ascii_uppercase().contains("FILE_ID IS NOT NULL")) {
+            sqlx::query("DROP INDEX proj_messages_chat_file_seq")
+                .execute(&mut *connection)
+                .await?;
+        }
         sqlx::query(V37_SEARCH_INDEX)
             .execute(&mut *connection)
             .await?;
@@ -1113,6 +1125,47 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(indexes, 1);
+        let definition: String = sqlx::query_scalar(
+            "SELECT indexdef FROM pg_indexes \
+             WHERE schemaname = current_schema() \
+               AND indexname = 'proj_messages_chat_file_seq'",
+        )
+        .fetch_one(&mut *transaction)
+        .await
+        .unwrap();
+        assert!(
+            definition
+                .to_ascii_uppercase()
+                .contains("FILE_ID IS NOT NULL"),
+            "{definition}"
+        );
+
+        sqlx::query("DROP INDEX proj_messages_chat_file_seq")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE INDEX proj_messages_chat_file_seq \
+             ON proj_messages(space_id, chat_id, file_id, seq)",
+        )
+        .execute(&mut *transaction)
+        .await
+        .unwrap();
+        super::ensure_v37_schema(&mut transaction).await.unwrap();
+        let definition: String = sqlx::query_scalar(
+            "SELECT indexdef FROM pg_indexes \
+             WHERE schemaname = current_schema() \
+               AND indexname = 'proj_messages_chat_file_seq'",
+        )
+        .fetch_one(&mut *transaction)
+        .await
+        .unwrap();
+        assert!(
+            definition
+                .to_ascii_uppercase()
+                .contains("FILE_ID IS NOT NULL"),
+            "the old full index was not replaced: {definition}"
+        );
         transaction.commit().await.unwrap();
         drop(connection);
         pool.close().await;

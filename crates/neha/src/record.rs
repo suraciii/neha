@@ -1931,6 +1931,13 @@ pub struct MessageAdded {
 impl MessageAdded {
     /// Checks the Card a Message carries fits what a Space accepts.
     pub fn validate(&self) -> Result<(), EventDataError> {
+        // FTS5 cannot represent NUL in its trigram index. Reject it at the
+        // record boundary instead of accepting text that search cannot see.
+        if self.text.contains('\0') {
+            return Err(EventDataError::Data(
+                "a Message cannot contain NUL".to_owned(),
+            ));
+        }
         if let Some(card) = &self.card {
             card.validate()?;
         }

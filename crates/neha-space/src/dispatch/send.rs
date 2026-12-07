@@ -58,6 +58,9 @@ pub(crate) async fn message_send(
     if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
         return answered_send(context, command_id, account, arguments.chat, record).await;
     }
+    if arguments.text.contains('\0') {
+        return Err(ApiError::invalid_argument("a Message cannot contain NUL"));
+    }
     if arguments.file.is_none() && arguments.text.trim().is_empty() {
         return Err(ApiError::invalid_argument("a Message needs text or a File"));
     }

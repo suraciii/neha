@@ -51,8 +51,12 @@ use super::{
 };
 
 const EVENTS: &str = "SELECT seq, kind, class, version, at, author, acting, command, data \
-                        FROM events";
+                         FROM events";
 const PAGE_SIZE: usize = 256;
+const PG_MAX_BIND_PARAMETERS: usize = 65_535;
+/// Space, pattern, since, until, and limit remain outside every chat chunk.
+const PG_SEARCH_FIXED_PARAMETERS: usize = 5;
+const PG_SEARCH_CHAT_CHUNK: usize = PG_MAX_BIND_PARAMETERS - PG_SEARCH_FIXED_PARAMETERS;
 
 /// The PostgreSQL Record backend.
 ///
@@ -2342,42 +2346,47 @@ async fn search_postgres_messages(
     if search.chats.is_empty() || search.limit == 0 {
         return Ok(Vec::new());
     }
-    let mut sql = format!(
-        "SELECT {PG_MESSAGE_COLUMNS} FROM proj_messages \
-         WHERE space_id = $1 AND chat_id IN ({}) \
-         AND text_folded LIKE $2 ESCAPE '\\'",
-        (3..=search.chats.len() + 2)
-            .map(|parameter| format!("${parameter}"))
-            .collect::<Vec<_>>()
-            .join(", ")
-    );
-    let mut parameter = search.chats.len() + 3;
-    if search.files_only {
-        sql.push_str(" AND file_id IS NOT NULL");
-    }
-    if search.since.is_some() {
-        sql.push_str(&format!(" AND at >= ${parameter}"));
-        parameter += 1;
-    }
-    if search.until.is_some() {
-        sql.push_str(&format!(" AND at <= ${parameter}"));
-        parameter += 1;
-    }
-    sql.push_str(&format!(" ORDER BY seq DESC LIMIT ${parameter}"));
     let limit = read_limit(Some(search.limit))?.expect("a nonzero search limit");
-    let mut query = space_raw_query_as::<MessageRow>(space_id, &sql)
-        .bind(*space_id.as_uuid())
-        .bind(search_like_pattern(&search.query));
-    for chat in search.chats {
-        query = query.bind(chat.to_string());
+    let mut rows = Vec::new();
+    for chats in search.chats.chunks(PG_SEARCH_CHAT_CHUNK) {
+        let mut sql = format!(
+            "SELECT {PG_MESSAGE_COLUMNS} FROM proj_messages \
+             WHERE space_id = $1 AND chat_id IN ({}) \
+             AND text_folded LIKE $2 ESCAPE '\\'",
+            (3..=chats.len() + 2)
+                .map(|parameter| format!("${parameter}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        let mut parameter = chats.len() + 3;
+        if search.files_only {
+            sql.push_str(" AND file_id IS NOT NULL");
+        }
+        if search.since.is_some() {
+            sql.push_str(&format!(" AND at >= ${parameter}"));
+            parameter += 1;
+        }
+        if search.until.is_some() {
+            sql.push_str(&format!(" AND at <= ${parameter}"));
+            parameter += 1;
+        }
+        sql.push_str(&format!(" ORDER BY seq DESC LIMIT ${parameter}"));
+        let mut query = space_raw_query_as::<MessageRow>(space_id, &sql)
+            .bind(*space_id.as_uuid())
+            .bind(search_like_pattern(&search.query));
+        for chat in chats {
+            query = query.bind(chat.to_string());
+        }
+        if let Some(since) = search.since {
+            query = query.bind(since.as_microseconds());
+        }
+        if let Some(until) = search.until {
+            query = query.bind(until.as_microseconds());
+        }
+        rows.extend(query.bind(limit).fetch_all(&mut *connection).await?);
     }
-    if let Some(since) = search.since {
-        query = query.bind(since.as_microseconds());
-    }
-    if let Some(until) = search.until {
-        query = query.bind(until.as_microseconds());
-    }
-    let rows = query.bind(limit).fetch_all(connection).await?;
+    rows.sort_by_key(|row| std::cmp::Reverse(row.seq));
+    rows.truncate(search.limit);
     rows.into_iter()
         .map(|row| row.into_view())
         .collect::<Result<Vec<_>, _>>()
@@ -2391,52 +2400,58 @@ async fn search_postgres_files(
     if search.chats.is_empty() || search.limit == 0 {
         return Ok(Vec::new());
     }
-    let mut sql = format!(
-        "SELECT {FILE_COLUMNS}, \
-         (SELECT message_id FROM proj_messages \
-          WHERE space_id = proj_files.space_id AND chat_id = proj_files.chat_id \
-            AND file_id = proj_files.file_id \
-          ORDER BY seq ASC LIMIT 1) AS carrier_message_id \
-         FROM proj_files \
-         WHERE space_id = $1 AND chat_id IN ({}) \
-           AND name_folded LIKE $2 ESCAPE '\\'",
-        (3..=search.chats.len() + 2)
-            .map(|parameter| format!("${parameter}"))
-            .collect::<Vec<_>>()
-            .join(", ")
-    );
-    let mut parameter = search.chats.len() + 3;
-    if search.since.is_some() {
-        sql.push_str(&format!(" AND at >= ${parameter}"));
-        parameter += 1;
-    }
-    if search.until.is_some() {
-        sql.push_str(&format!(" AND at <= ${parameter}"));
-        parameter += 1;
-    }
-    sql.push_str(&format!(" ORDER BY seq DESC LIMIT ${parameter}"));
     let limit = read_limit(Some(search.limit))?.expect("a nonzero search limit");
-    let mut query = space_raw_query(space_id, &sql)
-        .bind(*space_id.as_uuid())
-        .bind(search_like_pattern(&search.query));
-    for chat in search.chats {
-        query = query.bind(chat.to_string());
+    let mut rows = Vec::with_capacity(search.limit);
+    for chats in search.chats.chunks(PG_SEARCH_CHAT_CHUNK) {
+        let mut sql = format!(
+            "SELECT {FILE_COLUMNS}, \
+             (SELECT message_id FROM proj_messages \
+              WHERE space_id = proj_files.space_id AND chat_id = proj_files.chat_id \
+                AND file_id = proj_files.file_id \
+              ORDER BY seq ASC LIMIT 1) AS carrier_message_id \
+             FROM proj_files \
+             WHERE space_id = $1 AND chat_id IN ({}) \
+               AND name_folded LIKE $2 ESCAPE '\\'",
+            (3..=chats.len() + 2)
+                .map(|parameter| format!("${parameter}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        let mut parameter = chats.len() + 3;
+        if search.since.is_some() {
+            sql.push_str(&format!(" AND at >= ${parameter}"));
+            parameter += 1;
+        }
+        if search.until.is_some() {
+            sql.push_str(&format!(" AND at <= ${parameter}"));
+            parameter += 1;
+        }
+        sql.push_str(&format!(" ORDER BY seq DESC LIMIT ${parameter}"));
+        let mut query = space_raw_query(space_id, &sql)
+            .bind(*space_id.as_uuid())
+            .bind(search_like_pattern(&search.query));
+        for chat in chats {
+            query = query.bind(chat.to_string());
+        }
+        if let Some(since) = search.since {
+            query = query.bind(since.as_microseconds());
+        }
+        if let Some(until) = search.until {
+            query = query.bind(until.as_microseconds());
+        }
+        let candidates = query.bind(limit).fetch_all(&mut *connection).await?;
+        for candidate in candidates {
+            let carrier: Option<String> = candidate.try_get("carrier_message_id")?;
+            rows.push((FileRow::from_row(&candidate)?, carrier));
+        }
     }
-    if let Some(since) = search.since {
-        query = query.bind(since.as_microseconds());
-    }
-    if let Some(until) = search.until {
-        query = query.bind(until.as_microseconds());
-    }
-    let candidates = query.bind(limit).fetch_all(&mut *connection).await?;
-    let mut rows = Vec::with_capacity(candidates.len());
+    rows.sort_by_key(|(file, _)| std::cmp::Reverse(file.seq));
+    rows.truncate(search.limit);
     let mut carrier_ids = Vec::new();
-    for candidate in candidates {
-        let carrier: Option<String> = candidate.try_get("carrier_message_id")?;
-        if let Some(carrier) = &carrier {
+    for (_, carrier) in &rows {
+        if let Some(carrier) = carrier {
             carrier_ids.push(carrier.clone());
         }
-        rows.push((FileRow::from_row(&candidate)?, carrier));
     }
     let mut carriers = HashMap::new();
     if !carrier_ids.is_empty() {
@@ -2969,6 +2984,20 @@ mod tests {
         expire_lease_for_test, fencing_token_for_test, stop_heartbeat_for_test,
     };
     use crate::postgres::{space_query, space_raw_query, test_pool};
+
+    #[test]
+    fn search_chat_chunks_fit_the_postgres_bind_limit() {
+        let chats = (0..=PG_SEARCH_CHAT_CHUNK)
+            .map(|_| Id::new())
+            .collect::<Vec<_>>();
+        let chunks = chats.chunks(PG_SEARCH_CHAT_CHUNK).collect::<Vec<_>>();
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(chunks[0].len(), PG_SEARCH_CHAT_CHUNK);
+        assert_eq!(chunks[1].len(), 1);
+        const {
+            assert!(PG_SEARCH_CHAT_CHUNK + PG_SEARCH_FIXED_PARAMETERS <= PG_MAX_BIND_PARAMETERS);
+        }
+    }
 
     #[test]
     fn purge_deletes_the_shared_catalog_except_the_fencing_tombstone() {

@@ -2935,7 +2935,7 @@ mod search_tests {
     }
 
     #[tokio::test]
-    async fn short_search_and_carrier_lookup_use_conversation_indexes() {
+    async fn search_explain_uses_fts_and_conversation_indexes() {
         let pool = pool().await;
         let mut connection = pool.acquire().await.unwrap();
         let rows = sqlx::query(
@@ -2955,6 +2955,27 @@ mod search_tests {
             .join("\n");
         assert!(plan.contains("proj_messages_chat_seq"), "{plan}");
         assert!(!plan.contains("USE TEMP B-TREE"), "{plan}");
+
+        let rows = sqlx::query(
+            "EXPLAIN QUERY PLAN SELECT message_id FROM proj_messages \
+             WHERE rowid IN (SELECT rowid FROM proj_messages_fts \
+                             WHERE proj_messages_fts MATCH ?) \
+               AND instr(text_folded, ?) > 0 AND chat_id = ? \
+             ORDER BY seq DESC LIMIT ?",
+        )
+        .bind("\"abc\"")
+        .bind("abc")
+        .bind(Id::new().to_string())
+        .bind(21_i64)
+        .fetch_all(&mut *connection)
+        .await
+        .unwrap();
+        let plan = rows
+            .iter()
+            .map(|row| row.get::<String, _>("detail"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(plan.contains("proj_messages_fts"), "{plan}");
 
         let rows = sqlx::query(
             "EXPLAIN QUERY PLAN SELECT message_id FROM proj_messages \

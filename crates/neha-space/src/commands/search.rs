@@ -41,6 +41,9 @@ pub(super) async fn search(
             "a search needs words to look for",
         ));
     }
+    if query.contains('\0') {
+        return Err(ApiError::invalid_argument("a search cannot contain NUL"));
+    }
     if query.len() > MAX_SEARCH_QUERY_BYTES {
         return Err(ApiError::invalid_argument(format!(
             "a search looks for at most {MAX_SEARCH_QUERY_BYTES} bytes"
