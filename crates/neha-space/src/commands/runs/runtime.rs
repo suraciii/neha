@@ -29,7 +29,9 @@ use crate::vault::{VaultSelection, VaultValueRef, open_stored_vault_value, secre
 #[cfg(any(test, feature = "test-support"))]
 use crate::commands::pause_after_screen_check;
 
-use super::redaction::{Scrubbed, redacted_result, withheld_vault_result};
+use super::redaction::{
+    Scrubbed, reasoning_row, reasoning_row_with, redacted_result, withheld_vault_result,
+};
 
 /// Wraps a run's runtime so the run token never reaches the Model or the
 /// record, even when a shell command prints its environment.
@@ -472,15 +474,19 @@ impl<'a> VaultReasoningRedactor<'a> {
 }
 
 impl ReasoningRedactor for VaultReasoningRedactor<'_> {
-    fn redact(
+    fn row(
         &self,
         capture: ReasoningCapture,
     ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<ReasoningCapture, LoopError>> + Send + '_>,
+        Box<
+            dyn std::future::Future<Output = Result<crate::store::ReasoningRow, LoopError>>
+                + Send
+                + '_,
+        >,
     > {
         Box::pin(async move {
             if capture.text.is_none() {
-                return Ok(capture);
+                return Ok(reasoning_row(capture));
             }
             let selection = selected_vault_values(
                 self.state,
@@ -492,10 +498,10 @@ impl ReasoningRedactor for VaultReasoningRedactor<'_> {
             )
             .await;
             let Ok(selection) = selection else {
-                return Ok(ReasoningCapture {
+                return Ok(reasoning_row(ReasoningCapture {
                     text: None,
-                    redacted: true,
-                });
+                    redacted: capture.redacted,
+                }));
             };
             let Some(values) = redaction_values(
                 self.state,
@@ -509,19 +515,16 @@ impl ReasoningRedactor for VaultReasoningRedactor<'_> {
             else {
                 // The reply still commits; only its reasoning is hidden when
                 // the Space cannot name every value it must erase.
-                return Ok(ReasoningCapture {
+                return Ok(reasoning_row(ReasoningCapture {
                     text: None,
-                    redacted: true,
-                });
+                    redacted: capture.redacted,
+                }));
             };
             let scrubbed = Scrubbed {
                 token: self.secret.as_deref(),
                 values: &values,
             };
-            Ok(ReasoningCapture {
-                text: capture.text.map(|text| scrubbed.text(&text)),
-                redacted: capture.redacted,
-            })
+            Ok(reasoning_row_with(capture, scrubbed))
         })
     }
 }

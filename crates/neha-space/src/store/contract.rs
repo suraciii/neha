@@ -382,6 +382,36 @@ async fn reasoning_and_metadata_commit_with_the_reply<F: ContractFixture>() {
     assert!(fixture.store.run_metadata(&[]).await.unwrap().is_empty());
 }
 
+async fn reasoning_rows_normalize_nul_for_postgres_text<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let run = Id::new();
+    let row = crate::commands::reasoning_row(neha_loop::model::ReasoningCapture {
+        text: Some("before\0after".to_owned()),
+        redacted: false,
+    });
+    assert_eq!(row.text.as_deref(), Some("before after"));
+    assert_eq!(row.preview, "before after");
+    assert_eq!(row.text_bytes, 12);
+    fixture
+        .store
+        .append(
+            AppendRequest::new(Id::new(), "reasoning:nul", vec![event()]).with_reasoning(
+                ReasoningWrite {
+                    run,
+                    step: 1,
+                    row: Some(row),
+                },
+            ),
+        )
+        .await
+        .unwrap();
+
+    let stored = fixture.store.reasoning(run, 1).await.unwrap().unwrap();
+    assert_eq!(stored.row.text.as_deref(), Some("before after"));
+    assert_eq!(stored.row.preview, "before after");
+    assert_eq!(stored.row.text_bytes, 12);
+}
+
 async fn reasoning_and_metadata_roll_back_with_the_append<F: ContractFixture>() {
     let fixture = F::open().await;
     let run = Id::new();
@@ -1339,6 +1369,15 @@ macro_rules! contract_tests {
                     return;
                 }
                 super::reasoning_and_metadata_commit_with_the_reply::<$fixture>().await;
+            }
+
+            #[tokio::test]
+            async fn reasoning_rows_normalize_nul_for_postgres_text() {
+                if let Some(reason) = skip_reason() {
+                    eprintln!("skipping PostgreSQL contract: {reason}");
+                    return;
+                }
+                super::reasoning_rows_normalize_nul_for_postgres_text::<$fixture>().await;
             }
 
             #[tokio::test]

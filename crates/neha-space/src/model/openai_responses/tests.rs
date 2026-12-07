@@ -50,6 +50,107 @@ fn summary_rejection_reads_only_protocol_error_fields() {
         .to_string(),
     );
     assert!(super::rejects_reasoning_summary(&rejected_param));
+
+    let coded_param = ModelError::Request(
+        json!({"error": {
+            "code": "unknown_parameter",
+            "param": "reasoning.summary",
+        }})
+        .to_string(),
+    );
+    assert!(super::rejects_reasoning_summary(&coded_param));
+
+    let unrelated_param = ModelError::Request(
+        json!({"error": {
+            "message": "Unsupported parameter: reasoning.summary",
+            "param": "input",
+            "code": "unknown_parameter",
+        }})
+        .to_string(),
+    );
+    assert!(!super::rejects_reasoning_summary(&unrelated_param));
+}
+
+#[tokio::test]
+async fn an_unrelated_responses_400_is_not_retried_without_summary() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&attempts);
+    let recorded = recorder();
+    let requests = Arc::clone(&recorded);
+    let app = Router::new().route(
+        "/v1/responses",
+        post(move |body: Bytes| {
+            let seen = Arc::clone(&seen);
+            let requests = Arc::clone(&requests);
+            async move {
+                record(&requests, &body);
+                seen.fetch_add(1, Ordering::SeqCst);
+                (
+                    StatusCode::BAD_REQUEST,
+                    json!({"error": {
+                        "message": "Unsupported parameter: reasoning.summary",
+                        "param": "input",
+                        "code": "unknown_parameter",
+                    }})
+                    .to_string(),
+                )
+                    .into_response()
+            }
+        }),
+    );
+    let (base, task) = provider(app).await;
+    let client = ModelClient::fast_retry().unwrap();
+
+    let error = client.chat(responses_request(&base)).await.unwrap_err();
+
+    assert!(matches!(error, ModelError::Request(_)), "{error:?}");
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    let bodies = bodies(&recorded);
+    assert_eq!(bodies.len(), 1);
+    assert_eq!(bodies[0]["reasoning"]["summary"], "auto");
+    task.abort();
+}
+
+#[tokio::test]
+async fn two_responses_400s_make_only_one_summary_fallback_request() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&attempts);
+    let recorded = recorder();
+    let requests = Arc::clone(&recorded);
+    let app = Router::new().route(
+        "/v1/responses",
+        post(move |body: Bytes| {
+            let seen = Arc::clone(&seen);
+            let requests = Arc::clone(&requests);
+            async move {
+                record(&requests, &body);
+                let attempt = seen.fetch_add(1, Ordering::SeqCst);
+                let error = if attempt == 0 {
+                    json!({"error": {"code": "unknown_parameter", "param": "reasoning.summary"}})
+                } else {
+                    json!({"error": {"code": "invalid_request_error", "message": "still invalid"}})
+                };
+                (StatusCode::BAD_REQUEST, error.to_string()).into_response()
+            }
+        }),
+    );
+    let (base, task) = provider(app).await;
+    let client = ModelClient::fast_retry().unwrap();
+
+    let error = client.chat(responses_request(&base)).await.unwrap_err();
+
+    assert!(matches!(error, ModelError::Request(_)), "{error:?}");
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    let bodies = bodies(&recorded);
+    assert_eq!(bodies.len(), 2);
+    assert_eq!(bodies[0]["reasoning"]["summary"], "auto");
+    assert!(bodies[1]["reasoning"].get("summary").is_none());
+    assert_eq!(bodies[1]["reasoning"]["effort"], "high");
+    task.abort();
 }
 
 #[tokio::test]

@@ -36,7 +36,6 @@ use crate::approvals::{
 };
 use crate::blobs::Blobs;
 use crate::commands::CommandPlane;
-use crate::commands::reasoning_row;
 use crate::config::LimitsConfig;
 use crate::conversation::drafts::MessageDraft;
 use crate::diagnostics::scrub_error;
@@ -47,7 +46,8 @@ use crate::runs::prompt_for;
 use crate::state::SharedRuntime;
 use crate::state::{RuleView, RunStatus, State, VaultRequestView};
 use crate::store::{
-    AppendRequest, ContinuationWrite, ReasoningWrite, RunMetadataWrite, Store, VaultValueWrite,
+    AppendRequest, ContinuationWrite, ReasoningRow, ReasoningWrite, RunMetadataWrite, Store,
+    VaultValueWrite,
 };
 
 mod approval;
@@ -400,7 +400,7 @@ impl RunLog<'_> {
         drafts: Vec<EventDraft>,
         step: u32,
         continuation: Option<neha_loop::Continuation>,
-        reasoning: Option<ReasoningCapture>,
+        reasoning: Option<ReasoningRow>,
         model_name: &str,
         thinking_level: Option<ThinkingLevel>,
     ) -> Result<(), LoopError> {
@@ -415,7 +415,7 @@ impl RunLog<'_> {
                 .with_reasoning(ReasoningWrite {
                     run: self.run,
                     step,
-                    row: reasoning.map(reasoning_row),
+                    row: reasoning,
                 })
                 .with_run_metadata(RunMetadataWrite {
                     run: self.run,
@@ -651,12 +651,12 @@ pub(crate) struct RunRecorder<'a> {
 
 /// The object-safe asynchronous scrubber one Run applies to Provider reasoning.
 pub(crate) trait ReasoningRedactor: Send + Sync {
-    /// Returns normalized reasoning with every applicable secret removed.
-    fn redact(
+    /// Returns the bounded storage row with every applicable secret removed.
+    fn row(
         &self,
         capture: ReasoningCapture,
     ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<ReasoningCapture, LoopError>> + Send + '_>,
+        Box<dyn std::future::Future<Output = Result<ReasoningRow, LoopError>> + Send + '_>,
     >;
 }
 
@@ -976,14 +976,14 @@ impl Recorder for RunRecorder<'_> {
         self.calls.insert(step, calls.clone());
         let reasoning = match reasoning {
             Some(capture) => {
-                let capture = if let Some(redactor) = self.reasoning_redactor {
-                    redactor.redact(capture).await?
+                let row = if let Some(redactor) = self.reasoning_redactor {
+                    redactor.row(capture).await?
                 } else {
                     return Err(LoopError::Record(
                         "reasoning cannot be recorded without a redactor".to_owned(),
                     ));
                 };
-                Some(capture)
+                Some(row)
             }
             None => None,
         };

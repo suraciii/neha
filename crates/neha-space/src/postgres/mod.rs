@@ -185,6 +185,11 @@ pub async fn verify_schema_versions(pool: &PgPool) -> Result<(), PostgresError> 
             crate::hosting::store::SCHEMA_VERSION,
         ),
     ] {
+        let oldest_supported = if table == "neha_schema" {
+            schema::OLDEST_SUPPORTED_SPACE_VERSION
+        } else {
+            schema::OLDEST_SUPPORTED_HOST_VERSION
+        };
         let found: i64 =
             sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT version FROM {table}")))
                 .fetch_one(pool)
@@ -192,10 +197,9 @@ pub async fn verify_schema_versions(pool: &PgPool) -> Result<(), PostgresError> 
         if found > current {
             return Err(crate::schema::SchemaError::TooNew { found, supported }.into());
         }
-        if found < current - 1 {
+        if found < oldest_supported {
             return Err(PostgresError::Config(format!(
-                "{table} schema version {found} is older than {}; run migrate-schema --expand before rollout",
-                current - 1
+                "{table} schema version {found} is older than {oldest_supported}; supported {table} versions are {oldest_supported} through {current}; restore a supported backup or migrate it offline"
             )));
         }
         let has_minimum: bool = sqlx::query_scalar(
@@ -207,21 +211,29 @@ pub async fn verify_schema_versions(pool: &PgPool) -> Result<(), PostgresError> 
         .fetch_one(pool)
         .await?;
         if has_minimum {
-            let minimum: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            let minimum: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                 "SELECT min_reader_version FROM {table}"
             )))
             .fetch_one(pool)
             .await?;
-            if minimum > supported {
-                return Err(crate::schema::SchemaError::ReaderTooNew {
-                    found: minimum,
-                    supported,
+            match minimum {
+                Some(minimum) if minimum <= supported => {}
+                Some(minimum) => {
+                    return Err(crate::schema::SchemaError::ReaderTooNew {
+                        found: minimum,
+                        supported,
+                    }
+                    .into());
                 }
-                .into());
+                None => {
+                    return Err(PostgresError::Config(format!(
+                        "{table} has no minimum reader version; restore a supported baseline or run owner-side schema setup"
+                    )));
+                }
             }
         } else if found < current {
             return Err(PostgresError::Config(format!(
-                "{table} schema version {found} has no minimum reader version; run migrate-schema --expand"
+                "{table} schema version {found} has no minimum reader version; restore a supported baseline or run owner-side schema setup"
             )));
         }
         if table == "neha_schema" && supported == crate::schema::SCHEMA_VERSION {
@@ -607,7 +619,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn postgres_upgrades_a_baseline_older_than_the_denial_column() {
+    async fn postgres_refuses_a_baseline_older_than_the_supported_rollout() {
         let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
             eprintln!("skipping PostgreSQL upgrade: NEHA_TEST_DATABASE_URL is not set");
             return;
@@ -633,34 +645,29 @@ mod tests {
                 .unwrap();
         }
 
-        super::schema::initialize(&pool).await.unwrap();
-
+        let error = super::schema::initialize(&pool).await.unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("supported Space versions are 36 through 38"),
+            "{error}"
+        );
+        let error = super::verify_schema_versions(&_runtime).await.unwrap_err();
+        assert!(error.to_string().contains("older than 36"), "{error}");
         let version: i64 = sqlx::query_scalar("SELECT version FROM neha_schema")
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(version, crate::schema::SCHEMA_VERSION);
-        let adapted: Option<String> = sqlx::query_scalar(
-            "SELECT indexdef FROM pg_indexes WHERE tablename = 'device_logins' \
-             AND indexname = 'device_logins_unclaimed_code_live'",
+        assert_eq!(version, 34, "startup rebased an unsupported database");
+        let denied_at: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM information_schema.columns \
+             WHERE table_schema = current_schema() AND table_name = 'device_logins' \
+             AND column_name = 'denied_at')",
         )
-        .fetch_optional(&pool)
+        .fetch_one(&pool)
         .await
         .unwrap();
-        assert!(
-            adapted
-                .as_deref()
-                .is_some_and(|sql| sql.contains("denied_at IS NULL")),
-            "the replacement index ignores declined rows: {adapted:?}"
-        );
-        let old: Option<String> = sqlx::query_scalar(
-            "SELECT indexname FROM pg_indexes WHERE tablename = 'device_logins' \
-             AND indexname = 'device_logins_unclaimed_code'",
-        )
-        .fetch_optional(&pool)
-        .await
-        .unwrap();
-        assert!(old.is_none(), "the old index is gone: {old:?}");
+        assert!(!denied_at, "startup mutated an unsupported baseline");
         let cleanup_table: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM information_schema.tables \
              WHERE table_schema = current_schema() AND table_name = 'space_worker_cleanups')",
@@ -668,7 +675,10 @@ mod tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-        assert!(cleanup_table, "the durable Worker cleanup table is added");
+        assert!(
+            !cleanup_table,
+            "startup added objects to an unsupported baseline"
+        );
     }
 
     #[tokio::test]

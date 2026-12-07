@@ -220,6 +220,7 @@ use runs::offered_tools;
 pub(crate) use runs::prepare_recovery;
 #[cfg(test)]
 use runs::prepare_resume;
+#[cfg(test)]
 pub(crate) use runs::reasoning_row;
 pub(crate) use runs::stop_end_events;
 #[cfg(test)]

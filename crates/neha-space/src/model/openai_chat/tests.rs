@@ -87,6 +87,36 @@ async fn streams_both_reasoning_fields_with_reasoning_content_taking_precedence(
 }
 
 #[tokio::test]
+async fn reasoning_tokens_without_plaintext_are_a_redacted_capture() {
+    let stream = sse(&[
+        serde_json::json!({"choices": [{"delta": {"content": "done"}}]}),
+        serde_json::json!({"choices": [], "usage": {
+            "prompt_tokens": 3,
+            "completion_tokens": 5,
+            "completion_tokens_details": {"reasoning_tokens": 4},
+        }}),
+    ]);
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(move || {
+            let stream = stream.clone();
+            async move { event_stream(format!("{stream}data: [DONE]\n\n")) }
+        }),
+    );
+    let (base, task) = provider(app).await;
+    let client = ModelClient::fast_retry().unwrap();
+
+    let reply = client.chat(request(&base, "sk-test")).await.unwrap();
+
+    assert_eq!(reply.text, "done");
+    let reasoning = reply.reasoning.expect("token-only reasoning is normalized");
+    assert_eq!(reasoning.text, None);
+    assert!(reasoning.redacted);
+    assert_eq!(reply.usage.reasoning, 4);
+    task.abort();
+}
+
+#[tokio::test]
 async fn streams_a_tool_call_and_offers_tools() {
     use axum::body::Bytes;
 

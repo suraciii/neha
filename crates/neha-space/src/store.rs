@@ -120,10 +120,15 @@ pub struct ContinuationWrite {
     pub continuation: Option<neha_loop::Continuation>,
 }
 
+/// The most reasoning text stored for one Model reply.
+pub(crate) const MAX_REASONING_BYTES: usize = 64 * 1024;
+/// The most characters a folded reasoning preview carries.
+pub(crate) const MAX_REASONING_PREVIEW_CHARS: usize = 160;
+
 /// One Run step's normalized reasoning text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReasoningRow {
-    /// The redacted text; `None` means the Provider supplied no plaintext.
+    /// The redacted text; `None` means no plaintext is stored.
     pub text: Option<String>,
     /// A deterministic one-line preview of the first nonempty paragraph.
     pub preview: String,
@@ -143,14 +148,16 @@ impl ReasoningRow {
         omitted_bytes: i64,
         redacted: i64,
     ) -> Result<Self, StoreError> {
+        let text_bytes = u64::try_from(text_bytes)
+            .map_err(|_| StoreError::Corrupt("reasoning text_bytes is negative".to_owned()))?;
+        let omitted_bytes = u64::try_from(omitted_bytes)
+            .map_err(|_| StoreError::Corrupt("reasoning omitted_bytes is negative".to_owned()))?;
+        validate_reasoning_lengths(text.as_deref(), &preview, text_bytes)?;
         Ok(Self {
             text,
             preview,
-            text_bytes: u64::try_from(text_bytes)
-                .map_err(|_| StoreError::Corrupt("reasoning text_bytes is negative".to_owned()))?,
-            omitted_bytes: u64::try_from(omitted_bytes).map_err(|_| {
-                StoreError::Corrupt("reasoning omitted_bytes is negative".to_owned())
-            })?,
+            text_bytes,
+            omitted_bytes,
             redacted: redacted != 0,
         })
     }
@@ -205,7 +212,7 @@ pub struct StoredReasoning {
 pub struct ReasoningSummary {
     /// The Model reply's step.
     pub step: u32,
-    /// Whether the Provider supplied plaintext reasoning.
+    /// Whether stored plaintext reasoning is available.
     pub provided: bool,
     /// Whether the Provider explicitly hid the reasoning text.
     pub redacted: bool,
@@ -226,6 +233,11 @@ impl ReasoningSummary {
         text_bytes: i64,
         omitted_bytes: i64,
     ) -> Result<Self, StoreError> {
+        let text_bytes = u64::try_from(text_bytes)
+            .map_err(|_| StoreError::Corrupt("reasoning text_bytes is negative".to_owned()))?;
+        let omitted_bytes = u64::try_from(omitted_bytes)
+            .map_err(|_| StoreError::Corrupt("reasoning omitted_bytes is negative".to_owned()))?;
+        validate_reasoning_lengths(None, &preview, text_bytes)?;
         Ok(Self {
             step: u32::try_from(step).map_err(|_| {
                 StoreError::Corrupt("reasoning step is outside the u32 range".to_owned())
@@ -233,13 +245,41 @@ impl ReasoningSummary {
             provided,
             redacted: redacted != 0,
             preview,
-            text_bytes: u64::try_from(text_bytes)
-                .map_err(|_| StoreError::Corrupt("reasoning text_bytes is negative".to_owned()))?,
-            omitted_bytes: u64::try_from(omitted_bytes).map_err(|_| {
-                StoreError::Corrupt("reasoning omitted_bytes is negative".to_owned())
-            })?,
+            text_bytes,
+            omitted_bytes,
         })
     }
+}
+
+fn validate_reasoning_lengths(
+    text: Option<&str>,
+    preview: &str,
+    text_bytes: u64,
+) -> Result<(), StoreError> {
+    if preview.chars().count() > MAX_REASONING_PREVIEW_CHARS {
+        return Err(StoreError::Corrupt(
+            "reasoning preview exceeds the character limit".to_owned(),
+        ));
+    }
+    if text_bytes > MAX_REASONING_BYTES as u64 {
+        return Err(StoreError::Corrupt(
+            "reasoning text exceeds the byte limit".to_owned(),
+        ));
+    }
+    if let Some(text) = text {
+        let actual = u64::try_from(text.len()).unwrap_or(u64::MAX);
+        if actual > MAX_REASONING_BYTES as u64 {
+            return Err(StoreError::Corrupt(
+                "reasoning text exceeds the byte limit".to_owned(),
+            ));
+        }
+        if actual != text_bytes {
+            return Err(StoreError::Corrupt(
+                "reasoning text_bytes does not match the stored text".to_owned(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// One Run's stored Model metadata.
@@ -273,14 +313,9 @@ pub(crate) fn thinking_level_to_text(
 pub(crate) fn thinking_level_from_text(
     text: Option<String>,
 ) -> Result<Option<ThinkingLevel>, StoreError> {
-    text.map(|text| {
-        serde_json::from_value(serde_json::Value::String(text.clone())).map_err(|_| {
-            StoreError::Corrupt(format!(
-                "run metadata has an invalid thinking level: {text}"
-            ))
-        })
-    })
-    .transpose()
+    // Metadata written by a newer version must not make older Runs unreadable.
+    // The unknown level is absent; the Model name and every other row survive.
+    Ok(text.and_then(|text| serde_json::from_value(serde_json::Value::String(text)).ok()))
 }
 
 /// A result written for another command in the same transaction.

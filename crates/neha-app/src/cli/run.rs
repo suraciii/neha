@@ -468,23 +468,34 @@ fn write_trace(out: &mut impl Write, result: &Value, raw: bool, reasoning: bool)
             0
         };
         writeln!(out, "  step {number}: {total} tokens")?;
-        let reasoning_tokens = step["usage"]["reasoning"].as_u64().unwrap_or_default();
-        if step["reasoning"]["provided"].as_bool() == Some(true) {
-            let text = step["reasoning"]["text"]
-                .as_str()
-                .or_else(|| step["reasoning"]["preview"].as_str())
-                .unwrap_or_default();
-            let mut lines = text.lines();
-            if let Some(first) = lines.next() {
-                writeln!(out, "  reasoning {}", visible_text(first))?;
-            }
-            if reasoning {
-                for line in lines {
-                    writeln!(out, "            {}", visible_text(line))?;
+        if let Some(entry) = step
+            .get("reasoning")
+            .filter(|reasoning| reasoning.is_object())
+        {
+            if entry["provided"].as_bool() == Some(true) {
+                let text = step["reasoning"]["text"].as_str();
+                let preview = step["reasoning"]["preview"].as_str();
+                let text = if reasoning {
+                    text.or(preview)
+                } else {
+                    preview.or(text)
+                };
+                let mut lines = text.unwrap_or_default().lines();
+                if let Some(first) = lines.next() {
+                    writeln!(out, "  reasoning {}", visible_text(first))?;
                 }
+                if reasoning {
+                    for line in lines {
+                        writeln!(out, "            {}", visible_text(line))?;
+                    }
+                }
+            } else {
+                writeln!(out, "  reasoning: not provided by the Provider")?;
             }
-        } else if reasoning_tokens > 0 {
-            writeln!(out, "  reasoning: not provided by the Provider")?;
+            let omitted = entry["omitted_bytes"].as_u64().unwrap_or_default();
+            if omitted > 0 {
+                writeln!(out, "  reasoning: {omitted} bytes omitted")?;
+            }
         }
         let actions = step["actions"]
             .as_array()
@@ -912,6 +923,73 @@ mod tests {
         );
         assert!(
             shown.contains("            I will run one command.\n"),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn reasoning_defaults_to_preview_and_reports_omitted_bytes() {
+        let trace = json!({
+            "run": run_summary("succeeded", None, 4),
+            "cwd": null,
+            "steps": [{
+                "step": 1,
+                "usage": {"output": 1, "reasoning": 0},
+                "reasoning": {
+                    "provided": true,
+                    "redacted": true,
+                    "preview": "Short preview",
+                    "text": "Full first line\nsecond line",
+                    "inlined": true,
+                    "bytes": 4_000,
+                    "omitted_bytes": 128,
+                },
+                "actions": [],
+            }, {
+                "step": 2,
+                "usage": {"output": 1, "reasoning": 0},
+                "reasoning": {
+                    "provided": false,
+                    "redacted": true,
+                    "inlined": false,
+                    "bytes": 0,
+                    "omitted_bytes": 0,
+                },
+                "actions": [],
+            }, {
+                "step": 3,
+                "usage": {"output": 1, "reasoning": 0},
+                "reasoning": null,
+                "actions": [],
+            }],
+            "subagents": [],
+        });
+
+        let mut shown = Vec::new();
+        write_trace(&mut shown, &trace, false, false).unwrap();
+        let shown = String::from_utf8(shown).unwrap();
+        assert!(shown.contains("  reasoning Short preview\n"), "{shown}");
+        assert!(!shown.contains("Full first line"), "{shown}");
+        assert!(!shown.contains("second line"), "{shown}");
+        assert!(
+            shown.contains("  reasoning: 128 bytes omitted\n"),
+            "{shown}"
+        );
+        assert_eq!(
+            shown
+                .matches("  reasoning: not provided by the Provider\n")
+                .count(),
+            1,
+            "a reasoning entry, not its token count, owns the placeholder: {shown}"
+        );
+
+        let mut shown = Vec::new();
+        write_trace(&mut shown, &trace, false, true).unwrap();
+        let shown = String::from_utf8(shown).unwrap();
+        assert!(shown.contains("  reasoning Full first line\n"), "{shown}");
+        assert!(shown.contains("            second line\n"), "{shown}");
+        assert!(
+            shown.contains("  reasoning: 128 bytes omitted\n"),
             "{shown}"
         );
     }

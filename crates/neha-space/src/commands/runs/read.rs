@@ -1,6 +1,6 @@
 //! Paginated, read-only views of a Run's recorded work.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use neha::id::Id;
 use neha::seq::Seq;
@@ -180,6 +180,7 @@ pub(in crate::commands) async fn fill_run_summaries(
 
 fn summary_run_ids(state: &State, account: Id, messages: &[MessageView]) -> Vec<Id> {
     let mut ids = Vec::new();
+    let mut seen = HashSet::new();
     for message in messages {
         if !matches!(message.author, neha::record::Author::Bot(_)) {
             continue;
@@ -189,7 +190,7 @@ fn summary_run_ids(state: &State, account: Id, messages: &[MessageView]) -> Vec<
         };
         if run.acting == account
             && conversation_readable(state, run.chat, account)
-            && !ids.contains(&run.id)
+            && seen.insert(run.id)
         {
             ids.push(run.id);
         }

@@ -364,7 +364,7 @@ describe("RunDetailsView", () => {
     expect(h.view.container.querySelector(".run-details__page")).toBeNull();
   });
 
-  it("shows a silent reasoning placeholder and loads provided reasoning once", async () => {
+  it("shows a silent placeholder and loads Provider-redacted plaintext once", async () => {
     const initial = trace({
       steps: [
         step({
@@ -388,7 +388,7 @@ describe("RunDetailsView", () => {
           step: 2,
           reasoning: {
             provided: true,
-            redacted: false,
+            redacted: true,
             preview: "First thought",
             inlined: false,
             bytes: 5_000,
@@ -408,7 +408,7 @@ describe("RunDetailsView", () => {
         reasoning: {
           step: 2,
           provided: true,
-          redacted: false,
+          redacted: true,
           text: "The full reasoning text.",
           omitted_bytes: 128,
         } satisfies StepReasoningDetail,
@@ -422,6 +422,8 @@ describe("RunDetailsView", () => {
     expect(missing.querySelector("button")).toBeNull();
     const provided = element<HTMLElement>(h.view.container, '[data-step="2"]');
     const reasoningToggle = element<HTMLButtonElement>(provided, ".run-details__toggle--reasoning");
+    expect(provided.querySelector(".run-details__missing")).toBeNull();
+    expect(provided.textContent).toContain("First thought");
     fireEvent.click(reasoningToggle);
     await waitFor(() => expect(provided.textContent).toContain("The full reasoning text."));
     expect(provided.textContent).toContain("128 B");

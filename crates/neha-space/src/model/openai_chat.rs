@@ -184,10 +184,17 @@ pub(super) async fn chat_completions(
         return Err(ModelError::StreamEnded { usage });
     }
     let tool_calls: Vec<ChatToolCall> = calls.into_values().collect();
-    let reasoning = (!reasoning_text.is_empty()).then_some(ReasoningCapture {
-        text: Some(reasoning_text),
-        redacted: false,
-    });
+    let reasoning = if reasoning_text.is_empty() {
+        (usage.reasoning > 0).then_some(ReasoningCapture {
+            text: None,
+            redacted: true,
+        })
+    } else {
+        Some(ReasoningCapture {
+            text: Some(reasoning_text),
+            redacted: false,
+        })
+    };
     if text.is_empty() && tool_calls.is_empty() && !request.allow_empty {
         return Err(ModelError::Empty);
     }

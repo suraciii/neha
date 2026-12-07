@@ -11,6 +11,9 @@ use sqlx::{Connection, PgConnection};
 use crate::hosting::store::SCHEMA_VERSION as HOST_SCHEMA_VERSION;
 use crate::schema::{SCHEMA_VERSION, SchemaError, V37_TABLES, V38_TABLES};
 
+pub(crate) const OLDEST_SUPPORTED_SPACE_VERSION: i64 = SCHEMA_VERSION - 2;
+pub(crate) const OLDEST_SUPPORTED_HOST_VERSION: i64 = HOST_SCHEMA_VERSION - 1;
+
 const BASELINE_V36_TABLE_NAMES: [&str; 24] = [
     "meta",
     "events",
@@ -220,70 +223,61 @@ pub async fn initialize(pool: &PgPool) -> Result<(), SchemaError> {
         .await?;
     let (space_version, host_version) =
         baseline_versions(&mut transaction, "neha_schema", "host_schema").await?;
-    if space_version == Some(SCHEMA_VERSION) && host_version == Some(HOST_SCHEMA_VERSION) {
-        ensure_cluster_schema(&mut transaction).await?;
-        ensure_device_login_schema(&mut transaction).await?;
-        ensure_v37_schema(&mut transaction).await?;
-        ensure_v38_schema(&mut transaction).await?;
-        ensure_migrate_reader(&mut transaction).await?;
-        enable_space_security(&mut transaction).await?;
-        grant_runtime_role(&mut transaction).await?;
-        transaction.commit().await?;
-        return Ok(());
-    }
-    // Older issued baselines can be rebuilt in place. A v37 baseline is the
-    // rolling-upgrade boundary: its v37 and v38 objects must come from the explicit
-    // expand command, never from a Pod's implicit initialization.
-    if host_version
-        .is_some_and(|version| (HOST_SCHEMA_VERSION - 1..=HOST_SCHEMA_VERSION).contains(&version))
-        && space_version.is_some_and(|version| (33..SCHEMA_VERSION).contains(&version))
-    {
-        if !space_tables_present(&mut transaction).await? {
-            return Err(SchemaError::Database(sqlx::Error::Configuration(
-                format!(
-                    "the PostgreSQL schema {} baseline is incomplete",
-                    space_version.unwrap_or_default()
-                )
-                .into(),
-            )));
-        }
-        sqlx::query(CREATE_SPACE_MASTER_KEYS)
-            .execute(&mut *transaction)
-            .await?;
-        ensure_cluster_schema(&mut transaction).await?;
-        ensure_device_login_schema(&mut transaction).await?;
-        if space_version == Some(SCHEMA_VERSION - 1) {
+    match (space_version, host_version) {
+        (Some(space), Some(host)) => {
+            if space > SCHEMA_VERSION || host > HOST_SCHEMA_VERSION {
+                return Err(SchemaError::TooNew {
+                    found: space.max(host),
+                    supported: SCHEMA_VERSION.max(HOST_SCHEMA_VERSION),
+                });
+            }
+            if space < OLDEST_SUPPORTED_SPACE_VERSION || host < OLDEST_SUPPORTED_HOST_VERSION {
+                return Err(SchemaError::Database(sqlx::Error::Configuration(
+                    format!(
+                        "unsupported PostgreSQL baseline Space {space}/Host {host}; supported Space versions are {} through {} and Host versions are {} through {}; restore a supported backup or migrate it offline",
+                        OLDEST_SUPPORTED_SPACE_VERSION,
+                        SCHEMA_VERSION,
+                        OLDEST_SUPPORTED_HOST_VERSION,
+                        HOST_SCHEMA_VERSION
+                    )
+                    .into(),
+                )));
+            }
+            if !space_tables_present(&mut transaction).await? {
+                return Err(SchemaError::Database(sqlx::Error::Configuration(
+                    format!("the PostgreSQL schema {space} baseline is incomplete").into(),
+                )));
+            }
             if !v37_tables_present(&mut transaction).await?
                 || !v38_tables_present(&mut transaction).await?
             {
                 return Err(SchemaError::Database(sqlx::Error::Configuration(
-                    "the PostgreSQL schema 37 baseline has no schema 37 or 38 objects; run migrate-schema --expand before startup"
+                    "the PostgreSQL schema has no schema 37 or 38 objects; run migrate-schema --expand before startup"
                         .into(),
                 )));
             }
-            // The v37 and v38 objects were expanded under v37. Bring the
-            // additive Run columns up to this build without advancing the baseline.
-            ensure_v37_schema(&mut transaction).await?;
-            ensure_v38_schema(&mut transaction).await?;
-        } else {
-            ensure_v37_schema(&mut transaction).await?;
-            ensure_v38_schema(&mut transaction).await?;
-            sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $2")
-                .bind(SCHEMA_VERSION)
-                .bind(SCHEMA_VERSION - 1)
+            sqlx::query(CREATE_SPACE_MASTER_KEYS)
                 .execute(&mut *transaction)
                 .await?;
-            sqlx::query("UPDATE host_schema SET version = $1, min_reader_version = $2")
-                .bind(HOST_SCHEMA_VERSION)
-                .bind(HOST_SCHEMA_VERSION - 1)
-                .execute(&mut *transaction)
-                .await?;
+            ensure_cluster_schema(&mut transaction).await?;
+            ensure_device_login_schema(&mut transaction).await?;
+            // Existing baselines keep their physical version and minimum reader
+            // versions. The presence gate above prevents startup from installing
+            // missing rollout tables or columns.
+            ensure_v37_schema(&mut transaction).await?;
+            ensure_v38_schema(&mut transaction).await?;
+            ensure_migrate_reader(&mut transaction).await?;
+            enable_space_security(&mut transaction).await?;
+            grant_runtime_role(&mut transaction).await?;
+            transaction.commit().await?;
+            return Ok(());
         }
-        ensure_migrate_reader(&mut transaction).await?;
-        enable_space_security(&mut transaction).await?;
-        grant_runtime_role(&mut transaction).await?;
-        transaction.commit().await?;
-        return Ok(());
+        (None, None) => {}
+        _ => {
+            return Err(SchemaError::Database(sqlx::Error::Configuration(
+                "the PostgreSQL baseline is incomplete".into(),
+            )));
+        }
     }
     for statement in SPACE_SCHEMA.iter().chain(V37_SCHEMA) {
         sqlx::query(*statement).execute(&mut *transaction).await?;

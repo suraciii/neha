@@ -4603,6 +4603,15 @@ mod read_details {
                 Some(neha::surface::ThinkingLevel::High),
             )
             .await;
+        details
+            .record_reasoning(
+                3,
+                Some("plaintext with a hidden block"),
+                true,
+                "model-a",
+                Some(neha::surface::ThinkingLevel::High),
+            )
+            .await;
 
         let trace = details
             .call(
@@ -4629,6 +4638,10 @@ mod read_details {
         assert_eq!(hidden["redacted"], json!(true));
         assert!(hidden.get("preview").is_none());
         assert_eq!(hidden["inlined"], json!(false));
+        let mixed = &trace["steps"][2]["reasoning"];
+        assert_eq!(mixed["provided"], json!(true));
+        assert_eq!(mixed["redacted"], json!(true));
+        assert_eq!(mixed["text"], json!("plaintext with a hidden block"));
 
         let detail = details
             .call(
@@ -4645,6 +4658,23 @@ mod read_details {
             json!("  first   line\nsecond\tline\n\nlater")
         );
         assert_eq!(detail["reasoning"]["provided"], json!(true));
+
+        let mixed = details
+            .call(
+                &details.owner,
+                CommandCall::RunItemDetail(RunItemDetail {
+                    run: details.run.id,
+                    target: RunItemTarget::Step { step: 3 },
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(mixed["reasoning"]["provided"], json!(true));
+        assert_eq!(mixed["reasoning"]["redacted"], json!(true));
+        assert_eq!(
+            mixed["reasoning"]["text"],
+            json!("plaintext with a hidden block")
+        );
 
         let list = details
             .call(&details.owner, CommandCall::RunList(RunList::default()))

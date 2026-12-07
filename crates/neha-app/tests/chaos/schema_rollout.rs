@@ -29,6 +29,10 @@ struct Rollout {
 
 impl Rollout {
     async fn start() -> Result<Self> {
+        Self::start_with_space_version(SCHEMA_VERSION - 1).await
+    }
+
+    async fn start_with_space_version(space_version: i64) -> Result<Self> {
         let base_url = std::env::var("NEHA_TEST_DATABASE_URL")
             .context("NEHA_TEST_DATABASE_URL is required for the schema rollout tests")?;
         let old_binary = std::env::var_os("NEHA_TEST_OLD_BINARY")
@@ -41,18 +45,21 @@ impl Rollout {
         let runtime_url = database_url(&base_url, &schema, "neha_runtime", "neha_runtime");
         let admin_url = database_url(&base_url, &schema, "", "");
 
-        for table in V37_TABLES.into_iter().chain(V38_TABLES) {
+        // The fixture starts from the current full baseline. Keep every schema
+        // 37 object so the real N-1 binary can start before expand; only the
+        // schema 38 auxiliary tables belong to the new release.
+        for table in V38_TABLES {
             sqlx::query(sqlx::AssertSqlSafe(format!(
                 "DROP TABLE IF EXISTS {table} CASCADE"
             )))
             .execute(&admin)
             .await?;
         }
-        // The old binary is the schema N-1 build: Space 37 with min_reader 37,
-        // Host 10 with min_reader 10. Keep the min-reader columns and the
-        // cluster app_version column; the old binary knows those fields.
+        // The old binary is the schema N-1 build. A 37/37 fixture is its fresh
+        // baseline; 36/36 with the preserved schema 37 objects is the baseline
+        // left by the previous release's expand Job.
         sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
-            .bind(SCHEMA_VERSION - 1)
+            .bind(space_version)
             .execute(&admin)
             .await?;
         sqlx::query("UPDATE host_schema SET version = $1, min_reader_version = $1")
@@ -283,6 +290,107 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
         "the real N-1 binary started after expand"
     );
     old.stop()?;
+    rollout.cleanup().await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "real PostgreSQL N/N-1 rollout; run with just test-chaos"]
+async fn expand_accepts_a_previously_expanded_v36_baseline() -> Result<()> {
+    let rollout = Rollout::start_with_space_version(SCHEMA_VERSION - 2).await?;
+    assert_eq!(
+        rollout.versions().await?,
+        (
+            SCHEMA_VERSION - 2,
+            SCHEMA_VERSION - 2,
+            HOST_SCHEMA_VERSION,
+            HOST_SCHEMA_VERSION
+        )
+    );
+    for table in V37_TABLES {
+        let present: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+            .bind(table)
+            .fetch_one(&rollout.admin)
+            .await?;
+        assert!(
+            present,
+            "fixture removed the previous release's {table} before expand"
+        );
+    }
+    let preserved = Id::new();
+    sqlx::query(
+        "INSERT INTO space_entities \
+         (space_id, kind, entity_id, dto_version, data_json, updated_seq) \
+         VALUES ($1, 'user', 'preserved', 1, '{}', 7)",
+    )
+    .bind(*preserved.as_uuid())
+    .execute(&rollout.admin)
+    .await?;
+    sqlx::query(
+        "INSERT INTO space_snapshots \
+         (space_id, schema_version, state_format_version, seq, state_blob) \
+         VALUES ($1, 36, 1, 7, $2)",
+    )
+    .bind(*preserved.as_uuid())
+    .bind(b"preserved snapshot".as_slice())
+    .execute(&rollout.admin)
+    .await?;
+    let mut old_before = rollout
+        .start_space(&rollout.old_binary, "old-before-v36-expand")
+        .await?;
+    assert!(
+        old_before.is_running()?,
+        "the fixture is not a usable schema 37 expanded baseline"
+    );
+    old_before.stop()?;
+    let output = cli_stdout(&rollout.migrate("--expand").await?)?;
+    assert!(
+        output.contains(&format!(
+            "Space schema: {}; minimum reader: {}",
+            SCHEMA_VERSION - 2,
+            SCHEMA_VERSION - 2
+        )),
+        "{output}"
+    );
+    assert_eq!(
+        rollout.versions().await?,
+        (
+            SCHEMA_VERSION - 2,
+            SCHEMA_VERSION - 2,
+            HOST_SCHEMA_VERSION,
+            HOST_SCHEMA_VERSION
+        ),
+        "expand rebased the previous release's expanded database"
+    );
+    let entity: (String, i64) = sqlx::query_as(
+        "SELECT data_json, updated_seq FROM space_entities \
+         WHERE space_id = $1 AND kind = 'user' AND entity_id = 'preserved'",
+    )
+    .bind(*preserved.as_uuid())
+    .fetch_one(&rollout.admin)
+    .await?;
+    assert_eq!(entity, ("{}".to_owned(), 7), "expand changed v37 data");
+    let snapshot: (i64, i32, i64, Vec<u8>) = sqlx::query_as(
+        "SELECT schema_version, state_format_version, seq, state_blob \
+         FROM space_snapshots WHERE space_id = $1",
+    )
+    .bind(*preserved.as_uuid())
+    .fetch_one(&rollout.admin)
+    .await?;
+    assert_eq!(
+        snapshot,
+        (36, 1, 7, b"preserved snapshot".to_vec()),
+        "expand changed the existing snapshot"
+    );
+    let mut old = rollout
+        .start_space(&rollout.old_binary, "old-after-v36-expand")
+        .await?;
+    assert!(old.is_running()?, "the real N-1 binary could not roll back");
+    old.stop()?;
+    let mut new = rollout
+        .start_space(Path::new(BINARY), "new-after-v36-expand")
+        .await?;
+    assert!(new.is_running()?, "the N binary rejected expanded v36");
+    new.stop()?;
     rollout.cleanup().await
 }
 

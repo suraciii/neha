@@ -46,35 +46,66 @@ fn rejects_reasoning_summary(error: &ModelError) -> bool {
     let ModelError::Request(body) = error else {
         return false;
     };
-    let mut fields = Vec::new();
     if let Ok(value) = serde_json::from_str::<Value>(body) {
         for base in ["/error", "/response/error", ""] {
             if let Some(error) = value.pointer(base) {
-                for field in ["code", "type", "message", "param"] {
-                    if let Some(text) = error.get(field).and_then(Value::as_str) {
-                        fields.push(text.to_ascii_lowercase());
+                let field = |name| {
+                    error
+                        .get(name)
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_ascii_lowercase()
+                };
+                let param = field("param");
+                let code = field("code");
+                let kind = field("type");
+                let message = field("message");
+                if !param.is_empty() {
+                    // A structured parameter is authoritative. An unrelated
+                    // 400 must not retry merely because its prose mentions a
+                    // summary, and a coded unknown parameter needs no prose.
+                    if names_reasoning_summary(&param)
+                        && [&code, &kind, &message]
+                            .into_iter()
+                            .any(|field| rejects_parameter(field))
+                    {
+                        return true;
                     }
+                    continue;
+                }
+                if names_reasoning_summary(&message) && rejects_parameter(&message) {
+                    return true;
                 }
             }
         }
     } else {
-        fields.push(body.to_ascii_lowercase());
+        let body = body.to_ascii_lowercase();
+        return names_reasoning_summary(&body) && rejects_parameter(&body);
     }
-    fields.iter().any(|field| field.contains("summary"))
-        && [
-            "unsupported",
-            "unknown field",
-            "unknown parameter",
-            "unknown_field",
-            "unsupported_parameter",
-            "unrecognized",
-            "not supported",
-            "does not support",
-            "invalid parameter",
-            "extra inputs",
-        ]
-        .iter()
-        .any(|marker| fields.iter().any(|field| field.contains(marker)))
+    false
+}
+
+fn names_reasoning_summary(text: &str) -> bool {
+    text.contains("reasoning.summary")
+}
+
+fn rejects_parameter(text: &str) -> bool {
+    [
+        "unsupported",
+        "unknown field",
+        "unknown parameter",
+        "unknown_parameter",
+        "unknown_field",
+        "unsupported_parameter",
+        "unrecognized",
+        "not supported",
+        "does not support",
+        "invalid parameter",
+        "extra inputs",
+        "extra_forbidden",
+    ]
+    .iter()
+    .any(|marker| text.contains(marker))
 }
 
 /// Whether a Responses error inside the stream is worth retrying.

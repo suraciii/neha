@@ -11,8 +11,9 @@ use crate::schema::{SCHEMA_VERSION, SchemaError, schema_build_label};
 
 use super::PostgresError;
 use super::schema::{
-    enable_space_security, ensure_cluster_schema, ensure_migrate_reader, ensure_v37_schema,
-    ensure_v38_schema, grant_runtime_role,
+    OLDEST_SUPPORTED_HOST_VERSION, OLDEST_SUPPORTED_SPACE_VERSION, enable_space_security,
+    ensure_cluster_schema, ensure_migrate_reader, ensure_v37_schema, ensure_v38_schema,
+    grant_runtime_role,
 };
 
 /// Schema 38 stays expanded until Phase 1B retires the snapshot read path.
@@ -167,29 +168,33 @@ async fn apply(
 
     let (space_minimum, host_minimum, updated_spaces, old_nodes) = match phase {
         SchemaMigration::Expand => {
-            if space_version < SCHEMA_VERSION - 1 || host_version < HOST_SCHEMA_VERSION - 1 {
+            if space_version < OLDEST_SUPPORTED_SPACE_VERSION
+                || host_version < OLDEST_SUPPORTED_HOST_VERSION
+            {
                 return Err(PostgresError::Config(format!(
-                    "expand supports only Space {}/Host {} or one older; found Space {}/Host {}",
-                    SCHEMA_VERSION - 1,
-                    HOST_SCHEMA_VERSION - 1,
+                    "expand supports Space {} through {} and Host {} through {}; found Space {}/Host {}",
+                    OLDEST_SUPPORTED_SPACE_VERSION,
+                    SCHEMA_VERSION,
+                    OLDEST_SUPPORTED_HOST_VERSION,
+                    HOST_SCHEMA_VERSION,
                     space_version,
                     host_version
                 )));
             }
+            let space_minimum = space_min.ok_or_else(|| {
+                PostgresError::Config(
+                    "neha_schema has no minimum reader version; expand preserves the existing rollout gate"
+                        .to_owned(),
+                )
+            })?;
+            let host_minimum = host_min.ok_or_else(|| {
+                PostgresError::Config(
+                    "host_schema has no minimum reader version; expand preserves the existing rollout gate"
+                        .to_owned(),
+                )
+            })?;
             expand(connection).await?;
-            let space_minimum = if space_version < SCHEMA_VERSION {
-                SCHEMA_VERSION - 1
-            } else {
-                space_min.unwrap_or(SCHEMA_VERSION)
-            };
-            let host_minimum = if host_version < HOST_SCHEMA_VERSION {
-                HOST_SCHEMA_VERSION - 1
-            } else {
-                host_min.unwrap_or(HOST_SCHEMA_VERSION)
-            };
-            write_minimums(connection, space_minimum, host_minimum).await?;
-            let updated_spaces = align_space_meta(connection, space_minimum).await?;
-            (space_minimum, host_minimum, updated_spaces, 0)
+            (space_minimum, host_minimum, 0, 0)
         }
         SchemaMigration::Contract => {
             match contract_state(space_version, space_min, host_version, host_min) {
@@ -271,22 +276,6 @@ async fn write_versions(
         .await?;
     sqlx::query("UPDATE host_schema SET version = $1, min_reader_version = $2")
         .bind(HOST_SCHEMA_VERSION)
-        .bind(host_minimum)
-        .execute(&mut *connection)
-        .await?;
-    Ok(())
-}
-
-async fn write_minimums(
-    connection: &mut PgConnection,
-    space_minimum: i64,
-    host_minimum: i64,
-) -> Result<(), PostgresError> {
-    sqlx::query("UPDATE neha_schema SET min_reader_version = $1")
-        .bind(space_minimum)
-        .execute(&mut *connection)
-        .await?;
-    sqlx::query("UPDATE host_schema SET min_reader_version = $1")
         .bind(host_minimum)
         .execute(&mut *connection)
         .await?;
@@ -469,7 +458,231 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn postgres_v37_expand_is_idempotent_restores_security_and_defers_contract() {
+    async fn postgres_v38_expand_preserves_previously_expanded_v36() {
+        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+            eprintln!("skipping PostgreSQL v36 rollout: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let (runtime, schema) = test_pool(&url).await.unwrap();
+        let admin = test_admin_pool(&url, &schema).await.unwrap();
+        let space = uuid::Uuid::new_v4();
+
+        for table in V38_TABLES {
+            sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table} CASCADE")))
+                .execute(&admin)
+                .await
+                .unwrap();
+        }
+        sqlx::query(
+            "INSERT INTO host_spaces \
+             (id, address, name, owner_account_id, status, created_at) \
+             VALUES ($1, 'preserved', 'Preserved', 'owner', 'active', 0)",
+        )
+        .bind(space.to_string())
+        .execute(&admin)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO space_snapshots \
+             (space_id, schema_version, state_format_version, seq, state_blob) \
+             VALUES ($1, 36, 1, 7, $2)",
+        )
+        .bind(space)
+        .bind(b"preserved snapshot".as_slice())
+        .execute(&admin)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO space_entities \
+             (space_id, kind, entity_id, dto_version, data_json, updated_seq) \
+             VALUES ($1, 'user', 'preserved', 1, '{}', 7)",
+        )
+        .bind(space)
+        .execute(&admin)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO meta (space_id, key, value) VALUES ($1, 'min_reader_version', '36')",
+        )
+        .bind(space)
+        .execute(&admin)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE neha_schema SET version = 36, min_reader_version = 36")
+            .execute(&admin)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE host_schema SET version = $1, min_reader_version = $1")
+            .bind(HOST_SCHEMA_VERSION)
+            .execute(&admin)
+            .await
+            .unwrap();
+
+        let error = crate::postgres::schema::initialize(&admin)
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("migrate-schema --expand"),
+            "{error}"
+        );
+        let error = crate::postgres::verify_schema_versions(&runtime)
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("migrate-schema --expand"),
+            "{error}"
+        );
+
+        let mut transaction = admin.begin().await.unwrap();
+        let report = apply(&mut transaction, SchemaMigration::Expand)
+            .await
+            .unwrap();
+        assert_eq!(report.space_version, 36);
+        assert_eq!(report.space_min_reader_version, 36);
+        assert_eq!(report.host_version, HOST_SCHEMA_VERSION);
+        assert_eq!(report.host_min_reader_version, HOST_SCHEMA_VERSION);
+        assert_eq!(report.updated_spaces, 0);
+        assert_eq!(
+            read_version(&mut transaction, "neha_schema").await.unwrap(),
+            (36, Some(36))
+        );
+        assert_eq!(
+            read_version(&mut transaction, "host_schema").await.unwrap(),
+            (HOST_SCHEMA_VERSION, Some(HOST_SCHEMA_VERSION))
+        );
+        let preserved_space: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM host_spaces WHERE id = $1 AND address = 'preserved'",
+        )
+        .bind(space.to_string())
+        .fetch_one(&mut *transaction)
+        .await
+        .unwrap();
+        assert_eq!(preserved_space, 1, "expand replaced the existing Space");
+        let snapshot: (i64, i32, i64, Vec<u8>) = sqlx::query_as(
+            "SELECT schema_version, state_format_version, seq, state_blob \
+             FROM space_snapshots WHERE space_id = $1",
+        )
+        .bind(space)
+        .fetch_one(&mut *transaction)
+        .await
+        .unwrap();
+        assert_eq!(
+            snapshot,
+            (36, 1, 7, b"preserved snapshot".to_vec()),
+            "expand changed the existing snapshot"
+        );
+        let entity: (String, i64) = sqlx::query_as(
+            "SELECT data_json, updated_seq FROM space_entities \
+             WHERE space_id = $1 AND kind = 'user' AND entity_id = 'preserved'",
+        )
+        .bind(space)
+        .fetch_one(&mut *transaction)
+        .await
+        .unwrap();
+        assert_eq!(entity, ("{}".to_owned(), 7));
+        let minimum: String = sqlx::query_scalar(
+            "SELECT value FROM meta WHERE space_id = $1 AND key = 'min_reader_version'",
+        )
+        .bind(space)
+        .fetch_one(&mut *transaction)
+        .await
+        .unwrap();
+        assert_eq!(minimum, "36", "expand rewrote the Space minimum reader");
+        for table in V38_TABLES {
+            let present: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+                .bind(table)
+                .fetch_one(&mut *transaction)
+                .await
+                .unwrap();
+            assert!(present, "expand did not create {table}");
+        }
+        transaction.commit().await.unwrap();
+
+        crate::postgres::schema::initialize(&admin).await.unwrap();
+        let mut connection = admin.acquire().await.unwrap();
+        assert_eq!(
+            read_version(&mut connection, "neha_schema").await.unwrap(),
+            (36, Some(36)),
+            "startup rebased an expanded v36 database"
+        );
+        assert_eq!(
+            read_version(&mut connection, "host_schema").await.unwrap(),
+            (HOST_SCHEMA_VERSION, Some(HOST_SCHEMA_VERSION))
+        );
+        drop(connection);
+        crate::postgres::verify_schema_versions(&admin)
+            .await
+            .unwrap();
+
+        // A current baseline is a version-preserving no-op as well.
+        sqlx::query("UPDATE neha_schema SET version = 38, min_reader_version = 38")
+            .execute(&admin)
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE meta SET value = '38' WHERE space_id = $1 AND key = 'min_reader_version'",
+        )
+        .bind(space)
+        .execute(&admin)
+        .await
+        .unwrap();
+        let mut transaction = admin.begin().await.unwrap();
+        let report = apply(&mut transaction, SchemaMigration::Expand)
+            .await
+            .unwrap();
+        assert_eq!(report.space_version, SCHEMA_VERSION);
+        assert_eq!(report.space_min_reader_version, SCHEMA_VERSION);
+        assert_eq!(report.updated_spaces, 0);
+        transaction.commit().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn postgres_v38_expand_installs_v37_on_unexpanded_v36() {
+        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+            eprintln!("skipping PostgreSQL v36 expand: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let (_runtime, schema) = test_pool(&url).await.unwrap();
+        let admin = test_admin_pool(&url, &schema).await.unwrap();
+        for table in V37_TABLES.iter().copied().chain(V38_TABLES) {
+            sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table} CASCADE")))
+                .execute(&admin)
+                .await
+                .unwrap();
+        }
+        sqlx::query("UPDATE neha_schema SET version = 36, min_reader_version = 36")
+            .execute(&admin)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE host_schema SET version = $1, min_reader_version = $1")
+            .bind(HOST_SCHEMA_VERSION)
+            .execute(&admin)
+            .await
+            .unwrap();
+
+        let mut transaction = admin.begin().await.unwrap();
+        let report = apply(&mut transaction, SchemaMigration::Expand)
+            .await
+            .unwrap();
+        assert_eq!(report.space_version, 36);
+        assert_eq!(report.space_min_reader_version, 36);
+        assert_eq!(report.updated_spaces, 0);
+        for table in V37_TABLES.iter().copied().chain(V38_TABLES) {
+            let present: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+                .bind(table)
+                .fetch_one(&mut *transaction)
+                .await
+                .unwrap();
+            assert!(present, "expand did not install {table} on v36");
+        }
+        transaction.commit().await.unwrap();
+        crate::postgres::verify_schema_versions(&admin)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn postgres_v38_expand_is_idempotent_restores_security_and_defers_contract() {
         let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
             eprintln!("skipping PostgreSQL schema rollout: NEHA_TEST_DATABASE_URL is not set");
             return;
@@ -480,7 +693,7 @@ mod tests {
             // tests while exercising the configured runtime-role grant.
             let output = Command::new(std::env::current_exe().unwrap())
                 .args([
-                    "postgres_v37_expand_is_idempotent_restores_security_and_defers_contract",
+                    "postgres_v38_expand_is_idempotent_restores_security_and_defers_contract",
                     "--nocapture",
                 ])
                 .env(CHILD_ENV, "1")
@@ -521,7 +734,8 @@ mod tests {
             .execute(&mut *transaction)
             .await
             .unwrap();
-        sqlx::query("UPDATE host_schema SET min_reader_version = NULL")
+        sqlx::query("UPDATE host_schema SET min_reader_version = $1")
+            .bind(HOST_SCHEMA_VERSION)
             .execute(&mut *transaction)
             .await
             .unwrap();
@@ -614,6 +828,10 @@ mod tests {
         assert_eq!(first.space_min_reader_version, SCHEMA_VERSION - 1);
         assert_eq!(first.host_version, HOST_SCHEMA_VERSION);
         assert_eq!(first.host_min_reader_version, HOST_SCHEMA_VERSION);
+        assert_eq!(
+            first.updated_spaces, 0,
+            "expand must not rewrite Space metadata"
+        );
 
         for table in SPACE_TABLES {
             let (enabled, forced): (bool, bool) = sqlx::query_as(

@@ -1784,3 +1784,76 @@ async fn routing_reads_requested_projection_rows_and_chunks_sqlite_ids() {
     pool.close().await;
     store.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn unknown_thinking_levels_do_not_fail_a_metadata_batch() {
+    let (_dir, home, store) = open().await;
+    let pool = SqlitePool::connect(home.db_path().to_str().unwrap())
+        .await
+        .unwrap();
+    let known = Id::new();
+    let unknown = Id::new();
+    for (run, level) in [(&known, "high"), (&unknown, "future-level")] {
+        sqlx::query("INSERT INTO run_metadata (run, model_name, thinking_level) VALUES (?, ?, ?)")
+            .bind(run.to_string())
+            .bind("model")
+            .bind(level)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+
+    let metadata = store.run_metadata(&[unknown, known]).await.unwrap();
+
+    assert_eq!(metadata.len(), 2);
+    assert_eq!(metadata[&unknown].thinking_level, None);
+    assert_eq!(
+        metadata[&known].thinking_level,
+        Some(neha::surface::ThinkingLevel::High)
+    );
+    pool.close().await;
+    store.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn reasoning_reads_reject_text_and_previews_over_their_limits() {
+    let (_dir, home, store) = open().await;
+    let pool = SqlitePool::connect(home.db_path().to_str().unwrap())
+        .await
+        .unwrap();
+    let run = Id::new();
+    let cases = [
+        (1, "x".repeat(super::MAX_REASONING_BYTES + 1), String::new()),
+        (
+            2,
+            "ok".to_owned(),
+            "x".repeat(super::MAX_REASONING_PREVIEW_CHARS + 1),
+        ),
+    ];
+    for (step, text, preview) in cases {
+        sqlx::query(
+            "INSERT INTO run_reasoning \
+             (run, step, text, preview, text_bytes, omitted_bytes, redacted) \
+             VALUES (?, ?, ?, ?, ?, 0, 0)",
+        )
+        .bind(run.to_string())
+        .bind(step)
+        .bind(&text)
+        .bind(&preview)
+        .bind(text.len() as i64)
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(matches!(
+            store.reasoning(run, step).await,
+            Err(StoreError::Corrupt(_))
+        ));
+        assert!(matches!(
+            store.reasoning_summaries(run, &[step]).await,
+            Err(StoreError::Corrupt(_))
+        ));
+    }
+
+    pool.close().await;
+    store.close().await.unwrap();
+}
