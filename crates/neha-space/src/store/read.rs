@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use neha::id::Id;
-use neha::record::{Event, EventKind};
+use neha::record::{Author, Event, EventKind, RunOrigin, RunStatus};
 use neha::seq::Seq;
 use neha::surface::{PageSummary, PageView};
 use neha::time::Timestamp;
@@ -73,6 +73,74 @@ pub(crate) struct FileSearch {
     pub(crate) limit: usize,
 }
 
+/// The projection rows one batch of push notifications needs.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PushNotificationRequest {
+    /// Runs named by the batch or needed for a deep link.
+    pub(crate) runs: Vec<Id>,
+    /// Messages named directly by the batch.
+    pub(crate) messages: Vec<Id>,
+    /// Bots whose current names the notices preserve.
+    pub(crate) bots: Vec<Id>,
+}
+
+/// The small Run row used to classify a finished or waiting notification.
+#[derive(Clone, Debug)]
+pub(crate) struct PushRun {
+    pub(crate) id: Id,
+    pub(crate) chat: Id,
+    pub(crate) thread: Option<Id>,
+    pub(crate) bot: Id,
+    pub(crate) acting: Id,
+    pub(crate) message: Id,
+    pub(crate) origin: RunOrigin,
+    pub(crate) quiet: bool,
+    pub(crate) subagent: Option<Id>,
+    pub(crate) reply: Option<Id>,
+}
+
+/// The Message fields needed for audience and deep-link decisions.
+#[derive(Clone, Debug)]
+pub(crate) struct PushMessage {
+    pub(crate) id: Id,
+    pub(crate) chat: Id,
+    pub(crate) thread: Option<Id>,
+    pub(crate) author: Author,
+    pub(crate) mentions: Vec<Id>,
+    pub(crate) reply_to: Option<Id>,
+}
+
+/// One batch's authoritative notification inputs.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PushNotifications {
+    pub(crate) runs: HashMap<Id, PushRun>,
+    pub(crate) messages: HashMap<Id, PushMessage>,
+    pub(crate) bot_names: HashMap<Id, String>,
+}
+
+/// The status counts and recent Run rows exported by operations endpoints.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ProjectionMetrics {
+    pub(crate) queued: u64,
+    pub(crate) running: u64,
+    pub(crate) waiting: u64,
+    /// `proj_approvals.decided IS NULL`, matching Hot's count, which includes
+    /// expired but still undecided approvals.
+    pub(crate) approvals_pending: u64,
+    pub(crate) recent_runs: Vec<ProjectionRecentRun>,
+}
+
+/// One recent Run without its message text or execution details.
+#[derive(Clone, Debug)]
+pub(crate) struct ProjectionRecentRun {
+    pub(crate) id: Id,
+    pub(crate) bot: Id,
+    pub(crate) status: RunStatus,
+    pub(crate) queued_seq: Seq,
+    pub(crate) started_seq: Option<Seq>,
+    pub(crate) usage: Option<Usage>,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) enum ReadRequest {
     Messages {
@@ -115,6 +183,8 @@ pub(crate) enum ReadRequest {
     },
     SearchMessages(MessageSearch),
     SearchFiles(FileSearch),
+    PushNotifications(PushNotificationRequest),
+    Metrics,
 }
 
 #[derive(Debug)]
@@ -131,6 +201,8 @@ pub(crate) enum ReadResponse {
     PluginEvents(Vec<Event>),
     SearchMessages(Vec<MessageView>),
     SearchFiles(Vec<FileSearchMatch>),
+    PushNotifications(PushNotifications),
+    Metrics(ProjectionMetrics),
 }
 
 impl ReadResponse {
@@ -223,6 +295,20 @@ impl ReadResponse {
             _ => Err(Self::wrong_response("File search")),
         }
     }
+
+    pub(crate) fn push_notifications(self) -> Result<PushNotifications, StoreError> {
+        match self {
+            Self::PushNotifications(rows) => Ok(rows),
+            _ => Err(Self::wrong_response("push notifications")),
+        }
+    }
+
+    pub(crate) fn metrics(self) -> Result<ProjectionMetrics, StoreError> {
+        match self {
+            Self::Metrics(metrics) => Ok(metrics),
+            _ => Err(Self::wrong_response("projection metrics")),
+        }
+    }
 }
 
 pub(crate) const MESSAGE_COLUMNS: &str = "message_id, chat_id, thread_id, run_id, author, acting_id, text, text_folded, file_id, card_json, at, seq, reply_to_id, handoff_json, runs_json, mentions_json, all_bots, compacted, compacted_summary";
@@ -250,6 +336,12 @@ pub(crate) fn read_limit(limit: Option<usize>) -> Result<Option<i64>, StoreError
                 .map_err(|_| StoreError::Corrupt("read limit is too large".to_owned()))
         })
         .transpose()
+}
+
+pub(crate) fn sorted_unique_ids(mut ids: Vec<Id>) -> Vec<Id> {
+    ids.sort_unstable();
+    ids.dedup();
+    ids
 }
 
 /// Quotes one folded query as an FTS5 phrase. Doubling a quote is FTS5's
@@ -614,6 +706,82 @@ fn count(value: i64) -> Result<u32, StoreError> {
 fn bytes(value: i64) -> Result<u64, StoreError> {
     u64::try_from(value).map_err(|_| corrupt("projection byte count is negative"))
 }
+
+pub(crate) trait NotificationRow {
+    fn push_run(&self) -> Result<PushRun, StoreError>;
+    fn push_message(&self) -> Result<PushMessage, StoreError>;
+    fn push_bot_name(&self) -> Result<(Id, String), StoreError>;
+    fn projection_recent_run(&self) -> Result<ProjectionRecentRun, StoreError>;
+}
+
+macro_rules! impl_notification_row {
+    ($row:ty) => {
+        impl NotificationRow for $row {
+            fn push_run(&self) -> Result<PushRun, StoreError> {
+                let origin: String = self.try_get("origin")?;
+                Ok(PushRun {
+                    id: id(self.try_get("run_id")?)?,
+                    chat: id(self.try_get("chat_id")?)?,
+                    thread: optional_id(self.try_get("thread_id")?)?,
+                    bot: id(self.try_get("bot_id")?)?,
+                    acting: id(self.try_get("acting_id")?)?,
+                    message: id(self.try_get("message_id")?)?,
+                    origin: scalar(origin)?,
+                    quiet: boolean(self.try_get("quiet")?)?,
+                    subagent: optional_id(self.try_get("subagent")?)?,
+                    reply: optional_id(self.try_get("reply_id")?)?,
+                })
+            }
+
+            fn push_message(&self) -> Result<PushMessage, StoreError> {
+                let author: String = self.try_get("author")?;
+                let mentions: String = self.try_get("mentions_json")?;
+                Ok(PushMessage {
+                    id: id(self.try_get("message_id")?)?,
+                    chat: id(self.try_get("chat_id")?)?,
+                    thread: optional_id(self.try_get("thread_id")?)?,
+                    author: json(&author)?,
+                    mentions: json(&mentions)?,
+                    reply_to: optional_id(self.try_get("reply_to_id")?)?,
+                })
+            }
+
+            fn push_bot_name(&self) -> Result<(Id, String), StoreError> {
+                let bot = id(self.try_get("entity_id")?)?;
+                let text: String = self.try_get("data_json")?;
+                let data: Value = json(&text)?;
+                let name = data
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| corrupt("a projected Bot has no name"))?;
+                Ok((bot, name.to_owned()))
+            }
+
+            fn projection_recent_run(&self) -> Result<ProjectionRecentRun, StoreError> {
+                let status: String = self.try_get("status")?;
+                let usage = Usage {
+                    uncached_input: bytes(self.try_get("usage_uncached_input")?)?,
+                    cache_read: bytes(self.try_get("usage_cache_read")?)?,
+                    cache_write: bytes(self.try_get("usage_cache_write")?)?,
+                    output: bytes(self.try_get("usage_output")?)?,
+                    reasoning: bytes(self.try_get("usage_reasoning")?)?,
+                };
+                Ok(ProjectionRecentRun {
+                    id: id(self.try_get("run_id")?)?,
+                    bot: id(self.try_get("bot_id")?)?,
+                    status: scalar(status)?,
+                    queued_seq: seq(self.try_get("seq")?)?,
+                    started_seq: optional_seq(self.try_get("started_seq")?)?,
+                    usage: Some(usage),
+                })
+            }
+        }
+    };
+}
+
+impl_notification_row!(sqlx::sqlite::SqliteRow);
+#[cfg(feature = "postgres")]
+impl_notification_row!(sqlx::postgres::PgRow);
 
 fn json<T: DeserializeOwned>(text: &str) -> Result<T, StoreError> {
     serde_json::from_str(text)

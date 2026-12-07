@@ -32,9 +32,9 @@ use crate::state::{MessageView, State, WakeupState};
 #[cfg(feature = "test-support")]
 use super::legacy_marker_fails_for_test;
 use super::read::{
-    FILE_COLUMNS, FileSearch, FileSearchMatch, MESSAGE_COLUMNS, MessageSearch, PAGE_COLUMNS,
-    RUN_COLUMNS, ReadRequest, ReadResponse, RunUsageRow, THREAD_COLUMNS, bot_usages,
-    ordered_events, read_limit, search_like_pattern, sqlite_fts_query,
+    FILE_COLUMNS, FileSearch, FileSearchMatch, MESSAGE_COLUMNS, MessageSearch, NotificationRow,
+    PAGE_COLUMNS, RUN_COLUMNS, ReadRequest, ReadResponse, RunUsageRow, THREAD_COLUMNS, bot_usages,
+    ordered_events, read_limit, search_like_pattern, sorted_unique_ids, sqlite_fts_query,
 };
 use super::{
     AppendPlanner, AppendRequest, AppendResult, ApprovalRouting, CommandRecord, EventPage,
@@ -2380,6 +2380,115 @@ async fn read_projection(
         }
         ReadRequest::SearchFiles(search) => {
             ReadResponse::SearchFiles(search_sqlite_files(&mut transaction, search).await?)
+        }
+        ReadRequest::PushNotifications(request) => {
+            let mut notifications = super::read::PushNotifications::default();
+            for chunk in request.runs.chunks(ROUTING_CHUNK) {
+                let placeholders = std::iter::repeat_n("?", chunk.len())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let sql = format!(
+                    "SELECT run_id, chat_id, thread_id, bot_id, acting_id, message_id, \
+                     origin, quiet, subagent, reply_id \
+                     FROM proj_runs WHERE run_id IN ({placeholders})"
+                );
+                let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()));
+                for run in chunk {
+                    query = query.bind(run.to_string());
+                }
+                for row in query.fetch_all(&mut *transaction).await? {
+                    let run = row.push_run()?;
+                    notifications.runs.insert(run.id, run);
+                }
+            }
+            let mut messages = request.messages;
+            for run in notifications.runs.values() {
+                messages.push(run.message);
+                if let Some(reply) = run.reply {
+                    messages.push(reply);
+                }
+            }
+            for chunk in sorted_unique_ids(messages).chunks(ROUTING_CHUNK) {
+                let placeholders = std::iter::repeat_n("?", chunk.len())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let sql = format!(
+                    "SELECT message_id, chat_id, thread_id, author, mentions_json, reply_to_id \
+                     FROM proj_messages WHERE message_id IN ({placeholders})"
+                );
+                let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()));
+                for message in chunk {
+                    query = query.bind(message.to_string());
+                }
+                for row in query.fetch_all(&mut *transaction).await? {
+                    let message = row.push_message()?;
+                    notifications.messages.insert(message.id, message);
+                }
+            }
+            let mut bots = request.bots;
+            bots.extend(notifications.runs.values().map(|run| run.bot));
+            for chunk in sorted_unique_ids(bots).chunks(ROUTING_CHUNK) {
+                let placeholders = std::iter::repeat_n("?", chunk.len())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let sql = format!(
+                    "SELECT entity_id, data_json FROM space_entities \
+                     WHERE kind = 'bot' AND entity_id IN ({placeholders})"
+                );
+                let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()));
+                for bot in chunk {
+                    query = query.bind(bot.to_string());
+                }
+                for row in query.fetch_all(&mut *transaction).await? {
+                    let (bot, name) = row.push_bot_name()?;
+                    notifications.bot_names.insert(bot, name);
+                }
+            }
+            ReadResponse::PushNotifications(notifications)
+        }
+        ReadRequest::Metrics => {
+            let mut metrics = super::read::ProjectionMetrics::default();
+            let counts =
+                sqlx::query("SELECT status, COUNT(*) AS count FROM proj_runs GROUP BY status")
+                    .fetch_all(&mut *transaction)
+                    .await?;
+            for row in counts {
+                let status: String = row.try_get("status")?;
+                let status: neha::record::RunStatus =
+                    serde_json::from_value(serde_json::Value::String(status))
+                        .map_err(|_| corrupt("projected Run status is invalid"))?;
+                let count = u64::try_from(row.try_get::<i64, _>("count")?)
+                    .map_err(|_| corrupt("projected Run count is negative"))?;
+                match status {
+                    neha::record::RunStatus::Queued => metrics.queued = count,
+                    neha::record::RunStatus::Running => metrics.running = count,
+                    neha::record::RunStatus::Waiting => metrics.waiting = count,
+                    neha::record::RunStatus::Succeeded
+                    | neha::record::RunStatus::Failed
+                    | neha::record::RunStatus::Cancelled => {}
+                }
+            }
+            metrics.approvals_pending = u64::try_from(
+                sqlx::query_scalar::<_, i64>(
+                    "SELECT COUNT(*) FROM proj_approvals WHERE decided IS NULL",
+                )
+                .fetch_one(&mut *transaction)
+                .await?,
+            )
+            .map_err(|_| corrupt("projected Approval count is negative"))?;
+            let recent = sqlx::query(
+                "SELECT run_id, bot_id, status, seq, started_seq, usage_seq, \
+                 usage_uncached_input, usage_cache_read, usage_cache_write, \
+                 usage_output, usage_reasoning \
+                 FROM proj_runs ORDER BY seq DESC LIMIT 10",
+            )
+            .fetch_all(&mut *transaction)
+            .await?;
+            metrics.recent_runs = recent
+                .iter()
+                .map(NotificationRow::projection_recent_run)
+                .collect::<Result<_, _>>()?;
+            ReadResponse::Metrics(metrics)
         }
     };
     transaction.commit().await?;

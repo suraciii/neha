@@ -38,9 +38,9 @@ use crate::state::wakeup::event_affects_wakeup;
 use crate::state::{MessageView, State, WakeupState};
 
 use super::read::{
-    FILE_COLUMNS, FileSearch, FileSearchMatch, MessageSearch, PG_MESSAGE_COLUMNS, PG_PAGE_COLUMNS,
-    PG_RUN_COLUMNS, PG_THREAD_COLUMNS, ReadRequest, ReadResponse, RunUsageRow, bot_usages,
-    ordered_events, read_limit, search_like_pattern,
+    FILE_COLUMNS, FileSearch, FileSearchMatch, MessageSearch, NotificationRow, PG_MESSAGE_COLUMNS,
+    PG_PAGE_COLUMNS, PG_RUN_COLUMNS, PG_THREAD_COLUMNS, ReadRequest, ReadResponse, RunUsageRow,
+    bot_usages, ordered_events, read_limit, search_like_pattern, sorted_unique_ids,
 };
 use super::{
     AppendPlanner, AppendRequest, AppendResult, ApprovalRouting, CommandRecord, EventPage,
@@ -2338,6 +2338,128 @@ async fn read_projection_snapshot(
         ReadRequest::SearchFiles(search) => ReadResponse::SearchFiles(
             search_postgres_files(&mut transaction, space_id, search).await?,
         ),
+        ReadRequest::PushNotifications(request) => {
+            let mut notifications = super::read::PushNotifications::default();
+            if !request.runs.is_empty() {
+                let rows = space_raw_query(
+                    space_id,
+                    "SELECT run_id, chat_id, thread_id, bot_id, acting_id, message_id, \
+                     origin, quiet::BIGINT AS quiet, subagent, reply_id \
+                     FROM proj_runs WHERE space_id = $1 AND run_id = ANY($2)",
+                )
+                .bind(*space_id.as_uuid())
+                .bind(request.runs.iter().map(Id::to_string).collect::<Vec<_>>())
+                .fetch_all(&mut *transaction)
+                .await?;
+                for row in rows {
+                    let run = row.push_run()?;
+                    notifications.runs.insert(run.id, run);
+                }
+            }
+            let mut messages = request.messages;
+            for run in notifications.runs.values() {
+                messages.push(run.message);
+                if let Some(reply) = run.reply {
+                    messages.push(reply);
+                }
+            }
+            if !messages.is_empty() {
+                let rows = space_raw_query(
+                    space_id,
+                    "SELECT message_id, chat_id, thread_id, author, mentions_json, reply_to_id \
+                     FROM proj_messages WHERE space_id = $1 AND message_id = ANY($2)",
+                )
+                .bind(*space_id.as_uuid())
+                .bind(
+                    sorted_unique_ids(messages)
+                        .iter()
+                        .map(Id::to_string)
+                        .collect::<Vec<_>>(),
+                )
+                .fetch_all(&mut *transaction)
+                .await?;
+                for row in rows {
+                    let message = row.push_message()?;
+                    notifications.messages.insert(message.id, message);
+                }
+            }
+            let mut bots = request.bots;
+            bots.extend(notifications.runs.values().map(|run| run.bot));
+            if !bots.is_empty() {
+                let rows = space_raw_query(
+                    space_id,
+                    "SELECT entity_id, data_json FROM space_entities \
+                     WHERE space_id = $1 AND kind = 'bot' AND entity_id = ANY($2)",
+                )
+                .bind(*space_id.as_uuid())
+                .bind(
+                    sorted_unique_ids(bots)
+                        .iter()
+                        .map(Id::to_string)
+                        .collect::<Vec<_>>(),
+                )
+                .fetch_all(&mut *transaction)
+                .await?;
+                for row in rows {
+                    let (bot, name) = row.push_bot_name()?;
+                    notifications.bot_names.insert(bot, name);
+                }
+            }
+            ReadResponse::PushNotifications(notifications)
+        }
+        ReadRequest::Metrics => {
+            let mut metrics = super::read::ProjectionMetrics::default();
+            let counts = space_raw_query(
+                space_id,
+                "SELECT status, COUNT(*) AS count FROM proj_runs \
+                 WHERE space_id = $1 GROUP BY status",
+            )
+            .bind(*space_id.as_uuid())
+            .fetch_all(&mut *transaction)
+            .await?;
+            for row in counts {
+                let status: String = row.try_get("status")?;
+                let status: neha::record::RunStatus =
+                    serde_json::from_value(serde_json::Value::String(status))
+                        .map_err(|_| corrupt("projected Run status is invalid"))?;
+                let count = u64::try_from(row.try_get::<i64, _>("count")?)
+                    .map_err(|_| corrupt("projected Run count is negative"))?;
+                match status {
+                    neha::record::RunStatus::Queued => metrics.queued = count,
+                    neha::record::RunStatus::Running => metrics.running = count,
+                    neha::record::RunStatus::Waiting => metrics.waiting = count,
+                    neha::record::RunStatus::Succeeded
+                    | neha::record::RunStatus::Failed
+                    | neha::record::RunStatus::Cancelled => {}
+                }
+            }
+            metrics.approvals_pending = u64::try_from(
+                space_raw_query_scalar::<i64>(
+                    space_id,
+                    "SELECT COUNT(*) FROM proj_approvals \
+                     WHERE space_id = $1 AND decided IS NULL",
+                )
+                .bind(*space_id.as_uuid())
+                .fetch_one(&mut *transaction)
+                .await?,
+            )
+            .map_err(|_| corrupt("projected Approval count is negative"))?;
+            let recent = space_raw_query(
+                space_id,
+                "SELECT run_id, bot_id, status, seq, started_seq, usage_seq, \
+                 usage_uncached_input, usage_cache_read, usage_cache_write, \
+                 usage_output, usage_reasoning \
+                 FROM proj_runs WHERE space_id = $1 ORDER BY seq DESC LIMIT 10",
+            )
+            .bind(*space_id.as_uuid())
+            .fetch_all(&mut *transaction)
+            .await?;
+            metrics.recent_runs = recent
+                .iter()
+                .map(NotificationRow::projection_recent_run)
+                .collect::<Result<_, _>>()?;
+            ReadResponse::Metrics(metrics)
+        }
     };
     transaction.commit().await?;
     Ok(response)
@@ -4889,5 +5011,194 @@ mod tests {
             "PostgreSQL 100k-event cold-start samples: {samples:?}; median: {:?}",
             samples[2]
         );
+    }
+
+    #[tokio::test]
+    async fn postgres_notification_and_metrics_reads_are_space_scoped_and_indexes_idempotent() {
+        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+            eprintln!(
+                "skipping PostgreSQL projection read test: NEHA_TEST_DATABASE_URL is not set"
+            );
+            return;
+        };
+        let (pool, schema) = test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+        crate::postgres::initialize(&admin).await.unwrap();
+        crate::postgres::initialize(&admin).await.unwrap();
+        let indexes: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pg_indexes \
+             WHERE schemaname = current_schema() AND indexname = 'proj_runs_seq_desc'",
+        )
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+        assert_eq!(indexes, 1);
+
+        let first = Id::new();
+        let second = Id::new();
+        let run = Id::new();
+        let old_run = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let message = Id::new();
+        for (space, name, status, seq, user) in [
+            (first, "First", "queued", 10_i64, Id::new()),
+            (second, "Second", "running", 20_i64, Id::new()),
+        ] {
+            space_raw_query(
+                space,
+                "INSERT INTO space_entities \
+                 (space_id, kind, entity_id, dto_version, data_json, updated_seq) \
+                 VALUES ($1, 'bot', $2, 1, $3, 0)",
+            )
+            .bind(*space.as_uuid())
+            .bind(bot.to_string())
+            .bind(json!({"entity": "bot", "id": bot, "name": name}).to_string())
+            .execute(&admin)
+            .await
+            .unwrap();
+            space_raw_query(
+                space,
+                "INSERT INTO proj_messages (\
+                     space_id, message_id, chat_id, author, text, text_folded, at, seq, \
+                     runs_json, mentions_json, all_bots, compacted\
+                 ) VALUES ($1, $2, $3, $4, 'hello', 'hello', 0, 1, '[]', '[]', 0, 0)",
+            )
+            .bind(*space.as_uuid())
+            .bind(message.to_string())
+            .bind(chat.to_string())
+            .bind(json!({"kind": "user", "id": user}).to_string())
+            .execute(&admin)
+            .await
+            .unwrap();
+            space_raw_query(
+                space,
+                "INSERT INTO proj_runs (\
+                     space_id, run_id, chat_id, bot_id, acting_id, command_id, message_id, \
+                     origin, quiet, status, seq, usage_seq, cwd_writable, usage_uncached_input, \
+                     usage_cache_read, usage_cache_write, usage_output, usage_reasoning, \
+                     steps_json, actions_json, plan_json, delivered\
+                 ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'user', 0, $8, $9, 0, 0, \
+                   0, 0, 0, 0, 0, '[]', '[]', '[]', 0)",
+            )
+            .bind(*space.as_uuid())
+            .bind(run.to_string())
+            .bind(chat.to_string())
+            .bind(bot.to_string())
+            .bind(user.to_string())
+            .bind(Id::new().to_string())
+            .bind(message.to_string())
+            .bind(status)
+            .bind(seq)
+            .execute(&admin)
+            .await
+            .unwrap();
+        }
+        space_raw_query(
+            first,
+            "INSERT INTO proj_runs (\
+                 space_id, run_id, chat_id, bot_id, acting_id, command_id, message_id, \
+                 origin, quiet, status, seq, usage_seq, cwd_writable, usage_uncached_input, \
+                 usage_cache_read, usage_cache_write, usage_output, usage_reasoning, \
+                 steps_json, actions_json, plan_json, delivered\
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'user', 0, 'failed', 5, 0, 0, \
+               0, 0, 0, 0, 0, '[]', '[]', '[]', 0)",
+        )
+        .bind(*first.as_uuid())
+        .bind(old_run.to_string())
+        .bind(chat.to_string())
+        .bind(bot.to_string())
+        .bind(Id::new().to_string())
+        .bind(Id::new().to_string())
+        .bind(message.to_string())
+        .execute(&admin)
+        .await
+        .unwrap();
+        space_raw_query(
+            first,
+            "INSERT INTO proj_approvals (\
+                 space_id, approval_id, run_id, chat_id, bot_id, action_id, tool, summary, \
+                 reason, decided, expired, seq, handoff, card_json\
+             ) VALUES ($1, $2, $3, $4, $5, $6, 'shell', 'summary', 'rule', NULL, 0, 1, 0, '{}')",
+        )
+        .bind(*first.as_uuid())
+        .bind(Id::new().to_string())
+        .bind(run.to_string())
+        .bind(chat.to_string())
+        .bind(bot.to_string())
+        .bind(Id::new().to_string())
+        .execute(&admin)
+        .await
+        .unwrap();
+
+        let request = || {
+            ReadRequest::PushNotifications(super::super::read::PushNotificationRequest {
+                runs: vec![run, old_run],
+                messages: Vec::new(),
+                bots: Vec::new(),
+            })
+        };
+        let first_reader = PostgresReader {
+            pool: (*pool).clone(),
+            space_id: first,
+        };
+        let first_push = first_reader
+            .projection_read(request())
+            .await
+            .unwrap()
+            .push_notifications()
+            .unwrap();
+        assert_eq!(first_push.runs.len(), 2);
+        assert_eq!(first_push.bot_names[&bot], "First");
+        assert_eq!(first_push.messages[&message].chat, chat);
+        let second_reader = PostgresReader {
+            pool: (*pool).clone(),
+            space_id: second,
+        };
+        let second_push = second_reader
+            .projection_read(request())
+            .await
+            .unwrap()
+            .push_notifications()
+            .unwrap();
+        assert_eq!(second_push.runs.len(), 1);
+        assert_eq!(second_push.bot_names[&bot], "Second");
+
+        let first_metrics = first_reader
+            .projection_read(ReadRequest::Metrics)
+            .await
+            .unwrap()
+            .metrics()
+            .unwrap();
+        assert_eq!(
+            (
+                first_metrics.queued,
+                first_metrics.running,
+                first_metrics.waiting
+            ),
+            (1, 0, 0)
+        );
+        assert_eq!(first_metrics.approvals_pending, 1);
+        assert_eq!(first_metrics.recent_runs[0].id, run);
+        assert_eq!(first_metrics.recent_runs[1].id, old_run);
+        let second_metrics = second_reader
+            .projection_read(ReadRequest::Metrics)
+            .await
+            .unwrap()
+            .metrics()
+            .unwrap();
+        assert_eq!(
+            (
+                second_metrics.queued,
+                second_metrics.running,
+                second_metrics.waiting
+            ),
+            (0, 1, 0)
+        );
+        assert_eq!(second_metrics.approvals_pending, 0);
+        assert_eq!(second_metrics.recent_runs.len(), 1);
+        assert_eq!(second_metrics.recent_runs[0].id, run);
     }
 }

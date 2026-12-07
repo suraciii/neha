@@ -55,6 +55,8 @@ fn state() -> (State, Id, Id, Id, Id) {
     let bot = Id::new();
     let chat = Id::new();
     let run = Id::new();
+    let message = Id::new();
+    let reply = Id::new();
     let computer = Id::new();
     let mut state = State::default();
     state.bots.insert(
@@ -95,6 +97,32 @@ fn state() -> (State, Id, Id, Id, Id) {
             background: None,
         },
     );
+    for (id, author, text) in [
+        (message, Author::User(user), "hello"),
+        (reply, Author::Bot(bot), "done"),
+    ] {
+        state.messages.push(crate::state::MessageView {
+            id,
+            chat,
+            author,
+            acting: None,
+            text: text.to_owned(),
+            file: None,
+            card: None,
+            at: Timestamp::UNIX_EPOCH,
+            seq: Seq::ZERO,
+            run: None,
+            runs: Vec::new(),
+            mentions: Vec::new(),
+            all_bots: false,
+            thread_id: None,
+            reply_to: None,
+            handoff: None,
+            compacted: Some(false),
+            compacted_summary: None,
+            run_summary: None,
+        });
+    }
     state.runs.insert(
         run,
         RunView {
@@ -121,13 +149,13 @@ fn state() -> (State, Id, Id, Id, Id) {
             standing_instruction: None,
             session_time_zone: None,
             budget_deadline: None,
-            message: Id::new(),
+            message,
             seq: Seq::ZERO,
             started: None,
             started_at: None,
             finished_at: None,
             status: RunStatus::Succeeded,
-            reply: Some(Id::new()),
+            reply: Some(reply),
             usage: None,
             usage_seq: Seq::ZERO,
             error: None,
@@ -881,6 +909,7 @@ async fn the_next_send_rechecks_mute_and_the_subscription() {
         kind: "finished",
         url: "/?chat=1".to_owned(),
         tag: "chat-1".to_owned(),
+        run: None,
     };
     assert!(matches!(
         push.readiness(&notice, &first, &live, false).await,
@@ -927,6 +956,7 @@ async fn a_revoked_session_receives_no_notice() {
         kind: "finished",
         url: "/?chat=1".to_owned(),
         tag: "chat-1".to_owned(),
+        run: None,
     };
     let dead = std::collections::HashSet::new();
     assert!(
@@ -979,7 +1009,7 @@ async fn a_muted_space_builds_no_notice() {
 
 #[tokio::test]
 async fn an_approval_names_its_chat_and_card() {
-    let (state, user, bot, chat, _) = state();
+    let (state, user, bot, chat, run) = state();
     let (_directory, push) = push().await;
     push.subscribe(
         user,
@@ -999,7 +1029,7 @@ async fn an_approval_names_its_chat_and_card() {
                 user,
                 serde_json::json!({
                     "approval": approval,
-                    "run": Id::new(),
+                    "run": run,
                     "bot": bot,
                     "computer": Id::new(),
                     "chat": chat,
@@ -1030,8 +1060,13 @@ async fn an_approval_names_its_chat_and_card() {
 
 #[tokio::test]
 async fn a_group_question_notices_its_acting_member() {
-    let (mut state, user, bot, chat, _) = state();
+    let (mut state, user, bot, chat, run) = state();
     state.chats.clear();
+    let mut source = state.messages[0].clone();
+    source.thread_id = Some(chat);
+    state.messages.clear();
+    state.messages.push(source);
+    state.runs.get_mut(&run).unwrap().reply = None;
     state.groups.insert(
         chat,
         crate::state::GroupView {
@@ -1073,7 +1108,7 @@ async fn a_group_question_notices_its_acting_member() {
                 serde_json::json!({
                     "question": question,
                     "message": Id::new(),
-                    "run": Id::new(),
+                    "run": run,
                     "chat": chat,
                     "bot": bot,
                     "acting": user,
@@ -1090,12 +1125,15 @@ async fn a_group_question_notices_its_acting_member() {
         .next()
         .unwrap();
     assert_eq!(notice.kind, "question");
-    assert_eq!(notice.url, format!("/?chat={chat}&question={question}"));
+    assert_eq!(
+        notice.url,
+        format!("/?chat={chat}&thread={chat}&question={question}")
+    );
 }
 
 #[tokio::test]
 async fn a_credential_request_names_its_chat_and_card() {
-    let (state, user, bot, chat, _) = state();
+    let (state, user, bot, chat, run) = state();
     let (_directory, push) = push().await;
     push.subscribe(
         user,
@@ -1115,7 +1153,7 @@ async fn a_credential_request_names_its_chat_and_card() {
                 user,
                 serde_json::json!({
                     "request": request,
-                    "run": Id::new(),
+                    "run": run,
                     "chat": chat,
                     "bot": bot,
                     "acting": user,
@@ -1228,6 +1266,8 @@ async fn group_audiences_follow_explicit_addresses_and_user_mentions() {
     let (mut state, owner, bot, group, run) = state();
     let other = Id::new();
     state.chats.clear();
+    state.messages.clear();
+    state.runs.get_mut(&run).unwrap().reply = None;
     state.groups.insert(
         group,
         crate::state::GroupView {
@@ -1279,7 +1319,7 @@ async fn group_audiences_follow_explicit_addresses_and_user_mentions() {
         runs: Vec::new(),
         mentions: vec![bot],
         all_bots: false,
-        thread_id: None,
+        thread_id: Some(source),
         reply_to: None,
         handoff: None,
         compacted: Some(false),
@@ -1318,11 +1358,17 @@ async fn group_audiences_follow_explicit_addresses_and_user_mentions() {
     state.messages[0].reply_to = Some(bot_reply);
     assert_eq!(push.notices(&finished, &state)[0].account, owner);
 
+    let mut mentioned_message = state.messages[0].clone();
+    mentioned_message.id = Id::new();
+    mentioned_message.thread_id = Some(mentioned_message.id);
+    mentioned_message.mentions = vec![other];
+    let mentioned_id = mentioned_message.id;
+    state.messages.push(mentioned_message);
     let mut mentioned = event(
         EventKind::MessageAdded,
         owner,
         serde_json::json!({
-            "message": Id::new(),
+            "message": mentioned_id,
             "chat": group,
             "text": "@Eve look",
             "mentions": [other],
@@ -1502,6 +1548,74 @@ fn proxy_probe_child() {
     });
 }
 
+#[tokio::test]
+async fn projected_finish_keeps_its_thread_and_fails_closed_after_deletion() {
+    let (mut state, owner, bot, group, run) = state();
+    let thread = Id::new();
+    let reply = state.runs[&run].reply.unwrap();
+    state.chats.clear();
+    for message in &mut state.messages {
+        message.chat = group;
+        message.thread_id = Some(thread);
+    }
+    state.runs.get_mut(&run).unwrap().chat = group;
+    state.groups.insert(
+        group,
+        crate::state::GroupView {
+            id: group,
+            owner,
+            name: "Team".to_owned(),
+            created: Timestamp::UNIX_EPOCH,
+            members: vec![crate::state::GroupMemberView {
+                member: neha::record::GroupMemberRef::User { id: owner },
+                added_by: None,
+                role: neha::record::GroupRole::Post,
+                subscription: None,
+            }],
+            everyone: None,
+            status: crate::state::ChatStatus::Idle,
+            active_runs: Vec::new(),
+            deleted_bots: Vec::new(),
+            board_id: None,
+            background: None,
+        },
+    );
+    state.messages[0].mentions.push(bot);
+    let mut finished = event(
+        EventKind::RunFinished,
+        owner,
+        serde_json::json!({"run": run, "status": "succeeded", "reply": reply}),
+    );
+    finished.author = Author::Bot(bot);
+    let notice = super::finished(&finished, &state, &projections_from_state(&state)).unwrap();
+    assert_eq!(notice.account, owner);
+    assert_eq!(notice.title, "Scout");
+    assert!(matches!(notice.scope, NotificationScope::Group { group: id } if id == group));
+    assert_eq!(
+        notice.url,
+        format!("/?chat={group}&thread={thread}&message={reply}")
+    );
+
+    let mut wrong_actor = finished.clone();
+    wrong_actor.acting = Some(Id::new());
+    assert!(super::finished(&wrong_actor, &state, &projections_from_state(&state)).is_none());
+
+    let mut missing_run = projections_from_state(&state);
+    missing_run.runs.clear();
+    assert!(super::finished(&finished, &state, &missing_run).is_none());
+    let mut missing_source = projections_from_state(&state);
+    missing_source.messages.remove(&state.runs[&run].message);
+    assert!(super::finished(&finished, &state, &missing_source).is_none());
+    let mut missing_reply = projections_from_state(&state);
+    missing_reply.messages.remove(&reply);
+    assert!(super::finished(&finished, &state, &missing_reply).is_none());
+    let mut deleted_bot = projections_from_state(&state);
+    deleted_bot.bot_names.clear();
+    assert!(super::finished(&finished, &state, &deleted_bot).is_none());
+    state.groups.clear();
+    assert!(super::finished(&finished, &state, &projections_from_state(&state)).is_none());
+}
+
 #[test]
 fn a_push_request_has_a_vapid_and_encrypted_body() {
     use aes_gcm::aead::{Aead as _, KeyInit as _};
@@ -1628,4 +1742,202 @@ fn a_push_request_has_a_vapid_and_encrypted_body() {
         assert_eq!(&plaintext[..end], payload);
         assert!(plaintext[end + 1..].iter().all(|byte| *byte == 0));
     });
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn postgres_catch_up_delivers_a_batch_of_finished_runs() {
+    let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        eprintln!("skipping PostgreSQL push test: NEHA_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let control = crate::postgres::control_pool_from(&pool).await.unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let space = Id::new();
+    let server = Arc::new(
+        SpaceServer::open_postgres_for_test(
+            Home::open(directory.path().join(space.to_string())).unwrap(),
+            (*pool).clone(),
+            control,
+            space,
+        )
+        .await
+        .unwrap(),
+    );
+    let account = Id::new();
+    let (_, token) = server
+        .identity
+        .create_invited(account, "Ada", "correct horse battery")
+        .await
+        .unwrap();
+    let session = server
+        .identity
+        .authenticate_session(&token)
+        .await
+        .unwrap()
+        .unwrap()
+        .session
+        .id;
+    let bot = Id::new();
+    let chat = Id::new();
+    let computer = Id::new();
+    let runs = [Id::new(), Id::new()];
+    let messages = [Id::new(), Id::new()];
+    let replies = [Id::new(), Id::new()];
+    let mut drafts = vec![
+        neha::record::EventDraft::new(
+            EventKind::UserJoined,
+            Author::User(account),
+            serde_json::json!({"display_name": "Ada", "is_admin": false}),
+        ),
+        neha::record::EventDraft::new(
+            EventKind::ComputerCreated,
+            Author::User(account),
+            serde_json::json!({
+                "computer": computer,
+                "owner": account,
+                "kind": "managed",
+                "workspace": "/tmp/workspace",
+            }),
+        ),
+        neha::record::EventDraft::new(
+            EventKind::BotCreated,
+            Author::User(account),
+            serde_json::json!({
+                "bot": bot,
+                "owner": account,
+                "name": "Scout",
+                "computer": computer,
+                "chat": chat,
+            }),
+        ),
+        neha::record::EventDraft::new(
+            EventKind::ChatCreated,
+            Author::User(account),
+            serde_json::json!({"chat": chat, "owner": account, "bot": bot}),
+        ),
+    ];
+    for index in 0..2 {
+        drafts.extend([
+            neha::record::EventDraft::new(
+                EventKind::MessageAdded,
+                Author::User(account),
+                serde_json::json!({
+                    "message": messages[index],
+                    "chat": chat,
+                    "text": "hello",
+                    "run": runs[index],
+                    "runs": [runs[index]],
+                }),
+            ),
+            neha::record::EventDraft::new(
+                EventKind::RunQueued,
+                Author::Bot(bot),
+                serde_json::json!({
+                    "run": runs[index],
+                    "chat": chat,
+                    "bot": bot,
+                    "command": Id::new(),
+                    "message": messages[index],
+                    "settles_command": false,
+                }),
+            )
+            .acting(account),
+            neha::record::EventDraft::new(
+                EventKind::RunStarted,
+                Author::Bot(bot),
+                serde_json::json!({
+                    "run": runs[index],
+                    "chat": chat,
+                    "bot": bot,
+                    "command": Id::new(),
+                    "message": messages[index],
+                }),
+            )
+            .acting(account),
+        ]);
+    }
+    server
+        .store
+        .append(crate::store::AppendRequest::new(
+            Id::new(),
+            "postgres-push-seed",
+            drafts,
+        ))
+        .await
+        .unwrap();
+    let cursor = server.store.last_seq().await.unwrap();
+    let mut drafts = Vec::new();
+    for index in 0..2 {
+        drafts.extend([
+            neha::record::EventDraft::new(
+                EventKind::MessageAdded,
+                Author::Bot(bot),
+                serde_json::json!({
+                    "message": replies[index],
+                    "chat": chat,
+                    "text": "done",
+                    "run": runs[index],
+                    "reply_to": messages[index],
+                }),
+            )
+            .acting(account),
+            neha::record::EventDraft::new(
+                EventKind::RunFinished,
+                Author::Bot(bot),
+                serde_json::json!({
+                    "run": runs[index],
+                    "status": "succeeded",
+                    "reply": replies[index],
+                }),
+            )
+            .acting(account),
+        ]);
+    }
+    let appended = server
+        .store
+        .append(crate::store::AppendRequest::new(
+            Id::new(),
+            "postgres-push-finish",
+            drafts,
+        ))
+        .await
+        .unwrap();
+    let finished = appended.events.last().unwrap().seq;
+    let (endpoint, device) = fake_push_service(201, 2).await;
+    server
+        .push
+        .subscribe(
+            account,
+            session,
+            endpoint,
+            P256DH.to_owned(),
+            AUTH.to_owned(),
+            None,
+        )
+        .await
+        .unwrap();
+    let push_task = spawn(server.clone(), cursor);
+    tokio::time::timeout(std::time::Duration::from_secs(5), device)
+        .await
+        .expect("PostgreSQL catch-up delivered both finished Runs")
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while server
+            .push
+            .processed
+            .load(std::sync::atomic::Ordering::SeqCst)
+            < finished.as_i64() as u64
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("push processed the finish batch");
+    push_task.abort();
+    server.close();
+    server.runs.shutdown().await;
+    server.store.drain().await;
+    server.store.checkpoint().await.unwrap();
 }

@@ -824,6 +824,25 @@ impl StoreReader {
         self.backend.routing_for(ids).await
     }
 
+    /// Reads the projection rows one notification batch needs in one snapshot.
+    pub(crate) async fn push_notifications(
+        &self,
+        request: read::PushNotificationRequest,
+    ) -> Result<read::PushNotifications, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::PushNotifications(request))
+            .await?
+            .push_notifications()
+    }
+
+    /// Reads Run status counts, recent Runs, and pending Approval count.
+    pub(crate) async fn projection_metrics(&self) -> Result<read::ProjectionMetrics, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::Metrics)
+            .await?
+            .metrics()
+    }
+
     /// Reads a Conversation's Messages after a cursor, oldest first.
     ///
     /// `None` preserves the command contract's unbounded history read. The

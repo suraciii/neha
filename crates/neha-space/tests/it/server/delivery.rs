@@ -2,6 +2,70 @@
 
 use super::*;
 
+/// Adds the projection rows consumed by push while the test keeps its small
+/// Hot fixture. Delivery still runs through the real append/publish/push path.
+async fn seed_push_projection(
+    running: &Running,
+    account: Id,
+    bot: Id,
+    chat: Id,
+    run: Id,
+    message: Id,
+    reply: Id,
+) {
+    let pool = sqlx::SqlitePool::connect(running.test_fields().home.db_path().to_str().unwrap())
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT OR IGNORE INTO space_entities (kind, entity_id, dto_version, data_json, updated_seq) \
+         VALUES ('bot', ?, 1, ?, 0)",
+    )
+    .bind(bot.to_string())
+    .bind(serde_json::json!({"entity": "bot", "id": bot, "name": "Scout"}).to_string())
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO proj_runs (\
+             run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, quiet,\
+             status, seq, usage_seq, cwd_writable, usage_uncached_input, usage_cache_read,\
+             usage_cache_write, usage_output, usage_reasoning, steps_json, actions_json,\
+             plan_json, delivered\
+         ) VALUES (?, ?, ?, ?, ?, ?, 'user', 0, 'running', 1, 0, 0, 0, 0, 0, 0, 0, \
+                   '[]', '[]', '[]', 0)",
+    )
+    .bind(run.to_string())
+    .bind(chat.to_string())
+    .bind(bot.to_string())
+    .bind(account.to_string())
+    .bind(Id::new().to_string())
+    .bind(message.to_string())
+    .execute(&pool)
+    .await
+    .unwrap();
+    for (id, author, text, seq) in [
+        (message, Author::User(account), "hello", 1),
+        (reply, Author::Bot(bot), "done", 2),
+    ] {
+        sqlx::query(
+            "INSERT INTO proj_messages (\
+                 message_id, chat_id, author, text, text_folded, at, seq, runs_json, \
+                 mentions_json, all_bots, compacted\
+             ) VALUES (?, ?, ?, ?, ?, 0, ?, '[]', '[]', 0, 0)",
+        )
+        .bind(id.to_string())
+        .bind(chat.to_string())
+        .bind(serde_json::to_string(&author).unwrap())
+        .bind(text)
+        .bind(text)
+        .bind(seq)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    pool.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn push_subscriptions_are_stored_and_the_legacy_mute_routes_are_gone() {
     const P256DH: &str =
@@ -89,6 +153,7 @@ async fn a_finished_run_reaches_its_subscribed_device() {
     let bot = Id::new();
     let chat = Id::new();
     let run = Id::new();
+    let message = Id::new();
     let reply = Id::new();
     let computer = Id::new();
 
@@ -201,7 +266,7 @@ async fn a_finished_run_reaches_its_subscribed_device() {
                 standing_instruction: None,
                 session_time_zone: None,
                 budget_deadline: None,
-                message: Id::new(),
+                message,
                 seq: neha::seq::Seq::ZERO,
                 started: None,
                 started_at: None,
@@ -227,6 +292,7 @@ async fn a_finished_run_reaches_its_subscribed_device() {
             },
         );
     }
+    seed_push_projection(&running, account, bot, chat, run, message, reply).await;
 
     // Commit two real events, then publish the later one first. The push
     // task must recover the missing lower sequence from the ordered store
@@ -298,6 +364,7 @@ async fn a_mute_stops_the_next_device_in_the_same_event() {
     let bot = Id::new();
     let chat = Id::new();
     let run = Id::new();
+    let message = Id::new();
     let reply = Id::new();
     let computer = Id::new();
 
@@ -420,7 +487,7 @@ async fn a_mute_stops_the_next_device_in_the_same_event() {
                 standing_instruction: None,
                 session_time_zone: None,
                 budget_deadline: None,
-                message: Id::new(),
+                message,
                 seq: neha::seq::Seq::ZERO,
                 started: None,
                 started_at: None,
@@ -446,6 +513,7 @@ async fn a_mute_stops_the_next_device_in_the_same_event() {
             },
         );
     }
+    seed_push_projection(&running, account, bot, chat, run, message, reply).await;
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     let appended = running
         .test_fields()
@@ -519,6 +587,7 @@ async fn a_revoked_device_behind_a_slow_endpoint_receives_nothing() {
     let bot = Id::new();
     let chat = Id::new();
     let run = Id::new();
+    let message = Id::new();
     let reply = Id::new();
     let computer = Id::new();
 
@@ -641,7 +710,7 @@ async fn a_revoked_device_behind_a_slow_endpoint_receives_nothing() {
                 standing_instruction: None,
                 session_time_zone: None,
                 budget_deadline: None,
-                message: Id::new(),
+                message,
                 seq: neha::seq::Seq::ZERO,
                 started: None,
                 started_at: None,
@@ -667,6 +736,7 @@ async fn a_revoked_device_behind_a_slow_endpoint_receives_nothing() {
             },
         );
     }
+    seed_push_projection(&running, account, bot, chat, run, message, reply).await;
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     let appended = running
         .test_fields()
