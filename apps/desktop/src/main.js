@@ -72,6 +72,7 @@ let stoppedFromMenu = false;
 let pairing;
 let loginWatcher;
 let driverTask = Promise.resolve();
+let driverTasksRunning = 0;
 let driverState;
 let mainWindow;
 let launcherView;
@@ -93,6 +94,7 @@ let quitting = false;
 let userQuitting = false;
 let cleanupDone = false;
 let cleanupTask = null;
+let cleanupGeneration = 0;
 let desktopUpdater = null;
 let confirmingInstall = false;
 
@@ -561,6 +563,7 @@ function startSpace(useLocalComputer) {
       windowsHide: true,
     });
     server = child;
+    markLocalServiceStarted();
 
     const finish = () => {
       if (settled) return;
@@ -658,11 +661,14 @@ async function ensureLocalSpace(useLocalComputer) {
   localListening = started.listening;
   localUrl = started.invite ? (started.browser || started.invite) : `${origin}/`;
   if (useLocalComputer) watchForLocalLogin(origin, started.listening);
+  markLocalServiceStarted();
   return localUrl;
 }
 
 /** A stopped Local Space must be started again after an aborted install. */
 function recoverLocalSpaceAfterAbortedInstall() {
+  const pendingCleanup = cleanupTask;
+  invalidateCleanup();
   localUrl = null;
   localOrigin = null;
   localListening = null;
@@ -676,8 +682,8 @@ function recoverLocalSpaceAfterAbortedInstall() {
     if (mainWindow) showLauncher();
     else installMenu();
   }
-  if (localRecoveryTask === null && cleanupTask !== null) {
-    const recovery = cleanupTask.then(() => {}, () => {}).finally(() => {
+  if (localRecoveryTask === null && pendingCleanup !== null) {
+    const recovery = pendingCleanup.then(() => {}, () => {}).finally(() => {
       if (localRecoveryTask === recovery) localRecoveryTask = null;
     });
     localRecoveryTask = recovery;
@@ -1118,6 +1124,8 @@ function installDriver() {
   if (!signal || signal.aborted || driverState === "installing") return;
   const retry = driverState === "unavailable";
   driverState = "installing";
+  driverTasksRunning += 1;
+  markLocalServiceStarted();
   installMenu();
   // A stopped session can still be cleaning its staging directory. Serialize
   // installs across sessions, without ever delaying pairing or the daemon.
@@ -1144,6 +1152,8 @@ function installDriver() {
       log("could not install the app control driver:", error.message);
     }
     installMenu();
+  }).finally(() => {
+    driverTasksRunning -= 1;
   });
 }
 
@@ -1176,6 +1186,7 @@ function watchForLocalLogin(origin, spaceUrl) {
   const cookieName = sessionCookieName(origin);
   const controller = new AbortController();
   loginWatcher = controller;
+  markLocalServiceStarted();
   installDriver();
   void (async () => {
     try {
@@ -1245,6 +1256,7 @@ async function runPairing(spaceUrl, ticketFile, signal) {
     windowsHide: true,
   });
   pairing = child;
+  markLocalServiceStarted();
   const abort = () => killTree(child);
   signal.addEventListener("abort", abort, { once: true });
   child.stdout.on("data", (chunk) => process.stdout.write(`[pair] ${chunk}`));
@@ -1311,6 +1323,7 @@ function runLocalComputer(spaceUrl) {
     windowsHide: true,
   });
   localComputer = child;
+  markLocalServiceStarted();
   child.stdin.on("error", (error) => log("the Local Computer stop pipe failed:", error.message));
   child.stdout.on("data", (chunk) => process.stdout.write(`[computer] ${chunk}`));
   readline.createInterface({ input: child.stderr }).on("line", (line) => {
@@ -1973,15 +1986,41 @@ function fail(error) {
   app.exit(1);
 }
 
+function hasLocalServices() {
+  return Boolean(
+    server ||
+    localComputer ||
+    pairing ||
+    loginWatcher ||
+    driverTasksRunning > 0 ||
+    spaceStopTask ||
+    pairingStopTask,
+  );
+}
+
+/** A new local service makes every older cleanup completion stale. */
+function invalidateCleanup() {
+  cleanupGeneration += 1;
+  cleanupTask = null;
+  cleanupDone = false;
+}
+
+function markLocalServiceStarted() {
+  invalidateCleanup();
+}
+
 function cleanup() {
   if (cleanupDone) return Promise.resolve();
   if (cleanupTask !== null) return cleanupTask;
+  const generation = ++cleanupGeneration;
   const running = (async () => {
     await Promise.all([stopLocalComputer(), driverTask]);
     await stopSpace();
   })();
   const task = running.then(() => {
-    cleanupDone = true;
+    if (generation === cleanupGeneration && cleanupTask === task && !hasLocalServices()) {
+      cleanupDone = true;
+    }
   }).finally(() => {
     if (cleanupTask === task) cleanupTask = null;
   });
@@ -2001,12 +2040,27 @@ if (!app.requestSingleInstanceLock()) {
   });
   app.on("window-all-closed", () => app.quit());
   app.on("before-quit", (event) => {
+    const libraryQuit = desktopUpdater?.consumeLibraryQuit();
+    if (libraryQuit?.failed) {
+      // BaseUpdater can schedule app.quit before its spawned installer fails.
+      // The updater has already restored Ready; keep that recovered app open.
+      event.preventDefault();
+      return;
+    }
     if (quitting) return;
     quitting = true;
     userQuitting = true;
     event.preventDefault();
     desktopUpdater?.stop();
-    void cleanup().finally(() => app.quit());
+    void (async () => {
+      try {
+        do {
+          await cleanup();
+        } while (!cleanupDone && hasLocalServices());
+      } finally {
+        app.quit();
+      }
+    })();
   });
 
   if (process.env.NEHA_DESKTOP_HOME) {

@@ -1,15 +1,52 @@
 const assert = require("node:assert/strict");
+const { EventEmitter } = require("node:events");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
 const vm = require("node:vm");
+const { CLEANUP_TIMEOUT_MS, STATUS, createUpdater } = require("../src/updater");
 
 function flush() {
   return new Promise((resolve) => setImmediate(resolve));
 }
 
-function loadMain(t) {
+function fakeClock() {
+  let now = 0;
+  let nextId = 1;
+  const tasks = new Map();
+  return {
+    setTimeout(callback, delay = 0) {
+      const id = nextId++;
+      tasks.set(id, { callback, at: now + delay, interval: 0 });
+      return id;
+    },
+    clearTimeout(id) { tasks.delete(id); },
+    setInterval(callback, delay) {
+      const id = nextId++;
+      tasks.set(id, { callback, at: now + delay, interval: delay });
+      return id;
+    },
+    clearInterval(id) { tasks.delete(id); },
+    advance(milliseconds) {
+      const end = now + milliseconds;
+      for (;;) {
+        const due = [...tasks.entries()]
+          .filter(([, task]) => task.at <= end)
+          .sort((a, b) => a[1].at - b[1].at)[0];
+        if (!due) break;
+        const [id, task] = due;
+        now = task.at;
+        if (task.interval > 0) task.at += task.interval;
+        else tasks.delete(id);
+        task.callback();
+      }
+      now = end;
+    },
+  };
+}
+
+function loadMain(t, options = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "neha-main-lifecycle-"));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const handlers = new Map();
@@ -26,7 +63,11 @@ function loadMain(t) {
       whenReady: () => ({ then: () => ({ catch: () => {} }) }),
       getPath: () => home,
       setPath: () => {},
-      quit: () => { quitCalls += 1; },
+      quit: () => {
+        let prevented = false;
+        handlers.get("before-quit")?.({ preventDefault: () => { prevented = true; } });
+        if (!prevented) quitCalls += 1;
+      },
       exit: () => {},
     },
     BrowserWindow: class {},
@@ -73,14 +114,151 @@ function loadMain(t) {
     AbortSignal,
     TextDecoder,
     Date,
-    setTimeout,
-    clearTimeout,
-    setInterval,
-    clearInterval,
+    setTimeout: options.timers?.setTimeout ?? setTimeout,
+    clearTimeout: options.timers?.clearTimeout ?? clearTimeout,
+    setInterval: options.timers?.setInterval ?? setInterval,
+    clearInterval: options.timers?.clearInterval ?? clearInterval,
     setImmediate,
   });
   vm.runInContext(fs.readFileSync(path.join(__dirname, "../src/main.js"), "utf8"), context);
-  return { context, handlers, dialogs, home, quitCalls: () => quitCalls };
+  return { context, handlers, dialogs, home, electron, quitCalls: () => quitCalls };
+}
+
+function fakeChild(clock, closeDelay) {
+  const child = new EventEmitter();
+  child.exitCode = null;
+  child.signalCode = null;
+  child.killed = false;
+  child.kill = () => {
+    if (child.killed) return;
+    child.killed = true;
+    clock.setTimeout(() => {
+      child.exitCode = 0;
+      child.emit("close", 0, null);
+    }, closeDelay);
+  };
+  return child;
+}
+
+function localSpaceStarter(main, clock) {
+  let closeDelay = 0;
+  main.context.__startSpace = () => {
+    const child = fakeChild(clock, closeDelay);
+    main.context.__serverChild = child;
+    vm.runInContext("server = __serverChild", main.context);
+    return Promise.resolve({
+      child,
+      listening: "http://127.0.0.1:7337",
+      invite: null,
+      browser: null,
+    });
+  };
+  main.context.__discoverOrigin = async () => "http://neha-abc.localhost:7337";
+  vm.runInContext(
+    "startSpace = __startSpace; discoverOrigin = __discoverOrigin;",
+    main.context,
+  );
+  return {
+    async start(delay) {
+      closeDelay = delay;
+      await vm.runInContext("ensureLocalSpace(false)", main.context);
+      return main.context.__serverChild;
+    },
+  };
+}
+
+function readyUpdater(main, clock, home, options = {}) {
+  const autoUpdater = options.autoUpdater ?? new EventEmitter();
+  if (!options.autoUpdater) {
+    Object.assign(autoUpdater, {
+      autoDownload: true,
+      autoInstallOnAppQuit: false,
+      allowPrerelease: false,
+      allowDowngrade: false,
+      async checkForUpdates() {
+        autoUpdater.emit("checking-for-update");
+        const info = { version: "0.2.1" };
+        autoUpdater.emit("update-available", info);
+        return { updateInfo: info };
+      },
+      async downloadUpdate() {
+        autoUpdater.emit("download-progress", { percent: 100 });
+        autoUpdater.emit("update-downloaded", { version: "0.2.1" });
+      },
+      quitAndInstall() {},
+    });
+  }
+  const updater = createUpdater({
+    app: { isPackaged: true, getVersion: () => "0.2.0" },
+    env: {},
+    fs: options.fs ?? fs,
+    path,
+    autoUpdater,
+    userDataDir: () => home,
+    spaceHome: () => path.join(home, "space"),
+    currentVersion: "0.2.0",
+    cleanup: () => vm.runInContext("cleanup()", main.context),
+    getQuitState: () => vm.runInContext("({ quitting, cleanupDone, userQuitting })", main.context),
+    setQuitState: (next) => {
+      main.context.__nextQuitState = next;
+      vm.runInContext(
+        "quitting = __nextQuitState.quitting; cleanupDone = __nextQuitState.cleanupDone;",
+        main.context,
+      );
+    },
+    onInstallAborted: () => vm.runInContext("recoverLocalSpaceAfterAbortedInstall()", main.context),
+    localState: () => ({}),
+    log: () => {},
+    openExternal: async () => {},
+    timers: clock,
+    waitForInstallExit: options.waitForInstallExit ?? (() => new Promise(() => {})),
+  });
+  updater.__autoUpdater = autoUpdater;
+  return updater;
+}
+
+function nsisContractUpdater(main) {
+  const autoUpdater = new EventEmitter();
+  let fails = true;
+  let launches = 0;
+  let ignored = 0;
+  Object.assign(autoUpdater, {
+    autoDownload: true,
+    autoInstallOnAppQuit: false,
+    allowPrerelease: false,
+    allowDowngrade: false,
+    quitAndInstallCalled: false,
+    async checkForUpdates() {
+      autoUpdater.emit("checking-for-update");
+      const info = { version: "0.2.1" };
+      autoUpdater.emit("update-available", info);
+      return { updateInfo: info };
+    },
+    async downloadUpdate() {
+      autoUpdater.emit("update-downloaded", { version: "0.2.1" });
+    },
+    quitAndInstall() {
+      if (this.quitAndInstallCalled) {
+        ignored += 1;
+        return;
+      }
+      this.quitAndInstallCalled = true;
+      launches += 1;
+      if (fails) queueMicrotask(() => autoUpdater.emit("error", new Error("spawn EPERM")));
+      // BaseUpdater schedules this after install() returns true, before an
+      // asynchronous spawn failure necessarily reaches the error listener.
+      setImmediate(() => {
+        autoUpdater.emit("before-quit-for-update");
+        main.electron.app.quit();
+      });
+    },
+  });
+  return {
+    autoUpdater,
+    launches: () => launches,
+    ignored: () => ignored,
+    succeed() { fails = false; },
+  };
 }
 
 test("before-quit waits for the same in-flight cleanup instead of quitting early", async (t) => {
@@ -170,11 +348,13 @@ test("an aborted install makes a stopped Local Space startable again", async (t)
   assert.equal(vm.runInContext("localListening", main.context), null);
   assert.equal(vm.runInContext('spaces.has("local")', main.context), false);
   assert.equal(vm.runInContext("activeKey", main.context), null);
+  assert.equal(vm.runInContext("cleanupDone", main.context), false);
 
   const url = await vm.runInContext("ensureLocalSpace(false)", main.context);
   assert.equal(starts, 1, "opening This computer starts a new server");
   assert.equal(url, "http://neha-abc.localhost:7337/");
   assert.equal(vm.runInContext("server !== undefined", main.context), true);
+  assert.equal(vm.runInContext("cleanupDone", main.context), false);
 });
 
 test("Local Space restart waits for a timed-out cleanup to finish", async (t) => {
@@ -198,6 +378,140 @@ test("Local Space restart waits for a timed-out cleanup to finish", async (t) =>
   releaseCleanup();
   await opening;
   assert.equal(starts, 1);
+});
+
+test("a late cleanup completion cannot mark a restarted Local Space as cleaned", async (t) => {
+  const clock = fakeClock();
+  const main = loadMain(t, { timers: clock });
+  const local = localSpaceStarter(main, clock);
+  const first = await local.start(20_000);
+  assert.equal(vm.runInContext("cleanupDone", main.context), false);
+
+  let failBackup = false;
+  const updaterFs = {
+    ...fs,
+    copyFileSync(...args) {
+      if (failBackup) throw new Error("disk full");
+      return fs.copyFileSync(...args);
+    },
+  };
+  const updater = readyUpdater(main, clock, main.home, { fs: updaterFs });
+  t.after(() => updater.dispose());
+  await updater.check({ manual: true });
+
+  const firstInstall = updater.install({ confirmed: true });
+  await flush();
+  assert.equal(first.killed, true);
+  clock.advance(CLEANUP_TIMEOUT_MS);
+  assert.equal((await firstInstall).reason, "cleanup-timeout");
+  assert.equal(vm.runInContext("cleanupDone", main.context), false);
+  assert.equal(vm.runInContext("localUrl", main.context), null);
+
+  // The original cleanup finishes naturally after the updater already timed out.
+  clock.advance(5_000);
+  await flush();
+  assert.equal(first.exitCode, 0);
+  assert.equal(vm.runInContext("server", main.context), undefined);
+  assert.equal(vm.runInContext("cleanupDone", main.context), false);
+
+  const second = await local.start(1_000);
+  assert.equal(vm.runInContext("cleanupDone", main.context), false);
+  const db = path.join(main.home, "space", "db");
+  fs.mkdirSync(db, { recursive: true });
+  fs.writeFileSync(path.join(db, "neha.sqlite3"), "database");
+  failBackup = true;
+  const secondInstall = updater.install({ confirmed: true });
+  await flush();
+  assert.equal(second.killed, true, "the next install must not skip cleanup");
+  clock.advance(1_000);
+  assert.equal((await secondInstall).reason, "backup-failed");
+  assert.equal(vm.runInContext("server", main.context), undefined);
+  assert.equal(vm.runInContext("cleanupDone", main.context), false);
+
+  const third = await local.start(1_000);
+  assert.equal(vm.runInContext("cleanupDone", main.context), false);
+  let prevented = false;
+  main.handlers.get("before-quit")({ preventDefault: () => { prevented = true; } });
+  await flush();
+  assert.equal(prevented, true);
+  assert.equal(third.killed, true, "normal quit must stop the restarted Local Space");
+  assert.equal(main.quitCalls(), 0);
+  clock.advance(1_000);
+  await flush();
+  assert.equal(vm.runInContext("server", main.context), undefined);
+  assert.equal(vm.runInContext("cleanupDone", main.context), true);
+  assert.equal(main.quitCalls(), 1, "quit happens after the restarted service stops");
+});
+
+test("an immediate quit after an install timeout waits for the real late cleanup", async (t) => {
+  const clock = fakeClock();
+  const main = loadMain(t, { timers: clock });
+  const local = localSpaceStarter(main, clock);
+  const child = await local.start(20_000);
+  const updater = readyUpdater(main, clock, main.home);
+  t.after(() => updater.dispose());
+  await updater.check({ manual: true });
+
+  const installing = updater.install({ confirmed: true });
+  await flush();
+  clock.advance(CLEANUP_TIMEOUT_MS);
+  assert.equal((await installing).reason, "cleanup-timeout");
+
+  let prevented = false;
+  main.handlers.get("before-quit")({ preventDefault: () => { prevented = true; } });
+  await flush();
+  assert.equal(prevented, true);
+  assert.equal(child.killed, true);
+  assert.equal(main.quitCalls(), 0, "the late cleanup still owns the process exit");
+
+  clock.advance(5_000);
+  await flush();
+  assert.equal(child.exitCode, 0);
+  assert.equal(vm.runInContext("server", main.context), undefined);
+  assert.equal(vm.runInContext("cleanupDone", main.context), true);
+  assert.equal(main.quitCalls(), 1);
+});
+
+test("a late NSIS library quit is blocked after failure and a retry can launch", async (t) => {
+  const clock = fakeClock();
+  const main = loadMain(t, { timers: clock });
+  const nsis = nsisContractUpdater(main);
+  let resolveExit;
+  const exited = new Promise((resolve) => { resolveExit = resolve; });
+  const updater = readyUpdater(main, clock, main.home, {
+    autoUpdater: nsis.autoUpdater,
+    waitForInstallExit: () => exited,
+  });
+  t.after(() => updater.dispose());
+  main.context.__updater = updater;
+  vm.runInContext("desktopUpdater = __updater", main.context);
+  await updater.check({ manual: true });
+
+  const failed = await updater.install({ confirmed: true });
+  await flush();
+  assert.equal(failed.ok, false);
+  assert.equal(failed.error, "spawn EPERM");
+  assert.equal(updater.getState().status, STATUS.READY);
+  assert.equal(nsis.autoUpdater.quitAndInstallCalled, false, "the failed install latch is reset");
+  assert.equal(main.quitCalls(), 0, "the library's late quit must not close the recovered app");
+  assert.equal(vm.runInContext("quitting", main.context), false);
+
+  main.electron.app.quit();
+  await flush();
+  assert.equal(main.quitCalls(), 1, "a real user quit still exits");
+
+  // The mock app does not actually terminate. Reset only its quit flags to
+  // exercise the retry path in the same main-process instance.
+  vm.runInContext("quitting = false; userQuitting = false; cleanupDone = false;", main.context);
+  nsis.succeed();
+  const retry = updater.install({ confirmed: true });
+  await flush();
+  await flush();
+  assert.equal(nsis.launches(), 2);
+  assert.equal(nsis.ignored(), 0, "the retry reaches launch instead of being ignored");
+  assert.equal(main.quitCalls(), 2, "the successful library quit is allowed");
+  resolveExit();
+  assert.equal((await retry).ok, true);
 });
 
 test("the native menu explicitly reports an up-to-date manual check", async (t) => {

@@ -104,6 +104,8 @@ function createUpdater(options) {
   let scheduled = false;
   let activeTask = null;
   let activeInstall = null;
+  let libraryQuitPending = false;
+  let failedLibraryQuit = false;
 
   const state = {
     status: STATUS.IDLE,
@@ -414,6 +416,7 @@ function createUpdater(options) {
   async function runInstall(task) {
     const quitState = getQuitState();
     const resumeChecks = firstTimer !== null ? "first" : intervalTimer !== null ? "interval" : null;
+    failedLibraryQuit = false;
     update({
       status: STATUS.INSTALLING,
       error: null,
@@ -460,6 +463,12 @@ function createUpdater(options) {
       if (outcome.error) throw outcome.error;
       return { ok: true };
     } catch (error) {
+      if (task.installStarted) {
+        failedLibraryQuit = true;
+        // BaseUpdater keeps this latch after a failed spawn. Leave it set and a
+        // retry is ignored before it can reach the installer again.
+        if (autoUpdater) autoUpdater.quitAndInstallCalled = false;
+      }
       const currentQuit = getQuitState();
       if (!currentQuit.userQuitting) {
         // An aborted install restores the pre-transaction flags and asks the
@@ -559,6 +568,9 @@ function createUpdater(options) {
     if (expected && compareVersions(info.version, expected) !== 0) return;
     markReady(String(info.version).replace(/^v/, ""));
   });
+  onUpdater("before-quit-for-update", () => {
+    libraryQuitPending = true;
+  });
   onUpdater("error", (error) => {
     if (activeInstall?.installStarted) {
       activeInstall.fail(error);
@@ -586,6 +598,13 @@ function createUpdater(options) {
     dismiss,
     openReleaseNotes,
     confirmation,
+    consumeLibraryQuit() {
+      const fromLibrary = libraryQuitPending;
+      const failed = fromLibrary && failedLibraryQuit;
+      libraryQuitPending = false;
+      failedLibraryQuit = false;
+      return { fromLibrary, failed };
+    },
     dispose() {
       stop();
       listeners.clear();
