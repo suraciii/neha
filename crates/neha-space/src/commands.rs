@@ -208,8 +208,6 @@ use providers::{
     provider_remove, provider_update,
 };
 use questions::question_decide;
-#[cfg(test)]
-use runs::RedactingRuntime;
 #[cfg(any(test, feature = "test-support"))]
 use runs::RunRuntime;
 #[cfg(test)]
@@ -222,6 +220,7 @@ use runs::offered_tools;
 pub(crate) use runs::prepare_recovery;
 #[cfg(test)]
 use runs::prepare_resume;
+pub(crate) use runs::reasoning_row;
 pub(crate) use runs::stop_end_events;
 #[cfg(test)]
 use runs::{
@@ -235,6 +234,8 @@ use runs::{
     path_matches, path_matches_at, path_parent, plan_memory, resolve_action_path, rule_matches,
     rule_matches_at, under_root,
 };
+#[cfg(test)]
+use runs::{RedactingRuntime, VaultReasoningRedactor};
 #[cfg(any(test, feature = "test-support"))]
 use runs::{Scrubbed, redacted_result};
 #[cfg(test)]
@@ -916,9 +917,9 @@ pub async fn execute(
             run_stop(context, account, command_id, fingerprint, run).await
         }
         CommandCall::RunShow { run } => run_show(context, account, run).await,
-        CommandCall::RunList(arguments) => run_list(context, account, arguments),
-        CommandCall::RunTrace(arguments) => run_trace(context, account, arguments),
-        CommandCall::RunItemDetail(arguments) => run_item_detail(context, account, arguments),
+        CommandCall::RunList(arguments) => run_list(context, account, arguments).await,
+        CommandCall::RunTrace(arguments) => run_trace(context, account, arguments).await,
+        CommandCall::RunItemDetail(arguments) => run_item_detail(context, account, arguments).await,
         CommandCall::ApprovalList { chat } => read(context.state, |state| {
             let mut shown = Vec::new();
             if chat.is_none_or(|id| state.chats.contains_key(&id)) {

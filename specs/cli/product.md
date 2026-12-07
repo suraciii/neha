@@ -401,7 +401,7 @@ The CLI reads every Step page and every call page. The default view shows extern
 
 `--step` also limits the Steps in JSON output. Flags MAY be combined.
 
-`--reasoning` is accepted. A Step with reasoning tokens and no Provider text prints `reasoning: not provided by the Provider`.
+The default view prints a reasoning preview when the Provider returned text, and `reasoning: not provided by the Provider` when it only reported tokens. `--reasoning` loads and prints the full reasoning text of every Step, one line under the Step.
 
 `neha run stop <run>` stops a Run that works or waits for the User, and prints the Run and that it stopped. It refuses a Run that already ended, and a Run that only waits in the queue.
 
@@ -766,5 +766,4 @@ On a multi-Space Deployment, `neha operator invite [--quota N]` makes an Account
 
 ## Gaps
 
-- `neha run show --reasoning` reports only the missing-text placeholder; Provider reasoning text is not part of this read contract.
 - `neha run show --raw` reads internal Actions. It does not yet print Record operations, Steers, Compactions, or the raw Event sequence.

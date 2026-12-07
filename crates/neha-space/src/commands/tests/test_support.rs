@@ -501,6 +501,9 @@ pub(super) fn vault_recorder<'a>(
     calls_by_step.insert(1, calls);
     super::super::RunRecorder {
         log,
+        model_name: request.model.name.clone(),
+        thinking_level: request.thinking,
+        reasoning_redactor: None,
         calls: calls_by_step,
         mcp: McpCatalog::default(),
         identities: HashMap::new(),

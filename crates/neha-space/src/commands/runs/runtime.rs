@@ -11,13 +11,16 @@ use std::sync::{Arc, Mutex};
 use neha::id::Id;
 use neha::record::EventKind;
 use neha_computer::{Action, ActionResult, ComputerRuntime, ToolOutput};
+use neha_loop::model::ReasoningCapture;
 use neha_loop::{LoopError, SpaceCall, Yield};
 use serde_json::json;
 
 use crate::blobs::Blobs;
 use crate::commands::plane::CommandPlane;
 use crate::local::LocalSandboxRoot;
-use crate::runs::{ActionScrubber, McpCatalog, RunActionRuntime, RunLog, RunRuntime};
+use crate::runs::{
+    ActionScrubber, McpCatalog, ReasoningRedactor, RunActionRuntime, RunLog, RunRuntime,
+};
 use crate::secrets::Secrets;
 use crate::state::State;
 use crate::store::Store;
@@ -108,29 +111,15 @@ impl RedactingRuntime<'_> {
     /// call, a recovered output) checks `unreadable` and refuses value-free
     /// instead of acting on a partial selection.
     pub(crate) async fn vault_selection(&self) -> Result<VaultSelection, String> {
-        let Some(secrets) = self.secrets else {
-            return Ok(VaultSelection {
-                environment: self.system_env.clone(),
-                ..VaultSelection::default()
-            });
-        };
-        let (environment, unreadable) =
-            secret_environment(self.store, self.state, secrets, self.acting, self.bot).await?;
-        let mut selection = VaultSelection {
-            environment: self.system_env.clone(),
-            entries: Vec::with_capacity(environment.len()),
-            values: Vec::with_capacity(environment.len()),
-            unreadable,
-        };
-        for secret in environment {
-            selection
-                .environment
-                .push((secret.variable, secret.value.clone()));
-            selection.entries.push(secret.entry);
-            selection.values.push(secret.value);
-        }
-
-        Ok(selection)
+        selected_vault_values(
+            self.state,
+            self.store,
+            self.secrets,
+            &self.system_env,
+            self.acting,
+            self.bot,
+        )
+        .await
     }
 
     /// Returns a failed action with the run's secrets removed from the text.
@@ -162,64 +151,19 @@ impl RedactingRuntime<'_> {
         result: neha_computer::ActionResult,
         selection: &VaultSelection,
     ) -> neha_computer::ActionResult {
-        let Some(secrets) = self.secrets else {
-            // A runtime without the Vault has no historical values to open.
-            return redacted_result(result, self.scrubbed(&selection.values));
-        };
-        let previous = {
-            let Ok(state) = self.state.read() else {
-                // A projection that cannot be read cannot vouch for this
-                // Computer's history: withholding is the safe answer.
-                return withheld_vault_result(result);
-            };
-            self.previously_exposed(&state, selection)
-        };
-        let Some(historical) = self.historical_values(secrets, previous).await else {
+        let Some(values) = redaction_values(
+            self.state,
+            self.store,
+            self.secrets,
+            self.acting,
+            self.computer,
+            selection,
+        )
+        .await
+        else {
             return withheld_vault_result(result);
         };
-        let mut values = selection.values.clone();
-        values.extend(historical);
-        // One value carried by several entries is searched once.
-        values.sort_unstable();
-        values.dedup();
-
         redacted_result(result, self.scrubbed(&values))
-    }
-
-    /// The entries of this run's User this Computer was exposed to before, with
-    /// the generation the record names now.
-    ///
-    /// An entry the record no longer holds, or one another User owns, is not
-    /// this run's secret to open: it is skipped, so its bytes never enter this
-    /// run's memory. An entry this action is delivering now is skipped too: the
-    /// scrubber already has its value from the selection. The caller holds the
-    /// state lock.
-    pub(super) fn previously_exposed(
-        &self,
-        state: &State,
-        selection: &VaultSelection,
-    ) -> Vec<VaultValueRef> {
-        state
-            .vault_uses_on(self.computer)
-            .into_iter()
-            .filter(|entry| !selection.entries.contains(entry))
-            .filter_map(|entry| {
-                let view = state.vault_entry(entry)?;
-                let strict = selection
-                    .unreadable
-                    .iter()
-                    .find(|secret| {
-                        secret.entry == entry && state.vault_use_seen(secret.entry, self.computer)
-                    })
-                    .map(|secret| secret.sealed);
-                (view.owner == self.acting).then_some(VaultValueRef {
-                    entry,
-                    owner: view.owner,
-                    sealed: view.sealed,
-                    strict,
-                })
-            })
-            .collect()
     }
 
     /// Opens the historical values this Computer may still hold.
@@ -227,60 +171,13 @@ impl RedactingRuntime<'_> {
     /// `None` means the output must be withheld: a batch query failed, or a
     /// still-owned historical entry no longer opens or changed generation.
     /// Entries deleted or owned by another User are skipped.
+    #[cfg(test)]
     pub(crate) async fn historical_values(
         &self,
         secrets: &Secrets,
-        mut previous: Vec<VaultValueRef>,
+        previous: Vec<VaultValueRef>,
     ) -> Option<Vec<String>> {
-        if previous.is_empty() {
-            return Some(Vec::new());
-        }
-        let ids: Vec<Id> = previous.iter().map(|value| value.entry).collect();
-        let rows = self.store.vault_values_for(&ids).await.ok()?;
-        let mut values = Vec::with_capacity(previous.len());
-        for selected in previous.drain(..) {
-            let opened = open_stored_vault_value(
-                secrets,
-                selected.entry,
-                selected.owner,
-                selected.sealed,
-                &rows,
-            );
-            let current = {
-                let Ok(state) = self.state.read() else {
-                    return None;
-                };
-                state
-                    .vault_entry(selected.entry)
-                    .filter(|view| view.owner == self.acting)
-                    .map(|view| VaultValueRef {
-                        entry: view.entry,
-                        owner: view.owner,
-                        sealed: view.sealed,
-                        strict: None,
-                    })
-            };
-            let Some(current) = current else {
-                // Deleted and foreign entries are not this run's history.
-                continue;
-            };
-            // An entry that was unreadable in the action's selection must keep
-            // the generation that selection named: a replacement makes the
-            // value the Computer already holds impossible to name.
-            if let Some(expected) = selected.strict
-                && current.sealed != expected
-            {
-                return None;
-            }
-            if current.owner != selected.owner || current.sealed != selected.sealed {
-                // A generation change makes the value the Computer may hold
-                // impossible to name; scrubbing the new value would not help.
-                return None;
-            }
-            values.push(opened.ok()?);
-        }
-
-        Some(values)
+        historical_values(self.state, self.store, secrets, self.acting, previous).await
     }
 
     /// The values a recovered action's output is scrubbed with.
@@ -387,6 +284,245 @@ impl RedactingRuntime<'_> {
         }
 
         Ok(text)
+    }
+}
+
+/// Resolves the Vault selection shared by action and reasoning redaction.
+async fn selected_vault_values(
+    state: crate::state::StateRef<'_>,
+    store: &Store,
+    secrets: Option<&Secrets>,
+    system_env: &[(String, String)],
+    acting: Id,
+    bot: Id,
+) -> Result<VaultSelection, String> {
+    let Some(secrets) = secrets else {
+        return Ok(VaultSelection {
+            environment: system_env.to_vec(),
+            ..VaultSelection::default()
+        });
+    };
+    let (environment, unreadable) = secret_environment(store, state, secrets, acting, bot).await?;
+    let mut selection = VaultSelection {
+        environment: system_env.to_vec(),
+        entries: Vec::with_capacity(environment.len()),
+        values: Vec::with_capacity(environment.len()),
+        unreadable,
+    };
+    for secret in environment {
+        selection
+            .environment
+            .push((secret.variable, secret.value.clone()));
+        selection.entries.push(secret.entry);
+        selection.values.push(secret.value);
+    }
+
+    Ok(selection)
+}
+
+/// Returns every current and historical value one result must be scrubbed with.
+///
+/// `None` means the Space cannot name all values the Computer may hold, so the
+/// caller must withhold the text rather than persist a partial scrub.
+async fn redaction_values(
+    state: crate::state::StateRef<'_>,
+    store: &Store,
+    secrets: Option<&Secrets>,
+    acting: Id,
+    computer: Id,
+    selection: &VaultSelection,
+) -> Option<Vec<String>> {
+    let Some(secrets) = secrets else {
+        return Some(selection.values.clone());
+    };
+    let previous = {
+        let state = state.read().ok()?;
+        previously_exposed(&state, computer, acting, selection)
+    };
+    let mut values = selection.values.clone();
+    values.extend(historical_values(state, store, secrets, acting, previous).await?);
+    // One value carried by several entries is searched once.
+    values.sort_unstable();
+    values.dedup();
+    Some(values)
+}
+
+/// The entries of this run's User this Computer was exposed to before.
+fn previously_exposed(
+    state: &State,
+    computer: Id,
+    acting: Id,
+    selection: &VaultSelection,
+) -> Vec<VaultValueRef> {
+    state
+        .vault_uses_on(computer)
+        .into_iter()
+        .filter(|entry| !selection.entries.contains(entry))
+        .filter_map(|entry| {
+            let view = state.vault_entry(entry)?;
+            let strict = selection
+                .unreadable
+                .iter()
+                .find(|secret| {
+                    secret.entry == entry && state.vault_use_seen(secret.entry, computer)
+                })
+                .map(|secret| secret.sealed);
+            (view.owner == acting).then_some(VaultValueRef {
+                entry,
+                owner: view.owner,
+                sealed: view.sealed,
+                strict,
+            })
+        })
+        .collect()
+}
+
+/// Opens the historical values this Computer may still hold.
+async fn historical_values(
+    state: crate::state::StateRef<'_>,
+    store: &Store,
+    secrets: &Secrets,
+    acting: Id,
+    mut previous: Vec<VaultValueRef>,
+) -> Option<Vec<String>> {
+    if previous.is_empty() {
+        return Some(Vec::new());
+    }
+    let ids: Vec<Id> = previous.iter().map(|value| value.entry).collect();
+    let rows = store.vault_values_for(&ids).await.ok()?;
+    let mut values = Vec::with_capacity(previous.len());
+    for selected in previous.drain(..) {
+        let opened = open_stored_vault_value(
+            secrets,
+            selected.entry,
+            selected.owner,
+            selected.sealed,
+            &rows,
+        );
+        let current = {
+            let state = state.read().ok()?;
+            state
+                .vault_entry(selected.entry)
+                .filter(|view| view.owner == acting)
+                .map(|view| VaultValueRef {
+                    entry: view.entry,
+                    owner: view.owner,
+                    sealed: view.sealed,
+                    strict: None,
+                })
+        };
+        let Some(current) = current else {
+            // Deleted and foreign entries are not this run's history.
+            continue;
+        };
+        // An entry that was unreadable in the action's selection must keep
+        // the generation that selection named: a replacement makes the
+        // value the Computer already holds impossible to name.
+        if let Some(expected) = selected.strict
+            && current.sealed != expected
+        {
+            return None;
+        }
+        if current.owner != selected.owner || current.sealed != selected.sealed {
+            // A generation change makes the value the Computer may hold
+            // impossible to name; scrubbing the new value would not help.
+            return None;
+        }
+        values.push(opened.ok()?);
+    }
+
+    Some(values)
+}
+
+/// The Vault-aware reasoning scrubber used by one Run execution.
+pub(crate) struct VaultReasoningRedactor<'a> {
+    secret: Option<String>,
+    system_env: Vec<(String, String)>,
+    state: crate::state::StateRef<'a>,
+    store: &'a Store,
+    secrets: Option<&'a Secrets>,
+    computer: Id,
+    bot: Id,
+    acting: Id,
+}
+
+impl<'a> VaultReasoningRedactor<'a> {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new(
+        secret: Option<String>,
+        system_env: Vec<(String, String)>,
+        state: crate::state::StateRef<'a>,
+        store: &'a Store,
+        secrets: Option<&'a Secrets>,
+        computer: Id,
+        bot: Id,
+        acting: Id,
+    ) -> Self {
+        Self {
+            secret,
+            system_env,
+            state,
+            store,
+            secrets,
+            computer,
+            bot,
+            acting,
+        }
+    }
+}
+
+impl ReasoningRedactor for VaultReasoningRedactor<'_> {
+    fn redact(
+        &self,
+        capture: ReasoningCapture,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<ReasoningCapture, LoopError>> + Send + '_>,
+    > {
+        Box::pin(async move {
+            if capture.text.is_none() {
+                return Ok(capture);
+            }
+            let selection = selected_vault_values(
+                self.state,
+                self.store,
+                self.secrets,
+                &self.system_env,
+                self.acting,
+                self.bot,
+            )
+            .await;
+            let Ok(selection) = selection else {
+                return Ok(ReasoningCapture {
+                    text: None,
+                    redacted: true,
+                });
+            };
+            let Some(values) = redaction_values(
+                self.state,
+                self.store,
+                self.secrets,
+                self.acting,
+                self.computer,
+                &selection,
+            )
+            .await
+            else {
+                // The reply still commits; only its reasoning is hidden when
+                // the Space cannot name every value it must erase.
+                return Ok(ReasoningCapture {
+                    text: None,
+                    redacted: true,
+                });
+            };
+            let scrubbed = Scrubbed {
+                token: self.secret.as_deref(),
+                values: &values,
+            };
+            Ok(ReasoningCapture {
+                text: capture.text.map(|text| scrubbed.text(&text)),
+                redacted: capture.redacted,
+            })
+        })
     }
 }
 

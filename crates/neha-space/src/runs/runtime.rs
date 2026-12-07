@@ -42,7 +42,9 @@ use super::lifecycle::{ContinuePlan, PendingRun, RecoveryPlan, known_usage, run_
 use super::prompt::{
     compaction_span, history_messages_for_run, run_tools_and_skills, system_prompt_with_skills,
 };
-use super::recorder::{Compactor, ExposedMcpTool, McpCatalog, RunLog, RunRecorder};
+use super::recorder::{
+    Compactor, ExposedMcpTool, McpCatalog, ReasoningRedactor, RunLog, RunRecorder,
+};
 use super::recovery::allows_silent;
 
 /// The object-safe asynchronous MCP credential read used by a Run.
@@ -127,6 +129,7 @@ pub(crate) struct RunExecution<'a, R> {
     pub(crate) offered: OfferedTools,
     pub(crate) runs: &'a RunQueue,
     pub(crate) log: RunLog<'a>,
+    pub(crate) reasoning_redactor: &'a dyn ReasoningRedactor,
     pub(crate) runtime: R,
     pub(crate) planner: &'a dyn RunRecoveryPlanner,
     pub(crate) provider_protocol: fn(&ProviderView) -> Result<ProviderProtocol, ApiError>,
@@ -1569,6 +1572,7 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
         offered,
         runs,
         log,
+        reasoning_redactor,
         runtime,
         planner,
         provider_protocol,
@@ -1753,6 +1757,9 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
     .with_budget_guard(&budget);
     let mut recorder = RunRecorder {
         log: log.clone(),
+        model_name: pending.model.name.clone(),
+        thinking_level: pending.thinking,
+        reasoning_redactor: Some(reasoning_redactor),
         calls: HashMap::new(),
         mcp: offered.mcp.clone(),
         identities: HashMap::new(),

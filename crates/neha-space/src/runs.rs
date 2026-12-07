@@ -56,7 +56,7 @@ pub(crate) use recorder::FlushedNote;
 #[cfg(feature = "test-support")]
 pub(crate) use recorder::memory_pause;
 pub(crate) use recorder::{
-    Compactor, McpCatalog, PromptParts, RunLog, RunRecorder, exceeded_budget,
+    Compactor, McpCatalog, PromptParts, ReasoningRedactor, RunLog, RunRecorder, exceeded_budget,
 };
 #[cfg(test)]
 pub(crate) use recorder::{
