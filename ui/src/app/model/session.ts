@@ -118,7 +118,9 @@ export function createSession(deps: SessionDeps) {
   async function completeWorkspaceEntry(): Promise<void> {
     if (workspaceEntryDone || shellState.workspace !== "ready") return;
     workspaceEntryDone = true;
-    if (shellState.providers.length === 0) void deps.chatRuntime.loadVendors();
+    if (shellState.providers.length === 0 || !shellState.models.some((model) => model.is_default)) {
+      void deps.chatRuntime.loadVendors();
+    }
     if (deps.isMobile() && deps.chatRuntime.shouldRestoreScreen()) await deps.restoreScreen();
   }
 

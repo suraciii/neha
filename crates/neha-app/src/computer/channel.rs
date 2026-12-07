@@ -4,7 +4,7 @@
 //! worker owns each running child and cancels it when the channel ends. Screen
 //! and desktop lifecycle belongs to the sibling [`super::screen`] module.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -21,7 +21,7 @@ use neha_computer::{
     HostFrame, LocalRuntime, MAX_CHANNEL_FRAME_BYTES, ToolOutput,
 };
 use tokio::net::TcpStream;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Notify, mpsc, watch};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
@@ -84,6 +84,60 @@ impl std::fmt::Display for ChannelPanic {
 }
 
 impl std::error::Error for ChannelPanic {}
+
+/// How many cancelled request ids one channel remembers at once.
+///
+/// Late cancels for requests that already finished stay bounded so a long-lived
+/// channel cannot grow memory without limit.
+const MAX_CANCELLED_IDS: usize = CHANNEL_QUEUE * 2;
+
+/// Coordinates out-of-band `HostFrame::Cancel` notices from the reader task to
+/// the serial action worker task without blocking either side.
+#[derive(Default)]
+struct CancelTracker {
+    ids: Mutex<VecDeque<u64>>,
+    notify: Notify,
+}
+
+impl CancelTracker {
+    fn cancel(&self, id: u64) {
+        let mut ids = self.ids.lock().expect("cancel tracker lock");
+        if !ids.contains(&id) {
+            if ids.len() >= MAX_CANCELLED_IDS {
+                ids.pop_front();
+            }
+            ids.push_back(id);
+        }
+        drop(ids);
+        self.notify.notify_waiters();
+    }
+
+    fn take(&self, id: u64) -> bool {
+        let mut ids = self.ids.lock().expect("cancel tracker lock");
+        let Some(index) = ids.iter().position(|queued| *queued == id) else {
+            return false;
+        };
+        ids.remove(index);
+        true
+    }
+
+    async fn wait_for(&self, id: Option<u64>) {
+        let Some(id) = id else {
+            return std::future::pending().await;
+        };
+        loop {
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            // Register before inspecting the queue so a concurrent `cancel`
+            // between `take` and `notified.await` cannot be missed.
+            notified.as_mut().enable();
+            if self.take(id) {
+                return;
+            }
+            notified.await;
+        }
+    }
+}
 
 /// How long a cancelled action may take to end before its task is dropped.
 pub(super) const CANCEL_GRACE: Duration = Duration::from_secs(2);
@@ -397,12 +451,14 @@ pub(super) async fn serve_channel(
     // it without waiting for `execute` to return. The worker is the one task
     // that owns the child process; the reader only signals it.
     let current: Arc<Mutex<Option<Arc<LocalRuntime>>>> = Arc::new(Mutex::new(None));
+    let cancels = Arc::new(CancelTracker::default());
 
     let mut reader = tokio::spawn({
         let answers = answers.clone();
         let frames = frames.clone();
         let inbound_bytes = Arc::clone(&inbound_bytes);
         let outbound_bytes = Arc::clone(&outbound_bytes);
+        let cancels = Arc::clone(&cancels);
         // A screen's lifecycle is not a tool action: opening or closing one
         // runs here, so it is never queued behind a long foreground action.
         let screens = Arc::clone(&screens);
@@ -455,6 +511,9 @@ pub(super) async fn serve_channel(
                                 if let Err(error) = observe(DeviceFrame::Pong) {
                                     break Err(error);
                                 }
+                            }
+                            Ok(HostFrame::Cancel { id }) => {
+                                cancels.cancel(id);
                             }
                             Ok(HostFrame::QueryPermissions) if worker => {
                                 if let Err(error) = observe(DeviceFrame::Permissions {
@@ -602,9 +661,16 @@ pub(super) async fn serve_channel(
         let desktops = Arc::clone(&desktops);
         let local_apps = Arc::clone(&local_apps);
         let activities = Arc::clone(&activities);
+        let cancels = Arc::clone(&cancels);
         let stop = stop.clone();
         let mut stopped = stop.subscribe();
         async move {
+            enum FrameOutcome {
+                Stopped,
+                Cancelled,
+                Finished(DeviceFrame),
+            }
+
             loop {
                 if *stopped.borrow() {
                     break;
@@ -614,48 +680,69 @@ pub(super) async fn serve_channel(
                     _ = stopped.changed() => break,
                     frame = incoming.recv() => {
                         let Some((frame, size)) = frame else { break; };
+                        let req_id = frame.request_id();
+                        if req_id.is_some_and(|id| cancels.take(id)) {
+                            release_bytes(&inbound_bytes, size);
+                            continue;
+                        }
                         // The reader handles screen open and close frames before
                         // work enters the queue.
                         let stop_rx = stop.subscribe();
-                        let executing = execute_frame(
-                            FrameContext {
-                                config: &config,
-                                hidden: &hidden,
-                                denied: &denied,
-                                runtimes: &runtimes,
-                                current: &current,
-                                desktops: &desktops,
+                        let outcome = {
+                            let executing = execute_frame(
+                                FrameContext {
+                                    config: &config,
+                                    hidden: &hidden,
+                                    denied: &denied,
+                                    runtimes: &runtimes,
+                                    current: &current,
+                                    desktops: &desktops,
                                     local_apps: &local_apps,
-                                screens: &screens,
-                                controls: &controls,
-                                activities: &activities,
-                                draining: &draining,
-                                stop: Some(&stop_rx),
-                                worker,
-                            },
-                            frame,
-                        );
-                        tokio::pin!(executing);
-                        // This task owns the child process the frame may start.
-                        // When the channel goes away it stops that child and
-                        // ends its whole process tree before the execute future
-                        // and its pid are released; no other task touches the
-                        // child, so the cleanup happens exactly once. A future
-                        // that never started owns no child and is just dropped.
-                        let answer = tokio::select! {
-                            biased;
-                            _ = stopped.changed() => {
-                                if let Ok(mut current) = current.lock()
-                                    && let Some(runtime) = current.take()
-                                {
-                                    runtime.cancel_in_flight();
+                                    screens: &screens,
+                                    controls: &controls,
+                                    activities: &activities,
+                                    draining: &draining,
+                                    stop: Some(&stop_rx),
+                                    worker,
+                                },
+                                frame,
+                            );
+                            tokio::pin!(executing);
+                            // This task owns the child process the frame may start.
+                            // When the channel goes away or the Space cancels this
+                            // id, it stops that child and ends its whole process
+                            // tree before the execute future and its pid are
+                            // released; no other task touches the child, so the
+                            // cleanup happens exactly once. A future that never
+                            // started owns no child and is just dropped.
+                            let outcome = tokio::select! {
+                                biased;
+                                _ = stopped.changed() => {
+                                    if let Ok(mut current) = current.lock()
+                                        && let Some(runtime) = current.take()
+                                    {
+                                        runtime.cancel_in_flight();
+                                    }
+                                    FrameOutcome::Stopped
                                 }
-                                None
-                            }
-                            answer = &mut executing => Some(answer),
+                                _ = cancels.wait_for(req_id) => {
+                                    if let Ok(mut current) = current.lock()
+                                        && let Some(runtime) = current.take()
+                                    {
+                                        runtime.cancel_in_flight();
+                                    }
+                                    FrameOutcome::Cancelled
+                                }
+                                answer = &mut executing => FrameOutcome::Finished(answer),
+                            };
+                            outcome
                         };
                         release_bytes(&inbound_bytes, size);
-                        let Some(answer) = answer else { break; };
+                        let answer = match outcome {
+                            FrameOutcome::Stopped => break,
+                            FrameOutcome::Cancelled => continue,
+                            FrameOutcome::Finished(answer) => answer,
+                        };
                         if !queue_answer(&answers, &outbound_bytes, answer).await {
                             let _ = stop.send(true);
                             break;
@@ -924,8 +1011,9 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
         // reaches this path, so nothing here touches a screen or an action.
         HostFrame::ControlMode { .. } | HostFrame::Control { .. } => DeviceFrame::Pong,
         // The greeting was acknowledged before this channel served any
-        // frame; a repeated acknowledgement needs no work.
-        HostFrame::Welcome => DeviceFrame::Pong,
+        // frame; a repeated acknowledgement needs no work. Cancel is handled
+        // out of band by the reader.
+        HostFrame::Welcome | HostFrame::Cancel { .. } => DeviceFrame::Pong,
         HostFrame::Action {
             id,
             bot,

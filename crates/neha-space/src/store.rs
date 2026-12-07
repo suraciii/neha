@@ -12,7 +12,7 @@ use std::sync::{OnceLock, Weak};
 
 use futures_util::future::BoxFuture;
 use neha::id::Id;
-use neha::record::{Event, EventDraft};
+use neha::record::{Event, EventDraft, PageAccess};
 use neha::seq::Seq;
 use thiserror::Error;
 
@@ -259,6 +259,80 @@ pub(crate) struct RawEventPage {
     pub(crate) next: Seq,
 }
 
+/// The resource identifiers one record page needs to route its events.
+#[derive(Clone, Debug, Default)]
+pub struct RoutingIds {
+    /// Runs named by the page.
+    pub runs: Vec<Id>,
+    /// Approvals named by the page.
+    pub approvals: Vec<Id>,
+    /// Tasks named by the page.
+    pub tasks: Vec<Id>,
+    /// Pages named by the page.
+    pub pages: Vec<Id>,
+}
+
+/// The small projection row needed to place one Run in its Conversation.
+#[derive(Clone, Debug)]
+pub struct RunRouting {
+    /// The Chat or Group that holds the Run.
+    pub chat: Id,
+    /// The User the Bot acts for.
+    pub acting: Id,
+    /// The Message that anchors the Run.
+    pub message: Id,
+    /// The title of the Subagent, when the Run is one.
+    pub subagent_title: Option<String>,
+    /// The Thread of the anchoring Message, when it has one.
+    pub thread_id: Option<Id>,
+}
+
+/// The small projection row needed to place one Approval.
+#[derive(Clone, Debug)]
+pub struct ApprovalRouting {
+    /// The Chat or Group that holds the Approval.
+    pub chat: Id,
+    /// The Run that waits for the Approval.
+    pub run: Id,
+}
+
+/// The small projection row needed to place one Task.
+#[derive(Clone, Debug)]
+pub struct TaskRouting {
+    /// The Group that holds the Task.
+    pub group: Id,
+}
+
+/// The small projection row needed to judge one Page's current ACL.
+#[derive(Clone, Debug)]
+pub struct PageRouting {
+    /// The User who owns the Page.
+    pub owner: Id,
+    /// The Page's current sharing rule.
+    pub access: PageAccess,
+    /// The Chat or Group the Page came from.
+    pub chat: Id,
+    /// Whether the Page is a read-only archive.
+    pub read_only: bool,
+}
+
+/// The projection routing rows for one record page.
+///
+/// A missing identifier is absent from its map. Deleted resources therefore
+/// remain readable as historical deletion notifications without inventing a
+/// current ACL for them.
+#[derive(Clone, Debug, Default)]
+pub struct Routing {
+    /// The requested Runs that still exist.
+    pub runs: HashMap<Id, RunRouting>,
+    /// The requested Approvals that still exist.
+    pub approvals: HashMap<Id, ApprovalRouting>,
+    /// The requested Tasks that still exist.
+    pub tasks: HashMap<Id, TaskRouting>,
+    /// The requested Pages that still exist.
+    pub pages: HashMap<Id, PageRouting>,
+}
+
 impl RawEventPage {
     /// Validates physical sequence continuity and returns only events this
     /// build can decode. A missing authority row is therefore indistinguishable
@@ -318,6 +392,10 @@ pub(crate) trait ReadBackend: Send + Sync {
         cursor: Seq,
         limit: usize,
     ) -> BoxFuture<'_, Result<EventPage, StoreError>>;
+
+    /// Reads only the projection rows needed to route one record page.
+    fn routing_for<'a>(&'a self, ids: &'a RoutingIds)
+    -> BoxFuture<'a, Result<Routing, StoreError>>;
 }
 
 pub(crate) trait RecordBackend: ReadBackend + Send + Sync {
@@ -490,6 +568,17 @@ impl StoreReader {
     /// Reads a bounded page after a cursor.
     pub async fn events_from(&self, cursor: Seq, limit: usize) -> Result<EventPage, StoreError> {
         self.backend.events_from(cursor, limit).await
+    }
+
+    /// Reads only the projection rows needed to route one record page.
+    pub async fn routing_for(&self, ids: &RoutingIds) -> Result<Routing, StoreError> {
+        self.backend.routing_for(ids).await
+    }
+
+    /// Wraps a backend for in-module contract tests.
+    #[cfg(test)]
+    pub(crate) fn from_backend(backend: Arc<dyn ReadBackend>) -> Self {
+        Self { backend }
     }
 }
 

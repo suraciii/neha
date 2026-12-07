@@ -2915,21 +2915,21 @@ button.page-card:active {
 /* -------------------------------------------------------------- setup --- */
 
 .setup {
-  width: min(100% - 40px, 760px);
+  width: min(100% - 40px, 720px);
   margin: 0 auto;
   padding: clamp(28px, 5vh, 64px) 0 48px;
   overflow-y: auto;
 }
 
 .setup__head {
-  margin-bottom: var(--sp-6);
+  margin-bottom: var(--sp-4);
 }
 
 .setup__top {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: var(--sp-3);
+  gap: var(--sp-2);
 }
 
 .setup__head h1 {
@@ -2940,43 +2940,16 @@ button.page-card:active {
   font-weight: 500;
 }
 
-.setup__lede {
-  max-width: 58ch;
-  margin-top: 10px;
-  color: var(--ink-3);
-  font-size: var(--text-md);
-  line-height: 1.6;
-  text-wrap: pretty;
+/* First run reads as one provider form. The form's own hints move into the
+   help surface; the labels, errors and live preview stay. */
+.setup .provider-connect {
+  max-width: none;
 }
 
-.setup__progress-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-top: var(--sp-4);
-}
-
-.setup__progress {
-  display: flex;
-  gap: var(--sp-1);
-  width: 96px;
-}
-
-.setup__progress-seg {
-  flex: 1;
-  height: 3px;
-  border-radius: 999px;
-  background: var(--line);
-}
-
-.setup__progress-seg.is-on {
-  background: var(--accent-2);
-}
-
-.setup__progress-text {
-  color: var(--ink-4);
-  font-size: var(--text-sm);
-  font-variant-numeric: tabular-nums;
+.provider-connect--compact .field__hint,
+.provider-connect--compact .provider-connect__mode-hint,
+.provider-connect--compact .provider-connect__advanced-hint {
+  display: none;
 }
 
 .setup .banner {
@@ -3057,32 +3030,6 @@ button.page-card:active {
 .fact__value {
   font-size: var(--text-sm);
   overflow-wrap: anywhere;
-}
-
-.access-row {
-  display: flex;
-  gap: 10px;
-  align-items: flex-start;
-  padding: var(--sp-3) 0;
-  border-top: 1px solid var(--line);
-}
-.access-row__icon {
-  display: grid;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  border-radius: 50%;
-  background: var(--raised);
-  color: var(--ink-3);
-}
-.access-row b {
-  display: block;
-  font-size: var(--text-sm);
-  font-weight: 500;
-}
-.access-row span span {
-  color: var(--ink-4);
-  font-size: var(--text-sm);
 }
 
 .state {
@@ -5907,7 +5854,6 @@ html[lang="zh-CN"] .chat__text {
 
 html[lang="zh-CN"] .auth__lede,
 html[lang="zh-CN"] .auth__hint,
-html[lang="zh-CN"] .setup__lede,
 html[lang="zh-CN"] .auth__copy h1,
 html[lang="zh-CN"] .auth__card h2,
 html[lang="zh-CN"] .setup__head h1,

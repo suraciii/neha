@@ -28,10 +28,11 @@ use neha::folder::PathStyle;
 /// Computer refuses one the screen moved past. Version 10 declares the target
 /// Computer's path style and whether it serves a named working directory.
 /// Version 11 declares screen capability and platform permission observations.
-/// A Space accepts version 11 and version 10 during a rolling upgrade. It treats
-/// a version 10 greeting as having no screen or application-control capability
-/// and unknown permissions, and it sends no version 11-only frame to it.
-pub const CHANNEL_VERSION: u32 = 11;
+/// Version 12 adds [`HostFrame::Cancel`] so the Space can end a queued or
+/// running action or file transfer when a caller stops waiting instead of
+/// blocking later requests. A Space accepts version 12 and version 11 during a
+/// rolling upgrade and sends no `Cancel` frame to a version 11 Computer.
+pub const CHANNEL_VERSION: u32 = 12;
 
 /// One platform's observation of a desktop permission.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
@@ -240,8 +241,35 @@ pub enum HostFrame {
         /// The event to inject.
         event: ControlEvent,
     },
+    /// Cancels an action or file transfer the Space stopped waiting for.
+    ///
+    /// The Computer drops the matching queued frame or ends the running action
+    /// and sends no result for it. An unknown or already finished id is
+    /// ignored.
+    Cancel {
+        /// The id the Space assigned the request to cancel.
+        id: u64,
+    },
     /// Keeps the connection alive.
     Ping,
+}
+
+impl HostFrame {
+    /// Returns the request id carried by an action or file transfer frame.
+    #[must_use]
+    pub fn request_id(&self) -> Option<u64> {
+        match self {
+            Self::Action { id, .. } | Self::Read { id, .. } | Self::Write { id, .. } => Some(*id),
+            Self::Welcome
+            | Self::QueryPermissions
+            | Self::Cancel { .. }
+            | Self::ScreenOpen { .. }
+            | Self::ScreenClose { .. }
+            | Self::ControlMode { .. }
+            | Self::Control { .. }
+            | Self::Ping => None,
+        }
+    }
 }
 
 /// One keyboard or mouse event a viewer sends while holding control.
@@ -515,8 +543,8 @@ mod tests {
     }
 
     #[test]
-    fn the_channel_is_pinned_to_version_eleven_and_a_64_mib_frame() {
-        assert_eq!(CHANNEL_VERSION, 11);
+    fn the_channel_is_pinned_to_version_twelve_and_a_64_mib_frame() {
+        assert_eq!(CHANNEL_VERSION, 12);
         assert_eq!(MAX_CHANNEL_FRAME_BYTES, 64 * 1024 * 1024);
     }
 
@@ -527,6 +555,10 @@ mod tests {
             (
                 HostFrame::QueryPermissions,
                 json!({"type": "query_permissions"}),
+            ),
+            (
+                HostFrame::Cancel { id: 19 },
+                json!({"type": "cancel", "id": 19}),
             ),
             (
                 HostFrame::Action {

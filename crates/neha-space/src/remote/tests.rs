@@ -416,6 +416,11 @@ async fn a_silent_computer_times_out_and_forgets_the_request() {
     let HostFrame::Action { id, .. } = outgoing.recv().await.unwrap() else {
         panic!("expected an action frame");
     };
+    assert_eq!(
+        outgoing.recv().await.unwrap(),
+        HostFrame::Cancel { id },
+        "timing out an action must tell the Computer to cancel it"
+    );
     // The caller stopped waiting, so the late answer resolves nothing.
     link.deliver(
         id,
@@ -423,6 +428,32 @@ async fn a_silent_computer_times_out_and_forgets_the_request() {
             result: neha_computer::ActionResult::succeeded(ToolOutput::full("late")),
             picture: None,
         },
+    );
+}
+
+#[tokio::test]
+async fn dropping_an_in_flight_action_cancels_it_on_the_computer() {
+    let (runtime, _link, _bot, mut outgoing) = remote();
+    let runtime = Arc::new(runtime);
+    let waiting = tokio::spawn({
+        let runtime = Arc::clone(&runtime);
+        async move {
+            runtime
+                .execute(Action::Shell {
+                    command: "sleep 30".to_owned(),
+                })
+                .await
+        }
+    });
+    let HostFrame::Action { id, .. } = outgoing.recv().await.unwrap() else {
+        panic!("expected an action frame");
+    };
+    waiting.abort();
+    let _ = waiting.await;
+    assert_eq!(
+        outgoing.recv().await.unwrap(),
+        HostFrame::Cancel { id },
+        "stopping a run mid-action must propagate Cancel to the Computer"
     );
 }
 

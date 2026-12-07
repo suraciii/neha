@@ -430,8 +430,6 @@ describe("management contract details", () => {
     expect(declaration(rule(styles, ".model-metadata__editor"), "border-top")).toBe(
       "1px solid var(--line)",
     );
-    expect(rule(styles, ".access-row")).not.toMatch(/border-radius|background/);
-    expect(declaration(rule(styles, ".access-row"), "border-top")).toBe("1px solid var(--line)");
   });
 
   it("uses the shared measures and compact controls", () => {
