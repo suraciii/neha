@@ -1817,6 +1817,24 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     });
   }
 
+  function expireGroupApproval(approval: string, conversation: string) {
+    setChatState((draft) => {
+      const cards = draft.groupApprovals[conversation] ?? [];
+      for (const card of cards) {
+        if (card.approval === approval) card.expired = true;
+      }
+      if (cards.some((card) => isWaitingApproval(card) && card.expired !== true)) return;
+      const settle = (group: Group) => {
+        if (group.status === "waiting") {
+          group.status = group.active_runs.length > 0 ? "working" : "idle";
+        }
+      };
+      const group = draft.groups.find((known) => known.id === conversation);
+      if (group) settle(group);
+      if (draft.activeGroup?.id === conversation) settle(draft.activeGroup);
+    });
+  }
+
   const groupEvents: GroupEventHost = {
     read: () => ({ groups: chatState.groups, activeGroup: chatState.activeGroup }),
     write: (groups, activeGroup) => updateChat({ groups, ...(activeGroup ? { activeGroup } : {}) }),
@@ -2358,6 +2376,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     }
     if (event.kind === "neha.approval.expired") {
       const id = typeof data.approval === "string" ? data.approval : null;
+      const conversation = typeof data.conversation === "string" ? data.conversation : null;
       if (!id) return;
       approvalEvents.set(id, { seq: event.seq, expired: true });
       expireApproval(setChatState, id, event.seq);
@@ -2366,8 +2385,15 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       // An expired approval no longer holds its Run: the record resumes the Run
       // with the action skipped, so a Subagent's line follows it back to work.
       if (run) setBackgroundStatus(run, "running");
-      const conversation = chat ?? (run ? runChats.get(run) : undefined);
-      if (isGroupConversation(conversation ?? "")) void refreshGroups();
+      const groupChat =
+        conversation ??
+        (chat && isGroupConversation(chat) ? chat : run ? runChats.get(run) : undefined);
+      const group = groupChat && isGroupConversation(groupChat) ? groupChat : null;
+      if (group) {
+        expireGroupApproval(id, group);
+        void refreshGroups();
+        if (activeId() === group) queueRefresh();
+      }
       return;
     }
     if (event.kind === "neha.credential.expired") {

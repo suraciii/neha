@@ -287,6 +287,8 @@ interface Following {
   cursor: string | null;
   /** True until the first live event; every page of the opening snapshot is initial. */
   initialSnapshot: boolean;
+  /** A cursor-expired tail still needs the runtime's resume refresh after reconnect. */
+  resumePending: boolean;
   frameSent: boolean;
   limit: number;
 }
@@ -366,6 +368,7 @@ export class Commands {
       handlers,
       cursor: options.cursor ?? null,
       initialSnapshot: !options.cursor,
+      resumePending: false,
       frameSent: false,
       limit: options.limit ?? 200,
     };
@@ -421,14 +424,14 @@ export class Commands {
     });
   }
 
-  private sendSubscribe(tail = false, resume = false): void {
+  private sendSubscribe(tail = false): void {
     const following = this.following;
     const socket = this.socket;
     if (!following || following.frameSent || !socket || socket.readyState !== WebSocket.OPEN) {
       return;
     }
     following.frameSent = true;
-    following.initialSnapshot = !resume && following.cursor === null;
+    following.initialSnapshot = following.cursor === null && !following.resumePending;
     const frame: Record<string, unknown> = {
       type: "subscribe",
       id: uuidv7(),
@@ -583,6 +586,7 @@ export class Commands {
           if (cursor) following.cursor = cursor;
           const resumed = !following.initialSnapshot;
           following.handlers.onSnapshot?.(frame.events ?? [], cursor, resumed);
+          following.resumePending = false;
           if (cursor) following.handlers.onCursor?.(cursor);
           return;
         }
@@ -591,6 +595,7 @@ export class Commands {
           if (!following || !frame.event) return;
           following.cursor = frame.event.seq;
           following.initialSnapshot = false;
+          following.resumePending = false;
           following.handlers.onEvent?.(frame.event);
           following.handlers.onCursor?.(frame.event.seq);
           return;
@@ -601,9 +606,9 @@ export class Commands {
             if (!following) return;
             following.cursor = null;
             following.frameSent = false;
-            following.initialSnapshot = true;
+            following.resumePending = true;
             following.handlers.onCursorExpired?.();
-            this.sendSubscribe(true, true);
+            this.sendSubscribe(true);
             return;
           }
           // The Space no longer accepts this session: the page signs in again,
