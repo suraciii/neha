@@ -1,10 +1,11 @@
 use super::{
-    SCHEMA_VERSION, SchemaError, V37_TABLES, VERSION_EIGHT_STATEMENTS, VERSION_ELEVEN_STATEMENTS,
-    VERSION_FIFTEEN_STATEMENTS, VERSION_FIVE_STATEMENTS, VERSION_FOUR_STATEMENTS,
-    VERSION_FOURTEEN_STATEMENTS, VERSION_NINE_STATEMENTS, VERSION_ONE_STATEMENTS,
-    VERSION_SEVEN_STATEMENTS, VERSION_SEVENTEEN_STATEMENTS, VERSION_SIX_STATEMENTS,
-    VERSION_SIXTEEN_STATEMENTS, VERSION_TEN_STATEMENTS, VERSION_THIRTEEN_STATEMENTS,
-    VERSION_THREE_STATEMENTS, VERSION_TWELVE_STATEMENTS, VERSION_TWO_STATEMENTS, migrate,
+    SCHEMA_VERSION, SchemaError, V37_TABLES, V38_TABLES, VERSION_EIGHT_STATEMENTS,
+    VERSION_ELEVEN_STATEMENTS, VERSION_FIFTEEN_STATEMENTS, VERSION_FIVE_STATEMENTS,
+    VERSION_FOUR_STATEMENTS, VERSION_FOURTEEN_STATEMENTS, VERSION_NINE_STATEMENTS,
+    VERSION_ONE_STATEMENTS, VERSION_SEVEN_STATEMENTS, VERSION_SEVENTEEN_STATEMENTS,
+    VERSION_SIX_STATEMENTS, VERSION_SIXTEEN_STATEMENTS, VERSION_TEN_STATEMENTS,
+    VERSION_THIRTEEN_STATEMENTS, VERSION_THREE_STATEMENTS, VERSION_TWELVE_STATEMENTS,
+    VERSION_TWO_STATEMENTS, migrate,
 };
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::{Connection, SqliteConnection};
@@ -145,7 +146,7 @@ async fn the_event_kind_index_is_created_idempotently() {
 }
 
 #[tokio::test]
-async fn upgrades_a_version_thirty_six_database_with_v37_tables_and_fts() {
+async fn upgrades_a_version_thirty_six_database_with_v37_v38_tables_and_fts() {
     let mut connection = connection().await;
     migrate(&mut connection).await.unwrap();
     sqlx::query(
@@ -156,6 +157,12 @@ async fn upgrades_a_version_thirty_six_database_with_v37_tables_and_fts() {
     .await
     .unwrap();
     drop_v37_tables(&mut connection).await;
+    for table in V38_TABLES {
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE IF EXISTS {table}")))
+            .execute(&mut connection)
+            .await
+            .unwrap();
+    }
     sqlx::query("PRAGMA user_version = 36")
         .execute(&mut connection)
         .await
@@ -169,13 +176,45 @@ async fn upgrades_a_version_thirty_six_database_with_v37_tables_and_fts() {
     migrate(&mut connection).await.unwrap();
 
     assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
-    assert_eq!(min_reader_version(&mut connection).await, SCHEMA_VERSION);
+    assert_eq!(
+        min_reader_version(&mut connection).await,
+        36,
+        "a direct upgrade from an older baseline keeps its existing reader gate"
+    );
     let accounts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM accounts")
         .fetch_one(&mut connection)
         .await
         .unwrap();
     assert_eq!(accounts, 1, "the additive upgrade keeps existing rows");
     for table in V37_TABLES {
+        assert!(table_exists(&mut connection, table).await, "no {table}");
+        let definition: String =
+            sqlx::query_scalar("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?")
+                .bind(table)
+                .fetch_one(&mut connection)
+                .await
+                .unwrap();
+        assert!(
+            !definition.to_ascii_uppercase().contains("WITHOUT ROWID"),
+            "{table} must keep the standard rowid"
+        );
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT _rowid_ FROM {table} LIMIT 1"
+        )))
+        .fetch_all(&mut connection)
+        .await
+        .unwrap();
+        let unsupported: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pragma_table_info(?) \
+             WHERE upper(type) NOT IN ('TEXT', 'BIGINT', 'INTEGER', 'BYTEA')",
+        )
+        .bind(table)
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+        assert_eq!(unsupported, 0, "{table} has a non-portable column type");
+    }
+    for table in V38_TABLES {
         assert!(table_exists(&mut connection, table).await, "no {table}");
         let definition: String =
             sqlx::query_scalar("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?")
@@ -248,7 +287,7 @@ async fn upgrades_a_version_thirty_six_database_with_v37_tables_and_fts() {
 
     migrate(&mut connection).await.unwrap();
     assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
-    assert_eq!(min_reader_version(&mut connection).await, SCHEMA_VERSION);
+    assert_eq!(min_reader_version(&mut connection).await, 36);
     assert!(table_exists(&mut connection, "proj_messages_fts").await);
 }
 
@@ -256,6 +295,12 @@ async fn upgrades_a_version_thirty_six_database_with_v37_tables_and_fts() {
 async fn opening_a_version_thirty_seven_database_adds_subagent_run_columns() {
     let mut connection = connection().await;
     migrate(&mut connection).await.unwrap();
+    for table in V38_TABLES {
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE IF EXISTS {table}")))
+            .execute(&mut connection)
+            .await
+            .unwrap();
+    }
     sqlx::query(
         "INSERT INTO proj_runs (\
          run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, quiet, \
@@ -286,9 +331,15 @@ async fn opening_a_version_thirty_seven_database_adds_subagent_run_columns() {
         .execute(&mut connection)
         .await
         .unwrap();
+    sqlx::query("UPDATE meta SET value = '37' WHERE key = 'min_reader_version'")
+        .execute(&mut connection)
+        .await
+        .unwrap();
 
     migrate(&mut connection).await.unwrap();
 
+    assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
+    assert_eq!(min_reader_version(&mut connection).await, SCHEMA_VERSION);
     for column in [
         "subagent",
         "subagent_title",
@@ -322,6 +373,57 @@ async fn opening_a_version_thirty_seven_database_adds_subagent_run_columns() {
     .await
     .unwrap();
     assert_eq!(row, (None, None, None, None, None, 0));
+    for table in V38_TABLES {
+        assert!(table_exists(&mut connection, table).await, "no {table}");
+    }
+}
+
+#[tokio::test]
+async fn fresh_schema_has_reasoning_and_metadata_tables_with_their_keys() {
+    let mut connection = connection().await;
+
+    migrate(&mut connection).await.unwrap();
+
+    let reasoning_key: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM pragma_table_info('run_reasoning') WHERE pk > 0 ORDER BY pk",
+    )
+    .fetch_all(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(reasoning_key, ["run", "step"]);
+    let metadata_key: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM pragma_table_info('run_metadata') WHERE pk > 0 ORDER BY pk",
+    )
+    .fetch_all(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(metadata_key, ["run"]);
+    sqlx::query(
+        "INSERT INTO run_reasoning \
+         (run, step, text, preview, text_bytes, omitted_bytes, redacted) \
+         VALUES ('run', 1, 'thinking', 'thinking', 8, 0, 0)",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO run_metadata (run, model_name, thinking_level) \
+         VALUES ('run', 'model', 'high')",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    let rowid: i64 = sqlx::query_scalar("SELECT _rowid_ FROM run_reasoning")
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(rowid, 1);
+    migrate(&mut connection).await.unwrap();
+    let text: String = sqlx::query_scalar("SELECT text FROM run_reasoning")
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(text, "thinking");
 }
 
 #[tokio::test]
@@ -680,6 +782,9 @@ async fn creates_every_table_from_an_empty_database() {
         assert!(table_exists(&mut connection, table).await, "no {table}");
     }
     for table in V37_TABLES {
+        assert!(table_exists(&mut connection, table).await, "no {table}");
+    }
+    for table in V38_TABLES {
         assert!(table_exists(&mut connection, table).await, "no {table}");
     }
     assert!(table_exists(&mut connection, "proj_messages_fts").await);

@@ -4135,3 +4135,420 @@ async fn save_runtime_entry(
 
     sealed
 }
+
+#[tokio::test]
+async fn reasoning_redaction_erases_current_and_historical_values_before_reads() {
+    use neha::surface::{CommandCall, RunItemDetail, RunItemTarget, RunTrace, ThinkingLevel};
+    use neha_loop::model::ReasoningCapture;
+
+    let (space, owner, bot, chat, run, _command) = vault_space().await;
+    space
+        .record(
+            Id::new(),
+            "start-reasoning-run",
+            vec![
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "chat": chat,
+                        "bot": bot,
+                        "message": Id::new(),
+                        "command": Id::new(),
+                    }),
+                )
+                .acting(owner.id),
+            ],
+            json!({}),
+        )
+        .await;
+    let current = Id::new();
+    save_runtime_entry(
+        &space,
+        owner.id,
+        current,
+        "current-key",
+        "sk-current-secret",
+    )
+    .await;
+    let historical = Id::new();
+    save_runtime_entry(
+        &space,
+        owner.id,
+        historical,
+        "old-key",
+        "sk-historical-secret",
+    )
+    .await;
+    record_vault_use(&space, owner.id, bot, historical).await;
+    space
+        .state
+        .write()
+        .unwrap()
+        .vault
+        .iter_mut()
+        .find(|view| view.entry == historical)
+        .unwrap()
+        .bots = VaultBots::Chosen(vec![Id::new()]);
+    let computer = space.state.read().unwrap().bots[&bot].computer;
+    let redactor = super::super::VaultReasoningRedactor::new(
+        None,
+        Vec::new(),
+        &space.state,
+        &space.store,
+        Some(&space.secrets),
+        computer,
+        bot,
+        owner.id,
+    );
+    let model = crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap();
+    let mut recorder = vault_recorder(&space, &model, (owner.id, bot, chat, run), Vec::new());
+    recorder.model_name = "reasoning-model".to_owned();
+    recorder.thinking_level = Some(ThinkingLevel::High);
+    recorder.reasoning_redactor = Some(&redactor);
+    let usage = neha::usage::Usage {
+        reasoning: 3,
+        ..neha::usage::Usage::default()
+    };
+    recorder
+        .reply(
+            1,
+            Some("answer".to_owned()),
+            Some(ReasoningCapture {
+                text: Some("thinking sk-current-secret\0 then sk-historical-secret".to_owned()),
+                redacted: false,
+            }),
+            Vec::new(),
+            usage,
+            Vec::new(),
+            Vec::new(),
+            None,
+        )
+        .await
+        .unwrap();
+    recorder.step(1, usage, 0, Vec::new()).await.unwrap();
+
+    let stored = space.store.reasoning(run, 1).await.unwrap().unwrap();
+    let text = stored.row.text.unwrap();
+    assert_eq!(text.matches("[redacted]").count(), 2, "{text}");
+    assert!(!text.contains("sk-current-secret"));
+    assert!(!text.contains("sk-historical-secret"));
+    assert!(!text.contains('\0'), "PostgreSQL TEXT cannot carry NUL");
+    assert!(!stored.row.preview.contains("sk-current-secret"));
+    assert!(!stored.row.preview.contains("sk-historical-secret"));
+    assert!(!stored.row.preview.contains('\0'));
+    assert!(!stored.row.redacted);
+
+    let session = crate::identity::Session {
+        id: Id::new(),
+        kind: "cli".to_owned(),
+        name: String::new(),
+        created_at: 0,
+        last_seen: 0,
+    };
+    let trace = super::super::execute(
+        &space.context(),
+        &owner,
+        &session,
+        Id::new(),
+        CommandCall::RunTrace(RunTrace {
+            run,
+            step_cursor: None,
+            action_cursor: None,
+            direction: None,
+            limit: None,
+            include_internal: false,
+        }),
+    )
+    .await
+    .unwrap()
+    .result;
+    assert_eq!(trace["run"]["model"], json!("reasoning-model"));
+    assert_eq!(trace["run"]["thinking"], json!("high"));
+    let shown = trace["steps"][0]["reasoning"]["text"].as_str().unwrap();
+    assert_eq!(shown.matches("[redacted]").count(), 2, "{shown}");
+    assert!(!shown.contains("sk-current-secret"));
+    assert!(!shown.contains("sk-historical-secret"));
+    assert!(!shown.contains('\0'));
+    let detail = super::super::execute(
+        &space.context(),
+        &owner,
+        &session,
+        Id::new(),
+        CommandCall::RunItemDetail(RunItemDetail {
+            run,
+            target: RunItemTarget::Step { step: 1 },
+        }),
+    )
+    .await
+    .unwrap()
+    .result;
+    let shown = detail["reasoning"]["text"].as_str().unwrap();
+    assert_eq!(shown.matches("[redacted]").count(), 2, "{shown}");
+    assert!(!shown.contains("sk-current-secret"));
+    assert!(!shown.contains("sk-historical-secret"));
+    assert!(!shown.contains('\0'));
+}
+
+#[tokio::test]
+async fn reasoning_that_reassembles_a_vault_value_is_hidden_before_reads() {
+    use neha::surface::{CommandCall, RunItemDetail, RunItemTarget, RunTrace};
+    use neha_loop::model::ReasoningCapture;
+
+    let (space, owner, bot, chat, run, _command) = vault_space().await;
+    space
+        .record(
+            Id::new(),
+            "start-reasoning-run",
+            vec![
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "chat": chat,
+                        "bot": bot,
+                        "message": Id::new(),
+                        "command": Id::new(),
+                    }),
+                )
+                .acting(owner.id),
+            ],
+            json!({}),
+        )
+        .await;
+    save_runtime_entry(&space, owner.id, Id::new(), "folded", "folded secret").await;
+    save_runtime_entry(&space, owner.id, Id::new(), "seam", "seam-secret").await;
+    let computer = space.state.read().unwrap().bots[&bot].computer;
+    let redactor = super::super::VaultReasoningRedactor::new(
+        None,
+        Vec::new(),
+        &space.state,
+        &space.store,
+        Some(&space.secrets),
+        computer,
+        bot,
+        owner.id,
+    );
+    let model = crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap();
+    let mut recorder = vault_recorder(&space, &model, (owner.id, bot, chat, run), Vec::new());
+    recorder.reasoning_redactor = Some(&redactor);
+    let seam = format!(
+        "{}{}{}{}{}",
+        "h".repeat(16 * 1024 - 5),
+        &"seam-secret"[..5],
+        "m".repeat(100),
+        &"seam-secret"[5..],
+        "t".repeat(48 * 1024 - "secret".len()),
+    );
+    for (step, text) in [(1, "folded\tsecret".to_owned()), (2, seam)] {
+        let usage = neha::usage::Usage {
+            reasoning: 1,
+            ..neha::usage::Usage::default()
+        };
+        recorder
+            .reply(
+                step,
+                Some("answer".to_owned()),
+                Some(ReasoningCapture {
+                    text: Some(text),
+                    redacted: true,
+                }),
+                Vec::new(),
+                usage,
+                Vec::new(),
+                Vec::new(),
+                None,
+            )
+            .await
+            .unwrap();
+        recorder.step(step, usage, 0, Vec::new()).await.unwrap();
+        let stored = space.store.reasoning(run, step).await.unwrap().unwrap();
+        assert_eq!(stored.row.text, None);
+        assert!(stored.row.preview.is_empty());
+        assert_eq!(stored.row.text_bytes, 0);
+        assert_eq!(stored.row.omitted_bytes, 0);
+        assert!(stored.row.redacted, "the Provider's flag is unchanged");
+    }
+    assert_eq!(space.state.read().unwrap().run_replies(run).len(), 2);
+
+    let session = crate::identity::Session {
+        id: Id::new(),
+        kind: "cli".to_owned(),
+        name: String::new(),
+        created_at: 0,
+        last_seen: 0,
+    };
+    let trace = super::super::execute(
+        &space.context(),
+        &owner,
+        &session,
+        Id::new(),
+        CommandCall::RunTrace(RunTrace {
+            run,
+            step_cursor: None,
+            action_cursor: None,
+            direction: None,
+            limit: None,
+            include_internal: false,
+        }),
+    )
+    .await
+    .unwrap()
+    .result;
+    assert_eq!(trace["steps"].as_array().unwrap().len(), 2);
+    for step in trace["steps"].as_array().unwrap() {
+        let reasoning = &step["reasoning"];
+        assert_eq!(reasoning["provided"], json!(false));
+        assert_eq!(reasoning["redacted"], json!(true));
+        assert!(reasoning.get("preview").is_none());
+        assert!(reasoning.get("text").is_none());
+    }
+    let detail = super::super::execute(
+        &space.context(),
+        &owner,
+        &session,
+        Id::new(),
+        CommandCall::RunItemDetail(RunItemDetail {
+            run,
+            target: RunItemTarget::Step { step: 1 },
+        }),
+    )
+    .await
+    .unwrap()
+    .result;
+    assert_eq!(detail["reasoning"]["provided"], json!(false));
+    assert_eq!(detail["reasoning"]["redacted"], json!(true));
+    assert!(detail["reasoning"]["text"].is_null());
+}
+
+#[tokio::test]
+async fn unreadable_historical_reasoning_is_hidden_without_losing_the_reply() {
+    use neha_loop::model::ReasoningCapture;
+
+    let (space, owner, bot, chat, run) = vault_recorder_space().await;
+    let entry = Id::new();
+    save_runtime_entry(&space, owner, entry, "old-key", "sk-old-secret").await;
+    record_vault_use(&space, owner, bot, entry).await;
+    space
+        .state
+        .write()
+        .unwrap()
+        .vault
+        .iter_mut()
+        .find(|view| view.entry == entry)
+        .unwrap()
+        .bots = VaultBots::Chosen(vec![Id::new()]);
+    let mut connection =
+        sqlx::SqliteConnection::connect(space.home.db_path().to_string_lossy().as_ref())
+            .await
+            .unwrap();
+    sqlx::query("DROP TABLE vault_values")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    let computer = space.state.read().unwrap().bots[&bot].computer;
+    let redactor = super::super::VaultReasoningRedactor::new(
+        None,
+        Vec::new(),
+        &space.state,
+        &space.store,
+        Some(&space.secrets),
+        computer,
+        bot,
+        owner,
+    );
+    let model = crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap();
+    let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, run), Vec::new());
+    recorder.reasoning_redactor = Some(&redactor);
+    recorder
+        .reply(
+            1,
+            Some("answer".to_owned()),
+            Some(ReasoningCapture {
+                text: Some("thinking sk-old-secret".to_owned()),
+                redacted: false,
+            }),
+            Vec::new(),
+            neha::usage::Usage::default(),
+            Vec::new(),
+            Vec::new(),
+            None,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(space.state.read().unwrap().run_replies(run).len(), 1);
+    let stored = space.store.reasoning(run, 1).await.unwrap().unwrap();
+    assert_eq!(stored.row.text, None);
+    assert!(
+        !stored.row.redacted,
+        "a local Vault read failure does not change the Provider's flag"
+    );
+}
+
+#[tokio::test]
+async fn reasoning_truncates_after_redaction_and_a_retry_removes_stale_text() {
+    use neha::surface::ThinkingLevel;
+    use neha_loop::model::ReasoningCapture;
+
+    let (space, owner, bot, chat, run) = vault_recorder_space().await;
+    let computer = space.state.read().unwrap().bots[&bot].computer;
+    let redactor = super::super::VaultReasoningRedactor::new(
+        None,
+        Vec::new(),
+        &space.state,
+        &space.store,
+        Some(&space.secrets),
+        computer,
+        bot,
+        owner,
+    );
+    let model = crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap();
+    let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, run), Vec::new());
+    recorder.model_name = "model-a".to_owned();
+    recorder.thinking_level = Some(ThinkingLevel::High);
+    recorder.reasoning_redactor = Some(&redactor);
+    recorder
+        .reply(
+            1,
+            Some("answer".to_owned()),
+            Some(ReasoningCapture {
+                text: Some("é界".repeat(16_000)),
+                redacted: false,
+            }),
+            Vec::new(),
+            neha::usage::Usage::default(),
+            Vec::new(),
+            Vec::new(),
+            None,
+        )
+        .await
+        .unwrap();
+    let stored = space.store.reasoning(run, 1).await.unwrap().unwrap();
+    assert_eq!(stored.row.text.as_ref().unwrap().len(), 65_532);
+    assert_eq!(stored.row.text_bytes, 65_532);
+    assert_eq!(stored.row.omitted_bytes, 14_468);
+
+    recorder.model_name = "model-b".to_owned();
+    recorder.thinking_level = Some(ThinkingLevel::Low);
+    recorder
+        .reply(
+            1,
+            Some("retry".to_owned()),
+            None,
+            Vec::new(),
+            neha::usage::Usage::default(),
+            Vec::new(),
+            Vec::new(),
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(space.store.reasoning(run, 1).await.unwrap().is_none());
+    let metadata = space.store.run_metadata(&[run]).await.unwrap();
+    assert_eq!(metadata[&run].model_name, "model-b");
+    assert_eq!(metadata[&run].thinking_level, Some(ThinkingLevel::Low));
+    assert!(!metadata[&run].has_reasoning);
+}

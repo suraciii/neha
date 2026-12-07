@@ -401,7 +401,7 @@ The CLI reads every Step page and every call page. The default view shows extern
 
 `--step` also limits the Steps in JSON output. Flags MAY be combined.
 
-`--reasoning` is accepted. A Step with reasoning tokens and no Provider text prints `reasoning: not provided by the Provider`.
+The default view prints a reasoning preview when the Provider returned text, and `reasoning: not provided by the Provider` when it only reported tokens. `--reasoning` loads and prints the full reasoning text of every Step, one line under the Step.
 
 `neha run stop <run>` stops a Run that works or waits for the User, and prints the Run and that it stopped. It refuses a Run that already ended, and a Run that only waits in the queue.
 
@@ -704,13 +704,21 @@ Every Local Computer MUST pair again. External File-store bytes and Worker conta
 
 `neha migrate-schema --expand|--contract` runs the PostgreSQL expand-and-contract rollout for a Cluster release. Exactly one phase is required. The command reads `NEHA_PG_INIT_DATABASE_URL` or `NEHA_DATABASE_URL` as the schema owner and holds the migration advisory lock.
 
-`--expand` MUST add only backward-compatible objects. It MUST leave each physical schema version unchanged. The [Space design](../space/design.md#postgresql-expand-and-contract) owns the independent Space and Host version gates.
+`--expand` MUST add only backward-compatible objects. It MUST leave each physical schema version unchanged.
 
-Expand MUST lower only an older dimension's minimum reader version to one below its target. For a dimension already at its target, expand MUST preserve an existing minimum reader version or set the target when none exists. After a Space expand, a real N-1 Space binary MUST remain able to start.
+Expand MUST preserve every global and per-Space minimum reader version. The [Space design](../space/design.md#postgresql-expand-and-contract) owns the independent Space and Host version gates.
 
-For Space schema 37, expand MUST create `space_entities` and the 13 core projection tables. It MUST keep Space `version = 36` and `min_reader_version = 36`. A fresh PostgreSQL baseline MUST use Space version 37 and minimum reader version 37.
+For Space schema 38, expand MUST accept Space versions 36 through 38 and Host versions 9 through 10. It MUST install any missing schema 37 and schema 38 objects. It MUST preserve existing Spaces, snapshots, and rows.
 
-Space schema 37 `--contract` MUST refuse before database work with `v37 contract is deferred until Phase 1B snapshot retirement`. It MUST NOT change either physical version or either minimum reader version.
+| Space state before expand | `--expand` result | Schema 38 startup | Schema 37 rollback |
+| --- | --- | --- | --- |
+| 36/36, with or without schema 37 objects | Install missing objects; keep 36/36 | Accept only with schema 37 and schema 38 objects | Accept after expand |
+| 37/37 | Install missing objects; keep 37/37 | Accept only with schema 37 and schema 38 objects | Accept |
+| 38/38 | Install missing objects; keep 38/38 | Accept only with schema 37 and schema 38 objects | Refuse as too new |
+
+A fresh PostgreSQL baseline MUST use Space version 38 and minimum reader version 38. A schema 38 Pod MUST refuse missing schema 37 or schema 38 objects and name `migrate-schema --expand`. It MUST refuse a Space baseline older than 36 or a Host baseline older than 9 without rebasing it.
+
+Space schema 38 `--contract` MUST refuse before database work with `v38 contract is deferred until Phase 1B snapshot retirement`. It MUST NOT change either physical version or either minimum reader version.
 
 For a future contract-ready schema, `--contract` MUST accept each dimension only at its target version and minimum reader version, or one version below both. It MUST refuse an older physical version or any other minimum reader version.
 
@@ -732,7 +740,7 @@ For a single Space, the command MUST write the source identity to `state/postgre
 
 After replay, the command MUST rebuild `space_next_wakeups` from the projected Standing Work, queued Standing Work Runs, and pending expiries. A Space with no due work MUST have no row.
 
-The target MUST be either Space 37/min37 with Host 10/min10, or expanded Space 36/min36 with the schema 37 tables and Host 10/min10. Any other matrix MUST be refused before row migration.
+The target MUST be either Space 38/min38 with Host 10/min10, or expanded Space 37/min37 with the schema 37 and schema 38 objects and Host 10/min10. Any other matrix MUST be refused before row migration.
 
 The command MUST write Host version/minimum reader 10/10. Each Space's `meta.min_reader_version` MUST match the target Space matrix.
 
@@ -766,5 +774,4 @@ On a multi-Space Deployment, `neha operator invite [--quota N]` makes an Account
 
 ## Gaps
 
-- `neha run show --reasoning` reports only the missing-text placeholder; Provider reasoning text is not part of this read contract.
 - `neha run show --raw` reads internal Actions. It does not yet print Record operations, Steers, Compactions, or the raw Event sequence.

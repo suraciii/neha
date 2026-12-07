@@ -15,9 +15,140 @@ use base64::engine::general_purpose::{
 use neha::id::Id;
 use neha::record::{APP_CARD_KIND, CardData};
 use neha_computer::{ActionResult, ActionStatus, ToolOutput};
+use neha_loop::model::ReasoningCapture;
 use serde_json::Value;
 
 use crate::commands::{VAULT_WITHHELD_FAILURE, VAULT_WITHHELD_SUCCESS};
+use crate::store::{MAX_REASONING_BYTES, MAX_REASONING_PREVIEW_CHARS, ReasoningRow};
+
+/// The beginning of an overlong reasoning text that is kept.
+const REASONING_HEAD_BYTES: usize = 16 * 1024;
+/// The end of an overlong reasoning text that is kept.
+const REASONING_TAIL_BYTES: usize = 48 * 1024;
+
+/// Builds the bounded row stored for one normalized Provider capture.
+///
+/// This entry point is for text that has already been redacted. A Run uses
+/// [`reasoning_row_with`] so the final stored text and preview are checked too.
+pub(crate) fn reasoning_row(capture: ReasoningCapture) -> ReasoningRow {
+    reasoning_row_with(
+        capture,
+        Scrubbed {
+            token: None,
+            values: &[],
+        },
+    )
+}
+
+/// Builds the bounded row stored for one Provider capture and its scrubber.
+///
+/// NUL is replaced before any length is counted. Redaction runs before
+/// truncation and again on both final strings: joining the head and tail, or
+/// folding preview whitespace, can otherwise assemble a secret that was split
+/// in the Provider's text. A capture that changes on that final pass is
+/// withheld whole rather than risking a larger replacement or a partial erase.
+pub(crate) fn reasoning_row_with(
+    capture: ReasoningCapture,
+    scrubbed: Scrubbed<'_>,
+) -> ReasoningRow {
+    let ReasoningCapture { text, redacted } = capture;
+    let Some(text) = text else {
+        return hidden_reasoning_row(redacted);
+    };
+    let text = normalize_reasoning_text(&scrubbed.text(&text));
+    let (text, omitted_bytes) = truncate_reasoning(text);
+    let preview = reasoning_preview(&text);
+    if scrubbed.text(&text) != text || scrubbed.text(&preview) != preview {
+        return hidden_reasoning_row(redacted);
+    }
+    let text_bytes = text.len() as u64;
+    ReasoningRow {
+        text: Some(text),
+        preview,
+        text_bytes,
+        omitted_bytes,
+        redacted,
+    }
+}
+
+fn hidden_reasoning_row(redacted: bool) -> ReasoningRow {
+    ReasoningRow {
+        text: None,
+        preview: String::new(),
+        text_bytes: 0,
+        omitted_bytes: 0,
+        redacted,
+    }
+}
+
+/// Makes Provider text safe for PostgreSQL's TEXT columns without counting the
+/// replacement as part of the original capture.
+fn normalize_reasoning_text(text: &str) -> String {
+    if text.contains('\0') {
+        text.replace('\0', " ")
+    } else {
+        text.to_owned()
+    }
+}
+
+/// Keeps a bounded head and tail without adding bytes to the stored text.
+fn truncate_reasoning(text: String) -> (String, u64) {
+    if text.len() <= MAX_REASONING_BYTES {
+        return (text, 0);
+    }
+    let head_end = floor_boundary(&text, REASONING_HEAD_BYTES);
+    let tail_start = ceil_boundary(&text, text.len() - REASONING_TAIL_BYTES);
+    let omitted_bytes = (tail_start - head_end) as u64;
+    let mut kept = String::with_capacity(MAX_REASONING_BYTES);
+    kept.push_str(&text[..head_end]);
+    kept.push_str(&text[tail_start..]);
+    (kept, omitted_bytes)
+}
+
+/// Returns the first nonempty paragraph as one whitespace-folded line.
+fn reasoning_preview(text: &str) -> String {
+    let mut paragraph = String::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            if !paragraph.is_empty() {
+                break;
+            }
+            continue;
+        }
+        if !paragraph.is_empty() {
+            paragraph.push(' ');
+        }
+        paragraph.extend(line.chars().map(|character| {
+            if character.is_control() {
+                ' '
+            } else {
+                character
+            }
+        }));
+    }
+    paragraph
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(MAX_REASONING_PREVIEW_CHARS)
+        .collect()
+}
+
+fn floor_boundary(text: &str, mut index: usize) -> usize {
+    while index > 0 && !text.is_char_boundary(index) {
+        index -= 1;
+    }
+    index
+}
+
+fn ceil_boundary(text: &str, mut index: usize) -> usize {
+    while index < text.len() && !text.is_char_boundary(index) {
+        index += 1;
+    }
+    index
+}
 
 /// Returns one text with the MCP credential and the run's Vault values
 /// removed, in one pass.
@@ -468,5 +599,179 @@ pub(crate) fn percent_encoded(value: &str) -> String {
 impl crate::runs::ActionScrubber for Scrubbed<'_> {
     fn text(&self, text: &str) -> String {
         Scrubbed::text(self, text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        MAX_REASONING_BYTES, REASONING_HEAD_BYTES, REASONING_TAIL_BYTES, reasoning_preview,
+        reasoning_row, reasoning_row_with, truncate_reasoning,
+    };
+    use neha_loop::model::ReasoningCapture;
+
+    #[test]
+    fn short_and_exact_limit_reasoning_is_kept_whole() {
+        for text in ["short".to_owned(), "a".repeat(MAX_REASONING_BYTES)] {
+            let (kept, omitted) = truncate_reasoning(text.clone());
+            assert_eq!(kept, text);
+            assert_eq!(omitted, 0);
+        }
+    }
+
+    #[test]
+    fn overlong_reasoning_keeps_the_head_and_tail() {
+        let text = format!(
+            "{}{}{}",
+            "h".repeat(REASONING_HEAD_BYTES),
+            "m".repeat(100),
+            "t".repeat(REASONING_TAIL_BYTES)
+        );
+        let (kept, omitted) = truncate_reasoning(text);
+        assert_eq!(kept.len(), MAX_REASONING_BYTES);
+        assert_eq!(omitted, 100);
+        assert!(kept.starts_with(&"h".repeat(REASONING_HEAD_BYTES)));
+        assert!(kept.ends_with(&"t".repeat(REASONING_TAIL_BYTES)));
+    }
+
+    #[test]
+    fn truncation_never_splits_a_multibyte_character() {
+        let text = "é界".repeat(16_000);
+        let (kept, omitted) = truncate_reasoning(text.clone());
+        assert_eq!(text.len(), 80_000);
+        assert_eq!(kept.len(), 65_532);
+        assert_eq!(omitted, 14_468);
+        assert_eq!(kept.chars().count(), 26_213);
+        assert!(kept.starts_with('é'));
+        assert!(kept.ends_with('界'));
+    }
+
+    #[test]
+    fn a_reasoning_row_previews_the_first_nonempty_paragraph() {
+        let row = reasoning_row(ReasoningCapture {
+            text: Some(format!(
+                "\n\t\n  first   line\nsecond\tline\n\n{}",
+                "x".repeat(200)
+            )),
+            redacted: false,
+        });
+        assert_eq!(row.preview, "first line second line");
+        assert!(!row.preview.contains('\n'));
+        assert!(!row.redacted, "Vault replacement is not Provider redaction");
+        assert_eq!(row.text_bytes, row.text.as_ref().unwrap().len() as u64);
+        let long = reasoning_row(ReasoningCapture {
+            text: Some("x".repeat(200)),
+            redacted: false,
+        });
+        assert_eq!(long.preview.chars().count(), 160);
+        assert_eq!(
+            reasoning_preview(" \n\t\n only   words \n next \n\nlater"),
+            "only words next"
+        );
+        assert_eq!(reasoning_preview("a\u{1b}b\nc"), "a b c");
+    }
+
+    #[test]
+    fn a_hidden_capture_has_no_text_or_preview() {
+        let row = reasoning_row(ReasoningCapture {
+            text: None,
+            redacted: true,
+        });
+        assert_eq!(row.text, None);
+        assert!(row.preview.is_empty());
+        assert_eq!(row.text_bytes, 0);
+        assert_eq!(row.omitted_bytes, 0);
+        assert!(row.redacted);
+    }
+
+    #[test]
+    fn a_reasoning_row_normalizes_nul_before_counting_bytes() {
+        let row = reasoning_row(ReasoningCapture {
+            text: Some("before\0after".to_owned()),
+            redacted: false,
+        });
+        assert_eq!(row.text.as_deref(), Some("before after"));
+        assert_eq!(row.preview, "before after");
+        assert_eq!(row.text_bytes, 12);
+        assert_eq!(row.omitted_bytes, 0);
+    }
+
+    #[test]
+    fn final_redaction_rejects_a_secret_assembled_at_the_truncation_seam() {
+        let secret = "seam-secret";
+        // The middle is omitted, so the kept head and tail spell the secret
+        // only after truncation joins them.
+        let text = format!(
+            "{}{}{}{}{}",
+            "h".repeat(REASONING_HEAD_BYTES - 5),
+            &secret[..5],
+            "m".repeat(100),
+            &secret[5..],
+            "t".repeat(REASONING_TAIL_BYTES - (secret.len() - 5)),
+        );
+        let values = vec![secret.to_owned()];
+        let row = reasoning_row_with(
+            ReasoningCapture {
+                text: Some(text),
+                redacted: false,
+            },
+            super::Scrubbed {
+                token: None,
+                values: &values,
+            },
+        );
+        assert_eq!(row.text, None);
+        assert!(row.preview.is_empty());
+        assert_eq!(row.text_bytes, 0);
+        assert_eq!(row.omitted_bytes, 0);
+        assert!(!row.redacted, "Vault withholding is not Provider redaction");
+    }
+
+    #[test]
+    fn final_redaction_rejects_a_secret_assembled_by_preview_folding() {
+        let secret = "folded secret";
+        let values = vec![secret.to_owned()];
+        let row = reasoning_row_with(
+            ReasoningCapture {
+                text: Some("folded\tsecret".to_owned()),
+                redacted: true,
+            },
+            super::Scrubbed {
+                token: None,
+                values: &values,
+            },
+        );
+        assert_eq!(row.text, None);
+        assert!(row.preview.is_empty());
+        assert!(
+            row.redacted,
+            "the Provider's flag survives Vault withholding"
+        );
+    }
+
+    #[test]
+    fn truncation_counts_only_the_bytes_left_after_redaction() {
+        let secret = "sk-a-secret-value";
+        let text = format!(
+            "{}{}{}",
+            "a".repeat(MAX_REASONING_BYTES),
+            secret,
+            "z".repeat(MAX_REASONING_BYTES)
+        );
+        let values = vec![secret.to_owned()];
+        let redacted = super::Scrubbed {
+            token: None,
+            values: &values,
+        }
+        .text(&text);
+        let expected_omitted = redacted.len() - MAX_REASONING_BYTES;
+        let row = reasoning_row(ReasoningCapture {
+            text: Some(redacted),
+            redacted: false,
+        });
+        assert_eq!(row.text.as_ref().unwrap().len(), MAX_REASONING_BYTES);
+        assert_eq!(row.omitted_bytes, expected_omitted as u64);
+        assert!(!row.text.unwrap().contains(secret));
+        assert!(!row.redacted);
     }
 }

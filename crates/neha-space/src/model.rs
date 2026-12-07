@@ -14,6 +14,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use neha::error::ErrorCode;
 use neha::surface::{ProviderProtocol, Thinking, ThinkingApi, ThinkingLevel};
+use neha_loop::model::ReasoningCapture;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
@@ -162,6 +163,8 @@ pub struct ChatTool {
 pub struct ChatReply {
     /// The reply text.
     pub text: String,
+    /// The normalized reasoning, separate from provider-native state.
+    pub reasoning: Option<ReasoningCapture>,
     /// The tool calls the Model requested.
     pub tool_calls: Vec<ChatToolCall>,
     /// The usage the Provider reported.
@@ -531,16 +534,26 @@ fn private_endpoints_for_test() -> bool {
         && std::env::var_os("NEHA_TEST_ALLOW_PRIVATE_MODEL_ENDPOINTS").is_some()
 }
 
-/// Sends a request, mapping a failed status to the shared error vocabulary.
-async fn send(builder: reqwest::RequestBuilder) -> Result<reqwest::Response, ModelError> {
-    let response = builder.send().await.map_err(|_| ModelError::Transport)?;
+/// Sends a request and keeps a failed status beside the shared error.
+async fn send_response(
+    builder: reqwest::RequestBuilder,
+) -> Result<reqwest::Response, (Option<reqwest::StatusCode>, ModelError)> {
+    let response = builder
+        .send()
+        .await
+        .map_err(|_| (None, ModelError::Transport))?;
     let status = response.status();
     if status.is_success() {
         return Ok(response);
     }
     let retry_after = retry_after(response.headers());
     let text = response.text().await.unwrap_or_default();
-    Err(map_status(status, retry_after, &text))
+    Err((Some(status), map_status(status, retry_after, &text)))
+}
+
+/// Sends a request, mapping a failed status to the shared error vocabulary.
+async fn send(builder: reqwest::RequestBuilder) -> Result<reqwest::Response, ModelError> {
+    send_response(builder).await.map_err(|(_, error)| error)
 }
 
 /// The delay an HTTP response names, when it names one this client honors.

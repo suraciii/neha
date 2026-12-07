@@ -23,6 +23,8 @@ pub(super) use self::read::{fill_run_summaries, run_item_detail, run_list, run_t
 pub(crate) use self::recovery::{prepare_recovery, resume_run};
 #[cfg(test)]
 pub(super) use self::recovery::{prepare_resume, record_recovered_action};
+#[cfg(test)]
+pub(crate) use self::redaction::reasoning_row;
 #[cfg(any(test, feature = "test-support"))]
 pub(super) use self::redaction::{Scrubbed, redacted_result};
 #[cfg(test)]
@@ -31,7 +33,7 @@ pub(super) use self::redaction::{
     scrubbed_app_card, serialized_redacted,
 };
 #[cfg(test)]
-pub(super) use self::runtime::RedactingRuntime;
+pub(super) use self::runtime::{RedactingRuntime, VaultReasoningRedactor};
 
 #[cfg(test)]
 pub(super) use crate::approvals::{

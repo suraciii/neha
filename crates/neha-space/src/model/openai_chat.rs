@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use super::{
     ChatImage, ChatReply, ChatRequest, ChatRole, ChatToolCall, ModelClient, ModelError, Reasoning,
-    Usage, image_data_url, says_input_too_long, send, text_says_input_too_long,
+    ReasoningCapture, Usage, image_data_url, says_input_too_long, send, text_says_input_too_long,
 };
 
 pub(super) async fn chat_completions(
@@ -89,6 +89,7 @@ pub(super) async fn chat_completions(
 
     let mut events = response.bytes_stream().eventsource();
     let mut text = String::new();
+    let mut reasoning_text = String::new();
     let mut calls: std::collections::BTreeMap<u32, ChatToolCall> =
         std::collections::BTreeMap::new();
     let mut usage = Usage::default();
@@ -141,6 +142,14 @@ pub(super) async fn chat_completions(
                 if let Some(delta) = &choice.delta.content {
                     text.push_str(delta);
                 }
+                if let Some(delta) = choice
+                    .delta
+                    .reasoning_content
+                    .as_deref()
+                    .or(choice.delta.reasoning.as_deref())
+                {
+                    reasoning_text.push_str(delta);
+                }
                 for delta in &choice.delta.tool_calls {
                     let call = calls.entry(delta.index).or_default();
                     if let Some(id) = &delta.id
@@ -175,12 +184,24 @@ pub(super) async fn chat_completions(
         return Err(ModelError::StreamEnded { usage });
     }
     let tool_calls: Vec<ChatToolCall> = calls.into_values().collect();
+    let reasoning = if reasoning_text.is_empty() {
+        (usage.reasoning > 0).then_some(ReasoningCapture {
+            text: None,
+            redacted: true,
+        })
+    } else {
+        Some(ReasoningCapture {
+            text: Some(reasoning_text),
+            redacted: false,
+        })
+    };
     if text.is_empty() && tool_calls.is_empty() && !request.allow_empty {
         return Err(ModelError::Empty);
     }
 
     Ok(ChatReply {
         text,
+        reasoning,
         tool_calls,
         usage,
         continuation: None,
@@ -360,6 +381,10 @@ struct Choice {
 struct Delta {
     #[serde(default)]
     content: Option<String>,
+    #[serde(default)]
+    reasoning_content: Option<String>,
+    #[serde(default)]
+    reasoning: Option<String>,
     #[serde(default)]
     tool_calls: Vec<DeltaToolCall>,
 }

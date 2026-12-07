@@ -197,7 +197,7 @@ function ReasoningRow(props: ReasoningRowProps) {
   const reasoning = () => props.step.reasoning;
   const provided = () => {
     const current = props.detail ?? reasoning();
-    return current?.provided === true && current.redacted === false;
+    return current?.provided === true;
   };
   const preview = () => reasoning()?.preview ?? reasoning()?.text?.slice(0, 160) ?? "";
   const omitted = () => props.detail?.omitted_bytes ?? reasoning()?.omitted_bytes ?? 0;

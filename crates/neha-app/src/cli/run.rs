@@ -96,11 +96,11 @@ pub(super) async fn run(command: RunCommand) -> Result<()> {
         RunCommand::Show {
             run,
             step,
-            reasoning: _,
+            reasoning,
             raw,
             json,
         } => {
-            let result = collect_trace(run, step, raw, true, |command| {
+            let result = collect_trace(run, step, raw, true, reasoning || json, |command| {
                 let credential = credential.clone();
                 async move { client::command(&credential, command).await }
             })
@@ -114,7 +114,7 @@ pub(super) async fn run(command: RunCommand) -> Result<()> {
                 });
                 println!("{}", serde_json::to_string_pretty(&answer)?);
             } else {
-                write_trace(&mut stdout.lock(), &result, raw)?;
+                write_trace(&mut stdout.lock(), &result, raw, reasoning)?;
             }
         }
         RunCommand::Stop { run } => {
@@ -210,6 +210,7 @@ async fn collect_trace<F, Fut>(
     wanted_step: Option<u32>,
     include_internal: bool,
     load_details: bool,
+    load_reasoning: bool,
     mut command: F,
 ) -> Result<Value>
 where
@@ -359,6 +360,36 @@ where
         }
     }
 
+    if load_reasoning {
+        for step in &mut steps {
+            let reasoning = &step["reasoning"];
+            if reasoning["provided"].as_bool() != Some(true)
+                || reasoning["inlined"].as_bool() == Some(true)
+            {
+                continue;
+            }
+            let number = step["step"]
+                .as_u64()
+                .and_then(|step| u32::try_from(step).ok())
+                .context("a trace Step has no number")?;
+            let detail = command(CommandCall::RunItemDetail(RunItemDetail {
+                run,
+                target: RunItemTarget::Step { step: number },
+            }))
+            .await?;
+            let detail = &detail["reasoning"];
+            if detail["provided"].as_bool() == Some(true)
+                && let Some(text) = detail["text"].as_str()
+            {
+                let reasoning = step["reasoning"]
+                    .as_object_mut()
+                    .context("a Step has no reasoning field")?;
+                reasoning.insert("text".to_owned(), Value::String(text.to_owned()));
+                reasoning.insert("inlined".to_owned(), Value::Bool(true));
+            }
+        }
+    }
+
     Ok(json!({
         "run": header.context("the trace answer has no Run")?,
         "position": position,
@@ -392,7 +423,7 @@ fn usage_total(usage: &Value) -> u64 {
 }
 
 /// Prints one Run's human-readable trace.
-fn write_trace(out: &mut impl Write, result: &Value, raw: bool) -> Result<()> {
+fn write_trace(out: &mut impl Write, result: &Value, raw: bool, reasoning: bool) -> Result<()> {
     let run = &result["run"];
     let run_id = id_of(run, "run")?;
     let status = text_of(run, "status")?;
@@ -437,11 +468,34 @@ fn write_trace(out: &mut impl Write, result: &Value, raw: bool) -> Result<()> {
             0
         };
         writeln!(out, "  step {number}: {total} tokens")?;
-        let reasoning_tokens = step["usage"]["reasoning"].as_u64().unwrap_or_default();
-        let reasoning_missing =
-            step["reasoning"].is_null() || step["reasoning"]["provided"].as_bool() == Some(false);
-        if reasoning_tokens > 0 && reasoning_missing {
-            writeln!(out, "  reasoning: not provided by the Provider")?;
+        if let Some(entry) = step
+            .get("reasoning")
+            .filter(|reasoning| reasoning.is_object())
+        {
+            if entry["provided"].as_bool() == Some(true) {
+                let text = step["reasoning"]["text"].as_str();
+                let preview = step["reasoning"]["preview"].as_str();
+                let text = if reasoning {
+                    text.or(preview)
+                } else {
+                    preview.or(text)
+                };
+                let mut lines = text.unwrap_or_default().lines();
+                if let Some(first) = lines.next() {
+                    writeln!(out, "  reasoning {}", visible_text(first))?;
+                }
+                if reasoning {
+                    for line in lines {
+                        writeln!(out, "            {}", visible_text(line))?;
+                    }
+                }
+            } else {
+                writeln!(out, "  reasoning: not provided by the Provider")?;
+            }
+            let omitted = entry["omitted_bytes"].as_u64().unwrap_or_default();
+            if omitted > 0 {
+                writeln!(out, "  reasoning: {omitted} bytes omitted")?;
+            }
         }
         let actions = step["actions"]
             .as_array()
@@ -772,7 +826,7 @@ mod tests {
             "subagents": [],
         });
         let mut shown = Vec::new();
-        write_trace(&mut shown, &trace, false).unwrap();
+        write_trace(&mut shown, &trace, false, false).unwrap();
         let shown = String::from_utf8(shown).unwrap();
         assert!(
             shown.starts_with(&format!(
@@ -804,6 +858,142 @@ mod tests {
         assert!(shown.contains("  error run failed\\nnow\n"), "{shown}");
     }
 
+    #[tokio::test]
+    async fn a_reasoning_trace_loads_the_step_body_and_prints_it() {
+        let run = Id::new();
+        let header = run_summary("succeeded", Some(23), 240);
+        let trace = json!({
+            "run": header,
+            "steps": [{
+                "step": 1,
+                "omitted_actions": 0,
+                "usage": {"uncached_input": 10, "cache_read": 0, "cache_write": 0, "output": 5, "reasoning": 5},
+                "reasoning": {
+                    "provided": true,
+                    "redacted": false,
+                    "preview": "The user asks for proof.",
+                    "inlined": false,
+                    "bytes": 2400,
+                    "omitted_bytes": 0,
+                },
+                "actions": [],
+            }],
+            "has_earlier": false,
+            "has_later": false,
+        });
+        let detail = json!({
+            "run": run,
+            "reasoning": {
+                "step": 1,
+                "provided": true,
+                "redacted": false,
+                "text": "The user asks for proof.\nI will run one command.",
+                "omitted_bytes": 0,
+            },
+        });
+        let mut calls = Vec::new();
+        let trace = collect_trace(run, None, false, false, true, |command| {
+            calls.push(command.clone());
+            let answer = match command {
+                CommandCall::RunTrace(_) => Ok(trace.clone()),
+                CommandCall::RunItemDetail(RunItemDetail {
+                    target: RunItemTarget::Step { step: 1 },
+                    ..
+                }) => Ok(detail.clone()),
+                other => panic!("unexpected command: {other:?}"),
+            };
+            async move { answer }
+        })
+        .await
+        .unwrap();
+        assert!(matches!(
+            calls.as_slice(),
+            [CommandCall::RunTrace(_), CommandCall::RunItemDetail(_)]
+        ));
+        assert_eq!(
+            trace["steps"][0]["reasoning"]["text"],
+            "The user asks for proof.\nI will run one command."
+        );
+        let mut shown = Vec::new();
+        write_trace(&mut shown, &trace, false, true).unwrap();
+        let shown = String::from_utf8(shown).unwrap();
+        assert!(
+            shown.contains("  reasoning The user asks for proof.\n"),
+            "{shown}"
+        );
+        assert!(
+            shown.contains("            I will run one command.\n"),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn reasoning_defaults_to_preview_and_reports_omitted_bytes() {
+        let trace = json!({
+            "run": run_summary("succeeded", None, 4),
+            "cwd": null,
+            "steps": [{
+                "step": 1,
+                "usage": {"output": 1, "reasoning": 0},
+                "reasoning": {
+                    "provided": true,
+                    "redacted": true,
+                    "preview": "Short preview",
+                    "text": "Full first line\nsecond line",
+                    "inlined": true,
+                    "bytes": 4_000,
+                    "omitted_bytes": 128,
+                },
+                "actions": [],
+            }, {
+                "step": 2,
+                "usage": {"output": 1, "reasoning": 0},
+                "reasoning": {
+                    "provided": false,
+                    "redacted": true,
+                    "inlined": false,
+                    "bytes": 0,
+                    "omitted_bytes": 0,
+                },
+                "actions": [],
+            }, {
+                "step": 3,
+                "usage": {"output": 1, "reasoning": 0},
+                "reasoning": null,
+                "actions": [],
+            }],
+            "subagents": [],
+        });
+
+        let mut shown = Vec::new();
+        write_trace(&mut shown, &trace, false, false).unwrap();
+        let shown = String::from_utf8(shown).unwrap();
+        assert!(shown.contains("  reasoning Short preview\n"), "{shown}");
+        assert!(!shown.contains("Full first line"), "{shown}");
+        assert!(!shown.contains("second line"), "{shown}");
+        assert!(
+            shown.contains("  reasoning: 128 bytes omitted\n"),
+            "{shown}"
+        );
+        assert_eq!(
+            shown
+                .matches("  reasoning: not provided by the Provider\n")
+                .count(),
+            1,
+            "a reasoning entry, not its token count, owns the placeholder: {shown}"
+        );
+
+        let mut shown = Vec::new();
+        write_trace(&mut shown, &trace, false, true).unwrap();
+        let shown = String::from_utf8(shown).unwrap();
+        assert!(shown.contains("  reasoning Full first line\n"), "{shown}");
+        assert!(shown.contains("            second line\n"), "{shown}");
+        assert!(
+            shown.contains("  reasoning: 128 bytes omitted\n"),
+            "{shown}"
+        );
+    }
+
     #[test]
     fn run_trace_header_keeps_queue_and_wait_metadata() {
         let approval = Id::new();
@@ -832,7 +1022,7 @@ mod tests {
                 "subagents": [],
             });
             let mut shown = Vec::new();
-            write_trace(&mut shown, &trace, false).unwrap();
+            write_trace(&mut shown, &trace, false, false).unwrap();
             let shown = String::from_utf8(shown).unwrap();
             assert!(shown.contains(&expected), "{shown}");
         }
@@ -849,7 +1039,7 @@ mod tests {
             "subagents": [],
         });
         let mut shown = Vec::new();
-        write_trace(&mut shown, &trace, false).unwrap();
+        write_trace(&mut shown, &trace, false, false).unwrap();
         let shown = String::from_utf8(shown).unwrap();
         assert!(shown.contains(&format!("  reply {reply}\n")), "{shown}");
         assert!(shown.contains("  cwd /tmp/work\n"), "{shown}");
@@ -888,7 +1078,7 @@ mod tests {
             "subagents": [],
         });
         let mut shown = Vec::new();
-        write_trace(&mut shown, &trace, true).unwrap();
+        write_trace(&mut shown, &trace, true, true).unwrap();
         let shown = String::from_utf8(shown).unwrap();
         assert!(
             shown.contains("    remember (succeeded)  Keep\\nthe note\n"),
@@ -951,7 +1141,7 @@ mod tests {
             },
         });
         let mut calls = Vec::new();
-        let trace = collect_trace(run, None, true, true, |command| {
+        let trace = collect_trace(run, None, true, true, false, |command| {
             calls.push(command.clone());
             let answer = match command {
                 CommandCall::RunTrace(trace) if trace.step_cursor.is_none() => Ok(first.clone()),
@@ -1049,7 +1239,7 @@ mod tests {
             "subagents": [],
         });
         let mut calls = Vec::new();
-        let trace = collect_trace(run, None, false, false, |command| {
+        let trace = collect_trace(run, None, false, false, false, |command| {
             calls.push(command.clone());
             let answer = match command {
                 CommandCall::RunTrace(trace) if trace.action_cursor.is_none() => Ok(first.clone()),
@@ -1078,7 +1268,7 @@ mod tests {
         let mut calls = Vec::new();
         let second_page = second.clone();
         let first_page = first.clone();
-        let trace = collect_trace(run, Some(1), false, false, |command| {
+        let trace = collect_trace(run, Some(1), false, false, false, |command| {
             calls.push(command.clone());
             let answer = match command {
                 CommandCall::RunTrace(trace) if trace.action_cursor.is_none() => {
@@ -1114,7 +1304,7 @@ mod tests {
             "has_later": true,
         });
         let mut calls = 0;
-        let trace = collect_trace(run, Some(2), false, false, |command| {
+        let trace = collect_trace(run, Some(2), false, false, false, |command| {
             calls += 1;
             assert!(!matches!(command, CommandCall::RunItemDetail(_)));
             let answer = match command {
@@ -1132,7 +1322,7 @@ mod tests {
 
         let mut last = first.clone();
         last["has_later"] = json!(false);
-        let error = collect_trace(run, Some(9), false, false, |command| {
+        let error = collect_trace(run, Some(9), false, false, false, |command| {
             assert!(matches!(command, CommandCall::RunTrace(_)));
             let last = last.clone();
             async move { Ok(last) }

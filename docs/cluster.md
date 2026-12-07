@@ -163,28 +163,44 @@ Regular Gateway, Host, and Space Pods must not set
 `NEHA_PG_INIT_DATABASE_URL`. A Cluster Pod performs no implicit destructive
 migration.
 
-## PostgreSQL schema 37
+## PostgreSQL schema 38
 
-The schema 37 expand Job creates `space_entities` and 13 core projection
-tables: `proj_messages`, `proj_threads`, `proj_files`, `proj_runs`,
+The schema 38 expand Job installs the schema 37 objects when they are absent.
+Those objects are `space_entities` and the 13 core projection tables:
+`proj_messages`, `proj_threads`, `proj_files`, `proj_runs`,
 `proj_run_actions`, `proj_approvals`, `proj_questions`, `proj_pages`,
 `proj_page_versions`, `proj_compactions`, `proj_tasks`,
-`proj_standing_firings`, and `proj_group_bot_activity`. It enables forced
-row-level security and restores the configured runtime grants on every Space
-table. The tables stay empty until a later release writes them.
+`proj_standing_firings`, and `proj_group_bot_activity`. It also installs the
+schema 38 tables `run_reasoning` and `run_metadata`.
 
-| Database state after expand | Space `version` | Space `min_reader_version` |
+The Job enables forced row-level security and restores the configured runtime
+grants on every Space table. It preserves existing Spaces, snapshots, and rows.
+
+| Space state before expand | Space `version` after expand | Space `min_reader_version` after expand |
 | --- | --- | --- |
-| Fresh baseline | 37 | 37 |
-| Existing schema 36 baseline | 36 | 36 |
+| Schema 36, with or without schema 37 objects | 36 | 36 |
+| Schema 37 | 37 | 37 |
+| Schema 38 | 38 | 38 |
+| Fresh database | 38 | 38 |
 
-An N Pod refuses an unexpanded schema 36 database and asks for
-`migrate-schema --expand`. A real N-1 Pod keeps its exact-version gate and can
-restart during the mixed rollout. Snapshots written during the expanded
-window use physical schema version 36.
+A cluster already expanded by the schema 37 Job uses the 36/36 row. Run the
+schema 38 expand Job before you start schema 38 Pods.
 
-Do not run the contract Job for schema 37. `neha migrate-schema --contract`
-refuses with `v37 contract is deferred until Phase 1B snapshot retirement` and
+Expand accepts Space versions 36 through 38 and Host versions 9 through 10. It
+changes no physical version, global minimum reader version, or per-Space
+`meta.min_reader_version`.
+
+A schema 38 Pod accepts only Space versions 36 through 38 with both schema 37
+and schema 38 objects present. Missing objects cause a refusal that names
+`migrate-schema --expand`. Older baselines are refused without an implicit
+rebaseline to 38.
+
+A schema 37 Pod can restart on 36/36 or 37/37 after expand. It refuses 38/38 as
+too new. Snapshots written during either expanded window use the physical Space
+schema version.
+
+Do not run the contract Job for schema 38. `neha migrate-schema --contract`
+refuses with `v38 contract is deferred until Phase 1B snapshot retirement` and
 changes no version. Phase 1B enables contract after the projection read and
 write paths are complete and the snapshot retirement is safe.
 
@@ -231,7 +247,7 @@ start the new image before the expand Job commits.
    kubectl -n neha-system rollout status deployment/neha-supervisor --timeout=300s
    ```
 
-5. For schema 37, stop after the Space rollout. Do not create the contract
+5. For schema 38, stop after the Space rollout. Do not create the contract
    Job; it refuses until Phase 1B. Delete the immutable expand Job if no
    retry is needed:
 
@@ -244,14 +260,11 @@ Let N be the new Space schema version and H be the new Host schema version. The
 independent gates and their errors.
 
 The expand phase adds only backward-compatible objects. It leaves each physical
-schema version unchanged. It lowers only an older dimension's minimum reader
-version to one below its target.
-
-A dimension already at its target keeps its existing minimum reader version. If
-none exists, expand sets the target.
+schema version unchanged. It also preserves every global and per-Space minimum
+reader version.
 
 For a future contract-ready release, use the order for the schemas in the
-release. Schema 37 stops after the rollout:
+release. Schema 38 stops after the rollout:
 
 | Upgrade | Required order |
 | --- | --- |
@@ -260,8 +273,7 @@ release. Schema 37 stops after the rollout:
 | Space and Host | expand Job → both rollouts → contract Job |
 
 A Space-only upgrade keeps the Host at H. A Host-only upgrade keeps the Space at
-N. In every mode, the expand Job aligns every Space's
-`meta.min_reader_version` with the global Space minimum.
+N.
 
 A future contract Job will accept each dimension only at its target version and
 minimum reader version, or one version below both. It will refuse any other
@@ -272,7 +284,8 @@ N-1 Space Pod heartbeats. Host Pods do not register in `cluster_nodes`, so
 finish the Host rollout before contract.
 
 After the checks pass, a future contract Job will advance each expanded
-dimension to its target and raise both minimum reader versions. Schema 37
+dimension to its target and raise both minimum reader versions. It also aligns
+each Space's `meta.min_reader_version` with the global Space minimum. Schema 38
 expand drops no old column or table.
 
 A paused process can outlive its heartbeat. PostgreSQL fencing rejects its
@@ -375,11 +388,12 @@ assertion.
 
 ### A Pod refuses the schema
 
-An N Pod on an unexpanded N-1 database needs `migrate-schema --expand`; after
-expand it accepts the N-1 physical baseline through `min_reader_version`. An
-N-1 Pod after a future contract is too new and needs a rollback or a restored
-backup. Schema 37 contract is deferred and changes no version. A future
-physical contract is deliberately irreversible without operator action.
+An N Pod accepts the N-1 physical baseline or the previous release's expanded
+N-2 baseline only when all required objects exist. Otherwise it needs
+`migrate-schema --expand`. An N-1 Pod after a future contract is too new and
+needs a rollback or a restored backup. Schema 38 contract is deferred and
+changes no version. A future physical contract is deliberately irreversible
+without operator action.
 Read both versions in the refusal and do not lower the gate by hand while old
 Pods run.
 
@@ -410,10 +424,11 @@ PostgreSQL. It is an offline logical migration, not the Cluster rolling-upgrade
 command. Stop the source Space first and keep the source backup until the
 target passes verification.
 
-The target must be a fresh/current Space 37/min37 baseline with Host 10/min10,
-or an expanded Space 36/min36 baseline that already has the schema 37 tables
-with Host 10/min10. Other version matrices are refused before any row moves.
-The per-Space `meta.min_reader_version` follows the target Space matrix.
+The target must be a fresh/current Space 38/min38 baseline with Host 10/min10,
+or an expanded Space 37/min37 baseline that already has the schema 37 and
+schema 38 objects with Host 10/min10. Other version matrices are refused before
+any row moves. The per-Space `meta.min_reader_version` follows the target Space
+matrix.
 
 A schema 36 source must have empty entity and projection tables when those
 tables exist. A schema 37 source copies them and verifies sorted SHA-256

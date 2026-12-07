@@ -39,7 +39,7 @@ use crate::state::RunStatus;
 use crate::store::ProjectedStore;
 
 use super::recovery::CommandRecovery;
-use super::runtime::RedactingRuntime;
+use super::runtime::{RedactingRuntime, VaultReasoningRedactor};
 
 /// Runs one quiet Watcher check without calling the Model.
 ///
@@ -214,12 +214,23 @@ pub(crate) async fn finish_quiet_run(
             runtime: deps.runtime.clone(),
         },
     };
+    let secret = system_env
+        .iter()
+        .find(|(key, _)| key == "NEHA_BOT_TOKEN")
+        .map(|(_, value)| value.clone());
+    let reasoning_redactor = VaultReasoningRedactor::new(
+        secret.clone(),
+        system_env.clone(),
+        state,
+        store,
+        Some(secrets),
+        pending.computer,
+        pending.bot.id,
+        pending.acting,
+    );
     let runtime = RedactingRuntime {
         inner,
-        secret: system_env
-            .iter()
-            .find(|(key, _)| key == "NEHA_BOT_TOKEN")
-            .map(|(_, value)| value.clone()),
+        secret,
         system_env,
         computer: pending.computer,
         state,
@@ -241,6 +252,9 @@ pub(crate) async fn finish_quiet_run(
     };
     let mut recorder = RunRecorder {
         log: log.clone(),
+        model_name: pending.model.name.clone(),
+        thinking_level: pending.thinking,
+        reasoning_redactor: Some(&reasoning_redactor),
         calls: HashMap::new(),
         mcp: McpCatalog::default(),
         identities: HashMap::new(),
@@ -782,6 +796,16 @@ pub(super) async fn finish_run_with(
             runtime: deps.runtime.clone(),
         },
     };
+    let reasoning_redactor = VaultReasoningRedactor::new(
+        secret.clone(),
+        system_env.clone(),
+        state,
+        store,
+        Some(secrets),
+        pending.computer,
+        pending.bot.id,
+        pending.acting,
+    );
     let runtime = RedactingRuntime {
         inner: runtime,
         secret,
@@ -819,6 +843,7 @@ pub(super) async fn finish_run_with(
         offered,
         runs,
         log,
+        reasoning_redactor: &reasoning_redactor,
         runtime,
         planner: &CommandRecovery,
         provider_protocol,

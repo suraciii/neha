@@ -3613,6 +3613,9 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
     let model = super::super::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap();
     let mut recorder = super::super::RunRecorder {
         log,
+        model_name: "test-model".to_owned(),
+        thinking_level: None,
+        reasoning_redactor: None,
         calls: HashMap::new(),
         mcp: McpCatalog::default(),
         identities: HashMap::new(),
@@ -4186,12 +4189,15 @@ async fn stopping_a_waiting_subagent_releases_its_first_use_claim() {
 
 mod read_details {
     use super::*;
+    use crate::commands::reasoning_row;
     use crate::state::{
         ActionView, ChatStatus, ChatView, GroupView, McpServerView, RunView, StepView, UserView,
     };
+    use crate::store::{AppendRequest, ReasoningWrite, RunMetadataWrite};
     use neha::surface::{
         CommandCall, RunItemDetail, RunItemTarget, RunList, RunTrace, TraceDirection,
     };
+    use neha_loop::model::ReasoningCapture;
 
     struct Details {
         space: TestSpace,
@@ -4305,6 +4311,52 @@ mod read_details {
                 .unwrap()
                 .runs
                 .insert(run.id, run.clone());
+        }
+
+        async fn record_reasoning(
+            &self,
+            step: u32,
+            text: Option<&str>,
+            redacted: bool,
+            model: &str,
+            thinking: Option<neha::surface::ThinkingLevel>,
+        ) {
+            let row = reasoning_row(ReasoningCapture {
+                text: text.map(str::to_owned),
+                redacted,
+            });
+            self.space
+                .store
+                .append(
+                    AppendRequest::new(
+                        Id::new(),
+                        format!("reasoning:{step}"),
+                        vec![
+                            EventDraft::new(
+                                EventKind::RunStep,
+                                Author::Bot(self.bot),
+                                json!({
+                                    "run": self.run.id,
+                                    "step": step,
+                                    "tool_calls": 0,
+                                }),
+                            )
+                            .acting(self.owner.id),
+                        ],
+                    )
+                    .with_reasoning(ReasoningWrite {
+                        run: self.run.id,
+                        step,
+                        row: Some(row),
+                    })
+                    .with_run_metadata(RunMetadataWrite {
+                        run: self.run.id,
+                        model_name: model.to_owned(),
+                        thinking_level: thinking,
+                    }),
+                )
+                .await
+                .unwrap();
         }
     }
 
@@ -4528,6 +4580,149 @@ mod read_details {
             .await
             .unwrap();
         assert_eq!(detail["action"]["output"], json!(output));
+    }
+
+    #[tokio::test]
+    async fn reasoning_summaries_and_details_return_the_stored_text() {
+        let details = Details::open().await;
+        details
+            .record_reasoning(
+                1,
+                Some("  first   line\nsecond\tline\n\nlater"),
+                false,
+                "model-a",
+                Some(neha::surface::ThinkingLevel::High),
+            )
+            .await;
+        details
+            .record_reasoning(
+                2,
+                None,
+                true,
+                "model-a",
+                Some(neha::surface::ThinkingLevel::High),
+            )
+            .await;
+        details
+            .record_reasoning(
+                3,
+                Some("plaintext with a hidden block"),
+                true,
+                "model-a",
+                Some(neha::surface::ThinkingLevel::High),
+            )
+            .await;
+
+        let trace = details
+            .call(
+                &details.owner,
+                CommandCall::RunTrace(details.trace(details.run.id)),
+            )
+            .await
+            .unwrap();
+        assert_eq!(trace["run"]["model"], json!("model-a"));
+        assert_eq!(trace["run"]["thinking"], json!("high"));
+        assert_eq!(trace["run"]["has_reasoning"], json!(true));
+        let reasoning = &trace["steps"][0]["reasoning"];
+        assert_eq!(reasoning["provided"], json!(true));
+        assert_eq!(reasoning["redacted"], json!(false));
+        assert_eq!(reasoning["preview"], json!("first line second line"));
+        assert_eq!(reasoning["inlined"], json!(true));
+        assert_eq!(
+            reasoning["text"],
+            json!("  first   line\nsecond\tline\n\nlater")
+        );
+        assert_eq!(reasoning["omitted_bytes"], json!(0));
+        let hidden = &trace["steps"][1]["reasoning"];
+        assert_eq!(hidden["provided"], json!(false));
+        assert_eq!(hidden["redacted"], json!(true));
+        assert!(hidden.get("preview").is_none());
+        assert_eq!(hidden["inlined"], json!(false));
+        let mixed = &trace["steps"][2]["reasoning"];
+        assert_eq!(mixed["provided"], json!(true));
+        assert_eq!(mixed["redacted"], json!(true));
+        assert_eq!(mixed["text"], json!("plaintext with a hidden block"));
+
+        let detail = details
+            .call(
+                &details.owner,
+                CommandCall::RunItemDetail(RunItemDetail {
+                    run: details.run.id,
+                    target: RunItemTarget::Step { step: 1 },
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            detail["reasoning"]["text"],
+            json!("  first   line\nsecond\tline\n\nlater")
+        );
+        assert_eq!(detail["reasoning"]["provided"], json!(true));
+
+        let mixed = details
+            .call(
+                &details.owner,
+                CommandCall::RunItemDetail(RunItemDetail {
+                    run: details.run.id,
+                    target: RunItemTarget::Step { step: 3 },
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(mixed["reasoning"]["provided"], json!(true));
+        assert_eq!(mixed["reasoning"]["redacted"], json!(true));
+        assert_eq!(
+            mixed["reasoning"]["text"],
+            json!("plaintext with a hidden block")
+        );
+
+        let list = details
+            .call(&details.owner, CommandCall::RunList(RunList::default()))
+            .await
+            .unwrap();
+        assert_eq!(list["runs"][0]["model"], json!("model-a"));
+        assert_eq!(list["runs"][0]["thinking"], json!("high"));
+        assert_eq!(list["runs"][0]["has_reasoning"], json!(true));
+    }
+
+    #[tokio::test]
+    async fn large_reasoning_stays_out_of_the_trace_frame() {
+        let details = Details::open().await;
+        let text = "x".repeat(64 * 1024);
+        for step in 1..=30 {
+            details
+                .record_reasoning(step, Some(&text), false, "model-a", None)
+                .await;
+        }
+        let mut request = details.trace(details.run.id);
+        request.limit = Some(30);
+        let trace = details
+            .call(&details.owner, CommandCall::RunTrace(request))
+            .await
+            .unwrap();
+        assert!(serde_json::to_vec(&trace).unwrap().len() < neha::surface::MAX_FRAME_BYTES);
+        let steps = trace["steps"].as_array().unwrap();
+        assert_eq!(steps.len(), 30);
+        for step in steps {
+            assert_eq!(step["reasoning"]["bytes"], json!(64 * 1024));
+            assert_eq!(step["reasoning"]["inlined"], json!(false));
+            assert!(step["reasoning"].get("text").is_none());
+        }
+        let detail = details
+            .call(
+                &details.owner,
+                CommandCall::RunItemDetail(RunItemDetail {
+                    run: details.run.id,
+                    target: RunItemTarget::Step { step: 30 },
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            detail["reasoning"]["text"].as_str().unwrap().len(),
+            64 * 1024
+        );
+        assert!(serde_json::to_vec(&detail).unwrap().len() < neha::surface::MAX_FRAME_BYTES);
     }
 
     #[tokio::test]
@@ -5045,6 +5240,46 @@ mod read_details {
             read[1].get("run_summary").is_none(),
             "the User's own Message has no Run entry"
         );
+    }
+
+    #[tokio::test]
+    async fn bot_reply_reasoning_metadata_marks_details_without_usage_tokens() {
+        let details = Details::open().await;
+        let reply = Id::new();
+        details
+            .space
+            .record(
+                Id::new(),
+                "bot-reply",
+                vec![
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::Bot(details.bot),
+                        json!({"message": reply, "chat": details.chat, "text": "hello",
+                           "run": details.run.id}),
+                    )
+                    .acting(details.owner.id),
+                ],
+                json!({}),
+            )
+            .await;
+        details
+            .record_reasoning(1, Some("thought"), false, "model-a", None)
+            .await;
+
+        let read = details
+            .call(
+                &details.owner,
+                CommandCall::ChatRead {
+                    chat: details.chat,
+                    from: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(read[0]["run_summary"]["action_count"], json!(0));
+        assert_eq!(read[0]["run_summary"]["has_reasoning"], json!(true));
+        assert_eq!(read[0]["run_summary"]["has_details"], json!(true));
     }
 
     #[tokio::test]

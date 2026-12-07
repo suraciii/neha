@@ -1,6 +1,6 @@
 //! Paginated, read-only views of a Run's recorded work.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use neha::id::Id;
 use neha::seq::Seq;
@@ -16,8 +16,9 @@ use crate::commands::ensure_result_size;
 use crate::identity::Account;
 use crate::server::ApiError;
 use crate::state::{ActionView, MessageView, RunStatus, RunView, State};
+use crate::store::{ReasoningSummary, StoredReasoning, StoredRunMetadata};
 
-use super::{CommandContext, Outcome, json_error, read};
+use super::{CommandContext, Outcome, json_error, read, store_error};
 
 const DEFAULT_PAGE: usize = 20;
 const MAX_LIST_PAGE: usize = 50;
@@ -32,13 +33,25 @@ const TRACE_ERROR_BYTES: usize = 512;
 const SUMMARY_CHARS: usize = 180;
 
 /// Lists the Runs the caller acts for, newest first.
-pub(in crate::commands) fn run_list(
+pub(in crate::commands) async fn run_list(
     context: &CommandContext<'_>,
     account: &Account,
     arguments: RunList,
 ) -> Result<Outcome, ApiError> {
-    let outcome = read(context.state, |state| {
-        let result = list(state, account.id, arguments)?;
+    let mut result = read_state(context.state, |state| list(state, account.id, arguments))?;
+    let ids = result.runs.iter().map(|run| run.run).collect::<Vec<_>>();
+    let metadata = context
+        .store
+        .run_metadata(&ids)
+        .await
+        .map_err(store_error)?;
+    ensure_readable_runs(context.state, account.id, &ids)?;
+    for run in &mut result.runs {
+        if let Some(metadata) = metadata.get(&run.run) {
+            apply_run_metadata(run, metadata);
+        }
+    }
+    let outcome = read(context.state, |_| {
         serde_json::to_value(result).map_err(json_error)
     })?;
     ensure_result_size(&outcome.result, "a run list exceeds one frame")?;
@@ -46,27 +59,101 @@ pub(in crate::commands) fn run_list(
 }
 
 /// Reads one page of a Run's steps and external tool calls.
-pub(in crate::commands) fn run_trace(
+pub(in crate::commands) async fn run_trace(
     context: &CommandContext<'_>,
     account: &Account,
     arguments: RunTrace,
 ) -> Result<Outcome, ApiError> {
+    let plan = read_state(context.state, |state| {
+        trace_plan(state, account.id, arguments)
+    })?;
+    let metadata = context
+        .store
+        .run_metadata(&plan.metadata_ids)
+        .await
+        .map_err(store_error)?;
+    ensure_readable_runs(context.state, account.id, &plan.metadata_ids)?;
+    let summaries = context
+        .store
+        .reasoning_summaries(plan.run, &plan.page_steps)
+        .await
+        .map_err(store_error)?;
+    ensure_readable_runs(context.state, account.id, &plan.metadata_ids)?;
+    let small_steps = summaries
+        .values()
+        .filter(|summary| summary.provided && summary.text_bytes <= INLINE_FIELD_BYTES as u64)
+        .map(|summary| summary.step)
+        .collect::<Vec<_>>();
+    let rows = futures_util::future::join_all(
+        small_steps
+            .iter()
+            .map(|step| context.store.reasoning(plan.run, *step)),
+    )
+    .await;
+    let mut reasoning_text = HashMap::new();
+    for row in rows
+        .into_iter()
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(store_error)?
+        .into_iter()
+        .flatten()
+    {
+        if let Some(text) = row.row.text {
+            reasoning_text.insert(row.step, text);
+        }
+    }
+    ensure_readable_runs(context.state, account.id, &plan.metadata_ids)?;
     let outcome = read(context.state, |state| {
-        let result = trace(state, account.id, arguments)?;
+        let result = trace(
+            state,
+            account.id,
+            &plan,
+            &metadata,
+            &summaries,
+            &reasoning_text,
+        )?;
         serde_json::to_value(result).map_err(json_error)
     })?;
     ensure_result_size(&outcome.result, "a run trace exceeds one frame")?;
     Ok(outcome)
 }
 
-/// Reads one action in full, or one step's reasoning placeholder.
-pub(in crate::commands) fn run_item_detail(
+/// Reads one action or one step's complete stored reasoning.
+pub(in crate::commands) async fn run_item_detail(
     context: &CommandContext<'_>,
     account: &Account,
     arguments: RunItemDetail,
 ) -> Result<Outcome, ApiError> {
+    let target = read_state(context.state, |state| {
+        let run = readable_run(state, account.id, arguments.run)?;
+        match &arguments.target {
+            RunItemTarget::Step { step } => {
+                if !run.steps.iter().any(|recorded| recorded.index == *step) {
+                    return Err(ApiError::not_found("no such step"));
+                }
+            }
+            RunItemTarget::Action { action } => {
+                if !run.actions.iter().any(|recorded| recorded.id == *action) {
+                    return Err(ApiError::not_found("no such action"));
+                }
+            }
+        }
+        Ok(arguments.target.clone())
+    })?;
+    let stored = match target {
+        RunItemTarget::Step { step } => {
+            let stored = context
+                .store
+                .reasoning(arguments.run, step)
+                .await
+                .map_err(store_error)?;
+            ensure_readable_runs(context.state, account.id, &[arguments.run])?;
+            stored
+        }
+        RunItemTarget::Action { .. } => None,
+    };
     let outcome = read(context.state, |state| {
-        let result = item_detail(state, account.id, arguments)?;
+        let result = item_detail(state, account.id, arguments, stored.as_ref())?;
         serde_json::to_value(result).map_err(json_error)
     })?;
     ensure_result_size(&outcome.result, "a run item exceeds one frame")?;
@@ -74,10 +161,48 @@ pub(in crate::commands) fn run_item_detail(
 }
 
 /// Adds the optional Run entry to Bot replies the caller may inspect.
-pub(in crate::commands) fn fill_run_summaries(
+pub(in crate::commands) async fn fill_run_summaries(
+    store: &crate::store::Store,
+    state: crate::state::StateRef<'_>,
+    account: Id,
+    messages: &mut [MessageView],
+) -> Result<(), ApiError> {
+    let ids = {
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+        summary_run_ids(&state, account, messages)
+    };
+    let metadata = store.run_metadata(&ids).await.map_err(store_error)?;
+    ensure_readable_runs(state, account, &ids)?;
+    let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+    fill_run_summaries_with_metadata(&state, account, messages, &metadata);
+    Ok(())
+}
+
+fn summary_run_ids(state: &State, account: Id, messages: &[MessageView]) -> Vec<Id> {
+    let mut ids = Vec::new();
+    let mut seen = HashSet::new();
+    for message in messages {
+        if !matches!(message.author, neha::record::Author::Bot(_)) {
+            continue;
+        }
+        let Some(run) = message.run.and_then(|run| state.runs.get(&run)) else {
+            continue;
+        };
+        if run.acting == account
+            && conversation_readable(state, run.chat, account)
+            && seen.insert(run.id)
+        {
+            ids.push(run.id);
+        }
+    }
+    ids
+}
+
+fn fill_run_summaries_with_metadata(
     state: &State,
     account: Id,
     messages: &mut [MessageView],
+    metadata: &HashMap<Id, StoredRunMetadata>,
 ) {
     for message in messages {
         message.run_summary = None;
@@ -91,7 +216,10 @@ pub(in crate::commands) fn fill_run_summaries(
             continue;
         }
         let action_count = action_count(run);
-        let has_reasoning = has_reasoning(run);
+        let has_reasoning = has_reasoning(run)
+            || metadata
+                .get(&run.id)
+                .is_some_and(|metadata| metadata.has_reasoning);
         message.run_summary = Some(RunSummary {
             run: run.id,
             action_count,
@@ -111,6 +239,26 @@ fn page_limit(limit: Option<u32>, maximum: usize) -> Result<usize, ApiError> {
         ))),
         limit => Ok(limit as usize),
     }
+}
+
+fn read_state<T>(
+    state: crate::state::StateRef<'_>,
+    read: impl FnOnce(&State) -> Result<T, ApiError>,
+) -> Result<T, ApiError> {
+    let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+    read(&state)
+}
+
+fn ensure_readable_runs(
+    state: crate::state::StateRef<'_>,
+    account: Id,
+    runs: &[Id],
+) -> Result<(), ApiError> {
+    let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+    for run in runs {
+        readable_run(&state, account, *run)?;
+    }
+    Ok(())
 }
 
 fn conversation_readable(state: &State, conversation: Id, account: Id) -> bool {
@@ -145,7 +293,7 @@ fn cursor(run: &RunView) -> Seq {
     run.started.unwrap_or(run.seq)
 }
 
-fn run_list_item(run: &RunView) -> RunListItem {
+fn run_list_item(run: &RunView, metadata: Option<&StoredRunMetadata>) -> RunListItem {
     let duration_ms = run
         .started_at
         .zip(run.finished_at)
@@ -157,7 +305,8 @@ fn run_list_item(run: &RunView) -> RunListItem {
         });
     let usage = run.usage.unwrap_or_default();
     let action_count = action_count(run);
-    let has_reasoning = has_reasoning(run);
+    let has_reasoning =
+        has_reasoning(run) || metadata.is_some_and(|metadata| metadata.has_reasoning);
     RunListItem {
         run: run.id,
         chat: run.chat,
@@ -169,14 +318,21 @@ fn run_list_item(run: &RunView) -> RunListItem {
         started_at: run.started_at,
         finished_at: run.finished_at,
         duration_ms,
-        model: None,
-        thinking: None,
+        model: metadata.map(|metadata| metadata.model_name.clone()),
+        thinking: metadata.and_then(|metadata| metadata.thinking_level),
         action_count,
         has_reasoning,
         has_details: action_count > 0 || has_reasoning,
         total_tokens: usage.budgeted(),
         error: run.error.as_deref().map(|error| clipped(error, 200)),
     }
+}
+
+fn apply_run_metadata(run: &mut RunListItem, metadata: &StoredRunMetadata) {
+    run.model = Some(metadata.model_name.clone());
+    run.thinking = metadata.thinking_level;
+    run.has_reasoning |= metadata.has_reasoning;
+    run.has_details |= metadata.has_reasoning;
 }
 
 fn list(state: &State, account: Id, arguments: RunList) -> Result<RunListResult, ApiError> {
@@ -230,12 +386,26 @@ fn list(state: &State, account: Id, arguments: RunList) -> Result<RunListResult,
     runs.truncate(limit);
     let next_cursor = (has_more && !runs.is_empty()).then(|| cursor(runs[runs.len() - 1]));
     Ok(RunListResult {
-        runs: runs.into_iter().map(run_list_item).collect(),
+        runs: runs
+            .into_iter()
+            .map(|run| run_list_item(run, None))
+            .collect(),
         next_cursor,
     })
 }
 
-fn trace(state: &State, account: Id, arguments: RunTrace) -> Result<RunTraceResult, ApiError> {
+/// The State-owned page boundaries read before any Store I/O.
+struct TracePlan {
+    arguments: RunTrace,
+    run: Id,
+    all_steps: Vec<u32>,
+    page_steps: Vec<u32>,
+    start: usize,
+    end: usize,
+    metadata_ids: Vec<Id>,
+}
+
+fn trace_plan(state: &State, account: Id, arguments: RunTrace) -> Result<TracePlan, ApiError> {
     let limit = page_limit(arguments.limit, MAX_TRACE_PAGE)?;
     let direction = arguments.direction.unwrap_or(TraceDirection::Forward);
     let run = readable_run(state, account, arguments.run)?;
@@ -247,10 +417,27 @@ fn trace(state: &State, account: Id, arguments: RunTrace) -> Result<RunTraceResu
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect::<Vec<_>>();
-    let step_count = all_steps.len();
     let (start, end) = page_bounds(&all_steps, limit, arguments.step_cursor, Some(direction));
-    let header = run_list_item(run);
-    let mut subagents = state
+    let page_steps = all_steps[start..end].to_vec();
+    let mut metadata_ids = vec![run.id];
+    metadata_ids.extend(
+        subagents(state, run, account)
+            .into_iter()
+            .map(|child| child.id),
+    );
+    Ok(TracePlan {
+        arguments,
+        run: run.id,
+        all_steps,
+        page_steps,
+        start,
+        end,
+        metadata_ids,
+    })
+}
+
+fn subagents<'a>(state: &'a State, run: &RunView, account: Id) -> Vec<&'a RunView> {
+    let mut children = state
         .runs
         .values()
         .filter(|child| {
@@ -260,14 +447,34 @@ fn trace(state: &State, account: Id, arguments: RunTrace) -> Result<RunTraceResu
                 && conversation_readable(state, child.chat, account)
         })
         .collect::<Vec<_>>();
-    subagents.sort_by(|left, right| {
+    children.sort_by(|left, right| {
         right
             .started_at
             .cmp(&left.started_at)
             .then_with(|| right.seq.cmp(&left.seq))
     });
-    subagents.truncate(MAX_SUBAGENTS);
-    let subagents = subagents.into_iter().map(run_list_item).collect::<Vec<_>>();
+    children.truncate(MAX_SUBAGENTS);
+    children
+}
+
+fn trace(
+    state: &State,
+    account: Id,
+    plan: &TracePlan,
+    metadata: &HashMap<Id, StoredRunMetadata>,
+    summaries: &HashMap<u32, ReasoningSummary>,
+    reasoning_text: &HashMap<u32, String>,
+) -> Result<RunTraceResult, ApiError> {
+    let arguments = &plan.arguments;
+    let direction = arguments.direction.unwrap_or(TraceDirection::Forward);
+    let run = readable_run(state, account, plan.run)?;
+    let header = run_list_item(run, metadata.get(&run.id));
+    let subagents = subagents(state, run, account)
+        .into_iter()
+        .map(|child| run_list_item(child, metadata.get(&child.id)))
+        .collect::<Vec<_>>();
+    let step_count = plan.all_steps.len();
+    let (start, end) = (plan.start, plan.end);
 
     // A page must stay well inside one frame even when every field needs JSON
     // escaping. Build with a call cap, then measure the serialized page and
@@ -278,12 +485,14 @@ fn trace(state: &State, account: Id, arguments: RunTrace) -> Result<RunTraceResu
             state,
             run,
             TracePage {
-                steps: &all_steps[start..end],
+                steps: &plan.page_steps,
                 direction,
                 step_cursor: arguments.step_cursor,
                 action_cursor: arguments.action_cursor,
                 include_internal: arguments.include_internal,
                 cap,
+                summaries,
+                reasoning_text,
             },
         )?;
         let first_start = built.first().map_or(0, |step| step.start);
@@ -359,6 +568,8 @@ struct TracePage<'a> {
     action_cursor: Option<u32>,
     include_internal: bool,
     cap: usize,
+    summaries: &'a HashMap<u32, ReasoningSummary>,
+    reasoning_text: &'a HashMap<u32, String>,
 }
 
 /// One Step of a trace page, with its first included call and total count.
@@ -385,6 +596,8 @@ fn build_steps(
         action_cursor,
         include_internal,
         cap,
+        summaries,
+        reasoning_text,
     } = page;
     let mut plans = Vec::new();
     for step in steps {
@@ -480,18 +693,12 @@ fn build_steps(
                 omitted_actions: u32::try_from(plan.filtered.len().saturating_sub(used))
                     .unwrap_or(u32::MAX),
                 usage: plan.usage,
-                reasoning: plan
-                    .usage
-                    .filter(|usage| usage.reasoning > 0)
-                    .map(|_| TraceReasoning {
-                        provided: false,
-                        redacted: false,
-                        preview: None,
-                        text: None,
-                        inlined: false,
-                        bytes: 0,
-                        omitted_bytes: 0,
-                    }),
+                reasoning: trace_reasoning(
+                    plan.usage,
+                    summaries.get(&plan.step),
+                    reasoning_text.get(&plan.step),
+                    &mut inline,
+                ),
                 actions,
             },
             start: plan.start,
@@ -499,6 +706,42 @@ fn build_steps(
         });
     }
     Ok((result, next_action_cursor))
+}
+
+fn trace_reasoning(
+    usage: Option<neha::usage::Usage>,
+    summary: Option<&ReasoningSummary>,
+    text: Option<&String>,
+    inline: &mut InlinePage,
+) -> Option<TraceReasoning> {
+    if !usage.is_some_and(|usage| usage.reasoning > 0) && summary.is_none() {
+        return None;
+    }
+    let Some(summary) = summary else {
+        return Some(TraceReasoning {
+            provided: false,
+            redacted: false,
+            preview: None,
+            text: None,
+            inlined: false,
+            bytes: 0,
+            omitted_bytes: 0,
+        });
+    };
+    let text = if summary.provided {
+        text.and_then(|text| inline.text(text).inlined.then(|| text.clone()))
+    } else {
+        None
+    };
+    Some(TraceReasoning {
+        provided: summary.provided,
+        redacted: summary.redacted,
+        preview: (!summary.preview.is_empty()).then(|| summary.preview.clone()),
+        inlined: text.is_some(),
+        text,
+        bytes: summary.text_bytes,
+        omitted_bytes: summary.omitted_bytes,
+    })
 }
 
 struct StepPlan<'a> {
@@ -539,6 +782,7 @@ fn item_detail(
     state: &State,
     account: Id,
     arguments: RunItemDetail,
+    stored: Option<&StoredReasoning>,
 ) -> Result<RunItemDetailResult, ApiError> {
     let run = readable_run(state, account, arguments.run)?;
     let (reasoning, action) = match arguments.target {
@@ -551,10 +795,12 @@ fn item_detail(
             (
                 Some(StepReasoningDetail {
                     step: recorded.index,
-                    provided: false,
-                    redacted: false,
-                    text: None,
-                    omitted_bytes: 0,
+                    provided: stored
+                        .as_ref()
+                        .is_some_and(|stored| stored.row.text.is_some()),
+                    redacted: stored.as_ref().is_some_and(|stored| stored.row.redacted),
+                    text: stored.and_then(|stored| stored.row.text.clone()),
+                    omitted_bytes: stored.map_or(0, |stored| stored.row.omitted_bytes),
                 }),
                 None,
             )

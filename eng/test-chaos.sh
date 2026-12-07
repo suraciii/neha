@@ -6,7 +6,7 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$root"
 unset CARGO_TARGET_DIR
 
-old_ref=${NEHA_TEST_OLD_REF:-a9eeccda352daf46431b3ec6002d78183e5f8009}
+old_ref=${NEHA_TEST_OLD_REF:-f11667dff7e08955c10dfbcada571e2dabfc0a47}
 old_target=target/chaos-old
 old_source=target/chaos-old-source
 old_binary=$root/$old_target/debug/neha

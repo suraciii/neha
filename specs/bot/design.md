@@ -479,6 +479,9 @@ A Handoff from one Bot to another carries the authority of the User the first Bo
 - Run lists MUST carry metadata only, and trace pages MUST stay below the 1 MiB Command frame limit. Trace pages MUST inline small fields within the 2 KiB per-field and 128 KiB per-page limits; larger fields MUST load by item on demand.
 - A page that cannot hold every call of a Step MUST continue the same Step from its next call.
 - A trace's one-line summary MUST use deterministic rules. Summary generation MUST NOT call a Model or create Token usage.
+- A Run's reasoning text MUST be stored outside the projection State, keyed by Run and Step, and MUST NOT be reconstructed from Events.
+- Reasoning text MUST pass the Vault redaction pipeline before it is stored, and MUST be limited to 64 KiB with the omitted byte count recorded.
+- A Run snapshot MUST record the Model and resolved thinking level that served it. A Run without a snapshot shows no Model or thinking level.
 
 ## Gaps
 

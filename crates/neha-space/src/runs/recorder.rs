@@ -17,13 +17,14 @@ use neha::record::{
     RuleEffect, RunPlanned,
 };
 use neha::seq::Seq;
+use neha::surface::ThinkingLevel;
 use neha::vault::{
     MAX_ENTRIES as MAX_VAULT_ENTRIES, VaultKind, check_hint, check_kind_usable, check_label,
     check_name, secret_variable,
 };
 use neha_computer::{ActionStatus, Picture, ToolOutput};
 use neha_loop::Recorder;
-use neha_loop::model::{Message as LoopMessage, Role as LoopRole};
+use neha_loop::model::{Message as LoopMessage, ReasoningCapture, Role as LoopRole};
 use neha_loop::tools::{MemoryCall, PlanCall, SubagentCall};
 use neha_loop::{
     BudgetExceeded, Decision, LoopError, QuestionAnswer, RecordedCall as LoopCall, VaultAnswer,
@@ -44,7 +45,10 @@ use crate::runs::RunQueue;
 use crate::runs::prompt_for;
 use crate::state::SharedRuntime;
 use crate::state::{RuleView, RunStatus, State, VaultRequestView};
-use crate::store::{AppendRequest, ContinuationWrite, Store, VaultValueWrite};
+use crate::store::{
+    AppendRequest, ContinuationWrite, ReasoningRow, ReasoningWrite, RunMetadataWrite, Store,
+    VaultValueWrite,
+};
 
 mod approval;
 mod compaction;
@@ -390,22 +394,34 @@ impl RunLog<'_> {
         .await
     }
 
-    /// Appends the reply and the provider-native state in one transaction.
+    /// Appends the reply, reasoning, metadata, and provider-native state in one transaction.
     async fn append_reply(
         &self,
         drafts: Vec<EventDraft>,
         step: u32,
         continuation: Option<neha_loop::Continuation>,
+        reasoning: Option<ReasoningRow>,
+        model_name: &str,
+        thinking_level: Option<ThinkingLevel>,
     ) -> Result<(), LoopError> {
         let command = Id::new();
         self.record(
-            AppendRequest::new(command, format!("run.record:{command}"), drafts).with_continuation(
-                ContinuationWrite {
+            AppendRequest::new(command, format!("run.record:{command}"), drafts)
+                .with_continuation(ContinuationWrite {
                     run: self.run,
                     step,
                     continuation,
-                },
-            ),
+                })
+                .with_reasoning(ReasoningWrite {
+                    run: self.run,
+                    step,
+                    row: reasoning,
+                })
+                .with_run_metadata(RunMetadataWrite {
+                    run: self.run,
+                    model_name: model_name.to_owned(),
+                    thinking_level,
+                }),
         )
         .await
     }
@@ -612,6 +628,12 @@ pub(crate) mod memory_pause {
 /// Records the steps and actions of one run.
 pub(crate) struct RunRecorder<'a> {
     pub(crate) log: RunLog<'a>,
+    /// The resolved Model name captured with every reply.
+    pub(crate) model_name: String,
+    /// The thinking level captured with every reply.
+    pub(crate) thinking_level: Option<ThinkingLevel>,
+    /// The Vault-aware scrubber used before reasoning reaches the Store.
+    pub(crate) reasoning_redactor: Option<&'a dyn ReasoningRedactor>,
     /// The calls of each step the loop asked about, so an approval can name
     /// the call's position in its step.
     pub(crate) calls: HashMap<u32, Vec<LoopCall>>,
@@ -625,6 +647,17 @@ pub(crate) struct RunRecorder<'a> {
     pub(crate) recorded_takeover_wait: bool,
     /// The Model calls a compaction makes, on the run's own Provider.
     pub(crate) compactor: Compactor<'a>,
+}
+
+/// The object-safe asynchronous scrubber one Run applies to Provider reasoning.
+pub(crate) trait ReasoningRedactor: Send + Sync {
+    /// Returns the bounded storage row with every applicable secret removed.
+    fn row(
+        &self,
+        capture: ReasoningCapture,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<ReasoningRow, LoopError>> + Send + '_>,
+    >;
 }
 
 /// Adds the calls a step skipped before its card, and the handoff tag, to the
@@ -933,6 +966,7 @@ impl Recorder for RunRecorder<'_> {
         &mut self,
         step: u32,
         content: Option<String>,
+        reasoning: Option<neha_loop::model::ReasoningCapture>,
         calls: Vec<LoopCall>,
         usage: neha::usage::Usage,
         steers: Vec<Id>,
@@ -940,6 +974,19 @@ impl Recorder for RunRecorder<'_> {
         continuation: Option<neha_loop::Continuation>,
     ) -> Result<(), LoopError> {
         self.calls.insert(step, calls.clone());
+        let reasoning = match reasoning {
+            Some(capture) => {
+                let row = if let Some(redactor) = self.reasoning_redactor {
+                    redactor.row(capture).await?
+                } else {
+                    return Err(LoopError::Record(
+                        "reasoning cannot be recorded without a redactor".to_owned(),
+                    ));
+                };
+                Some(row)
+            }
+            None => None,
+        };
         let calls: Vec<Value> = calls
             .iter()
             .map(|call| match self.mcp.get(&call.tool) {
@@ -980,6 +1027,9 @@ impl Recorder for RunRecorder<'_> {
                 vec![self.log.bot_draft(EventKind::RunReply, data)],
                 step,
                 continuation,
+                reasoning,
+                &self.model_name,
+                self.thinking_level,
             )
             .await
     }

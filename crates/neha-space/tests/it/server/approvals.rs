@@ -1154,6 +1154,8 @@ async fn a_restored_run_without_a_directory_marker_keeps_its_directory_read_only
             result: None,
             confirmations: Vec::new(),
             continuation: None,
+            reasoning: None,
+            run_metadata: None,
             vault_writes: Vec::new(),
             at: None,
         })
@@ -1169,6 +1171,8 @@ async fn a_restored_run_without_a_directory_marker_keeps_its_directory_read_only
             result: None,
             confirmations: Vec::new(),
             continuation: None,
+            reasoning: None,
+            run_metadata: None,
             vault_writes: Vec::new(),
             at: None,
         })

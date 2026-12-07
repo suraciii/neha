@@ -186,7 +186,7 @@ Storage is one seam: above it, no directory name and no bucket name appears.
 
 ### Entity and projection tables
 
-Schema 37 adds `space_entities` and 13 core projection tables: `proj_messages`, `proj_threads`, `proj_files`, `proj_runs`, `proj_run_actions`, `proj_approvals`, `proj_questions`, `proj_pages`, `proj_page_versions`, `proj_compactions`, `proj_tasks`, `proj_standing_firings`, and `proj_group_bot_activity`. Its expand phase also adds the Subagent Run columns to `proj_runs` idempotently for an existing version-37 database; the physical schema version stays 37.
+Schema 37 adds `space_entities` and 13 core projection tables: `proj_messages`, `proj_threads`, `proj_files`, `proj_runs`, `proj_run_actions`, `proj_approvals`, `proj_questions`, `proj_pages`, `proj_page_versions`, `proj_compactions`, `proj_tasks`, `proj_standing_firings`, and `proj_group_bot_activity`. Its expand phase also adds the Subagent Run columns to `proj_runs` idempotently for an existing version-37 database; the physical schema version stays 37. Schema 38 adds the auxiliary `run_reasoning` and `run_metadata` tables.
 
 `space_entities` stores versioned internal entity DTOs. Each projection table stores one read-model row shape. The projection tables MUST NOT become a second authority for the Event record.
 
@@ -273,7 +273,7 @@ The Space keeps `schema_version` (highest applied migration) and `min_reader_ver
 
 In Local and Standalone SQLite deployments, a Space migrates an older record in place in one transaction, and a failed migration leaves the version it found. A SQLite migration from schema 36 to 37 MUST set both `user_version` and `min_reader_version` to 37.
 
-PostgreSQL deployments initialize from the full baseline schema rather than replaying historical SQLite migrations. A fresh PostgreSQL baseline MUST set Space `version = 37` and `min_reader_version = 37`.
+PostgreSQL deployments initialize from the full baseline schema rather than replaying historical SQLite migrations. A fresh PostgreSQL baseline MUST set Space `version = 38` and `min_reader_version = 38`.
 
 SQLite start applies two gates in order. A Space MUST first refuse `user_version` newer than the build's `SCHEMA_VERSION`, because every reader MUST understand the physical schema.
 
@@ -281,7 +281,7 @@ A Space MUST then refuse `min_reader_version` newer than the build's `SCHEMA_VER
 
 A Cluster deployment MUST NOT run implicit destructive migrations on Pod boot. An upgrade MUST run expand before the rolling rollout and keep `min_reader_version` compatible with the previous build.
 
-A contract-ready upgrade MUST then run contract and raise `min_reader_version` after the rollout completes. Schema 37 stops after expand until Phase 1B enables contract.
+A contract-ready upgrade MUST then run contract and raise `min_reader_version` after the rollout completes. Schema 38 stops after expand until Phase 1B enables contract.
 
 On `SIGTERM`, a Cluster Space Pod MUST set `cluster_nodes.draining = true`, then checkpoint, close, and release its owned Spaces at a bounded rate to avoid thundering herds.
 
@@ -538,13 +538,23 @@ A Space reads its record in clear. The Operator of a Space can read the record a
 
 Let N be the build's Space schema version and H be its Host schema version. The Operator runs `neha migrate-schema --expand` before starting an image that needs the expanded objects.
 
-Expand MUST add only backward-compatible objects. It MUST leave each physical schema version unchanged. It MUST apply forced row-level security and configured role grants to every Space table.
+Expand MUST add only backward-compatible objects. It MUST leave each physical schema version unchanged.
 
-For Space schema 37, expand MUST create `space_entities` and the 13 core projection tables. It MUST leave `neha_schema.version = 36` and `min_reader_version = 36`. It MUST preserve `space_snapshots`.
+Expand MUST preserve every global and per-Space minimum reader version. It MUST apply forced row-level security and configured role grants to every Space table.
 
-A schema 37 binary MUST refuse a version 36 database that lacks the schema 37 objects or their required projection columns, and the refusal MUST name `migrate-schema --expand`.
+For Space schema 38, expand MUST accept Space versions 36 through 38 and Host versions 9 through 10. It MUST install missing schema 37 and schema 38 objects. It MUST preserve existing Spaces, snapshots, and rows.
 
-Space schema 37 `--contract` MUST refuse in every supported gate state. The refusal MUST say `v37 contract is deferred until Phase 1B snapshot retirement`. It MUST NOT change either physical version or either minimum reader version.
+| Space state | Schema 38 startup | Schema 37 rollback |
+| --- | --- | --- |
+| 36/36 with schema 37 and schema 38 objects | Accept | Accept |
+| 37/37 with schema 37 and schema 38 objects | Accept | Accept |
+| 38/38 with schema 37 and schema 38 objects | Accept | Refuse as too new |
+
+A schema 38 binary MUST refuse a supported physical baseline that lacks schema 37 objects, schema 38 objects, or required projection columns. The refusal MUST name `migrate-schema --expand`. A baseline older than Space 36 or Host 9 MUST be refused without an implicit rebaseline.
+
+After schema 38 expand, a schema 37 binary MUST remain able to start on 36/36 or 37/37. It MUST refuse 38/38 as too new.
+
+Space schema 38 `--contract` MUST refuse in every supported gate state. The refusal MUST say `v38 contract is deferred until Phase 1B snapshot retirement`. It MUST NOT change either physical version or either minimum reader version.
 
 For a future contract-ready schema version, the Space and Host minimum reader versions MUST advance independently:
 
@@ -553,11 +563,9 @@ For a future contract-ready schema version, the Space and Host minimum reader ve
 | Space | `version = N-1`, `min_reader_version = N-1` | `version = N`, `min_reader_version = N` |
 | Host | `version = H-1`, `min_reader_version = H-1` | `version = H`, `min_reader_version = H` |
 
-Expand MUST set an older dimension's minimum reader version to one below its target. For a dimension already at its target, expand MUST preserve an existing minimum reader version or set the target when none exists.
-
 A Space-only upgrade MUST NOT require the Host to be at H-1. A Host-only upgrade MUST NOT require the Space to be at N-1.
 
-Each Space's `meta.min_reader_version` MUST match the global Space minimum after expand or a future contract. The N binary MUST accept an expanded N-1 physical Space baseline. After a Space expand, the real N-1 binary MUST keep its exact-version startup gate and remain able to restart during the mixed rollout.
+Each Space's `meta.min_reader_version` MUST match the global Space minimum after a future contract. The N binary MUST accept an expanded N-1 physical Space baseline. After a Space expand, the real N-1 binary MUST keep its exact-version startup gate and remain able to restart during the mixed rollout.
 
 A future contract MUST accept each dimension only in its expanded or contract state. It MUST refuse an older physical version or any other minimum reader version. That refusal MUST name `migrate-schema --expand` as the required phase.
 
@@ -565,10 +573,10 @@ A future contract that advances an expanded dimension MUST refuse while an activ
 
 After the checks pass, a future contract MUST advance each expanded dimension to its target. It MUST set both minimum reader versions to their targets. If both dimensions are already at their targets, that contract MUST succeed without changing their physical versions.
 
-A real N-1 binary started after a future contract MUST be refused as too new. Expand and contract MUST remain separate transactions. Schema 37 expand MUST NOT remove an old column or table.
+A real N-1 binary started after a future contract MUST be refused as too new. Expand and contract MUST remain separate transactions. Schema 38 expand MUST NOT remove an old column or table.
 
 ## Gaps
 
 - Version negotiation is not implemented: a Space refuses any caller that names another protocol version, so an updated client and an older Space cannot talk at all. Serving an older caller needs a negotiation path.
 - `host_config` is not implemented. Hosting reads its pairwise subject key from `host/host.key` or the `NEHA_HOST_KEY` Secret.
-- Schema 37 entity and projection writers and their watermarks are implemented. Their read paths still use the in-memory State and PostgreSQL still uses transitional versioned `space_snapshots`; reader migration and schema 37 contract remain deferred until Phase 1B.
+- Schema 37 entity and projection writers and their watermarks are implemented. Their read paths still use the in-memory State and PostgreSQL still uses transitional versioned `space_snapshots`; reader migration and schema 38 contract remain deferred until Phase 1B.

@@ -1449,11 +1449,20 @@ pub(super) async fn chat_read(
         .messages_after(chat, None, from.unwrap_or(Seq::ZERO), None)
         .await
         .map_err(store_error)?;
+    {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state
+            .owned_chat(chat, account.id)
+            .ok_or_else(|| ApiError::not_found("no such Chat"))?;
+    }
+    fill_run_summaries(context.store, context.state, account.id, &mut messages).await?;
     read(context.state, |state| {
         state
             .owned_chat(chat, account.id)
             .ok_or_else(|| ApiError::not_found("no such Chat"))?;
-        fill_run_summaries(state, account.id, &mut messages);
         serde_json::to_value(messages).map_err(json_error)
     })
 }
@@ -1472,6 +1481,23 @@ pub(super) async fn conversation_read(
         .messages_after(conversation, thread, from.unwrap_or(Seq::ZERO), None)
         .await
         .map_err(store_error)?;
+    {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        if state.owned_chat(conversation, account.id).is_none()
+            && state.reads_group(conversation, account.id).is_none()
+        {
+            return Err(ApiError::not_found("no such Conversation"));
+        }
+        if let Some(thread) = thread
+            && state.thread(conversation, thread).is_none()
+        {
+            return Err(ApiError::not_found("no such Thread"));
+        }
+    }
+    fill_run_summaries(context.store, context.state, account.id, &mut messages).await?;
     read(context.state, |state| {
         if state.owned_chat(conversation, account.id).is_none()
             && state.reads_group(conversation, account.id).is_none()
@@ -1489,7 +1515,6 @@ pub(super) async fn conversation_read(
                 message.compacted_summary = None;
             }
         }
-        fill_run_summaries(state, account.id, &mut messages);
         serde_json::to_value(messages).map_err(json_error)
     })
 }

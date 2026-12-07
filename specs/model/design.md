@@ -30,6 +30,14 @@ Anthropic Messages keeps a tool round on the budget its native thinking turn rec
 
 The provider-native output a later tool step needs, such as a reasoning item or a signed thinking block, is kept per run and step beside the reply. Recovery uses it when it is still available and otherwise continues without it.
 
+An adapter MAY return a normalized reasoning capture beside the reply: the text a Provider exposes, and whether the Provider hid it. The capture is display data; it never enters a later Model request.
+
+- Anthropic Messages reads the accumulated thinking text, including a final reply with no tool call. A redacted thinking block sets the capture redacted and exposes no block data or signature.
+- OpenAI Responses requests a reasoning summary and reads the summary text in output order. A Provider that refuses the summary field gets one retry without it before a stream starts.
+- OpenAI Chat Completions reads `reasoning_content` or `reasoning` deltas, preferring `reasoning_content` when both appear.
+
+A Provider that reports reasoning tokens but returns no text yields a redacted capture with no text. Missing reasoning is never inferred or reconstructed.
+
 ## Models
 
 Neha resolves a Model by [Resolution](product.md#resolution) when its Provider connects or refreshes, and when an Admin sets or resets an override. The Provider record stores resolved values, sparse overrides, source, and display metadata; a Run reads only those resolved values.
