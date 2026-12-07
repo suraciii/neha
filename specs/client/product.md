@@ -406,7 +406,7 @@ A signature conflict says the official version cannot replace this build and off
 
 A manual check reports **Up to date**, an available update, or a failure with **Retry**. A silent check shows no modal and takes no focus.
 
-The two layers MUST NOT block each other. Reloading a Space page MUST NOT cancel a shell download or installation, and restarting for a shell update MUST NOT discard a Space page update prompt.
+Reloading a Space page MUST NOT cancel a shell download or installation. A shell restart MUST reload the Space page and evaluate its version again.
 
 ## The Chat list
 

@@ -165,8 +165,7 @@ jobs:
             $path = Join-Path "apps/desktop/dist" $artifact
             if (-not (Test-Path $path)) { throw "missing release asset: $path" }
           }
-          if (-not (Select-String -Path "apps/desktop/dist/latest.yml" \
-            -SimpleMatch -Pattern "version: $env:VERSION" -Quiet)) {
+          if (-not (Select-String -Path "apps/desktop/dist/latest.yml" -SimpleMatch -Pattern "version: $env:VERSION" -Quiet)) {
             throw "latest.yml does not name version $env:VERSION"
           }
 

@@ -25,6 +25,14 @@ class VersionTests(unittest.TestCase):
         self.assertEqual(release.version_code("0.2.1"), 20001)
         self.assertEqual(release.version_code("1.2.3"), 10020003)
 
+    def test_formula_is_strict_at_the_minor_boundary(self) -> None:
+        self.assertEqual(release.version_code("0.999.9999"), 9_999_999)
+        self.assertLess(
+            release.version_code("0.999.9999"), release.version_code("1.0.0")
+        )
+        with self.assertRaises(release.ReleaseError):
+            release.version_code("0.1000.0")
+
     def test_illegal_versions_are_rejected(self) -> None:
         for value in (
             "",
@@ -42,7 +50,7 @@ class VersionTests(unittest.TestCase):
                 release.version_code(value)
 
     def test_ambiguous_or_overflowing_codes_are_rejected(self) -> None:
-        for value in ("0.10000.0", "0.2.10000", "300.0.0"):
+        for value in ("0.1000.0", "0.2.10000", "300.0.0"):
             with self.subTest(value=value), self.assertRaises(release.ReleaseError):
                 release.validate_version_code(release.version_code(value), version=value)
 
@@ -56,6 +64,22 @@ class VersionTests(unittest.TestCase):
             for tag in ("0.2.0", "v0.2.1", "v0.2.0-rc1", "v01.2.0"):
                 with self.subTest(tag=tag), self.assertRaises(release.ReleaseError):
                     release.validate_release(tag, cargo)
+
+    def test_int32_boundary_versions(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            cargo = Path(directory) / "Cargo.toml"
+            cargo.write_text(
+                '[workspace.package]\nversion = "214.748.3647"\n', encoding="utf-8"
+            )
+            self.assertEqual(
+                release.validate_release("v214.748.3647", cargo),
+                ("214.748.3647", release.MAX_VERSION_CODE),
+            )
+            cargo.write_text(
+                '[workspace.package]\nversion = "214.748.3648"\n', encoding="utf-8"
+            )
+            with self.assertRaises(release.ReleaseError):
+                release.validate_release("v214.748.3648", cargo)
 
     def test_zero_code_is_not_a_release(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

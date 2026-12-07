@@ -90,7 +90,7 @@ The `[workspace.package].version` in `Cargo.toml` is the release version authori
 
 Desktop packaging MUST inject the workspace version into `extraMetadata.version`. Nightly packaging MUST append `-nightly.<run_number>` to that version and mark the build as the nightly channel.
 
-Android MUST receive the same workspace version as `versionName`. Its `versionCode` MUST be `MAJOR * 10_000_000 + MINOR * 10_000 + PATCH` and remain a positive signed 32-bit integer. `MINOR` and `PATCH` MUST each be below 10,000 so the formula stays strictly increasing.
+Android MUST receive the same workspace version as `versionName`. Its `versionCode` MUST be `MAJOR * 10_000_000 + MINOR * 10_000 + PATCH` and remain a positive signed 32-bit integer. `MINOR` MUST be below 1,000 and `PATCH` below 10,000 so the formula stays strictly increasing.
 
 The release workflow MUST validate the tag and workspace version before it creates a draft. It MUST keep the release draft until both platform jobs succeed and every required asset is present.
 

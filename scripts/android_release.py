@@ -47,10 +47,10 @@ def parse_version(value: str, *, label: str = "version") -> tuple[int, int, int]
 def version_code(version: str) -> int:
     """Return MAJOR * 10_000_000 + MINOR * 10_000 + PATCH."""
     major, minor, patch = parse_version(version)
-    if minor >= 10_000 or patch >= 10_000:
+    if minor >= 1_000 or patch >= 10_000:
         raise ReleaseError(
             f"version {version!r} makes the Android versionCode ambiguous; "
-            "MINOR and PATCH must both be below 10,000"
+            "MINOR must be below 1,000 and PATCH below 10,000"
         )
     return major * 10_000_000 + minor * 10_000 + patch
 
