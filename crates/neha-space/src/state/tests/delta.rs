@@ -1059,7 +1059,7 @@ fn remaining_event_kinds_have_representative_successful_delta_paths() {
         serde_json::json!({"hosted_computers_per_user": 1, "hosted_computers_per_space": 2}),
     );
     push(
-        EventKind::InvitationChanged,
+        EventKind::SpaceInvitationChanged,
         Author::User(owner),
         serde_json::json!({}),
     );

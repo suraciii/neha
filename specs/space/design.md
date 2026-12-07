@@ -330,7 +330,7 @@ The record holds one kind for a change to the Space invitations the Space offers
 
 | Kind | What it records |
 | --- | --- |
-| `neha.invitation.changed` | That the pending Space invitations changed: one was made or revoked |
+| `neha.space_invitation.changed` | That the pending Space invitations changed: one was made or revoked |
 
 The Event is a Presentation Event and carries no Space invitation, digest, or secret. Space invitations live in the Control Plane, and the Event only tells an authorized client to read the pending Space invitations again.
 
@@ -482,7 +482,7 @@ Every Group reader receives the same complete Approval projection. The record an
 
 A public `neha.group.deleted` reaches every signed-in User when `was_public` is true. A private deletion reaches only the former members named by the Event.
 
-A `neha.invitation.changed` Event goes only to the Space Owner and the Admins, the accounts that can read the pending Space invitations. An Event the account cannot see still advances its cursor.
+A `neha.space_invitation.changed` Event goes only to the Space Owner and the Admins, the accounts that can read the pending Space invitations. An Event the account cannot see still advances its cursor.
 
 A `neha.chat.compacted` frame goes to every User who reads its Chat or Group Thread, because the compacted span belongs to that Conversation.
 

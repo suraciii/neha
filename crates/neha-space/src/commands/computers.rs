@@ -291,7 +291,7 @@ fn new_hosted(
         let probe = workspace.join(".probe");
         let local = context
             .local
-            .ok_or_else(|| ApiError::internal("this Space has no local sandbox root"))?;
+            .ok_or_else(|| ApiError::internal("this Space has no local Computer runtime"))?;
         let probed = std::fs::create_dir_all(&probe).and_then(|()| {
             LocalRuntime::hosted_with_hidden(&probe, vec![local.root().to_path_buf()])
                 .map(|_| ())
@@ -504,7 +504,7 @@ fn derived_hosted_workspace(
     } else {
         Ok(context
             .local
-            .ok_or_else(|| ApiError::internal("this Space has no local sandbox root"))?
+            .ok_or_else(|| ApiError::internal("this Space has no local Computer runtime"))?
             .workspace_dir(computer))
     }
 }
@@ -908,7 +908,7 @@ pub(super) async fn computer_reset(
     } else {
         let root = context
             .local
-            .ok_or_else(|| ApiError::internal("this Space has no local sandbox root"))?
+            .ok_or_else(|| ApiError::internal("this Space has no local Computer runtime"))?
             .root()
             .to_path_buf();
         let expected = Path::new("workspaces").join(computer.to_string());

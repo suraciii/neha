@@ -275,7 +275,7 @@ async fn open_runtime(
 
 fn event() -> EventDraft {
     EventDraft::new(
-        EventKind::InvitationChanged,
+        EventKind::SpaceInvitationChanged,
         Author::User(Id::new()),
         serde_json::json!({}),
     )

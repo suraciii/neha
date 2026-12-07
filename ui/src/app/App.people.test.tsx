@@ -337,7 +337,7 @@ describe("Settings Members and Invitations", () => {
     // Another Admin revokes the invitation this page created while leaving a
     // different one pending; the event makes this client read People again.
     space.invitations = [pendingInvitation("inv8")];
-    record("neha.invitation.changed", {});
+    record("neha.space_invitation.changed", {});
     await waitFor(() => expect(view.container.querySelector(".invite__link")).toBeNull());
     expect(panelText(view, "Invitations")).toContain("Pending Space invitation");
   });
@@ -348,7 +348,7 @@ describe("Settings Members and Invitations", () => {
     await waitFor(() => expect(view.container.querySelector(".invite__link")).toBeTruthy());
 
     space.invitations = [];
-    record("neha.invitation.changed", {});
+    record("neha.space_invitation.changed", {});
     await waitFor(() => expect(view.container.querySelector(".invite__link")).toBeNull());
     await waitFor(() =>
       expect(view.container.textContent).not.toContain("Pending Space invitation"),

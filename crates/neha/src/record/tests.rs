@@ -212,7 +212,7 @@ fn message_and_run_events_are_presentation() {
         EventClass::Presentation
     );
     assert_eq!(
-        EventKind::InvitationChanged.class(),
+        EventKind::SpaceInvitationChanged.class(),
         EventClass::Presentation
     );
     assert_eq!(EventKind::ApprovalRequested.class(), EventClass::Authority);
@@ -620,6 +620,10 @@ fn a_record_written_before_the_automation_name_still_replays() {
     assert_eq!(
         "neha.standing_work.fired".parse::<EventKind>().unwrap(),
         EventKind::AutomationFired
+    );
+    assert_eq!(
+        "neha.invitation.changed".parse::<EventKind>().unwrap(),
+        EventKind::SpaceInvitationChanged
     );
     let queued: RunQueued = serde_json::from_value(serde_json::json!({
         "run": Id::new(),

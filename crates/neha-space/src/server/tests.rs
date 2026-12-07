@@ -621,7 +621,7 @@ async fn a_demotion_between_catch_up_pages_hides_later_invitation_changes() {
     let other = Id::new();
     let invitation = || {
         neha::record::EventDraft::new(
-            neha::record::EventKind::InvitationChanged,
+            neha::record::EventKind::SpaceInvitationChanged,
             neha::record::Author::User(user),
             serde_json::json!({}),
         )
@@ -670,7 +670,7 @@ async fn a_demotion_between_catch_up_pages_hides_later_invitation_changes() {
     while let Ok(neha::surface::ServerFrame::Snapshot { events, .. }) = frames.try_recv() {
         changes += events
             .iter()
-            .filter(|event| event.kind == neha::record::EventKind::InvitationChanged)
+            .filter(|event| event.kind == neha::record::EventKind::SpaceInvitationChanged)
             .count();
     }
     assert_eq!(

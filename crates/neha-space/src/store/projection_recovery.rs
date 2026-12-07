@@ -67,7 +67,7 @@ fn joined(user: Id, name: &str) -> EventDraft {
 
 fn invitation() -> EventDraft {
     EventDraft::new(
-        EventKind::InvitationChanged,
+        EventKind::SpaceInvitationChanged,
         Author::User(Id::new()),
         json!({}),
     )

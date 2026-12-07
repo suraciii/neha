@@ -3080,7 +3080,7 @@ mod tests {
 
     fn event() -> EventDraft {
         EventDraft::new(
-            EventKind::InvitationChanged,
+            EventKind::SpaceInvitationChanged,
             Author::User(Id::new()),
             json!({}),
         )

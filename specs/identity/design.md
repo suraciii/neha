@@ -159,7 +159,7 @@ A create or revoke records its redacted answer in the same Control Plane transac
 
 Each Space invitation expires seven days after creation, and a used or revoked Space invitation admits no one. An Admin revokes a pending one alone; the others stay.
 
-Every create and revoke also appends `neha.invitation.changed` to the Space Record, so an Admin's open clients read pending Space invitations again. The Event names no Space invitation and carries no secret.
+Every create and revoke also appends `neha.space_invitation.changed` to the Space Record, so an Admin's open clients read pending Space invitations again. The Event names no Space invitation and carries no secret.
 
 The Control Plane commits the Space invitation first and the Space appends its change Event after. A lost append changes no Space invitation, and the next successful change or start converges the view.
 

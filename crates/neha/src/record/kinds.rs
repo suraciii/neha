@@ -74,7 +74,7 @@ event_kinds! {
         UserTransferred => "neha.user.transferred",
         /// An Admin changed which invitation can admit a User. It carries no
         /// secret: authorized clients refresh the pending invitation from it.
-        InvitationChanged => "neha.invitation.changed",
+        SpaceInvitationChanged => "neha.space_invitation.changed",
         /// An Admin changed the Space's settings.
         SpaceUpdated => "neha.space.updated",
         /// An Admin changed the Space's Hosted Computer quotas.
@@ -298,6 +298,7 @@ impl EventKind {
             "neha.standing_work.fingerprint" => Some(Self::AutomationFingerprint),
             "neha.standing_work.auto_paused" => Some(Self::AutomationAutoPaused),
             "neha.standing_work.stopped" => Some(Self::AutomationStopped),
+            "neha.invitation.changed" => Some(Self::SpaceInvitationChanged),
             _ => None,
         }
     }

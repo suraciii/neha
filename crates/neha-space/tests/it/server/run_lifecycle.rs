@@ -26,7 +26,7 @@ async fn a_fatal_post_commit_append_stops_the_runtime_before_the_next_action() {
             Id::new(),
             "fatal:append".to_owned(),
             vec![EventDraft::new(
-                EventKind::InvitationChanged,
+                EventKind::SpaceInvitationChanged,
                 Author::User(Id::new()),
                 json!({}),
             )],
@@ -56,7 +56,7 @@ async fn a_fatal_post_commit_append_stops_the_runtime_before_the_next_action() {
             Id::new(),
             "after-fatal".to_owned(),
             vec![EventDraft::new(
-                EventKind::InvitationChanged,
+                EventKind::SpaceInvitationChanged,
                 Author::User(Id::new()),
                 json!({}),
             )],

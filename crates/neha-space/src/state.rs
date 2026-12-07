@@ -2247,7 +2247,7 @@ pub(crate) fn apply_event<S: StateAccess>(state: &mut S, event: &Event) -> Resul
             EventData::UserJoined(data) => users::apply_joined(state, event, data)?,
             EventData::UserRemoved(data) => users::apply_removed(state, event, data)?,
             EventData::UserUpdated(data) => users::apply_updated(state, event, data)?,
-            EventData::InvitationChanged(_) => users::apply_invitation_changed()?,
+            EventData::SpaceInvitationChanged(_) => users::apply_invitation_changed()?,
             EventData::SpaceUpdated(data) => users::apply_space_updated(state, event, data)?,
             EventData::SpaceQuotasUpdated(data) => {
                 users::apply_space_quotas_updated(state, event, data)?

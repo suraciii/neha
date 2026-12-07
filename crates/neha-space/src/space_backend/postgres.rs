@@ -1447,7 +1447,7 @@ mod tests {
                         json!({"to":fixture.owner}),
                     ),
                     EventDraft::new(
-                        EventKind::InvitationChanged,
+                        EventKind::SpaceInvitationChanged,
                         Author::User(fixture.owner),
                         json!({}),
                     ),

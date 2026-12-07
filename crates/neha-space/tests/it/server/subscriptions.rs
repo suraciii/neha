@@ -1722,7 +1722,7 @@ async fn a_full_live_queue_recovers_from_the_record_without_duplicates() {
     let drafts = (0..300)
         .map(|_| {
             EventDraft::new(
-                EventKind::InvitationChanged,
+                EventKind::SpaceInvitationChanged,
                 Author::User(account),
                 json!({}),
             )
@@ -1799,7 +1799,7 @@ async fn a_full_live_queue_recovers_from_the_record_without_duplicates() {
     let drafts = (0..2001)
         .map(|_| {
             EventDraft::new(
-                EventKind::InvitationChanged,
+                EventKind::SpaceInvitationChanged,
                 Author::User(account),
                 json!({}),
             )
@@ -1850,7 +1850,7 @@ async fn a_full_live_queue_recovers_from_the_record_without_duplicates() {
             Id::new(),
             "after-expiry",
             vec![EventDraft::new(
-                EventKind::InvitationChanged,
+                EventKind::SpaceInvitationChanged,
                 Author::User(account),
                 json!({}),
             )],
@@ -1997,7 +1997,7 @@ async fn recovery_revoke_is_fail_closed(overflow: bool) {
     let drafts = (0..if overflow { 300 } else { 2 })
         .map(|_| {
             EventDraft::new(
-                EventKind::InvitationChanged,
+                EventKind::SpaceInvitationChanged,
                 Author::User(account),
                 json!({}),
             )

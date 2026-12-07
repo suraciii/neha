@@ -260,7 +260,7 @@ pub enum InvitationCreated {
         secret: String,
         /// The answer the command records, without the secret.
         answer: Value,
-        /// The command the matching `neha.invitation.changed` event takes.
+        /// The command the matching `neha.space_invitation.changed` event takes.
         notice: Id,
     },
     /// The answer this command recorded when it ran before.
@@ -279,7 +279,7 @@ pub enum InvitationRevoked {
     Revoked {
         /// The answer the command recorded.
         answer: Value,
-        /// The command the matching `neha.invitation.changed` event takes.
+        /// The command the matching `neha.space_invitation.changed` event takes.
         notice: Id,
     },
     /// The answer this command recorded when it ran before.

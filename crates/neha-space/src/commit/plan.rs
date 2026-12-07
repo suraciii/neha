@@ -376,7 +376,7 @@ mod tests {
         let wakeup = WakeupState::from_state(&base).unwrap();
         let user = Id::new();
         let invitation = event(
-            EventKind::InvitationChanged,
+            EventKind::SpaceInvitationChanged,
             Author::User(user),
             2,
             serde_json::json!({}),

@@ -1994,7 +1994,7 @@ async fn flush_invitation_notices(
                 event_command,
                 format!("invitation-notice:{command}"),
                 vec![EventDraft::new(
-                    EventKind::InvitationChanged,
+                    EventKind::SpaceInvitationChanged,
                     Author::User(author),
                     serde_json::json!({}),
                 )],

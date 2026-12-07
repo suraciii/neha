@@ -162,8 +162,8 @@ pub(crate) async fn finish_quiet_run(
             )
         }
         _ => {
-            let local =
-                local.ok_or_else(|| ApiError::internal("this Space has no local sandbox root"))?;
+            let local = local
+                .ok_or_else(|| ApiError::internal("this Space has no local Computer runtime"))?;
             let workspace = runtime
                 .lock()
                 .ok()
@@ -727,8 +727,9 @@ pub(super) async fn finish_run_with(
             // its own Bot's directory inside that tree.
             let Some(local) = local else {
                 let outcome = RunOutcome::Reply {
-                    text: "I could not start my Computer: this Space has no local sandbox root."
-                        .to_owned(),
+                    text:
+                        "I could not start my Computer: this Space has no local Computer runtime."
+                            .to_owned(),
                     usage: neha::usage::Usage::default(),
                     succeeded: false,
                 };

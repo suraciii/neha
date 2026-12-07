@@ -316,7 +316,7 @@ pub(crate) fn candidate_accounts(event: &Event, state: &State) -> Option<HashSet
         | EventKind::BotDeleted
         | EventKind::BotAccessChanged
         | EventKind::PluginRemoved => return None,
-        EventKind::InvitationChanged
+        EventKind::SpaceInvitationChanged
         | EventKind::PluginInstalled
         | EventKind::PluginUpdated
         | EventKind::PluginEnabled

@@ -2199,7 +2199,7 @@ fn invitation_change_is_admin(
     event: &neha::record::Event,
     view: &Visibility,
 ) -> Option<bool> {
-    (event.kind == EventKind::InvitationChanged).then_some(view.administers)
+    (event.kind == EventKind::SpaceInvitationChanged).then_some(view.administers)
 }
 
 /// So does a package's installation, update, enablement, and report: their
@@ -2379,7 +2379,7 @@ fn kind_default_visibility(
         | EventKind::ProviderRemoved => true,
         // The pending invitation belongs to the Space Owner and the Admins, so
         // only they learn that another Admin changed it.
-        EventKind::InvitationChanged => administers,
+        EventKind::SpaceInvitationChanged => administers,
         // A Space server is every member's; a personal one is its owner's.
         EventKind::McpServerAdded => {
             event.data.get("scope").and_then(Value::as_str) == Some("space")
@@ -3170,7 +3170,7 @@ mod tests {
             EventKind::UserRemoved,
             EventKind::UserUpdated,
             EventKind::UserTransferred,
-            EventKind::InvitationChanged,
+            EventKind::SpaceInvitationChanged,
             EventKind::SpaceUpdated,
             EventKind::SpaceQuotasUpdated,
             EventKind::ProviderAdded,
@@ -3773,7 +3773,7 @@ mod tests {
                 json!({"bot": bot, "groups": [group]}),
             ),
             (
-                EventKind::InvitationChanged,
+                EventKind::SpaceInvitationChanged,
                 Author::User(fixture.owner),
                 json!({}),
             ),
@@ -4201,7 +4201,7 @@ mod tests {
         let drafts = (0..300)
             .map(|_| {
                 EventDraft::new(
-                    EventKind::InvitationChanged,
+                    EventKind::SpaceInvitationChanged,
                     Author::User(account.id),
                     json!({}),
                 )
@@ -4322,7 +4322,7 @@ mod tests {
         let drafts = (0..320)
             .map(|_| {
                 EventDraft::new(
-                    EventKind::InvitationChanged,
+                    EventKind::SpaceInvitationChanged,
                     Author::User(account.id),
                     json!({}),
                 )
@@ -4352,7 +4352,7 @@ mod tests {
                 Id::new(),
                 "overflow:during-recovery".to_owned(),
                 vec![EventDraft::new(
-                    EventKind::InvitationChanged,
+                    EventKind::SpaceInvitationChanged,
                     Author::User(account.id),
                     json!({}),
                 )],
@@ -4366,7 +4366,7 @@ mod tests {
                 Id::new(),
                 "overflow:during-recovery".to_owned(),
                 vec![EventDraft::new(
-                    EventKind::InvitationChanged,
+                    EventKind::SpaceInvitationChanged,
                     Author::User(account.id),
                     json!({}),
                 )],

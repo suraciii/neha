@@ -123,7 +123,7 @@ async fn finish_invitation_notice(
         event_command,
         format!("invitation-notice:{command_id}"),
         vec![EventDraft::new(
-            EventKind::InvitationChanged,
+            EventKind::SpaceInvitationChanged,
             Author::User(account.id),
             json!({}),
         )],

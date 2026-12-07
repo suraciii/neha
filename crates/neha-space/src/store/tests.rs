@@ -43,7 +43,7 @@ fn draft(kind: EventKind) -> EventDraft {
             Author::User(user),
             serde_json::json!({"to": Id::new()}),
         ),
-        EventKind::InvitationChanged => {
+        EventKind::SpaceInvitationChanged => {
             EventDraft::new(kind, Author::User(user), serde_json::json!({}))
         }
         EventKind::SubagentAnswered => EventDraft::new(

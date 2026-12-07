@@ -1293,7 +1293,7 @@ async fn a_crashed_invitation_notification_is_replayed_on_restart() {
             break;
         }
         for event in &page.events {
-            if event.kind == EventKind::InvitationChanged {
+            if event.kind == EventKind::SpaceInvitationChanged {
                 seen = true;
                 assert_eq!(event.command, Some(notice));
             }
@@ -1361,7 +1361,7 @@ async fn a_crashed_invitation_notification_is_replayed_on_restart() {
         changes += page
             .events
             .iter()
-            .filter(|event| event.kind == EventKind::InvitationChanged)
+            .filter(|event| event.kind == EventKind::SpaceInvitationChanged)
             .count();
         cursor = page.next;
     }
@@ -1406,12 +1406,12 @@ async fn an_invitation_change_notifies_only_administrators() {
 
     let _ = make_invite(&mut actor).await;
     assert!(
-        wait_for_kind(&mut observer, EventKind::InvitationChanged).await,
+        wait_for_kind(&mut observer, EventKind::SpaceInvitationChanged).await,
         "the Admin's client learns the invitation changed"
     );
     let member_saw = tokio::time::timeout(
         std::time::Duration::from_millis(500),
-        wait_for_kind(&mut member, EventKind::InvitationChanged),
+        wait_for_kind(&mut member, EventKind::SpaceInvitationChanged),
     )
     .await;
     assert!(
@@ -1475,7 +1475,7 @@ async fn a_demoted_admin_receives_no_invitation_history() {
             assert!(
                 events
                     .iter()
-                    .all(|event| event.kind != EventKind::InvitationChanged),
+                    .all(|event| event.kind != EventKind::SpaceInvitationChanged),
                 "a demoted Admin reads no invitation history"
             );
             break;

@@ -1679,7 +1679,13 @@ mod tests {
             .insert(recovered, "snapshot-marker".to_owned());
         let user = Id::new();
         let mut drafts = (0..4_999)
-            .map(|_| EventDraft::new(EventKind::InvitationChanged, Author::User(user), json!({})))
+            .map(|_| {
+                EventDraft::new(
+                    EventKind::SpaceInvitationChanged,
+                    Author::User(user),
+                    json!({}),
+                )
+            })
             .collect::<Vec<_>>();
         drafts.push(joined(user, "Ada"));
         projected

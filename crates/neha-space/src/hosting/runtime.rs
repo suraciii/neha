@@ -1986,7 +1986,7 @@ mod tests {
     #[cfg(all(feature = "postgres", feature = "test-support"))]
     fn invitation_event() -> neha::record::EventDraft {
         neha::record::EventDraft::new(
-            neha::record::EventKind::InvitationChanged,
+            neha::record::EventKind::SpaceInvitationChanged,
             neha::record::Author::User(Id::new()),
             serde_json::json!({}),
         )

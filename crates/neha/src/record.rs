@@ -148,7 +148,7 @@ impl EventKind {
             }
             // A summary decides nothing about access or work: a reader that
             // does not know it reads the original Messages and reads on.
-            Self::ChatCompacted | Self::InvitationChanged => EventClass::Presentation,
+            Self::ChatCompacted | Self::SpaceInvitationChanged => EventClass::Presentation,
             // A plan decides nothing about access or work either: a reader
             // that does not know it shows no progress and reads on.
             // The install's report only states what the page shows, so a
@@ -353,7 +353,7 @@ pub enum EventData {
     /// The Owner transferred the Space.
     UserTransferred(UserTransferred),
     /// An Admin changed the pending invitation.
-    InvitationChanged(InvitationChanged),
+    SpaceInvitationChanged(SpaceInvitationChanged),
     /// An Admin changed the Space's settings.
     SpaceUpdated(SpaceUpdated),
     /// An Admin changed the Space's Hosted Computer quotas.
@@ -616,7 +616,7 @@ impl EventKind {
                 EventData::UserUpdated(data)
             }
             Self::UserTransferred => EventData::UserTransferred(decode(data)?),
-            Self::InvitationChanged => EventData::InvitationChanged(decode(data)?),
+            Self::SpaceInvitationChanged => EventData::SpaceInvitationChanged(decode(data)?),
             Self::SpaceUpdated => EventData::SpaceUpdated(decode(data)?),
             Self::SpaceQuotasUpdated => EventData::SpaceQuotasUpdated(decode(data)?),
             Self::ProviderAdded => EventData::ProviderAdded(decode(data)?),
@@ -898,7 +898,7 @@ impl EventKind {
             | Self::UserRemoved
             | Self::UserUpdated
             | Self::UserTransferred
-            | Self::InvitationChanged
+            | Self::SpaceInvitationChanged
             | Self::SpaceUpdated
             | Self::SpaceQuotasUpdated
             | Self::ProviderAdded
@@ -1251,14 +1251,14 @@ pub struct UserTransferred {
     pub to: Id,
 }
 
-/// The data of `neha.invitation.changed`.
+/// The data of `neha.space_invitation.changed`.
 ///
 /// The event says the pending invitation moved; the invitation itself stays
 /// out of the record, so no secret or digest reaches an event.
 #[derive(Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
-pub struct InvitationChanged {}
+pub struct SpaceInvitationChanged {}
 
 /// The data of `neha.space.updated`.
 #[derive(Clone, Debug, PartialEq, Deserialize, TS)]
