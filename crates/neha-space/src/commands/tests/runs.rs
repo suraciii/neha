@@ -3607,6 +3607,7 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
             run,
             acting: owner,
             skills: String::new(),
+            runtime: space.runtime.clone(),
         },
     };
     let model = super::super::ModelClient::new().unwrap();

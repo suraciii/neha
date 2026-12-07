@@ -23,8 +23,8 @@ use crate::state::{BotUsage, BotView, State, primary_bot_offer_command};
 use crate::store::Store;
 
 use super::computers::{
-    bots_on, ensure_space_computer, fresh_hosted, local_computer, viewed_computer,
-    viewed_computer_for,
+    bots_on, discard_hosted_workspace, ensure_space_computer, fresh_hosted, hosted_workspace,
+    local_computer, viewed_computer, viewed_computer_for,
 };
 use super::{
     CommandContext, Outcome, append, append_confirming, check_model_capability,
@@ -235,7 +235,7 @@ pub(super) async fn bot_create(
             })?;
             (
                 view.id,
-                viewed_computer(&view, context.links, context.worker),
+                viewed_computer(&view, context.runtime, context.links, context.worker),
                 None,
                 None,
             )
@@ -245,7 +245,7 @@ pub(super) async fn bot_create(
             let workspace = local_workspace_rollback(context, true, &view.workspace);
             (
                 view.id,
-                viewed_computer(&view, context.links, context.worker),
+                viewed_computer(&view, context.runtime, context.links, context.worker),
                 Some(draft),
                 workspace,
             )
@@ -256,7 +256,7 @@ pub(super) async fn bot_create(
                     .state
                     .lock()
                     .map_err(|_| ApiError::internal("state lock"))?;
-                let view = state
+                let mut view = state
                     .computers
                     .get(&computer)
                     .cloned()
@@ -269,11 +269,16 @@ pub(super) async fn bot_create(
                         "that Computer is exclusive and already has a Bot; make it shared first",
                     ));
                 }
+                if view.kind == "hosted" {
+                    view.workspace = hosted_workspace(context, computer)?
+                        .to_string_lossy()
+                        .into_owned();
+                }
                 view
             };
             (
                 computer,
-                viewed_computer(&view, context.links, context.worker),
+                viewed_computer(&view, context.runtime, context.links, context.worker),
                 None,
                 None,
             )
@@ -283,12 +288,13 @@ pub(super) async fn bot_create(
             let workspace = local_workspace_rollback(context, draft.is_some(), &view.workspace);
             (
                 view.id,
-                viewed_computer(&view, context.links, context.worker),
+                viewed_computer(&view, context.runtime, context.links, context.worker),
                 draft,
                 workspace,
             )
         }
     };
+    let computer_created = created_computer.is_some();
     let mut drafts = Vec::new();
     if let Some(draft) = created_computer {
         drafts.push(draft);
@@ -344,6 +350,9 @@ pub(super) async fn bot_create(
     {
         Ok(appended) => appended,
         Err(error) => {
+            if computer_created {
+                discard_hosted_workspace(context, computer);
+            }
             if let Some(workspace) = &created_workspace {
                 let _ = std::fs::remove_dir_all(workspace);
             }
@@ -351,6 +360,9 @@ pub(super) async fn bot_create(
         }
     };
     if appended.existing {
+        if computer_created {
+            discard_hosted_workspace(context, computer);
+        }
         if let Some(workspace) = &created_workspace {
             let _ = std::fs::remove_dir_all(workspace);
         }
@@ -358,7 +370,6 @@ pub(super) async fn bot_create(
             .await?
             .ok_or_else(|| ApiError::internal("the recorded Bot create vanished"));
     }
-
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
         result,
@@ -417,6 +428,7 @@ pub async fn ensure_primary_bot(
     let name = "Neha".to_owned();
     let picture = random_bot_picture();
     let (computer, created_computer) = ensure_space_computer(context, account)?;
+    let computer_created = created_computer.is_some();
     let workspace =
         local_workspace_rollback(context, created_computer.is_some(), &computer.workspace);
     let mut drafts = Vec::new();
@@ -455,7 +467,7 @@ pub async fn ensure_primary_bot(
             "picture": picture,
             "usage": crate::state::BotUsage::default(),
         },
-        "computer": viewed_computer(&computer, context.links, context.worker),
+        "computer": viewed_computer(&computer, context.runtime, context.links, context.worker),
         "chat": {"id": chat, "owner": account.id, "bot": bot},
         "primary_bot": bot,
         "user": account.id,
@@ -475,6 +487,9 @@ pub async fn ensure_primary_bot(
     {
         Ok(appended) => appended,
         Err(error) => {
+            if computer_created {
+                discard_hosted_workspace(context, computer.id);
+            }
             if let Some(workspace) = &workspace {
                 let _ = std::fs::remove_dir_all(workspace);
             }
@@ -482,6 +497,9 @@ pub async fn ensure_primary_bot(
         }
     };
     if appended.existing {
+        if computer_created {
+            discard_hosted_workspace(context, computer.id);
+        }
         // The offer already happened. The trigger before the append cannot see
         // that when the recorded command is older than the projection's Bot,
         // so the cleanup above covers the Workspace this attempt made.
@@ -490,7 +508,6 @@ pub async fn ensure_primary_bot(
         }
         return Ok(None);
     }
-
     Ok(Some(Outcome {
         committed: appended.events.last().map(|event| event.seq),
         result,
@@ -673,8 +690,8 @@ pub(super) async fn bot_move(
     moved.computer = computer;
     let result = json!({
         "bot": moved,
-        "from": viewed_computer(&from_view, context.links, context.worker),
-        "to": viewed_computer(&to_view, context.links, context.worker),
+        "from": viewed_computer(&from_view, context.runtime, context.links, context.worker),
+        "to": viewed_computer(&to_view, context.runtime, context.links, context.worker),
     });
     let draft = EventDraft::new(
         EventKind::BotMoved,
@@ -1704,6 +1721,7 @@ pub(super) fn bot_show(
             )?,
             "computer": viewed_computer_for(
                 computer,
+                context.runtime,
                 context.links,
                 context.worker,
                 bot.owner,
@@ -1712,4 +1730,296 @@ pub(super) fn bot_show(
             "chat": chat,
         }))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::fixtures::TestSpace;
+    use super::*;
+    use serde_json::json;
+
+    async fn primary_space(
+        existing_computer: bool,
+    ) -> (
+        TestSpace,
+        Account,
+        Option<Id>,
+        std::path::PathBuf,
+        std::path::PathBuf,
+    ) {
+        let space = TestSpace::open().await;
+        let owner = Id::new();
+        let computer = Id::new();
+        let model = Id::new();
+        let legacy = space.home.root().join("legacy-workspace");
+        let mut drafts = vec![EventDraft::new(
+            EventKind::UserJoined,
+            Author::User(owner),
+            json!({"display_name": "Ada", "is_admin": true}),
+        )];
+        if existing_computer {
+            drafts.push(EventDraft::new(
+                EventKind::ComputerCreated,
+                Author::User(owner),
+                json!({
+                    "computer": computer,
+                    "owner": owner,
+                    "kind": "hosted",
+                    "workspace": legacy,
+                    "name": "Space Computer",
+                    "sharing": "shared",
+                    "space": true,
+                }),
+            ));
+        }
+        drafts.push(EventDraft::new(
+            EventKind::ProviderAdded,
+            Author::User(owner),
+            json!({
+                "provider": Id::new(),
+                "protocol": "chat_completions",
+                "base_url": "http://127.0.0.1:9/v1",
+                "models": [{
+                    "id": model,
+                    "name": "model",
+                    "context_limit": 1000,
+                    "max_output": 100,
+                    "reads_images": false,
+                    "thinks": false,
+                    "thinking_levels": [],
+                }],
+                "default_model": model,
+            }),
+        ));
+        space
+            .record(Id::new(), "primary-setup", drafts, json!({}))
+            .await;
+        if existing_computer {
+            std::fs::create_dir_all(&legacy).unwrap();
+            let derived = space.local.workspace_dir(computer);
+            std::fs::create_dir_all(&derived).unwrap();
+            space
+                .runtime
+                .lock()
+                .unwrap()
+                .insert_hosted_workspace(computer, derived.clone());
+        }
+        let account = Account {
+            id: owner,
+            display_name: "Ada".to_owned(),
+            is_admin: true,
+            role: neha::role::Role::Owner,
+        };
+        let derived = space.local.workspace_dir(computer);
+        (
+            space,
+            account,
+            existing_computer.then_some(computer),
+            derived,
+            legacy,
+        )
+    }
+
+    async fn assert_reset_and_delete_use_runtime_root(
+        space: &TestSpace,
+        account: &Account,
+        computer: Id,
+        bot: Id,
+        derived: &std::path::Path,
+        legacy: &std::path::Path,
+    ) {
+        let context = space.context();
+        std::fs::write(derived.join("reset-me"), "derived").unwrap();
+        std::fs::write(legacy.join("keep-me"), "legacy").unwrap();
+        super::super::computers::computer_reset(
+            &context,
+            account,
+            Id::new(),
+            "reset".to_owned(),
+            computer,
+        )
+        .await
+        .unwrap();
+        assert!(!derived.join("reset-me").exists());
+        assert!(legacy.join("keep-me").exists());
+
+        bot_delete(&context, account, Id::new(), "delete-bot".to_owned(), bot)
+            .await
+            .unwrap();
+        std::fs::write(derived.join("delete-me"), "derived").unwrap();
+        std::fs::write(legacy.join("keep-me-too"), "legacy").unwrap();
+        super::super::computers::computer_delete_for_member_leave(
+            &context,
+            account,
+            Id::new(),
+            "delete-computer".to_owned(),
+            computer,
+        )
+        .await
+        .unwrap();
+        assert!(!derived.exists());
+        assert!(legacy.join("keep-me-too").exists());
+        assert!(
+            space
+                .runtime
+                .lock()
+                .unwrap()
+                .hosted_workspace(computer)
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn primary_offer_keeps_the_runtime_root_of_an_existing_legacy_computer() {
+        let (space, account, computer, derived, legacy) = primary_space(true).await;
+        let computer = computer.expect("the existing Space Computer");
+        let context = space.context();
+        let outcome = ensure_primary_bot(&context, &account)
+            .await
+            .unwrap()
+            .expect("the Owner receives the primary Bot");
+
+        assert_eq!(
+            outcome.result["computer"]["workspace"],
+            derived.to_string_lossy().as_ref()
+        );
+        assert_eq!(
+            space.runtime.lock().unwrap().hosted_workspace(computer),
+            Some(&derived)
+        );
+        assert_eq!(
+            space.state.lock().unwrap().computers[&computer].workspace,
+            legacy.to_string_lossy(),
+            "Hot keeps the N-1 record value"
+        );
+        assert_eq!(
+            viewed_computer(
+                &space.state.lock().unwrap().computers[&computer],
+                &space.runtime,
+                &space.links,
+                None,
+            )
+            .workspace,
+            derived.to_string_lossy()
+        );
+
+        let bot: Id = serde_json::from_value(outcome.result["bot"]["id"].clone()).unwrap();
+        assert_reset_and_delete_use_runtime_root(
+            &space, &account, computer, bot, &derived, &legacy,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn primary_offer_fills_the_runtime_root_for_a_new_computer() {
+        let (space, account, computer, _, _) = primary_space(false).await;
+        assert!(computer.is_none());
+        let context = space.context();
+        let outcome = ensure_primary_bot(&context, &account)
+            .await
+            .unwrap()
+            .expect("the Owner receives the primary Bot");
+        let computer: Id =
+            serde_json::from_value(outcome.result["computer"]["id"].clone()).unwrap();
+        let derived = space.local.workspace_dir(computer);
+
+        assert_eq!(
+            space.runtime.lock().unwrap().hosted_workspace(computer),
+            Some(&derived)
+        );
+        assert_eq!(
+            outcome.result["computer"]["workspace"],
+            derived.to_string_lossy().as_ref()
+        );
+        assert_eq!(
+            space.state.lock().unwrap().computers[&computer].workspace,
+            derived.to_string_lossy()
+        );
+    }
+
+    #[tokio::test]
+    async fn bot_create_heals_a_missing_runtime_root_for_an_existing_legacy_computer() {
+        let (space, account, computer, derived, legacy) = primary_space(true).await;
+        let computer = computer.expect("the existing Space Computer");
+        space
+            .runtime
+            .lock()
+            .unwrap()
+            .remove_hosted_workspace(computer);
+        let context = space.context();
+        let outcome = bot_create(
+            &context,
+            &account,
+            Id::new(),
+            "create-bot".to_owned(),
+            neha::surface::BotCreate {
+                name: "Scout".to_owned(),
+                computer: Some(neha::surface::BotComputer::Id(computer)),
+                thinking: None,
+                model: None,
+                picture: None,
+                instructions: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            outcome.result["computer"]["workspace"],
+            derived.to_string_lossy().as_ref()
+        );
+        assert_eq!(
+            space.runtime.lock().unwrap().hosted_workspace(computer),
+            Some(&derived)
+        );
+        assert_eq!(
+            space.state.lock().unwrap().computers[&computer].workspace,
+            legacy.to_string_lossy()
+        );
+        let bot: Id = serde_json::from_value(outcome.result["bot"]["id"].clone()).unwrap();
+        assert_reset_and_delete_use_runtime_root(
+            &space, &account, computer, bot, &derived, &legacy,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_failed_bot_create_rolls_back_its_new_computer_runtime_workspace() {
+        let (space, account, _, _, _) = primary_space(false).await;
+        space.store.refuse_next_append_matching_for_test("");
+
+        let result = bot_create(
+            &space.context(),
+            &account,
+            Id::new(),
+            "create-bot".to_owned(),
+            neha::surface::BotCreate {
+                name: "Scout".to_owned(),
+                computer: Some(neha::surface::BotComputer::Hosted),
+                thinking: None,
+                model: None,
+                picture: None,
+                instructions: None,
+            },
+        )
+        .await;
+
+        assert!(result.is_err());
+        assert!(space.runtime.lock().unwrap().hosted_workspaces.is_empty());
+        assert!(space.state.lock().unwrap().computers.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_failed_primary_offer_rolls_back_its_new_computer_runtime_workspace() {
+        let (space, account, _, _, _) = primary_space(false).await;
+        space
+            .store
+            .refuse_next_append_matching_for_test("primary_bot_init:");
+
+        let result = ensure_primary_bot(&space.context(), &account).await;
+
+        assert!(result.is_err());
+        assert!(space.runtime.lock().unwrap().hosted_workspaces.is_empty());
+        assert!(space.state.lock().unwrap().computers.is_empty());
+    }
 }

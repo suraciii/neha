@@ -295,7 +295,13 @@ fn list_bots(state: &State, plane: &CommandPlane, acting: Id) -> Vec<Value> {
         .map(|bot| {
             let computer = state.computers.get(&bot.computer);
             let online = computer.is_some_and(|computer| {
-                viewed_computer(computer, &plane.links, plane.worker_runtime.as_deref()).online
+                viewed_computer(
+                    computer,
+                    &plane.runtime,
+                    &plane.links,
+                    plane.worker_runtime.as_deref(),
+                )
+                .online
             });
             let status = state
                 .runs
@@ -354,6 +360,7 @@ fn list_computers(state: &State, plane: &CommandPlane, acting: Id) -> Vec<Value>
         .map(|computer| {
             serde_json::to_value(viewed_computer(
                 computer,
+                &plane.runtime,
                 &plane.links,
                 plane.worker_runtime.as_deref(),
             ))

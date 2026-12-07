@@ -388,10 +388,12 @@ impl PromptPartsSystem for PromptParts {
         // and only the first request after the resume reads it. A run that
         // waits for an approval in between keeps it for the request that
         // follows the approval.
-        let note = state
-            .lock()
-            .ok()
-            .and_then(|mut state| state.take_resume_note(self.run));
+        let note = state.lock().ok().and_then(|state| {
+            self.runtime
+                .lock()
+                .ok()
+                .and_then(|mut runtime| runtime.take_resume_note(&state, self.run))
+        });
         if let Some(note) = note {
             prompt.push_str("\n\n");
             prompt.push_str(&note);

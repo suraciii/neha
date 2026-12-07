@@ -39,7 +39,7 @@ use crate::identity::Account;
 use crate::run::admission::{self, NewRun};
 use crate::runs::RunQueue;
 use crate::server::ApiError;
-use crate::state::{QuestionView, RunStatus, RunView, State};
+use crate::state::{QuestionView, RunStatus, RunView, SharedRuntime, State};
 use crate::store::{CommandRecord, ProjectedStore};
 
 /// Sends one User Message to its Chat or Group and starts the Runs it names.
@@ -759,6 +759,7 @@ fn pending_question_candidates(
 pub(crate) struct HandoffDeps<'a> {
     pub(crate) store: &'a ProjectedStore,
     pub(crate) state: &'a Mutex<State>,
+    pub(crate) runtime: &'a SharedRuntime,
     pub(crate) groups: &'a GroupLocks,
     pub(crate) runs: &'a RunQueue,
 }
@@ -782,6 +783,7 @@ pub(crate) async fn bot_handoff_message(
     let HandoffDeps {
         store,
         state,
+        runtime,
         groups,
         runs,
     } = deps;
@@ -816,10 +818,7 @@ pub(crate) async fn bot_handoff_message(
         outcome.queued = vec![to];
         return Ok(outcome);
     }
-    {
-        let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
-        ensure_bot_token_live(&state, token)?;
-    }
+    ensure_bot_token_live(state, runtime, token)?;
     let mut plan = LockPlan::new();
     plan.lock_group(groups, chat).await;
     plan.admit(runs, to).await;
@@ -827,10 +826,7 @@ pub(crate) async fn bot_handoff_message(
     for bot in &bots {
         plan.gate(runs, *bot).await;
     }
-    {
-        let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
-        ensure_bot_token_live(&state, token)?;
-    }
+    ensure_bot_token_live(state, runtime, token)?;
     if let Some(record) = existing(store, command, &fingerprint).await? {
         plan.release();
         let mut outcome = existing_outcome(store, command, record).await?;

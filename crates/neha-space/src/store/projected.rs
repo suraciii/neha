@@ -31,6 +31,8 @@ struct CommitPublisher {
     fanout: Arc<FanoutRouter>,
 }
 
+type CommitObserver = Arc<dyn Fn(&[Event]) + Send + Sync>;
+
 struct ProjectionCache {
     seq: Seq,
     wakeup: WakeupState,
@@ -44,6 +46,7 @@ struct ProjectedStoreInner {
     state: Arc<Mutex<State>>,
     cache: Arc<Mutex<ProjectionCache>>,
     publisher: RwLock<Option<CommitPublisher>>,
+    commit_observers: Mutex<Vec<CommitObserver>>,
     fatal_handlers: Mutex<Vec<Arc<dyn Fn() + Send + Sync>>>,
     in_flight: Mutex<Vec<JoinHandle<()>>>,
     published_seq: Mutex<Seq>,
@@ -109,6 +112,7 @@ impl ProjectedStore {
                 })),
                 state: Arc::new(Mutex::new(state)),
                 publisher: RwLock::new(None),
+                commit_observers: Mutex::new(Vec::new()),
                 fatal_handlers: Mutex::new(Vec::new()),
                 in_flight: Mutex::new(Vec::new()),
                 published_seq: Mutex::new(seq),
@@ -155,6 +159,15 @@ impl ProjectedStore {
     ) {
         let mut publisher = self.inner.publisher.write().expect("projection publisher");
         *publisher = Some(CommitPublisher { internal, fanout });
+    }
+
+    /// Adds a best-effort process-local observer for newly committed events.
+    pub(crate) fn add_commit_observer(&self, observer: CommitObserver) {
+        self.inner
+            .commit_observers
+            .lock()
+            .expect("commit observers")
+            .push(observer);
     }
 
     /// Installs the synchronous fatal-close hook for this Space.
@@ -415,6 +428,14 @@ impl ProjectedStoreInner {
                 return Err(error);
             }
         };
+        let observers = self
+            .commit_observers
+            .lock()
+            .expect("commit observers")
+            .clone();
+        for observer in observers {
+            observer(&result.events);
+        }
         #[cfg(any(test, feature = "test-support"))]
         if self.fail_after_apply.swap(false, Ordering::SeqCst) {
             self.fail_fatal("injected post-COMMIT projection failure");

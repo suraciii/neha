@@ -33,6 +33,7 @@ use crate::proxy::ProxyConfig;
 use crate::runs::{RecoveryPlan, RunDeps, RunQueue, known_usage};
 use crate::secrets::Secrets;
 use crate::state::RunStatus;
+use crate::state::SharedRuntime;
 use crate::store::{AppendRequest, ProjectedStore, Store, StoreError};
 use crate::ticket::{self, PairLimiter};
 
@@ -66,25 +67,26 @@ static FAIL_NEXT_OPEN: std::sync::LazyLock<Mutex<std::collections::HashSet<Id>>>
 /// the Supervisor, including Workspaces left by an older process-local deployment.
 pub(super) fn migrate_legacy_hosted_workspaces(
     home: &Home,
-    state: &mut SpaceState,
+    state: &SpaceState,
     worker_backed: bool,
     space_id: Option<&str>,
-) -> Result<(), ServerError> {
-    for computer in state.computers.values_mut() {
-        if computer.kind != "hosted" {
-            continue;
-        }
-        computer.workspace = if worker_backed {
-            crate::workers::workspace_path(space_id, computer.id)
-        } else {
-            home.workspace_dir(computer.id)
-                .to_string_lossy()
-                .into_owned()
-        };
-    }
+) -> Result<HashMap<Id, PathBuf>, ServerError> {
+    let workspaces = state
+        .computers
+        .values()
+        .filter(|computer| computer.kind == "hosted")
+        .map(|computer| {
+            let workspace = if worker_backed {
+                PathBuf::from(crate::workers::workspace_path(space_id, computer.id))
+            } else {
+                home.workspace_dir(computer.id)
+            };
+            (computer.id, workspace)
+        })
+        .collect();
 
     if worker_backed {
-        return Ok(());
+        return Ok(workspaces);
     }
 
     let home_root = std::fs::canonicalize(home.root())?;
@@ -94,7 +96,7 @@ pub(super) fn migrate_legacy_hosted_workspaces(
     // A symlink anywhere on the path would make that name resolve elsewhere,
     // so every existing level must be a real directory under the home.
     if !is_real_directory(&legacy_root) || !is_real_directory(&workspaces_root) {
-        return Ok(());
+        return Ok(workspaces);
     }
     let computers: Vec<Id> = state
         .computers
@@ -149,7 +151,7 @@ pub(super) fn migrate_legacy_hosted_workspaces(
         let _ = std::fs::remove_dir(&legacy_root);
     }
 
-    Ok(())
+    Ok(workspaces)
 }
 
 /// Returns whether `path` is a directory and not a symlink.
@@ -210,6 +212,7 @@ fn authority_of(value: &str) -> Option<String> {
 async fn replay_record(
     home: &Home,
     store: &ProjectedStore,
+    runtime: &SharedRuntime,
     identity: &Identity,
     delegated: bool,
     worker_backed: bool,
@@ -230,10 +233,18 @@ async fn replay_record(
     reconcile_identity(identity, &recorded).await?;
     {
         let shared = store.shared_state();
-        let mut state = shared.lock().map_err(|_| {
+        let state = shared.lock().map_err(|_| {
             ServerError::Store(StoreError::Corrupt("the Space state is locked".to_owned()))
         })?;
-        migrate_legacy_hosted_workspaces(home, &mut state, worker_backed, space_id)?;
+        let workspaces = migrate_legacy_hosted_workspaces(home, &state, worker_backed, space_id)?;
+        runtime
+            .lock()
+            .map_err(|_| {
+                ServerError::Store(StoreError::Corrupt(
+                    "the runtime state is locked".to_owned(),
+                ))
+            })?
+            .hosted_workspaces = workspaces;
     }
     flush_invitation_notices(store, identity).await?;
     let invite = if delegated || identity.has_accounts().await? {
@@ -373,8 +384,8 @@ impl SpaceServer {
             .public_url
             .clone()
             .unwrap_or_else(|| format!("http://{authority}"));
-        if let Ok(mut state) = server.state.lock() {
-            state.url = Some(state_url);
+        if let Ok(mut runtime) = server.runtime.lock() {
+            runtime.url = Some(state_url);
         }
         *server
             .browser_authority
@@ -684,6 +695,15 @@ impl SpaceServer {
                 home_lock.clone() as Arc<dyn crate::ownership::OwnershipGuard>,
             )
         };
+        let runtime = SharedRuntime::default();
+        store.add_commit_observer({
+            let runtime = Arc::clone(&runtime);
+            Arc::new(move |events| {
+                if let Ok(mut runtime) = runtime.lock() {
+                    runtime.observe_events(events);
+                }
+            })
+        });
         let closed = Arc::new(AtomicBool::new(false));
         let (stopping, _) = broadcast::channel(1);
         let runs = Arc::new(RunQueue::new());
@@ -721,6 +741,7 @@ impl SpaceServer {
         let invite = replay_record(
             &home,
             &store,
+            &runtime,
             &identity,
             delegated,
             worker_backed,
@@ -767,6 +788,7 @@ impl SpaceServer {
                 blobs: Arc::new(blobs),
                 authenticators,
                 state: Arc::clone(&state),
+                runtime: Arc::clone(&runtime),
                 secrets: Arc::new(secrets),
                 catalog,
                 events,
@@ -951,6 +973,7 @@ impl SpaceServer {
             _home_lock: Arc::clone(&self._home_lock),
             store: Arc::clone(&self.store),
             state: Arc::clone(&self.state),
+            runtime: Arc::clone(&self.runtime),
             config: self.config.clone(),
             local: self.local.clone(),
             blobs: Arc::clone(&self.blobs),
@@ -1470,8 +1493,8 @@ pub(super) async fn start_prepared_with_clock(
         .browser_authority
         .lock()
         .expect("browser authority lock") = Some(browser_authority);
-    if let Ok(mut state) = server.state.lock() {
-        state.url = Some(format!("http://{addr}"));
+    if let Ok(mut runtime) = server.runtime.lock() {
+        runtime.url = Some(format!("http://{addr}"));
     }
     // Capture the cursor before recovery. A run that recovery fails during
     // startup is a RunFinished and belongs to this start's notification stream.
@@ -2253,6 +2276,38 @@ async fn fail_interrupted(
 #[cfg(test)]
 mod projected_store_tests {
     use super::*;
+
+    #[test]
+    fn an_old_snapshot_recomputes_hosted_workspaces_without_rewriting_hot() {
+        let directory = tempfile::tempdir().unwrap();
+        let home = Home::open(directory.path()).unwrap();
+        let computer = Id::new();
+        let mut state = SpaceState::default();
+        state.computers.insert(
+            computer,
+            serde_json::from_value(serde_json::json!({
+                "id": computer,
+                "owner": Id::new(),
+                "kind": "hosted",
+                "online": false,
+                "workspace": "/old/snapshot/workspace",
+                "name": "Old Desktop",
+                "sharing": "exclusive",
+                "space": false,
+            }))
+            .unwrap(),
+        );
+        let snapshot = serde_cbor_2::to_vec(&state).unwrap();
+        let decoded: SpaceState = serde_cbor_2::from_slice(&snapshot).unwrap();
+
+        let workspaces = migrate_legacy_hosted_workspaces(&home, &decoded, false, None).unwrap();
+
+        assert_eq!(workspaces[&computer], home.workspace_dir(computer));
+        assert_eq!(
+            decoded.computers[&computer].workspace,
+            "/old/snapshot/workspace"
+        );
+    }
 
     #[test]
     fn startup_reconciliation_does_not_clone_the_full_state() {

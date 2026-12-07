@@ -33,7 +33,9 @@ use crate::remote::RemoteRuntime;
 use crate::secrets::Secrets;
 use crate::server::ApiError;
 use crate::server::FanoutRouter;
-use crate::state::{ActionView, ComputerView, ModelView, ProviderView, RunStatus, RunView, State};
+use crate::state::{
+    ActionView, ComputerView, ModelView, ProviderView, RunStatus, RunView, SharedRuntime, State,
+};
 use crate::store::{AppendRequest, ProjectedStore, Store};
 
 use super::RunQueue;
@@ -663,24 +665,37 @@ fn final_message_draft(
 /// reaches only the shell action, never a Model request or the record.
 pub(crate) fn bot_environment(
     state: &Mutex<State>,
+    runtime: &SharedRuntime,
     pending: &PendingRun,
     workers: bool,
     links: &ComputerLinks,
 ) -> Result<Vec<(String, String)>, ApiError> {
-    let mut state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
-    let Some(url) = state.url.clone() else {
+    let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+    let Some(url) = runtime
+        .lock()
+        .map_err(|_| ApiError::internal("runtime state lock"))?
+        .url
+        .clone()
+    else {
         return Ok(Vec::new());
     };
     // The mint answers none for a run that ended between the pump's start and
     // here, so a stopped run never hands its shell a credential.
-    let Some(token) = state.issue_run_token(crate::state::BotToken {
-        bot: pending.bot.id,
-        chat: pending.chat.id(),
-        run: pending.run,
-        acting: pending.acting,
-        subagent: pending.subagent,
-        expires: std::time::Instant::now() + crate::state::BOT_TOKEN_TTL,
-    }) else {
+    let Some(token) = runtime
+        .lock()
+        .map_err(|_| ApiError::internal("runtime state lock"))?
+        .issue_run_token(
+            &state,
+            crate::state::BotToken {
+                bot: pending.bot.id,
+                chat: pending.chat.id(),
+                run: pending.run,
+                acting: pending.acting,
+                subagent: pending.subagent,
+                expires: std::time::Instant::now() + crate::state::BOT_TOKEN_TTL,
+            },
+        )
+    else {
         return Ok(Vec::new());
     };
     // A worker-backed Hosted Computer reaches the Space on the deployment's

@@ -870,9 +870,9 @@ async fn bot_handoff(fixture: &GroupFixture, token: &str, to: Id, text: &str) ->
 }
 
 fn run_token(fixture: &GroupFixture, bot: Id) -> Option<String> {
-    let state = fixture.running.test_fields().state.lock().unwrap();
-    state
-        .bot_tokens
+    fixture
+        .running
+        .bot_tokens_for_test()
         .iter()
         .find(|(_, token)| token.bot == bot && token.chat == fixture.group)
         .map(|(token, _)| token.clone())
@@ -881,15 +881,16 @@ fn run_token(fixture: &GroupFixture, bot: Id) -> Option<String> {
 // ---- Bot handoff (M7-C) ----
 
 fn group_bot_token(fixture: &GroupFixture, bot: Id, run: Id) -> String {
-    let mut state = fixture.running.test_fields().state.lock().unwrap();
-    state.issue_bot_token(neha_space::state::BotToken {
-        subagent: None,
-        bot,
-        chat: fixture.group,
-        run,
-        acting: fixture.owner_id,
-        expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
-    })
+    fixture
+        .running
+        .issue_bot_token_for_test(neha_space::state::BotToken {
+            subagent: None,
+            bot,
+            chat: fixture.group,
+            run,
+            acting: fixture.owner_id,
+            expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+        })
 }
 
 async fn group_handoff(
@@ -941,16 +942,21 @@ async fn group_queued_count(fixture: &GroupFixture) -> usize {
 
 // ---- Bot deletion (M7-D) ----
 
-fn delete_bot_token(fixture: &GroupFixture, bot: Id, chat: Id, run: Id) -> String {
-    let mut state = fixture.running.test_fields().state.lock().unwrap();
-    state.issue_bot_token(neha_space::state::BotToken {
-        subagent: None,
-        bot,
-        chat,
-        run,
-        acting: fixture.owner_id,
-        expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
-    })
+fn delete_bot_token(fixture: &GroupFixture, bot: Id, chat: Id, _run: Id) -> (String, Id) {
+    let run = fixture
+        .running
+        .queue_run_for_test(bot, chat, fixture.owner_id);
+    let token = fixture
+        .running
+        .issue_bot_token_for_test(neha_space::state::BotToken {
+            subagent: None,
+            bot,
+            chat,
+            run,
+            acting: fixture.owner_id,
+            expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+        });
+    (token, run)
 }
 
 async fn delete_upload(

@@ -792,7 +792,7 @@ macro_rules! define_state_access {
         /// adding a reducer-touched collection cannot silently omit it from the
         /// delta. This covers durable state and reducer-derived in-memory state.
         ///
-        /// `State::url` and `State::resetting_computers` are deliberately not in
+        /// Process-local runtime fields are deliberately not in
         /// this surface: they are runtime ephemeral state, not reducer output,
         /// and must never enter entities or projections. The source guard in
         /// `state/tests/delta.rs` fails when this exclusion list changes.
@@ -1168,9 +1168,6 @@ define_state_access! {
     };
     map removed_mcps : RemovedMcps, Id => super::RemovedMcpView {
         insert insert_removed_mcp;
-    };
-    map bot_tokens : BotTokens, String => super::BotToken {
-        retain retain_bot_tokens;
     };
     hmap pages : Pages, Id => PageRecord {
         get page; mut page_mut; iter pages; entries pages_entries;

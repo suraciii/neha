@@ -21,7 +21,7 @@ use crate::local::LocalSandboxRoot;
 use crate::runs::RunQueue;
 use crate::secrets::Secrets;
 use crate::server::PairingAttempts;
-use crate::state::{AccessView, BotView, RuleView, State};
+use crate::state::{AccessView, BotView, RuleView, SharedRuntime, State};
 use crate::store::{AppendRequest, ProjectedStore, Store};
 
 /// A Space's connections, opened in one temporary home.
@@ -34,6 +34,7 @@ pub(super) struct TestSpace {
     pub(super) local: LocalSandboxRoot,
     pub(super) store: Arc<ProjectedStore>,
     pub(super) state: Arc<Mutex<State>>,
+    pub(super) runtime: SharedRuntime,
     pub(super) blobs: Blobs,
     pub(super) secrets: Secrets,
     pub(super) identity: Identity,
@@ -77,6 +78,15 @@ impl TestSpace {
             .await
             .unwrap();
         let state = store.shared_state();
+        let runtime = SharedRuntime::default();
+        store.add_commit_observer({
+            let runtime = Arc::clone(&runtime);
+            Arc::new(move |events| {
+                if let Ok(mut runtime) = runtime.lock() {
+                    runtime.observe_events(events);
+                }
+            })
+        });
         let blobs = Blobs::open(&home, &Storage::Local).unwrap();
         let secrets = Secrets::load(&home, store.record(), store.space_scope().to_owned())
             .await
@@ -92,6 +102,7 @@ impl TestSpace {
             local,
             store,
             state,
+            runtime,
             blobs,
             secrets,
             identity,
@@ -172,6 +183,7 @@ impl TestSpace {
         CommandContext {
             store: &self.store,
             state: &self.state,
+            runtime: &self.runtime,
             config: &self.config,
             local: Some(&self.local),
             blobs: &self.blobs,
@@ -209,6 +221,36 @@ impl TestSpace {
             browser_origin: self.browser_origin.clone(),
             auth_mode: &LOCAL_AUTH,
         }
+    }
+
+    /// Adds one active queued Run to Hot state without waking a pump.
+    pub(super) fn queue_run_for_test(&self, bot: Id, chat: Id, acting: Id) -> Id {
+        let run = Id::new();
+        let event = Event {
+            seq: Seq::from_i64(1).unwrap(),
+            kind: neha::record::EventKind::RunQueued,
+            version: neha::record::KIND_VERSION,
+            at: neha::time::Timestamp::from_microseconds(0).unwrap(),
+            author: neha::record::Author::Bot(bot),
+            acting: Some(acting),
+            command: Some(Id::new()),
+            data: serde_json::json!({
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "command": Id::new(),
+                "message": Id::new(),
+                "settles_command": false,
+            }),
+        };
+        crate::state::apply_event::<State>(&mut self.state.lock().unwrap(), &event)
+            .expect("the test Run is valid");
+        run
+    }
+
+    /// Issues one process-local Bot token for a command test.
+    pub(super) fn issue_bot_token_for_test(&self, binding: crate::state::BotToken) -> String {
+        self.runtime.lock().unwrap().issue_bot_token(binding)
     }
 
     /// Records the installation of one package and projects it.

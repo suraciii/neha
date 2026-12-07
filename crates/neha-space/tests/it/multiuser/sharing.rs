@@ -1260,7 +1260,7 @@ async fn deleting_a_bot_ends_its_work_but_keeps_group_history_and_files_after_re
     let private_file: Id = serde_json::from_value(private_file["id"].clone()).unwrap();
 
     // A Page authored in the private Chat is shared before the Bot is deleted.
-    let page_token = delete_bot_token(&fixture, bot, private_chat, Id::new());
+    let (page_token, page_run) = delete_bot_token(&fixture, bot, private_chat, Id::new());
     let saved: Value = reqwest::Client::new()
         .post(format!("{}/api/bot/pages", fixture.running.url()))
         .query(&[
@@ -1276,6 +1276,7 @@ async fn deleting_a_bot_ends_its_work_but_keeps_group_history_and_files_after_re
         .await
         .unwrap();
     let page: Id = serde_json::from_value(saved["page"].clone()).unwrap();
+    fixture.running.finish_run_for_test(page_run);
     command(
         &mut fixture.owner,
         CommandCall::PageSharing {
@@ -1297,7 +1298,7 @@ async fn deleting_a_bot_ends_its_work_but_keeps_group_history_and_files_after_re
     );
 
     // The Group keeps an ordinary Bot Message and a File across deletion.
-    let history_token = delete_bot_token(&fixture, bot, fixture.group, Id::new());
+    let (history_token, history_run) = delete_bot_token(&fixture, bot, fixture.group, Id::new());
     let bot_file: Value = reqwest::Client::new()
         .post(format!("{}/api/bot/files", fixture.running.url()))
         .query(&[("name", "bot.txt"), ("media_type", "text/plain")])
@@ -1320,6 +1321,7 @@ async fn deleting_a_bot_ends_its_work_but_keeps_group_history_and_files_after_re
         .await
         .unwrap();
     assert!(posted["message"].is_string(), "{posted}");
+    fixture.running.finish_run_for_test(history_run);
     let group_file =
         group_upload(&fixture, &fixture.owner_token, "group.txt", b"group bytes").await;
     assert_eq!(group_file.status(), reqwest::StatusCode::OK);

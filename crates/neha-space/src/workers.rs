@@ -19,6 +19,7 @@ use serde_json::json;
 
 use crate::diagnostics::scrub_error;
 use crate::server::SpaceServer;
+use crate::state::SharedRuntime;
 
 /// Returns the Supervisor's base URL when the deployment named a usable one.
 fn supervisor_url_from_env() -> Option<String> {
@@ -896,17 +897,13 @@ impl WorkerRuntime {
 
     /// Removes a Desktop's worker. A worker the Supervisor no longer has is
     /// already in the state the caller asked for.
-    pub async fn delete(
-        &self,
-        computer: Id,
-        state: &Mutex<crate::state::State>,
-    ) -> Result<(), String> {
+    pub(crate) async fn delete(&self, computer: Id, runtime: &SharedRuntime) -> Result<(), String> {
         let result = self.client.delete(computer, self.epoch()).await;
         if result.is_ok() {
             self.forget_resets(computer);
             self.reconciled(computer);
-            if let Ok(mut state) = state.lock() {
-                state.end_reset(computer);
+            if let Ok(mut runtime) = runtime.lock() {
+                runtime.end_reset(computer);
             }
             if let Ok(mut phases) = self.phases.lock() {
                 phases.remove(&computer);
@@ -1042,8 +1039,8 @@ impl WorkerRuntime {
         if !self.is_current_reset(computer, tracking.op_id) {
             return;
         }
-        if let Ok(mut state) = server.state.lock() {
-            state.end_reset(computer);
+        if let Ok(mut runtime) = server.runtime.lock() {
+            runtime.end_reset(computer);
         }
         self.forget_reset(computer, tracking.op_id);
         server.runs.wake_all_deps(&server.run_deps());
@@ -1152,9 +1149,9 @@ pub fn spawn(server: Arc<SpaceServer>, runtime: Arc<WorkerRuntime>) -> tokio::ta
         }
         while !server.is_closed() {
             let mut resetting: Vec<Id> = server
-                .state
+                .runtime
                 .lock()
-                .map(|state| state.resetting_computers.iter().copied().collect())
+                .map(|runtime| runtime.resetting_computers.iter().copied().collect())
                 .unwrap_or_default();
             resetting.extend(runtime.tracked_reset_computers());
             resetting.sort_unstable();
@@ -1300,6 +1297,9 @@ fn snapshot(server: &SpaceServer) -> (Vec<(Id, String)>, HashSet<Id>) {
     let Ok(state) = server.state.lock() else {
         return (Vec::new(), HashSet::new());
     };
+    let Ok(runtime) = server.runtime.lock() else {
+        return (Vec::new(), HashSet::new());
+    };
     let computers = state
         .computers
         .values()
@@ -1307,7 +1307,10 @@ fn snapshot(server: &SpaceServer) -> (Vec<(Id, String)>, HashSet<Id>) {
         .map(|computer| {
             (
                 computer.id,
-                workspace_path(server.auth_mode.space_id(), computer.id),
+                runtime
+                    .hosted_workspace(computer.id)
+                    .map(|workspace| workspace.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| workspace_path(server.auth_mode.space_id(), computer.id)),
             )
         })
         .collect();
@@ -1444,9 +1447,11 @@ mod tests {
 
     use super::{
         ResetError, ResetPoll, ResetTracking, SupervisorClient, WorkerConfig, WorkerPhase,
-        WorkerRuntime, active_computers, build_http_client, stop_space_workers, workspace_path,
+        WorkerRuntime, active_computers, build_http_client, snapshot, stop_space_workers,
+        workspace_path,
     };
     use crate::screens::Screens;
+    use crate::state::SharedRuntime;
     use crate::state::State;
 
     #[tokio::test]
@@ -2264,9 +2269,9 @@ mod tests {
                 foreground: false,
             },
         );
-        let state = std::sync::Mutex::new(crate::state::State::default());
+        let process = SharedRuntime::default();
 
-        assert!(runtime.delete(computer, &state).await.is_err());
+        assert!(runtime.delete(computer, &process).await.is_err());
         assert!(runtime.resets.lock().unwrap().contains_key(&op_id));
     }
 
@@ -2302,13 +2307,13 @@ mod tests {
                 foreground: false,
             },
         );
-        let state = std::sync::Mutex::new(crate::state::State::default());
-        state.lock().unwrap().begin_reset(computer);
+        let process = SharedRuntime::default();
+        process.lock().unwrap().begin_reset(computer);
 
-        runtime.delete(computer, &state).await.unwrap();
+        runtime.delete(computer, &process).await.unwrap();
 
         assert!(runtime.resets.lock().unwrap().is_empty());
-        assert!(!state.lock().unwrap().is_resetting(computer));
+        assert!(!process.lock().unwrap().is_resetting(computer));
     }
 
     #[tokio::test]
@@ -2652,5 +2657,42 @@ mod tests {
             !active_computers(&state, &screens).contains(&computer),
             "after the grace the Computer has no demand left"
         );
+    }
+
+    #[tokio::test]
+    async fn worker_snapshot_uses_the_runtime_hosted_workspace_root() {
+        let directory = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open(directory.path()).unwrap();
+        let server = Arc::new(crate::server::SpaceServer::open(home).await.unwrap());
+        let computer = Id::new();
+        server.state.lock().unwrap().computers.insert(
+            computer,
+            serde_json::from_value(json!({
+                "id": computer,
+                "owner": Id::new(),
+                "kind": "hosted",
+                "online": false,
+                "workspace": "/old/snapshot/workspace",
+                "name": "Old Desktop",
+                "sharing": "exclusive",
+                "space": false,
+            }))
+            .unwrap(),
+        );
+        let workspace = std::path::PathBuf::from(format!("workspaces/{computer}"));
+        server
+            .runtime
+            .lock()
+            .unwrap()
+            .insert_hosted_workspace(computer, workspace.clone());
+
+        let (computers, _) = snapshot(&server);
+
+        assert_eq!(
+            computers,
+            vec![(computer, workspace.to_string_lossy().into_owned())]
+        );
+        server.store.drain().await;
+        server.store.checkpoint().await.unwrap();
     }
 }

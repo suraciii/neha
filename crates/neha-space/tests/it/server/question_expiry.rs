@@ -1005,9 +1005,9 @@ async fn start_handoff_on(
     let approval: Id = serde_json::from_value(approval.data["approval"].clone()).unwrap();
     decide_approval(&mut fixture.local.socket, approval, true, false).await;
     let bot_token = {
-        let state = fixture.running.test_fields().state.lock().unwrap();
-        state
-            .bot_tokens
+        fixture
+            .running
+            .bot_tokens_for_test()
             .iter()
             .find(|(_, token)| token.run == source)
             .map(|(token, _)| token.clone())

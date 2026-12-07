@@ -254,8 +254,8 @@ where
     }
     state.remove_recovered_run(&data.run);
     state.remove_final_recovered_run(&data.run);
-    // A token lives only while its run does.
-    state.retain_bot_tokens(|_, token| token.run != data.run);
+    // The commit observer purges this Run's process-local credentials and
+    // prompt-consumption marker; Hot still clears the durable resume note.
     // A finished run never resumes, so the per-call plan lists a
     // replay would read are dead weight: the run keeps the newest
     // list for `run_show`.
@@ -1446,11 +1446,6 @@ impl State {
     #[must_use]
     pub fn resume_note(&self, run: Id) -> Option<&str> {
         self.resume_notes.get(&run).map(String::as_str)
-    }
-
-    /// Takes the sentence a resumed run reads on its first request.
-    pub fn take_resume_note(&mut self, run: Id) -> Option<String> {
-        self.resume_notes.remove(&run)
     }
 
     /// Returns a run of one Bot whose approved action has not started yet.

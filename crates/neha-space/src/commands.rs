@@ -57,7 +57,9 @@ pub(crate) use crate::runs::memory_pause;
 
 use crate::secrets::Secrets;
 use crate::server::{ApiError, PairingAttempts};
-use crate::state::{BotView, ComputerView, ModelView, ProviderView, RuleView, RunStatus, State};
+use crate::state::{
+    BotView, ComputerView, ModelView, ProviderView, RuleView, RunStatus, SharedRuntime, State,
+};
 use crate::store::{CommandRecord, ProjectedStore, Store};
 use crate::workers::WorkerRuntime;
 
@@ -338,6 +340,8 @@ pub struct CommandContext<'a> {
     pub store: &'a ProjectedStore,
     /// The in-process projection.
     pub state: &'a Mutex<State>,
+    /// Process-local state shared by this Space's commands and Run pumps.
+    pub(crate) runtime: &'a SharedRuntime,
     /// The configuration values this running Space uses.
     pub config: &'a SpaceConfig,
     /// The path root for a process-local sandbox; absent for Worker-backed Spaces.
@@ -618,7 +622,13 @@ pub async fn execute(
             computer_add(context, account, command_id, fingerprint, code).await
         }
         CommandCall::ComputerList => read(context.state, |state| {
-            list_computers(state, context.links, context.worker, account.id)
+            list_computers(
+                state,
+                context.runtime,
+                context.links,
+                context.worker,
+                account.id,
+            )
         }),
         CommandCall::ComputerCreate(arguments) => {
             computer_create(context, account, command_id, fingerprint, arguments).await
@@ -1516,17 +1526,15 @@ fn can_use_bot_or_not_found(
 }
 
 pub(crate) fn ensure_bot_token_live(
-    state: &State,
+    state: &Mutex<State>,
+    runtime: &SharedRuntime,
     token: &crate::state::BotToken,
 ) -> Result<(), ApiError> {
-    let live = state.bot_tokens.values().any(|live| {
-        live.run == token.run
-            && live.bot == token.bot
-            && live.chat == token.chat
-            && live.acting == token.acting
-            && live.expires > std::time::Instant::now()
-    });
-    if live {
+    let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+    let runtime = runtime
+        .lock()
+        .map_err(|_| ApiError::internal("runtime state lock"))?;
+    if runtime.token_is_live(&state, token) {
         Ok(())
     } else {
         Err(ApiError::forbidden(
@@ -1547,15 +1555,80 @@ pub struct PageSave {
     pub command: Id,
 }
 
+#[cfg(any(test, feature = "test-support"))]
+type PageSavePause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+#[cfg(any(test, feature = "test-support"))]
+static PAGE_SAVE_PAUSES: Mutex<Option<HashMap<Id, PageSavePause>>> = Mutex::new(None);
+
+/// Pauses one Page save after its bearer check and before its Hot re-check.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn pause_bot_page_save_for_test(command: Id) -> PageSavePause {
+    let pause = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    PAGE_SAVE_PAUSES
+        .lock()
+        .expect("Page save pauses")
+        .get_or_insert_with(HashMap::new)
+        .insert(command, pause.clone());
+    pause
+}
+
+#[cfg(any(test, feature = "test-support"))]
+async fn pause_bot_page_save_before_live_check(command: Id) {
+    let pause = PAGE_SAVE_PAUSES
+        .lock()
+        .ok()
+        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&command)));
+    if let Some((reached, release)) = pause {
+        reached.notify_one();
+        release.notified().await;
+    }
+}
+
+#[cfg(test)]
+type HostedCreatePause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+#[cfg(test)]
+static HOSTED_CREATE_PAUSES: Mutex<Option<HashMap<Id, HostedCreatePause>>> = Mutex::new(None);
+
+/// Pauses one Hosted Computer create after its runtime root is installed.
+#[cfg(test)]
+pub(crate) fn pause_hosted_create_for_test(command: Id) -> HostedCreatePause {
+    let pause = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    HOSTED_CREATE_PAUSES
+        .lock()
+        .expect("Hosted create pauses")
+        .get_or_insert_with(HashMap::new)
+        .insert(command, pause.clone());
+    pause
+}
+
+#[cfg(test)]
+async fn pause_hosted_create_before_append(command: Id) {
+    let pause = HOSTED_CREATE_PAUSES
+        .lock()
+        .ok()
+        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&command)));
+    if let Some((reached, release)) = pause {
+        reached.notify_one();
+        release.notified().await;
+    }
+}
+
 /// Saves a Page version and, on creation, posts the Page Card.
 ///
 /// The library lock is held by the caller across this read, the append, and
 /// the projection, so two saves cannot claim one version number. The blob is
 /// written before the record names it; an append that fails leaves only an
 /// unreferenced, content-addressed blob.
-pub async fn bot_page_save(
+pub(crate) async fn bot_page_save(
     store: &ProjectedStore,
     state: &Mutex<State>,
+    runtime: &SharedRuntime,
     blobs: &Blobs,
     token: &crate::state::BotToken,
     save: PageSave,
@@ -1701,6 +1774,12 @@ pub async fn bot_page_save(
         "bot": token.bot,
         "chat": token.chat,
     });
+    #[cfg(any(test, feature = "test-support"))]
+    pause_bot_page_save_before_live_check(save.command).await;
+    // The bearer check happened before the caller's library/admit waits.
+    // Re-check after those waits so a RunFinished that landed meanwhile cannot
+    // record a Page under a stale token.
+    ensure_bot_token_live(state, runtime, token)?;
     let appended = append(
         store,
         state,
@@ -1749,9 +1828,10 @@ fn check_page_replay(result: &Value, token: &crate::state::BotToken) -> Result<(
 ///
 /// The Message names the Run whose token posted it, so a client can show the
 /// File with that Run's work.
-pub async fn bot_message(
+pub(crate) async fn bot_message(
     store: &ProjectedStore,
     state: &Mutex<State>,
+    runtime: &SharedRuntime,
     token: &crate::state::BotToken,
     chat: Id,
     text: String,
@@ -1762,10 +1842,7 @@ pub async fn bot_message(
             "a Bot's run token is bound to its own Chat",
         ));
     }
-    {
-        let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
-        ensure_bot_token_live(&state, token)?;
-    }
+    ensure_bot_token_live(state, runtime, token)?;
     let Some(file) = file else {
         return Err(ApiError::invalid_argument(
             "a Bot's run token may send only a File Message",
@@ -2783,6 +2860,16 @@ pub mod test_support {
     use crate::server::ApiError;
     use crate::state::ActionView;
     use crate::store::Store;
+
+    /// Pauses one Page save between bearer auth and the Hot token re-check.
+    pub fn pause_bot_page_save_for_test(
+        command: Id,
+    ) -> (
+        std::sync::Arc<tokio::sync::Notify>,
+        std::sync::Arc<tokio::sync::Notify>,
+    ) {
+        super::pause_bot_page_save_for_test(command)
+    }
 
     /// Applies test fixture events through the same projection as a command.
     pub async fn append(

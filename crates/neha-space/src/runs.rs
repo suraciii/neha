@@ -118,6 +118,7 @@ pub(crate) struct RunDeps {
     pub(crate) _home_lock: Arc<crate::home::HomeLock>,
     pub(crate) store: Arc<ProjectedStore>,
     pub(crate) state: Arc<Mutex<crate::state::State>>,
+    pub(crate) runtime: crate::state::SharedRuntime,
     pub(crate) config: Arc<SpaceConfig>,
     pub(crate) local: Option<LocalSandboxRoot>,
     pub(crate) blobs: Arc<Blobs>,
@@ -1114,16 +1115,17 @@ struct QueuedSweep {
 fn next_work(
     state: &crate::state::State,
     links: &crate::computer_link::ComputerLinks,
+    runtime: &crate::state::runtime::RuntimeEphemeralState,
     bot: Id,
     lane: Lane,
 ) -> Option<Work> {
-    if let Some(run) = next_resumable(state, links, bot, lane) {
+    if let Some(run) = next_resumable(state, links, runtime, bot, lane) {
         return Some(Work::Resume(run));
     }
     if let Some(run) = state.denied_run_in(bot, |run| lane.holds(run)) {
         return Some(Work::Deny(run.clone()));
     }
-    next_queued(state, bot, links, lane).map(Work::Queued)
+    next_queued(state, runtime, bot, links, lane).map(Work::Queued)
 }
 
 /// Why a Run cannot work in the directory it names, or `None` when it can.
@@ -1223,11 +1225,10 @@ async fn work(
             // any wait and before the run itself, so commands and the run never
             // block each other.
             let admit = deps.runs.admit(bot).await;
-            let work = deps
-                .state
-                .lock()
-                .ok()
-                .and_then(|state| next_work(&state, &deps.links, bot, lane));
+            let work = deps.state.lock().ok().and_then(|state| {
+                let runtime = deps.runtime.lock().ok()?;
+                next_work(&state, &deps.links, &runtime, bot, lane)
+            });
             let Some(work) = work else {
                 drop(admit);
                 if let Lane::Subagent(subagent) = lane {
@@ -1592,7 +1593,9 @@ async fn work(
                     // after the owner already saw success.
                     let revoking = deps.links.lock_revocations().await;
                     let still_online = deps.state.lock().is_ok_and(|state| {
-                        bot_computer_online(&state, &deps.links, pending.bot.id)
+                        deps.runtime.lock().is_ok_and(|runtime| {
+                            bot_computer_online(&state, &deps.links, &runtime, pending.bot.id)
+                        })
                     });
                     if !still_online {
                         drop(commit);
@@ -1960,6 +1963,7 @@ enum Work {
 fn next_resumable(
     state: &crate::state::State,
     links: &crate::computer_link::ComputerLinks,
+    runtime: &crate::state::runtime::RuntimeEphemeralState,
     bot: Id,
     lane: Lane,
 ) -> Option<RunView> {
@@ -1971,7 +1975,7 @@ fn next_resumable(
                 && lane.holds(run)
                 && (state.is_resumable(run) || state.is_recovering(run))
         })
-        .filter(|run| computer_online(state, links, run))
+        .filter(|run| computer_online(state, links, runtime, run))
         .min_by_key(|run| run.seq)
         .cloned()
 }
@@ -1983,12 +1987,13 @@ fn next_resumable(
 pub(crate) fn bot_computer_online(
     state: &crate::state::State,
     links: &crate::computer_link::ComputerLinks,
+    runtime: &crate::state::runtime::RuntimeEphemeralState,
     bot: Id,
 ) -> bool {
     let Some(computer) = state.bots.get(&bot).map(|bot| bot.computer) else {
         return false;
     };
-    if state.is_resetting(computer) {
+    if runtime.is_resetting(computer) {
         return false;
     }
     let remote = state.computers.get(&computer).is_some_and(|view| {
@@ -2002,6 +2007,7 @@ pub(crate) fn bot_computer_online(
 fn computer_online(
     state: &crate::state::State,
     links: &crate::computer_link::ComputerLinks,
+    runtime: &crate::state::runtime::RuntimeEphemeralState,
     run: &RunView,
 ) -> bool {
     // A recorded final answer needs no machine: it finishes from the record.
@@ -2013,7 +2019,7 @@ fn computer_online(
     };
     // A reset clears the Workspace between two actions: no run may start on it
     // until the clear finished.
-    if state.is_resetting(computer) {
+    if runtime.is_resetting(computer) {
         return false;
     }
     let remote = state.computers.get(&computer).is_some_and(|view| {
@@ -2030,6 +2036,7 @@ fn computer_online(
 /// overtakes it. A waiting run is not queued and never holds the pump.
 fn next_queued(
     state: &crate::state::State,
+    runtime: &crate::state::runtime::RuntimeEphemeralState,
     bot: Id,
     links: &crate::computer_link::ComputerLinks,
     lane: Lane,
@@ -2052,7 +2059,7 @@ fn next_queued(
         .min_by_key(|run| run.seq)?
         .clone();
     let computer = state.bots.get(&bot).map(|bot| bot.computer)?;
-    if state.is_resetting(computer) {
+    if runtime.is_resetting(computer) {
         return None;
     }
     let remote = state.computers.get(&computer).is_some_and(|view| {
@@ -2398,11 +2405,13 @@ mod tests {
             .unwrap(),
         );
         let links = crate::computer_link::ComputerLinks::default();
+        let runtime = crate::state::SharedRuntime::default();
+        let mut process = runtime.lock().unwrap();
 
-        state.begin_reset(computer);
-        assert!(!bot_computer_online(&state, &links, bot));
-        state.end_reset(computer);
-        assert!(bot_computer_online(&state, &links, bot));
+        process.begin_reset(computer);
+        assert!(!bot_computer_online(&state, &links, &process, bot));
+        process.end_reset(computer);
+        assert!(bot_computer_online(&state, &links, &process, bot));
     }
 
     #[tokio::test]
