@@ -1627,9 +1627,9 @@ async fn a_containerized_space_refuses_stdio_install_and_keeps_http_packages_wor
         indexes: Vec::new(),
         builtin_index: true,
     };
+    space.config.policy.security.allow_stdio_mcp = false;
     let admin = account(true);
-    let mut context = space.context();
-    context.workers = true;
+    let context = space.context();
 
     let preview =
         refused(super::super::plugin_preview(&context, &admin, stdio.display().to_string()).await);

@@ -24,7 +24,7 @@ A Space sends notifications when a Bot finishes or waits for a User.
 
 A Local Space lets a user start with nothing to install but the app; a Hosted Space is the step taken when the user wants Bots to keep working while the computer is asleep or off.
 
-One model for both keeps a Local Space's Users and a Hosted Space's Users on the same product; connecting to a Hosted Space changes nothing but where the Space runs.
+One model for both keeps a Local Space's Users and a Hosted Space's Users on the same product. Moving to a Hosted Space changes where it runs and how Accounts sign in, not what a Space is.
 
 An Admin configures providers because someone has to, and a model is a choice about the whole Space; a Bot can still pick its own.
 

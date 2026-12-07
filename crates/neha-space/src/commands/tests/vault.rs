@@ -3891,7 +3891,7 @@ async fn add_bot_to_fixture_computer(space: &TestSpace, owner: Id) -> (Id, Id, I
 #[tokio::test]
 async fn a_credential_request_waits_and_answers_after_the_user_saves() {
     let (space, owner, bot, chat, run) = vault_recorder_space().await;
-    let model = crate::model::ModelClient::new().unwrap();
+    let model = crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap();
     let arguments = json!({
         "label": "Deploy key",
         "purpose": "Push the release",
@@ -4028,7 +4028,7 @@ async fn a_vault_listing_and_a_forget_see_only_the_bots_entries() {
             json!({}),
         )
         .await;
-    let model = crate::model::ModelClient::new().unwrap();
+    let model = crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap();
     let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, run), Vec::new());
 
     let list = LoopCall {

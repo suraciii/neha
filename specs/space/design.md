@@ -4,7 +4,7 @@
 
 ## Authority
 
-Owned by space. Every other topic depends on a Space to hold its record, and the GUI, the CLI, and a Bot's loop reach it through the Command surface this page states.
+Owned by space. Every other topic depends on a Space to hold its Record. The Control Plane owns Account, credential, Session, invitation, and Space-directory operations; the Command surface owns Space work, including role changes and ownership transfers.
 
 ## Laws
 
@@ -23,9 +23,9 @@ Owned by space. Every other topic depends on a Space to hold its record, and the
 
 ## The listener
 
-A Space listens on the loopback address of the machine that runs it, unless its Operator binds it to a private address behind a TLS proxy. A listener beyond the machine requires a public https origin, and a Space refuses to start without one.
+A Local Space listens on loopback behind its stable `.localhost` origin. A Hosted Space listens behind its Deployment's origin: one origin in `SingleOrigin`, or `<address>.<domain>` in `Subdomain`.
 
-A public origin names the TLS proxy in front; the Operator keeps the Space's listener off the public network.
+A public origin names the TLS proxy in front; the Operator keeps the Space's listener off the public network. A SingleOrigin origin also serves `/api/host/*` for the Control Plane and shares one Host Session cookie with the default Space.
 
 In Local and Standalone deployments, a loopback peer is trusted as the Space's own machine. An Operator MAY name other proxies by address, CIDR, or authenticated internal proxy identity.
 
@@ -41,9 +41,25 @@ A Cluster TLS edge and Gateway MUST configure a WebSocket idle timeout of at lea
 
 It counts sign-in limits for that address; a request from any other peer is counted by its own address.
 
+## The deployment policy
+
+One resolved `DeploymentPolicy` supplies each Deployment's `UxMode`, `AddressMode`, `SecurityPolicy`, and `max_spaces`. The policy is resolved once at start and holds for every Space in the Deployment.
+
+| Policy field | Contract |
+| --- | --- |
+| `ux_mode` | `single` hides Your Spaces and Operator controls; `multi` shows them |
+| `address_mode` | `AddressMode::SingleOrigin { default_address }` or `AddressMode::Subdomain { domain }` |
+| `security.require_email` | True for every Hosted Deployment and false for Local |
+| `security.allow_stdio_mcp` | Controls whether a Space starts a `stdio` MCP server |
+| `security.allow_private_endpoints` | Controls whether endpoint requests MAY reach private addresses |
+| `security.allow_process_master_key` | Always false; every Space owns one master key |
+| `max_spaces` | The Deployment's Space limit; single mode permits only its default Space |
+
 ## The Command surface
 
-The Command surface is the set of commands a Space accepts and the Events it sends. Every client reaches a Space through it, the browser client, the CLI, and a Bot's loop alike. One definition of it produces the Space's types and the clients' types.
+The Command surface is the set of commands a Space accepts and the Events it sends. Every browser client, CLI, and Bot's loop reaches a Space through it for Space work. One definition produces the Space's types and the clients' types.
+
+The Control Plane owns Account, passkey, Authenticator, Session, password, invitation, and device-code operations over `/api/host/*`. A Space delegates its Members and Invitations operations through `/api/space/*`; it holds no second Account or Session authority.
 
 A command carries an identifier from its caller, the scope it acts in, and its parameters. A caller that sends a command again receives the result of the first one, or a conflict.
 
@@ -53,7 +69,18 @@ A command is accepted when the Space holds it, committed when the record holds i
 
 ### Versions
 
-A caller MUST speak the Space's protocol version. The Space refuses another version and names both in its refusal, before it accepts a command.
+A caller MUST speak the Space's protocol version. The Space refuses another version and names both in its refusal, before it accepts a command. An older client receives the upgrade refusal.
+
+The Command surface carries none of these identity commands:
+
+| Identity commands absent from the surface |
+| --- |
+| `AuthenticatorStart`, `AuthenticatorConfirm`, `AuthenticatorRemove`, `AuthenticatorReset` |
+| `PasswordChange`, `SessionList`, `SessionRevoke`, `SessionRevokeAll` |
+| `InvitationCreate`, `InvitationCreateLabeled`, `InvitationList`, `InvitationRevoke` |
+| `DeviceApprove`, `DevicePreview`, `DeviceDeny` |
+
+`user_set_role` and `user_transfer` remain on the Command surface and write Record Events. No command forwards an old identity command to the Control Plane.
 
 A caller and a Space tell each other what they can do. A missing capability that is optional fails only the command that needs it. A missing capability that protects data or authority ends the connection and names the upgrade.
 
@@ -113,6 +140,10 @@ A local ticket route answers only a direct loopback request with no forwarded he
 
 ## Storage
 
+The Deployment root contains `host/` for Control Plane state and `spaces/<space_id>/` for each Space home. A SQLite Control Plane database lives under `host/`; each Space keeps its database, Workspace roots, and secrets under its own home.
+
+An old flat single-Space home is refused at start with an error that names the required layout.
+
 A Space keeps its record in one database behind a storage seam: SQLite by default for Local and Standalone deployments, or PostgreSQL. Standalone deployments MAY choose SQLite or PostgreSQL; Cluster deployments MUST use PostgreSQL.
 
 SQLite and PostgreSQL use separate backend implementations behind shared store traits. In PostgreSQL, Space tables scope every row by `space_id`, and each Space node shares one connection pool with per-Space concurrency limits.
@@ -121,11 +152,11 @@ Background singleton jobs (deleted-Space purge, member-cleanup retries, and wake
 
 A Cluster deployment MUST refuse to start when the database is SQLite, when the File store is local, or when the deployment key-encryption key is absent.
 
-A File's bytes live in the File store. A single-Space deployment names the store in the Space's configuration: a directory in the Space's home, or one prefix of an S3-compatible bucket. Cluster deployments MUST use an S3-compatible File store.
+A File's bytes live in the File store. A single-Space Deployment names the store in the Space's configuration: a directory in the Space home, or one prefix of an S3-compatible bucket. Cluster deployments MUST use an S3-compatible File store.
 
-A multi-Space deployment names one deployment store, and each hosted Space's objects live under one derived prefix of it.
+A multi-Space Deployment names one Deployment store, and each Space's objects live under one derived prefix of it.
 
-A multi-Space deployment resolves its File store from `NEHA_STORAGE_*`, then `<root>/host/config.toml`, then the deployment root `config.toml`, then the local default. Each hosted Space writes under `<base prefix>/spaces/<space_id>/`; the base prefix is empty for a Space that owns a deployment-level empty prefix. Two Spaces MUST NOT share a File store prefix.
+A multi-Space Deployment resolves its File store from `NEHA_STORAGE_*`, then `<root>/host/config.toml`, then the deployment root `config.toml`, then the local default. Each hosted Space writes under `<base prefix>/spaces/<space_id>/`; the base prefix is empty for a Space that owns a deployment-level empty prefix. Two Spaces MUST NOT share a File store prefix.
 
 The deployment checks the File store before it serves: credentials or configuration the store rejects refuse the start, and a store that is only unreachable lets the deployment start while File operations answer unavailable.
 
@@ -147,7 +178,7 @@ Durable per-Space and Cluster auxiliary state lives in the database or File stor
 | Transient Cluster auth challenges, handoffs, and sign-in rate limits | Database tables ([Identity](../identity/design.md#cluster-deployments)) |
 | Installed Plugin package archives | File store ([Plugin](../plugin/design.md#package)) |
 
-Ephemeral scratch data and model catalog caches live in memory or ephemeral container storage. A Standalone backup copies the Space home and File store objects; a Cluster backup uses native PostgreSQL and S3 snapshots plus the deployment key-encryption key. An offline logical migration command (`neha migrate-db`) moves a Standalone SQLite deployment into PostgreSQL.
+Ephemeral scratch data and model catalog caches live in memory or ephemeral container storage. A Standalone backup copies the Control Plane state, every Space home, and File store objects; a Cluster backup uses native PostgreSQL and S3 snapshots plus the deployment key-encryption key. An offline logical migration command (`neha migrate-db`) moves a stopped Standalone SQLite Deployment into PostgreSQL.
 
 The Operator MAY configure server-side encryption with a KMS key (SSE-KMS) for the objects in an S3-compatible bucket.
 
@@ -171,7 +202,7 @@ Until a compliant index exists, `LIKE ESCAPE '\'` search MUST remain correct. Th
 
 Only one Space process owns a Space at a time, so no authority decision is made from another process's stale projection.
 
-In Local and SQLite Standalone deployments, a start takes an exclusive lock on `<home>/space.lock` before it reads the record. A second start refuses while the first runs.
+In Local and SQLite Standalone deployments, a start takes an exclusive lock on the Space's `<home>/space.lock` before it reads the Record. A second owner refuses while the first runs.
 
 Any deployment using PostgreSQL (Standalone or Cluster) MUST enforce single-writer ownership in PostgreSQL rather than relying only on `<home>/space.lock`. Cluster deployments coordinate Space Virtual Actors through four PostgreSQL tables:
 
@@ -210,7 +241,7 @@ A single elected scanner polls `space_next_wakeups WHERE next_due_at <= now()` e
 
 One `neha` binary supports role selection (`all`, `host`, `space`, `gateway`) in Cluster deployments. A stateless streaming reverse proxy (`neha-gateway`) fronts all HTTP and WebSocket traffic, including client connections, Computer channels, and Screen streams, without buffering request bodies.
 
-1. In multi-Space Cluster deployments, root-domain requests load-balance across stateless host handlers (`neha-host` or `neha-space`), and `<address>.<domain>` resolves to `space_id`. In single-Space Cluster deployments, the root origin routes directly to that Space's owner Pod.
+1. In multi-Space Cluster deployments, root-domain requests load-balance across stateless host handlers (`neha-host` or `neha-space`), and `<address>.<domain>` resolves to `space_id`. In single-Space Cluster deployments, `/api/host/*` routes to those host handlers and every other root-origin path routes to the default Space's owner Pod.
 2. Subdomain resolution uses a short-TTL cache plus a short-lived negative cache (invalidated on Space creation) and edge rate limit for unknown subdomains. A subdomain miss triggers one immediate directory refresh before the Gateway returns `404`.
 3. The Gateway routes a known `space_id` to its cached `owner_addr`. For a miss or cold Space, HRW selects a healthy, non-draining Pod by the highest `SHA1(space_id || NUL || pod_addr)` score, with `pod_addr` as the tie-breaker.
 4. The Gateway sends the selected Pod a signed wake request before it forwards the original request.
@@ -301,7 +332,7 @@ The record holds one kind for a change to the invitation the Space offers:
 | --- | --- |
 | `neha.invitation.changed` | That the pending invitations changed: one was made or revoked |
 
-The Event is a Presentation Event and carries no invitation, digest, or secret. The invitations live in the identity tables, and the Event only tells an authorized client to read the pending invitations again.
+The Event is a Presentation Event and carries no invitation, digest, or secret. Invitations live in the Control Plane, and the Event only tells an authorized client to read the pending invitations again.
 
 A reader that does not know the kind skips it, as it skips any Presentation Event, so an older client still reads the record.
 
@@ -475,7 +506,7 @@ A client reads the state from a snapshot and follows the live Events from the sn
 
 ## Secrets
 
-The Vault, Provider keys, MCP credentials, VAPID keys, and Worker tokens use AES-256-GCM under one per-Space master key. In Local and Standalone deployments without a KEK, the master key comes from `NEHA_MASTER_KEY` (single-Space only) or from `secrets/master.key` with mode 0600.
+The Vault, Provider keys, MCP credentials, VAPID keys, and Worker tokens use AES-256-GCM under one per-Space master key. No process-wide key exists, and `NEHA_MASTER_KEY` is not read. In Local and Standalone deployments without a KEK, each Space keeps its master key in its own `secrets/master.key` with mode 0600.
 
 A Standalone deployment MAY use a deployment key-encryption key (KEK). A Cluster deployment MUST use one.
 
@@ -485,7 +516,7 @@ The Space seals each per-Space master key into `space_master_keys` under the KEK
 
 `space_scope` is the same persistent identity used by `space_secrets`. A multi-Space deployment MUST NOT share one master key across two Spaces.
 
-On the first KEK start, the Space seals the existing `NEHA_MASTER_KEY` or `secrets/master.key` unchanged. If neither exists and the Space has no encrypted state, the Space generates a new 32-byte master key.
+On the first KEK start, the Space seals its existing `secrets/master.key` unchanged. If no key exists and the Space has no encrypted state, the Space generates a new 32-byte master key.
 
 An existing `space_master_keys` row is authoritative; the Space does not replace it from a file. Concurrent first opens MUST converge on one row.
 

@@ -825,6 +825,7 @@ impl Hosting {
                 space.id.to_string(),
                 Arc::clone(self) as Arc<dyn DelegatedAuth>,
                 cluster_node,
+                self.policy.clone(),
                 pool.clone(),
                 control.clone(),
                 Arc::clone(&self.shared_transport),
@@ -841,6 +842,7 @@ impl Hosting {
                 space.id.to_string(),
                 Arc::clone(self) as Arc<dyn DelegatedAuth>,
                 cluster_node,
+                self.policy.clone(),
                 Arc::clone(&self.shared_transport),
             )
             .await?
@@ -856,6 +858,7 @@ impl Hosting {
             space.id.to_string(),
             Arc::clone(self) as Arc<dyn DelegatedAuth>,
             cluster_node,
+            self.policy.clone(),
             Arc::clone(&self.shared_transport),
         )
         .await?;

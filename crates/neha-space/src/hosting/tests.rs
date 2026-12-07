@@ -19,7 +19,9 @@ use tempfile::TempDir;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
-use super::{Config, HostAccount, HostStore, Hosting, Mailer, RunningHosting, Storage};
+use super::{
+    Config, HostAccount, HostStore, Hosting, Mailer, RunningHosting, SharedTransport, Storage,
+};
 
 mod admin;
 mod identity;
@@ -28,11 +30,67 @@ mod membership;
 mod spaces;
 
 #[test]
-fn stdio_requires_a_local_or_non_containerized_standalone_space() {
-    assert!(super::stdio_allowed_for(false, false));
-    assert!(!super::stdio_allowed_for(true, false));
-    assert!(!super::stdio_allowed_for(false, true));
-    assert!(!super::stdio_allowed_for(true, true));
+fn each_deployment_policy_states_its_own_sign_in_and_egress_rules() {
+    use crate::config::{AddressMode, DeploymentMode, DeploymentPolicy, SecurityPolicy, UxMode};
+
+    let local = DeploymentPolicy::resolve(DeploymentMode::Local, false, None, false, None)
+        .expect("a Local policy");
+    assert_eq!(local.ux_mode, UxMode::Single);
+    assert_eq!(
+        local.address_mode,
+        AddressMode::SingleOrigin {
+            default_address: "default".to_owned()
+        }
+    );
+    assert_eq!(
+        local.security,
+        SecurityPolicy {
+            require_email: false,
+            allow_stdio_mcp: true,
+            allow_private_endpoints: true,
+            allow_process_master_key: true,
+        }
+    );
+
+    let hosted_single =
+        DeploymentPolicy::resolve(DeploymentMode::Standalone, false, None, false, None)
+            .expect("a Hosted single-Space policy");
+    assert_eq!(hosted_single.ux_mode, UxMode::Single);
+    assert!(hosted_single.security.require_email);
+    assert!(hosted_single.security.allow_stdio_mcp);
+    assert_eq!(hosted_single.max_spaces, Some(1));
+
+    let containerized =
+        DeploymentPolicy::resolve(DeploymentMode::Standalone, false, None, true, None)
+            .expect("a containerized policy");
+    assert!(!containerized.security.allow_stdio_mcp);
+
+    let hosted_multi = DeploymentPolicy::resolve(
+        DeploymentMode::Standalone,
+        true,
+        Some("neha.test"),
+        false,
+        Some(5),
+    )
+    .expect("a multi-Space policy");
+    assert_eq!(hosted_multi.ux_mode, UxMode::Multi);
+    assert_eq!(
+        hosted_multi.address_mode,
+        AddressMode::Subdomain {
+            domain: "neha.test".to_owned()
+        }
+    );
+    assert!(hosted_multi.security.require_email);
+    assert!(!hosted_multi.security.allow_stdio_mcp);
+    assert!(!hosted_multi.security.allow_private_endpoints);
+    assert!(!hosted_multi.security.allow_process_master_key);
+    assert_eq!(hosted_multi.max_spaces, Some(5));
+
+    let no_domain = DeploymentPolicy::resolve(DeploymentMode::Standalone, true, None, false, None);
+    assert!(
+        no_domain.is_err(),
+        "a multi-Space deployment needs a domain"
+    );
 }
 
 #[tokio::test]
@@ -120,45 +178,35 @@ async fn a_temporarily_unavailable_store_logs_no_response_body() {
     );
 }
 
-#[test]
-fn test_support_hosting_applies_multi_space_before_building_pools() {
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "hosting::tests::strict_pool_child",
-            "--nocapture",
-        ])
-        .env("NEHA_TEST_HOSTING_STRICT_POOL_CHILD", "1")
-        .env_remove("HTTP_PROXY")
-        .env_remove("HTTPS_PROXY")
-        .env_remove("ALL_PROXY")
-        .env_remove("NO_PROXY")
-        .env_remove("http_proxy")
-        .env_remove("https_proxy")
-        .env_remove("all_proxy")
-        .env_remove("no_proxy")
-        .output()
-        .expect("the strict-policy child process");
-    assert!(
-        output.status.success(),
-        "the strict-policy child failed:\n{}\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
-
 #[tokio::test]
-async fn strict_pool_child() {
-    if std::env::var_os("NEHA_TEST_HOSTING_STRICT_POOL_CHILD").is_none() {
-        return;
-    }
-    let directory = tempfile::tempdir().expect("a temporary directory");
-    let store = HostStore::open(directory.path())
+async fn two_hostings_keep_their_own_deployment_policy() {
+    use crate::config::{AddressMode, UxMode};
+
+    let single_directory = tempfile::tempdir().expect("a temporary directory");
+    let single_store = HostStore::open(single_directory.path())
         .await
         .expect("the host store");
-    let hosting = Hosting::for_test(
+    let single = Hosting::for_test(
         Config {
-            root: directory.path().to_path_buf(),
+            root: single_directory.path().to_path_buf(),
+            domain: DOMAIN.to_owned(),
+            origin: ORIGIN.to_owned(),
+            ui: None,
+            multi_space: false,
+            storage: Storage::Local,
+            worker_config: None,
+            mailer: None,
+        },
+        single_store,
+    );
+
+    let multi_directory = tempfile::tempdir().expect("a temporary directory");
+    let multi_store = HostStore::open(multi_directory.path())
+        .await
+        .expect("the host store");
+    let multi = Hosting::for_test(
+        Config {
+            root: multi_directory.path().to_path_buf(),
             domain: DOMAIN.to_owned(),
             origin: ORIGIN.to_owned(),
             ui: None,
@@ -167,9 +215,48 @@ async fn strict_pool_child() {
             worker_config: None,
             mailer: None,
         },
-        store,
+        multi_store,
     );
-    assert!(super::is_multi_space());
+
+    assert_eq!(single.policy.ux_mode, UxMode::Single);
+    assert!(matches!(
+        single.policy.address_mode,
+        AddressMode::SingleOrigin { .. }
+    ));
+    assert!(single.policy.security.allow_private_endpoints);
+    assert_eq!(multi.policy.ux_mode, UxMode::Multi);
+    assert!(matches!(
+        multi.policy.address_mode,
+        AddressMode::Subdomain { .. }
+    ));
+    assert!(!multi.policy.security.allow_private_endpoints);
+
+    // Both run in this process, and building the strict one must not change
+    // the permissive one built before it.
+    assert!(
+        single
+            .shared_transport
+            .model_client()
+            .post("http://127.0.0.1:1/v1/chat")
+            .is_ok()
+    );
+    assert!(matches!(
+        multi
+            .shared_transport
+            .model_client()
+            .post("http://127.0.0.1:1/v1/chat"),
+        Err(crate::model::ModelError::Transport)
+    ));
+}
+
+#[tokio::test]
+async fn a_multi_space_pool_refuses_a_loopback_destination() {
+    use crate::config::{DeploymentMode, DeploymentPolicy};
+
+    let policy =
+        DeploymentPolicy::resolve(DeploymentMode::Standalone, true, Some(DOMAIN), false, None)
+            .expect("a multi-Space policy");
+    let transport = SharedTransport::new(policy.security).expect("the shared HTTP pools");
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -194,24 +281,22 @@ async fn strict_pool_child() {
         StatusCode::OK
     );
     assert!(
-        hosting
-            .shared_transport
+        transport
             .model_http_for_test()
             .get(&url)
             .send()
             .await
             .is_err(),
-        "the Model pool must refuse loopback after multi-Space policy is set"
+        "the Model pool must refuse a loopback destination in a multi-Space deployment"
     );
     assert!(
-        hosting
-            .shared_transport
+        transport
             .catalog_http_for_test()
             .get(&url)
             .send()
             .await
             .is_err(),
-        "the catalog pool must refuse loopback after multi-Space policy is set"
+        "the catalog pool must refuse a loopback destination in a multi-Space deployment"
     );
     server.abort();
 }

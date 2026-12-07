@@ -38,7 +38,7 @@ fn config(url: &str) -> CatalogConfig {
 }
 
 fn open(home: &Home, config: &CatalogConfig) -> CatalogStore {
-    CatalogStore::open(home, config)
+    CatalogStore::open(home, config, crate::config::SecurityPolicy::default())
 }
 
 fn catalog_from(document: &str) -> Catalog {
@@ -221,7 +221,11 @@ async fn a_memory_cache_neither_reads_nor_writes_a_local_file() {
     std::fs::create_dir_all(cache.parent().unwrap()).unwrap();
     std::fs::write(&cache, b"not a catalog").unwrap();
     let server = fake_server(vec![Reply::ok("\"fake\"", &fake_catalog())]).await;
-    let store = CatalogStore::with_cache(&config(&server.url), CatalogCache::Memory);
+    let store = CatalogStore::with_cache(
+        &config(&server.url),
+        CatalogCache::Memory,
+        crate::config::SecurityPolicy::default(),
+    );
 
     assert!(store.status().await.unwrap().builtin);
     assert!(store.status().await.unwrap().cache_path.is_empty());

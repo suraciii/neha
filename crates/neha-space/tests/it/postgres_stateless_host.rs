@@ -469,7 +469,6 @@ async fn two_hosting_replicas_share_auth_and_cross_pod_control_child() {
     if std::env::var_os("NEHA_T42_CHILD").is_none() {
         return;
     }
-    neha_space::hosting::set_multi_space_for_test(true);
     let Ok(database_url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
         eprintln!("skipping PostgreSQL stateless Host test: NEHA_TEST_DATABASE_URL is not set");
         return;

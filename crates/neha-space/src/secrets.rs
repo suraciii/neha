@@ -441,12 +441,7 @@ async fn load_enveloped_master_key(
 
 pub(crate) fn existing_master_key(home: &Home) -> Result<Option<[u8; KEY_BYTES]>, SecretsError> {
     match std::env::var("NEHA_MASTER_KEY") {
-        Ok(text) => {
-            if crate::hosting::is_multi_space() {
-                return Err(SecretsError::SharedMasterKey);
-            }
-            Ok(Some(parse_master_key(&text)?))
-        }
+        Ok(text) => Ok(Some(parse_master_key(&text)?)),
         Err(_) => {
             let path = home.root().join("secrets").join("master.key");
             if !path.exists() {

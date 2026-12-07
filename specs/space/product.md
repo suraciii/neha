@@ -23,45 +23,68 @@ Owned by space. Every other topic depends on a Space to hold its record.
 
 ## Deployment modes
 
-A Space runs as a Local Space or a Hosted Space. The contract is the same.
+Every Deployment has one Control Plane and one or more Spaces. A single-Space Deployment is a Deployment whose only Space has address `default`.
 
-A Local Space runs on the computer where the desktop app or `neha serve` starts it. It is created on first use, and its first User becomes its Space Owner. Another client, including a phone, reaches it only through an origin that computer exposes and that the other client can reach.
+Hosted single-Space and Hosted multi-Space Deployments share every Account, Session, and invitation rule; only their network egress policy differs. Local differs from Hosted in how an Account is identified.
 
-A Hosted Space runs on a server or a cluster. Its Operator supplies the infrastructure and its origin; a Neha-run Hosted Space keeps the same contract with Neha as Operator. Its Users reach it over the network.
+| Deployment | Account identifier | UX and address | Bootstrap |
+| --- | --- | --- | --- |
+| Local | Username | Single; `SingleOrigin` on the computer's reachable origin | One-step setup creates the first Account and default Space |
+| Hosted single-Space | Email | Single; `SingleOrigin` on one Hosted origin | One-step setup creates the first Account and default Space |
+| Hosted multi-Space | Email | Multi; `Subdomain` with a root domain and Space subdomains | Operator token creates the first Operator Account |
 
-A Hosted Space MAY run in a Standalone single-host deployment or a Cluster multi-node deployment. A containerized or Cluster Hosted Space puts only its TLS edge on a public port; the Space, its Supervisor, and its Workers run on private deployment networks.
+A Local Deployment runs on the computer where the desktop app or `neha serve` starts it. Another client, including a phone, reaches it only through an origin that computer exposes and that the other client can reach.
+
+A Hosted Deployment runs on a server or cluster. Its Operator supplies the infrastructure and origin; a Neha-run Deployment keeps the same contract with Neha as Operator. Its Users reach it over the network.
+
+A Hosted Deployment MAY run in a Standalone single-host deployment or a Cluster multi-node deployment. A containerized or Cluster Deployment puts only its TLS edge on a public port; the Control Plane, Spaces, Supervisor, and Workers run on private deployment networks.
+
+`SingleOrigin` serves `/api/host/*` and the default Space from one origin and shares one Host Session cookie. `Subdomain` serves the Control Plane at the root domain and each Space at `<address>.<domain>`, with `/__auth` handing a Host Session to a Space.
 
 In a Cluster deployment, losing a Space node drops live connections for that node's Spaces until another node claims them. Reconnecting clients and Workers resume from their last cursor and interrupted Runs recover from their last completed Step without losing committed Record Events or Files.
 
-The deployment mode changes where a Hosted Computer runs, not what a User sees: the record, Bots, Chats, Files, and the Computer channel keep the same contract.
+The deployment mode changes where a Hosted Computer runs, not what a User sees: the Record, Bots, Chats, Files, and Computer channel keep the same contract.
 
 A Hosted Computer in a containerized Hosted Space MAY be offline between runs while its worker is asleep; a Message waits for it to wake, as it waits for an offline Local Computer.
 
-A client shows one Space at a time. The desktop app saves several Spaces on this computer and shows the one the User chooses. [Client](../client/product.md#the-desktop-entry) covers that choice.
+A client shows one Space at a time. The desktop app saves several Spaces on this computer and shows the one the User chooses. A multi-Space Deployment also offers Your Spaces; [Client](../client/product.md#the-desktop-entry) covers that choice.
 
 ### A multi-Space deployment
 
-A multi-Space deployment runs many Spaces for one Operator. The root domain shows the deployment's Account page; each Space answers on its own address, `<address>.<domain>`.
+A multi-Space Deployment runs many Spaces for one Operator. The root domain serves the Control Plane and Your Spaces; each Space answers on its own address, `<address>.<domain>`.
 
-Each Space keeps its own isolated Record, keys, Files, Bots, and running state. Another Space's data never appears in it.
+Each Space keeps its own isolated Record, keys, Files, Bots, and running state. Another Space's data never appears in it. [Identity](../identity/product.md#multi-space-deployments) states the shared Account and per-Space Membership rules.
 
-Each Space uses its own master key. A multi-Space deployment refuses a process-wide key that would unlock more than one Space.
+Each Space uses its own master key. No process-wide master key exists.
 
-In a multi-Space deployment, a Space MAY use remote HTTP MCP servers only; it MUST NOT start a local subprocess MCP server on the Neha host. Provider, MCP, and package-index addresses MUST resolve to public addresses, and redirects MUST NOT be followed.
+The deployment's resolved security policy decides which endpoint classes its Spaces MAY use.
 
-The Supervisor MUST bind each worker container to its Space's identifier and mount only that Space's Workspace.
+| Security policy | Local | Hosted single-Space | Hosted multi-Space |
+| --- | --- | --- | --- |
+| Email required | No | Yes | Yes |
+| `stdio` MCP | Allowed | Allowed only outside containers and Cluster | Refused |
+| Private endpoints | Allowed | Allowed, and an Operator MAY tighten it | Refused |
+| Process master key | Refused | Refused | Refused |
+
+Where private endpoints are allowed, an Operator MAY tighten that policy. A Space MUST enforce the resolved policy for Provider, MCP, and package-index requests, including redirects.
+
+The Supervisor MUST bind each Worker container to its Space's identifier and mount only that Space's Workspace.
 
 An Account creates a Space from the deployment page and becomes its Space Owner. The Space's address is immutable; its name MAY change.
 
-One deployment has one root domain and one Account directory. [Identity](../identity/product.md#multi-space-deployments) covers the Account and Membership split.
+One multi-Space Deployment has one root domain and one Account directory. Its Operator MAY set a maximum Space count in the deployment policy.
 
 ## Starting
 
 [Client](../client/product.md#the-desktop-entry) states how the desktop app starts a Local Space or connects to a Space.
 
-A Local Space is created on first use; its first User becomes the Space Owner through the invitation page.
+A single-Space Deployment starts with one step: the first Account signs up through setup, and setup atomically creates the default Space with that Account as Space Owner and Operator. It then opens Provider setup and Chat.
 
-A Space runs in at most one process at a time. Starting a second Space in the same local home is refused while the first runs.
+A multi-Space Deployment starts from its Operator token. The first Operator Account creates Spaces from Your Spaces.
+
+A Space runs in at most one process at a time. A second process that opens the same Space home is refused while the first runs.
+
+A Deployment that keeps its state on disk uses `$NEHA_HOME/host/` for the Control Plane and `$NEHA_HOME/spaces/<space_id>/` for each Space. An old flat single-Space home is refused at start with an error that names the layout; the desktop shell archives its old alpha data instead.
 
 A new Space has no Provider. Connecting one is the first thing its Admin does, before any Bot can work; see [Model](../model/product.md).
 
@@ -73,7 +96,7 @@ Closing the desktop app's window keeps its Local Space running in the background
 
 ## Connecting
 
-A User connects to a Space with an invitation link: the first from the Space, the rest from an Admin. [Identity](../identity/product.md) covers invitations, accounts, and sign-in.
+A User joins a Space with a Space invitation link. [Identity](../identity/product.md) covers invitations, Accounts, and sign-in; [Client](../client/product.md#settings) owns their Settings placement.
 
 A connected client shows the User's Bots, Chats, and Groups, the same on every client.
 
@@ -91,7 +114,7 @@ The Space Owner or an Admin changes the Space's settings. Every User reads the s
 
 First Bot decides whether a User receives the initial Bot `Neha`; it is on by default. It covers a join, the first default Model a Space gains, and an existing User's next connection. [Bot](../bot/product.md#creating-a-bot) covers each offer, and [Primary Bot](../bot/product.md#primary-bot) the slot it fills.
 
-The Space's Operator sets the unattended request period in the Space's configuration. It defaults to 30 minutes. [Bot](../bot/product.md#asking-before-an-action) owns which requests use it and what expiry does.
+The Operator sets the unattended request period in the Space's configuration. It defaults to 30 minutes. [Bot](../bot/product.md#asking-before-an-action) owns which requests use it and what expiry does.
 
 The Space Owner or an Admin sets the Space's Desktop quotas, per User and per Space. The Operator's defaults apply until one does.
 
@@ -151,9 +174,9 @@ A Space decides whether to deliver each Notification. It applies the User's mute
 
 ## Acceptance
 
-- An Account makes two Spaces; each answers on its own address and keeps its own Record, Files, and master key.
-- The CLI signs in once, lists both Spaces, and switches the selected Space without a second password.
-- With a Supervisor configured, a Hosted Computer's worker mounts only that Computer's Workspace in its Space.
+- A Local User completes setup with a username and password, reaches Chat without creating a Space, and invites a colleague who joins with a username and password.
+- A Hosted single-Space setup uses email on one origin and shares its Host Session between the Control Plane and the default Space without `/__auth`.
+- A multi-Space CLI signs in once, lists Spaces, and switches the selected Space without a second password; each Space keeps its own Record, Files, and master key.
 
 ## Gaps
 
