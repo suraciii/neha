@@ -537,10 +537,10 @@ pub async fn invite(credential: &HostCredential, quota: u32) -> Result<(String, 
         .context("the deployment did not answer with JSON")?;
     let url = body["url"]
         .as_str()
-        .context("the deployment did not answer with an invitation link")?
+        .context("the deployment did not answer with an Account invitation link")?
         .to_owned();
     let invitation = serde_json::from_value(body["invitation"].clone())
-        .context("the invitation does not fit")?;
+        .context("the Account invitation does not fit")?;
     Ok((url, invitation))
 }
 
@@ -560,11 +560,13 @@ pub async fn invitations(credential: &HostCredential) -> Result<Vec<HostInvitati
         .context("the deployment did not answer with JSON")?;
     let invitations = body["invitations"]
         .as_array()
-        .context("no invitations in the answer")?;
+        .context("no Account invitations in the answer")?;
     invitations
         .iter()
         .cloned()
-        .map(|invitation| serde_json::from_value(invitation).context("an invitation does not fit"))
+        .map(|invitation| {
+            serde_json::from_value(invitation).context("an Account invitation does not fit")
+        })
         .collect()
 }
 
@@ -993,7 +995,7 @@ pub async fn create_space_invitation(credential: &HostCredential, id: &str) -> R
         .context("the deployment did not answer with JSON")?;
     body["url"]
         .as_str()
-        .context("the deployment did not answer with an invitation link")
+        .context("the deployment did not answer with a Space invitation link")
         .map(str::to_owned)
 }
 
@@ -1019,11 +1021,13 @@ pub async fn space_invitations(
         .context("the deployment did not answer with JSON")?;
     let invitations = body["invitations"]
         .as_array()
-        .context("no invitations in the answer")?;
+        .context("no Space invitations in the answer")?;
     invitations
         .iter()
         .cloned()
-        .map(|invitation| serde_json::from_value(invitation).context("an invitation does not fit"))
+        .map(|invitation| {
+            serde_json::from_value(invitation).context("a Space invitation does not fit")
+        })
         .collect()
 }
 

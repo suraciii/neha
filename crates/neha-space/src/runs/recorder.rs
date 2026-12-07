@@ -12,9 +12,9 @@ use std::time::{Duration, Instant};
 use neha::id::Id;
 use neha::memory::MemoryKind;
 use neha::record::{
-    ActionStatus as RecordedActionStatus, ApprovalReason, Author, CardData, Caution, Compacted,
-    Event, EventDraft, EventKind, MemoryAnswered, QUESTION_CARD_KIND, QuestionRequested,
-    RuleEffect, RunPlanned,
+    ActionStatus as RecordedActionStatus, ApprovalReason, ApprovalRuleEffect, Author, CardData,
+    Caution, Compacted, Event, EventDraft, EventKind, MemoryAnswered, QUESTION_CARD_KIND,
+    QuestionRequested, RunPlanned,
 };
 use neha::seq::Seq;
 use neha::surface::ThinkingLevel;
@@ -44,7 +44,7 @@ use crate::memory::{MemoryWrite, plan_memory, plan_remember};
 use crate::runs::RunQueue;
 use crate::runs::prompt_for;
 use crate::state::SharedRuntime;
-use crate::state::{RuleView, RunStatus, State, VaultRequestView};
+use crate::state::{ApprovalRuleView, RunStatus, State, VaultRequestView};
 use crate::store::{
     AppendRequest, ContinuationWrite, ReasoningRow, ReasoningWrite, RunMetadataWrite, Store,
     VaultValueWrite,
@@ -716,7 +716,7 @@ async fn approve_mcp(
             .any(|enabled| enabled.server == tool.server);
         // A rule about a server's tool names the server and the tool; a rule
         // that names no server asks for every server's tool of that name.
-        let matching: Vec<RuleView> = state
+        let matching: Vec<ApprovalRuleView> = state
             .rules_of(run.bot)
             .into_iter()
             .filter(|rule| rule.user == recorder.log.acting && rule.tool == tool.tool)
@@ -746,19 +746,19 @@ async fn approve_mcp(
     }
     let ask_rule = matching
         .iter()
-        .filter(|rule| rule.effect == RuleEffect::Ask)
+        .filter(|rule| rule.effect == ApprovalRuleEffect::Ask)
         .max_by_key(|rule| rule_specificity(rule))
         .map(|rule| rule.rule);
     let (reason, rule) = if first {
         // The first call asks whatever rules exist: an Allow rule for the tool
         // stands in for it only after that consent is recorded.
         match ask_rule {
-            Some(rule) => (neha::record::ApprovalReason::Rule, Some(rule)),
+            Some(rule) => (neha::record::ApprovalReason::ApprovalRule, Some(rule)),
             None => (neha::record::ApprovalReason::FirstMcpCall, None),
         }
     } else {
         match decisive_rule(&matching) {
-            Some(Decision::Wait) => (neha::record::ApprovalReason::Rule, ask_rule),
+            Some(Decision::Wait) => (neha::record::ApprovalReason::ApprovalRule, ask_rule),
             Some(Decision::Allow) | None => {
                 return Ok(neha_loop::Authorization::Allow(dispatched));
             }
@@ -1878,7 +1878,7 @@ impl RunRecorder<'_> {
                 neha_loop::tools::space_management_lasting_scope(&call.tool, &call.arguments);
             // A one-shot card cannot be covered by a rule. Other management
             // writes may use the ordinary tool-wide Allow and Ask rules.
-            let matching: Vec<RuleView> = if lasting_scope.is_some() {
+            let matching: Vec<ApprovalRuleView> = if lasting_scope.is_some() {
                 state
                     .rules_of(bot.id)
                     .into_iter()
@@ -1905,7 +1905,7 @@ impl RunRecorder<'_> {
             }
             let rule = matching
                 .iter()
-                .find(|rule| rule.effect == RuleEffect::Ask)
+                .find(|rule| rule.effect == ApprovalRuleEffect::Ask)
                 .map(|rule| rule.rule);
             (
                 run,

@@ -21,7 +21,7 @@ impl Served {
     /// Reads stdout until the Space prints its invitation.
     fn start(mut self) -> Self {
         self.stdout_lines = self
-            .read_stdout_until(|line| line.starts_with("Invite: "))
+            .read_stdout_until(|line| line.starts_with("Space invitation: "))
             .expect("a fresh Space prints its invitation");
         self
     }
@@ -254,7 +254,7 @@ fn serve_emits_json_start_and_stop_events_after_sigterm() {
     let invite = served
         .stdout_lines
         .iter()
-        .find_map(|line| line.strip_prefix("Invite: "))
+        .find_map(|line| line.strip_prefix("Space invitation: "))
         .expect("the invitation line")
         .to_owned();
     let service = served
@@ -417,7 +417,7 @@ fn diagnostics_reports_a_custom_log_filter_without_its_text() {
     let invite = served
         .stdout_lines
         .iter()
-        .find_map(|line| line.strip_prefix("Invite: "))
+        .find_map(|line| line.strip_prefix("Space invitation: "))
         .expect("the invitation")
         .to_owned();
 

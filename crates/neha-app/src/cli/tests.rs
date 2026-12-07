@@ -23,10 +23,10 @@ use super::chats::{
 };
 
 use super::approvals::{
-    ApprovalCommand, QuestionCommand, RuleCommand, RuleEffectChoice, approval_decision_line,
-    approval_row, decision_line, pending_question_for, print_question_decision, question_answer,
-    question_row, question_state, remaining_minutes, rule_add_line, rule_add_report, rule_rows,
-    validate_rule_arguments, write_approval_details,
+    ApprovalCommand, ApprovalRuleCommand, ApprovalRuleEffectChoice, QuestionCommand,
+    approval_decision_line, approval_row, decision_line, pending_question_for,
+    print_question_decision, question_answer, question_row, question_state, remaining_minutes,
+    rule_add_line, rule_add_report, rule_rows, validate_rule_arguments, write_approval_details,
 };
 
 use super::automation::{
@@ -1022,17 +1022,17 @@ fn the_bot_mcp_commands_parse() {
 }
 
 #[test]
-fn the_rule_commands_parse() {
+fn the_approval_rule_commands_parse() {
     let bot = Id::new();
     let bot_text = bot.to_string();
-    match parse(&["rule", "list", "--bot", bot_text.as_str()]) {
-        Top::Rule {
-            command: RuleCommand::List { bot: shown },
+    match parse(&["approval-rule", "list", "--bot", bot_text.as_str()]) {
+        Top::ApprovalRule {
+            command: ApprovalRuleCommand::List { bot: shown },
         } => assert_eq!(shown, Some(bot)),
-        _ => panic!("rule list did not parse"),
+        _ => panic!("approval-rule list did not parse"),
     }
     match parse(&[
-        "rule",
+        "approval-rule",
         "add",
         "--bot",
         bot_text.as_str(),
@@ -1043,9 +1043,9 @@ fn the_rule_commands_parse() {
         "--command-prefix",
         "git",
     ]) {
-        Top::Rule {
+        Top::ApprovalRule {
             command:
-                RuleCommand::Add {
+                ApprovalRuleCommand::Add {
                     bot: shown,
                     effect,
                     tool,
@@ -1057,17 +1057,17 @@ fn the_rule_commands_parse() {
                 },
         } => {
             assert_eq!(shown, bot);
-            assert_eq!(effect, RuleEffectChoice::Ask);
+            assert_eq!(effect, ApprovalRuleEffectChoice::Ask);
             assert_eq!(tool, "shell");
             assert_eq!(command_prefix.as_deref(), Some("git"));
             assert_eq!(path_prefix, None);
             assert_eq!((skill, script), (None, None));
             assert_eq!(server, None);
         }
-        _ => panic!("rule add did not parse"),
+        _ => panic!("approval-rule add did not parse"),
     }
     match parse(&[
-        "rule",
+        "approval-rule",
         "add",
         "--bot",
         bot_text.as_str(),
@@ -1078,21 +1078,21 @@ fn the_rule_commands_parse() {
         "--server",
         "weather",
     ]) {
-        Top::Rule {
-            command: RuleCommand::Add { tool, server, .. },
+        Top::ApprovalRule {
+            command: ApprovalRuleCommand::Add { tool, server, .. },
         } => {
             assert_eq!(tool, "get_weather");
             assert_eq!(server.as_deref(), Some("weather"));
         }
-        _ => panic!("rule add --server did not parse"),
+        _ => panic!("approval-rule add --server did not parse"),
     }
     let rule = Id::new();
     let rule_text = rule.to_string();
-    match parse(&["rule", "remove", rule_text.as_str()]) {
-        Top::Rule {
-            command: RuleCommand::Remove { rule: shown },
+    match parse(&["approval-rule", "remove", rule_text.as_str()]) {
+        Top::ApprovalRule {
+            command: ApprovalRuleCommand::Remove { rule: shown },
         } => assert_eq!(shown, rule),
-        _ => panic!("rule remove did not parse"),
+        _ => panic!("approval-rule remove did not parse"),
     }
     assert!(
         Cli::try_parse_from([

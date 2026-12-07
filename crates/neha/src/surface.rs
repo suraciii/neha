@@ -11,9 +11,9 @@ use crate::error::ErrorCode;
 use crate::id::Id;
 use crate::memory::{MemoryKind, MemoryScope};
 use crate::record::{
-    ActionStatus, Author, BotAccess, ComputerSharing, Event, GroupBotSubscription, GroupMemberRef,
-    GroupPrincipal, GroupRole, InFlightMode, PageAccess, QuestionDecision, RuleEffect, RunOrigin,
-    RunStatus, SkillLibrary,
+    ActionStatus, ApprovalRuleEffect, Author, BotAccess, ComputerSharing, Event,
+    GroupBotSubscription, GroupMemberRef, GroupPrincipal, GroupRole, InFlightMode, PageAccess,
+    QuestionDecision, RunOrigin, RunStatus, SkillLibrary,
 };
 use crate::seq::Seq;
 use crate::time::Timestamp;
@@ -772,17 +772,17 @@ pub enum CommandCall {
         bot: Id,
     },
     /// Lists lasting rules the caller made or can manage.
-    RuleList {
+    ApprovalRuleList {
         /// Only this Bot's rules, when named.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         bot: Option<Id>,
     },
     /// Adds a lasting rule.
-    RuleAdd {
+    ApprovalRuleAdd {
         /// The Bot it constrains.
         bot: Id,
         /// Whether matching actions ask or run without asking.
-        effect: RuleEffect,
+        effect: ApprovalRuleEffect,
         /// The tool name.
         tool: String,
         /// The shell command prefix a matching shell action starts with.
@@ -802,7 +802,7 @@ pub enum CommandCall {
         server: Option<String>,
     },
     /// Removes a lasting rule.
-    RuleRemove {
+    ApprovalRuleRemove {
         /// The rule.
         rule: Id,
     },

@@ -485,7 +485,13 @@ async fn a_recorded_command_answers_only_its_owner() {
     let made = command(
         &mut admin_socket,
         Id::new(),
-        add_rule(bot, neha::record::RuleEffect::Allow, "shell", None, None),
+        add_rule(
+            bot,
+            neha::record::ApprovalRuleEffect::Allow,
+            "shell",
+            None,
+            None,
+        ),
     )
     .await;
     let admin: Id = serde_json::from_value(made["user"].clone()).unwrap();
@@ -493,7 +499,7 @@ async fn a_recorded_command_answers_only_its_owner() {
 
     let grace_token = add_joined_account(&running, "Grace").await;
     let mut grace_socket = open_socket(&running, &grace_token).await;
-    let call = CommandCall::RuleRemove { rule };
+    let call = CommandCall::ApprovalRuleRemove { rule };
     let fingerprint = command_fingerprint(&call);
     let before = running.test_fields().store.last_seq().await.unwrap();
     let command_id = Id::new();

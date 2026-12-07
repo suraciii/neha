@@ -915,7 +915,7 @@ async fn an_approved_click_stays_stale_across_a_restart() {
     command(
         &mut socket,
         Id::new(),
-        CommandCall::RuleRemove { rule: click_rule },
+        CommandCall::ApprovalRuleRemove { rule: click_rule },
     )
     .await;
 
@@ -2070,7 +2070,7 @@ async fn an_approved_two_call_reply_does_not_click_from_the_picture_it_took() {
     command(
         &mut socket,
         Id::new(),
-        CommandCall::RuleRemove { rule: click_rule },
+        CommandCall::ApprovalRuleRemove { rule: click_rule },
     )
     .await;
 
@@ -2197,7 +2197,7 @@ async fn an_approved_click_from_a_picture_the_user_changed_never_reaches_the_com
     command(
         &mut socket,
         Id::new(),
-        CommandCall::RuleRemove { rule: click_rule },
+        CommandCall::ApprovalRuleRemove { rule: click_rule },
     )
     .await;
 

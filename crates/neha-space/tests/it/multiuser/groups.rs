@@ -10,7 +10,7 @@ async fn a_member_writes_and_edits_group_memory() {
         &mut fixture.member,
         CommandCall::MemorySave {
             bot,
-            kind: neha::memory::MemoryKind::Rule,
+            kind: neha::memory::MemoryKind::Guideline,
             scope: neha::memory::MemoryScope::Group,
             scope_id: Some(fixture.group),
             text: "Keep the launch notes current.".to_owned(),
@@ -26,7 +26,7 @@ async fn a_member_writes_and_edits_group_memory() {
         &mut fixture.member,
         CommandCall::MemorySave {
             bot,
-            kind: neha::memory::MemoryKind::Rule,
+            kind: neha::memory::MemoryKind::Guideline,
             scope: neha::memory::MemoryScope::Group,
             scope_id: Some(fixture.group),
             text: "Keep the launch notes and the deploy log current.".to_owned(),
@@ -84,7 +84,7 @@ async fn a_member_writes_and_edits_group_memory() {
         &mut outsider,
         CommandCall::MemorySave {
             bot,
-            kind: neha::memory::MemoryKind::Rule,
+            kind: neha::memory::MemoryKind::Guideline,
             scope: neha::memory::MemoryScope::Group,
             scope_id: Some(fixture.group),
             text: "Mallory writes.".to_owned(),
@@ -1642,7 +1642,7 @@ async fn a_group_approval_is_visible_to_group_writers_and_they_may_answer() {
     assert!(
         command(
             &mut fixture.owner,
-            CommandCall::RuleList {
+            CommandCall::ApprovalRuleList {
                 bot: Some(fixture.bots[0])
             }
         )

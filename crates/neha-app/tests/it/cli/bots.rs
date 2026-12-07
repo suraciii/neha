@@ -115,7 +115,7 @@ fn a_shared_only_user_has_no_primary_and_needs_a_chat_target() {
 
     // Joining before a default Model exists leaves the Member no initial Bot.
     let invitation = run(&home, &credential, &["invitation", "create"]);
-    let link = field(&invitation, "Invitation: ");
+    let link = field(&invitation, "Space invitation: ");
     run(&home, &member, &["join", &link, "--name", "Eve"]);
     let scout = first_word(&field(
         &run(&home, &credential, &["bot", "create", "Scout"]),

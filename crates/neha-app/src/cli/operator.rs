@@ -31,7 +31,7 @@ pub(super) enum OperatorCommand {
     },
     /// Create a one-time link that grants an Account its Space quota.
     Invite {
-        /// How many Spaces the invitation grants.
+        /// How many Spaces the Account invitation grants.
         #[arg(long, default_value_t = 3)]
         quota: u32,
     },
@@ -39,12 +39,12 @@ pub(super) enum OperatorCommand {
     Invitations,
     /// Revoke an unused Account invitation.
     Revoke {
-        /// The full invitation identifier from `neha operator invitations`.
+        /// The full Account invitation identifier from `neha operator invitations`.
         id: String,
     },
-    /// Apply an invitation to the signed-in deployment Account.
+    /// Apply an Account invitation to the signed-in deployment Account.
     Accept {
-        /// The invitation link or its token.
+        /// The Account invitation link or its token.
         link_or_token: String,
     },
 }
@@ -262,9 +262,11 @@ async fn address(command: AddressCommand) -> Result<()> {
 async fn invite(quota: u32) -> Result<()> {
     let credential = load_operator()?;
     let (url, invitation) = host::invite(&credential, quota).await?;
-    println!("Invitation: {url}");
+    println!("Account invitation: {url}");
     println!("Quota: {}", invitation.quota);
-    println!("The link grants one deployment Account its quota and is shown only once.");
+    println!(
+        "The Account invitation link grants one deployment Account its Space quota and is shown only once."
+    );
     Ok(())
 }
 
@@ -297,7 +299,7 @@ async fn revoke(id: &str) -> Result<()> {
     let credential = load_operator()?;
     let id: Id = id
         .parse()
-        .context("an invitation identifier looks like an Id")?;
+        .context("an Account invitation identifier looks like an Id")?;
     host::revoke(&credential, &id.to_string()).await?;
     println!("Revoked Account invitation {id}.");
     Ok(())
@@ -316,7 +318,7 @@ async fn accept(link_or_token: &str) -> Result<()> {
         );
     } else {
         println!(
-            "The quota is already {}. The invitation was not used and remains valid.",
+            "The Space quota is already {}. The Account invitation was not used and remains valid.",
             credential.account.space_quota
         );
     }
@@ -336,31 +338,32 @@ fn invitation_token(link_or_token: &str, deployment: &str) -> Result<String> {
     if !link_or_token.contains('#') && !link_or_token.contains("://") {
         let token = link_or_token.trim();
         if token.is_empty() {
-            bail!("the invitation token is empty");
+            bail!("the Account invitation token is empty");
         }
         return Ok(token.to_owned());
     }
 
-    let url = reqwest::Url::parse(link_or_token).context("the invitation link is not a URL")?;
+    let url =
+        reqwest::Url::parse(link_or_token).context("the Account invitation link is not a URL")?;
     if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
-        bail!("the invitation link must start with http:// or https://");
+        bail!("the Account invitation link must start with http:// or https://");
     }
     if url.path() != "/invite"
         || url.query().is_some()
         || !url.username().is_empty()
         || url.password().is_some()
     {
-        bail!("the invitation link is not a deployment join link");
+        bail!("the Account invitation link is not a deployment join link");
     }
     let expected =
         reqwest::Url::parse(deployment).context("the saved deployment URL is not valid")?;
     if url.origin() != expected.origin() {
-        bail!("the invitation belongs to another deployment");
+        bail!("the Account invitation belongs to another deployment");
     }
     let token = url
         .fragment()
         .filter(|token| !token.is_empty())
-        .context("the invitation link has no token")?;
+        .context("the Account invitation link has no token")?;
     Ok(token.to_owned())
 }
 

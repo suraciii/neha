@@ -254,7 +254,7 @@ pub(crate) trait StateAccess: StateCollections {
             return true;
         }
         match entry.kind {
-            neha::memory::MemoryKind::Rule => entry.author == acting,
+            neha::memory::MemoryKind::Guideline => entry.author == acting,
             neha::memory::MemoryKind::Note => {
                 entry.author_bot
                     && (entry.acting == acting
@@ -1202,7 +1202,7 @@ define_state_access! {
         get approval; mut approval_mut; iter approvals;
         push push_approval; remove remove_approval; retain retain_approvals;
     };
-    vec rules : Rules, Id => super::RuleView {
+    vec rules : Rules, Id => super::ApprovalRuleView {
         get rule; iter rules; push push_rule; remove remove_rule; retain retain_rules;
     };
     vec skills : Skills, Id => super::SkillView {

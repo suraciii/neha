@@ -519,13 +519,13 @@ fn lasting_consequences(
             };
             drafts.push(
                 EventDraft::new(
-                    EventKind::RuleAdded,
+                    EventKind::ApprovalRuleAdded,
                     Author::User(view.acting),
                     json!({
                         "rule": rule,
                         "bot": view.bot,
                         "user": view.acting,
-                        "effect": RuleEffect::Allow,
+                        "effect": ApprovalRuleEffect::Allow,
                         "tool": tool,
                         "command_prefix": Value::Null,
                         "path_prefix": Value::Null,
@@ -560,14 +560,14 @@ fn lasting_consequences(
         // a rule that merely guarded an ambiguous command (or an Allow rule)
         // stays. A script's Allow covers only the Ask for that same skill and
         // script.
-        let overridden = if view.reason == ApprovalReason::Rule && !view.ambiguous {
+        let overridden = if view.reason == ApprovalReason::ApprovalRule && !view.ambiguous {
             let state = context
                 .state
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             view.rule
                 .and_then(|rule| state.rules.iter().find(|view| view.rule == rule))
-                .filter(|ask| ask.effect == RuleEffect::Ask)
+                .filter(|ask| ask.effect == ApprovalRuleEffect::Ask)
                 .filter(|ask| rule_covers_for(&derived, ask, path_style))
                 .map(|ask| ask.rule)
         } else {
@@ -575,13 +575,13 @@ fn lasting_consequences(
         };
         drafts.push(
             EventDraft::new(
-                EventKind::RuleAdded,
+                EventKind::ApprovalRuleAdded,
                 Author::User(view.acting),
                 json!({
                     "rule": rule,
                     "bot": view.bot,
                     "user": view.acting,
-                    "effect": RuleEffect::Allow,
+                    "effect": ApprovalRuleEffect::Allow,
                     "tool": derived.tool,
                     "command_prefix": derived.command_prefix,
                     "path_prefix": derived.path_prefix,
@@ -596,7 +596,7 @@ fn lasting_consequences(
             result["overridden"] = json!(overridden);
             drafts.push(
                 EventDraft::new(
-                    EventKind::RuleRemoved,
+                    EventKind::ApprovalRuleRemoved,
                     Author::User(view.acting),
                     json!({"rule": overridden, "bot": view.bot, "user": view.acting}),
                 )

@@ -680,7 +680,7 @@ fn the_cli_refuses_an_ambiguous_user_and_takes_an_identifier() {
     let created = run(&home, &credential, &["invitation", "create"]);
     let link = created
         .lines()
-        .find_map(|line| line.strip_prefix("Invitation: "))
+        .find_map(|line| line.strip_prefix("Space invitation: "))
         .unwrap_or_else(|| panic!("no invitation link:\n{created}"))
         .to_owned();
     // Eve's display name is Ada's identifier, so naming that identifier is
@@ -762,7 +762,7 @@ fn the_cli_invites_a_member_and_shows_roles() {
     let created = run(&home, &credential, &["invitation", "create"]);
     let link = created
         .lines()
-        .find_map(|line| line.strip_prefix("Invitation: "))
+        .find_map(|line| line.strip_prefix("Space invitation: "))
         .unwrap_or_else(|| panic!("no invitation link:\n{created}"))
         .to_owned();
     assert!(created.contains("Expires:"), "{created}");
@@ -791,7 +791,7 @@ fn the_cli_invites_a_member_and_shows_roles() {
         "{changed}"
     );
     let created = run(&home, &member_credential, &["invitation", "create"]);
-    assert!(created.contains("Invitation: "), "{created}");
+    assert!(created.contains("Space invitation: "), "{created}");
 
     drop(server);
 }
@@ -809,7 +809,7 @@ fn the_cli_lists_revokes_and_keeps_invitations() {
     let first = run(&home, &credential, &["invitation", "create"]);
     let first_link = first
         .lines()
-        .find_map(|line| line.strip_prefix("Invitation: "))
+        .find_map(|line| line.strip_prefix("Space invitation: "))
         .unwrap_or_else(|| panic!("no invitation link:\n{first}"))
         .to_owned();
     let pending = run(&home, &credential, &["invitation", "list"]);
@@ -821,7 +821,7 @@ fn the_cli_lists_revokes_and_keeps_invitations() {
     let second = run(&home, &credential, &["invitation", "create"]);
     let second_link = second
         .lines()
-        .find_map(|line| line.strip_prefix("Invitation: "))
+        .find_map(|line| line.strip_prefix("Space invitation: "))
         .unwrap_or_else(|| panic!("no replacement link:\n{second}"))
         .to_owned();
     let pending = run(&home, &credential, &["invitation", "list"]);
@@ -863,7 +863,7 @@ fn the_cli_lists_revokes_and_keeps_invitations() {
     let third = run(&home, &credential, &["invitation", "create"]);
     let third_link = third
         .lines()
-        .find_map(|line| line.strip_prefix("Invitation: "))
+        .find_map(|line| line.strip_prefix("Space invitation: "))
         .unwrap_or_else(|| panic!("no third link:\n{third}"))
         .to_owned();
     let pending = run(&home, &credential, &["invitation", "list"]);

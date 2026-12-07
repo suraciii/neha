@@ -272,7 +272,7 @@ pub(super) async fn run(command: Serve) -> Result<()> {
         println!("Public: {public}");
     }
     if let Some(invite) = &running.invite {
-        println!("Invite: {invite}");
+        println!("Space invitation: {invite}");
         if has_ui {
             if let Some(browser) = running.browser_invite() {
                 println!("Open in a browser: {browser}");

@@ -2575,7 +2575,7 @@ mod tests {
         assert_eq!(
             parse("remember", &arguments.to_string()).unwrap(),
             Call::Memory(MemoryCall::Remember {
-                kind: MemoryKind::Rule,
+                kind: MemoryKind::Guideline,
                 scope: Some(MemoryScope::Owner),
                 text: "Keep the deploy notes current.".to_owned(),
                 replaces: vec![replaced],

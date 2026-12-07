@@ -152,7 +152,7 @@ pub(crate) fn memory_prompt_for(
     let rules: Vec<&crate::state::MemoryView> = entries
         .iter()
         .copied()
-        .filter(|entry| entry.kind == MemoryKind::Rule)
+        .filter(|entry| entry.kind == MemoryKind::Guideline)
         .collect();
     let notes: Vec<&crate::state::MemoryView> = entries
         .iter()

@@ -610,14 +610,14 @@ fn serve_once(
         if let Some(address) = line.strip_prefix("Neha is listening on ") {
             url = Some(address.to_owned());
         }
-        if let Some(link) = line.strip_prefix("Invite: ") {
+        if let Some(link) = line.strip_prefix("Space invitation: ") {
             invite = Some(link.to_owned());
         }
         if url.is_some() && invite.is_none() {
             // A Space that already has its Admin prints no invitation.
             match received.recv_timeout(Duration::from_millis(300)) {
-                Ok(next) if next.starts_with("Invite: ") => {
-                    invite = Some(next.trim_start_matches("Invite: ").to_owned());
+                Ok(next) if next.starts_with("Space invitation: ") => {
+                    invite = Some(next.trim_start_matches("Space invitation: ").to_owned());
                 }
                 Ok(next) => {
                     output.push_str(&next);
@@ -2419,7 +2419,7 @@ async fn an_owner_shares_a_bot_and_a_member_uses_it() {
     let invitation = run(&home, &credential, &["invitation", "create"]);
     let link = invitation
         .lines()
-        .find_map(|line| line.strip_prefix("Invitation: "))
+        .find_map(|line| line.strip_prefix("Space invitation: "))
         .unwrap_or_else(|| panic!("no invitation link:\n{invitation}"))
         .to_owned();
     run(&home, &member_credential, &["join", &link, "--name", "Eve"]);
@@ -3901,7 +3901,7 @@ fn the_cli_edits_a_vault_entry() {
     let created = run(&home, &credential, &["invitation", "create"]);
     let link = created
         .lines()
-        .find_map(|line| line.strip_prefix("Invitation: "))
+        .find_map(|line| line.strip_prefix("Space invitation: "))
         .unwrap_or_else(|| panic!("no invitation link:\n{created}"))
         .to_owned();
     run(&home, &member, &["join", &link, "--name", "Eve"]);

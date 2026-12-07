@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { Bot, BotAccess, Computer, MemoryList, Model, Rule } from "@/shared/api";
+import type { ApprovalRule, Bot, BotAccess, Computer, MemoryList, Model } from "@/shared/api";
 import { botUsageOf } from "@/test/fakeSpace";
 import { type BotPageCommands, type BotPageRead, createBotPage } from "./botPage";
 import { emptyChatState } from "./store";
@@ -349,7 +349,7 @@ describe("Bot page reads and writes", () => {
   });
 
   it("removes a rule with only its id and rereads that Bot's rules", async () => {
-    const remaining: Rule = {
+    const remaining: ApprovalRule = {
       rule: "r2",
       bot: "b1",
       user: "u1",
@@ -369,7 +369,7 @@ describe("Bot page reads and writes", () => {
 
     await page.removeRule("r1");
 
-    expect(commands.write).toHaveBeenCalledWith("rule_remove", { rule: "r1" });
+    expect(commands.write).toHaveBeenCalledWith("approval_rule_remove", { rule: "r1" });
     expect(commands.readRules).toHaveBeenCalledWith("b1");
     expect(state.rules).toEqual([remaining]);
     expect(settings.managing).toBe(false);

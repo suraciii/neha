@@ -10,10 +10,11 @@ use ts_rs::TS;
 use neha::id::Id;
 use neha::memory::{MemoryKind, MemoryScope, MemorySourceKind};
 use neha::record::{
-    ActionStatus, ApprovalReason, ApprovalScope, Author, BotAccess, CardData, Caution,
-    ComputerSharing, ControlRequestAnswer, Event, EventData, EventKind, GroupBotSubscription,
-    GroupMemberRef, GroupRole, McpScope, McpTransport, NotificationScope, PageAccess, PlanEntry,
-    QuestionDecision, QuestionInput, RuleEffect, RunReply, RunWaitReason, SkillFile, SkillLibrary,
+    ActionStatus, ApprovalReason, ApprovalRuleEffect, ApprovalScope, Author, BotAccess, CardData,
+    Caution, ComputerSharing, ControlRequestAnswer, Event, EventData, EventKind,
+    GroupBotSubscription, GroupMemberRef, GroupRole, McpScope, McpTransport, NotificationScope,
+    PageAccess, PlanEntry, QuestionDecision, QuestionInput, RunReply, RunWaitReason, SkillFile,
+    SkillLibrary,
 };
 use neha::seq::Seq;
 use neha::time::Timestamp;
@@ -1485,7 +1486,7 @@ pub struct ApprovalAudienceView {
 /// A lasting rule a User gave a Bot.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "state.ts")]
-pub struct RuleView {
+pub struct ApprovalRuleView {
     /// The rule.
     pub rule: Id,
     /// The Bot it constrains.
@@ -1493,7 +1494,7 @@ pub struct RuleView {
     /// The User who made it.
     pub user: Id,
     /// Whether matching actions ask or run without asking.
-    pub effect: RuleEffect,
+    pub effect: ApprovalRuleEffect,
     /// The tool name.
     pub tool: String,
     /// The shell command prefix a matching shell action starts with.
@@ -1867,7 +1868,7 @@ pub struct State {
     /// The approvals in the order the record asked them.
     pub approvals: Vec<ApprovalView>,
     /// The lasting rules in the order the record added them.
-    pub rules: Vec<RuleView>,
+    pub rules: Vec<ApprovalRuleView>,
     /// The skills in both libraries, in the order the record added them.
     pub skills: Vec<SkillView>,
     /// The MCP servers in the order the record connected them.
@@ -2360,8 +2361,10 @@ pub(crate) fn apply_event<S: StateAccess>(state: &mut S, event: &Event) -> Resul
             EventData::ApprovalRequested(data) => approvals::apply_requested(state, event, data)?,
             EventData::ApprovalDecided(data) => approvals::apply_decided(state, event, data)?,
             EventData::ApprovalExpired(data) => approvals::apply_expired(state, event, data)?,
-            EventData::RuleAdded(data) => approvals::apply_rule_added(state, event, data)?,
-            EventData::RuleRemoved(data) => approvals::apply_rule_removed(state, event, data)?,
+            EventData::ApprovalRuleAdded(data) => approvals::apply_rule_added(state, event, data)?,
+            EventData::ApprovalRuleRemoved(data) => {
+                approvals::apply_rule_removed(state, event, data)?
+            }
             EventData::SkillAdded(data) => skills::apply_added(state, event, data)?,
             EventData::SkillUpdated(data) => skills::apply_updated(state, event, data)?,
             EventData::SkillRemoved(data) => skills::apply_removed(state, data)?,

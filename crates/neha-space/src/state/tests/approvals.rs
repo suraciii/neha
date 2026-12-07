@@ -8,7 +8,7 @@ fn removing_a_rule_twice_replays_as_a_noop() {
     let rule = Id::new();
     state
         .apply(&acted_event(
-            EventKind::RuleAdded,
+            EventKind::ApprovalRuleAdded,
             Author::User(owner),
             owner,
             serde_json::json!({
@@ -24,7 +24,7 @@ fn removing_a_rule_twice_replays_as_a_noop() {
     let removed = serde_json::json!({"rule": rule, "bot": bot, "user": owner});
     state
         .apply(&acted_event(
-            EventKind::RuleRemoved,
+            EventKind::ApprovalRuleRemoved,
             Author::User(owner),
             owner,
             removed.clone(),
@@ -34,7 +34,7 @@ fn removing_a_rule_twice_replays_as_a_noop() {
     assert!(state.rules.is_empty());
     state
         .apply(&acted_event(
-            EventKind::RuleRemoved,
+            EventKind::ApprovalRuleRemoved,
             Author::User(owner),
             owner,
             removed,
@@ -91,7 +91,7 @@ fn an_older_rule_shape_projects_and_grants_no_script_authority() {
     let legacy = Id::new();
     state
         .apply(&acted_event(
-            EventKind::RuleAdded,
+            EventKind::ApprovalRuleAdded,
             Author::User(owner),
             owner,
             serde_json::json!({
@@ -275,7 +275,7 @@ fn a_screen_consent_is_rebuilt_from_its_decision() {
         &mut state,
         &mut record,
         acted_event(
-            EventKind::RuleAdded,
+            EventKind::ApprovalRuleAdded,
             Author::User(owner),
             owner,
             serde_json::json!({
@@ -294,7 +294,7 @@ fn a_screen_consent_is_rebuilt_from_its_decision() {
         &mut state,
         &mut record,
         acted_event(
-            EventKind::RuleAdded,
+            EventKind::ApprovalRuleAdded,
             Author::User(owner),
             owner,
             serde_json::json!({
@@ -493,7 +493,7 @@ fn an_approval_must_name_its_runs_bot_and_chat() {
     assert!(
         state
             .apply(&acted_event(
-                EventKind::RuleAdded,
+                EventKind::ApprovalRuleAdded,
                 Author::User(owner),
                 owner,
                 serde_json::json!({
@@ -719,7 +719,7 @@ fn a_rule_can_be_removed_by_its_bots_owner() {
     // names the remover, so it need not equal the maker.
     state
         .apply(&acted_event(
-            EventKind::RuleAdded,
+            EventKind::ApprovalRuleAdded,
             Author::User(maker),
             maker,
             serde_json::json!({
@@ -734,7 +734,7 @@ fn a_rule_can_be_removed_by_its_bots_owner() {
         .unwrap();
     state
         .apply(&acted_event(
-            EventKind::RuleRemoved,
+            EventKind::ApprovalRuleRemoved,
             Author::User(owner),
             owner,
             serde_json::json!({"rule": rule, "bot": bot, "user": owner}),

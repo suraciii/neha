@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 /// The largest `rule` text one scope of one Bot keeps, in UTF-8 bytes.
-pub const MAX_RULE_BYTES: usize = 4 * 1024;
+pub const MAX_GUIDELINE_BYTES: usize = 4 * 1024;
 /// The largest `note` text one scope of one Bot keeps, in UTF-8 bytes.
 pub const MAX_NOTE_BYTES: usize = 16 * 1024;
 
@@ -22,20 +22,21 @@ pub const MAX_NOTE_BYTES: usize = 16 * 1024;
 #[serde(rename_all = "snake_case")]
 pub enum MemoryKind {
     /// A lasting instruction; only a User's words start one.
-    Rule,
+    #[serde(rename = "rule")]
+    Guideline,
     /// What the Bot noticed, kept as data for the Bot.
     Note,
 }
 
 impl MemoryKind {
     /// Every kind, in the order a prompt lists them.
-    pub const ALL: [Self; 2] = [Self::Rule, Self::Note];
+    pub const ALL: [Self; 2] = [Self::Guideline, Self::Note];
 
     /// Returns the wire name.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Rule => "rule",
+            Self::Guideline => "rule",
             Self::Note => "note",
         }
     }
@@ -44,7 +45,7 @@ impl MemoryKind {
     #[must_use]
     pub const fn limit(self) -> usize {
         match self {
-            Self::Rule => MAX_RULE_BYTES,
+            Self::Guideline => MAX_GUIDELINE_BYTES,
             Self::Note => MAX_NOTE_BYTES,
         }
     }
@@ -55,7 +56,7 @@ impl FromStr for MemoryKind {
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         match text {
-            "rule" => Ok(Self::Rule),
+            "rule" | "guideline" => Ok(Self::Guideline),
             "note" => Ok(Self::Note),
             _ => Err(UnknownMemoryKind(text.to_owned())),
         }
@@ -157,11 +158,11 @@ pub struct UnknownMemorySourceKind(pub String);
 mod tests {
     use std::str::FromStr;
 
-    use super::{MAX_NOTE_BYTES, MAX_RULE_BYTES, MemoryKind, MemoryScope, MemorySourceKind};
+    use super::{MAX_GUIDELINE_BYTES, MAX_NOTE_BYTES, MemoryKind, MemoryScope, MemorySourceKind};
 
     #[test]
     fn memory_enums_round_trip_on_the_wire() {
-        for (kind, wire) in [(MemoryKind::Rule, "rule"), (MemoryKind::Note, "note")] {
+        for (kind, wire) in [(MemoryKind::Guideline, "rule"), (MemoryKind::Note, "note")] {
             assert_eq!(serde_json::to_value(kind).unwrap(), serde_json::json!(wire));
             assert_eq!(MemoryKind::from_str(wire).unwrap(), kind);
             assert_eq!(kind.as_str(), wire);
@@ -201,9 +202,9 @@ mod tests {
 
     #[test]
     fn each_kind_has_its_own_limit() {
-        assert_eq!(MemoryKind::Rule.limit(), MAX_RULE_BYTES);
+        assert_eq!(MemoryKind::Guideline.limit(), MAX_GUIDELINE_BYTES);
         assert_eq!(MemoryKind::Note.limit(), MAX_NOTE_BYTES);
-        assert_eq!(MAX_RULE_BYTES, 4096);
+        assert_eq!(MAX_GUIDELINE_BYTES, 4096);
         assert_eq!(MAX_NOTE_BYTES, 16384);
     }
 }

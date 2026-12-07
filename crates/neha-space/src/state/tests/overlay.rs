@@ -881,7 +881,9 @@ fn additional_success_variants_match_between_state_and_overlay() {
         let event = if matches!(author, Author::Bot(_))
             || matches!(
                 kind,
-                EventKind::RuleAdded | EventKind::RuleRemoved | EventKind::QuestionDecided
+                EventKind::ApprovalRuleAdded
+                    | EventKind::ApprovalRuleRemoved
+                    | EventKind::QuestionDecided
             ) {
             acted_event(kind, author, owner, data, seq)
         } else {
@@ -926,7 +928,7 @@ fn additional_success_variants_match_between_state_and_overlay() {
 
     let rule = Id::new();
     push(
-        EventKind::RuleAdded,
+        EventKind::ApprovalRuleAdded,
         Author::User(owner),
         serde_json::json!({
             "rule": rule,
@@ -937,7 +939,7 @@ fn additional_success_variants_match_between_state_and_overlay() {
         }),
     );
     push(
-        EventKind::RuleRemoved,
+        EventKind::ApprovalRuleRemoved,
         Author::User(owner),
         serde_json::json!({"rule": rule, "bot": bot, "user": owner}),
     );

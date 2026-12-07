@@ -217,8 +217,11 @@ fn message_and_run_events_are_presentation() {
     );
     assert_eq!(EventKind::ApprovalRequested.class(), EventClass::Authority);
     assert_eq!(EventKind::ApprovalDecided.class(), EventClass::Authority);
-    assert_eq!(EventKind::RuleAdded.class(), EventClass::Authority);
-    assert_eq!(EventKind::RuleRemoved.class(), EventClass::Authority);
+    assert_eq!(EventKind::ApprovalRuleAdded.class(), EventClass::Authority);
+    assert_eq!(
+        EventKind::ApprovalRuleRemoved.class(),
+        EventClass::Authority
+    );
     assert_eq!(EventKind::SkillAdded.class(), EventClass::Authority);
     assert_eq!(EventKind::SkillUpdated.class(), EventClass::Authority);
     assert_eq!(EventKind::SkillRemoved.class(), EventClass::Authority);
@@ -300,13 +303,17 @@ fn a_skill_round_trips_and_rejects_what_it_cannot_hold() {
         "rule": Id::new(), "bot": Id::new(), "user": Id::new(),
         "effect": "allow", "tool": "shell", "command_prefix": "ls"
     });
-    let EventData::RuleAdded(rule) = EventKind::RuleAdded.decode(&old_rule).unwrap() else {
+    let EventData::ApprovalRuleAdded(rule) =
+        EventKind::ApprovalRuleAdded.decode(&old_rule).unwrap()
+    else {
         unreachable!("the data is a rule");
     };
     assert_eq!((rule.skill, rule.script), (None, None));
     old_rule["skill"] = serde_json::json!(Id::new());
     old_rule["script"] = serde_json::json!("collect.sh");
-    let EventData::RuleAdded(rule) = EventKind::RuleAdded.decode(&old_rule).unwrap() else {
+    let EventData::ApprovalRuleAdded(rule) =
+        EventKind::ApprovalRuleAdded.decode(&old_rule).unwrap()
+    else {
         unreachable!("the data is a rule");
     };
     assert!(rule.skill.is_some());
@@ -668,6 +675,33 @@ fn a_record_written_with_the_takeover_wait_names_still_replays() {
     }))
     .unwrap();
     assert_eq!(resumed.reason, RunResumeReason::ControlRequestDeclined);
+}
+
+#[test]
+fn a_record_written_with_the_rule_names_still_replays() {
+    // Approval-rule events and the memory kind keep the names records were
+    // written with, while the code uses the governed terms.
+    let rule = Id::new();
+    let added = serde_json::json!({
+        "rule": rule,
+        "bot": Id::new(),
+        "user": Id::new(),
+        "effect": "allow",
+        "tool": "shell",
+    });
+    let EventData::ApprovalRuleAdded(data) = EventKind::ApprovalRuleAdded.decode(&added).unwrap()
+    else {
+        panic!("the old rule data decodes to its Approval rule");
+    };
+    assert_eq!(data.approval_rule, rule);
+    assert_eq!(
+        serde_json::from_value::<crate::record::ApprovalReason>(serde_json::json!("rule")).unwrap(),
+        crate::record::ApprovalReason::ApprovalRule
+    );
+    assert_eq!(
+        serde_json::from_value::<MemoryKind>(serde_json::json!("rule")).unwrap(),
+        MemoryKind::Guideline
+    );
 }
 
 #[test]
@@ -1587,22 +1621,25 @@ fn a_rule_added_and_removed_round_trip() {
         "tool": "shell",
         "command_prefix": "git",
     });
-    let EventData::RuleAdded(data) = EventKind::RuleAdded.decode(&added).unwrap() else {
+    let EventData::ApprovalRuleAdded(data) = EventKind::ApprovalRuleAdded.decode(&added).unwrap()
+    else {
         panic!("a rule decodes to its data");
     };
-    assert_eq!(data.rule, rule);
+    assert_eq!(data.approval_rule, rule);
     assert_eq!(data.bot, bot);
     assert_eq!(data.user, user);
-    assert_eq!(data.effect, super::RuleEffect::Allow);
+    assert_eq!(data.effect, super::ApprovalRuleEffect::Allow);
     assert_eq!(data.tool, "shell");
     assert_eq!(data.command_prefix.as_deref(), Some("git"));
     assert_eq!(data.path_prefix, None);
 
     let removed = serde_json::json!({"rule": rule, "bot": bot, "user": user});
-    let EventData::RuleRemoved(data) = EventKind::RuleRemoved.decode(&removed).unwrap() else {
+    let EventData::ApprovalRuleRemoved(data) =
+        EventKind::ApprovalRuleRemoved.decode(&removed).unwrap()
+    else {
         panic!("a removed rule decodes to its data");
     };
-    assert_eq!((data.rule, data.bot, data.user), (rule, bot, user));
+    assert_eq!((data.approval_rule, data.bot, data.user), (rule, bot, user));
 }
 
 #[test]
@@ -1624,8 +1661,8 @@ fn a_decision_and_a_rule_take_their_user_as_acting() {
     let bot = Author::Bot(Id::new());
     for kind in [
         EventKind::ApprovalDecided,
-        EventKind::RuleAdded,
-        EventKind::RuleRemoved,
+        EventKind::ApprovalRuleAdded,
+        EventKind::ApprovalRuleRemoved,
     ] {
         assert!(kind.validate_author(user, Some(owner)).is_ok());
         assert!(kind.validate_author(user, None).is_err());
@@ -1673,7 +1710,7 @@ fn memory_added(kind: MemoryKind, scope: MemoryScope, author_bot: bool) -> Memor
 
 #[test]
 fn a_memory_added_round_trips() {
-    let mut data = memory_added(MemoryKind::Rule, MemoryScope::User, false);
+    let mut data = memory_added(MemoryKind::Guideline, MemoryScope::User, false);
     data.replaces = vec![Id::new()];
     let value = serde_json::json!({
         "memory": data.memory,
@@ -1710,7 +1747,7 @@ fn a_memory_added_round_trips() {
 #[test]
 fn a_memory_entry_names_the_scope_it_applies_in() {
     // An owner entry applies in every Chat, so it names none.
-    let mut owner = memory_added(MemoryKind::Rule, MemoryScope::Owner, false);
+    let mut owner = memory_added(MemoryKind::Guideline, MemoryScope::Owner, false);
     owner.scope_id = Some(Id::new());
     assert!(owner.validate().is_err());
 
@@ -1723,7 +1760,7 @@ fn a_memory_entry_names_the_scope_it_applies_in() {
 #[test]
 fn a_memory_entrys_author_follows_its_kind() {
     // A rule is the User's words and a note is the Bot's.
-    let mut rule = memory_added(MemoryKind::Rule, MemoryScope::Owner, false);
+    let mut rule = memory_added(MemoryKind::Guideline, MemoryScope::Owner, false);
     rule.author_bot = true;
     assert!(rule.validate().is_err());
 

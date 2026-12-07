@@ -1988,7 +1988,7 @@ fn revoked_bot_restriction(
         event.kind,
         EventKind::MemoryAdded
             | EventKind::MemoryAnswered
-            | EventKind::RuleAdded
+            | EventKind::ApprovalRuleAdded
             | EventKind::SkillAdded
             | EventKind::SkillUpdated
     ) {
@@ -3226,8 +3226,8 @@ mod tests {
             EventKind::ApprovalRequested,
             EventKind::ApprovalDecided,
             EventKind::ApprovalExpired,
-            EventKind::RuleAdded,
-            EventKind::RuleRemoved,
+            EventKind::ApprovalRuleAdded,
+            EventKind::ApprovalRuleRemoved,
             EventKind::SkillAdded,
             EventKind::SkillUpdated,
             EventKind::SkillRemoved,

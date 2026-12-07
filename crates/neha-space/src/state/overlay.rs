@@ -1732,7 +1732,7 @@ impl IdOf<super::access::Approvals> for super::ApprovalView {
     }
 }
 
-impl IdOf<super::access::Rules> for super::RuleView {
+impl IdOf<super::access::Rules> for super::ApprovalRuleView {
     fn id(&self) -> Id {
         self.rule
     }

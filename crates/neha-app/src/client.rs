@@ -150,7 +150,7 @@ impl Credential {
     pub(crate) fn load_from(path: &Path) -> Result<Self> {
         let bytes = fs::read(path).with_context(|| {
             format!(
-                "not signed in: {} is missing; run `neha join <invite link>`",
+                "not signed in: {} is missing; run `neha join <Space invitation link>`",
                 path.display()
             )
         })?;
@@ -558,19 +558,19 @@ pub(crate) fn restrict(_path: &Path, _mode: u32) -> Result<()> {
 pub fn split_invite(link: &str) -> Result<(String, String)> {
     let (base, secret) = link
         .split_once('#')
-        .context("the invitation link has no secret; copy the whole link")?;
+        .context("the Space invitation link has no secret; copy the whole link")?;
     let (scheme, rest) = base
         .split_once("://")
-        .context("the invitation link must start with http://")?;
+        .context("the Space invitation link must start with http:// or https://")?;
     if scheme != "http" && scheme != "https" {
-        bail!("the invitation link must start with http://");
+        bail!("the Space invitation link must start with http:// or https://");
     }
     let authority = rest
         .split('/')
         .next()
-        .context("the invitation link has no host")?;
+        .context("the Space invitation link has no host")?;
     if secret.is_empty() {
-        bail!("the invitation link has an empty secret");
+        bail!("the Space invitation link has an empty secret");
     }
 
     Ok((format!("{scheme}://{authority}"), secret.to_owned()))

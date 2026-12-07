@@ -4,6 +4,7 @@
 import type { StoreSetter } from "solid-js";
 import type {
   Approval,
+  ApprovalRule,
   Bot,
   Chat,
   Computer,
@@ -15,7 +16,6 @@ import type {
   Message,
   Preview,
   QuestionView,
-  Rule,
   RunProgress,
   RunWait,
   Skill,
@@ -110,7 +110,7 @@ export interface ChatState {
   pageBot: Bot | null;
   pageComputer: Computer | null;
   computers: Computer[];
-  rules: Rule[];
+  rules: ApprovalRule[];
   memories: MemoryList;
   pageUsers: User[];
   pageSkills: Skill[];

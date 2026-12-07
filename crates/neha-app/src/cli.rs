@@ -60,9 +60,9 @@ struct Cli {
 enum Top {
     /// Start a Space on this machine.
     Serve(#[command(flatten)] space::Serve),
-    /// Join a Space from its invitation link.
+    /// Join a Space using a Space invitation link.
     Join {
-        /// The invitation link printed by `neha serve`.
+        /// The Space invitation link printed by `neha serve`.
         link: String,
         /// Your display name in the Space.
         #[arg(long)]
@@ -88,7 +88,7 @@ enum Top {
         #[arg(long)]
         device_code: bool,
     },
-    /// Manage deployment Spaces, their Members, and invitations.
+    /// Manage deployment Spaces, their Members, and Space invitations.
     Space {
         #[command(subcommand)]
         command: spaces::SpaceCommand,
@@ -111,7 +111,7 @@ enum Top {
         #[command(subcommand)]
         command: account::UserCommand,
     },
-    /// Make or manage invitations.
+    /// Make or manage Space invitations.
     Invitation {
         #[command(subcommand)]
         command: account::InvitationCommand,
@@ -247,9 +247,9 @@ enum Top {
         command: automation::AutomationCommand,
     },
     /// Manage approval rules.
-    Rule {
+    ApprovalRule {
         #[command(subcommand)]
-        command: approvals::RuleCommand,
+        command: approvals::ApprovalRuleCommand,
     },
     /// Manage the skills a Bot may load.
     Skill {
@@ -348,7 +348,7 @@ async fn run_command(cli: Cli) -> Result<()> {
         Top::Approval { command } => approvals::approval(command).await,
         Top::Question { command } => approvals::question(command).await,
         Top::Automation { command } => automation::automation(command).await,
-        Top::Rule { command } => approvals::rule(command).await,
+        Top::ApprovalRule { command } => approvals::approval_rule(command).await,
         Top::Skill { command } => skill::run(command).await,
         Top::Mcp { command } => mcp::run(command).await,
         Top::Vault { command } => vault::run(command).await,

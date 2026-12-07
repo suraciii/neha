@@ -145,7 +145,7 @@ fn command_is_read_only(command: &CommandCall) -> bool {
             | CommandCall::RunItemDetail(_)
             | CommandCall::ApprovalList { .. }
             | CommandCall::QuestionList { .. }
-            | CommandCall::RuleList { .. }
+            | CommandCall::ApprovalRuleList { .. }
             | CommandCall::McpList
             | CommandCall::McpSignInStatus { .. }
             | CommandCall::SkillList { .. }

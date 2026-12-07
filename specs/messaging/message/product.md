@@ -50,7 +50,7 @@ The Space names a caution when it can judge the action. The built-in tools that 
 
 An action of an MCP server is not judged by a built-in tool's name, whatever the server calls its tool, and the Space's summary names the server it belongs to.
 
-An ambiguous form gives the reason `a form no rule can judge`, not an Approval rule the User set.
+An ambiguous form gives the reason `a form no Approval rule can judge`, not an Approval rule the User set.
 
 The summary escapes control characters and says how many bytes it leaves out when it is longer than 4096 bytes.
 

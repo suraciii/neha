@@ -488,18 +488,18 @@ describe("SettingsDialog section boundaries", () => {
     const view = renderDialog("invitations", { state: { invitationsStatus: status } });
     expect(view.container.querySelector(".rows__empty")?.textContent).toBe("Loading…");
     expect(view.container.querySelector(".rows")).toBeNull();
-    expect(view.container.textContent).not.toContain("No pending invitations.");
+    expect(view.container.textContent).not.toContain("No pending Space invitations.");
   });
 
   it("separates Invitations' failed read from its ready empty state", () => {
     const failed = renderDialog("invitations", { state: { invitationsStatus: "error" } });
     expect(failed.container.textContent).toContain("This could not be read.");
-    expect(failed.container.textContent).not.toContain("No pending invitations.");
+    expect(failed.container.textContent).not.toContain("No pending Space invitations.");
     expect(failed.container.querySelector(".rows")).toBeNull();
     failed.unmount();
 
     const ready = renderDialog("invitations", { state: { invitationsStatus: "ready" } });
-    expect(ready.container.textContent).toContain("No pending invitations.");
+    expect(ready.container.textContent).toContain("No pending Space invitations.");
     expect(ready.container.textContent).not.toContain("This could not be read.");
   });
 
@@ -517,7 +517,7 @@ describe("SettingsDialog section boundaries", () => {
       actions: { onRefreshInvitations, onRefreshPeople },
     });
     expect(failed.container.querySelector(".rows .row")?.textContent).toContain("For Grace");
-    expect(failed.container.textContent).not.toContain("No pending invitations.");
+    expect(failed.container.textContent).not.toContain("No pending Space invitations.");
     fireEvent.click(button(failed.container, "Try again"));
     expect(onRefreshInvitations).toHaveBeenCalledOnce();
     expect(onRefreshPeople).not.toHaveBeenCalled();
@@ -546,13 +546,13 @@ describe("SettingsDialog section boundaries", () => {
       '.invite + .panel__foot input, .panel__foot input[type="text"]',
     );
     expect(input?.placeholder).toBe("e.g. Grace");
-    fireEvent.click(button(view.container, "Create invitation"));
+    fireEvent.click(button(view.container, "Create Space invitation"));
     await waitFor(() => expect(view.container.querySelector(".invite__link")).toBeTruthy());
     expect(
       Array.from(view.container.querySelectorAll(".panel__note")).filter(
         (note) =>
           note.textContent ===
-          "A Local Space's link works only from a device that can reach this machine.",
+          "A Space invitation link for a Local Space works only from a device that can reach this machine.",
       ),
     ).toHaveLength(1);
   });
@@ -821,7 +821,7 @@ describe("SettingsDialog section boundaries", () => {
       actions: { onInvite: async () => ({ invitation, secret: "one-time-secret", user: "u1" }) },
     });
 
-    fireEvent.click(button(view.container, "Create invitation"));
+    fireEvent.click(button(view.container, "Create Space invitation"));
     await waitFor(() =>
       expect(view.container.querySelector(".invite__link")?.textContent).toContain(
         "/invite#one-time-secret",

@@ -1904,7 +1904,7 @@ fn rule_removals(state: &State, events: &ComponentEvents, account: Id) -> Vec<Ev
         })
         .map(|rule| {
             EventDraft::new(
-                EventKind::RuleRemoved,
+                EventKind::ApprovalRuleRemoved,
                 Author::User(account),
                 json!({"rule": rule.rule, "bot": rule.bot, "user": account}),
             )
@@ -2209,7 +2209,7 @@ pub(super) async fn plugin_remove(
             })
             .map(|rule| {
                 EventDraft::new(
-                    EventKind::RuleRemoved,
+                    EventKind::ApprovalRuleRemoved,
                     Author::User(account.id),
                     json!({"rule": rule.rule, "bot": rule.bot, "user": account.id}),
                 )

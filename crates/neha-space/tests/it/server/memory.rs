@@ -15,7 +15,7 @@ async fn the_owner_saves_edits_and_clears_memory_from_the_client() {
         save_command,
         CommandCall::MemorySave {
             bot,
-            kind: neha::memory::MemoryKind::Rule,
+            kind: neha::memory::MemoryKind::Guideline,
             scope: neha::memory::MemoryScope::Owner,
             scope_id: None,
             text: "Keep the deploy notes current.".to_owned(),
@@ -31,7 +31,7 @@ async fn the_owner_saves_edits_and_clears_memory_from_the_client() {
         save_command,
         CommandCall::MemorySave {
             bot,
-            kind: neha::memory::MemoryKind::Rule,
+            kind: neha::memory::MemoryKind::Guideline,
             scope: neha::memory::MemoryScope::Owner,
             scope_id: None,
             text: "Keep the deploy notes current.".to_owned(),
@@ -47,7 +47,7 @@ async fn the_owner_saves_edits_and_clears_memory_from_the_client() {
         edit_command,
         CommandCall::MemorySave {
             bot,
-            kind: neha::memory::MemoryKind::Rule,
+            kind: neha::memory::MemoryKind::Guideline,
             scope: neha::memory::MemoryScope::Owner,
             scope_id: None,
             text: "Keep the deploy notes and the launch log current.".to_owned(),

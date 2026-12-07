@@ -257,7 +257,7 @@ reason: ApprovalReason,
  */
 ambiguous: boolean, 
 /**
- * The rule that asked, when a rule did.
+ * The Approval rule that asked, when one did.
  */
 rule: string | null, 
 /**
@@ -334,6 +334,85 @@ decision?: number | null,
  * When an unattended run's request expires; absent for an attended run.
  */
 expires_at: string | null, };
+
+/**
+ * The data of `neha.rule.added`.
+ */
+export type ApprovalRuleAdded = { 
+/**
+ * The Approval rule.
+ */
+rule: string, 
+/**
+ * The Bot it constrains.
+ */
+bot: string, 
+/**
+ * The User who made it.
+ */
+user: string, 
+/**
+ * What matching actions do.
+ */
+effect: ApprovalRuleEffect, 
+/**
+ * The tool name.
+ */
+tool: string, 
+/**
+ * The shell command prefix a matching shell action starts with.
+ */
+command_prefix: string | null, 
+/**
+ * The path prefix a matching file action's path starts with.
+ */
+path_prefix: string | null, 
+/**
+ * The MCP server whose tool a matching call names.
+ */
+server?: string | null, 
+/**
+ * The skill whose script a matching `run_skill_script` action runs.
+ */
+skill?: string | null, 
+/**
+ * The script a matching `run_skill_script` action runs, within that skill.
+ */
+script?: string | null, 
+/**
+ * Whether the answer to a first screen use wrote this rule.
+ *
+ * Only such a rule covers a screen action. A rule that merely shares a
+ * screen tool's name, such as an MCP server's tool, is not one.
+ */
+screen?: boolean, 
+/**
+ * The Local Computer whose owner granted this app-control rule.
+ */
+app_computer?: string, };
+
+/**
+ * What a lasting rule does.
+ */
+export type ApprovalRuleEffect = "ask" | "allow";
+
+/**
+ * The data of `neha.rule.removed`.
+ */
+export type ApprovalRuleRemoved = { 
+/**
+ * The Approval rule.
+ */
+rule: string, 
+/**
+ * The Bot it constrained.
+ */
+bot: string, 
+/**
+ * The User who removed it; the Bot's owner may remove another User's
+ * rule, so this is not necessarily the rule's maker.
+ */
+user: string, };
 
 /**
  * What an "Always allow" would cover.
@@ -1965,85 +2044,6 @@ arguments: unknown,
  * Why the loop refused the call before anything ran; `None` when it can run.
  */
 refused: string | null, };
-
-/**
- * The data of `neha.rule.added`.
- */
-export type RuleAdded = { 
-/**
- * The rule.
- */
-rule: string, 
-/**
- * The Bot it constrains.
- */
-bot: string, 
-/**
- * The User who made it.
- */
-user: string, 
-/**
- * What matching actions do.
- */
-effect: RuleEffect, 
-/**
- * The tool name.
- */
-tool: string, 
-/**
- * The shell command prefix a matching shell action starts with.
- */
-command_prefix: string | null, 
-/**
- * The path prefix a matching file action's path starts with.
- */
-path_prefix: string | null, 
-/**
- * The MCP server whose tool a matching call names.
- */
-server?: string | null, 
-/**
- * The skill whose script a matching `run_skill_script` action runs.
- */
-skill?: string | null, 
-/**
- * The script a matching `run_skill_script` action runs, within that skill.
- */
-script?: string | null, 
-/**
- * Whether the answer to a first screen use wrote this rule.
- *
- * Only such a rule covers a screen action. A rule that merely shares a
- * screen tool's name, such as an MCP server's tool, is not one.
- */
-screen?: boolean, 
-/**
- * The Local Computer whose owner granted this app-control rule.
- */
-app_computer?: string, };
-
-/**
- * What a lasting rule does.
- */
-export type RuleEffect = "ask" | "allow";
-
-/**
- * The data of `neha.rule.removed`.
- */
-export type RuleRemoved = { 
-/**
- * The rule.
- */
-rule: string, 
-/**
- * The Bot it constrained.
- */
-bot: string, 
-/**
- * The User who removed it; the Bot's owner may remove another User's
- * rule, so this is not necessarily the rule's maker.
- */
-user: string, };
 
 /**
  * The data of `neha.run.access`.

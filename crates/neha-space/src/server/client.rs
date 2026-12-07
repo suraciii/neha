@@ -257,8 +257,8 @@ fn content_type(path: &Path) -> &'static str {
 
 pub(super) async fn invite_page() -> Html<&'static str> {
     Html(
-        "<!doctype html><title>Neha invitation</title>\
-         <p>This link admits one User to the Space. Open it in the browser client,\
+        "<!doctype html><title>Neha Space invitation</title>\
+         <p>This Space invitation link admits one User to the Space. Open it in the browser client,\
          or run <code>neha join &lt;this URL&gt;</code> in a terminal; the Space's\
          first User becomes its Space Owner and an invited User joins as a Member.",
     )

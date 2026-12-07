@@ -2140,7 +2140,7 @@ async fn a_memory_call_never_asks_and_returns_its_result_to_the_model() {
         [(
             1,
             MemoryCall::Remember {
-                kind: MemoryKind::Rule,
+                kind: MemoryKind::Guideline,
                 scope: Some(MemoryScope::Owner),
                 text: "keep notes".to_owned(),
                 replaces: Vec::new(),

@@ -132,7 +132,7 @@ them: a server whose tool list changes cannot make the answer run another
 tool. An Always allow writes a lasting Allow rule for that server's tool alone.
 
 ```bash
-target/debug/neha rule add --bot <bot-id> --effect ask --tool search --server docs
+target/debug/neha approval-rule add --bot <bot-id> --effect ask --tool search --server docs
 ```
 
 An Approval rule for a server's tool names the server and the tool's original name, and carries

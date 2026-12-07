@@ -960,7 +960,7 @@ async fn start_handoff_on(
             Id::new(),
             add_rule(
                 target,
-                neha::record::RuleEffect::Ask,
+                neha::record::ApprovalRuleEffect::Ask,
                 "shell",
                 Some(prefix),
                 None,

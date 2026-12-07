@@ -1,11 +1,11 @@
-//! The `neha approval`, `neha question`, and `neha rule` command families.
+//! The `neha approval`, `neha question`, and `neha approval-rule` families.
 
 use std::io::Write;
 
 use anyhow::{Context as _, Result, bail};
 use clap::Subcommand;
 use neha::id::Id;
-use neha::record::{QuestionDecision, RuleEffect};
+use neha::record::{ApprovalRuleEffect, QuestionDecision};
 use neha::surface::CommandCall;
 use neha::time::Timestamp;
 use serde_json::Value;
@@ -76,7 +76,7 @@ pub(super) enum QuestionCommand {
 }
 
 #[derive(Subcommand)]
-pub(super) enum RuleCommand {
+pub(super) enum ApprovalRuleCommand {
     /// List Approval rules.
     List {
         /// Only the rules of this Bot.
@@ -98,7 +98,7 @@ pub(super) enum RuleCommand {
         bot: Id,
         /// What the Approval rule does: ask before the action, or allow it.
         #[arg(long, value_enum)]
-        effect: RuleEffectChoice,
+        effect: ApprovalRuleEffectChoice,
         /// The tool the Approval rule matches: a built-in tool such as shell or
         /// write_file, run_skill_script with --skill and --script, or the name
         /// of a tool an MCP server lists.
@@ -130,14 +130,14 @@ pub(super) enum RuleCommand {
 
 /// The effect an `approval-rule add` asks the Space for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
-pub(super) enum RuleEffectChoice {
+pub(super) enum ApprovalRuleEffectChoice {
     /// Ask before each matching action.
     Ask,
     /// Allow matching actions without asking.
     Allow,
 }
 
-impl RuleEffectChoice {
+impl ApprovalRuleEffectChoice {
     /// Returns the pinned wire value.
     fn wire(self) -> &'static str {
         match self {
@@ -147,11 +147,11 @@ impl RuleEffectChoice {
     }
 }
 
-impl From<RuleEffectChoice> for RuleEffect {
-    fn from(choice: RuleEffectChoice) -> Self {
+impl From<ApprovalRuleEffectChoice> for ApprovalRuleEffect {
+    fn from(choice: ApprovalRuleEffectChoice) -> Self {
         match choice {
-            RuleEffectChoice::Ask => Self::Ask,
-            RuleEffectChoice::Allow => Self::Allow,
+            ApprovalRuleEffectChoice::Ask => Self::Ask,
+            ApprovalRuleEffectChoice::Allow => Self::Allow,
         }
     }
 }
@@ -653,16 +653,16 @@ pub(super) fn write_approval_details(out: &mut impl Write, approval: &Value) -> 
 }
 
 /// Adds or removes approval rules.
-pub(super) async fn rule(command: RuleCommand) -> Result<()> {
+pub(super) async fn approval_rule(command: ApprovalRuleCommand) -> Result<()> {
     let credential = Credential::load()?;
     match command {
-        RuleCommand::List { bot } => {
-            let list = client::command(&credential, CommandCall::RuleList { bot }).await?;
+        ApprovalRuleCommand::List { bot } => {
+            let list = client::command(&credential, CommandCall::ApprovalRuleList { bot }).await?;
             for row in rule_rows(&list)? {
                 println!("{row}");
             }
         }
-        RuleCommand::Add {
+        ApprovalRuleCommand::Add {
             bot,
             effect,
             tool,
@@ -682,7 +682,7 @@ pub(super) async fn rule(command: RuleCommand) -> Result<()> {
             )?;
             let result = client::command(
                 &credential,
-                CommandCall::RuleAdd {
+                CommandCall::ApprovalRuleAdd {
                     bot,
                     effect: effect.into(),
                     tool: tool.clone(),
@@ -709,8 +709,9 @@ pub(super) async fn rule(command: RuleCommand) -> Result<()> {
                 )?
             );
         }
-        RuleCommand::Remove { rule } => {
-            let result = client::command(&credential, CommandCall::RuleRemove { rule }).await?;
+        ApprovalRuleCommand::Remove { rule } => {
+            let result =
+                client::command(&credential, CommandCall::ApprovalRuleRemove { rule }).await?;
             let shown = result
                 .get("rule")
                 .and_then(Value::as_str)

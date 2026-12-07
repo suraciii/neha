@@ -2390,7 +2390,7 @@ async fn space_invitation_lookup(
         body["token"].as_str(),
         Some("space-token" | "conflict-token")
     ) {
-        return host_not_found("the invitation is not valid or has expired");
+        return host_not_found("the Space invitation is not valid or has expired");
     }
     Json(json!({
         "space_name": "Shared Work",
@@ -2420,7 +2420,7 @@ async fn space_invitation_accept(
     }
     let token = body["token"].as_str().unwrap_or_default();
     if !matches!(token, "space-token" | "conflict-token") {
-        return host_not_found("the invitation is not valid or has expired");
+        return host_not_found("the Space invitation is not valid or has expired");
     }
     if token == "conflict-token" && body["display_name"].as_str().is_none() {
         return (
@@ -2518,7 +2518,10 @@ async fn space_invitation_cli_invites_looks_up_and_accepts_without_opening_the_s
     );
     let link = format!("{server}/space-invite#space-token");
     let stdout = String::from_utf8_lossy(&invited.stdout);
-    assert!(stdout.contains(&format!("Invitation: {link}")), "{stdout}");
+    assert!(
+        stdout.contains(&format!("Space invitation: {link}")),
+        "{stdout}"
+    );
     assert!(stdout.contains("shown only once"), "{stdout}");
     assert_eq!(
         take_space_invitation_requests(&requests).await,
@@ -2778,7 +2781,7 @@ async fn space_invitation_cli_rejects_foreign_links_and_preserves_server_errors(
     assert!(!expired.status.success(), "{expired:?}");
     assert!(
         String::from_utf8_lossy(&expired.stderr).contains(
-            "the deployment refused (not_found): the invitation is not valid or has expired"
+            "the deployment refused (not_found): the Space invitation is not valid or has expired"
         ),
         "{expired:?}"
     );
@@ -2881,7 +2884,7 @@ async fn space_registration_verify(
             "verification_required": host.replies.verification_required,
         }))
         .into_response(),
-        _ => host_not_found("the invitation is not valid or has expired"),
+        _ => host_not_found("the Space invitation is not valid or has expired"),
     }
 }
 
@@ -2952,7 +2955,7 @@ async fn space_registration_register(
             }
             response
         }
-        _ => host_not_found("the invitation is not valid or has expired"),
+        _ => host_not_found("the Space invitation is not valid or has expired"),
     }
 }
 
@@ -2961,7 +2964,7 @@ fn registration_account_exists() -> Response {
         StatusCode::CONFLICT,
         Json(json!({
             "code": "account_exists",
-            "message": "an Account already uses that email; sign in to accept the invitation",
+            "message": "an Account already uses that email; sign in to accept the Space or Account invitation",
         })),
     )
         .into_response()
@@ -3458,7 +3461,8 @@ async fn space_registration_cli_validates_links_names_passwords_and_codes() {
     .expect("the raw-token registration runs");
     assert!(!unsigned.status.success(), "{unsigned:?}");
     assert!(
-        String::from_utf8_lossy(&unsigned.stderr).contains("pass the invitation link instead"),
+        String::from_utf8_lossy(&unsigned.stderr)
+            .contains("pass the Space invitation link instead"),
         "{unsigned:?}"
     );
     assert!(take_space_invitation_requests(&requests).await.is_empty());
@@ -3997,7 +4001,7 @@ async fn space_leave_cli_leaves_by_address_or_id_and_forgets_only_that_credentia
             "{stdout}"
         );
         assert!(stdout.contains("private Pages were deleted"), "{stdout}");
-        assert!(stdout.contains("new invitation"), "{stdout}");
+        assert!(stdout.contains("new Space invitation"), "{stdout}");
         assert!(!stdout.contains("Type the Space name"), "{stdout}");
         for secret in ["member-token", "host-token"] {
             assert!(!stdout.contains(secret), "the token leaked: {stdout}");
@@ -4405,7 +4409,10 @@ async fn space_member_cli_resolves_the_target_and_removes_only_the_named_member(
         );
         assert!(stdout.contains("Computers were cleaned up"), "{stdout}");
         assert!(stdout.contains("private Pages were deleted"), "{stdout}");
-        assert!(stdout.contains("requires a new invitation"), "{stdout}");
+        assert!(
+            stdout.contains("requires a new Space invitation"),
+            "{stdout}"
+        );
         assert!(!stdout.contains("Type the Member's email"), "{stdout}");
         for secret in ["owner-token", "host-token"] {
             assert!(!stdout.contains(secret), "the token leaked: {stdout}");

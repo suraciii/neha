@@ -1188,7 +1188,7 @@ async fn a_recorded_directory_that_ends_in_a_space_keeps_its_identity() {
         Id::new(),
         add_rule(
             local.bot,
-            neha::record::RuleEffect::Ask,
+            neha::record::ApprovalRuleEffect::Ask,
             "write_file",
             None,
             Some(spelling),
@@ -1243,7 +1243,7 @@ async fn a_recorded_directory_that_ends_in_a_space_keeps_its_identity() {
     command(
         &mut local.socket,
         Id::new(),
-        CommandCall::RuleRemove { rule: rule_id },
+        CommandCall::ApprovalRuleRemove { rule: rule_id },
     )
     .await;
     let folder =

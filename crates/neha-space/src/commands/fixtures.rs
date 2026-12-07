@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use neha::id::Id;
-use neha::record::{Author, Event, EventDraft, EventKind, RuleEffect};
+use neha::record::{ApprovalRuleEffect, Author, Event, EventDraft, EventKind};
 use neha::seq::Seq;
 use serde_json::{Value, json};
 
@@ -20,7 +20,7 @@ use crate::local::LocalSandboxRoot;
 use crate::runs::RunQueue;
 use crate::secrets::Secrets;
 use crate::server::PairingAttempts;
-use crate::state::{AccessView, BotView, RuleView, SharedRuntime, State};
+use crate::state::{AccessView, ApprovalRuleView, BotView, SharedRuntime, State};
 use crate::store::{AppendRequest, ProjectedStore, Store};
 
 /// A Space's connections, opened in one temporary home.
@@ -644,12 +644,16 @@ pub(super) async fn fake_token_endpoint() -> (
     (format!("http://{address}"), requests, task)
 }
 
-pub(super) fn ask(tool: &str, command_prefix: Option<&str>, path_prefix: Option<&str>) -> RuleView {
-    RuleView {
+pub(super) fn ask(
+    tool: &str,
+    command_prefix: Option<&str>,
+    path_prefix: Option<&str>,
+) -> ApprovalRuleView {
+    ApprovalRuleView {
         rule: Id::new(),
         bot: Id::new(),
         user: Id::new(),
-        effect: RuleEffect::Ask,
+        effect: ApprovalRuleEffect::Ask,
         tool: tool.to_owned(),
         command_prefix: command_prefix.map(ToOwned::to_owned),
         path_prefix: path_prefix.map(ToOwned::to_owned),

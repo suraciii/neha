@@ -468,7 +468,7 @@ async fn a_pending_approval_cannot_outlive_its_removed_server() {
     assert!(
         page.events
             .iter()
-            .all(|event| event.kind != EventKind::RuleAdded)
+            .all(|event| event.kind != EventKind::ApprovalRuleAdded)
     );
     let mut replayed = neha_space::state::State::default();
     running

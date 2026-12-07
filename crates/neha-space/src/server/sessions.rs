@@ -208,7 +208,7 @@ async fn join_invited(
             .await
             .map_err(identity_error)?;
         if !claimed {
-            return Err(ApiError::not_found("this invitation is not usable"));
+            return Err(ApiError::not_found("this Space invitation is not usable"));
         }
         let created = server
             .identity

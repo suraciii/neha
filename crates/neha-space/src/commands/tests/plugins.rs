@@ -310,7 +310,7 @@ async fn bind_upgrade_components(
             ));
             drafts.push(
                 EventDraft::new(
-                    EventKind::RuleAdded,
+                    EventKind::ApprovalRuleAdded,
                     Author::User(admin),
                     json!({
                         "rule": Id::new(),
@@ -332,7 +332,7 @@ async fn bind_upgrade_components(
             ));
             drafts.push(
                 EventDraft::new(
-                    EventKind::RuleAdded,
+                    EventKind::ApprovalRuleAdded,
                     Author::User(admin),
                     json!({
                         "rule": Id::new(),
@@ -2164,7 +2164,7 @@ async fn package_removal_serializes_with_rule_removal() {
             "rule",
             vec![
                 EventDraft::new(
-                    EventKind::RuleAdded,
+                    EventKind::ApprovalRuleAdded,
                     Author::User(admin.id),
                     json!({
                         "rule": rule,
@@ -2216,7 +2216,7 @@ async fn package_removal_serializes_with_rule_removal() {
         page.events
             .iter()
             .filter(|event| {
-                event.kind == EventKind::RuleRemoved && event.data["rule"] == json!(rule)
+                event.kind == EventKind::ApprovalRuleRemoved && event.data["rule"] == json!(rule)
             })
             .count(),
         1
@@ -2257,7 +2257,7 @@ async fn package_removal_serializes_with_rule_addition() {
             fingerprint: "rule-add".to_owned(),
         },
         bot,
-        neha::record::RuleEffect::Allow,
+        neha::record::ApprovalRuleEffect::Allow,
         super::super::approvals::RuleInput {
             tool: "shell".to_owned(),
             command_prefix: None,
@@ -2277,7 +2277,7 @@ async fn package_removal_serializes_with_rule_addition() {
     assert!(
         page.events
             .iter()
-            .all(|event| event.kind != EventKind::RuleAdded)
+            .all(|event| event.kind != EventKind::ApprovalRuleAdded)
     );
     let mut replayed = State::default();
     space.store.replay(&mut replayed).await.unwrap();
@@ -2352,7 +2352,7 @@ async fn package_removal_rechecks_the_admins_role_after_waiting() {
     assert!(
         page.events
             .iter()
-            .all(|event| event.kind != EventKind::RuleRemoved)
+            .all(|event| event.kind != EventKind::ApprovalRuleRemoved)
     );
     let state = space.state.read().unwrap();
     assert_eq!(state.plugins.len(), 1);
@@ -2711,7 +2711,7 @@ async fn a_package_upgrade_preserves_credentials_bindings_and_rules_and_cleans_r
         EventKind::SkillUpdated,
         EventKind::SkillAdded,
         EventKind::SkillRemoved,
-        EventKind::RuleRemoved,
+        EventKind::ApprovalRuleRemoved,
     ] {
         assert!(update_kinds.contains(&kind), "the update records {kind:?}");
     }
@@ -3397,7 +3397,7 @@ async fn an_upgrade_removes_another_users_rules_only_for_removed_components() {
             "other-rule",
             vec![
                 EventDraft::new(
-                    EventKind::RuleAdded,
+                    EventKind::ApprovalRuleAdded,
                     Author::User(other),
                     json!({
                         "rule": server_rule,
@@ -3410,7 +3410,7 @@ async fn an_upgrade_removes_another_users_rules_only_for_removed_components() {
                 )
                 .acting(other),
                 EventDraft::new(
-                    EventKind::RuleAdded,
+                    EventKind::ApprovalRuleAdded,
                     Author::User(other),
                     json!({
                         "rule": skill_rule,
@@ -3458,10 +3458,10 @@ async fn an_upgrade_removes_another_users_rules_only_for_removed_components() {
     }
     let page = space.store.events_from(Seq::ZERO, 100).await.unwrap();
     assert!(page.events.iter().any(|event| {
-        event.kind == EventKind::RuleRemoved && event.data["rule"] == json!(server_rule)
+        event.kind == EventKind::ApprovalRuleRemoved && event.data["rule"] == json!(server_rule)
     }));
     assert!(page.events.iter().all(|event| {
-        !(event.kind == EventKind::RuleRemoved && event.data["rule"] == json!(skill_rule))
+        !(event.kind == EventKind::ApprovalRuleRemoved && event.data["rule"] == json!(skill_rule))
     }));
 }
 

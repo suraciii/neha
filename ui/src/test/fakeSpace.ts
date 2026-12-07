@@ -5,6 +5,7 @@ import { vi } from "vitest";
 import type {
   Account,
   Approval,
+  ApprovalRule,
   AutomationFireView,
   AutomationView,
   BoardView,
@@ -46,7 +47,6 @@ import type {
   QuestionDecision,
   QuestionView,
   RecordEvent,
-  Rule,
   RunItemDetail,
   RunItemDetailResult,
   RunListItem,
@@ -1650,7 +1650,7 @@ export const space = {
   // between the paired Local ones.
   computers: computers,
   // The rules each Bot holds, like rule_list answers.
-  rules: [] as Rule[],
+  rules: [] as ApprovalRule[],
   // Whether this fake Space speaks the Automation protocol. A test clears
   // it to model an older Space whose panel must hide the tab.
   ...automationState(),
@@ -3276,7 +3276,7 @@ export class FakeCommands {
         space.revoked.push(asked.computer);
         return { id: asked.computer, kind: "local", online: false } as T;
       }
-      case "rule_list": {
+      case "approval_rule_list": {
         const asked = args as { bot?: string };
         if (ruleGate && asked.bot === ruleGate.bot) await ruleGate.gate;
         // Like the Space's read, each row names the skill and the server the
@@ -3300,14 +3300,14 @@ export class FakeCommands {
               : {}),
           })) as T;
       }
-      case "rule_add": {
+      case "approval_rule_add": {
         const asked = args as Record<string, unknown> & {
           bot: string;
-          effect: Rule["effect"];
+          effect: ApprovalRule["effect"];
           tool: string;
         };
         space.ruleAdds.push(asked);
-        const rule: Rule = {
+        const rule: ApprovalRule = {
           rule: `rule${space.rules.length + 1}`,
           bot: asked.bot,
           user: "u1",
@@ -3323,7 +3323,7 @@ export class FakeCommands {
         emit("neha.rule.added", { rule: rule.rule, bot: rule.bot });
         return rule as T;
       }
-      case "rule_remove": {
+      case "approval_rule_remove": {
         const asked = args as { rule: string };
         space.ruleRemoves.push(asked.rule);
         space.rules = space.rules.filter((known) => known.rule !== asked.rule);

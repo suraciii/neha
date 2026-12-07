@@ -5,7 +5,7 @@
 //! the parent module because a run builds the same cards without a command.
 
 use neha::id::Id;
-use neha::record::{ApprovalReason, Author, EventDraft, EventKind, GroupRole, RuleEffect};
+use neha::record::{ApprovalReason, ApprovalRuleEffect, Author, EventDraft, EventKind, GroupRole};
 use serde_json::{Value, json};
 
 use crate::approvals::{

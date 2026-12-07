@@ -121,7 +121,7 @@ The Bot answers from the entries that apply to that request, and it removes an e
 
 A Guideline (kind `rule` in the CLI and wire format) and an Approval rule do different work. A Guideline is a lasting instruction: it tells the Bot how to behave. An Approval rule (an Ask rule or Allow rule) is a permission gate: it decides whether the Bot asks before a Computer Action.
 
-For a Bot on a Local Computer, Approval rules are on the Rules & memory tab of the Bot's details panel, and `neha rule` manages them. [Approvals](approvals.md) covers them. Memory entries are in the same tab's Memory section, and `neha bot memory` reads them.
+For a Bot on a Local Computer, Approval rules are on the Rules & memory tab of the Bot's details panel, and `neha approval-rule` manages them. [Approvals](approvals.md) covers them. Memory entries are in the same tab's Memory section, and `neha bot memory` reads them.
 
 Always allow writes no memory. See [Approvals](approvals.md) for its lasting effect.
 

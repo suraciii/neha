@@ -445,7 +445,7 @@ async fn only_the_acting_user_answers_once() {
         Id::new(),
         add_rule(
             local.bot,
-            neha::record::RuleEffect::Ask,
+            neha::record::ApprovalRuleEffect::Ask,
             "read_file",
             None,
             None,
@@ -461,7 +461,7 @@ async fn only_the_acting_user_answers_once() {
         Id::new(),
         add_rule(
             local.bot,
-            neha::record::RuleEffect::Ask,
+            neha::record::ApprovalRuleEffect::Ask,
             "read_file",
             None,
             None,
@@ -475,7 +475,7 @@ async fn only_the_acting_user_answers_once() {
         &stranger,
         &test_session(),
         Id::new(),
-        CommandCall::RuleRemove { rule: rule_id },
+        CommandCall::ApprovalRuleRemove { rule: rule_id },
     )
     .await;
     assert!(
@@ -490,7 +490,7 @@ async fn only_the_acting_user_answers_once() {
         &stranger,
         &test_session(),
         Id::new(),
-        CommandCall::RuleRemove { rule: Id::new() },
+        CommandCall::ApprovalRuleRemove { rule: Id::new() },
     )
     .await;
     assert!(
@@ -504,7 +504,7 @@ async fn only_the_acting_user_answers_once() {
         Id::new(),
         add_rule(
             local.bot,
-            neha::record::RuleEffect::Ask,
+            neha::record::ApprovalRuleEffect::Ask,
             "read_file",
             Some("git"),
             None,
@@ -517,7 +517,7 @@ async fn only_the_acting_user_answers_once() {
         Id::new(),
         add_rule(
             local.bot,
-            neha::record::RuleEffect::Ask,
+            neha::record::ApprovalRuleEffect::Ask,
             "shell",
             None,
             Some("logs"),
@@ -531,7 +531,7 @@ async fn only_the_acting_user_answers_once() {
         Id::new(),
         add_rule(
             local.bot,
-            neha::record::RuleEffect::Ask,
+            neha::record::ApprovalRuleEffect::Ask,
             "shell",
             Some("   "),
             None,
@@ -548,7 +548,7 @@ async fn only_the_acting_user_answers_once() {
         Id::new(),
         add_rule(
             local.bot,
-            neha::record::RuleEffect::Ask,
+            neha::record::ApprovalRuleEffect::Ask,
             "read_file",
             None,
             Some("  "),
@@ -670,7 +670,7 @@ async fn a_specific_allow_rule_beats_a_wide_ask_rule() {
         Id::new(),
         add_rule(
             local.bot,
-            neha::record::RuleEffect::Ask,
+            neha::record::ApprovalRuleEffect::Ask,
             "shell",
             None,
             None,
@@ -809,7 +809,7 @@ async fn an_always_allowed_ask_rule_is_removed_with_its_decision() {
         Id::new(),
         add_rule(
             local.bot,
-            neha::record::RuleEffect::Ask,
+            neha::record::ApprovalRuleEffect::Ask,
             "shell",
             Some("printf"),
             None,
@@ -855,11 +855,15 @@ async fn an_always_allowed_ask_rule_is_removed_with_its_decision() {
         .unwrap();
     let added_in = events
         .iter()
-        .find(|event| event.kind == EventKind::RuleAdded && event.data["rule"] == json!(rule))
+        .find(|event| {
+            event.kind == EventKind::ApprovalRuleAdded && event.data["rule"] == json!(rule)
+        })
         .unwrap();
     let removed_in = events
         .iter()
-        .find(|event| event.kind == EventKind::RuleRemoved && event.data["rule"] == json!(ask_id))
+        .find(|event| {
+            event.kind == EventKind::ApprovalRuleRemoved && event.data["rule"] == json!(ask_id)
+        })
         .unwrap();
     assert_eq!(
         (decided_in.command, added_in.command, removed_in.command),
@@ -954,7 +958,7 @@ async fn a_rule_only_asks_for_its_own_tool_and_path() {
         Id::new(),
         add_rule(
             local.bot,
-            neha::record::RuleEffect::Ask,
+            neha::record::ApprovalRuleEffect::Ask,
             "write_file",
             None,
             Some("/etc"),
@@ -981,7 +985,7 @@ async fn a_rule_only_asks_for_its_own_tool_and_path() {
         Id::new(),
         add_rule(
             local.bot,
-            neha::record::RuleEffect::Ask,
+            neha::record::ApprovalRuleEffect::Ask,
             "read_file",
             None,
             None,
@@ -1029,7 +1033,7 @@ async fn an_ask_rule_wins_a_specificity_tie_with_an_allow_rule() {
         Id::new(),
         add_rule(
             local.bot,
-            neha::record::RuleEffect::Allow,
+            neha::record::ApprovalRuleEffect::Allow,
             "shell",
             Some("printf"),
             None,
@@ -1041,7 +1045,7 @@ async fn an_ask_rule_wins_a_specificity_tie_with_an_allow_rule() {
         Id::new(),
         add_rule(
             local.bot,
-            neha::record::RuleEffect::Ask,
+            neha::record::ApprovalRuleEffect::Ask,
             "shell",
             Some("printf"),
             None,
@@ -1316,7 +1320,7 @@ async fn a_restart_keeps_an_allowed_first_use_and_a_rule() {
         Id::new(),
         add_rule(
             local.bot,
-            neha::record::RuleEffect::Ask,
+            neha::record::ApprovalRuleEffect::Ask,
             "read_file",
             None,
             None,
@@ -1703,7 +1707,7 @@ async fn an_always_allow_covers_the_ask_rule_it_answered() {
         Id::new(),
         add_rule(
             local.bot,
-            neha::record::RuleEffect::Ask,
+            neha::record::ApprovalRuleEffect::Ask,
             "shell",
             Some("git status"),
             None,
@@ -1815,7 +1819,7 @@ async fn an_always_allow_of_a_bare_relative_file_covers_relative_paths() {
         Id::new(),
         add_rule(
             local.bot,
-            neha::record::RuleEffect::Ask,
+            neha::record::ApprovalRuleEffect::Ask,
             "write_file",
             None,
             None,
@@ -1902,7 +1906,7 @@ async fn an_ambiguous_command_or_path_is_never_covered_by_a_rule() {
         Id::new(),
         add_rule(
             local.bot,
-            neha::record::RuleEffect::Ask,
+            neha::record::ApprovalRuleEffect::Ask,
             "shell",
             Some("rm"),
             None,
@@ -1914,7 +1918,7 @@ async fn an_ambiguous_command_or_path_is_never_covered_by_a_rule() {
         Id::new(),
         add_rule(
             local.bot,
-            neha::record::RuleEffect::Ask,
+            neha::record::ApprovalRuleEffect::Ask,
             "read_file",
             None,
             Some("."),
@@ -2036,7 +2040,7 @@ async fn a_path_rule_normalizes_relative_spellings() {
         Id::new(),
         add_rule(
             local.bot,
-            neha::record::RuleEffect::Ask,
+            neha::record::ApprovalRuleEffect::Ask,
             "read_file",
             None,
             Some("logs"),
@@ -2063,7 +2067,7 @@ async fn a_path_rule_normalizes_relative_spellings() {
         Id::new(),
         add_rule(
             local.bot,
-            neha::record::RuleEffect::Allow,
+            neha::record::ApprovalRuleEffect::Allow,
             "read_file",
             None,
             Some("."),
@@ -2098,7 +2102,7 @@ async fn a_path_rule_normalizes_relative_spellings() {
         Id::new(),
         add_rule(
             local.bot,
-            neha::record::RuleEffect::Ask,
+            neha::record::ApprovalRuleEffect::Ask,
             "read_file",
             None,
             Some("/"),
@@ -2159,7 +2163,7 @@ async fn an_ambiguous_approval_never_deletes_a_rule() {
         Id::new(),
         add_rule(
             local.bot,
-            neha::record::RuleEffect::Allow,
+            neha::record::ApprovalRuleEffect::Allow,
             "shell",
             Some("rm"),
             None,
@@ -2232,7 +2236,7 @@ async fn two_directory_names_that_differ_by_a_space_stay_apart() {
         Id::new(),
         add_rule(
             local.bot,
-            neha::record::RuleEffect::Ask,
+            neha::record::ApprovalRuleEffect::Ask,
             "read_file",
             None,
             None,
@@ -2280,7 +2284,7 @@ async fn two_directory_names_that_differ_by_a_space_stay_apart() {
     command(
         &mut local.socket,
         Id::new(),
-        CommandCall::RuleRemove { rule: spaced_rule },
+        CommandCall::ApprovalRuleRemove { rule: spaced_rule },
     )
     .await;
     let fourth = run_of(&submit(&mut local.socket, local.chat, "logs again", None).await);
@@ -2347,7 +2351,7 @@ async fn an_all_space_path_is_not_the_workspace_root() {
         Id::new(),
         add_rule(
             local.bot,
-            neha::record::RuleEffect::Allow,
+            neha::record::ApprovalRuleEffect::Allow,
             "read_file",
             None,
             Some("."),
@@ -2436,7 +2440,7 @@ async fn a_leading_space_action_derives_the_executed_directory() {
         Id::new(),
         add_rule(
             local.bot,
-            neha::record::RuleEffect::Ask,
+            neha::record::ApprovalRuleEffect::Ask,
             "read_file",
             None,
             None,
@@ -2508,11 +2512,17 @@ async fn a_rule_remove_replays_one_confirmation() {
     let made = command(
         &mut socket,
         Id::new(),
-        add_rule(bot, neha::record::RuleEffect::Allow, "shell", None, None),
+        add_rule(
+            bot,
+            neha::record::ApprovalRuleEffect::Allow,
+            "shell",
+            None,
+            None,
+        ),
     )
     .await;
     let rule: Id = serde_json::from_value(made["rule"].clone()).unwrap();
-    let call = CommandCall::RuleRemove { rule };
+    let call = CommandCall::ApprovalRuleRemove { rule };
     let command_id = Id::new();
     let mut retry = open_socket(&running, &token).await;
     let (first, second) = tokio::join!(
@@ -2554,7 +2564,13 @@ async fn a_rule_names_a_declared_tool() {
     let refused = try_command(
         &mut socket,
         Id::new(),
-        add_rule(bot, neha::record::RuleEffect::Ask, "reed_file", None, None),
+        add_rule(
+            bot,
+            neha::record::ApprovalRuleEffect::Ask,
+            "reed_file",
+            None,
+            None,
+        ),
     )
     .await;
     assert!(
@@ -2570,7 +2586,13 @@ async fn a_rule_names_a_declared_tool() {
     let made = command(
         &mut socket,
         Id::new(),
-        add_rule(bot, neha::record::RuleEffect::Ask, "read_file", None, None),
+        add_rule(
+            bot,
+            neha::record::ApprovalRuleEffect::Ask,
+            "read_file",
+            None,
+            None,
+        ),
     )
     .await;
     assert!(made["rule"].is_string());
@@ -2590,7 +2612,13 @@ async fn a_hosted_bot_records_no_rule() {
     let refused = try_command(
         &mut socket,
         Id::new(),
-        add_rule(bot, neha::record::RuleEffect::Allow, "shell", None, None),
+        add_rule(
+            bot,
+            neha::record::ApprovalRuleEffect::Allow,
+            "shell",
+            None,
+            None,
+        ),
     )
     .await;
     assert!(
@@ -2609,7 +2637,7 @@ async fn a_hosted_bot_records_no_rule() {
         Id::new(),
         add_rule(
             bot,
-            neha::record::RuleEffect::Allow,
+            neha::record::ApprovalRuleEffect::Allow,
             "left_click",
             None,
             None,
@@ -2628,7 +2656,7 @@ async fn a_hosted_bot_records_no_rule() {
     let rules = command(
         &mut socket,
         Id::new(),
-        CommandCall::RuleList { bot: Some(bot) },
+        CommandCall::ApprovalRuleList { bot: Some(bot) },
     )
     .await;
     assert!(rules.as_array().unwrap().is_empty());
@@ -2645,7 +2673,13 @@ async fn a_rule_add_replays_its_recorded_result() {
     let created = command(&mut socket, Id::new(), add_bot("Scout", Some(computer))).await;
     let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
     let command_id = Id::new();
-    let call = add_rule(bot, neha::record::RuleEffect::Allow, "shell", None, None);
+    let call = add_rule(
+        bot,
+        neha::record::ApprovalRuleEffect::Allow,
+        "shell",
+        None,
+        None,
+    );
     let first = command(&mut socket, command_id, call.clone()).await;
     let second = command(&mut socket, command_id, call.clone()).await;
     assert_eq!(
@@ -2659,7 +2693,12 @@ async fn a_rule_add_replays_its_recorded_result() {
     let duplicate = command(&mut socket, duplicate_id, call.clone()).await;
     assert_eq!(duplicate["rule"], first["rule"]);
     let rule: Id = serde_json::from_value(duplicate["rule"].clone()).unwrap();
-    command(&mut socket, Id::new(), CommandCall::RuleRemove { rule }).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ApprovalRuleRemove { rule },
+    )
+    .await;
     let retried = command(&mut socket, duplicate_id, call).await;
     assert_eq!(
         retried["rule"], duplicate["rule"],
@@ -2724,7 +2763,7 @@ async fn a_windows_rule_scope_survives_a_restart_without_a_hello() {
         Id::new(),
         add_rule(
             local.bot,
-            neha::record::RuleEffect::Ask,
+            neha::record::ApprovalRuleEffect::Ask,
             "write_file",
             None,
             Some(r"C:\Work\Repo"),
@@ -2903,7 +2942,7 @@ async fn uncertain_windows_file_paths_reach_the_real_approval_gate() {
         Id::new(),
         add_rule(
             local.bot,
-            neha::record::RuleEffect::Ask,
+            neha::record::ApprovalRuleEffect::Ask,
             "write_file",
             None,
             Some(r"C:\ÄWork"),

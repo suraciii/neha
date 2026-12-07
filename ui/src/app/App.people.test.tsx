@@ -173,12 +173,12 @@ describe("Settings Members and Invitations", () => {
     const view = await openSettings("Invitations");
 
     expect(userRow(view, "Alice").textContent).toMatch(/Expires .+ · 12:00/);
-    expect(userRow(view, "Pending invitation").textContent).toMatch(/Expires .+ · 12:00/);
+    expect(userRow(view, "Pending Space invitation").textContent).toMatch(/Expires .+ · 12:00/);
     expect(panelText(view, "Invitations")).toContain("For (optional)");
     const input = inviteLabel(view);
 
     flush(() => fireEvent.input(input, { target: { value: " Alice " } }));
-    press(view, "Create invitation");
+    press(view, "Create Space invitation");
 
     await waitFor(() =>
       expect(space.frames).toContainEqual({
@@ -188,7 +188,9 @@ describe("Settings Members and Invitations", () => {
     );
     await waitFor(() => expect(space.invitations).toHaveLength(3));
     expect(userRow(view, "Alice").textContent).toBeTruthy();
-    expect(panelText(view, "Invitations")).toContain("Each link admits one new User.");
+    expect(panelText(view, "Invitations")).toContain(
+      "Each Space invitation link admits one new User.",
+    );
     expect(space.invitations.map((known) => known.id)).toEqual(["inv1", "inv7", "inv8"]);
     await waitFor(() => expect(input.value).toBe(""));
 
@@ -196,7 +198,7 @@ describe("Settings Members and Invitations", () => {
     // typed, and the field caps nothing a wide character would shorten.
     const widest = "😀".repeat(64);
     flush(() => fireEvent.input(input, { target: { value: widest } }));
-    press(view, "Create invitation");
+    press(view, "Create Space invitation");
     await waitFor(() =>
       expect(space.frames).toContainEqual({
         name: "invitation_create_labeled",
@@ -206,13 +208,13 @@ describe("Settings Members and Invitations", () => {
 
     // An empty label stays on the command every Space speaks.
     await waitFor(() => expect(input.value).toBe(""));
-    press(view, "Create invitation");
+    press(view, "Create Space invitation");
     await waitFor(() => expect(space.frames).toContainEqual({ name: "invitation_create" }));
   });
 
   it("makes an invitation and shows its link and QR code once", async () => {
     const view = await openSettings("Invitations");
-    press(view, "Create invitation");
+    press(view, "Create Space invitation");
 
     await waitFor(() => expect(space.invitationSeq).toBe(1));
     // The link is this Space's invitation page carrying the one-time secret.
@@ -223,14 +225,14 @@ describe("Settings Members and Invitations", () => {
     );
     // The QR code is an inline SVG drawing the code's own modules.
     const qr = view.container.querySelector('svg[role="img"]');
-    expect(qr?.getAttribute("aria-label")).toBe("Invitation QR code");
+    expect(qr?.getAttribute("aria-label")).toBe("Space invitation QR code");
     expect(qr?.querySelector("path")?.getAttribute("d")).not.toBe("");
     // The answer says the link is one-time and admits a Member.
     const panel = panelText(view, "Invitations");
     expect(panel).toContain("shown only once");
     expect(panel).toContain("one new User as a Member");
     // The invitation now pending is listed with its expiry and the way back.
-    expect(panel).toContain("Pending invitation");
+    expect(panel).toContain("Pending Space invitation");
     expect(panel).toMatch(/Expires .+ · 12:00/);
     expect(() => button(view, "Revoke")).not.toThrow();
     // One create answers with one panel.
@@ -240,23 +242,23 @@ describe("Settings Members and Invitations", () => {
   it("uses the common working label while an invitation is being created", async () => {
     const view = await openSettings("Invitations");
     const release = space.holdCommand("invitation_create");
-    press(view, "Create invitation");
+    press(view, "Create Space invitation");
 
     await waitFor(() => expect(button(view, "Working…").disabled).toBe(true));
     release();
-    await waitFor(() => expect(button(view, "Create invitation")).toBeTruthy());
+    await waitFor(() => expect(button(view, "Create Space invitation")).toBeTruthy());
   });
 
   it("replaces the one-time panel when another invitation is made without revoking the first", async () => {
     const view = await openSettings("Invitations");
-    press(view, "Create invitation");
+    press(view, "Create Space invitation");
     await waitFor(() =>
       expect(view.container.querySelector(".invite__link")?.textContent).toBe(
         `${location.origin}/invite#secret1`,
       ),
     );
 
-    press(view, "Create invitation");
+    press(view, "Create Space invitation");
     await waitFor(() =>
       expect(view.container.querySelector(".invite__link")?.textContent).toBe(
         `${location.origin}/invite#secret2`,
@@ -278,7 +280,7 @@ describe("Settings Members and Invitations", () => {
     });
     try {
       const view = await openSettings("Invitations");
-      press(view, "Create invitation");
+      press(view, "Create Space invitation");
       await waitFor(() => expect(view.container.querySelector(".invite__link")).toBeTruthy());
 
       press(view, "Copy link");
@@ -294,11 +296,11 @@ describe("Settings Members and Invitations", () => {
   it("shows how to get a link when the answer carries no secret", async () => {
     space.redactInvitation = true;
     const view = await openSettings("Invitations");
-    press(view, "Create invitation");
+    press(view, "Create Space invitation");
 
     await waitFor(() =>
       expect(view.container.textContent).toContain(
-        "That link was already shown and cannot be shown again.",
+        "That Space invitation link was already shown and cannot be shown again.",
       ),
     );
     expect(view.container.querySelector(".invite__link")).toBeNull();
@@ -307,7 +309,7 @@ describe("Settings Members and Invitations", () => {
 
   it("draws the QR code the link makes, with a quiet zone", async () => {
     const view = await openSettings("Invitations");
-    press(view, "Create invitation");
+    press(view, "Create Space invitation");
     await waitFor(() => expect(view.container.querySelector(".invite__link")).toBeTruthy());
 
     const link = `${location.origin}/invite#secret1`;
@@ -329,7 +331,7 @@ describe("Settings Members and Invitations", () => {
 
   it("drops the one-time panel when another Admin revokes its invitation", async () => {
     const view = await openSettings("Invitations");
-    press(view, "Create invitation");
+    press(view, "Create Space invitation");
     await waitFor(() => expect(view.container.querySelector(".invite__link")).toBeTruthy());
 
     // Another Admin revokes the invitation this page created while leaving a
@@ -337,31 +339,33 @@ describe("Settings Members and Invitations", () => {
     space.invitations = [pendingInvitation("inv8")];
     record("neha.invitation.changed", {});
     await waitFor(() => expect(view.container.querySelector(".invite__link")).toBeNull());
-    expect(panelText(view, "Invitations")).toContain("Pending invitation");
+    expect(panelText(view, "Invitations")).toContain("Pending Space invitation");
   });
 
   it("drops the one-time panel when another Admin revokes the invitation", async () => {
     const view = await openSettings("Invitations");
-    press(view, "Create invitation");
+    press(view, "Create Space invitation");
     await waitFor(() => expect(view.container.querySelector(".invite__link")).toBeTruthy());
 
     space.invitations = [];
     record("neha.invitation.changed", {});
     await waitFor(() => expect(view.container.querySelector(".invite__link")).toBeNull());
-    await waitFor(() => expect(view.container.textContent).not.toContain("Pending invitation"));
+    await waitFor(() =>
+      expect(view.container.textContent).not.toContain("Pending Space invitation"),
+    );
   });
 
   it("warns that a Local Space's link reaches only nearby devices", async () => {
     const view = await openSettings("Invitations");
 
     expect(panelText(view, "Invitations")).toContain(
-      "A Local Space's link works only from a device that can reach this machine.",
+      "A Space invitation link for a Local Space works only from a device that can reach this machine.",
     );
   });
 
   it("hides the one-time panel when its invitation is revoked", async () => {
     const view = await openSettings("Invitations");
-    press(view, "Create invitation");
+    press(view, "Create Space invitation");
     await waitFor(() => expect(view.container.querySelector(".invite__link")).toBeTruthy());
 
     await waitFor(() => expect(button(view, "Revoke")).toBeTruthy());
@@ -376,24 +380,26 @@ describe("Settings Members and Invitations", () => {
     space.invitations = [pendingInvitation("inv7", "Alice"), pendingInvitation("inv8")];
     const view = await openSettings("Invitations");
 
-    await waitFor(() => expect(panelText(view, "Invitations")).toContain("Pending invitation"));
+    await waitFor(() =>
+      expect(panelText(view, "Invitations")).toContain("Pending Space invitation"),
+    );
     expect(panelText(view, "Invitations")).toMatch(/Expires .+ · 12:00/);
 
     // The first press arms the revoke; the second takes the invitation away.
     fireEvent.click(rowButton(userRow(view, "Alice"), "Revoke"));
     await waitFor(() => expect(button(view, "Confirm revoke")).toBeTruthy());
     expect(userRow(view, "Alice").textContent).toContain(
-      "This cancels the invitation. The link no longer admits anyone.",
+      "This cancels the Space invitation. The link no longer admits anyone.",
     );
     expect(space.invitationRevokes).toHaveLength(0);
 
     fireEvent.click(rowButton(userRow(view, "Alice"), "Confirm revoke"));
     await waitFor(() => expect(space.invitationRevokes).toEqual(["inv7"]));
     await waitFor(() =>
-      expect(element(view, ".dialog__note").textContent).toBe("Invitation revoked"),
+      expect(element(view, ".dialog__note").textContent).toBe("Space invitation revoked"),
     );
     expect(() => userRow(view, "Alice")).toThrow();
-    expect(userRow(view, "Pending invitation").textContent).toMatch(/Expires .+ · 12:00/);
+    expect(userRow(view, "Pending Space invitation").textContent).toMatch(/Expires .+ · 12:00/);
     await waitFor(() => expect(document.activeElement).toBe(element(view, ".dialog__close")));
   });
 
@@ -432,7 +438,7 @@ describe("Settings Members and Invitations", () => {
     expect(() => button(view, "Make Admin")).toThrow();
     // The Admins still invite, from the Invitations section of their own.
     flush(() => fireEvent.click(settingsSection(view, "Invitations")));
-    await waitFor(() => expect(button(view, "Create invitation")).toBeTruthy());
+    await waitFor(() => expect(button(view, "Create Space invitation")).toBeTruthy());
     await waitFor(() =>
       expect(element(view, ".dialog__note").textContent).toBe("Space transferred"),
     );
@@ -471,7 +477,7 @@ describe("Settings Members and Invitations", () => {
     // The Admin may invite and revoke, from the Invitations section.
     flush(() => fireEvent.click(settingsSection(view, "Invitations")));
     await waitFor(() => expect(button(view, "Revoke")).toBeTruthy());
-    expect(button(view, "Create invitation")).toBeTruthy();
+    expect(button(view, "Create Space invitation")).toBeTruthy();
   });
 
   it("shows a Member the list alone", async () => {
@@ -490,7 +496,7 @@ describe("Settings Members and Invitations", () => {
     // A Member neither sees nor asks for the invitation controls: their
     // Settings lists no Invitations section at all.
     expect(() => settingsSection(view, "Invitations")).toThrow();
-    expect(() => button(view, "Create invitation")).toThrow();
+    expect(() => button(view, "Create Space invitation")).toThrow();
     expect(() => button(view, "Revoke")).toThrow();
     expect(space.asked).toContain("user_list");
     // A Member reads the setting but is offered no control for it.
@@ -538,7 +544,7 @@ describe("Settings Members and Invitations", () => {
     // The reader may now invite, and the list says so.
     await waitFor(() => expect(settingsSection(view, "Invitations")).toBeTruthy());
     flush(() => fireEvent.click(settingsSection(view, "Invitations")));
-    await waitFor(() => expect(button(view, "Create invitation")).toBeTruthy());
+    await waitFor(() => expect(button(view, "Create Space invitation")).toBeTruthy());
   });
 
   it("says which role a refused role change needs", async () => {
@@ -562,11 +568,11 @@ describe("Settings Members and Invitations", () => {
       "forbidden",
       "only the Space Owner or an Admin invites a User",
     );
-    press(view, "Create invitation");
+    press(view, "Create Space invitation");
 
     await waitFor(() =>
       expect(element(view, ".dialog__error").textContent).toContain(
-        "Only the Space Owner or an Admin can manage invitations.",
+        "Only the Space Owner or an Admin can manage Space invitations.",
       ),
     );
   });

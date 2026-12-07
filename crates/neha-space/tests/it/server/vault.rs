@@ -1334,7 +1334,7 @@ async fn a_credential_removed_from_settings_stops_reaching_a_waiting_runs_next_a
         Id::new(),
         add_rule(
             local.bot,
-            neha::record::RuleEffect::Ask,
+            neha::record::ApprovalRuleEffect::Ask,
             "shell",
             Some("printf two"),
             None,
@@ -2349,7 +2349,7 @@ async fn a_bots_change_mid_run_changes_the_next_actions_environment() {
         Id::new(),
         add_rule(
             local.bot,
-            neha::record::RuleEffect::Ask,
+            neha::record::ApprovalRuleEffect::Ask,
             "shell",
             Some("printf two"),
             None,
@@ -2361,7 +2361,7 @@ async fn a_bots_change_mid_run_changes_the_next_actions_environment() {
         Id::new(),
         add_rule(
             local.bot,
-            neha::record::RuleEffect::Ask,
+            neha::record::ApprovalRuleEffect::Ask,
             "shell",
             Some("printf three"),
             None,

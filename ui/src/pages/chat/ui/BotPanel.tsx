@@ -12,6 +12,7 @@ import {
 } from "solid-js";
 import type {
   Account,
+  ApprovalRule,
   AutomationView,
   Bot,
   BotAccess,
@@ -25,7 +26,6 @@ import type {
   NotificationScope,
   Provider,
   ResponseMode,
-  Rule,
   RunActivity,
   Skill,
   SpaceSettings,
@@ -81,7 +81,7 @@ interface BotPanelProps {
   models: Model[];
   // The Providers those Models belong to, so the Model chooser groups by them.
   providers: Provider[];
-  rules: Rule[];
+  rules: ApprovalRule[];
   // The entries the Bot keeps, and the room each kind has left.
   memories: MemoryList;
   // The Space's Users, so the owner row names the owner. A Space can be read by
@@ -115,7 +115,7 @@ interface BotPanelProps {
   onMove: (computer: string) => void | Promise<void>;
   onReset: () => void | Promise<void>;
   onRuleAdd: (rule: {
-    effect: Rule["effect"];
+    effect: ApprovalRule["effect"];
     tool: string;
     command_prefix: string | null;
     path_prefix: string | null;

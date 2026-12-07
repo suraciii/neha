@@ -150,7 +150,7 @@ fn approval_view(id: Id, run: Id) -> ApprovalView {
         tool: "shell".to_owned(),
         arguments: json!({"command":"true"}),
         summary: "shell".to_owned(),
-        reason: neha::record::ApprovalReason::Rule,
+        reason: neha::record::ApprovalReason::ApprovalRule,
         ambiguous: false,
         rule: None,
         lasting_scope: None,

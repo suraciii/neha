@@ -111,7 +111,7 @@ describe("i18n", () => {
       "This makes Nova the Space Owner. You become an Admin and keep access.",
     );
     expect(t("settings.people.revoke.hint")).toBe(
-      "This cancels the invitation. The link no longer admits anyone.",
+      "This cancels the Space invitation. The link no longer admits anyone.",
     );
     expect(t("settings.members.authenticator.reset.hint", { name: "Nova" })).toBe(
       "This removes Nova's Authenticator. They can add one again from Account.",
@@ -152,7 +152,9 @@ describe("i18n", () => {
     expect(t("settings.people.transfer.hint", { name: "Nova" })).toBe(
       "这会让 Nova 成为 Space 所有者。你会成为管理员，并保留访问权限。",
     );
-    expect(t("settings.people.revoke.hint")).toBe("这会撤销邀请。此链接将不能再让任何人加入。");
+    expect(t("settings.people.revoke.hint")).toBe(
+      "这会撤销 Space 邀请。此链接将不能再让任何人加入。",
+    );
     expect(t("settings.members.authenticator.reset.hint", { name: "Nova" })).toBe(
       "这会移除 Nova 的验证器。他们可以在账户中重新添加。",
     );
@@ -272,7 +274,7 @@ describe("i18n", () => {
     expect(t("settings.read.error")).toBe("This could not be read.");
     expect(t("common.retry")).toBe("Try again");
     expect(t("settings.people.empty")).toBe("No members yet.");
-    expect(t("settings.invitations.empty")).toBe("No pending invitations.");
+    expect(t("settings.invitations.empty")).toBe("No pending Space invitations.");
     expect(t("settings.people.invite.placeholder")).toBe("e.g. Grace");
     expect(t("settings.vault.write.readFailed")).toBe(
       "Your change was saved, but the list could not be refreshed.",
@@ -283,7 +285,7 @@ describe("i18n", () => {
     expect(t("settings.read.error")).toBe("无法读取此内容。");
     expect(t("common.retry")).toBe("重试");
     expect(t("settings.people.empty")).toBe("暂无成员。");
-    expect(t("settings.invitations.empty")).toBe("暂无待处理的邀请。");
+    expect(t("settings.invitations.empty")).toBe("暂无待处理的 Space 邀请。");
     expect(t("settings.people.invite.placeholder")).toBe("例如 Grace");
     expect(t("settings.vault.write.readFailed")).toBe("更改已保存，列表刷新失败。");
     expect(t("settings.rowAction", { action: "重命名", name: "Work" })).toBe("Work：重命名");
@@ -316,19 +318,37 @@ describe("i18n", () => {
     expect(t("settings.models.default.empty", { query: "Quill" })).toBe("没有匹配‘Quill’的模型。");
   });
 
-  it("names the Space's Members, Invitations, and the role each holds", () => {
+  it("distinguishes Space and Account invitations and keeps the section name", () => {
     expect(t("settings.section.members")).toBe("Members");
     expect(t("settings.section.invitations")).toBe("Invitations");
     expect(t("settings.people.role.owner")).toBe("Owner");
     expect(t("settings.people.role.admin")).toBe("Admin");
     expect(t("settings.people.role.member")).toBe("Member");
+    expect(t("settings.people.invite")).toBe("Create Space invitation");
+    expect(t("settings.people.pending")).toBe("Pending Space invitation");
+    expect(t("settings.invitations.hint")).toContain("A Space invitation admits one new User");
+    expect(t("host.space_invite.generated")).toBe("Space invitation generated. Copy the link now.");
+    expect(t("host.operator.generate")).toBe("Generate Account invitation");
+    expect(t("host.spaces.joinLabel")).toBe("Space or Account invitation link");
+    expect(t("spaces.join.error", { domain: "neha.example" })).toBe(
+      "Paste a Space or Account invitation link from neha.example.",
+    );
     flush(() => setLocale("zh-CN"));
     expect(t("settings.section.members")).toBe("成员");
     expect(t("settings.section.invitations")).toBe("邀请");
     expect(t("settings.people.role.owner")).toBe("所有者");
     expect(t("settings.people.role.admin")).toBe("管理员");
     expect(t("settings.people.role.member")).toBe("成员");
-    // The invitation copy says the link is one-time and admits a Member.
+    expect(t("settings.people.invite")).toBe("创建 Space 邀请");
+    expect(t("settings.people.pending")).toBe("待处理的 Space 邀请");
+    expect(t("settings.invitations.hint")).toContain("Space 邀请可让一位新用户以成员身份加入");
+    expect(t("host.space_invite.generated")).toBe("Space 邀请已生成，请现在复制链接。");
+    expect(t("host.operator.generate")).toBe("生成账号邀请");
+    expect(t("host.spaces.joinLabel")).toBe("Space 或账号邀请链接");
+    expect(t("spaces.join.error", { domain: "neha.example" })).toBe(
+      "粘贴来自 neha.example 的 Space 或账号邀请链接。",
+    );
+    // The Space invitation copy says the link is one-time and admits a Member.
     expect(t("settings.people.invite.once")).toContain("一次");
     expect(t("settings.people.invite.member")).toContain("成员");
     expect(t("settings.invitations.hint")).toContain("邀请");
@@ -555,11 +575,11 @@ describe("i18n", () => {
 
   it("invites a User to join as a Member, never as the Admin", () => {
     expect(t("auth.join.hint")).toBe(
-      "Create your account with a display name and a password. The invitation works once, while the Space runs.",
+      "Create your account with a display name and a password. The Space invitation works once, while the Space runs.",
     );
     flush(() => setLocale("zh-CN"));
     expect(t("auth.join.hint")).toBe(
-      "用显示名称和密码创建你的账户。邀请只能使用一次，且仅在 Space 运行期间有效。",
+      "用显示名称和密码创建你的账户。Space 邀请只能使用一次，且仅在 Space 运行期间有效。",
     );
   });
 

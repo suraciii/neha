@@ -569,7 +569,7 @@ async fn always_allow_covers_a_later_create_without_another_card() {
     assert_eq!(
         events
             .iter()
-            .filter(|event| event.kind == EventKind::RuleAdded)
+            .filter(|event| event.kind == EventKind::ApprovalRuleAdded)
             .count(),
         1
     );
@@ -589,9 +589,9 @@ async fn delete_asks_once_and_the_server_refuses_a_lasting_answer() {
     let refused_rule = try_command(
         &mut fixture.socket,
         Id::new(),
-        CommandCall::RuleAdd {
+        CommandCall::ApprovalRuleAdd {
             bot: fixture.bot,
-            effect: neha::record::RuleEffect::Allow,
+            effect: neha::record::ApprovalRuleEffect::Allow,
             tool: SPACE_DELETE_BOT.to_owned(),
             command_prefix: None,
             path_prefix: None,
@@ -635,7 +635,7 @@ async fn delete_asks_once_and_the_server_refuses_a_lasting_answer() {
             .events()
             .await
             .iter()
-            .any(|event| event.kind == EventKind::RuleAdded)
+            .any(|event| event.kind == EventKind::ApprovalRuleAdded)
     );
     fixture.shutdown().await;
 }

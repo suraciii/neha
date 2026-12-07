@@ -256,7 +256,7 @@ impl From<HostingError> for HostApiError {
             HostingError::Host(super::HostError::AccountExists) => Self {
                 status: StatusCode::CONFLICT,
                 code: "account_exists",
-                message: "an Account already uses that email; sign in to accept the invitation"
+                message: "an Account already uses that email; sign in to accept the Space or Account invitation"
                     .to_owned(),
             },
             HostingError::Host(super::HostError::AddressTaken) => {
@@ -709,7 +709,7 @@ async fn lookup_invitation(
     match hosting.invitation_quota(&request.token).await? {
         Some(quota) => Ok(Json(json!({"quota": quota}))),
         None => Err(HostApiError::not_found(
-            "the invitation is not valid or has expired",
+            "the Account invitation is not valid or has expired",
         )),
     }
 }
@@ -1520,11 +1520,11 @@ async fn revoke_invitation(
     require_origin(&headers, &hosting)?;
     let id: Id = id
         .parse()
-        .map_err(|_| HostApiError::not_found("no such invitation"))?;
+        .map_err(|_| HostApiError::not_found("no such Account invitation"))?;
     if hosting.revoke_invitation(&authed.account, id).await? {
         Ok(StatusCode::NO_CONTENT.into_response())
     } else {
-        Err(HostApiError::not_found("no such invitation"))
+        Err(HostApiError::not_found("no such Account invitation"))
     }
 }
 
@@ -1808,7 +1808,7 @@ async fn revoke_space_invitation(
         .map_err(|_| HostApiError::not_found("no such Space"))?;
     let invitation_id: Id = invitation_id
         .parse()
-        .map_err(|_| HostApiError::not_found("no such invitation"))?;
+        .map_err(|_| HostApiError::not_found("no such Space invitation"))?;
     hosting.sync_space_id(id).await?;
     hosting
         .revoke_space_invitation(&authed.account, id, invitation_id)

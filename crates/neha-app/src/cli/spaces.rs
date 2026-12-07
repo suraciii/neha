@@ -26,14 +26,14 @@ pub(super) enum SpaceCommand {
         /// The address, identifier, URL, or name from `neha space list`.
         space: String,
     },
-    /// Create a one-time invitation to a Space you own or administer.
+    /// Create a one-time Space invitation to a Space you own or administer.
     Invite {
         /// The Space address or identifier from `neha space list`.
         space: String,
-        /// List invitation metadata instead of creating one.
+        /// List Space invitation metadata instead of creating one.
         #[arg(long, conflicts_with = "revoke")]
         list: bool,
-        /// Revoke the invitation with this identifier.
+        /// Revoke the Space invitation with this identifier.
         #[arg(long, value_name = "ID", conflicts_with = "list")]
         revoke: Option<String>,
     },
@@ -49,7 +49,7 @@ pub(super) enum SpaceCommand {
     },
     /// Accept a Space invitation and print the browser handoff URL.
     Accept {
-        /// The invitation link or its token.
+        /// The Space invitation link or its token.
         link_or_token: String,
         /// Your display name in this Space; defaults to the deployment Account name.
         #[arg(long)]
@@ -57,7 +57,7 @@ pub(super) enum SpaceCommand {
     },
     /// Create a deployment Account from a Space invitation and sign in.
     Register {
-        /// The invitation link or its token.
+        /// The Space invitation link or its token.
         link_or_token: String,
         /// The deployment Account email.
         #[arg(long)]
@@ -276,19 +276,19 @@ async fn invite(target: &str, list: bool, revoke: Option<&str>) -> Result<()> {
         let space = owned_space(&credential, &spaces, target)?;
         let id: neha::id::Id = invitation_id
             .parse()
-            .context("the invitation identifier is not valid")?;
+            .context("the Space invitation identifier is not valid")?;
         host::revoke_space_invitation(&credential, &space.id, &id.to_string())
             .await
             .map_err(|error| match error.downcast_ref::<host::HostRefusal>() {
                 Some(refusal) if refusal.is_not_found() => anyhow::anyhow!(
-                    "no invitation with identifier {} belongs to {}; run `neha space invite {} --list`",
+                    "no Space invitation with identifier {} belongs to {}; run `neha space invite {} --list`",
                     crate::cli::escape_text(invitation_id),
                     crate::cli::escape_text(&space.name),
                     crate::cli::escape_text(&space.address)
                 ),
                 Some(refusal) if refusal.is_space_invitation_not_pending() => {
                     anyhow::anyhow!(
-                        "invitation {} is no longer pending; run `neha space invite {} --list` for its current state",
+                        "Space invitation {} is no longer pending; run `neha space invite {} --list` for its current state",
                         crate::cli::escape_text(invitation_id),
                         crate::cli::escape_text(&space.address)
                     )
@@ -296,7 +296,7 @@ async fn invite(target: &str, list: bool, revoke: Option<&str>) -> Result<()> {
                 _ => error,
             })?;
         println!(
-            "Revoked invitation {id} from {} ({}).",
+            "Revoked Space invitation {id} from {} ({}).",
             crate::cli::escape_text(&space.name),
             crate::cli::escape_text(&space.address)
         );
@@ -304,9 +304,9 @@ async fn invite(target: &str, list: bool, revoke: Option<&str>) -> Result<()> {
     }
     let space = pick(&spaces, target)?;
     let url = host::create_space_invitation(&credential, &space.id).await?;
-    println!("Invitation: {url}");
+    println!("Space invitation: {url}");
     println!(
-        "The link admits one deployment Account to {} and is shown only once.",
+        "The Space invitation link admits one deployment Account to {} as a Member and is shown only once.",
         crate::cli::escape_text(&space.name)
     );
     Ok(())
@@ -317,7 +317,7 @@ fn write_space_invitations(
     invitations: &[HostSpaceInvitation],
 ) -> Result<()> {
     if invitations.is_empty() {
-        writeln!(output, "No invitations yet.")?;
+        writeln!(output, "No Space invitations yet.")?;
         return Ok(());
     }
     writeln!(
@@ -429,7 +429,7 @@ async fn member(command: MemberCommand) -> Result<()> {
     );
     println!("Groups chose in-Group successors.");
     println!("Shared Pages moved to the Space Owner as read-only; private Pages were deleted.");
-    println!("Returning to this Space requires a new invitation.");
+    println!("Returning to this Space requires a new Space invitation.");
     Ok(())
 }
 
@@ -445,7 +445,7 @@ fn owned_space<'a>(
         || (role.is_none() && space.owner_account_id == credential.account.id);
     if !manages {
         bail!(
-            "only the Space Owner or an Admin can manage Members or invitations in {} ({}); this Account is neither",
+            "only the Space Owner or an Admin can manage Members or Space invitations in {} ({}); this Account is neither",
             crate::cli::escape_text(&space.name),
             crate::cli::escape_text(&space.address)
         );
@@ -500,7 +500,7 @@ fn confirm_space_member_remove(
     )?;
     writeln!(
         output,
-        "Shared Pages move to the Space Owner as read-only; private Pages are deleted. Their Account and other Spaces are unchanged. This cannot be undone; they need a new invitation to return."
+        "Shared Pages move to the Space Owner as read-only; private Pages are deleted. Their Account and other Spaces are unchanged. This cannot be undone; they need a new Space invitation to return."
     )?;
     write!(output, "Type the Member's identifier to confirm: ")?;
     output.flush()?;
@@ -615,7 +615,7 @@ async fn register(
             "The Account was created, but the Space already has a Member with that display name."
         );
         println!(
-            "Choose another local name by running `neha space accept <invitation> --name <another-name>`."
+            "Choose another local name by running `neha space accept <space-invitation> --name <another-name>`."
         );
         return Ok(());
     }
@@ -723,7 +723,7 @@ fn account_exists_error(error: anyhow::Error, email: &str, url: &str) -> anyhow:
         .is_some_and(|refusal| refusal.is_account_exists())
     {
         anyhow::anyhow!(
-            "an Account already uses {}; run `neha space accept` with this invitation, or sign in with `neha login --email {} --server {}` first",
+            "an Account already uses {}; run `neha space accept` with this Space invitation, or sign in with `neha login --email {} --server {}` first",
             crate::cli::escape_text(email),
             crate::cli::escape_text(email),
             url
@@ -752,7 +752,7 @@ fn registration_error(error: anyhow::Error, email: &str, url: &str) -> anyhow::E
 fn registration_target(link_or_token: &str) -> Result<(String, String)> {
     if !link_or_token.contains('#') && !link_or_token.contains("://") {
         let credential = HostCredential::load().context(
-            "a raw Space invitation token needs a saved deployment; pass the invitation link instead",
+            "a raw Space invitation token needs a saved deployment; pass the Space invitation link instead",
         )?;
         let token = invitation_token(link_or_token, &credential.url)?;
         return Ok((credential.url, token));
@@ -765,9 +765,9 @@ fn registration_target(link_or_token: &str) -> Result<(String, String)> {
 
 /// Parses the public shape of a Space invitation link.
 fn invitation_link(link: &str) -> Result<(reqwest::Url, String)> {
-    let url = reqwest::Url::parse(link).context("the invitation link is not a URL")?;
+    let url = reqwest::Url::parse(link).context("the Space invitation link is not a URL")?;
     if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
-        bail!("the invitation link must start with http:// or https://");
+        bail!("the Space invitation link must start with http:// or https://");
     }
     if url.path() != "/space-invite" || url.query().is_some() || has_userinfo(link) {
         bail!("the link is not a Space invitation link");
@@ -775,7 +775,7 @@ fn invitation_link(link: &str) -> Result<(reqwest::Url, String)> {
     let token = url
         .fragment()
         .filter(|token| !token.is_empty())
-        .context("the invitation link has no token")?
+        .context("the Space invitation link has no token")?
         .to_owned();
     Ok((url, token))
 }
@@ -840,7 +840,7 @@ async fn leave(target: &str, yes: bool) -> Result<()> {
     );
     println!("Groups chose in-Group successors.");
     println!("Shared Pages moved to the Space Owner as read-only; private Pages were deleted.");
-    println!("Returning requires a new invitation.");
+    println!("Returning requires a new Space invitation.");
     println!("This machine no longer keeps a credential for that Space.");
     Ok(())
 }
@@ -914,7 +914,7 @@ fn confirm_space_leave(
     )?;
     writeln!(
         output,
-        "Shared Pages move to the Space Owner as read-only; private Pages are deleted. Returning requires a new invitation."
+        "Shared Pages move to the Space Owner as read-only; private Pages are deleted. Returning requires a new Space invitation."
     )?;
     write!(output, "Type the Space name or yes to confirm: ")?;
     output.flush()?;
@@ -1045,7 +1045,7 @@ fn invitation_token(link_or_token: &str, deployment: &str) -> Result<String> {
     if !link_or_token.contains('#') && !link_or_token.contains("://") {
         let token = link_or_token.trim();
         if token.is_empty() {
-            bail!("the invitation token is empty");
+            bail!("the Space invitation token is empty");
         }
         return Ok(token.to_owned());
     }
@@ -1054,7 +1054,7 @@ fn invitation_token(link_or_token: &str, deployment: &str) -> Result<String> {
     let expected =
         reqwest::Url::parse(deployment).context("the saved deployment URL is not valid")?;
     if url.origin() != expected.origin() {
-        bail!("the invitation belongs to another deployment");
+        bail!("the Space invitation belongs to another deployment");
     }
     Ok(token)
 }
@@ -1148,7 +1148,7 @@ mod tests {
                 "{prompted}"
             );
             assert!(prompted.contains("Shared Pages"), "{prompted}");
-            assert!(prompted.contains("new invitation"), "{prompted}");
+            assert!(prompted.contains("new Space invitation"), "{prompted}");
         }
         for answer in ["work\n", " Work \n", "no\n", "\n", ""] {
             assert!(

@@ -468,7 +468,7 @@ fn plan_memory_write(
     // kind frees room: a cross-scope replacement releases nothing here, and
     // the kinds have separate limits.
     let mut used_after = [
-        state.memory_used_in(bot, scope, scope_id, MemoryKind::Rule),
+        state.memory_used_in(bot, scope, scope_id, MemoryKind::Guideline),
         state.memory_used_in(bot, scope, scope_id, MemoryKind::Note),
     ];
     for target in &targets {
@@ -476,13 +476,13 @@ fn plan_memory_write(
             continue;
         }
         let index = match target.kind {
-            MemoryKind::Rule => 0,
+            MemoryKind::Guideline => 0,
             MemoryKind::Note => 1,
         };
         used_after[index] = used_after[index].saturating_sub(target.text.len());
     }
     let index = match kind {
-        MemoryKind::Rule => 0,
+        MemoryKind::Guideline => 0,
         MemoryKind::Note => 1,
     };
     used_after[index] = used_after[index].saturating_add(text.len());
@@ -497,7 +497,7 @@ fn plan_memory_write(
     }
 
     let (author, author_bot) = match kind {
-        MemoryKind::Rule => (acting, false),
+        MemoryKind::Guideline => (acting, false),
         MemoryKind::Note => (bot, true),
     };
     let memory = Id::new();
@@ -593,7 +593,7 @@ fn plan_forget(
         let author = match target.kind {
             // A rule is removed by the User whose words gave it; a note is
             // removed by the Bot that wrote it.
-            MemoryKind::Rule => Author::User(acting),
+            MemoryKind::Guideline => Author::User(acting),
             MemoryKind::Note => Author::Bot(bot),
         };
         drafts.push(

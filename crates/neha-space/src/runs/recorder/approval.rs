@@ -6,14 +6,14 @@
 
 use neha::folder::PathStyle;
 use neha::id::Id;
-use neha::record::{ApprovalReason, ApprovalScope, RuleEffect};
+use neha::record::{ApprovalReason, ApprovalRuleEffect, ApprovalScope};
 use neha_loop::{Decision, Dispatched, RecordedCall as LoopCall};
 
 use crate::approvals::{
     ScriptCall, ambiguous_rule_at, decisive_rule, display_scope, grant_folder_for,
     lasting_scope_at, persistable_grant_for, rule_matches_at_for, rule_specificity, script_call,
 };
-use crate::state::{RuleView, State};
+use crate::state::{ApprovalRuleView, State};
 
 use super::{LoopError, RunLog};
 
@@ -80,13 +80,13 @@ pub(super) fn plan_approval(
     let script_first = script.as_ref().is_some_and(|script| {
         !state.script_run_allowed(bot.id, log.acting, script.skill, &script.name)
     });
-    let tool_rules: Vec<RuleView> = state
+    let tool_rules: Vec<ApprovalRuleView> = state
         .rules_of(bot.id)
         .into_iter()
         .filter(|rule| rule.user == log.acting && rule.tool == call.tool)
         .cloned()
         .collect();
-    let matching: Vec<RuleView> = tool_rules
+    let matching: Vec<ApprovalRuleView> = tool_rules
         .iter()
         .filter(|rule| rule_matches_at_for(rule, call, log.cwd.as_deref(), script.as_ref(), style))
         .cloned()
@@ -106,13 +106,13 @@ pub(super) fn plan_approval(
         state.app_control_runs.contains(&log.run)
             || matching
                 .iter()
-                .any(|r| r.app_computer == Some(computer) && r.effect == RuleEffect::Allow)
+                .any(|r| r.app_computer == Some(computer) && r.effect == ApprovalRuleEffect::Allow)
     } else {
         screen
             && (state.screen_run_allowed(log.run)
                 || matching
                     .iter()
-                    .any(|r| r.screen && r.effect == RuleEffect::Allow))
+                    .any(|r| r.screen && r.effect == ApprovalRuleEffect::Allow))
     };
     let identity = script.as_ref().map(ScriptCall::identity);
     if screen_allowed {
@@ -152,7 +152,7 @@ pub(super) fn plan_approval(
     // it and cover it; the first run asks by itself otherwise.
     let ask_rule_names_it = matching
         .iter()
-        .any(|rule| rule.effect == RuleEffect::Ask && rule.skill.is_some());
+        .any(|rule| rule.effect == ApprovalRuleEffect::Ask && rule.skill.is_some());
     let (reason, rule, ambiguous) = if app_tool {
         (ApprovalReason::FirstAppControl, None, false)
     } else if screen {
@@ -172,16 +172,16 @@ pub(super) fn plan_approval(
         // A form a prefix rule cannot judge is never allowed by a rule: with any
         // rule for its tool it goes to the User instead. No rule actually
         // matched, so none is named or removed later.
-        (ApprovalReason::Rule, None, true)
+        (ApprovalReason::ApprovalRule, None, true)
     } else {
         match decisive_rule(&matching) {
             Some(Decision::Wait) => {
                 let rule = matching
                     .iter()
-                    .filter(|rule| rule.effect == RuleEffect::Ask)
+                    .filter(|rule| rule.effect == ApprovalRuleEffect::Ask)
                     .max_by_key(|rule| rule_specificity(rule))
                     .map(|rule| rule.rule);
-                (ApprovalReason::Rule, rule, false)
+                (ApprovalReason::ApprovalRule, rule, false)
             }
             Some(Decision::Allow) | None => {
                 return Ok(ApprovalPlan::Allow(Dispatched {
@@ -192,7 +192,7 @@ pub(super) fn plan_approval(
         }
     };
     let lasting_scope = match reason {
-        ApprovalReason::Rule => lasting_scope_at(call, log.cwd.as_deref(), style),
+        ApprovalReason::ApprovalRule => lasting_scope_at(call, log.cwd.as_deref(), style),
         ApprovalReason::Grant => {
             if first_use {
                 // The first use of a Local Computer always asks; the owner can

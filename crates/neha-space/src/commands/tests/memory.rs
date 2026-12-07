@@ -252,7 +252,7 @@ fn a_remember_plans_the_entry_its_kind_and_scope_name() {
         chat,
         run,
         &remember(
-            MemoryKind::Rule,
+            MemoryKind::Guideline,
             MemoryScope::Owner,
             "Keep the deploy notes current.",
             &[],
@@ -274,7 +274,7 @@ fn a_remember_plans_the_entry_its_kind_and_scope_name() {
         ),
         (
             bot,
-            MemoryKind::Rule,
+            MemoryKind::Guideline,
             MemoryScope::Owner,
             None,
             owner,
@@ -325,7 +325,7 @@ fn a_remember_plans_the_entry_its_kind_and_scope_name() {
 fn the_same_text_written_again_changes_nothing() {
     let (mut state, owner, bot, chat) = memory_space();
     let run = Id::new();
-    let request = remember(MemoryKind::Rule, MemoryScope::Owner, "Keep notes", &[]);
+    let request = remember(MemoryKind::Guideline, MemoryScope::Owner, "Keep notes", &[]);
     let MemoryWrite::Add { entry, .. } = plan_memory(&state, bot, owner, chat, run, &request)
     else {
         panic!("the first write adds an entry");
@@ -497,7 +497,7 @@ fn a_rule_memory_holds_four_kibibytes() {
         owner,
         chat,
         Id::new(),
-        &remember(MemoryKind::Rule, MemoryScope::Owner, &at_limit, &[]),
+        &remember(MemoryKind::Guideline, MemoryScope::Owner, &at_limit, &[]),
     ) else {
         panic!("the limit itself fits");
     };
@@ -511,7 +511,7 @@ fn a_rule_memory_holds_four_kibibytes() {
                 chat,
                 Id::new(),
                 &remember(
-                    MemoryKind::Rule,
+                    MemoryKind::Guideline,
                     MemoryScope::Owner,
                     &format!("{at_limit}r"),
                     &[]
@@ -531,7 +531,7 @@ fn a_cross_kind_replacement_does_not_free_the_written_kinds_room() {
     push_memory(
         &mut state,
         bot,
-        MemoryKind::Rule,
+        MemoryKind::Guideline,
         MemoryScope::Owner,
         None,
         owner,
@@ -560,7 +560,12 @@ fn a_cross_kind_replacement_does_not_free_the_written_kinds_room() {
         owner,
         chat,
         Id::new(),
-        &remember(MemoryKind::Rule, MemoryScope::Owner, "0123456789", &[note]),
+        &remember(
+            MemoryKind::Guideline,
+            MemoryScope::Owner,
+            "0123456789",
+            &[note],
+        ),
     ) else {
         panic!("a replaced note frees no rule room");
     };
@@ -571,7 +576,7 @@ fn a_cross_kind_replacement_does_not_free_the_written_kinds_room() {
     let rule = push_memory(
         &mut state,
         bot,
-        MemoryKind::Rule,
+        MemoryKind::Guideline,
         MemoryScope::Owner,
         None,
         owner,
@@ -616,7 +621,7 @@ fn a_cross_kind_replacement_does_not_free_the_written_kinds_room() {
     let replaced = push_memory(
         &mut state,
         bot,
-        MemoryKind::Rule,
+        MemoryKind::Guideline,
         MemoryScope::Owner,
         None,
         owner,
@@ -635,7 +640,7 @@ fn a_cross_kind_replacement_does_not_free_the_written_kinds_room() {
                 chat,
                 Id::new(),
                 &remember(
-                    MemoryKind::Rule,
+                    MemoryKind::Guideline,
                     MemoryScope::Owner,
                     &"s".repeat(4090),
                     &[replaced],
@@ -670,7 +675,7 @@ fn a_cross_kind_replacement_reports_the_other_kinds_room() {
         owner,
         chat,
         Id::new(),
-        &remember(MemoryKind::Rule, MemoryScope::Owner, "abc", &[note]),
+        &remember(MemoryKind::Guideline, MemoryScope::Owner, "abc", &[note]),
     ) else {
         panic!("a small rule may replace a note");
     };
@@ -695,7 +700,7 @@ fn a_remember_derives_its_scope_from_the_conversation() {
         owner,
         chat,
         Id::new(),
-        &remember_auto(MemoryKind::Rule, "keep notes", &[]),
+        &remember_auto(MemoryKind::Guideline, "keep notes", &[]),
     ) else {
         panic!("the owner's Chat writes an owner entry");
     };
@@ -710,7 +715,7 @@ fn a_remember_derives_its_scope_from_the_conversation() {
             owner,
             chat,
             Id::new(),
-            &remember(MemoryKind::Rule, MemoryScope::Owner, "keep notes", &[]),
+            &remember(MemoryKind::Guideline, MemoryScope::Owner, "keep notes", &[]),
         ),
         MemoryWrite::Add { .. }
     ));
@@ -725,7 +730,7 @@ fn a_remember_derives_its_scope_from_the_conversation() {
         other,
         other_chat,
         Id::new(),
-        &remember_auto(MemoryKind::Rule, "keep notes", &[]),
+        &remember_auto(MemoryKind::Guideline, "keep notes", &[]),
     ) else {
         panic!("a User writes a user entry in their own Chat");
     };
@@ -737,7 +742,7 @@ fn a_remember_derives_its_scope_from_the_conversation() {
         other,
         other_chat,
         Id::new(),
-        &remember(MemoryKind::Rule, MemoryScope::Owner, "keep notes", &[]),
+        &remember(MemoryKind::Guideline, MemoryScope::Owner, "keep notes", &[]),
     ) else {
         panic!("only the owner writes an owner entry");
     };
@@ -756,7 +761,7 @@ fn a_remember_derives_its_scope_from_the_conversation() {
         owner,
         group,
         Id::new(),
-        &remember_auto(MemoryKind::Rule, "keep notes", &[]),
+        &remember_auto(MemoryKind::Guideline, "keep notes", &[]),
     ) else {
         panic!("a Group writes a group entry");
     };
@@ -768,7 +773,7 @@ fn a_remember_derives_its_scope_from_the_conversation() {
         owner,
         group,
         Id::new(),
-        &remember(MemoryKind::Rule, MemoryScope::User, "keep notes", &[]),
+        &remember(MemoryKind::Guideline, MemoryScope::User, "keep notes", &[]),
     ) else {
         panic!("a Group writes no private entry");
     };
@@ -785,7 +790,7 @@ fn a_remember_derives_its_scope_from_the_conversation() {
         other,
         other_chat,
         Id::new(),
-        &remember(MemoryKind::Rule, MemoryScope::User, "keep notes", &[]),
+        &remember(MemoryKind::Guideline, MemoryScope::User, "keep notes", &[]),
     ) else {
         panic!("a recorded call may still name its scope");
     };
@@ -799,7 +804,7 @@ fn a_memory_entry_says_whether_the_viewer_may_remove_it() {
     push_memory(
         &mut state,
         bot,
-        MemoryKind::Rule,
+        MemoryKind::Guideline,
         MemoryScope::Owner,
         None,
         owner,
@@ -857,7 +862,7 @@ fn a_remember_refuses_to_replace_an_entry_the_caller_cannot_remove() {
     let rule = push_memory(
         &mut state,
         bot,
-        MemoryKind::Rule,
+        MemoryKind::Guideline,
         MemoryScope::User,
         Some(alice_chat),
         alice,
@@ -1017,7 +1022,7 @@ fn a_forget_plans_one_removal_per_entry_the_bot_may_forget() {
     let rule = push_memory(
         &mut state,
         bot,
-        MemoryKind::Rule,
+        MemoryKind::Guideline,
         MemoryScope::Owner,
         None,
         owner,
@@ -1063,7 +1068,7 @@ fn a_user_forgets_their_own_rule_but_not_another_users() {
     let rule = push_memory(
         &mut state,
         bot,
-        MemoryKind::Rule,
+        MemoryKind::Guideline,
         MemoryScope::User,
         Some(alice_chat),
         alice,
@@ -1335,7 +1340,7 @@ fn a_group_run_cannot_touch_a_private_memory_entry() {
     let private = push_memory(
         &mut state,
         bot,
-        MemoryKind::Rule,
+        MemoryKind::Guideline,
         MemoryScope::Owner,
         None,
         owner,
@@ -1438,7 +1443,7 @@ fn the_memory_prompt_separates_the_rules_from_the_notes() {
     push_memory(
         &mut state,
         bot,
-        MemoryKind::Rule,
+        MemoryKind::Guideline,
         MemoryScope::Owner,
         None,
         owner,
@@ -1451,7 +1456,7 @@ fn the_memory_prompt_separates_the_rules_from_the_notes() {
     push_memory(
         &mut state,
         bot,
-        MemoryKind::Rule,
+        MemoryKind::Guideline,
         MemoryScope::Owner,
         None,
         owner,
@@ -1525,7 +1530,7 @@ fn the_memory_prompt_applies_owner_and_user_entries_by_request() {
     push_memory(
         &mut state,
         bot,
-        MemoryKind::Rule,
+        MemoryKind::Guideline,
         MemoryScope::Owner,
         None,
         owner,
@@ -1570,7 +1575,7 @@ fn the_bot_instructions_reach_every_conversation_and_owner_rules_stay_private() 
     push_memory(
         &mut state,
         bot,
-        MemoryKind::Rule,
+        MemoryKind::Guideline,
         MemoryScope::Owner,
         None,
         owner,
@@ -1629,7 +1634,7 @@ fn each_memory_scope_has_its_own_budget_and_used() {
         owner,
         chat,
         Id::new(),
-        &remember_auto(MemoryKind::Rule, &owner_text, &[]),
+        &remember_auto(MemoryKind::Guideline, &owner_text, &[]),
     ) else {
         panic!("the owner's own scope has room");
     };
@@ -1644,7 +1649,7 @@ fn each_memory_scope_has_its_own_budget_and_used() {
         other,
         other_chat,
         Id::new(),
-        &remember_auto(MemoryKind::Rule, &other_text, &[]),
+        &remember_auto(MemoryKind::Guideline, &other_text, &[]),
     ) else {
         panic!("another User's scope has its own room");
     };
@@ -1658,7 +1663,7 @@ fn each_memory_scope_has_its_own_budget_and_used() {
             owner,
             chat,
             Id::new(),
-            &remember_auto(MemoryKind::Rule, "x", &[]),
+            &remember_auto(MemoryKind::Guideline, "x", &[]),
         ),
         MemoryWrite::Nothing(_)
     ));
@@ -1679,7 +1684,7 @@ fn the_memory_prompt_escapes_multiline_text_on_one_line() {
     push_memory(
         &mut state,
         bot,
-        MemoryKind::Rule,
+        MemoryKind::Guideline,
         MemoryScope::Owner,
         None,
         owner,
@@ -1692,7 +1697,7 @@ fn the_memory_prompt_escapes_multiline_text_on_one_line() {
     push_memory(
         &mut state,
         bot,
-        MemoryKind::Rule,
+        MemoryKind::Guideline,
         MemoryScope::Owner,
         None,
         owner,
@@ -1749,7 +1754,7 @@ fn the_memory_prompt_skips_superseded_entries() {
     let replaced = push_memory(
         &mut state,
         bot,
-        MemoryKind::Rule,
+        MemoryKind::Guideline,
         MemoryScope::Owner,
         None,
         owner,
@@ -1762,7 +1767,7 @@ fn the_memory_prompt_skips_superseded_entries() {
     push_memory(
         &mut state,
         bot,
-        MemoryKind::Rule,
+        MemoryKind::Guideline,
         MemoryScope::Owner,
         None,
         owner,
@@ -1794,7 +1799,7 @@ fn the_system_prompt_puts_memory_after_the_static_tool_instructions() {
     push_memory(
         &mut state,
         bot,
-        MemoryKind::Rule,
+        MemoryKind::Guideline,
         MemoryScope::Owner,
         None,
         owner,
@@ -1807,7 +1812,7 @@ fn the_system_prompt_puts_memory_after_the_static_tool_instructions() {
     push_memory(
         &mut state,
         bot,
-        MemoryKind::Rule,
+        MemoryKind::Guideline,
         MemoryScope::Owner,
         None,
         owner,
@@ -2043,7 +2048,7 @@ fn the_owner_audits_another_users_entry_without_reading_it() {
     let rule = push_memory(
         &mut state,
         bot,
-        MemoryKind::Rule,
+        MemoryKind::Guideline,
         MemoryScope::User,
         Some(alice_chat),
         alice,
@@ -2297,11 +2302,11 @@ fn each_scope_and_kind_has_its_own_budget() {
         MemoryWrite::Nothing(message) if message.contains("16384")
     ));
 
-    let rule = "r".repeat(neha::memory::MAX_RULE_BYTES);
+    let rule = "r".repeat(neha::memory::MAX_GUIDELINE_BYTES);
     push_memory(
         &mut state,
         bot,
-        MemoryKind::Rule,
+        MemoryKind::Guideline,
         MemoryScope::Owner,
         None,
         owner,
@@ -2327,7 +2332,7 @@ fn each_scope_and_kind_has_its_own_budget() {
     let group_rule = push_memory(
         &mut state,
         bot,
-        MemoryKind::Rule,
+        MemoryKind::Guideline,
         MemoryScope::Group,
         Some(group),
         member,
@@ -2339,12 +2344,12 @@ fn each_scope_and_kind_has_its_own_budget() {
     );
 
     assert_eq!(
-        state.memory_used_in(bot, MemoryScope::Owner, None, MemoryKind::Rule),
-        neha::memory::MAX_RULE_BYTES
+        state.memory_used_in(bot, MemoryScope::Owner, None, MemoryKind::Guideline),
+        neha::memory::MAX_GUIDELINE_BYTES
     );
     assert_eq!(
-        state.memory_used_in(bot, MemoryScope::Group, Some(group), MemoryKind::Rule),
-        neha::memory::MAX_RULE_BYTES
+        state.memory_used_in(bot, MemoryScope::Group, Some(group), MemoryKind::Guideline),
+        neha::memory::MAX_GUIDELINE_BYTES
     );
     assert!(
         state

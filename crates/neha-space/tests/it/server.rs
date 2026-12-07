@@ -3269,11 +3269,11 @@ async fn decide_approval(socket: &mut Socket, approval: Id, allow: bool, lasting
 
 fn add_rule_to_server(
     bot: Id,
-    effect: neha::record::RuleEffect,
+    effect: neha::record::ApprovalRuleEffect,
     tool: &str,
     server: &str,
 ) -> CommandCall {
-    CommandCall::RuleAdd {
+    CommandCall::ApprovalRuleAdd {
         bot,
         effect,
         tool: tool.to_owned(),
@@ -3287,12 +3287,12 @@ fn add_rule_to_server(
 
 fn add_rule(
     bot: Id,
-    effect: neha::record::RuleEffect,
+    effect: neha::record::ApprovalRuleEffect,
     tool: &str,
     command_prefix: Option<&str>,
     path_prefix: Option<&str>,
 ) -> CommandCall {
-    CommandCall::RuleAdd {
+    CommandCall::ApprovalRuleAdd {
         bot,
         effect,
         tool: tool.to_owned(),
@@ -3442,7 +3442,12 @@ async fn last_message(socket: &mut Socket, chat: Id) -> Value {
 }
 
 async fn approvals_of(socket: &mut Socket, bot: Id) -> Vec<Value> {
-    let list = command(socket, Id::new(), CommandCall::RuleList { bot: Some(bot) }).await;
+    let list = command(
+        socket,
+        Id::new(),
+        CommandCall::ApprovalRuleList { bot: Some(bot) },
+    )
+    .await;
 
     list.as_array().cloned().unwrap()
 }
@@ -4054,7 +4059,7 @@ async fn answer_screen_text(device: &mut Socket, output: &str) -> WireAction {
 /// The command surface refuses a screen-tool rule today; a record written
 /// before that refusal can still hold one, so a test covers that shape.
 async fn seed_rule(running: &Running, bot: Id, tool: &str) {
-    seed_rule_with(running, bot, tool, neha::record::RuleEffect::Allow).await;
+    seed_rule_with(running, bot, tool, neha::record::ApprovalRuleEffect::Allow).await;
 }
 
 /// Seeds one lasting rule of any effect in the running Space's record.
@@ -4062,7 +4067,12 @@ async fn seed_rule(running: &Running, bot: Id, tool: &str) {
 /// The command surface refuses a Computer-action rule on a Hosted Computer; a
 /// record can still hold one from a Bot that used to live on a Local
 /// Computer, so a test writes the shape the command refuses.
-async fn seed_rule_with(running: &Running, bot: Id, tool: &str, effect: neha::record::RuleEffect) {
+async fn seed_rule_with(
+    running: &Running,
+    bot: Id,
+    tool: &str,
+    effect: neha::record::ApprovalRuleEffect,
+) {
     let owner = {
         let state = running.test_fields().state.read().unwrap();
         *state.users.keys().next().expect("the Space has an Admin")
@@ -4074,7 +4084,7 @@ async fn seed_rule_with(running: &Running, bot: Id, tool: &str, effect: neha::re
             "seed-rule",
             vec![
                 EventDraft::new(
-                    EventKind::RuleAdded,
+                    EventKind::ApprovalRuleAdded,
                     Author::User(owner),
                     json!({
                         "rule": rule,
@@ -4265,11 +4275,11 @@ async fn scripted_provider_recording(
 
 fn add_script_rule(
     bot: Id,
-    effect: neha::record::RuleEffect,
+    effect: neha::record::ApprovalRuleEffect,
     skill: &str,
     script: &str,
 ) -> CommandCall {
-    CommandCall::RuleAdd {
+    CommandCall::ApprovalRuleAdd {
         bot,
         effect,
         tool: "run_skill_script".to_owned(),

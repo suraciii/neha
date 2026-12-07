@@ -203,8 +203,8 @@ impl EventKind {
             | Self::SubagentAnswered
             | Self::ApprovalRequested
             | Self::ApprovalDecided
-            | Self::RuleAdded
-            | Self::RuleRemoved
+            | Self::ApprovalRuleAdded
+            | Self::ApprovalRuleRemoved
             | Self::SkillAdded
             | Self::SkillUpdated
             | Self::SkillRemoved
@@ -465,9 +465,9 @@ pub enum EventData {
     /// An unattended run's approval expired.
     ApprovalExpired(ApprovalExpired),
     /// A lasting rule was added.
-    RuleAdded(RuleAdded),
+    ApprovalRuleAdded(ApprovalRuleAdded),
     /// A lasting rule was removed.
-    RuleRemoved(RuleRemoved),
+    ApprovalRuleRemoved(ApprovalRuleRemoved),
     SkillAdded(SkillAdded),
     SkillUpdated(SkillUpdated),
     SkillRemoved(SkillRemoved),
@@ -744,8 +744,8 @@ impl EventKind {
             }
             Self::ApprovalDecided => EventData::ApprovalDecided(decode(data)?),
             Self::ApprovalExpired => EventData::ApprovalExpired(decode(data)?),
-            Self::RuleAdded => EventData::RuleAdded(decode(data)?),
-            Self::RuleRemoved => EventData::RuleRemoved(decode(data)?),
+            Self::ApprovalRuleAdded => EventData::ApprovalRuleAdded(decode(data)?),
+            Self::ApprovalRuleRemoved => EventData::ApprovalRuleRemoved(decode(data)?),
             Self::SkillAdded => {
                 let data: SkillAdded = decode(data)?;
                 data.validate()?;
@@ -1040,7 +1040,10 @@ impl EventKind {
                     return Err(EventDataError::Author);
                 }
             }
-            Self::ApprovalDecided | Self::QuestionDecided | Self::RuleAdded | Self::RuleRemoved => {
+            Self::ApprovalDecided
+            | Self::QuestionDecided
+            | Self::ApprovalRuleAdded
+            | Self::ApprovalRuleRemoved => {
                 if !matches!(author, Author::User(_)) || acting.is_none() {
                     return Err(EventDataError::Author);
                 }
@@ -2250,7 +2253,7 @@ impl InFlightMode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(rename_all = "snake_case")]
-pub enum RuleEffect {
+pub enum ApprovalRuleEffect {
     /// Ask before a matching action.
     Ask,
     /// Allow matching actions without asking.
@@ -2261,15 +2264,16 @@ pub enum RuleEffect {
 #[derive(Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
-pub struct RuleAdded {
-    /// The rule.
-    pub rule: Id,
+pub struct ApprovalRuleAdded {
+    /// The Approval rule.
+    #[serde(rename = "rule")]
+    pub approval_rule: Id,
     /// The Bot it constrains.
     pub bot: Id,
     /// The User who made it.
     pub user: Id,
     /// What matching actions do.
-    pub effect: RuleEffect,
+    pub effect: ApprovalRuleEffect,
     /// The tool name.
     pub tool: String,
     /// The shell command prefix a matching shell action starts with.
@@ -2303,9 +2307,10 @@ pub struct RuleAdded {
 #[derive(Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
-pub struct RuleRemoved {
-    /// The rule.
-    pub rule: Id,
+pub struct ApprovalRuleRemoved {
+    /// The Approval rule.
+    #[serde(rename = "rule")]
+    pub approval_rule: Id,
     /// The Bot it constrained.
     pub bot: Id,
     /// The User who removed it; the Bot's owner may remove another User's
@@ -2903,7 +2908,7 @@ impl MemoryAdded {
                     "a note is authored by the Bot that keeps it".to_owned(),
                 ));
             }
-        } else if self.kind != MemoryKind::Rule || self.author != self.acting {
+        } else if self.kind != MemoryKind::Guideline || self.author != self.acting {
             return Err(EventDataError::Data(
                 "a rule is authored by the User whose words gave it".to_owned(),
             ));

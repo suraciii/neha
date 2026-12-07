@@ -2,12 +2,12 @@ import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { expect } from "vitest";
 import type {
+  ApprovalRule,
   CatalogPreview,
   CatalogVendor,
   MemoryEntry,
   Model,
   PreviewModel,
-  Rule,
   ThinkingLevel,
 } from "@/shared/api";
 import { space } from "@/test/fakeSpace";
@@ -310,7 +310,7 @@ export async function openOtherBot(view: View) {
 }
 
 // The rule the Bot holds, which a test reads back.
-export function askRule(): Rule {
+export function askRule(): ApprovalRule {
   return {
     rule: "rule1",
     bot: "b1",

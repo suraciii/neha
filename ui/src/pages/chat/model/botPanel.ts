@@ -2,12 +2,12 @@
 //! the Bot works with, and the thinking level nearest to what it held.
 
 import type {
+  ApprovalRule,
   Bot,
   BotAccess,
   Computer,
   Model,
   ResponseMode,
-  Rule,
   ThinkingLevel,
 } from "@/shared/api";
 
@@ -30,7 +30,7 @@ export interface Draft {
   grant: string;
   // The Computer a move would send the Bot to.
   target: string;
-  effect: Rule["effect"];
+  effect: ApprovalRule["effect"];
   tool: string;
   command: string;
   path: string;

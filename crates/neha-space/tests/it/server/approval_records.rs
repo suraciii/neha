@@ -32,7 +32,7 @@ async fn a_denied_approval_cannot_last() {
         Id::new(),
         add_rule(
             local.bot,
-            neha::record::RuleEffect::Ask,
+            neha::record::ApprovalRuleEffect::Ask,
             "shell",
             None,
             None,
@@ -274,7 +274,7 @@ async fn an_approval_card_escapes_control_characters_and_keeps_long_commands() {
         Id::new(),
         add_rule(
             local.bot,
-            neha::record::RuleEffect::Ask,
+            neha::record::ApprovalRuleEffect::Ask,
             "shell",
             None,
             None,
@@ -319,7 +319,7 @@ async fn an_approval_card_escapes_control_characters_and_keeps_long_commands() {
         Id::new(),
         add_rule(
             local.bot,
-            neha::record::RuleEffect::Ask,
+            neha::record::ApprovalRuleEffect::Ask,
             "read_file",
             None,
             Some("logs"),
@@ -375,7 +375,7 @@ async fn a_rule_keeps_the_raw_path_while_the_card_shows_escaped_text() {
         Id::new(),
         add_rule(
             local.bot,
-            neha::record::RuleEffect::Ask,
+            neha::record::ApprovalRuleEffect::Ask,
             "read_file",
             None,
             Some("logs"),
@@ -408,7 +408,7 @@ async fn a_rule_keeps_the_raw_path_while_the_card_shows_escaped_text() {
         .events;
     let added: Vec<&Value> = events
         .iter()
-        .filter(|event| event.kind == EventKind::RuleAdded)
+        .filter(|event| event.kind == EventKind::ApprovalRuleAdded)
         .map(|event| &event.data)
         .collect();
     assert!(
@@ -467,7 +467,7 @@ async fn a_version_eleven_approval_scope_replays_after_the_upgrade() {
         Id::new(),
         add_rule(
             local.bot,
-            neha::record::RuleEffect::Ask,
+            neha::record::ApprovalRuleEffect::Ask,
             "shell",
             None,
             None,

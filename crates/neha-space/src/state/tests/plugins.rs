@@ -74,7 +74,7 @@ fn package_and_skill_updates_keep_identities_bindings_and_rules_on_replay() {
             7,
         ),
         acted_event(
-            EventKind::RuleAdded,
+            EventKind::ApprovalRuleAdded,
             Author::User(owner),
             owner,
             serde_json::json!({
@@ -88,7 +88,7 @@ fn package_and_skill_updates_keep_identities_bindings_and_rules_on_replay() {
             8,
         ),
         acted_event(
-            EventKind::RuleAdded,
+            EventKind::ApprovalRuleAdded,
             Author::User(owner),
             owner,
             serde_json::json!({

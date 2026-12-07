@@ -52,6 +52,7 @@ import type {
 import type {
   ActionView,
   ApprovalAudienceView,
+  ApprovalRuleView,
   AutomationFireView,
   AutomationView,
   BoardView,
@@ -69,7 +70,6 @@ import type {
   ModelView,
   PlatformPermission,
   ProviderView,
-  RuleView,
   RunWaitView,
   SessionView,
   StepView,
@@ -312,7 +312,7 @@ export interface ControlRequestDecision {
 // identifiers a rule stores; the read adds the names behind them — the skill's
 // and the MCP server's — so a reader shows the name it can check against the
 // library instead of an identifier.
-export interface Rule extends RuleView {
+export interface ApprovalRule extends ApprovalRuleView {
   // The name of the skill a `run_skill_script` rule runs, when the Space can
   // still find it. The record holds the identifier only.
   skill_name?: string | null;

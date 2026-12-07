@@ -107,7 +107,7 @@ pub enum HostError {
     #[error("{0}")]
     Invitation(&'static str),
     /// A Space invitation has already been used or revoked.
-    #[error("the invitation is no longer pending")]
+    #[error("the Space invitation is no longer pending")]
     InvitationNotPending,
     /// A previous Membership still awaits Space-side cleanup.
     #[error("the previous Membership is still being cleaned up; try again")]
@@ -1149,13 +1149,13 @@ pub(crate) fn normalize_invitation_label(label: Option<&str>) -> Result<Option<S
     };
     if label.chars().any(is_unprintable) {
         return Err(HostError::Invalid(
-            "an invitation label is 1 to 64 printable characters".to_owned(),
+            "a Space invitation label is 1 to 64 printable characters".to_owned(),
         ));
     }
     let label = label.trim();
     if label.is_empty() || label.chars().count() > 64 {
         return Err(HostError::Invalid(
-            "an invitation label is 1 to 64 printable characters".to_owned(),
+            "a Space invitation label is 1 to 64 printable characters".to_owned(),
         ));
     }
     Ok(Some(label.to_owned()))

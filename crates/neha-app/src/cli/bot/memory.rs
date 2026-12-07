@@ -231,7 +231,7 @@ mod tests {
                         command:
                             Some(MemoryCommand::Add {
                                 bot: shown,
-                                kind: neha::memory::MemoryKind::Rule,
+                                kind: neha::memory::MemoryKind::Guideline,
                                 group: named,
                                 text,
                             }),
@@ -251,7 +251,7 @@ mod tests {
                     BotCommand::Memory {
                         command:
                             Some(MemoryCommand::Add {
-                                kind: neha::memory::MemoryKind::Rule,
+                                kind: neha::memory::MemoryKind::Guideline,
                                 group: None,
                                 text,
                                 ..

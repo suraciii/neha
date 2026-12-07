@@ -258,7 +258,7 @@ describe("the Spaces picker", () => {
     flush(() => fireEvent.click(button(view, "Add a Space…")));
     const field = view.container.querySelector<HTMLInputElement>('input[name="space_url"]');
     expect(view.container.querySelector(".field__hint")?.textContent).toBe(
-      "Paste a Space address, or an invitation link that Space served. To join another Space on a multi-Space deployment, use Your Spaces below.",
+      "Paste a Space address, or a Space invitation link that Space served. To join another Space on a multi-Space deployment, use Your Spaces below.",
     );
     flush(() => fireEvent.input(field!, { target: { value: "https://new.example" } }));
     flush(() => fireEvent.click(button(view, "Connect")));

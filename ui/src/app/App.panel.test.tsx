@@ -3,7 +3,7 @@
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
-import { formatBytes, type MemoryEntry, type PlanEntry, type Rule } from "@/shared/api";
+import { type ApprovalRule, formatBytes, type MemoryEntry, type PlanEntry } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { botUsageOf, space, usageOf } from "@/test/fakeSpace";
 import {
@@ -37,7 +37,7 @@ function plan(total: number, done: number): PlanEntry[] {
 }
 
 // The Ask rule the Bot holds, which its Rules & memory tab lists.
-function askRule(): Rule {
+function askRule(): ApprovalRule {
   return {
     rule: "rule1",
     bot: "b1",

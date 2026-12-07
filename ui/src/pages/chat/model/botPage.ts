@@ -5,6 +5,7 @@
 
 import { type Accessor, createSignal } from "solid-js";
 import type {
+  ApprovalRule,
   Bot,
   BotAccess,
   CommandCall,
@@ -12,7 +13,6 @@ import type {
   McpServer,
   MemoryList,
   Model,
-  Rule,
   Skill,
   User,
 } from "@/shared/api";
@@ -27,7 +27,7 @@ export interface BotPageRead {
     pageComputer: Computer | null;
     computers: Computer[];
     models: Model[];
-    rules: Rule[];
+    rules: ApprovalRule[];
     pageUsers: User[];
     pageSkills: Skill[];
     pageMcps: McpServer[];
@@ -51,8 +51,8 @@ export type BotPageWrite =
   | "user_primary_bot_set"
   | "bot_sharing"
   | "bot_move"
-  | "rule_add"
-  | "rule_remove"
+  | "approval_rule_add"
+  | "approval_rule_remove"
   | "memory_save"
   | "memory_remove";
 
@@ -61,7 +61,7 @@ export type BotPageWrite =
 export interface BotPageCommands {
   read: (id: string) => Promise<BotPageRead>;
   readMemories: (id: string) => Promise<MemoryList>;
-  readRules: (id: string) => Promise<Rule[]>;
+  readRules: (id: string) => Promise<ApprovalRule[]>;
   write: (name: BotPageWrite, args: Record<string, unknown>) => Promise<unknown>;
 }
 
@@ -305,7 +305,7 @@ export function createBotPage(deps: BotPageDeps) {
   // reading, and they may have moved on while the second read was on its way.
   async function writeRule(
     id: string,
-    name: "rule_add" | "rule_remove",
+    name: "approval_rule_add" | "approval_rule_remove",
     args: Record<string, unknown>,
   ) {
     const gen = pageGen;
@@ -324,20 +324,20 @@ export function createBotPage(deps: BotPageDeps) {
   }
 
   async function addRule(rule: {
-    effect: Rule["effect"];
+    effect: ApprovalRule["effect"];
     tool: string;
     command_prefix: string | null;
     path_prefix: string | null;
   }) {
     const id = pageBot()?.id;
     if (!id) return;
-    await writeRule(id, "rule_add", { bot: id, ...rule });
+    await writeRule(id, "approval_rule_add", { bot: id, ...rule });
   }
 
   async function removeRule(rule: string) {
     const id = pageBot()?.id;
     if (!id) return;
-    await writeRule(id, "rule_remove", { rule });
+    await writeRule(id, "approval_rule_remove", { rule });
   }
 
   // A memory change names its Bot only when it adds an entry; a removal belongs

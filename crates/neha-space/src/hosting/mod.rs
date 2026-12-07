@@ -104,7 +104,7 @@ const EMAIL_CODE_TTL: Duration = Duration::from_secs(5 * 60);
 const EMAIL_UNCONFIGURED: &str = "email delivery is not configured";
 /// The fixed refusal for email-only invitation registration on a Local deployment.
 const EMAIL_INVITATIONS_UNAVAILABLE: &str =
-    "email invitation registration is unavailable for this deployment";
+    "email registration for Space or Account invitations is unavailable for this deployment";
 /// The file the first Operator's token waits in.
 const OPERATOR_TOKEN_FILE: &str = "operator-token";
 
@@ -1287,7 +1287,7 @@ impl Hosting {
         {
             Ok(())
         } else {
-            Err(HostingError::NotFound("no such invitation"))
+            Err(HostingError::NotFound("no such Space invitation"))
         }
     }
 
@@ -1299,7 +1299,7 @@ impl Hosting {
     ) -> Result<SpaceInvitationInfo, HostingError> {
         if !store::canonical_invitation_token(token) {
             return Err(HostingError::NotFound(
-                "the invitation is not valid or has expired",
+                "the Space invitation is not valid or has expired",
             ));
         }
         let (space_id, created_by, expires_at, used) = self
@@ -1307,13 +1307,13 @@ impl Hosting {
             .space_invitation_info(token)
             .await?
             .ok_or(HostingError::NotFound(
-                "the invitation is not valid or has expired",
+                "the Space invitation is not valid or has expired",
             ))?;
         if expires_at <= Timestamp::now().as_microseconds()
             || (used && viewer != self.store.space_invitation_used_by(token).await?)
         {
             return Err(HostingError::NotFound(
-                "the invitation is not valid or has expired",
+                "the Space invitation is not valid or has expired",
             ));
         }
         let space = self
@@ -1322,14 +1322,14 @@ impl Hosting {
             .await?
             .filter(|space| space.status == "active")
             .ok_or(HostingError::NotFound(
-                "the invitation is not valid or has expired",
+                "the Space invitation is not valid or has expired",
             ))?;
         let inviter = self
             .store
             .account(created_by)
             .await?
             .ok_or(HostingError::NotFound(
-                "the invitation is not valid or has expired",
+                "the Space invitation is not valid or has expired",
             ))?;
         Ok(SpaceInvitationInfo {
             space_name: space.name,
@@ -1362,7 +1362,7 @@ impl Hosting {
         };
         if !store::canonical_invitation_token(token) {
             return Err(HostingError::NotFound(
-                "the invitation is not valid or has expired",
+                "the Space invitation is not valid or has expired",
             ));
         }
         let space_id = self
@@ -1371,7 +1371,7 @@ impl Hosting {
             .await?
             .map(|(space_id, _, _, _)| space_id)
             .ok_or(HostingError::NotFound(
-                "the invitation is not valid or has expired",
+                "the Space invitation is not valid or has expired",
             ))?;
         let space = self
             .store
@@ -1434,14 +1434,16 @@ impl Hosting {
             ));
         }
         if !store::canonical_invitation_token(token) {
-            return Err(HostError::Invitation("the invitation is not valid or has expired").into());
+            return Err(
+                HostError::Invitation("the Space invitation is not valid or has expired").into(),
+            );
         }
         let invitation = self
             .store
             .space_invitation(token)
             .await?
             .ok_or(HostError::Invitation(
-                "the invitation is not valid or has expired",
+                "the Space invitation is not valid or has expired",
             ))?;
         let email = store::normalize_email(email)?;
         HostStore::validate_signup(&email, display_name)?;
@@ -1460,10 +1462,14 @@ impl Hosting {
         };
         let now = Timestamp::now().as_microseconds();
         if invitation.revoked_at.is_some() {
-            return Err(HostError::Invitation("the invitation is not valid or has expired").into());
+            return Err(
+                HostError::Invitation("the Space invitation is not valid or has expired").into(),
+            );
         }
         if invitation.expires_at <= now {
-            return Err(HostError::Invitation("the invitation is not valid or has expired").into());
+            return Err(
+                HostError::Invitation("the Space invitation is not valid or has expired").into(),
+            );
         }
         let space = self
             .store
@@ -1472,7 +1478,9 @@ impl Hosting {
             .filter(|space| space.status == "active")
             .ok_or(HostError::Invitation("the Space is no longer available"))?;
         if invitation.used_at.is_some() {
-            return Err(HostError::Invitation("the invitation is not valid or has expired").into());
+            return Err(
+                HostError::Invitation("the Space invitation is not valid or has expired").into(),
+            );
         }
         if self.store.account_by_email(&email).await?.is_some() {
             return Err(HostError::AccountExists.into());
@@ -1833,7 +1841,7 @@ impl Hosting {
         operator: &HostAccount,
         quota: u32,
     ) -> Result<(String, HostInvitation), HostingError> {
-        Self::require_operator(operator, "only an Operator can manage invitations")?;
+        Self::require_operator(operator, "only an Operator can manage Account invitations")?;
         let (token, invitation) = self
             .store
             .create_account_invitation(operator.id, quota, INVITATION_TTL)
@@ -1855,7 +1863,7 @@ impl Hosting {
             || self.store.live_invitation_quota(token).await?.is_none()
         {
             return Err(HostingError::Host(HostError::Invitation(
-                "the invitation is not valid or has expired",
+                "the Account invitation is not valid or has expired",
             )));
         }
         let email = store::normalize_email(email)?;
@@ -1869,9 +1877,9 @@ impl Hosting {
             .await?;
         self.send_mail(
             &email,
-            "Your Neha invitation code",
+            "Your Neha Account invitation code",
             &format!(
-                "Use this code to verify your email address for your Neha invitation:\n\n{code}\n\nThe code expires in 5 minutes."
+                "Use this code to verify your email address for your Neha Account invitation:\n\n{code}\n\nThe code expires in 5 minutes."
             ),
         )
         .await
@@ -1887,7 +1895,7 @@ impl Hosting {
     ) -> Result<bool, HostingError> {
         if !store::canonical_invitation_token(token) {
             return Err(HostingError::NotFound(
-                "the invitation is not valid or has expired",
+                "the Space invitation is not valid or has expired",
             ));
         }
         let invitation =
@@ -1895,7 +1903,7 @@ impl Hosting {
                 .live_space_invitation(token)
                 .await?
                 .ok_or(HostingError::NotFound(
-                    "the invitation is not valid or has expired",
+                    "the Space invitation is not valid or has expired",
                 ))?;
         let email = store::normalize_email(email)?;
         if self.verification_required() {
@@ -2004,7 +2012,7 @@ impl Hosting {
         &self,
         operator: &HostAccount,
     ) -> Result<Vec<HostInvitation>, HostingError> {
-        Self::require_operator(operator, "only an Operator can manage invitations")?;
+        Self::require_operator(operator, "only an Operator can manage Account invitations")?;
         Ok(self.store.list_account_invitations().await?)
     }
 
@@ -2014,7 +2022,7 @@ impl Hosting {
         operator: &HostAccount,
         id: Id,
     ) -> Result<bool, HostingError> {
-        Self::require_operator(operator, "only an Operator can manage invitations")?;
+        Self::require_operator(operator, "only an Operator can manage Account invitations")?;
         Ok(self.store.revoke_account_invitation(id).await?)
     }
 
@@ -2118,7 +2126,7 @@ impl Hosting {
             || self.store.live_invitation_quota(token).await?.is_none()
         {
             return Err(HostingError::Host(HostError::Invitation(
-                "the invitation is not valid or has expired",
+                "the Account invitation is not valid or has expired",
             )));
         }
         HostStore::validate_signup(email, display_name)?;

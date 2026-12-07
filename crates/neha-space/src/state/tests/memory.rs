@@ -69,7 +69,7 @@ fn a_memory_entry_projects_and_a_write_supersedes_what_it_replaces() {
         "The deploy lives in eng/deploy.md.".len()
     );
     assert_eq!(
-        state.memory_used_in(bot, MemoryScope::Owner, None, MemoryKind::Rule),
+        state.memory_used_in(bot, MemoryScope::Owner, None, MemoryKind::Guideline),
         0
     );
 }

@@ -51,17 +51,17 @@ pub(super) enum SessionCommand {
 
 #[derive(Subcommand)]
 pub(super) enum InvitationCommand {
-    /// Make an invitation link; the link appears once.
+    /// Make a Space invitation link; the link appears once.
     Create {
-        /// A short label naming who the invitation is for, shown by `list`.
+        /// A short label naming who the Space invitation is for, shown by `list`.
         #[arg(long = "for")]
         r#for: Option<String>,
     },
-    /// List the invitations that still admit one User.
+    /// List the Space invitations that still admit one User.
     List,
-    /// Revoke a pending invitation.
+    /// Revoke a pending Space invitation.
     Revoke {
-        /// The invitation identifier.
+        /// The Space invitation identifier.
         invitation: String,
     },
 }
@@ -783,22 +783,24 @@ pub(super) async fn invitation(command: InvitationCommand) -> Result<()> {
             let result = client::command(&credential, command).await?;
             let secret = result["secret"]
                 .as_str()
-                .with_context(|| "the answer carries no invitation secret")?;
+                .with_context(|| "the answer carries no Space invitation secret")?;
             let base = credential.url.trim_end_matches('/');
-            println!("Invitation: {base}/invite#{secret}");
+            println!("Space invitation: {base}/invite#{secret}");
             println!(
                 "Expires: {}",
                 result["invitation"]["expires_at"]
                     .as_str()
                     .unwrap_or("unknown")
             );
-            println!("The link admits one new User as a Member and is shown only once.");
+            println!(
+                "The Space invitation link admits one new User as a Member and is shown only once."
+            );
         }
         InvitationCommand::List => {
             let result = client::command(&credential, CommandCall::InvitationList).await?;
             let invitations = result
                 .as_array()
-                .with_context(|| "the answer carries no invitation list")?;
+                .with_context(|| "the answer carries no Space invitation list")?;
             for invitation in invitations {
                 let label = invitation["label"].as_str().unwrap_or("");
                 // Another Admin chose the label; the Space refuses one a
@@ -829,9 +831,9 @@ pub(super) async fn invitation(command: InvitationCommand) -> Result<()> {
         InvitationCommand::Revoke { invitation } => {
             let invitation: Id = invitation
                 .parse()
-                .with_context(|| "an invitation identifier looks like an Id")?;
+                .with_context(|| "a Space invitation identifier looks like an Id")?;
             client::command(&credential, CommandCall::InvitationRevoke { invitation }).await?;
-            println!("Revoked the invitation {invitation}.");
+            println!("Revoked the Space invitation {invitation}.");
         }
     }
 

@@ -176,7 +176,7 @@ fn an_update_replaces_configuration_but_keeps_identity_and_authority() {
             4,
         ),
         acted_event(
-            EventKind::RuleAdded,
+            EventKind::ApprovalRuleAdded,
             Author::User(owner),
             owner,
             serde_json::json!({

@@ -40,7 +40,7 @@ async fn a_member_saves_and_edits_a_private_memory_entry() {
         &mut member,
         CommandCall::MemorySave {
             bot,
-            kind: neha::memory::MemoryKind::Rule,
+            kind: neha::memory::MemoryKind::Guideline,
             scope: neha::memory::MemoryScope::User,
             scope_id: None,
             text: "Keep my notes private.".to_owned(),
@@ -59,7 +59,7 @@ async fn a_member_saves_and_edits_a_private_memory_entry() {
         &mut member,
         CommandCall::MemorySave {
             bot,
-            kind: neha::memory::MemoryKind::Rule,
+            kind: neha::memory::MemoryKind::Guideline,
             scope: neha::memory::MemoryScope::User,
             scope_id: None,
             text: "Keep my notes private.".to_owned(),
@@ -73,7 +73,7 @@ async fn a_member_saves_and_edits_a_private_memory_entry() {
         &mut member,
         CommandCall::MemorySave {
             bot,
-            kind: neha::memory::MemoryKind::Rule,
+            kind: neha::memory::MemoryKind::Guideline,
             scope: neha::memory::MemoryScope::User,
             scope_id: Some(chat),
             text: "Keep my notes private and concise.".to_owned(),
@@ -98,7 +98,7 @@ async fn a_member_saves_and_edits_a_private_memory_entry() {
         noop,
         CommandCall::MemorySave {
             bot,
-            kind: neha::memory::MemoryKind::Rule,
+            kind: neha::memory::MemoryKind::Guideline,
             scope: neha::memory::MemoryScope::User,
             scope_id: Some(chat),
             text: "Keep my notes private and concise.".to_owned(),
@@ -112,7 +112,7 @@ async fn a_member_saves_and_edits_a_private_memory_entry() {
         noop,
         CommandCall::MemorySave {
             bot,
-            kind: neha::memory::MemoryKind::Rule,
+            kind: neha::memory::MemoryKind::Guideline,
             scope: neha::memory::MemoryScope::User,
             scope_id: Some(chat),
             text: "Keep my notes private and concise.".to_owned(),
@@ -142,7 +142,7 @@ async fn a_member_saves_and_edits_a_private_memory_entry() {
         &mut member,
         CommandCall::MemorySave {
             bot,
-            kind: neha::memory::MemoryKind::Rule,
+            kind: neha::memory::MemoryKind::Guideline,
             scope: neha::memory::MemoryScope::Owner,
             scope_id: None,
             text: "Not mine.".to_owned(),
@@ -156,10 +156,10 @@ async fn a_member_saves_and_edits_a_private_memory_entry() {
         &mut member,
         CommandCall::MemorySave {
             bot,
-            kind: neha::memory::MemoryKind::Rule,
+            kind: neha::memory::MemoryKind::Guideline,
             scope: neha::memory::MemoryScope::User,
             scope_id: Some(chat),
-            text: "x".repeat(neha::memory::MAX_RULE_BYTES + 1),
+            text: "x".repeat(neha::memory::MAX_GUIDELINE_BYTES + 1),
             replaces: None,
         },
     )

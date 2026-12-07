@@ -58,7 +58,8 @@ pub(crate) use crate::runs::memory_pause;
 use crate::secrets::Secrets;
 use crate::server::{ApiError, PairingAttempts};
 use crate::state::{
-    BotView, ComputerView, ModelView, ProviderView, RuleView, RunStatus, SharedRuntime, State,
+    ApprovalRuleView, BotView, ComputerView, ModelView, ProviderView, RunStatus, SharedRuntime,
+    State,
 };
 use crate::store::{CommandRecord, ProjectedStore, Store};
 use crate::workers::WorkerRuntime;
@@ -1014,8 +1015,8 @@ pub async fn execute(
         CommandCall::ControlRelease { bot } => {
             control_release(context, account, command_id, fingerprint, bot).await
         }
-        CommandCall::RuleList { bot } => read(context.state, |state| {
-            let rules: Vec<&RuleView> = state
+        CommandCall::ApprovalRuleList { bot } => read(context.state, |state| {
+            let rules: Vec<&ApprovalRuleView> = state
                 .rules
                 .iter()
                 .filter(|rule| {
@@ -1038,7 +1039,7 @@ pub async fn execute(
             }
             Ok(Value::Array(shown))
         }),
-        CommandCall::RuleAdd {
+        CommandCall::ApprovalRuleAdd {
             bot,
             effect,
             tool,
@@ -1068,7 +1069,7 @@ pub async fn execute(
             )
             .await
         }
-        CommandCall::RuleRemove { rule } => {
+        CommandCall::ApprovalRuleRemove { rule } => {
             rule_remove(context, account, command_id, fingerprint, rule).await
         }
         CommandCall::McpAdd(arguments) => {
@@ -2794,7 +2795,7 @@ mod prompt_tests {
                 Id::new(),
                 MemoryScope::Owner,
                 None,
-                MemoryKind::Rule,
+                MemoryKind::Guideline,
                 "be careful",
                 5,
             ),
@@ -2802,7 +2803,7 @@ mod prompt_tests {
                 Id::new(),
                 MemoryScope::User,
                 Some(group),
-                MemoryKind::Rule,
+                MemoryKind::Guideline,
                 "private",
                 6,
             ),
@@ -2810,7 +2811,7 @@ mod prompt_tests {
                 Id::new(),
                 MemoryScope::Owner,
                 None,
-                MemoryKind::Rule,
+                MemoryKind::Guideline,
                 "extra owner rule",
                 7,
             ),

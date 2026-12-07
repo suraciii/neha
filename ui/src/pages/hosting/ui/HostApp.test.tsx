@@ -380,10 +380,10 @@ function mockHostApi(options: {
       return failure(
         status,
         status === 404
-          ? "no such invitation"
+          ? "no such Space invitation"
           : status === 409
-            ? "the invitation is no longer pending"
-            : "the invitation could not be revoked",
+            ? "the Space invitation is no longer pending"
+            : "the Space invitation could not be revoked",
         options.spaceInviteRevokeCode ??
           (status === 404 ? "not_found" : status === 409 ? "invitation_not_pending" : "refused"),
       );
@@ -407,7 +407,7 @@ function mockHostApi(options: {
       if (options.spaceInviteLookupStatus) {
         return failure(
           options.spaceInviteLookupStatus,
-          "the invitation is not valid or has expired",
+          "the Space invitation is not valid or has expired",
         );
       }
       return answer(
@@ -423,14 +423,14 @@ function mockHostApi(options: {
       if (options.spaceInviteVerifyStatus === 409) {
         return failure(
           409,
-          "an Account already uses that email; sign in to accept the invitation",
+          "an Account already uses that email; sign in to accept the Space or Account invitation",
           "account_exists",
         );
       }
       if (options.spaceInviteVerifyStatus) {
         return failure(
           options.spaceInviteVerifyStatus,
-          "the invitation is not valid or has expired",
+          "the Space invitation is not valid or has expired",
         );
       }
       return answer({ verification_required: options.emailVerification ?? false });
@@ -445,13 +445,13 @@ function mockHostApi(options: {
           status,
           code === "name_taken"
             ? "choose another name for this Space"
-            : "an Account already uses that email; sign in to accept the invitation",
+            : "an Account already uses that email; sign in to accept the Space or Account invitation",
           code,
           code === "name_taken" && created ? created : undefined,
         );
       }
       if (status) {
-        return failure(status, "the invitation is not valid or has expired");
+        return failure(status, "the Space invitation is not valid or has expired");
       }
       return answer({
         account: options.spaceInviteRegisterAccount ?? options.loginAccount ?? account,
@@ -464,7 +464,7 @@ function mockHostApi(options: {
         return failure(status, "choose another name for this Space", "name_taken");
       }
       if (status) {
-        return failure(status, "the invitation is not valid or has expired");
+        return failure(status, "the Space invitation is not valid or has expired");
       }
       return answer({
         url: options.spaceInviteAcceptUrl ?? "https://work.example.test/__auth?code=handoff-code",
@@ -691,13 +691,20 @@ describe("HostApp invitations", () => {
       expect(String(url)).not.toContain("token");
     }
 
-    await waitFor(() => expect(buttonByText(view.container, "Accept invitation")).toBeTruthy());
+    await waitFor(() =>
+      expect(buttonByText(view.container, "Accept Account invitation")).toBeTruthy(),
+    );
     flush(() =>
       fireEvent.click(
-        required(buttonByText(view.container, "Accept invitation"), "the Accept action is missing"),
+        required(
+          buttonByText(view.container, "Accept Account invitation"),
+          "the Accept action is missing",
+        ),
       ),
     );
-    await waitFor(() => expect(view.container.textContent).toContain("Invitation accepted."));
+    await waitFor(() =>
+      expect(view.container.textContent).toContain("Account invitation accepted."),
+    );
     expect(window.location.pathname).toBe("/");
   });
 
@@ -708,9 +715,9 @@ describe("HostApp invitations", () => {
 
     await waitFor(() => expect(view.container.textContent).toContain("Space quota: 7 to 7"));
     expect(view.container.textContent).toContain(
-      "Your quota is already high enough. This invitation is still valid.",
+      "Your Space quota is already high enough. This Account invitation is still valid.",
     );
-    expect(buttonByText(view.container, "Accept invitation")).toBeUndefined();
+    expect(buttonByText(view.container, "Accept Account invitation")).toBeUndefined();
   });
 
   it("reports when the acceptance response did not consume the invitation", async () => {
@@ -718,15 +725,20 @@ describe("HostApp invitations", () => {
     mockHostApi({ account, quota: 5, consumed: false });
     const view = render(() => <HostApp />);
 
-    await waitFor(() => expect(buttonByText(view.container, "Accept invitation")).toBeTruthy());
+    await waitFor(() =>
+      expect(buttonByText(view.container, "Accept Account invitation")).toBeTruthy(),
+    );
     flush(() =>
       fireEvent.click(
-        required(buttonByText(view.container, "Accept invitation"), "the Accept action is missing"),
+        required(
+          buttonByText(view.container, "Accept Account invitation"),
+          "the Accept action is missing",
+        ),
       ),
     );
     await waitFor(() =>
       expect(view.container.textContent).toContain(
-        "Your quota is already high enough. The invitation was not consumed.",
+        "Your Space quota is already high enough. The Account invitation was not consumed.",
       ),
     );
   });
@@ -914,7 +926,7 @@ describe("HostApp Space invitation management", () => {
     const input = inputBySelector(view.container, ".host__space-invite-url");
     await waitFor(() => expect(document.activeElement).toBe(input));
     expect(view.container.textContent).toContain(
-      "This link works once and is shown only now. Copy it before leaving this page.",
+      "This Space invitation link works once and is shown only now. Copy it before leaving this page.",
     );
     expect(fetchSpy).toHaveBeenCalledWith(
       "/api/host/spaces/space-1/invitations",
@@ -1267,7 +1279,7 @@ describe("HostApp Space invitation management", () => {
       ).toBeTruthy(),
     );
     expect(view.container.textContent).toContain(
-      "This email already has an Account. Sign in to accept the invitation.",
+      "This email already has an Account. Sign in to accept the Space invitation.",
     );
     expect(inputBySelector(view.container, 'input[autocomplete="email"]').value).toBe(
       account.email,
@@ -1410,7 +1422,7 @@ describe("HostApp Space invitation management", () => {
 
     await waitFor(() =>
       expect(view.container.textContent).toContain(
-        "This invitation is not valid or has expired. Ask the Space Owner for a new link.",
+        "This Space invitation is not valid or has expired. Ask the Space Owner for a new link.",
       ),
     );
     expect(buttonByText(view.container, "Join Space")).toBeUndefined();
@@ -1444,7 +1456,7 @@ describe("HostApp Space invitation management", () => {
 
     await waitFor(() =>
       expect(view.container.textContent).toContain(
-        "This invitation is not valid or has expired. Ask the Space Owner for a new link.",
+        "This Space invitation is not valid or has expired. Ask the Space Owner for a new link.",
       ),
     );
     expect(assign).not.toHaveBeenCalled();
@@ -1760,7 +1772,7 @@ describe("HostApp Space leaving", () => {
     expect(first.dialog.textContent).toContain("access to this Space immediately");
     expect(first.dialog.textContent).toContain("personal Bots, work, credentials, and Computers");
     expect(first.dialog.textContent).toContain("Shared Pages move to the Space Owner");
-    expect(first.dialog.textContent).toContain("new invitation to return");
+    expect(first.dialog.textContent).toContain("new Space invitation to return");
     const cancel = required(buttonByText(first.dialog, "Cancel"), "the Cancel action is missing");
     const confirm = required(
       buttonByText(first.dialog, "Leave Space"),
@@ -2009,7 +2021,7 @@ describe("HostApp Space leaving", () => {
     expect(dialog.textContent).toContain("离开 Work？");
     expect(dialog.textContent).toContain("个人 Bot、工作、凭据和 Computer");
     expect(dialog.textContent).toContain("共享 Page 将移交给 Space 所有者");
-    expect(dialog.textContent).toContain("新的邀请才能回来");
+    expect(dialog.textContent).toContain("新的 Space 邀请才能回来");
     await waitFor(() => expect(dialog.textContent).toContain("离开将影响："));
     expect(dialog.textContent).toContain("不会影响任何 Bot、页面或群组");
   });
@@ -2101,7 +2113,7 @@ describe("HostApp Space members", () => {
     await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
     const row = spaceRowByText(view.container, adminSpace.name);
     expect(rowAction(row, "Members")).not.toBeNull();
-    expect(rowAction(row, "Invitations")).not.toBeNull();
+    expect(rowAction(row, "Space invitations")).not.toBeNull();
     expect(buttonByText(row, "Invite")).not.toBeNull();
     expect(buttonByText(row, "Rename")).toBeUndefined();
     expect(buttonByText(row, "Delete")).toBeUndefined();
@@ -2109,8 +2121,8 @@ describe("HostApp Space members", () => {
     expect(row.textContent).toContain("Admin");
 
     const invitations = required(
-      rowAction(row, "Invitations"),
-      "the Invitations action is missing",
+      rowAction(row, "Space invitations"),
+      "the Space invitations action is missing",
     );
     fireEvent.click(invitations);
     await waitFor(() =>
@@ -2122,12 +2134,16 @@ describe("HostApp Space members", () => {
     );
     fireEvent.click(
       required(
-        view.container.querySelector<HTMLButtonElement>('button[aria-label="Close invitations"]'),
-        "the close invitations action is missing",
+        view.container.querySelector<HTMLButtonElement>(
+          'button[aria-label="Close Space invitations"]',
+        ),
+        "the close Space invitations action is missing",
       ),
     );
     await waitFor(() =>
-      expect(view.container.querySelector('button[aria-label="Close invitations"]')).toBeNull(),
+      expect(
+        view.container.querySelector('button[aria-label="Close Space invitations"]'),
+      ).toBeNull(),
     );
 
     const members = required(rowAction(row, "Members"), "the Members action is missing");
@@ -2202,7 +2218,7 @@ describe("HostApp Space members", () => {
     expect(dialog.textContent).toContain("personal Bots, work, credentials, and Computers");
     expect(dialog.textContent).toContain("Shared Pages move to the Space Owner");
     expect(dialog.textContent).toContain("cannot be undone");
-    expect(dialog.textContent).toContain("new invitation to return");
+    expect(dialog.textContent).toContain("new Space invitation to return");
 
     flush(() => fireEvent.keyDown(cancel, { key: "Escape" }));
     expect(view.container.querySelector('[role="dialog"]')).toBe(dialog);
@@ -2507,7 +2523,7 @@ describe("HostApp Space members", () => {
     expect(dialog.textContent).toContain("个人 Bot、工作、凭据和 Computer");
     expect(dialog.textContent).toContain("共享 Page 将移交给 Space 所有者");
     expect(dialog.textContent).toContain("无法撤销");
-    expect(dialog.textContent).toContain("新的邀请才能回来");
+    expect(dialog.textContent).toContain("新的 Space 邀请才能回来");
     await waitFor(() => expect(dialog.textContent).toContain("移除这名成员将影响："));
     expect(dialog.textContent).toContain("不会影响任何 Bot、页面或群组");
   });
@@ -2571,7 +2587,10 @@ describe("HostApp Space invitations", () => {
 
   function openInvitationsDialog(container: HTMLElement) {
     const row = spaceRowByText(container, space.name);
-    const action = required(rowAction(row, "Invitations"), "the Invitations action is missing");
+    const action = required(
+      rowAction(row, "Space invitations"),
+      "the Space invitations action is missing",
+    );
     const trigger = required(
       row.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]'),
       "the Space actions trigger is missing",
@@ -2601,16 +2620,16 @@ describe("HostApp Space invitations", () => {
 
     await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
     const action = required(
-      rowAction(spaceRowByText(view.container, space.name), "Invitations"),
-      "the Invitations action is missing",
+      rowAction(spaceRowByText(view.container, space.name), "Space invitations"),
+      "the Space invitations action is missing",
     );
-    expect(action.getAttribute("aria-label")).toBe("Manage invitations of Work");
+    expect(action.getAttribute("aria-label")).toBe("Manage Space invitations for Work");
     expect(fetchSpy.mock.calls.some(([url]) => String(url).endsWith("/space-invitations"))).toBe(
       false,
     );
 
     const { dialog } = await openLoadedInvitationsDialog(view.container);
-    expect(dialog.textContent).toContain("Invitations of Work");
+    expect(dialog.textContent).toContain("Space invitations for Work");
     expect(invitationRow(dialog, pending.id).textContent).toContain("Pending");
     expect(invitationRow(dialog, used.id).textContent).toContain("Used");
     expect(invitationRow(dialog, expired.id).textContent).toContain("Expired");
@@ -2629,7 +2648,7 @@ describe("HostApp Space invitations", () => {
       expect(document.activeElement).toBe(
         required(
           [...dialog.querySelectorAll<HTMLButtonElement>("button")].find(
-            (button) => button.getAttribute("aria-label") === "Close invitations",
+            (button) => button.getAttribute("aria-label") === "Close Space invitations",
           ),
           "the close action is missing",
         ),
@@ -2653,7 +2672,9 @@ describe("HostApp Space invitations", () => {
     const view = render(() => <HostApp />);
 
     await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
-    expect(rowAction(spaceRowByText(view.container, space.name), "Invitations")).toBeUndefined();
+    expect(
+      rowAction(spaceRowByText(view.container, space.name), "Space invitations"),
+    ).toBeUndefined();
   });
 
   it("confirms revoke, sends Origin once, and keeps the revoked row visible", async () => {
@@ -2695,7 +2716,9 @@ describe("HostApp Space invitations", () => {
 
     await waitFor(() => expect(invitationRow(dialog, pending.id).textContent).toContain("Revoked"));
     expect(buttonByText(invitationRow(dialog, pending.id), "Revoke")).toBeUndefined();
-    expect(view.container.textContent).toContain("Invitation invitation-pending was revoked.");
+    expect(view.container.textContent).toContain(
+      "Space invitation invitation-pending was revoked.",
+    );
     expect(fetchSpy).toHaveBeenCalledWith(
       "/api/host/spaces/space-1/space-invitations/invitation-pending/revoke",
       expect.objectContaining({
@@ -2723,10 +2746,10 @@ describe("HostApp Space invitations", () => {
 
     await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
     const { dialog } = openInvitationsDialog(view.container);
-    expect(dialog.textContent).toContain("Loading invitations…");
+    expect(dialog.textContent).toContain("Loading Space invitations…");
     release?.();
     await waitFor(() =>
-      expect(dialog.textContent).toContain("No invitations yet. Use Invite to create one."),
+      expect(dialog.textContent).toContain("No Space invitations yet. Use Invite to create one."),
     );
     expect(fetchSpy).toHaveBeenCalledWith(
       "/api/host/spaces/space-1/space-invitations",
@@ -2747,7 +2770,9 @@ describe("HostApp Space invitations", () => {
     );
     const failed = openInvitationsDialog(failedView.container);
     await waitFor(() =>
-      expect(failed.dialog.textContent).toContain("Invitations could not be loaded. Try again."),
+      expect(failed.dialog.textContent).toContain(
+        "Space invitations could not be loaded. Try again.",
+      ),
     );
     flush(() =>
       fireEvent.click(
@@ -2773,24 +2798,24 @@ describe("HostApp Space invitations", () => {
     {
       name: "403",
       options: { spaceInviteRevokeStatus: 403 },
-      message: "Only the Space Owner or an Admin can revoke invitations.",
+      message: "Only the Space Owner or an Admin can revoke Space invitations.",
     },
     {
       name: "404",
       options: { spaceInviteRevokeStatus: 404 },
-      message: "This invitation is no longer available. The list has been refreshed.",
+      message: "This Space invitation is no longer available. The list has been refreshed.",
       clearsConfirmation: true,
     },
     {
       name: "409",
       options: { spaceInviteRevokeStatus: 409 },
-      message: "This invitation is no longer pending. The list has been refreshed.",
+      message: "This Space invitation is no longer pending. The list has been refreshed.",
       clearsConfirmation: true,
     },
     {
       name: "network failure",
       options: { spaceInviteRevokeFailure: new TypeError("Failed to fetch") },
-      message: "The invitation could not be revoked. Try again.",
+      message: "The Space invitation could not be revoked. Try again.",
     },
   ];
 
@@ -2828,7 +2853,7 @@ describe("HostApp Space invitations", () => {
       expect(view.container.textContent).not.toContain("was revoked");
       if (clearsConfirmation) {
         expect(buttonByText(dialog, "Confirm revoke")).toBeUndefined();
-        expect(document.activeElement?.getAttribute("aria-label")).toBe("Close invitations");
+        expect(document.activeElement?.getAttribute("aria-label")).toBe("Close Space invitations");
         return;
       }
       const confirm = required(
@@ -2852,17 +2877,17 @@ describe("HostApp Space invitations", () => {
 
     await waitFor(() => expect(view.getByRole("heading", { name: "你的 Spaces" })).toBeTruthy());
     const action = required(
-      rowMenuItem(spaceRowByText(view.container, space.name), "邀请"),
-      "the localized Invitations action is missing",
+      rowMenuItem(spaceRowByText(view.container, space.name), "Space 邀请"),
+      "the localized Space invitations action is missing",
     );
-    expect(action.getAttribute("aria-label")).toBe("管理 Work 的邀请");
+    expect(action.getAttribute("aria-label")).toBe("管理 Work 的 Space 邀请");
     flush(() => fireEvent.click(action));
     const dialog = required(
       view.container.querySelector<HTMLElement>('[role="dialog"]'),
       "the localized invitations dialog is missing",
     );
     await waitFor(() => expect(dialog.textContent).toContain(pending.id));
-    expect(dialog.textContent).toContain("Work 的邀请");
+    expect(dialog.textContent).toContain("Work 的 Space 邀请");
     expect(invitationRow(dialog, pending.id).textContent).toContain("待使用");
     expect(invitationRow(dialog, revoked.id).textContent).toContain("已撤销");
     expect(invitationRow(dialog, pending.id).textContent).toContain("创建于");
@@ -3757,7 +3782,7 @@ describe("HostApp administration", () => {
       "the restoration consequence is not described",
     );
     expect(document.getElementById(hintId)?.textContent).toContain(
-      "Restoring invalidates old sessions, invitations, and Worker credentials. Everyone must sign in again, and every Local Computer must pair again.",
+      "Restoring invalidates old sessions, Space invitations, and Worker credentials. Everyone must sign in again, and every Local Computer must pair again.",
     );
     expect(fetchSpy.mock.calls.some(([url]) => String(url).endsWith("/restore"))).toBe(false);
 
@@ -3865,7 +3890,9 @@ describe("HostApp administration", () => {
     mockHostApi({ account: operator, quota: 1 });
     const view = render(() => <HostApp />);
 
-    await waitFor(() => expect(view.container.textContent).toContain("Generate invitation"));
+    await waitFor(() =>
+      expect(view.container.textContent).toContain("Generate Account invitation"),
+    );
     const admin = required(
       view.container.querySelector('a[href="/admin"]'),
       "the Admin link is missing",
@@ -3913,7 +3940,7 @@ describe("HostApp joining a Space from Your Spaces", () => {
     expect(view.container.querySelector(".host__create form")).toBeNull();
     expect(view.container.textContent).toContain("You have no Space quota right now.");
     expect(view.container.textContent).toContain(
-      "No Space yet. Paste an invitation link below to join one.",
+      "No Space yet. Paste a Space or Account invitation link below to get started.",
     );
   });
 
@@ -3964,7 +3991,7 @@ describe("HostApp joining a Space from Your Spaces", () => {
     submitJoin(view, "http://localhost:3000/invite#account-secret");
 
     await waitFor(() =>
-      expect(view.getByRole("heading", { name: "Accept your invitation" })).toBeTruthy(),
+      expect(view.getByRole("heading", { name: "Accept your Account invitation" })).toBeTruthy(),
     );
     expect(window.location.pathname).toBe("/invite");
     expect(fetchSpy).toHaveBeenCalledWith(

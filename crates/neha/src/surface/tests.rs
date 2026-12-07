@@ -996,13 +996,13 @@ fn question_list_round_trips_its_conversation() {
 
 #[test]
 fn rule_commands_round_trip() {
-    let list = CommandCall::RuleList { bot: None };
+    let list = CommandCall::ApprovalRuleList { bot: None };
     let text = serde_json::to_string(&list).unwrap();
     assert_eq!(text, "{\"name\":\"rule_list\",\"args\":{}}");
 
-    let add = CommandCall::RuleAdd {
+    let add = CommandCall::ApprovalRuleAdd {
         bot: Id::new(),
-        effect: crate::record::RuleEffect::Ask,
+        effect: crate::record::ApprovalRuleEffect::Ask,
         tool: "shell".to_owned(),
         command_prefix: Some("git".to_owned()),
         path_prefix: None,
@@ -1017,9 +1017,9 @@ fn rule_commands_round_trip() {
     assert!(!text.contains("script"), "an absent script is omitted");
     assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), add);
 
-    let script = CommandCall::RuleAdd {
+    let script = CommandCall::ApprovalRuleAdd {
         bot: Id::new(),
-        effect: crate::record::RuleEffect::Allow,
+        effect: crate::record::ApprovalRuleEffect::Allow,
         tool: "run_skill_script".to_owned(),
         command_prefix: None,
         path_prefix: None,
@@ -1032,7 +1032,7 @@ fn rule_commands_round_trip() {
     assert!(text.contains("\"script\":\"collect.sh\""), "{text}");
     assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), script);
 
-    let remove = CommandCall::RuleRemove { rule: Id::new() };
+    let remove = CommandCall::ApprovalRuleRemove { rule: Id::new() };
     let text = serde_json::to_string(&remove).unwrap();
     assert!(text.contains("\"name\":\"rule_remove\""), "{text}");
     assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), remove);

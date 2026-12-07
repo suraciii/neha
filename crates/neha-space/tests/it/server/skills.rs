@@ -862,7 +862,12 @@ async fn a_hosted_ask_rule_for_a_script_asks_every_run() {
     let ask = command(
         &mut socket,
         Id::new(),
-        add_script_rule(bot, neha::record::RuleEffect::Ask, "hello", "hello.sh"),
+        add_script_rule(
+            bot,
+            neha::record::ApprovalRuleEffect::Ask,
+            "hello",
+            "hello.sh",
+        ),
     )
     .await;
     let ask: Id = serde_json::from_value(ask["rule"].clone()).unwrap();
@@ -1023,7 +1028,7 @@ async fn a_local_script_run_asks_once_and_its_rule_answers_later_runs() {
         Id::new(),
         add_script_rule(
             local.bot,
-            neha::record::RuleEffect::Ask,
+            neha::record::ApprovalRuleEffect::Ask,
             "hello",
             "hello.sh",
         ),
@@ -1127,7 +1132,7 @@ async fn a_rule_add_asks_for_a_scripts_pair() {
         Id::new(),
         add_rule(
             bot,
-            neha::record::RuleEffect::Ask,
+            neha::record::ApprovalRuleEffect::Ask,
             "run_skill_script",
             None,
             None,
@@ -1141,7 +1146,12 @@ async fn a_rule_add_asks_for_a_scripts_pair() {
     let (code, _message) = try_command(
         &mut socket,
         Id::new(),
-        add_script_rule(bot, neha::record::RuleEffect::Ask, "hello", "hello.sh"),
+        add_script_rule(
+            bot,
+            neha::record::ApprovalRuleEffect::Ask,
+            "hello",
+            "hello.sh",
+        ),
     )
     .await
     .unwrap_err();
@@ -1166,7 +1176,12 @@ async fn a_rule_add_asks_for_a_scripts_pair() {
     let (code, message) = try_command(
         &mut socket,
         Id::new(),
-        add_script_rule(bot, neha::record::RuleEffect::Ask, "hello", "other.sh"),
+        add_script_rule(
+            bot,
+            neha::record::ApprovalRuleEffect::Ask,
+            "hello",
+            "other.sh",
+        ),
     )
     .await
     .unwrap_err();
@@ -1175,7 +1190,12 @@ async fn a_rule_add_asks_for_a_scripts_pair() {
     let added_rule = command(
         &mut socket,
         Id::new(),
-        add_script_rule(bot, neha::record::RuleEffect::Allow, "hello", "hello.sh"),
+        add_script_rule(
+            bot,
+            neha::record::ApprovalRuleEffect::Allow,
+            "hello",
+            "hello.sh",
+        ),
     )
     .await;
     let rule: Id = serde_json::from_value(added_rule["rule"].clone()).unwrap();
@@ -1191,9 +1211,9 @@ async fn a_rule_add_asks_for_a_scripts_pair() {
     let (code, message) = try_command(
         &mut socket,
         Id::new(),
-        CommandCall::RuleAdd {
+        CommandCall::ApprovalRuleAdd {
             bot,
-            effect: neha::record::RuleEffect::Ask,
+            effect: neha::record::ApprovalRuleEffect::Ask,
             tool: "shell".to_owned(),
             command_prefix: None,
             path_prefix: None,
@@ -1222,7 +1242,7 @@ async fn a_lasting_rule_never_names_a_record_tool() {
         let (code, message) = try_command(
             &mut socket,
             Id::new(),
-            add_rule(bot, neha::record::RuleEffect::Ask, tool, None, None),
+            add_rule(bot, neha::record::ApprovalRuleEffect::Ask, tool, None, None),
         )
         .await
         .unwrap_err();

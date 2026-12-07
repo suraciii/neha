@@ -186,9 +186,9 @@ event_kinds! {
         /// An unattended run's approval expired without an answer.
         ApprovalExpired => "neha.approval.expired",
         /// A lasting rule about what a Bot may do without asking.
-        RuleAdded => "neha.rule.added",
+        ApprovalRuleAdded => "neha.rule.added",
         /// A lasting rule was removed.
-        RuleRemoved => "neha.rule.removed",
+        ApprovalRuleRemoved => "neha.rule.removed",
         /// A skill entered a library.
         SkillAdded => "neha.skill.added",
         /// A skill's contents changed without leaving its library.

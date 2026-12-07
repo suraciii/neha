@@ -9,9 +9,9 @@ use std::collections::BTreeMap;
 use neha::id::Id;
 use neha::memory::{MemoryKind, MemoryScope, MemorySourceKind};
 use neha::record::{
-    ActionStatus, ApprovalReason, ApprovalScope, BotAccess, Caution, ComputerSharing, GroupRole,
-    InFlightMode, McpScope, NotificationScope, PageAccess, PlanEntry, QuestionDecision,
-    QuestionInput, RuleEffect, RunReply, RunStatus, SkillFile, SkillLibrary, SkillScript,
+    ActionStatus, ApprovalReason, ApprovalRuleEffect, ApprovalScope, BotAccess, Caution,
+    ComputerSharing, GroupRole, InFlightMode, McpScope, NotificationScope, PageAccess, PlanEntry,
+    QuestionDecision, QuestionInput, RunReply, RunStatus, SkillFile, SkillLibrary, SkillScript,
 };
 use neha::seq::Seq;
 use neha::time::Timestamp;
@@ -22,9 +22,9 @@ use thiserror::Error;
 
 use crate::model::Usage;
 use crate::state::{
-    ActionView, ApprovalView, AutomationView, BoardView, BotView, ChatStatus, ChatView,
-    ComputerView, GroupView, McpServerView, MemoryView, ModelView, PluginView, ProviderView,
-    QuestionView, RemovedMcpView, RuleView, RunView, SkillView, StepView, TaskView, UserView,
+    ActionView, ApprovalRuleView, ApprovalView, AutomationView, BoardView, BotView, ChatStatus,
+    ChatView, ComputerView, GroupView, McpServerView, MemoryView, ModelView, PluginView,
+    ProviderView, QuestionView, RemovedMcpView, RunView, SkillView, StepView, TaskView, UserView,
     VaultRequestView, VaultView,
 };
 
@@ -72,8 +72,8 @@ fn default_run_answer_kind() -> RunAnswerKind {
     RunAnswerKind::Vault
 }
 
-fn default_rule_effect() -> RuleEffect {
-    RuleEffect::Ask
+fn default_rule_effect() -> ApprovalRuleEffect {
+    ApprovalRuleEffect::Ask
 }
 
 fn default_skill_library() -> SkillLibrary {
@@ -89,7 +89,7 @@ fn default_vault_bots() -> VaultBots {
 }
 
 fn default_memory_kind() -> MemoryKind {
-    MemoryKind::Rule
+    MemoryKind::Guideline
 }
 
 fn default_memory_scope() -> MemoryScope {
@@ -120,7 +120,7 @@ fn default_action_status() -> ActionStatus {
 }
 
 fn default_approval_reason() -> ApprovalReason {
-    ApprovalReason::Rule
+    ApprovalReason::ApprovalRule
 }
 
 fn default_computer_sharing() -> ComputerSharing {
@@ -330,11 +330,11 @@ copy_dto!(ModelDto, ModelView {
     is_default: bool = "Default::default",
 });
 
-copy_dto!(RuleDto, RuleView {
+copy_dto!(RuleDto, ApprovalRuleView {
     rule: Id = "Default::default",
     bot: Id = "Default::default",
     user: Id = "Default::default",
-    effect: RuleEffect = "default_rule_effect",
+    effect: ApprovalRuleEffect = "default_rule_effect",
     tool: String = "String::new",
     command_prefix: Option<String> = "Default::default",
     path_prefix: Option<String> = "Default::default",

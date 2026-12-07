@@ -102,7 +102,7 @@ async fn group_commands_manage_members_and_a_send_follows_every_run() {
         ],
     );
     let invitation = run(&home, &credential, &["invitation", "create"]);
-    let link = field(&invitation, "Invitation: ");
+    let link = field(&invitation, "Space invitation: ");
     run(&home, &member_credential, &["join", &link, "--name", "Eve"]);
 
     let scout_created = run(&home, &credential, &["bot", "create", "Scout"]);
@@ -428,7 +428,12 @@ async fn deleting_a_bot_keeps_its_group_history_and_tombstone() {
     run(
         &computer.home,
         &member_credential,
-        &["join", &field(&invitation, "Invitation: "), "--name", "Eve"],
+        &[
+            "join",
+            &field(&invitation, "Space invitation: "),
+            "--name",
+            "Eve",
+        ],
     );
     let refused = cli(
         &computer.home,

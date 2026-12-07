@@ -598,7 +598,7 @@ fn draft(kind: EventKind) -> EventDraft {
             serde_json::json!({"approval": Id::new(), "run": Id::new()}),
         )
         .acting(user),
-        EventKind::RuleAdded => EventDraft::new(
+        EventKind::ApprovalRuleAdded => EventDraft::new(
             kind,
             Author::User(user),
             serde_json::json!({
@@ -610,7 +610,7 @@ fn draft(kind: EventKind) -> EventDraft {
             }),
         )
         .acting(user),
-        EventKind::RuleRemoved => EventDraft::new(
+        EventKind::ApprovalRuleRemoved => EventDraft::new(
             kind,
             Author::User(user),
             serde_json::json!({"rule": Id::new(), "bot": Id::new(), "user": user}),

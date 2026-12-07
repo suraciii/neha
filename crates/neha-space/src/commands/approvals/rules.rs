@@ -28,7 +28,7 @@ struct NormalizedRule {
 /// What the projection says about the rule a command asks for.
 struct ResolvedRule {
     /// The very same rule, when the caller already made it.
-    existing: Option<crate::state::RuleView>,
+    existing: Option<crate::state::ApprovalRuleView>,
     /// Whether the caller owns the Bot.
     owned: bool,
     /// Whether the Bot works on a Hosted Computer.
@@ -44,7 +44,7 @@ struct ResolvedRule {
 pub(crate) async fn rule_add(
     envelope: CommandEnvelope<'_>,
     bot: Id,
-    effect: RuleEffect,
+    effect: ApprovalRuleEffect,
     input: RuleInput,
 ) -> Result<Outcome, ApiError> {
     let CommandEnvelope {
@@ -446,7 +446,7 @@ fn resolve_rule(
     bot: Id,
     account: Id,
     rule: &NormalizedRule,
-    effect: RuleEffect,
+    effect: ApprovalRuleEffect,
     validated_server: Option<Id>,
 ) -> Result<ResolvedRule, ApiError> {
     // A script rule names the installed skill by its identifier, so a
@@ -586,12 +586,12 @@ fn rule_draft(
     rule: Id,
     bot: Id,
     account: Id,
-    effect: RuleEffect,
+    effect: ApprovalRuleEffect,
     resolved: &ResolvedRule,
     input: &NormalizedRule,
 ) -> (EventDraft, Value) {
     let draft = EventDraft::new(
-        EventKind::RuleAdded,
+        EventKind::ApprovalRuleAdded,
         Author::User(account),
         json!({
             "rule": rule,
@@ -655,7 +655,7 @@ pub(crate) async fn rule_remove(
             .ok_or_else(|| ApiError::not_found("no such Rule"))?
     };
     let draft = EventDraft::new(
-        EventKind::RuleRemoved,
+        EventKind::ApprovalRuleRemoved,
         Author::User(account.id),
         json!({"rule": rule, "bot": view.bot, "user": account.id}),
     )

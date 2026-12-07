@@ -20,7 +20,7 @@ Only the User the Bot acts for can answer. An Allow runs the action once; an Alw
 
 ## Answer in the Chat
 
-Run `neha chat send` as usual. When the run waits, a terminal shows the approval card: the action's tool, a summary, why the Bot asks, the cautions the Space records, and, for an Approval rule that offers it, what Always allow covers. A `shell`, `write_file`, or `run_skill_script` action says that it cannot be undone. An action the Space cannot judge shows no caution at all. An ambiguous form gives the reason `a form no rule can judge`, not an Approval rule you set. The summary escapes control characters, and one longer than 4096 bytes says how many bytes it left out. Answer with:
+Run `neha chat send` as usual. When the run waits, a terminal shows the approval card: the action's tool, a summary, why the Bot asks, the cautions the Space records, and, for an Approval rule that offers it, what Always allow covers. A `shell`, `write_file`, or `run_skill_script` action says that it cannot be undone. An action the Space cannot judge shows no caution at all. An ambiguous form gives the reason `a form no Approval rule can judge`, not an Approval rule you set. The summary escapes control characters, and one longer than 4096 bytes says how many bytes it left out. Answer with:
 
 ```text
 [a]llow / [A]lways allow / [d]eny / [q]uit
@@ -94,22 +94,22 @@ For a file at the Workspace root, the covered directory is the Workspace root: r
 List, add, and remove lasting Approval rules, with the Bot's id in `BOT_ID`:
 
 ```bash
-target/debug/neha rule list
+target/debug/neha approval-rule list
 BOT_ID=$(target/debug/neha bot list | awk '$2 == "Runner" {print $1; exit}')
-target/debug/neha rule add --bot "$BOT_ID" --effect ask --tool shell --command-prefix rm
-target/debug/neha rule add --bot "$BOT_ID" --effect allow --tool read_file --path-prefix /home/ada/docs
-target/debug/neha rule add --bot "$BOT_ID" --effect ask --tool write_file --path-prefix /home/ada/reports
-target/debug/neha rule add --bot "$BOT_ID" --effect ask --tool run_skill_script --skill weekly-report --script collect.sh
+target/debug/neha approval-rule add --bot "$BOT_ID" --effect ask --tool shell --command-prefix rm
+target/debug/neha approval-rule add --bot "$BOT_ID" --effect allow --tool read_file --path-prefix /home/ada/docs
+target/debug/neha approval-rule add --bot "$BOT_ID" --effect ask --tool write_file --path-prefix /home/ada/reports
+target/debug/neha approval-rule add --bot "$BOT_ID" --effect ask --tool run_skill_script --skill weekly-report --script collect.sh
 ```
 
-`neha rule add` prints the Approval rule it recorded as `Added rule <rule-id> …`, so the command that adds an Approval rule also names it. Remove an Approval rule by the id its own `rule add` printed, not by the first line of `rule list`, whose top row can belong to another Bot:
+`neha approval-rule add` prints the Approval rule it recorded as `Added Approval rule <rule-id> …`, so the command that adds an Approval rule also names it. Remove an Approval rule by the id its own `approval-rule add` printed, not by the first line of `approval-rule list`, whose top row can belong to another Bot:
 
 ```bash
-RULE_ID=$(target/debug/neha rule add --bot "$BOT_ID" --effect allow --tool shell --command-prefix ls | awk '{print $3; exit}')
-target/debug/neha rule remove "$RULE_ID"
+RULE_ID=$(target/debug/neha approval-rule add --bot "$BOT_ID" --effect allow --tool shell --command-prefix ls | awk '{print $3; exit}')
+target/debug/neha approval-rule remove "$RULE_ID"
 ```
 
-An Ask rule makes the Bot ask before that kind of action, and an Allow rule lets it proceed without asking. A `run_skill_script` Approval rule names a skill and a script instead of a prefix, so `--skill` and `--script` go with `--tool run_skill_script`. An Approval rule for an MCP server's tool names the server and the tool's original name, so `--server` goes with `--tool <tool>` and no prefix; without `--server`, an MCP tool's name matches every enabled server that offers that tool, and a name no enabled server that the acting User can reach lists is refused as unknown. `neha rule list` shows an Approval rule's server by name, and a script Approval rule's skill and script, so two servers that offer the same tool are told apart and a script Approval rule never reads as covering every script.
+An Ask rule makes the Bot ask before that kind of action, and an Allow rule lets it proceed without asking. A `run_skill_script` Approval rule names a skill and a script instead of a prefix, so `--skill` and `--script` go with `--tool run_skill_script`. An Approval rule for an MCP server's tool names the server and the tool's original name, so `--server` goes with `--tool <tool>` and no prefix; without `--server`, an MCP tool's name matches every enabled server that offers that tool, and a name no enabled server that the acting User can reach lists is refused as unknown. `neha approval-rule list` shows an Approval rule's server by name, and a script Approval rule's skill and script, so two servers that offer the same tool are told apart and a script Approval rule never reads as covering every script.
 
 An Approval rule about a Computer action belongs to a Bot on a Local Computer, and a Hosted Computer refuses one. Its only asking action is a screen action no lasting screen Approval rule covers, and a lasting answer writes the screen Approval rules. An Approval rule with a shared tool name is no screen Approval rule. An Approval rule about a Space-served call — a skill's script or an MCP server's tool — is recorded for a Bot on either Computer, because the Space asks for those calls whatever the Computer.
 
@@ -117,7 +117,7 @@ When both match, the more specific Approval rule wins: an Approval rule with a c
 
 Some forms a prefix cannot judge. A shell command with `;`, `&`, `|`, `$`, a backtick, a parenthesis, `<`, `>`, or a line break asks whenever the Bot and User have any shell Approval rule: `echo hi; rm x` is never covered by an `rm` Approval rule. A file path with `..`, or an absolute/relative form unlike the Approval rule's prefix, asks whenever the Bot and User have any Approval rule for that tool: a `logs` Approval rule does not cover `../logs/x` or `/var/logs/x`. With no Approval rule for the tool, the action runs. An approval raised by this protection reports `ambiguous` true and names no Approval rule: `neha approval show` shows none, and its Always allow removes no Approval rule.
 
-`neha rule add` trims and normalizes a path prefix once, and the Space stores that form; matching does not trim the stored prefix again. A raw action path is trimmed once, then compared after collapsing repeated `/` and removing `.` components, while keeping the absolute or relative form. So `./logs/x`, `logs//x`, and `logs/./x` match a `logs` Approval rule; `.` matches `./a.txt` but no absolute path. A `..` component is not removed and still follows the fail-closed behavior above.
+`neha approval-rule add` trims and normalizes a path prefix once, and the Space stores that form; matching does not trim the stored prefix again. A raw action path is trimmed once, then compared after collapsing repeated `/` and removing `.` components, while keeping the absolute or relative form. So `./logs/x`, `logs//x`, and `logs/./x` match a `logs` Approval rule; `.` matches `./a.txt` but no absolute path. A `..` component is not removed and still follows the fail-closed behavior above.
 
 A path made only of whitespace is ambiguous when the tool has an Approval rule. A directory name that ends with a space is a scope of its own: `logs` and `logs ` differ.
 
@@ -126,7 +126,7 @@ A path made only of whitespace is ambiguous when the tool has an Approval rule. 
 Create an Ask rule for every shell command:
 
 ```bash
-target/debug/neha rule add --bot "$BOT_ID" --effect ask --tool shell
+target/debug/neha approval-rule add --bot "$BOT_ID" --effect ask --tool shell
 ```
 
 Before the Bot runs `printf 'hello'`, the approval asks. Choose Always allow: Neha adds an Allow rule for `shell` with the command's first word, `printf`. The Ask rule has no prefix, so the new Allow rule does not cover it: other shell commands still ask, and `printf` commands no longer ask because the longer prefix wins.
@@ -136,7 +136,7 @@ Before the Bot runs `printf 'hello'`, the approval asks. Choose Always allow: Ne
 Instead, make the Ask rule name only `printf` commands:
 
 ```bash
-target/debug/neha rule add --bot "$BOT_ID" --effect ask --tool shell --command-prefix printf
+target/debug/neha approval-rule add --bot "$BOT_ID" --effect ask --tool shell --command-prefix printf
 ```
 
 Choose Always allow on that approval: the new Allow rule has the same `printf` prefix. It covers the Ask rule, so Neha removes the Ask rule, and `printf` commands no longer ask.

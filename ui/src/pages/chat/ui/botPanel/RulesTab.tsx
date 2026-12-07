@@ -1,5 +1,12 @@
 import { type Accessor, createSignal, For, Show } from "solid-js";
-import type { Bot, MemoryEntry, MemoryKind, MemoryList, MemoryScope, Rule } from "@/shared/api";
+import type {
+  ApprovalRule,
+  Bot,
+  MemoryEntry,
+  MemoryKind,
+  MemoryList,
+  MemoryScope,
+} from "@/shared/api";
 import { formatBytes } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
@@ -12,7 +19,7 @@ interface RulesTabProps {
   // BotPanel.isOwner: only the owner reads, adds, and removes rules.
   isOwner: Accessor<boolean>;
   // BotPanel.rules: the approval rules the Space holds for this Bot.
-  rules: Accessor<Rule[]>;
+  rules: Accessor<ApprovalRule[]>;
   // BotPanel.memories: the entries and capacity the Space answers with.
   memories: Accessor<MemoryList>;
   // BotPanel.hosted: a Hosted Computer takes no Local action rules.
@@ -20,7 +27,7 @@ interface RulesTabProps {
   // BotPanel.busy: a write is on its way to the Space.
   busy: Accessor<boolean>;
   // BotPanel draft().effect: the effect of the rule being added.
-  effect: Accessor<Rule["effect"]>;
+  effect: Accessor<ApprovalRule["effect"]>;
   // BotPanel draft().tool: the tool of the rule being added.
   tool: Accessor<string>;
   // BotPanel draft().command: the command prefix of the rule being added.
@@ -107,14 +114,14 @@ export default function RulesTab(props: RulesTabProps) {
   // The name behind the identifier a rule stores: the Space's read adds it,
   // and a rule whose skill or server left its library falls back to the
   // identifier rather than showing a name the panel made up.
-  function skillName(rule: Rule): string {
+  function skillName(rule: ApprovalRule): string {
     return rule.skill_name ?? rule.skill ?? "";
   }
 
   // What one rule covers, in the record's words. A rule that names a call the
   // Space answers says which skill or server it covers, so two rules for the
   // same tool are told apart.
-  function scope(rule: Rule): string {
+  function scope(rule: ApprovalRule): string {
     const parts: string[] = [];
     if (rule.skill) parts.push(t("bot.rules.scope.skill", { skill: skillName(rule) }));
     if (rule.script) parts.push(t("bot.rules.scope.script", { script: rule.script }));
@@ -134,7 +141,7 @@ export default function RulesTab(props: RulesTabProps) {
   // What a rule's Remove control names. A rule that covers one skill's script
   // or one server's tool says which one, so its control is not one of two
   // alike.
-  function removeLabel(rule: Rule): string {
+  function removeLabel(rule: ApprovalRule): string {
     if (rule.skill) {
       return rule.script === undefined || rule.script === null
         ? t("bot.rules.remove", { tool: skillName(rule) })
@@ -251,7 +258,7 @@ export default function RulesTab(props: RulesTabProps) {
                       name="rule_effect"
                       value={props.effect()}
                       onChange={(event) =>
-                        props.patch({ effect: event.currentTarget.value as Rule["effect"] })
+                        props.patch({ effect: event.currentTarget.value as ApprovalRule["effect"] })
                       }
                     >
                       <option value="ask">{t("bot.rules.effect.ask")}</option>

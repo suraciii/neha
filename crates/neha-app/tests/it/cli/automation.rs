@@ -248,7 +248,12 @@ async fn automation_mutations_require_the_creator_or_bot_owner() {
     run(
         &bot.home,
         &member,
-        &["join", &field(&invitation, "Invitation: "), "--name", "Eve"],
+        &[
+            "join",
+            &field(&invitation, "Space invitation: "),
+            "--name",
+            "Eve",
+        ],
     );
     run(
         &bot.home,

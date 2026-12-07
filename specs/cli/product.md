@@ -614,7 +614,7 @@ A row ends with `last used <timestamp> by <bot>` when a Bot used the entry, and 
 
 `neha approval allow <id>` or `neha approval deny <id>` answers one; `neha approval allow <id> --always` also makes a lasting Allow rule when the Action can make one. When the Action cannot make a lasting Allow rule, `--always` is refused.
 
-`neha rule list`, `neha rule add`, and `neha rule remove` manage lasting Approval rules. An Approval rule names a built-in Computer tool (`shell`, `read_file`, `write_file`, or `list_files`), a Skill's script, or an MCP server's tool. One that names a Record operation, such as a memory tool or `plan`, or an unknown tool is refused.
+`neha approval-rule list`, `neha approval-rule add`, and `neha approval-rule remove` manage lasting Approval rules. An Approval rule names a built-in Computer tool (`shell`, `read_file`, `write_file`, or `list_files`), a Skill's script, or an MCP server's tool. One that names a Record operation, such as a memory tool or `plan`, or an unknown tool is refused.
 
 An Approval rule naming a tool outside the loop MUST be offered by an MCP server enabled for the Bot and reachable by the Acting User (the named server, when the Approval rule names one). A name no such server lists is refused as unknown, so a misspelling is never recorded.
 
@@ -626,11 +626,11 @@ A shell Approval rule can name how the command starts. A file tool with a path, 
 
 A `run_skill_script` Approval rule names the Skill and the script it matches. An MCP server tool Approval rule names the server with `--server` and the tool with `--tool`, or names the tool alone to match every server that offers it.
 
-`neha rule list` and the line `neha rule add` prints distinguish those identities. A server's Approval rule shows the server's name. A Skill's script Approval rule shows the Skill's name and the script's file name.
+`neha approval-rule list` and the line `neha approval-rule add` prints distinguish those identities. A server's Approval rule shows the server's name. A Skill's script Approval rule shows the Skill's name and the script's file name.
 
 At a terminal, `neha chat send` shows a waiting Approval with the cautions the Space records and, when the Card offers it, what Always allow covers for an Approval rule.
 
-An ambiguous form gives the reason `a form no rule can judge`, not an Approval rule the User set. When the Action cannot make a lasting Approval rule, the Card shows no Always allow and no scope.
+An ambiguous form gives the reason `a form no Approval rule can judge`, not an Approval rule the User set. When the Action cannot make a lasting Approval rule, the Card shows no Always allow and no scope.
 
 It offers Allow, Always allow, Deny, or leaving it waiting; without a terminal it prints the run and approval ids and exits, for `neha approval allow` to answer. A Group Approval offers no Always allow.
 

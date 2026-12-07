@@ -1068,7 +1068,7 @@ async fn self_test_space_invitation_registration_creates_an_account_without_a_co
             .expect("the existing email"),
         json!({
             "code": "account_exists",
-            "message": "an Account already uses that email; sign in to accept the invitation",
+            "message": "an Account already uses that email; sign in to accept the Space or Account invitation",
         })
     );
     let existing_register = fixture
@@ -1925,7 +1925,10 @@ async fn invitation_email_codes_are_checked_once_and_bound_to_the_address() {
     assert_eq!(message.authorization.as_deref(), Some("Bearer mail-token"));
     assert_eq!(message.body["from"], json!("Neha <no-reply@neha.test>"));
     assert_eq!(message.body["to"], json!("member@example.com"));
-    assert_eq!(message.body["subject"], json!("Your Neha invitation code"));
+    assert_eq!(
+        message.body["subject"],
+        json!("Your Neha Account invitation code")
+    );
     assert!(
         message.body["text"]
             .as_str()

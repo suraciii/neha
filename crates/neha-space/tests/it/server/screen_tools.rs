@@ -265,7 +265,12 @@ async fn a_lasting_answer_covers_the_screen_tools_for_later_runs() {
     // Removing the lasting rules makes the next run ask again.
     for rule in &screen_rules {
         let rule: Id = serde_json::from_value(rule["rule"].clone()).unwrap();
-        command(&mut socket, Id::new(), CommandCall::RuleRemove { rule }).await;
+        command(
+            &mut socket,
+            Id::new(),
+            CommandCall::ApprovalRuleRemove { rule },
+        )
+        .await;
     }
     let third = run_of(&submit(&mut socket, chat, "look once more", None).await);
     wait_status(&mut socket, third, "waiting").await;
@@ -339,7 +344,7 @@ async fn two_first_screen_consents_share_one_rule_per_screen_tool() {
     command(
         &mut socket,
         Id::new(),
-        CommandCall::RuleRemove { rule: screenshot },
+        CommandCall::ApprovalRuleRemove { rule: screenshot },
     )
     .await;
     let second = run_of(&submit(&mut socket, chat, "look again", None).await);

@@ -4,6 +4,7 @@ import type {
   Account,
   Approval,
   ApprovalAudienceView,
+  ApprovalRule,
   AutomationView,
   Bot,
   BotCreateResult,
@@ -38,7 +39,6 @@ import type {
   QuestionView,
   RecordEvent,
   ResponseMode,
-  Rule,
   RunActivity,
   RunStatus,
   RunStopResult,
@@ -369,8 +369,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
           owner ? commands.command<Computer[]>("computer_list") : Promise.resolve([] as Computer[]),
           owner ? commands.command<Model[]>("model_list") : Promise.resolve([] as Model[]),
           owner
-            ? commands.command<Rule[]>("rule_list", { bot: id })
-            : Promise.resolve([] as Rule[]),
+            ? commands.command<ApprovalRule[]>("approval_rule_list", { bot: id })
+            : Promise.resolve([] as ApprovalRule[]),
           commands.command<MemoryList>("memory_list", { bot: id }),
           commands.command<User[]>("user_list"),
           owner ? commands.command<Skill[]>("skill_list", {}) : Promise.resolve([] as Skill[]),
@@ -391,7 +391,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         };
       },
       readMemories: (id) => commands.command<MemoryList>("memory_list", { bot: id }),
-      readRules: (id) => commands.command<Rule[]>("rule_list", { bot: id }),
+      readRules: (id) => commands.command<ApprovalRule[]>("approval_rule_list", { bot: id }),
       write: (name, args) => commands.command(name, args),
     },
     pageBot: () => chatState.pageBot,

@@ -750,7 +750,7 @@ impl PostgresHostStore {
     ) -> Result<(String, HostInvitation), HostError> {
         if !(1..=100).contains(&quota) {
             return Err(HostError::Invitation(
-                "an invitation quota is between 1 and 100",
+                "an Account invitation quota is between 1 and 100",
             ));
         }
         let token = random_token();
@@ -759,7 +759,7 @@ impl PostgresHostStore {
         let created_at = Timestamp::now().as_microseconds();
         let expires_at = created_at
             .checked_add(i64::try_from(ttl.as_micros()).unwrap_or(i64::MAX))
-            .ok_or_else(|| HostError::Invitation("the invitation lifetime is too long"))?;
+            .ok_or_else(|| HostError::Invitation("the Account invitation lifetime is too long"))?;
         pg_query(
             "INSERT INTO account_invitations \
              (id, token_hash, quota, created_by, created_at, expires_at) \
@@ -854,10 +854,10 @@ impl PostgresHostStore {
                 .fetch_optional(&mut *connection)
                 .await?
                 .ok_or(HostError::Invitation(
-                    "the invitation is not valid or has expired",
+                    "the Account invitation is not valid or has expired",
                 ))?;
             let quota = u32::try_from(quota)
-                .map_err(|_| HostError::Invitation("the invitation quota is invalid"))?;
+                .map_err(|_| HostError::Invitation("the Account invitation quota is invalid"))?;
             if require_code
                 && !verify_code_tx(
                     &mut *connection,
@@ -906,13 +906,13 @@ impl PostgresHostStore {
             .await?;
             if consumed.rows_affected() == 0 {
                 return Err(HostError::Invitation(
-                    "the invitation is not valid or has expired",
+                    "the Account invitation is not valid or has expired",
                 ));
             }
             pg_query(
                 "INSERT INTO host_sessions \
                  (id, token_hash, account_id, kind, name, created_at, last_seen) \
-                 VALUES (?, ?, ?, 'invitation', 'Invitation', ?, ?)",
+                 VALUES (?, ?, ?, 'invitation', 'Account invitation', ?, ?)",
             )
             .bind(Id::new().to_string())
             .bind(session_hash.as_slice())
@@ -957,10 +957,10 @@ impl PostgresHostStore {
                 .fetch_optional(&mut *connection)
                 .await?
                 .ok_or(HostError::Invitation(
-                    "the invitation is not valid or has expired",
+                    "the Account invitation is not valid or has expired",
                 ))?;
             let quota = u32::try_from(quota)
-                .map_err(|_| HostError::Invitation("the invitation quota is invalid"))?;
+                .map_err(|_| HostError::Invitation("the Account invitation quota is invalid"))?;
             let row = pg_query(&accounts_query("WHERE id = ?"))
                 .bind(account_id.to_string())
                 .fetch_one(&mut *connection)
@@ -992,7 +992,7 @@ impl PostgresHostStore {
             .await?;
             if consumed.rows_affected() == 0 {
                 return Err(HostError::Invitation(
-                    "the invitation is not valid or has expired",
+                    "the Account invitation is not valid or has expired",
                 ));
             }
             account.space_quota = quota;
@@ -2012,7 +2012,7 @@ impl PostgresHostStore {
         let created_at = Timestamp::now().as_microseconds();
         let expires_at = created_at
             .checked_add(i64::try_from(ttl.as_micros()).unwrap_or(i64::MAX))
-            .ok_or_else(|| HostError::Invitation("the invitation lifetime is too long"))?;
+            .ok_or_else(|| HostError::Invitation("the Space invitation lifetime is too long"))?;
         let inserted = pg_query(
             "INSERT INTO space_invitations \
              (id, token_hash, space_id, created_by, created_at, expires_at, revoked_at, label) \
@@ -2223,12 +2223,12 @@ impl PostgresHostStore {
                 .fetch_optional(&mut *connection)
                 .await?
                 .ok_or(HostError::Invitation(
-                    "the invitation is not valid or has expired",
+                    "the Space invitation is not valid or has expired",
                 ))?;
             let mut invitation = HostSpaceInvitation::from_pg_row(&row)?;
             if invitation.revoked_at.is_some() {
                 return Err(HostError::Invitation(
-                    "the invitation is not valid or has expired",
+                    "the Space invitation is not valid or has expired",
                 ));
             }
             let space_status: Option<String> = pg_query_scalar(
@@ -2254,12 +2254,12 @@ impl PostgresHostStore {
                     return Ok((invitation, false));
                 }
                 return Err(HostError::Invitation(
-                    "the invitation is not valid or has expired",
+                    "the Space invitation is not valid or has expired",
                 ));
             }
             if invitation.expires_at <= now {
                 return Err(HostError::Invitation(
-                    "the invitation is not valid or has expired",
+                    "the Space invitation is not valid or has expired",
                 ));
             }
             if member.is_some() {
@@ -2280,7 +2280,7 @@ impl PostgresHostStore {
                 left_at.is_some_and(|left_at| invitation.created_at <= left_at)
             }) {
                 return Err(HostError::Invitation(
-                    "the invitation is not valid or has expired",
+                    "the Space invitation is not valid or has expired",
                 ));
             }
             pg_query(
@@ -2308,7 +2308,7 @@ impl PostgresHostStore {
             .await?;
             if consumed.rows_affected() == 0 {
                 return Err(HostError::Invitation(
-                    "the invitation is not valid or has expired",
+                    "the Space invitation is not valid or has expired",
                 ));
             }
             invitation.used_at = Some(now);
@@ -2413,12 +2413,12 @@ impl PostgresHostStore {
                 .fetch_optional(&mut *connection)
                 .await?
                 .ok_or(HostError::Invitation(
-                    "the invitation is not valid or has expired",
+                    "the Space invitation is not valid or has expired",
                 ))?;
             let invitation = HostSpaceInvitation::from_pg_row(&row)?;
             if invitation.revoked_at.is_some() {
                 return Err(HostError::Invitation(
-                    "the invitation is not valid or has expired",
+                    "the Space invitation is not valid or has expired",
                 ));
             }
             let space_status: Option<String> = pg_query_scalar(
@@ -2432,7 +2432,7 @@ impl PostgresHostStore {
             }
             if invitation.used_at.is_some() || invitation.expires_at <= now {
                 return Err(HostError::Invitation(
-                    "the invitation is not valid or has expired",
+                    "the Space invitation is not valid or has expired",
                 ));
             }
             if let Some(email) = &email {
@@ -2519,7 +2519,7 @@ impl PostgresHostStore {
             .await?;
             if consumed.rows_affected() == 0 {
                 return Err(HostError::Invitation(
-                    "the invitation is not valid or has expired",
+                    "the Space invitation is not valid or has expired",
                 ));
             }
             pg_query(

@@ -255,7 +255,7 @@ describe("AuthView", () => {
       <AuthView mode="missing-invite" secret="" onAuthed={() => undefined} />
     ));
     expect(missing.container.querySelector(".auth__card h2")?.textContent).toBe(
-      "Open the whole invitation link",
+      "Open the whole Space or Account invitation link",
     );
     expect(missing.container.querySelector(".auth form")).toBeNull();
     expect(missing.container.querySelector(".auth__card")?.textContent).toContain(

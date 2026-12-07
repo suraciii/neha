@@ -44,8 +44,9 @@ pub enum ApprovalReason {
     FirstScreenUse,
     /// The owner permits this Bot to operate apps on one Local Computer.
     FirstAppControl,
-    /// A lasting rule asks first.
-    Rule,
+    /// A lasting Approval rule asks first.
+    #[serde(rename = "rule")]
+    ApprovalRule,
     /// The action writes outside the folders the owner granted.
     Grant,
     /// The first run of a skill's script by this Bot for this User.
@@ -247,9 +248,9 @@ pub struct ApprovalRequested {
     /// reason is then `rule`, but no rule actually matched).
     #[serde(default)]
     pub ambiguous: bool,
-    /// The rule that asked, when a rule did.
-    #[serde(default)]
-    pub rule: Option<Id>,
+    /// The Approval rule that asked, when one did.
+    #[serde(default, rename = "rule")]
+    pub approval_rule: Option<Id>,
     /// What an "Always allow" would allow.
     #[serde(default, deserialize_with = "read_scope")]
     pub lasting_scope: Option<ApprovalScope>,
@@ -354,9 +355,9 @@ pub(crate) struct ApprovalRequestedWire {
     /// Whether a command form defeated the rules and forced the ask.
     #[serde(default)]
     pub ambiguous: bool,
-    /// The rule that asked, when a rule did.
-    #[serde(default)]
-    pub rule: Option<Id>,
+    /// The Approval rule that asked, when one did.
+    #[serde(default, rename = "rule")]
+    pub approval_rule: Option<Id>,
     /// What an "Always allow" would allow.
     #[serde(default, deserialize_with = "read_scope")]
     pub lasting_scope: Option<ApprovalScope>,
@@ -450,7 +451,7 @@ impl TryFrom<ApprovalRequestedWire> for ApprovalRequested {
             summary: wire.summary,
             reason: wire.reason,
             ambiguous: wire.ambiguous,
-            rule: wire.rule,
+            approval_rule: wire.approval_rule,
             lasting_scope: wire.lasting_scope,
             lasting_scope_display: wire.lasting_scope_display,
             cwd: wire.cwd,
@@ -499,8 +500,8 @@ pub struct ApprovalDecided {
     ///
     /// A lasting answer to the first screen use adds one Allow rule for every
     /// screen tool and names none of them here.
-    #[serde(default)]
-    pub rule: Option<Id>,
+    #[serde(default, rename = "rule")]
+    pub approval_rule: Option<Id>,
 }
 
 #[cfg(test)]
@@ -553,7 +554,7 @@ mod tests {
         assert_eq!(requested.summary, "Run pwd");
         assert_eq!(requested.reason, super::ApprovalReason::FirstUseLocal);
         assert!(!requested.ambiguous);
-        assert_eq!(requested.rule, None);
+        assert_eq!(requested.approval_rule, None);
 
         let mut unknown = value;
         unknown["group"] = serde_json::json!(Id::new());
@@ -825,6 +826,6 @@ mod tests {
         assert!(decided.allow);
         assert!(decided.lasting);
         assert_eq!(decided.user, user);
-        assert_eq!(decided.rule, Some(rule));
+        assert_eq!(decided.approval_rule, Some(rule));
     }
 }

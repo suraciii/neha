@@ -308,7 +308,7 @@ describe("who may use a Bot", () => {
     expect(space.asked).not.toContain("bot_update");
     expect(space.asked).not.toContain("user_primary_bot_set");
     expect(space.asked).not.toContain("bot_sharing");
-    expect(space.asked).not.toContain("rule_list");
+    expect(space.asked).not.toContain("approval_rule_list");
     expect(space.asked).not.toContain("skill_list");
     expect(space.asked).not.toContain("mcp_list");
     expect(space.asked).not.toContain("computer_list");

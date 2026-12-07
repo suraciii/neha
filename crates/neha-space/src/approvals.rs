@@ -10,13 +10,13 @@ use neha::folder::{PathStyle, has_safe_components, lexical_for, parent_for, path
 pub(crate) use neha::folder::action_path_for;
 
 use neha::id::Id;
-use neha::record::{ApprovalScope, Caution, RuleEffect};
+use neha::record::{ApprovalRuleEffect, ApprovalScope, Caution};
 use neha_loop::tools::SCREEN_NAMES;
 use neha_loop::{Decision, RecordedCall as LoopCall};
 use serde_json::Value;
 
 use crate::server::ApiError;
-use crate::state::{ApprovalView, RuleView, State};
+use crate::state::{ApprovalRuleView, ApprovalView, State};
 
 /// Returns the rules a lasting answer to a first screen use records.
 ///
@@ -43,7 +43,7 @@ pub(crate) fn screen_answer_rules(
             let active = state.rules.iter().find(|rule| {
                 rule.bot == bot
                     && rule.user == acting
-                    && rule.effect == RuleEffect::Allow
+                    && rule.effect == ApprovalRuleEffect::Allow
                     && (if let Some(id) = app_computer {
                         rule.app_computer == Some(id)
                     } else {
@@ -64,7 +64,11 @@ pub(crate) fn screen_answer_rules(
 /// The rule's tool must match, and its prefix must cover the ask's prefix of
 /// the same kind. A tool-only ask rule is covered only by a tool-only allow
 /// rule, and an allow rule with a prefix never covers it.
-pub(crate) fn rule_covers_for(derived: &DerivedRule, ask: &RuleView, style: PathStyle) -> bool {
+pub(crate) fn rule_covers_for(
+    derived: &DerivedRule,
+    ask: &ApprovalRuleView,
+    style: PathStyle,
+) -> bool {
     if ask.tool != derived.tool {
         return false;
     }
@@ -104,7 +108,7 @@ pub(crate) fn rule_covers_for(derived: &DerivedRule, ask: &RuleView, style: Path
 }
 
 #[cfg(test)]
-pub(crate) fn rule_covers(derived: &DerivedRule, ask: &RuleView) -> bool {
+pub(crate) fn rule_covers(derived: &DerivedRule, ask: &ApprovalRuleView) -> bool {
     rule_covers_for(derived, ask, PathStyle::Posix)
 }
 
@@ -249,7 +253,7 @@ pub(crate) fn recorded_derived_rule(
 
 /// How specific a rule is: a prefix makes it narrower, a longer prefix
 /// narrower still, and a skill's script the narrowest of all.
-pub(crate) fn rule_specificity(rule: &RuleView) -> (u8, usize) {
+pub(crate) fn rule_specificity(rule: &ApprovalRuleView) -> (u8, usize) {
     if rule.server.is_some() {
         return (3, 0);
     }
@@ -267,14 +271,14 @@ pub(crate) fn rule_specificity(rule: &RuleView) -> (u8, usize) {
 /// The more specific of a matching ask rule and a matching allow rule wins; a
 /// tie stays an ask, the cautious reading of W15. Only an ask rule makes the
 /// action wait. `None` means no rule matches.
-pub(crate) fn decisive_rule(rules: &[RuleView]) -> Option<Decision> {
+pub(crate) fn decisive_rule(rules: &[ApprovalRuleView]) -> Option<Decision> {
     let ask = rules
         .iter()
-        .filter(|rule| rule.effect == RuleEffect::Ask)
+        .filter(|rule| rule.effect == ApprovalRuleEffect::Ask)
         .max_by_key(|rule| rule_specificity(rule));
     let allow = rules
         .iter()
-        .filter(|rule| rule.effect == RuleEffect::Allow)
+        .filter(|rule| rule.effect == ApprovalRuleEffect::Allow)
         .max_by_key(|rule| rule_specificity(rule));
     match (ask, allow) {
         (Some(ask), Some(allow)) => {
@@ -299,7 +303,7 @@ pub(crate) fn decisive_rule(rules: &[RuleView]) -> Option<Decision> {
 /// whose absolute/relative form differs from a rule's prefix is the same.
 pub(crate) fn ambiguous_rule_at(
     call: &LoopCall,
-    rules: &[RuleView],
+    rules: &[ApprovalRuleView],
     cwd: Option<&str>,
     style: PathStyle,
 ) -> bool {
@@ -335,13 +339,13 @@ fn ambiguous_shell(command: &str) -> bool {
 
 /// Returns whether a path is ambiguous for the rules that exist.
 #[cfg(test)]
-pub(crate) fn ambiguous_path(path: &str, rules: &[RuleView]) -> bool {
+pub(crate) fn ambiguous_path(path: &str, rules: &[ApprovalRuleView]) -> bool {
     ambiguous_path_at_for(path, rules, None, PathStyle::Posix)
 }
 
 pub(crate) fn ambiguous_path_at_for(
     path: &str,
-    rules: &[RuleView],
+    rules: &[ApprovalRuleView],
     cwd: Option<&str>,
     style: PathStyle,
 ) -> bool {
@@ -380,7 +384,7 @@ fn has_ambiguous_component(path: &str, style: PathStyle) -> bool {
 }
 
 #[cfg(test)]
-pub(crate) fn ambiguous_path_at(path: &str, rules: &[RuleView], cwd: Option<&str>) -> bool {
+pub(crate) fn ambiguous_path_at(path: &str, rules: &[ApprovalRuleView], cwd: Option<&str>) -> bool {
     ambiguous_path_at_for(path, rules, cwd, PathStyle::Posix)
 }
 
@@ -550,12 +554,12 @@ pub(crate) fn script_call(
 
 /// Returns whether a lasting Approval rule covers one action.
 #[cfg(test)]
-pub(crate) fn rule_matches(rule: &RuleView, call: &LoopCall) -> bool {
+pub(crate) fn rule_matches(rule: &ApprovalRuleView, call: &LoopCall) -> bool {
     rule_matches_at_for(rule, call, None, None, PathStyle::Posix)
 }
 
 pub(crate) fn rule_matches_at_for(
-    rule: &RuleView,
+    rule: &ApprovalRuleView,
     call: &LoopCall,
     cwd: Option<&str>,
     script: Option<&ScriptCall>,
@@ -594,7 +598,7 @@ pub(crate) fn rule_matches_at_for(
 
 #[cfg(test)]
 pub(crate) fn rule_matches_at(
-    rule: &RuleView,
+    rule: &ApprovalRuleView,
     call: &LoopCall,
     cwd: Option<&str>,
     script: Option<&ScriptCall>,
@@ -706,7 +710,7 @@ pub(crate) fn lasting_rule_path_at_for(
 /// Compares a raw action path to a stored rule prefix.
 ///
 /// The action path is trimmed once as the daemon does; the prefix is already
-/// normalized (RuleAdd normalizes it once, and a derived prefix is built from
+/// normalized (ApprovalRuleAdd normalizes it once, and a derived prefix is built from
 /// normalized components) and is compared as-is. A prefix is never trimmed
 /// again, so `logs ` cannot become `logs`.
 #[cfg(test)]
@@ -885,19 +889,23 @@ pub(crate) fn sanitize_text(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use neha::id::Id;
-    use neha::record::RuleEffect;
+    use neha::record::ApprovalRuleEffect;
     use neha::seq::Seq;
 
-    use crate::state::RuleView;
+    use crate::state::ApprovalRuleView;
 
     use super::{DerivedRule, rule_covers};
 
-    fn ask(tool: &str, command_prefix: Option<&str>, path_prefix: Option<&str>) -> RuleView {
-        RuleView {
+    fn ask(
+        tool: &str,
+        command_prefix: Option<&str>,
+        path_prefix: Option<&str>,
+    ) -> ApprovalRuleView {
+        ApprovalRuleView {
             rule: Id::new(),
             bot: Id::new(),
             user: Id::new(),
-            effect: RuleEffect::Ask,
+            effect: ApprovalRuleEffect::Ask,
             tool: tool.to_owned(),
             command_prefix: command_prefix.map(ToOwned::to_owned),
             path_prefix: path_prefix.map(ToOwned::to_owned),
@@ -932,12 +940,12 @@ mod tests {
         }
     }
 
-    fn ask_script(skill: Id, script: &str) -> RuleView {
-        RuleView {
+    fn ask_script(skill: Id, script: &str) -> ApprovalRuleView {
+        ApprovalRuleView {
             rule: Id::new(),
             bot: Id::new(),
             user: Id::new(),
-            effect: RuleEffect::Ask,
+            effect: ApprovalRuleEffect::Ask,
             tool: neha_loop::tools::RUN_SKILL_SCRIPT.to_owned(),
             command_prefix: None,
             path_prefix: None,
@@ -955,7 +963,7 @@ mod tests {
         let covers = |tool: &str,
                       command_prefix: Option<&str>,
                       path_prefix: Option<&str>,
-                      ask: &RuleView| {
+                      ask: &ApprovalRuleView| {
             rule_covers(&derived(tool, command_prefix, path_prefix), ask)
         };
 

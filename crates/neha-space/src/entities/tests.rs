@@ -12,8 +12,8 @@ use serde_json::{Value, json};
 use crate::commit::CommitPlan;
 use crate::state::WakeupState;
 use crate::state::{
-    AccessView, ActionView, ApprovalView, AutomationView, BotView, ChatStatus, ComputerView,
-    GroupView, McpServerView, OverlayState, ReadSet, RuleView, RunView, State, StateAccess,
+    AccessView, ActionView, ApprovalRuleView, ApprovalView, AutomationView, BotView, ChatStatus,
+    ComputerView, GroupView, McpServerView, OverlayState, ReadSet, RunView, State, StateAccess,
     StateCollections, StepView, TaskView, UserView, required,
 };
 
@@ -37,12 +37,12 @@ fn user(id: Id) -> UserView {
     }
 }
 
-fn rule(id: Id, bot: Id, user: Id) -> RuleView {
-    RuleView {
+fn rule(id: Id, bot: Id, user: Id) -> ApprovalRuleView {
+    ApprovalRuleView {
         rule: id,
         bot,
         user,
-        effect: neha::record::RuleEffect::Allow,
+        effect: neha::record::ApprovalRuleEffect::Allow,
         tool: "shell".to_owned(),
         command_prefix: Some("ls".to_owned()),
         path_prefix: None,
@@ -198,7 +198,7 @@ fn approval(id: Id, run: Id) -> ApprovalView {
         tool: "shell".to_owned(),
         arguments: json!({"command":"pwd"}),
         summary: "run pwd".to_owned(),
-        reason: ApprovalReason::Rule,
+        reason: ApprovalReason::ApprovalRule,
         ambiguous: false,
         rule: None,
         lasting_scope: None,

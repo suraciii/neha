@@ -550,7 +550,7 @@ async fn an_always_allowed_mcp_call_writes_a_rule_for_that_server() {
         .events;
     let added: Vec<&Value> = events
         .iter()
-        .filter(|event| event.kind == EventKind::RuleAdded)
+        .filter(|event| event.kind == EventKind::ApprovalRuleAdded)
         .map(|event| &event.data)
         .collect();
     assert_eq!(added.len(), 1, "Always allow writes one rule");
@@ -723,9 +723,9 @@ async fn the_first_mcp_call_asks_even_when_an_ask_rule_names_it() {
     command(
         &mut socket,
         Id::new(),
-        CommandCall::RuleAdd {
+        CommandCall::ApprovalRuleAdd {
             bot,
-            effect: neha::record::RuleEffect::Allow,
+            effect: neha::record::ApprovalRuleEffect::Allow,
             tool: "search".to_owned(),
             command_prefix: None,
             path_prefix: None,
@@ -1047,9 +1047,9 @@ async fn a_wider_ask_rule_asks_for_another_servers_tool() {
     command(
         &mut socket,
         Id::new(),
-        CommandCall::RuleAdd {
+        CommandCall::ApprovalRuleAdd {
             bot,
-            effect: neha::record::RuleEffect::Ask,
+            effect: neha::record::ApprovalRuleEffect::Ask,
             tool: "search".to_owned(),
             command_prefix: None,
             path_prefix: None,
@@ -1172,7 +1172,13 @@ async fn a_rule_about_a_misspelt_server_tool_is_refused() {
     let refused = try_command(
         &mut socket,
         Id::new(),
-        add_rule(bot, neha::record::RuleEffect::Ask, "reed_file", None, None),
+        add_rule(
+            bot,
+            neha::record::ApprovalRuleEffect::Ask,
+            "reed_file",
+            None,
+            None,
+        ),
     )
     .await;
     assert!(
@@ -1188,7 +1194,7 @@ async fn a_rule_about_a_misspelt_server_tool_is_refused() {
     let rules = command(
         &mut socket,
         Id::new(),
-        CommandCall::RuleList { bot: Some(bot) },
+        CommandCall::ApprovalRuleList { bot: Some(bot) },
     )
     .await;
     assert!(rules.as_array().unwrap().is_empty());
@@ -1219,7 +1225,12 @@ async fn a_rule_about_a_named_unreachable_server_tool_is_refused() {
     let refused = try_command(
         &mut socket,
         Id::new(),
-        add_rule_to_server(bot, neha::record::RuleEffect::Ask, "reed_file", "review"),
+        add_rule_to_server(
+            bot,
+            neha::record::ApprovalRuleEffect::Ask,
+            "reed_file",
+            "review",
+        ),
     )
     .await;
     assert!(
@@ -1256,7 +1267,12 @@ async fn a_rule_never_records_while_its_named_server_becomes_enabled() {
         try_command(
             &mut rule_socket,
             Id::new(),
-            add_rule_to_server(bot, neha::record::RuleEffect::Ask, "reed_file", "review"),
+            add_rule_to_server(
+                bot,
+                neha::record::ApprovalRuleEffect::Ask,
+                "reed_file",
+                "review",
+            ),
         )
         .await
     });
@@ -1275,7 +1291,7 @@ async fn a_rule_never_records_while_its_named_server_becomes_enabled() {
     let rules = command(
         &mut socket,
         Id::new(),
-        CommandCall::RuleList { bot: Some(bot) },
+        CommandCall::ApprovalRuleList { bot: Some(bot) },
     )
     .await;
     assert!(
@@ -1308,14 +1324,19 @@ async fn a_rule_naming_a_server_accepts_its_discovered_tool() {
     let made = command(
         &mut socket,
         Id::new(),
-        add_rule_to_server(bot, neha::record::RuleEffect::Ask, "get_weather", "weather"),
+        add_rule_to_server(
+            bot,
+            neha::record::ApprovalRuleEffect::Ask,
+            "get_weather",
+            "weather",
+        ),
     )
     .await;
     assert!(made["rule"].is_string(), "{made}");
     let rules = command(
         &mut socket,
         Id::new(),
-        CommandCall::RuleList { bot: Some(bot) },
+        CommandCall::ApprovalRuleList { bot: Some(bot) },
     )
     .await;
     let rules = rules.as_array().unwrap();
@@ -1363,7 +1384,12 @@ async fn a_rule_is_refused_when_its_server_is_replaced_during_discovery() {
         try_command(
             &mut socket,
             Id::new(),
-            add_rule_to_server(bot, neha::record::RuleEffect::Ask, "old_tool", "review"),
+            add_rule_to_server(
+                bot,
+                neha::record::ApprovalRuleEffect::Ask,
+                "old_tool",
+                "review",
+            ),
         )
         .await
     });
@@ -1425,7 +1451,7 @@ async fn a_rule_about_a_server_the_bot_cannot_call_is_refused() {
         Id::new(),
         add_rule(
             bot,
-            neha::record::RuleEffect::Allow,
+            neha::record::ApprovalRuleEffect::Allow,
             "reed_file",
             None,
             None,
@@ -1464,7 +1490,7 @@ async fn a_rule_naming_no_server_is_accepted_for_a_discovered_tool() {
         Id::new(),
         add_rule(
             bot,
-            neha::record::RuleEffect::Ask,
+            neha::record::ApprovalRuleEffect::Ask,
             "get_weather",
             None,
             None,
@@ -1475,7 +1501,7 @@ async fn a_rule_naming_no_server_is_accepted_for_a_discovered_tool() {
     let rules = command(
         &mut socket,
         Id::new(),
-        CommandCall::RuleList { bot: Some(bot) },
+        CommandCall::ApprovalRuleList { bot: Some(bot) },
     )
     .await;
     let rules = rules.as_array().unwrap();
@@ -1514,7 +1540,7 @@ async fn a_builtin_rule_needs_no_discovery_on_either_computer() {
         Id::new(),
         add_rule(
             local,
-            neha::record::RuleEffect::Ask,
+            neha::record::ApprovalRuleEffect::Ask,
             "read_file",
             None,
             None,
@@ -1548,7 +1574,12 @@ async fn a_builtin_rule_needs_no_discovery_on_either_computer() {
     let made = command(
         &mut socket,
         Id::new(),
-        add_script_rule(hosted, neha::record::RuleEffect::Ask, "hello", "hello.sh"),
+        add_script_rule(
+            hosted,
+            neha::record::ApprovalRuleEffect::Ask,
+            "hello",
+            "hello.sh",
+        ),
     )
     .await;
     assert!(made["rule"].is_string(), "{made}");
@@ -1558,7 +1589,7 @@ async fn a_builtin_rule_needs_no_discovery_on_either_computer() {
         Id::new(),
         add_rule(
             hosted,
-            neha::record::RuleEffect::Ask,
+            neha::record::ApprovalRuleEffect::Ask,
             "read_file",
             None,
             None,
@@ -1596,9 +1627,9 @@ async fn a_rule_list_names_the_identity_each_rule_covers() {
     let made = command(
         &mut socket,
         Id::new(),
-        CommandCall::RuleAdd {
+        CommandCall::ApprovalRuleAdd {
             bot,
-            effect: neha::record::RuleEffect::Ask,
+            effect: neha::record::ApprovalRuleEffect::Ask,
             tool: "search".to_owned(),
             command_prefix: None,
             path_prefix: None,
@@ -1634,7 +1665,12 @@ async fn a_rule_list_names_the_identity_each_rule_covers() {
     let made = command(
         &mut socket,
         Id::new(),
-        add_script_rule(bot, neha::record::RuleEffect::Ask, "hello", "hello.sh"),
+        add_script_rule(
+            bot,
+            neha::record::ApprovalRuleEffect::Ask,
+            "hello",
+            "hello.sh",
+        ),
     )
     .await;
     assert_eq!(made["skill"], json!(skill));
@@ -1645,7 +1681,7 @@ async fn a_rule_list_names_the_identity_each_rule_covers() {
     let listed = command(
         &mut socket,
         Id::new(),
-        CommandCall::RuleList { bot: Some(bot) },
+        CommandCall::ApprovalRuleList { bot: Some(bot) },
     )
     .await;
     let rows = listed.as_array().unwrap();

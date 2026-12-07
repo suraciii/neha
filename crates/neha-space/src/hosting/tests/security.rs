@@ -1531,7 +1531,9 @@ async fn local_email_invitation_registration_is_refused_without_consuming_anythi
     assert_eq!(refused["code"], json!("invalid_argument"));
     assert_eq!(
         refused["message"],
-        json!("email invitation registration is unavailable for this deployment")
+        json!(
+            "email registration for Space or Account invitations is unavailable for this deployment"
+        )
     );
     assert_eq!(
         fixture.hosting.store().all_accounts().await.unwrap().len(),
@@ -1577,7 +1579,9 @@ async fn local_email_invitation_registration_is_refused_without_consuming_anythi
     assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
     assert_eq!(
         refused.json::<Value>().await.unwrap()["message"],
-        json!("email invitation registration is unavailable for this deployment")
+        json!(
+            "email registration for Space or Account invitations is unavailable for this deployment"
+        )
     );
     assert_eq!(
         fixture.hosting.store().all_accounts().await.unwrap().len(),

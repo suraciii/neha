@@ -6,8 +6,8 @@
 //! the Run state the record describes, including Group authority.
 
 use neha::record::{
-    ApprovalDecided, ApprovalExpired, ApprovalReason, ApprovalRequested, Author, Event, RuleAdded,
-    RuleRemoved,
+    ApprovalDecided, ApprovalExpired, ApprovalReason, ApprovalRequested, ApprovalRuleAdded,
+    ApprovalRuleRemoved, Author, Event,
 };
 
 use super::access::Lookup;
@@ -40,10 +40,10 @@ where
     if data.bot != run.bot || data.chat != run.chat || data.acting != run.acting || !target {
         return Err("an approval must name its run's Bot, Chat, Computer, and User".to_owned());
     }
-    if data.ambiguous && data.reason != ApprovalReason::Rule {
+    if data.ambiguous && data.reason != ApprovalReason::ApprovalRule {
         return Err("only a rule ask can be ambiguous".to_owned());
     }
-    if data.ambiguous && data.rule.is_some() {
+    if data.ambiguous && data.approval_rule.is_some() {
         return Err("an ambiguous approval names no rule".to_owned());
     }
     if state.approvals().any(|view| view.approval == data.approval) {
@@ -78,7 +78,7 @@ where
         summary: data.summary,
         reason: data.reason,
         ambiguous: data.ambiguous,
-        rule: data.rule,
+        rule: data.approval_rule,
         lasting_scope: data.lasting_scope,
         lasting_scope_display: data.lasting_scope_display,
         server: data.server,
@@ -270,7 +270,7 @@ where
 pub(super) fn apply_rule_added<S>(
     state: &mut S,
     event: &Event,
-    data: RuleAdded,
+    data: ApprovalRuleAdded,
 ) -> Result<(), String>
 where
     S: StateAccess,
@@ -283,11 +283,11 @@ where
     {
         return Err("a rule is made by its User".to_owned());
     }
-    if state.rules().any(|rule| rule.rule == data.rule) {
+    if state.rules().any(|rule| rule.rule == data.approval_rule) {
         return Err("a rule is recorded once".to_owned());
     }
-    state.push_rule(RuleView {
-        rule: data.rule,
+    state.push_rule(ApprovalRuleView {
+        rule: data.approval_rule,
         bot: data.bot,
         user: data.user,
         effect: data.effect,
@@ -308,7 +308,7 @@ where
 pub(super) fn apply_rule_removed<S>(
     state: &mut S,
     event: &Event,
-    data: RuleRemoved,
+    data: ApprovalRuleRemoved,
 ) -> Result<(), String>
 where
     S: StateAccess,
@@ -318,7 +318,7 @@ where
     {
         return Err("a rule is removed by the User who removed it".to_owned());
     }
-    let Some(rule) = state.rule(&data.rule) else {
+    let Some(rule) = state.rule(&data.approval_rule) else {
         // A package cleanup and a User's rule removal can name the same rule
         // while both are deciding. The record is append-only, so replay must
         // treat the later removal as the idempotent no-op it is on the wire.
@@ -329,7 +329,7 @@ where
     if rule.bot != data.bot {
         return Err("a removed rule must name its Bot".to_owned());
     }
-    state.remove_rule(&data.rule);
+    state.remove_rule(&data.approval_rule);
     Ok(())
 }
 
@@ -451,7 +451,7 @@ impl State {
 
     /// Returns the rules of one Bot.
     #[must_use]
-    pub fn rules_of(&self, bot: Id) -> Vec<&RuleView> {
+    pub fn rules_of(&self, bot: Id) -> Vec<&ApprovalRuleView> {
         self.rules.iter().filter(|rule| rule.bot == bot).collect()
     }
 

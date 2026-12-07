@@ -435,8 +435,8 @@ pub(crate) fn candidate_accounts(event: &Event, state: &State) -> Option<HashSet
         | EventKind::ApprovalRequested
         | EventKind::ApprovalDecided
         | EventKind::ApprovalExpired
-        | EventKind::RuleAdded
-        | EventKind::RuleRemoved
+        | EventKind::ApprovalRuleAdded
+        | EventKind::ApprovalRuleRemoved
         | EventKind::SkillAdded
         | EventKind::SkillUpdated
         | EventKind::SkillRemoved
