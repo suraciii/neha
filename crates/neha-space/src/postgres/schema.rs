@@ -916,7 +916,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn postgres_v36_with_expanded_v37_objects_gains_the_run_columns() {
+    async fn postgres_v36_with_expanded_v37_objects_requires_expand_for_run_columns() {
         let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
             return;
         };
@@ -944,6 +944,40 @@ mod tests {
             .await
             .unwrap();
         }
+        drop(connection);
+        let error = super::initialize(&admin).await.unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                super::SchemaError::Database(sqlx::Error::Configuration(message))
+                    if message.to_string().contains("migrate-schema --expand")
+            ),
+            "{error}"
+        );
+        let mut connection = admin.acquire().await.unwrap();
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM information_schema.columns \
+             WHERE table_schema = current_schema() AND table_name = 'proj_runs' \
+             AND column_name = ANY($1)",
+        )
+        .bind(vec![
+            "subagent",
+            "subagent_title",
+            "subagent_parent",
+            "input",
+            "result",
+            "delivered",
+        ])
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+        assert_eq!(count, 0, "startup must not add missing expanded columns");
+
+        // The explicit owner-side expand remains the repair path. It must not
+        // consult the startup presence gate that just refused this database.
+        crate::postgres::migrate_schema::expand(&mut connection)
+            .await
+            .unwrap();
         drop(connection);
         super::initialize(&admin).await.unwrap();
         let mut connection = admin.acquire().await.unwrap();

@@ -510,7 +510,7 @@ Expand MUST add only backward-compatible objects. It MUST leave each physical sc
 
 For Space schema 37, expand MUST create `space_entities` and the 13 core projection tables. It MUST leave `neha_schema.version = 36` and `min_reader_version = 36`. It MUST preserve `space_snapshots`.
 
-A schema 37 binary MUST refuse a version 36 database that lacks the schema 37 objects, and the refusal MUST name `migrate-schema --expand`.
+A schema 37 binary MUST refuse a version 36 database that lacks the schema 37 objects or their required projection columns, and the refusal MUST name `migrate-schema --expand`.
 
 Space schema 37 `--contract` MUST refuse in every supported gate state. The refusal MUST say `v37 contract is deferred until Phase 1B snapshot retirement`. It MUST NOT change either physical version or either minimum reader version.
 
