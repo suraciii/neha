@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use reqwest::Client;
 
+use crate::config::SecurityPolicy;
 use crate::model::{ModelClient, ModelError};
 
 /// A failure to build one process-owned HTTP pool.
@@ -35,10 +36,10 @@ pub(crate) struct SharedTransport {
 }
 
 impl SharedTransport {
-    /// Builds each pool once, after the process-wide hosting policy is set.
-    pub(crate) fn new() -> Result<Self, SharedTransportError> {
-        let model = Arc::new(ModelClient::new()?);
-        let catalog = Arc::new(crate::catalog::build_http_client()?);
+    /// Builds each pool once under the deployment's egress policy.
+    pub(crate) fn new(security: SecurityPolicy) -> Result<Self, SharedTransportError> {
+        let model = Arc::new(ModelClient::new(security)?);
+        let catalog = Arc::new(crate::catalog::build_http_client(security)?);
         let oauth = Arc::new(crate::oauth::build_http_client());
         let push = Arc::new(crate::push::build_http_client());
         let worker =
@@ -97,7 +98,8 @@ mod tests {
 
     #[test]
     fn policies_that_differ_never_share_a_pool() {
-        let transport = SharedTransport::new().expect("the shared HTTP pools");
+        let transport = SharedTransport::new(crate::config::SecurityPolicy::default())
+            .expect("the shared HTTP pools");
         let pools = [
             transport.model.http_for_test(),
             &transport.catalog,

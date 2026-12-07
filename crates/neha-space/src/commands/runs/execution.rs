@@ -511,7 +511,7 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
         state,
         local,
         blobs,
-        plane.worker_runtime.is_some(),
+        plane.config.policy.security,
         secrets,
         pending.bot.id,
         pending.acting,
@@ -832,7 +832,7 @@ pub(crate) async fn offered_tools(
     state: crate::state::StateRef<'_>,
     local: Option<&LocalSandboxRoot>,
     blobs: &Blobs,
-    containerized: bool,
+    security: crate::config::SecurityPolicy,
     secrets: &Secrets,
     bot: Id,
     acting: Id,
@@ -848,10 +848,7 @@ pub(crate) async fn offered_tools(
         acting,
         instructions_only,
         screens,
-        &CommandMcp {
-            blobs,
-            containerized,
-        },
+        &CommandMcp { blobs, security },
     )
     .await;
     let in_group = chat.is_some_and(|chat| {
@@ -901,10 +898,14 @@ pub(crate) fn offer_subagent_tools(
 
 pub(crate) struct CommandMcp<'a> {
     pub(crate) blobs: &'a Blobs,
-    pub(crate) containerized: bool,
+    pub(crate) security: crate::config::SecurityPolicy,
 }
 
 impl RunMcpCapabilities for CommandMcp<'_> {
+    fn security(&self) -> crate::config::SecurityPolicy {
+        self.security
+    }
+
     fn selected_mcp_credential<'a>(
         &'a self,
         secrets: &'a Secrets,
@@ -927,7 +928,7 @@ impl RunMcpCapabilities for CommandMcp<'_> {
             state,
             local,
             self.blobs,
-            self.containerized,
+            self.security.allow_stdio_mcp,
             secrets,
             bot,
             acting,

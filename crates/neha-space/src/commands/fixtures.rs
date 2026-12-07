@@ -91,7 +91,11 @@ impl TestSpace {
             .await
             .unwrap();
         let identity = Identity::open(&home).await.unwrap();
-        let catalog = CatalogStore::open(&home, &CatalogConfig::default());
+        let catalog = CatalogStore::open(
+            &home,
+            &CatalogConfig::default(),
+            crate::config::SecurityPolicy::default(),
+        );
         let local = LocalSandboxRoot::from_home(&home);
         let (events, _) = tokio::sync::broadcast::channel(8);
         let (revocations, _) = tokio::sync::broadcast::channel(8);

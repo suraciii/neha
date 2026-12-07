@@ -466,9 +466,14 @@ async fn custom_plan(
     let legacy_compat =
         !input.discover && input.declarations.is_empty() && !input.legacy_models.is_empty();
     let (declarations, discovered, discovery_mode) = if input.discover {
-        let mut discovered = discover_models(&input.base_url, &input.api_key, input.protocol)
-            .await
-            .map_err(discovery_error)?;
+        let mut discovered = discover_models(
+            &input.base_url,
+            &input.api_key,
+            input.protocol,
+            context.config.policy.security,
+        )
+        .await
+        .map_err(discovery_error)?;
         if !input.selected_models.is_empty() {
             let selected: HashSet<&str> =
                 input.selected_models.iter().map(String::as_str).collect();
@@ -903,9 +908,14 @@ pub(super) async fn provider_refresh(
                 .collect::<Result<Vec<_>, ApiError>>()?
         }
         ProviderDiscoveryMode::Discover => {
-            let discovered = discover_models(&view.base_url, &api_key, protocol)
-                .await
-                .map_err(discovery_error)?;
+            let discovered = discover_models(
+                &view.base_url,
+                &api_key,
+                protocol,
+                context.config.policy.security,
+            )
+            .await
+            .map_err(discovery_error)?;
             let mut models = discovered
                 .iter()
                 .map(|model| {
@@ -1517,11 +1527,16 @@ async fn discovered_base(
     protocol: ProviderProtocol,
 ) -> Option<DiscoveredModel> {
     let api_key = context.secrets.provider_key(provider.id).await.ok()?;
-    discover_models(&provider.base_url, &api_key, protocol)
-        .await
-        .ok()?
-        .into_iter()
-        .find(|model| model.name == name)
+    discover_models(
+        &provider.base_url,
+        &api_key,
+        protocol,
+        context.config.policy.security,
+    )
+    .await
+    .ok()?
+    .into_iter()
+    .find(|model| model.name == name)
 }
 
 fn catalog_model<'a>(

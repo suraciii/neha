@@ -397,7 +397,7 @@ async fn a_stdio_launch_spec_resolves_roots_arguments_cwd_and_credential() {
         &space.state,
         Some(&space.local),
         &space.blobs,
-        false,
+        true,
         &space.secrets,
         Id::new(),
         reader.id,
@@ -463,7 +463,7 @@ async fn a_stdio_launch_spec_resolves_roots_arguments_cwd_and_credential() {
         &space.state,
         Some(&space.local),
         &space.blobs,
-        false,
+        true,
         &space.secrets,
         Id::new(),
         admin.id,
@@ -481,7 +481,7 @@ async fn a_stdio_launch_spec_resolves_roots_arguments_cwd_and_credential() {
         &space.state,
         Some(&space.local),
         &space.blobs,
-        false,
+        true,
         &space.secrets,
         Id::new(),
         admin.id,
@@ -506,7 +506,7 @@ async fn a_stdio_launch_spec_resolves_roots_arguments_cwd_and_credential() {
         &space.state,
         Some(&space.local),
         &space.blobs,
-        false,
+        true,
         &space.secrets,
         Id::new(),
         reader.id,
@@ -527,7 +527,7 @@ async fn a_stdio_launch_spec_resolves_roots_arguments_cwd_and_credential() {
         &space.state,
         Some(&space.local),
         &space.blobs,
-        false,
+        true,
         &space.secrets,
         Id::new(),
         reader.id,
@@ -564,7 +564,7 @@ async fn a_stdio_launch_spec_resolves_roots_arguments_cwd_and_credential() {
         &space.state,
         Some(&space.local),
         &space.blobs,
-        false,
+        true,
         &space.secrets,
         Id::new(),
         reader.id,
@@ -577,7 +577,8 @@ async fn a_stdio_launch_spec_resolves_roots_arguments_cwd_and_credential() {
 
 #[tokio::test]
 async fn a_containerized_space_refuses_a_recorded_stdio_launch() {
-    let space = TestSpace::open().await;
+    let mut space = TestSpace::open().await;
+    space.config.policy.security.allow_stdio_mcp = false;
     let admin = account(true);
     let server = Id::new();
     record_stdio_package(
@@ -593,7 +594,7 @@ async fn a_containerized_space_refuses_a_recorded_stdio_launch() {
         &space.state,
         Some(&space.local),
         &space.blobs,
-        true,
+        false,
         &space.secrets,
         Id::new(),
         admin.id,
@@ -603,8 +604,7 @@ async fn a_containerized_space_refuses_a_recorded_stdio_launch() {
     .expect_err("a containerized Space cannot launch stdio");
     assert_eq!(error, crate::hosting::STDIO_REFUSAL);
 
-    let mut context = space.context();
-    context.workers = true;
+    let context = space.context();
     let row = super::super::mcp_view(&context, view, admin.id)
         .await
         .unwrap();
@@ -637,7 +637,7 @@ async fn a_stdio_launch_refuses_a_record_name_that_differs_from_the_manifest() {
             &space.state,
             Some(&space.local),
             &space.blobs,
-            false,
+            true,
             &space.secrets,
             Id::new(),
             admin.id,
@@ -1327,7 +1327,7 @@ async fn a_stdio_server_that_cannot_launch_keeps_its_tools_out_of_a_run() {
         &space.state,
         Some(&space.local),
         &space.blobs,
-        false,
+        crate::config::SecurityPolicy::default(),
         &space.secrets,
         bot,
         owner,
@@ -1685,7 +1685,7 @@ async fn the_admin_attaches_the_space_credential_to_a_package_stdio_server() {
         &space.state,
         Some(&space.local),
         &space.blobs,
-        false,
+        true,
         &space.secrets,
         Id::new(),
         user.id,
@@ -2327,7 +2327,7 @@ async fn discovery_and_calls_send_the_configured_headers_without_a_credential() 
         &space.state,
         Some(&space.local),
         &space.blobs,
-        false,
+        crate::config::SecurityPolicy::default(),
         &space.secrets,
         bot,
         owner,
@@ -2550,7 +2550,7 @@ async fn an_mcp_server_error_never_carries_a_vault_value() {
         &space.state,
         Some(&space.local),
         &space.blobs,
-        false,
+        crate::config::SecurityPolicy::default(),
         &space.secrets,
         bot,
         owner,
@@ -2659,7 +2659,7 @@ async fn a_generated_header_the_record_holds_never_overrides_the_clients_own() {
         &space.state,
         Some(&space.local),
         &space.blobs,
-        false,
+        crate::config::SecurityPolicy::default(),
         &space.secrets,
         bot,
         owner,
@@ -2980,7 +2980,12 @@ async fn an_mcp_answer_scrubs_each_field_once_so_the_marker_does_not_nest() {
         raw: json!({"content": [{"type": "text", "text": value}]}),
     };
     let mut client = super::super::McpCallClient::Http(
-        crate::mcp::McpClient::new("http://127.0.0.1:1", None).unwrap(),
+        crate::mcp::McpClient::new(
+            "http://127.0.0.1:1",
+            None,
+            crate::config::SecurityPolicy::default(),
+        )
+        .unwrap(),
     );
     let result = runtime
         .record_mcp_answer(

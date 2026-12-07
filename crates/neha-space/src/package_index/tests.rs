@@ -343,7 +343,10 @@ async fn a_fresh_cached_index_is_served_without_a_fetch() {
     let document = valid_package("reports");
     let cache = cache_with(&[(base, document.clone(), Instant::now())]);
 
-    let (served, fetched_at) = cache.document(base, false).await.unwrap();
+    let (served, fetched_at) = cache
+        .document(base, false, crate::config::SecurityPolicy::default())
+        .await
+        .unwrap();
 
     assert_eq!(served, document);
     assert_eq!(
@@ -360,7 +363,12 @@ async fn a_stale_cached_index_is_read_again() {
         .unwrap();
     let cache = cache_with(&[(base, valid_package("reports"), stale)]);
 
-    assert!(cache.document(base, false).await.is_err());
+    assert!(
+        cache
+            .document(base, false, crate::config::SecurityPolicy::default())
+            .await
+            .is_err()
+    );
     assert!(
         cache.inner.lock().unwrap().contains_key(base),
         "a failed fetch leaves the cached answer alone"
@@ -373,7 +381,10 @@ async fn a_refresh_reads_the_index_again() {
     let cache = cache_with(&[(base, valid_package("reports"), Instant::now())]);
 
     assert!(
-        cache.document(base, true).await.is_err(),
+        cache
+            .document(base, true, crate::config::SecurityPolicy::default())
+            .await
+            .is_err(),
         "a refresh asks the index, and this base cannot be fetched"
     );
     assert!(cache.inner.lock().unwrap().contains_key(base));
@@ -394,7 +405,15 @@ async fn browsing_keeps_configured_order_and_merges_the_indexes_that_answered() 
         source: "https://example.com/beta.tar.gz".to_owned(),
         source_identity: None,
     }];
-    let page = browse(&indexes, &cache, &installed, false, false).await;
+    let page = browse(
+        &indexes,
+        &cache,
+        &installed,
+        false,
+        false,
+        crate::config::SecurityPolicy::default(),
+    )
+    .await;
 
     assert_eq!(page.indexes.len(), 2);
     assert_eq!(page.indexes[0].url, "not a base");
@@ -432,7 +451,15 @@ async fn browsing_caps_the_packages_it_shows() {
     ]);
     let indexes = ["first".to_owned(), "second".to_owned()];
 
-    let page = browse(&indexes, &cache, &[], true, false).await;
+    let page = browse(
+        &indexes,
+        &cache,
+        &[],
+        true,
+        false,
+        crate::config::SecurityPolicy::default(),
+    )
+    .await;
 
     assert_eq!(page.packages.len(), MAX_BROWSE_PACKAGES);
     assert!(page.truncated, "a capped page says it left packages out");
@@ -561,7 +588,15 @@ async fn browsing_puts_builtin_first_and_derives_installed_and_update_fields() {
         held("legacy", Some("1.0.0"), remote_source, None),
     ];
 
-    let page = browse(&[BASE.to_owned()], &cache, &installed, true, false).await;
+    let page = browse(
+        &[BASE.to_owned()],
+        &cache,
+        &installed,
+        true,
+        false,
+        crate::config::SecurityPolicy::default(),
+    )
+    .await;
 
     assert_eq!(page.indexes.len(), 2);
     assert_eq!(page.indexes[0].url, crate::builtin_plugins::OFFICIAL);
@@ -692,6 +727,7 @@ async fn nested_indexes_do_not_share_an_update_identity() {
         &installed,
         false,
         false,
+        crate::config::SecurityPolicy::default(),
     )
     .await;
 
@@ -732,6 +768,7 @@ async fn repository_and_index_identities_do_not_cross_match() {
         std::slice::from_ref(&repository),
         false,
         false,
+        crate::config::SecurityPolicy::default(),
     )
     .await;
     assert!(
@@ -749,6 +786,7 @@ async fn repository_and_index_identities_do_not_cross_match() {
         std::slice::from_ref(&index),
         false,
         false,
+        crate::config::SecurityPolicy::default(),
     )
     .await;
     assert!(
@@ -761,7 +799,15 @@ async fn repository_and_index_identities_do_not_cross_match() {
 async fn disabling_the_builtin_directory_leaves_remote_indexes_in_place() {
     let cache = cache_with(&[("remote", valid_package("reports"), Instant::now())]);
 
-    let page = browse(&["remote".to_owned()], &cache, &[], false, false).await;
+    let page = browse(
+        &["remote".to_owned()],
+        &cache,
+        &[],
+        false,
+        false,
+        crate::config::SecurityPolicy::default(),
+    )
+    .await;
 
     assert_eq!(page.indexes.len(), 1);
     assert_eq!(page.indexes[0].url, "remote");

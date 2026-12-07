@@ -64,9 +64,10 @@ pub(crate) async fn discover_models(
     base_url: &str,
     api_key: &str,
     protocol: ProviderProtocol,
+    security: crate::config::SecurityPolicy,
 ) -> Result<Vec<DiscoveredModel>, DiscoveryError> {
     let url = listing_url(base_url, protocol)?;
-    if crate::hosting::is_multi_space() {
+    if !security.allow_private_endpoints {
         ensure_destination_allowed(&url)?;
     }
 
@@ -75,7 +76,7 @@ pub(crate) async fn discover_models(
     let mut builder = reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
         .redirect(reqwest::redirect::Policy::none());
-    if crate::hosting::is_multi_space() {
+    if !security.allow_private_endpoints {
         // A proxy would resolve the destination outside the policy.
         builder = builder.no_proxy().dns_resolver(Arc::new(EgressResolver {
             allow_loopback: false,

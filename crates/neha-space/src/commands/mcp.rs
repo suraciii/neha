@@ -36,8 +36,9 @@ async fn mcp_reachable(
     url: &str,
     credential: Option<&str>,
     headers: &std::collections::BTreeMap<String, String>,
+    security: crate::config::SecurityPolicy,
 ) -> Result<(), crate::mcp::McpError> {
-    let client = crate::mcp::McpClient::new(url, credential)?;
+    let client = crate::mcp::McpClient::new(url, credential, security)?;
     let client = client.with_headers(headers);
     client
         .with_timeout(std::time::Duration::from_secs(3))
@@ -131,10 +132,10 @@ fn stdio_locations(
 async fn installed_stdio_package(
     state: crate::state::StateRef<'_>,
     blobs: &Blobs,
-    containerized: bool,
+    allow_stdio: bool,
     server: &McpServerView,
 ) -> Result<(StdioLocations, PathBuf, Arc<PackageExtraction>), String> {
-    if !crate::hosting::stdio_allowed(containerized) {
+    if !allow_stdio {
         return Err(crate::hosting::STDIO_REFUSAL.to_owned());
     }
     let locations = stdio_locations(state, server)?;
@@ -233,7 +234,7 @@ pub(super) async fn stdio_spec(
     state: crate::state::StateRef<'_>,
     local: Option<&LocalSandboxRoot>,
     blobs: &Blobs,
-    containerized: bool,
+    allow_stdio: bool,
     secrets: &Secrets,
     _bot: Id,
     acting: Id,
@@ -241,7 +242,7 @@ pub(super) async fn stdio_spec(
 ) -> Result<crate::stdio::StdioSpec, String> {
     let local = local.ok_or_else(|| crate::hosting::STDIO_REFUSAL.to_owned())?;
     let (locations, plugin_root, guard) =
-        installed_stdio_package(state, blobs, containerized, server).await?;
+        installed_stdio_package(state, blobs, allow_stdio, server).await?;
     let plugin_data = local.plugin_data_dir(&locations.name);
     let StdioLocations { recorded, .. } = locations;
     let command = crate::stdio::resolve_command(&recorded.command, &plugin_root)
@@ -307,8 +308,13 @@ async fn stdio_launchable(
     let local = context
         .local
         .ok_or_else(|| crate::hosting::STDIO_REFUSAL.to_owned())?;
-    let (locations, plugin_root, guard) =
-        installed_stdio_package(context.state, context.blobs, context.workers, server).await?;
+    let (locations, plugin_root, guard) = installed_stdio_package(
+        context.state,
+        context.blobs,
+        context.config.policy.security.allow_stdio_mcp,
+        server,
+    )
+    .await?;
     let plugin_data = local.plugin_data_dir(&locations.name);
     let StdioLocations { recorded, .. } = locations;
     let command = crate::stdio::resolve_command(&recorded.command, &plugin_root)
@@ -341,9 +347,14 @@ async fn mcp_view_reachable(
 ) -> bool {
     match server.transport() {
         McpTransport::StreamableHttp => match server.url.as_deref() {
-            Some(url) => mcp_reachable(url, Some(credential), &server.headers)
-                .await
-                .is_ok(),
+            Some(url) => mcp_reachable(
+                url,
+                Some(credential),
+                &server.headers,
+                context.config.policy.security,
+            )
+            .await
+            .is_ok(),
             None => false,
         },
         McpTransport::Stdio => stdio_launchable(context, server).await.is_ok(),
@@ -709,6 +720,7 @@ pub(super) async fn mcp_add(
             &url,
             arguments.credential.as_deref(),
             &std::collections::BTreeMap::new(),
+            context.config.policy.security,
         )
         .await;
         let mut result = json!({"connected": connection.is_ok()});
@@ -896,6 +908,7 @@ pub(super) async fn mcp_add(
         &url,
         arguments.credential.as_deref(),
         &std::collections::BTreeMap::new(),
+        context.config.policy.security,
     )
     .await;
     let connected = connection.is_ok();
@@ -1183,9 +1196,14 @@ async fn mcp_reader_connection(
         // credential a call would find, or with none, and reduce every failure
         // to a fixed phrase that cannot echo an address, header, or credential.
         McpTransport::StreamableHttp => match server.url.as_deref() {
-            Some(url) => mcp_reachable(url, found.as_deref(), &server.headers)
-                .await
-                .map_err(mcp_http_failure_reason),
+            Some(url) => mcp_reachable(
+                url,
+                found.as_deref(),
+                &server.headers,
+                context.config.policy.security,
+            )
+            .await
+            .map_err(mcp_http_failure_reason),
             None => Err("failed".to_owned()),
         },
         // A stdio server needs no credential to run: the process decides

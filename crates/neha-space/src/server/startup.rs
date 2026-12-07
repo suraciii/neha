@@ -25,7 +25,7 @@ use crate::blobs::Blobs;
 use crate::catalog::{CatalogCache, CatalogStore};
 use crate::commands;
 use crate::computer_link::ComputerLinks;
-use crate::config::{Config, DeploymentMode, Storage};
+use crate::config::{Config, DeploymentMode, DeploymentPolicy, SecurityPolicy, Storage};
 use crate::conversation::drafts::MessageDraft;
 use crate::local::LocalSandboxRoot;
 use crate::model::ModelClient;
@@ -265,6 +265,7 @@ async fn open_services(
     store: &ProjectedStore,
     public_url: Option<&str>,
     shared: Option<&crate::hosting::SharedTransport>,
+    security: SecurityPolicy,
 ) -> Result<(Secrets, Arc<crate::push::Push>, Arc<ModelClient>), ServerError> {
     let record = store.record();
     let secrets = Secrets::load(home, Arc::clone(&record), store.space_scope().to_owned()).await?;
@@ -291,7 +292,7 @@ async fn open_services(
     };
     let model = match shared {
         Some(shared) => shared.model_client(),
-        None => Arc::new(ModelClient::new()?),
+        None => Arc::new(ModelClient::new(security)?),
     };
 
     Ok((secrets, push, model))
@@ -359,6 +360,7 @@ impl SpaceServer {
         space_id: String,
         auth: Arc<dyn super::DelegatedAuth>,
         cluster_node: Option<ClusterNodeHandle>,
+        policy: DeploymentPolicy,
         shared: Arc<crate::hosting::SharedTransport>,
     ) -> Result<Self, ServerError> {
         let authority = public_url.as_deref().and_then(authority_of);
@@ -372,6 +374,7 @@ impl SpaceServer {
             Arc::new(crate::expiry::SystemClock),
             Box::new(crate::presence::SystemClock),
             super::AuthMode::Delegated { space_id, auth },
+            policy,
             cluster_node,
             None,
             None,
@@ -408,6 +411,7 @@ impl SpaceServer {
         space_id: String,
         auth: Arc<dyn super::DelegatedAuth>,
         cluster_node: Option<ClusterNodeHandle>,
+        policy: DeploymentPolicy,
         pool: sqlx::PgPool,
         control_pool: sqlx::PgPool,
         shared: Arc<crate::hosting::SharedTransport>,
@@ -431,6 +435,7 @@ impl SpaceServer {
             Arc::new(crate::expiry::SystemClock),
             Box::new(crate::presence::SystemClock),
             super::AuthMode::Delegated { space_id, auth },
+            policy,
             cluster_node,
             Some(crate::postgres::Database::Postgres(pools)),
             Some(space),
@@ -487,10 +492,11 @@ impl SpaceServer {
             neha_computer::local::DEFAULT_TIMEOUT,
             None,
             None,
-            proxy,
+            proxy.clone(),
             clock,
             Box::new(crate::presence::SystemClock),
             super::AuthMode::Local,
+            Self::local_test_policy(proxy.deployment()),
             None,
             Some(crate::postgres::Database::Postgres(pools)),
             Some(space_id),
@@ -498,6 +504,13 @@ impl SpaceServer {
             None,
         )
         .await
+    }
+
+    /// The single-Space policy a test-only PostgreSQL open runs under.
+    #[cfg(all(feature = "postgres", feature = "test-support"))]
+    fn local_test_policy(deployment: DeploymentMode) -> DeploymentPolicy {
+        DeploymentPolicy::resolve(deployment, false, None, false, Some(1))
+            .expect("a single-origin policy needs no domain")
     }
 
     /// Recovers Runs interrupted before this start.
@@ -517,6 +530,13 @@ impl SpaceServer {
         presence_clock: Box<dyn crate::presence::Clock>,
         auth_mode: super::AuthMode,
     ) -> Result<Self, ServerError> {
+        let policy = DeploymentPolicy::resolve(
+            proxy.deployment(),
+            auth_mode.is_delegated(),
+            public_url.as_deref().and_then(authority_of).as_deref(),
+            worker_config.is_some(),
+            None,
+        )?;
         Self::open_with_ui_workers_with_clock_and_cluster(
             home,
             ui,
@@ -527,6 +547,7 @@ impl SpaceServer {
             clock,
             presence_clock,
             auth_mode,
+            policy,
             None,
             None,
             None,
@@ -547,6 +568,7 @@ impl SpaceServer {
         clock: Arc<dyn crate::expiry::Clock>,
         presence_clock: Box<dyn crate::presence::Clock>,
         auth_mode: super::AuthMode,
+        policy: DeploymentPolicy,
         _cluster_node: Option<ClusterNodeHandle>,
         _database_override: DatabaseSelection,
         _space_id_override: Option<Id>,
@@ -573,6 +595,15 @@ impl SpaceServer {
         // touched: a second server that replayed a stale projection would undo
         // changes the first one appends, and it must not clear the running
         // Space's scratch or rename its database while it is refused.
+        if !policy.security.allow_process_master_key
+            && std::env::var_os("NEHA_MASTER_KEY").is_some()
+        {
+            return Err(ServerError::Config(crate::config::ConfigError::Invalid(
+                "a deployment that hosts more than one Space keeps one master key per Space and \
+                 refuses the shared NEHA_MASTER_KEY"
+                    .to_owned(),
+            )));
+        }
         let home_lock = Arc::new(HomeLock::acquire(&home)?);
         home.prepare_after_lock(worker_config.is_some())?;
         let worker_backed = worker_config.is_some();
@@ -584,7 +615,7 @@ impl SpaceServer {
             .and_then(|url| url.host_str().map(str::to_owned))
             .unwrap_or_else(|| browser_host(home.root()));
         let config = Config::load_with_storage(&home, storage_override)?;
-        let space_config = std::sync::Arc::new(config.runtime());
+        let space_config = std::sync::Arc::new(config.runtime(policy.clone()));
         let storage = config.storage.clone();
         #[cfg(feature = "postgres")]
         let database = if let Some(database) = _database_override {
@@ -615,7 +646,7 @@ impl SpaceServer {
                 catalog_cache,
                 shared.catalog_http(),
             ),
-            None => CatalogStore::with_cache(&config.catalog, catalog_cache),
+            None => CatalogStore::with_cache(&config.catalog, catalog_cache, policy.security),
         });
         let local = (!worker_backed && !deployment_mode.is_cluster())
             .then(|| LocalSandboxRoot::from_home(&home));
@@ -748,8 +779,14 @@ impl SpaceServer {
             auth_mode.space_id(),
         )
         .await?;
-        let (secrets, push, model) =
-            open_services(&home, &store, public_url.as_deref(), shared.as_deref()).await?;
+        let (secrets, push, model) = open_services(
+            &home,
+            &store,
+            public_url.as_deref(),
+            shared.as_deref(),
+            policy.security,
+        )
+        .await?;
         let (events, _) = broadcast::channel(256);
         let (revocations, _) = broadcast::channel(64);
         let fanout = Arc::new(crate::server::FanoutRouter::default());

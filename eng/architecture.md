@@ -4,57 +4,69 @@ This page states the shape of Neha: what runs where, how the parts talk, and whe
 
 ## Forms and processes
 
-Neha is one Rust codebase that runs in several forms. The Space is the server: it holds the Record and is its only writer. Everything else is a client of the Space or an executor for a Bot.
+Neha is one Rust codebase that runs in several forms. A Deployment has one Control Plane and one or more Space runtimes. The Control Plane owns identity and the Space directory; each Space is the only writer of its Record.
 
-| Form | Processes | How it reaches the Space |
+| Form | Processes | How it reaches the Deployment |
 | --- | --- | --- |
-| Server, `neha serve` | The Space | Listens on loopback, or on a private address its Operator binds behind a TLS proxy |
-| Desktop app | An Electron shell, a `neha serve` child for a Local Space, and a `neha computer` child for a Local Computer | The window loads the Local Space or a Hosted Space; closing the window hides the app, and a Local Space keeps running unless the User set the app to exit |
-| Web | None | Any browser; the Space serves the complete client |
+| Server, `neha serve` | One Control Plane and one or more Space runtimes | Listens on loopback, or on an origin its Operator binds behind a TLS proxy |
+| Desktop app | An Electron shell, a `neha serve` child for a Local Deployment, and a `neha computer` child for a Local Computer | The window loads the Local Space or a Hosted Space; closing the window hides the app, and the Deployment keeps running unless the User set the app to exit |
+| Web | None | Any browser; the Control Plane or Space serves the client |
 | Android app | A Capacitor shell | Connects to a Space; the same UI runs in the system WebView |
-| CLI, `neha <command>` | A client | The command surface |
+| CLI, `neha <command>` | A client | Account operations reach the Control Plane; Space work uses the command surface |
 | Local Computer | `neha computer`, a resident process on a machine a User controls | An outbound connection it initiates |
 | Worker | One process per Hosted Computer in a Docker container (Standalone) or Kubernetes Pod (Cluster) | An outbound Computer channel it initiates |
-| Hosted Space | The Space on a server (Standalone) or across a Kubernetes cluster (Cluster), run by its Operator | Direct proxy (Standalone) or Space-aware Gateway (Cluster) |
-| Gateway | A stateless HTTP and WebSocket routing proxy in a Cluster deployment (`neha-gateway`) | Routes root traffic to stateless host handlers and Space traffic to each Space's owner Pod |
-| Supervisor | An internal control process for Docker (Standalone) or Kubernetes via `kube-rs` (Cluster) | Internal HTTP from the Space; never public |
+| Hosted Deployment | A Control Plane and its Space runtimes on a server (Standalone) or Kubernetes cluster (Cluster) | Direct proxy (Standalone) or Deployment-aware Gateway (Cluster) |
+| Gateway | A stateless HTTP and WebSocket routing proxy in a Cluster deployment (`neha-gateway`) | Routes Control Plane traffic to stateless host handlers and Space traffic to each Space's owner Pod |
+| Supervisor | An internal control process for Docker (Standalone) or Kubernetes via `kube-rs` (Cluster) | Internal HTTP from a Space; never public |
 
-A Space runs in one of three deployment topologies: **Local** (personal computer), **Standalone** (single host, native or Docker Compose), or **Cluster** (multi-node Kubernetes high availability). Storage, database, locking, and worker backends compose orthogonally within each topology's safety bounds.
+A Deployment runs in one of three topologies: **Local** (personal computer), **Standalone** (single host, native or Docker Compose), or **Cluster** (multi-node Kubernetes high availability). Every topology has one Control Plane and one or more Spaces.
 
-| Topology | Database | File and package store | Master key | Single-writer ownership | Worker runtime |
+Two address modes compose with those topologies. `SingleOrigin` serves the Control Plane's `/api/host/*` and the default Space from one origin; it covers Local and Hosted single-Space Deployments. `Subdomain` serves the Control Plane at the root domain and each Space at `<address>.<domain>`; it covers Hosted multi-Space Deployments.
+
+SingleOrigin uses one Host Session cookie for the Control Plane and the default Space. Subdomain keeps a root Host Session cookie and gives each Space its own credential through `/__auth`. Local is the only Deployment that uses usernames; every Hosted Deployment uses email and otherwise shares business and security rules.
+
+| Topology | Control Plane database | Space database and store | Keys | Single-writer ownership | Worker runtime |
 | --- | --- | --- | --- | --- | --- |
-| Local | SQLite | Local directory (default) or S3 | `NEHA_MASTER_KEY` or `secrets/master.key` | Local file lock | Process-local (`bubblewrap`) |
-| Standalone | SQLite (default) or PostgreSQL | Local directory or S3 | `NEHA_MASTER_KEY`, `secrets/master.key`, or KEK envelope | Local file lock (SQLite) or PostgreSQL lease (PostgreSQL) | Process-local (`bubblewrap`) or Docker Supervisor ([Container deployment](container-deployment.md)) |
-| Cluster | PostgreSQL (mandatory) | S3 (mandatory) | KEK envelope (mandatory) | PostgreSQL lease with fencing | Kubernetes Supervisor (`kube-rs`) |
+| Local | SQLite under `$NEHA_HOME/host/` | One SQLite database under each `$NEHA_HOME/spaces/<space_id>/`; local directory or S3 for bytes | One master key per Space | Space file lock; one process serves the Control Plane | Process-local (`bubblewrap`) |
+| Standalone | SQLite under the Deployment root, or PostgreSQL | One database per Space; local directory or S3 for bytes | One master key per Space, optionally KEK-sealed | Each Space's file lock or PostgreSQL lease | Process-local (`bubblewrap`) or Docker Supervisor ([Container deployment](container-deployment.md)) |
+| Cluster | PostgreSQL (mandatory) | PostgreSQL and S3 (mandatory) | One master key per Space, KEK-sealed | PostgreSQL Space leases with fencing | Kubernetes Supervisor (`kube-rs`) |
 
-[Space](../specs/space/product.md) states deployment behavior, [Space design](../specs/space/design.md) states storage, leasing, and Cluster routing contracts, and [Computer design](../specs/computer/design.md) states Worker lifecycle and isolation contracts. Unimplemented Cluster and PostgreSQL pieces are tracked in each specification's `Gaps` section.
+[Space](../specs/space/product.md) states deployment behavior, [Space design](../specs/space/design.md) states storage, leasing, and Cluster routing contracts, and [Computer design](../specs/computer/design.md) states Worker lifecycle and isolation contracts.
 
 ```text
-   CLI, Web, desktop window, Android
-                  │  one WebSocket each, files over HTTP
-                  ▼
-    ┌──────────────────────────────────────────┐      Model providers
-    │ Space: command surface, record, plugins, │ ──►  one adapter per protocol
-    │ approval gate, MCP client, SQLite / PG   │ ──►  MCP servers: tools
-    └──────────────────────────────────────────┘
-         │                     ▲
-         │ bytes of Files      │ outbound HTTPS,
-         ▼                     │ one WebSocket per screen
-    local directory or         a Local Computer, or a Worker
-    one S3 bucket prefix       (Docker container or Kubernetes Pod)
+                 CLI, Web, desktop window, Android
+                                │
+                 ┌──────────────┴───────────────┐
+                 │ Edge router                  │
+                 │ SingleOrigin or Subdomain    │
+                 └──────┬───────────────┬───────┘
+                        │               │
+            Account and directory     Space work
+                        │               │
+                 ┌──────▼───────┐  ┌────▼──────────────────┐
+                 │ Control Plane│◄─┤ One or more Spaces    │
+                 │ Accounts,    │  │ Record, Bots, Files,  │──► Model providers
+                 │ Host Session │  │ Vault, approval gate, │──► MCP servers
+                 │ credentials, │  │ MCP client            │
+                 │ invitations, │  └───┬──────────────┬────┘
+                 │ directory    │      │ File bytes   │ Computer channels
+                 └──────────────┘      ▼              ▲
+                        authority   File store   Local Computer or Worker
 ```
 
-In the Cluster topology, one `neha` binary runs behind a TLS Ingress with role selection specified in [Space design](../specs/space/design.md#cluster-routing). Small and medium clusters run three Deployments (`neha-gateway`, `neha-space`, and `neha-supervisor-k8s`), where `neha-space` runs with `--role all` and also serves stateless root-domain requests; large clusters may split stateless root handling into a separate `neha-host` Deployment running `--role host`.
+In the Cluster topology, one `neha` binary runs behind a TLS Ingress with role selection specified in [Space design](../specs/space/design.md#cluster-routing). Small and medium clusters run `neha-gateway`, `neha-space`, and `neha-supervisor-k8s`, where `neha-space` runs with `--role all` and also serves stateless Control Plane requests. Large clusters may split that handling into a separate `neha-host` Deployment running `--role host`.
 
 ```text
-Internet (HTTPS / WSS, <domain> and *.<domain>)
+Internet (HTTPS / WSS, one origin or <domain> and *.<domain>)
    │
 Ingress (TLS termination)
    │
 ┌──▼─────────────── Namespace: neha-system ──────────────────────────┐
 │  neha-gateway (N stateless replicas; streams HTTP and WebSockets)  │
-│    ├── root domain ────────► neha-host (or neha-space --role all)  │
-│    └── <address>.<domain> ─► owner neha-space Pod (Virtual Actor)  │
+│    ├── SingleOrigin /api/host/* ─► neha-host (or Space --role all) │
+│    ├── SingleOrigin other paths ──► default Space's owner Pod      │
+│    ├── Subdomain root ───────────► neha-host (or Space --role all) │
+│    └── <address>.<domain> ───────► owner neha-space Pod            │
 │                                     │ internal HTTP + epoch        │
 │                                     ▼                              │
 │                              neha-supervisor-k8s (kube-rs, RBAC)   │
@@ -68,15 +80,15 @@ HA PostgreSQL + S3 + KMS      Namespace: neha-workers
 
 The built-in Bot loop runs inside the Space and acts as a Bot through the command surface; a Worker reaches it over the same Computer channel as a Local Computer. [Bot](../specs/bot/design.md) states where work runs.
 
-A Local Space signs its first User in through a secret that the desktop shell creates for one launch and hands to the `neha serve` child over a pipe. A Hosted Space prints an Invitation for its first User. [Identity](../specs/identity/product.md) covers both.
+A single-Space Deployment uses a one-step setup that creates its first Account and default Space together. A multi-Space Deployment uses an Operator token to create its first Operator Account. [Identity](../specs/identity/product.md) states both flows.
 
 ## Four planes
 
-Neha's clients, its Computers, Model providers, and MCP servers talk to the Space on four planes that never share a connection.
+Neha's clients, its Computers, Model providers, and MCP servers use four planes that never share a connection. Account operations use the Control Plane's HTTP surface; Space operations use the Space's command surface.
 
 ### Command surface
 
-The command surface carries typed commands and events between the Space and each client, GUI, CLI, or Bot, over one WebSocket; files travel over HTTP. [Space](../specs/space/design.md#the-command-surface) states the Laws, including versioning and capability negotiation.
+The command surface carries typed commands and events between a Space and each GUI, CLI, or Bot, over one WebSocket; files travel over HTTP. It owns Space work, including role changes and ownership transfers. [Space](../specs/space/design.md#the-command-surface) states the Laws, including versioning and capability negotiation.
 
 The Rust types are the single source of the client's wire types. [`crates/neha-wire`](../crates/neha-wire/src/main.rs) writes them into [`ui/src/generated`](../ui/src/generated), [`ui/src/shared/api/wire/wire.ts`](../ui/src/shared/api/wire/wire.ts) re-exports them under the names the client reads, and `just wire-types` in `just ci` fails when the committed files drift. A wire change starts in Rust; the generated files are not edited by hand.
 
@@ -90,15 +102,19 @@ The built-in loop's Model calls leave from the Space, never from a Computer. One
 
 ### Tool access
 
-Calls to an MCP server leave from the Space too, with a credential from the Vault that never reaches a Computer or a Bot. A `stdio` server runs in its own process on the Space's machine, inside bubblewrap on Linux; a Windows Space runs one only when its Operator allows an unsandboxed server. [Plugin](../specs/plugin/design.md) states the Laws.
+Calls to an MCP server leave from the Space too, with a credential from the Vault that never reaches a Computer or a Bot. The resolved Deployment policy decides whether `stdio` and private endpoints are allowed. [Plugin](../specs/plugin/design.md) states the Laws.
 
 ## Record and storage
 
-Each Space keeps its Record in one database behind a storage seam: SQLite by default for Local and Standalone, or PostgreSQL (optional for Standalone, mandatory for Cluster). The Record is an append-only log plus projections. File bytes and installed Plugin packages live in the File store the Operator configures: a local directory or one prefix of an S3-compatible bucket.
+Each Space keeps its Record in one database behind a storage seam: SQLite by default for Local and Standalone, or PostgreSQL (optional for Standalone, mandatory for Cluster). The Record is an append-only log plus projections. The Control Plane keeps every Account, Host Session, credential, and invitation in its own database.
 
-Durable auxiliary state (Web Push subscriptions, sealed Provider/MCP/VAPID secrets, and Worker tokens) lives in the database so Cluster Space Pods hold zero persistent local volumes. Each Hosted Computer keeps one Workspace root, either under `workspaces/<computer-id>` in Local and Standalone deployments or on a dedicated Per-Worker PVC in Cluster deployments. Several Bots may share one Hosted Computer, each in its own `<bot-id>` directory.
+Local and SQLite Standalone Deployments keep Control Plane state under `$NEHA_HOME/host/` and each Space under `$NEHA_HOME/spaces/<space_id>/`. Each Space has one master key, no Deployment-wide key exists, and `NEHA_MASTER_KEY` is not read. A flat single-Space home is refused at start, and the desktop shell archives its old alpha data instead.
 
-Stateless Cluster Host replicas keep sign-in budgets, email codes, and Space handoffs in PostgreSQL. Passkey, Authenticator, and OAuth bind ceremonies belong to one Space Owner and may end when that Owner migrates.
+File bytes and installed Plugin packages live in the File store the Operator configures: a local directory or one prefix of an S3-compatible bucket.
+
+Durable auxiliary state (Web Push subscriptions, sealed Provider/MCP/VAPID secrets, and Worker tokens) lives in the database so Cluster Space Pods hold zero persistent local volumes. Each Hosted Computer keeps one Workspace root inside its Space home, either under `workspaces/<computer-id>` in Local and Standalone deployments or on a dedicated Per-Worker PVC in Cluster deployments. Several Bots may share one Hosted Computer, each in its own `<bot-id>` directory.
+
+Stateless Cluster Control Plane replicas keep sign-in budgets, email codes, WebAuthn challenges, Authenticator challenges, and Space handoffs in PostgreSQL. Replica failover therefore does not interrupt an account ceremony. A Space's OAuth bind nonce belongs to one Space Owner and may remain process-local, as [Identity](../specs/identity/design.md#cluster-deployments) states.
 
 [Space](../specs/space/design.md#storage) states storage, secret sealing, leasing, and snapshot invariants. [Computer](../specs/computer/design.md#the-workspace) states Workspace boundaries and [Container deployment](container-deployment.md) states the Standalone Docker mount layout.
 
@@ -157,17 +173,17 @@ Shared dependency versions are declared once in the root `[workspace.dependencie
 
 ## Container and Cluster deployment
 
-A Standalone Hosted Space can run in Docker containers on one host. The Space container keeps no bwrap and no Docker socket; a Docker Supervisor creates one Worker per Hosted Computer, and each connects out over the Computer channel. [Container deployment](container-deployment.md) states the Standalone Docker topology, trust boundaries, storage, and lifecycle.
+A Standalone Hosted Deployment can run in Docker containers on one host. A Space container keeps no bwrap and no Docker socket; a Docker Supervisor creates one Worker per Hosted Computer, and each connects out over the Computer channel. [Container deployment](container-deployment.md) states the Standalone Docker topology, trust boundaries, storage, and lifecycle.
 
-A Cluster Hosted Space runs across a Kubernetes cluster as partitioned single-writer Virtual Actors behind `neha-gateway`, backed by PostgreSQL, S3, a deployment KEK, and a `kube-rs` Supervisor managing Workers in an isolated namespace. [Space](../specs/space/design.md#cluster-routing) and [Computer](../specs/computer/design.md#lifecycle) state the Cluster contracts. A Local Space and a Local Computer stay outside both containerized shapes.
+A Cluster Hosted Deployment runs its Control Plane and partitioned single-writer Space Virtual Actors behind `neha-gateway`, backed by PostgreSQL, S3, a deployment KEK, and a `kube-rs` Supervisor managing Workers in an isolated namespace. [Space](../specs/space/design.md#cluster-routing) and [Computer](../specs/computer/design.md#lifecycle) state the Cluster contracts. A Local Deployment and a Local Computer stay outside both containerized shapes.
 
 ## Cross-cutting conventions
 
 - Every long-lived connection carries an application-level heartbeat, because proxies drop idle connections.
 - Diagnostics do not leave the Space's machine by default; they are JSON events on stderr whose catalog and privacy rules live in [diagnostics](diagnostics.md).
-- Each individual Space is sized for one authoritative process serving hundreds of Users and Bots; Cluster deployments scale horizontally by sharding Spaces across Pods and scheduling Workers across nodes.
+- Each individual Space is sized for one authoritative process; Cluster deployments scale horizontally by sharding Spaces across Pods, scaling stateless Control Plane replicas, and scheduling Workers across nodes.
 - Standalone upgrades run versioned in-place migrations and promise an upgrade from the previous release only; Cluster upgrades run expand-and-contract pre-upgrade migrations with rolling Pods and adjacent-version Worker compatibility.
-- A Standalone backup copies the Space home, Workspace roots included, and File store objects from a consistent database snapshot; a Cluster backup uses native PostgreSQL and S3 snapshots alongside the deployment key-encryption key.
+- A Standalone backup copies the Control Plane state, every Space home, Workspace roots, and File store objects from a consistent database snapshot; a Cluster backup uses native PostgreSQL and S3 snapshots alongside the deployment key-encryption key.
 
 ## Where a rule lives
 
