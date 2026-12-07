@@ -368,7 +368,7 @@ Each line has the Run identifier, status, origin, UTC start time, duration, exte
 <run>  <status>  <origin>  <started>  <duration>  <N> calls  <tokens> tokens
 ```
 
-`origin` is `user`, `standing_work`, `board_task`, `subagent`, or `subagent_delivery`. A Run without elapsed time omits the duration.
+`origin` is `user`, `automation`, `board_task`, `subagent`, or `subagent_delivery`. A Run without elapsed time omits the duration.
 
 A non-empty error follows the line as ` — <summary>`. Line breaks and control characters in the summary print escaped. An empty list prints `No runs.`.
 
@@ -671,14 +671,14 @@ At a terminal, `neha chat send` prints a waiting Question and says that a new `n
 
 | Command | What it does |
 | --- | --- |
-| `neha standing-work list [--bot <id>]` | Lists the Automations the caller can read; `--bot` narrows it to one Bot |
-| `neha standing-work show <id>` | Prints one Automation and its recent 20 Firings, with `started`, `skipped`, or `checked` outcomes |
-| `neha standing-work pause <id>` | Pauses one Automation |
-| `neha standing-work resume <id>` | Resumes one Automation |
-| `neha standing-work run <id>` | Records one Firing now in the source Chat or Group, with the request time as its original due time |
-| `neha standing-work delete <id>` | Deletes one Automation |
+| `neha automation list [--bot <id>]` | Lists the Automations the caller can read; `--bot` narrows it to one Bot |
+| `neha automation show <id>` | Prints one Automation and its recent 20 Firings, with `started`, `skipped`, or `checked` outcomes |
+| `neha automation pause <id>` | Pauses one Automation |
+| `neha automation resume <id>` | Resumes one Automation |
+| `neha automation run <id>` | Records one Firing now in the source Chat or Group, with the request time as its original due time |
+| `neha automation delete <id>` | Deletes one Automation |
 
-`neha standing-work run` on a Watcher performs one check. No change records `checked`; a change records `started` and begins the Bot's work.
+`neha automation run` on a Watcher performs one check. No change records `checked`; a change records `started` and begins the Bot's work.
 
 Only the creator and the Bot's owner MAY pause, resume, run, or delete an Automation. No command creates or directly edits one; the User asks the Bot in a Chat or Group.
 

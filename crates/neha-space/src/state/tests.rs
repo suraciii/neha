@@ -55,6 +55,7 @@ mod vault;
 
 mod runs;
 
+mod automation;
 mod computers;
 mod files;
 mod groups;
@@ -63,7 +64,6 @@ mod overlay;
 mod pages;
 mod plugins;
 mod settings;
-mod standing;
 mod wakeup;
 
 fn event(kind: EventKind, author: Author, data: serde_json::Value, seq: i64) -> Event {

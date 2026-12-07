@@ -96,7 +96,7 @@ pub(crate) struct RunLog<'a> {
     /// The queue whose per-Bot gate serializes this run's appends with a stop,
     /// a start, and the run's own end.
     pub(crate) runs: &'a RunQueue,
-    /// The live Computer channels used by Standing Work admission.
+    /// The live Computer channels used by Automation admission.
     pub(crate) links: &'a crate::computer_link::ComputerLinks,
     /// Where a picture an action made is stored for the record to name.
     pub(crate) blobs: &'a Blobs,
@@ -106,8 +106,8 @@ pub(crate) struct RunLog<'a> {
     pub(crate) approvals: &'a tokio::sync::Mutex<()>,
     /// The clock and limit used when this run asks an unattended request.
     pub(crate) expiry: Expiry,
-    /// Standing Work limits and serialized firing decisions.
-    pub(crate) standing: &'a crate::standing::StandingControl,
+    /// Automation limits and serialized firing decisions.
+    pub(crate) automation: &'a crate::automation::AutomationControl,
     pub(crate) bot: Id,
     pub(crate) acting: Id,
     pub(crate) run: Id,
@@ -172,7 +172,7 @@ impl RunLog<'_> {
             run.actions.len(),
             run.budget_deadline,
             run.started_at,
-            self.standing.limits,
+            self.automation.limits,
             self.expiry.clock().now(),
         )
     }
@@ -373,7 +373,7 @@ impl RunLog<'_> {
                 file: None,
             },
             Id::new(),
-            self.standing.limits.max_thread_handoffs,
+            self.automation.limits.max_thread_handoffs,
         )
         .await
         .map(|outcome| outcome.result)
@@ -828,9 +828,9 @@ pub(crate) fn exceeded_budget(
     now: neha::time::Timestamp,
 ) -> Option<BudgetExceeded> {
     let (action_limit, wall_clock) = match origin {
-        neha::record::RunOrigin::StandingWork => (
-            limits.run_max_actions.min(limits.standing_work_max_actions),
-            limits.run_wall_clock.min(limits.standing_work_wall_clock),
+        neha::record::RunOrigin::Automation => (
+            limits.run_max_actions.min(limits.automation_max_actions),
+            limits.run_wall_clock.min(limits.automation_wall_clock),
         ),
         neha::record::RunOrigin::Subagent => (
             limits.run_max_actions.min(limits.subagent_max_actions),
@@ -1066,8 +1066,8 @@ impl Recorder for RunRecorder<'_> {
                 neha_loop::Dispatched::default(),
             ));
         }
-        // Standing Work is a record operation authorized at its entry point.
-        if neha_loop::tools::is_standing_work(&call.tool) {
+        // Automation is a record operation authorized at its entry point.
+        if neha_loop::tools::is_automation(&call.tool) {
             return Ok(neha_loop::Authorization::Allow(
                 neha_loop::Dispatched::default(),
             ));
@@ -2322,14 +2322,14 @@ impl RunRecorder<'_> {
             settles_command: false,
             allow_silent: true,
             origin: neha::record::RunOrigin::Subagent,
-            standing_work: None,
+            automation: None,
             quiet: false,
-            standing_command: None,
-            standing_interval: None,
-            standing_generation: None,
-            standing_scheduled_at: None,
-            standing_manual: false,
-            standing_instruction: None,
+            automation_command: None,
+            automation_interval: None,
+            automation_generation: None,
+            automation_scheduled_at: None,
+            automation_manual: false,
+            automation_instruction: None,
             session_time_zone,
             subagent: Some(subagent),
             subagent_title: Some(title.to_owned()),
@@ -2447,14 +2447,14 @@ impl RunRecorder<'_> {
             settles_command: false,
             allow_silent: true,
             origin: neha::record::RunOrigin::Subagent,
-            standing_work: None,
+            automation: None,
             quiet: false,
-            standing_command: None,
-            standing_interval: None,
-            standing_generation: None,
-            standing_scheduled_at: None,
-            standing_manual: false,
-            standing_instruction: None,
+            automation_command: None,
+            automation_interval: None,
+            automation_generation: None,
+            automation_scheduled_at: None,
+            automation_manual: false,
+            automation_instruction: None,
             session_time_zone,
             subagent: Some(subagent),
             subagent_title: Some(title),
@@ -3022,16 +3022,16 @@ mod tests {
     }
 
     #[test]
-    fn standing_work_uses_the_stricter_action_limit() {
-        for (run_limit, standing_limit) in [(2, 3), (3, 2)] {
+    fn automation_uses_the_stricter_action_limit() {
+        for (run_limit, automation_limit) in [(2, 3), (3, 2)] {
             let limits = LimitsConfig {
                 run_max_actions: run_limit,
-                standing_work_max_actions: standing_limit,
+                automation_max_actions: automation_limit,
                 ..LimitsConfig::default()
             };
             assert!(
                 exceeded_budget(
-                    RunOrigin::StandingWork,
+                    RunOrigin::Automation,
                     1,
                     None,
                     None,
@@ -3042,7 +3042,7 @@ mod tests {
             );
             assert_eq!(
                 exceeded_budget(
-                    RunOrigin::StandingWork,
+                    RunOrigin::Automation,
                     2,
                     None,
                     None,

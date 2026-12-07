@@ -50,16 +50,16 @@ where
     if present(state.run(&data.run))? {
         return Err("a run is queued once".to_owned());
     }
-    if data.origin == neha::record::RunOrigin::StandingWork {
-        let transfers_check_slot = data.standing_work.is_some_and(|work| {
+    if data.origin == neha::record::RunOrigin::Automation {
+        let transfers_check_slot = data.automation.is_some_and(|work| {
             state.runs().any(|run| {
                 run.quiet
-                    && run.standing_work == Some(work)
-                    && run.standing_scheduled_at == data.standing_scheduled_at
+                    && run.automation == Some(work)
+                    && run.automation_scheduled_at == data.automation_scheduled_at
             })
         });
         if !transfers_check_slot {
-            state.push_standing_admission((data.run, event.at));
+            state.push_automation_admission((data.run, event.at));
         }
     }
     state.insert_run(
@@ -73,14 +73,14 @@ where
             settles_command: data.settles_command,
             allow_silent: data.allow_silent,
             origin: data.origin,
-            standing_work: data.standing_work,
+            automation: data.automation,
             quiet: data.quiet,
-            standing_command: data.standing_command,
-            standing_interval: data.standing_interval,
-            standing_generation: data.standing_generation,
-            standing_scheduled_at: data.standing_scheduled_at,
-            standing_manual: data.standing_manual,
-            standing_instruction: data.standing_instruction,
+            automation_command: data.automation_command,
+            automation_interval: data.automation_interval,
+            automation_generation: data.automation_generation,
+            automation_scheduled_at: data.automation_scheduled_at,
+            automation_manual: data.automation_manual,
+            automation_instruction: data.automation_instruction,
             session_time_zone: data.session_time_zone,
             message: data.message,
             subagent: data.subagent,
@@ -144,14 +144,14 @@ where
                 settles_command: true,
                 allow_silent: false,
                 origin: neha::record::RunOrigin::User,
-                standing_work: None,
+                automation: None,
                 quiet: false,
-                standing_command: None,
-                standing_interval: None,
-                standing_generation: None,
-                standing_scheduled_at: None,
-                standing_manual: false,
-                standing_instruction: None,
+                automation_command: None,
+                automation_interval: None,
+                automation_generation: None,
+                automation_scheduled_at: None,
+                automation_manual: false,
+                automation_instruction: None,
                 session_time_zone: None,
                 message: data.message,
                 subagent: data.subagent,
@@ -296,7 +296,7 @@ where
         state.remove_screenshot_generation(&action);
     }
     state.remove_resume_note(&data.run);
-    standing::apply_run_finished(state, data.run, data.status, error.as_deref())?;
+    automation::apply_run_finished(state, data.run, data.status, error.as_deref())?;
     super::board::apply_run_finished(state, data.run, data.status);
     state.remove_handoff_run(&data.run);
     state.remove_handoff_since(&data.run);

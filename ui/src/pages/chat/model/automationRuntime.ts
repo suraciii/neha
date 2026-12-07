@@ -1,69 +1,69 @@
-// The Standing Work runtime: the reads, writes, and live events behind one
-// Bot's Standing Work tab. The Space owns the record; this module owns the open
+// The Automation runtime: the reads, writes, and live events behind one
+// Bot's Automation tab. The Space owns the record; this module owns the open
 // panel's rows, history, and the generations that keep a stale answer out.
 
 import type { StoreSetter } from "solid-js";
-import type { Commands, RecordEvent, StandingWorkFireView, StandingWorkView } from "@/shared/api";
+import type { AutomationFireView, AutomationView, Commands, RecordEvent } from "@/shared/api";
 import {
-  applyStandingWorkEvent,
-  emptyStandingWork,
+  type AutomationState,
+  applyAutomationEvent,
+  automationFailure,
+  emptyAutomation,
   firingFromEvent,
-  isStandingWorkEvent,
-  type StandingWorkState,
-  standingFailure,
-} from "./standing";
+  isAutomationEvent,
+} from "./automation";
 import type { ChatState } from "./store";
 
-interface StandingWorkDeps {
+interface AutomationDeps {
   commands: Commands;
   chatState: ChatState;
   setChatState: StoreSetter<ChatState>;
   pageBotId: () => string | null;
 }
 
-export function createStandingWorkRuntime({
+export function createAutomationRuntime({
   commands,
   chatState,
   setChatState,
   pageBotId,
-}: StandingWorkDeps) {
-  // Standing Work reads follow the same rule as memory: a later read wins, and
+}: AutomationDeps) {
+  // Automation reads follow the same rule as memory: a later read wins, and
   // an event that lands while one is in flight asks for one more authoritative
   // answer so `next_due` never comes from a stale snapshot. The generation
-  // belongs to the Standing Work surface now that Bot page reads live in
+  // belongs to the Automation surface now that Bot page reads live in
   // createBotPage.
   let reads = 0;
   let pageGen = 0;
   let stale = false;
   const historyReads: Record<string, number> = {};
 
-  function patch(patch: Partial<StandingWorkState>) {
+  function patch(patch: Partial<AutomationState>) {
     setChatState((draft) => {
-      Object.assign(draft.standing, patch);
+      Object.assign(draft.automation, patch);
     });
   }
 
-  // Reads the Standing Work the caller may manage for one Bot. The tab asks for
+  // Reads the Automations the caller may manage for one Bot. The tab asks for
   // this only when it opens; an event asks again so the row and its next due
   // instant follow the record without polling.
   async function load(bot: string, force = false): Promise<void> {
-    if (!commands.supportsStandingWork()) {
+    if (!commands.supportsAutomation()) {
       patch({ supported: false, loaded: true, loading: false, rows: [], botId: bot });
       return;
     }
-    if (!force && chatState.standing.loaded && chatState.standing.botId === bot) return;
+    if (!force && chatState.automation.loaded && chatState.automation.botId === bot) return;
     const read = ++reads;
     stale = false;
     patch({ supported: true, botId: bot, loading: true, error: null });
     try {
       const [rows, space] = await Promise.all([
-        commands.command<StandingWorkView[]>("standing_work_list", { bot }),
-        commands.command<{ standing_work_paused: boolean }>("space_settings"),
+        commands.command<AutomationView[]>("automation_list", { bot }),
+        commands.command<{ automation_paused: boolean }>("space_settings"),
       ]);
       if (read !== reads || pageBotId() !== bot) return;
       patch({
         rows,
-        spacePaused: space.standing_work_paused,
+        spacePaused: space.automation_paused,
         loaded: true,
         loading: false,
       });
@@ -71,56 +71,56 @@ export function createStandingWorkRuntime({
       if (stale) void load(bot, true);
     } catch (reason) {
       if (read !== reads || pageBotId() !== bot) return;
-      patch({ loading: false, loaded: false, error: standingFailure(reason) });
+      patch({ loading: false, loaded: false, error: automationFailure(reason) });
     }
   }
 
-  // One Standing Work's recent 20 Firings, newest first. A later read wins; a
+  // One Automation's recent 20 Firings, newest first. A later read wins; a
   // failed refresh keeps the history already on screen and shows its error.
   async function loadHistory(work: string, force = false): Promise<void> {
-    if (!force && chatState.standing.history[work] !== undefined) return;
+    if (!force && chatState.automation.history[work] !== undefined) return;
     const read = (historyReads[work] ?? 0) + 1;
     historyReads[work] = read;
     const gen = pageGen;
     patch({
-      historyLoading: { ...chatState.standing.historyLoading, [work]: true },
-      historyErrors: { ...chatState.standing.historyErrors, [work]: null },
+      historyLoading: { ...chatState.automation.historyLoading, [work]: true },
+      historyErrors: { ...chatState.automation.historyErrors, [work]: null },
     });
     try {
-      const history = await commands.command<StandingWorkFireView[]>("standing_work_history", {
+      const history = await commands.command<AutomationFireView[]>("automation_history", {
         work,
         limit: 20,
       });
       if (read !== historyReads[work] || gen !== pageGen) return;
       patch({
-        history: { ...chatState.standing.history, [work]: history },
-        historyLoading: { ...chatState.standing.historyLoading, [work]: false },
+        history: { ...chatState.automation.history, [work]: history },
+        historyLoading: { ...chatState.automation.historyLoading, [work]: false },
       });
     } catch (reason) {
       if (read !== historyReads[work] || gen !== pageGen) return;
       patch({
-        historyLoading: { ...chatState.standing.historyLoading, [work]: false },
-        historyErrors: { ...chatState.standing.historyErrors, [work]: standingFailure(reason) },
+        historyLoading: { ...chatState.automation.historyLoading, [work]: false },
+        historyErrors: { ...chatState.automation.historyErrors, [work]: automationFailure(reason) },
       });
     }
   }
 
   async function setPaused(work: string, paused: boolean): Promise<void> {
-    if (chatState.standing.busy !== null) return;
+    if (chatState.automation.busy !== null) return;
     const gen = pageGen;
-    const botId = chatState.standing.botId;
-    const stillOpen = () => gen === pageGen && chatState.standing.botId === botId;
-    const previous = chatState.standing.rows.find((row) => row.work === work);
+    const botId = chatState.automation.botId;
+    const stillOpen = () => gen === pageGen && chatState.automation.botId === botId;
+    const previous = chatState.automation.rows.find((row) => row.work === work);
     if (!previous) return;
     patch({
       busy: work,
       error: null,
-      rows: chatState.standing.rows.map((row) =>
+      rows: chatState.automation.rows.map((row) =>
         row.work === work ? { ...row, paused, next_due: paused ? null : row.next_due } : row,
       ),
     });
     try {
-      const answer = await commands.command<{ work: StandingWorkView }>("standing_work_update", {
+      const answer = await commands.command<{ work: AutomationView }>("automation_update", {
         work,
         paused,
       });
@@ -128,13 +128,13 @@ export function createStandingWorkRuntime({
       // The answer is the complete row, not a new list. Replace only this work
       // so a concurrent event or read for another row is never overwritten.
       patch({
-        rows: chatState.standing.rows.map((row) => (row.work === work ? answer.work : row)),
+        rows: chatState.automation.rows.map((row) => (row.work === work ? answer.work : row)),
       });
     } catch (reason) {
       if (!stillOpen()) return;
       patch({
-        rows: chatState.standing.rows.map((row) => (row.work === work ? previous : row)),
-        error: standingFailure(reason),
+        rows: chatState.automation.rows.map((row) => (row.work === work ? previous : row)),
+        error: automationFailure(reason),
       });
     } finally {
       if (stillOpen()) patch({ busy: null });
@@ -142,50 +142,50 @@ export function createStandingWorkRuntime({
   }
 
   async function run(work: string): Promise<void> {
-    if (chatState.standing.busy !== null) return;
+    if (chatState.automation.busy !== null) return;
     const gen = pageGen;
-    const botId = chatState.standing.botId;
-    const stillOpen = () => gen === pageGen && chatState.standing.botId === botId;
+    const botId = chatState.automation.botId;
+    const stillOpen = () => gen === pageGen && chatState.automation.botId === botId;
     patch({ busy: work, error: null });
     try {
-      await commands.command("standing_work_run", { work });
+      await commands.command("automation_run", { work });
       if (!stillOpen()) return;
-      if (pageBotId() === chatState.standing.botId && chatState.standing.botId !== null) {
-        void load(chatState.standing.botId, true);
+      if (pageBotId() === chatState.automation.botId && chatState.automation.botId !== null) {
+        void load(chatState.automation.botId, true);
       }
       void loadHistory(work, true);
     } catch (reason) {
       if (!stillOpen()) return;
-      patch({ error: standingFailure(reason) });
+      patch({ error: automationFailure(reason) });
     } finally {
       if (stillOpen()) patch({ busy: null });
     }
   }
 
   async function remove(work: string): Promise<void> {
-    if (chatState.standing.busy !== null) return;
+    if (chatState.automation.busy !== null) return;
     const gen = pageGen;
-    const botId = chatState.standing.botId;
-    const stillOpen = () => gen === pageGen && chatState.standing.botId === botId;
-    const at = chatState.standing.rows.findIndex((row) => row.work === work);
-    const previous = chatState.standing.rows[at];
+    const botId = chatState.automation.botId;
+    const stillOpen = () => gen === pageGen && chatState.automation.botId === botId;
+    const at = chatState.automation.rows.findIndex((row) => row.work === work);
+    const previous = chatState.automation.rows[at];
     if (!previous) return;
     patch({
       busy: work,
       error: null,
-      rows: chatState.standing.rows.filter((row) => row.work !== work),
+      rows: chatState.automation.rows.filter((row) => row.work !== work),
     });
     try {
-      await commands.command("standing_work_remove", { work });
+      await commands.command("automation_remove", { work });
       if (!stillOpen()) return;
-      const history = { ...chatState.standing.history };
+      const history = { ...chatState.automation.history };
       delete history[work];
       patch({ history });
     } catch (reason) {
       if (!stillOpen()) return;
-      const rows = [...chatState.standing.rows];
+      const rows = [...chatState.automation.rows];
       rows.splice(Math.min(at, rows.length), 0, previous);
-      patch({ rows, error: standingFailure(reason) });
+      patch({ rows, error: automationFailure(reason) });
     } finally {
       if (stillOpen()) patch({ busy: null });
     }
@@ -197,14 +197,14 @@ export function createStandingWorkRuntime({
     stale = false;
   }
 
-  // The Standing Work tab is a separate read generation, so each opening starts
+  // The Automation tab is a separate read generation, so each opening starts
   // it empty and rejects answers from the Bot page the User left.
   function reset(): void {
     invalidate();
     setChatState((draft) => {
-      draft.standing = {
-        ...emptyStandingWork(),
-        supported: commands.supportsStandingWork(),
+      draft.automation = {
+        ...emptyAutomation(),
+        supported: commands.supportsAutomation(),
       };
     });
   }
@@ -213,45 +213,45 @@ export function createStandingWorkRuntime({
     patch({ spacePaused: paused });
   }
 
-  // Applies one Standing Work event to the open panel. Returns false for an
-  // event that is not Standing Work, and true for one this surface has handled
+  // Applies one Automation event to the open panel. Returns false for an
+  // event that is not Automation, and true for one this surface has handled
   // (including one for another Bot, which must not fall through to the Chat).
   function applyEvent(event: RecordEvent): boolean {
-    if (!isStandingWorkEvent(event.kind)) return false;
+    if (!isAutomationEvent(event.kind)) return false;
     const opened = pageBotId();
     if (opened === null) return true;
     const data = event.data ?? {};
     const work = typeof data.work === "string" ? data.work : null;
     const before =
-      work === null ? undefined : chatState.standing.rows.find((row) => row.work === work);
+      work === null ? undefined : chatState.automation.rows.find((row) => row.work === work);
     const bot = typeof data.bot === "string" ? data.bot : (before?.bot ?? null);
     // The panel is one Bot's surface. An added event for another Bot must not
     // append a row the reader cannot manage under the Bot currently open.
     if (bot !== opened) return true;
-    const rows = applyStandingWorkEvent(chatState.standing.rows, event);
+    const rows = applyAutomationEvent(chatState.automation.rows, event);
     const fired =
       typeof data.outcome === "object" && data.outcome !== null
-        ? firingFromEvent(event, data.outcome as StandingWorkFireView["outcome"])
+        ? firingFromEvent(event, data.outcome as AutomationFireView["outcome"])
         : null;
     const history =
       fired && work !== null
         ? {
-            ...chatState.standing.history,
+            ...chatState.automation.history,
             [work]: [
               fired,
-              ...(chatState.standing.history[work] ?? []).filter(
+              ...(chatState.automation.history[work] ?? []).filter(
                 (entry) => entry.scheduled_at !== fired.scheduled_at,
               ),
             ].slice(0, 20),
           }
-        : chatState.standing.history;
+        : chatState.automation.history;
     setChatState((draft) => {
-      draft.standing.rows = rows;
-      draft.standing.history = history;
+      draft.automation.rows = rows;
+      draft.automation.history = history;
     });
     stale = true;
     void load(bot, true);
-    if (work !== null && chatState.standing.history[work] !== undefined) {
+    if (work !== null && chatState.automation.history[work] !== undefined) {
       void loadHistory(work, true);
     }
     return true;

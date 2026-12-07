@@ -67,7 +67,7 @@ pub(crate) async fn finish_quiet_run(
         groups,
         runs,
         expiry,
-        standing,
+        automation,
         plane,
         ..
     } = deps;
@@ -86,14 +86,14 @@ pub(crate) async fn finish_quiet_run(
     let groups: &crate::commands::GroupLocks = groups;
     let runs: &RunQueue = runs;
     let expiry: &Expiry = expiry;
-    let standing: &crate::standing::StandingControl = standing;
+    let automation: &crate::automation::AutomationControl = automation;
     let plane: &Arc<CommandPlane> = plane;
 
     if !pending.quiet {
         return Err(ApiError::internal("a quiet finish needs a quiet run"));
     }
     let command = pending
-        .standing_command
+        .automation_command
         .clone()
         .ok_or_else(|| ApiError::internal("the quiet check has no recorded command"))?;
     let (approval, existing_action) = {
@@ -195,7 +195,7 @@ pub(crate) async fn finish_quiet_run(
         blobs,
         approvals,
         expiry: expiry.clone(),
-        standing,
+        automation,
         bot: pending.bot.id,
         acting: pending.acting,
         run: pending.run,
@@ -247,7 +247,7 @@ pub(crate) async fn finish_quiet_run(
         log: Some(log.clone()),
         mcp: McpCatalog::default(),
         screens,
-        standing_aside: Mutex::new(None),
+        automation_aside: Mutex::new(None),
         plane: Some(Arc::clone(plane)),
     };
     let mut recorder = RunRecorder {
@@ -266,7 +266,7 @@ pub(crate) async fn finish_quiet_run(
     let parsed = neha_loop::tools::action(neha_loop::tools::SHELL, &arguments.to_string())
         .map_err(ApiError::internal)?;
     let call = LoopCall {
-        call: "standing-check".to_owned(),
+        call: "automation-check".to_owned(),
         tool: neha_loop::tools::SHELL.to_owned(),
         server: None,
         tool_name: None,
@@ -286,7 +286,7 @@ pub(crate) async fn finish_quiet_run(
                 run.actions.len(),
                 run.budget_deadline,
                 run.started_at,
-                standing.limits,
+                automation.limits,
                 expiry.clock().now(),
             )
         })
@@ -397,7 +397,7 @@ pub(crate) async fn finish_quiet_run(
 }
 
 fn quiet_action_id(run: Id) -> Id {
-    Id::from_deterministic(0, &[b"standing-check-action", run.as_uuid().as_bytes()])
+    Id::from_deterministic(0, &[b"automation-check-action", run.as_uuid().as_bytes()])
 }
 
 fn quiet_error(error: LoopError) -> ApiError {
@@ -499,7 +499,7 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
         approvals,
         runs,
         expiry,
-        standing,
+        automation,
         plane,
         ..
     } = deps;
@@ -515,7 +515,7 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
     let approvals: &tokio::sync::Mutex<()> = approvals;
     let runs: &RunQueue = runs;
     let expiry: &Expiry = expiry;
-    let standing: &crate::standing::StandingControl = standing;
+    let automation: &crate::automation::AutomationControl = automation;
     let plane: &Arc<CommandPlane> = plane;
 
     let history = build_history(state, &pending)?;
@@ -548,7 +548,7 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
         blobs,
         approvals,
         expiry: expiry.clone(),
-        standing,
+        automation,
         bot: pending.bot.id,
         acting: pending.acting,
         run: pending.run,
@@ -637,7 +637,7 @@ pub(super) async fn finish_run_with(
         groups,
         runs,
         expiry,
-        standing,
+        automation,
         plane,
         ..
     } = deps;
@@ -656,7 +656,7 @@ pub(super) async fn finish_run_with(
     let groups: &crate::commands::GroupLocks = groups;
     let runs: &RunQueue = runs;
     let expiry: &Expiry = expiry;
-    let standing: &crate::standing::StandingControl = standing;
+    let automation: &crate::automation::AutomationControl = automation;
     let plane: &Arc<CommandPlane> = plane;
 
     let computer = pending.computer;
@@ -777,7 +777,7 @@ pub(super) async fn finish_run_with(
         blobs,
         approvals,
         expiry: expiry.clone(),
-        standing,
+        automation,
         bot: pending.bot.id,
         acting: pending.acting,
         run: pending.run,
@@ -825,7 +825,7 @@ pub(super) async fn finish_run_with(
         log: Some(log.clone()),
         mcp: offered.mcp.clone(),
         screens,
-        standing_aside: Mutex::new(None),
+        automation_aside: Mutex::new(None),
         plane: Some(Arc::clone(plane)),
     };
     execute_run(RunExecution {
@@ -911,7 +911,7 @@ pub(crate) fn offer_subagent_tools(
             | neha_loop::tools::FORGET_CREDENTIAL => false,
             name => {
                 !neha_loop::tools::is_screen(name)
-                    && !neha_loop::tools::is_standing_work(name)
+                    && !neha_loop::tools::is_automation(name)
                     && !neha_loop::tools::is_space_management(name)
                     && !neha_loop::tools::is_task(name)
             }

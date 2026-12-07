@@ -151,8 +151,8 @@ pub struct DepartureImpact {
     pub owned_bots: usize,
     /// Owned Bots other Members may use.
     pub shared_bots: usize,
-    /// Standing Work other Members created on those Bots.
-    pub affected_other_standing_work: usize,
+    /// Automation other Members created on those Bots.
+    pub affected_other_automation: usize,
     /// Shared Pages that move to the Space Owner as read-only.
     pub shared_pages_to_archive: usize,
     /// Private Pages that will be deleted.

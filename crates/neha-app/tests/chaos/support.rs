@@ -12,7 +12,7 @@ use neha::id::Id;
 use neha::record::Event;
 use neha::seq::Seq;
 use neha::surface::{
-    ClientFrame, CommandCall, PROTOCOL_VERSION, STANDING_WORK_CAPABILITY, ServerFrame,
+    AUTOMATION_CAPABILITY, ClientFrame, CommandCall, PROTOCOL_VERSION, ServerFrame,
 };
 use neha_gateway::GatewaySignature;
 use serde_json::Value;
@@ -413,7 +413,7 @@ impl CommandClient {
             .send(Message::Text(
                 serde_json::to_string(&ClientFrame::Hello {
                     version: PROTOCOL_VERSION,
-                    capabilities: vec![STANDING_WORK_CAPABILITY.to_owned()],
+                    capabilities: vec![AUTOMATION_CAPABILITY.to_owned()],
                     time_zone: Some("UTC".to_owned()),
                     release: None,
                 })?

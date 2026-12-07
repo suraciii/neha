@@ -1,23 +1,23 @@
 use super::*;
-use crate::state::StandingWorkFireView;
-use neha::record::{StandingDaily, StandingMonthly, StandingWeekday, StandingWeekly};
+use crate::state::AutomationFireView;
+use neha::record::{AutomationDaily, AutomationMonthly, AutomationWeekday, AutomationWeekly};
 use neha::seq::Seq;
 
 fn at(text: &str) -> Timestamp {
     text.parse().unwrap()
 }
 
-fn daily(time: &str) -> StandingTrigger {
-    StandingTrigger::Schedule(StandingSchedule {
-        daily: Some(StandingDaily {
+fn daily(time: &str) -> AutomationTrigger {
+    AutomationTrigger::Schedule(AutomationSchedule {
+        daily: Some(AutomationDaily {
             time: time.to_owned(),
         }),
-        ..StandingSchedule::default()
+        ..AutomationSchedule::default()
     })
 }
 
-fn work(trigger: StandingTrigger, next_due: Option<Timestamp>) -> StandingWorkView {
-    StandingWorkView {
+fn work(trigger: AutomationTrigger, next_due: Option<Timestamp>) -> AutomationView {
+    AutomationView {
         work: Id::new(),
         bot: Id::new(),
         conversation: Id::new(),
@@ -107,15 +107,15 @@ fn run_view(work: Id, bot: Id, chat: Id, user: Id, status: RunStatus) -> crate::
         command: Id::new(),
         settles_command: false,
         allow_silent: false,
-        origin: RunOrigin::StandingWork,
-        standing_work: Some(work),
+        origin: RunOrigin::Automation,
+        automation: Some(work),
         quiet: false,
-        standing_command: None,
-        standing_interval: None,
-        standing_generation: None,
-        standing_scheduled_at: None,
-        standing_manual: false,
-        standing_instruction: None,
+        automation_command: None,
+        automation_interval: None,
+        automation_generation: None,
+        automation_scheduled_at: None,
+        automation_manual: false,
+        automation_instruction: None,
         session_time_zone: None,
         budget_deadline: None,
         message: Id::new(),
@@ -154,10 +154,10 @@ fn quiet_shell_run(
 ) -> crate::state::RunView {
     let mut run = run_view(work, bot, chat, user, RunStatus::Succeeded);
     run.quiet = true;
-    run.standing_command = Some("check".to_owned());
-    run.standing_interval = Some(300);
-    run.standing_generation = Some(0);
-    run.standing_scheduled_at = Some(at);
+    run.automation_command = Some("check".to_owned());
+    run.automation_interval = Some(300);
+    run.automation_generation = Some(0);
+    run.automation_scheduled_at = Some(at);
     run.seq = Seq::from_i64(seq).unwrap();
     run.actions.push(crate::state::ActionView {
         id: Id::new(),
@@ -186,8 +186,8 @@ fn quiet_shell_run(
     run
 }
 
-fn firing(_work: Id, at: Timestamp, outcome: StandingOutcome, _seq: i64) -> StandingWorkFireView {
-    StandingWorkFireView {
+fn firing(_work: Id, at: Timestamp, outcome: AutomationOutcome, _seq: i64) -> AutomationFireView {
+    AutomationFireView {
         scheduled_at: at,
         fired_at: at,
         outcome,
@@ -213,23 +213,23 @@ fn daily_weekly_and_monthly_due_times_follow_the_local_calendar() {
         next_due(&daily("09:00"), at("2025-01-01T09:00:00Z"), "UTC"),
         Some(at("2025-01-02T09:00:00Z"))
     );
-    let weekly = StandingTrigger::Schedule(StandingSchedule {
-        weekly: Some(StandingWeekly {
-            weekdays: vec![StandingWeekday::Mon, StandingWeekday::Wed],
+    let weekly = AutomationTrigger::Schedule(AutomationSchedule {
+        weekly: Some(AutomationWeekly {
+            weekdays: vec![AutomationWeekday::Mon, AutomationWeekday::Wed],
             time: "09:00".to_owned(),
         }),
-        ..StandingSchedule::default()
+        ..AutomationSchedule::default()
     });
     assert_eq!(
         next_due(&weekly, at("2025-01-07T10:00:00Z"), "UTC"),
         Some(at("2025-01-08T09:00:00Z"))
     );
-    let monthly = StandingTrigger::Schedule(StandingSchedule {
-        monthly: Some(StandingMonthly {
+    let monthly = AutomationTrigger::Schedule(AutomationSchedule {
+        monthly: Some(AutomationMonthly {
             day: 31,
             time: "09:00".to_owned(),
         }),
-        ..StandingSchedule::default()
+        ..AutomationSchedule::default()
     });
     assert_eq!(
         next_due(&monthly, at("2025-01-31T09:00:00Z"), "UTC"),
@@ -269,9 +269,9 @@ fn a_daily_time_skips_a_nonexistent_dst_wall_time() {
 
 #[test]
 fn a_fixed_interval_is_exact_and_the_firing_key_is_stable() {
-    let trigger = StandingTrigger::Schedule(StandingSchedule {
+    let trigger = AutomationTrigger::Schedule(AutomationSchedule {
         every_seconds: Some(300),
-        ..StandingSchedule::default()
+        ..AutomationSchedule::default()
     });
     let start = at("2025-01-01T00:00:00Z");
     assert_eq!(
@@ -298,8 +298,8 @@ async fn a_completed_one_time_update_is_refused_before_it_writes() {
         Arc::new(crate::expiry::ManualClock::default()),
         Duration::from_secs(30 * 60),
     );
-    let control = StandingControl::new(LimitsConfig::default());
-    let ops = StandingOps {
+    let control = AutomationControl::new(LimitsConfig::default());
+    let ops = AutomationOps {
         store: &store,
         state: &state,
         events: &events,
@@ -319,9 +319,9 @@ async fn a_completed_one_time_update_is_refused_before_it_writes() {
             chat,
             user,
             "once".to_owned(),
-            StandingTrigger::Schedule(StandingSchedule {
+            AutomationTrigger::Schedule(AutomationSchedule {
                 at: Some(at),
-                ..StandingSchedule::default()
+                ..AutomationSchedule::default()
             }),
             "do it".to_owned(),
             "UTC".to_owned(),
@@ -332,8 +332,8 @@ async fn a_completed_one_time_update_is_refused_before_it_writes() {
         .await
         .unwrap();
     assert!(!ops.view(work.work).unwrap().done);
-    let run = match state.read().unwrap().standing_history(work.work, 20)[0].outcome {
-        StandingOutcome::Started { run, .. } => run,
+    let run = match state.read().unwrap().automation_history(work.work, 20)[0].outcome {
+        AutomationOutcome::Started { run, .. } => run,
         _ => panic!("the one-time schedule started a run"),
     };
     let finished = EventDraft::new(
@@ -357,7 +357,7 @@ async fn a_completed_one_time_update_is_refused_before_it_writes() {
             user,
             Id::new(),
             "pause-done".to_owned(),
-            neha::record::StandingWorkUpdate {
+            neha::record::AutomationUpdate {
                 work: work.work,
                 name: None,
                 trigger: None,
@@ -382,8 +382,8 @@ async fn a_historical_pause_of_completed_work_still_replays() {
         Arc::new(crate::expiry::ManualClock::default()),
         Duration::from_secs(30 * 60),
     );
-    let control = StandingControl::new(LimitsConfig::default());
-    let ops = StandingOps {
+    let control = AutomationControl::new(LimitsConfig::default());
+    let ops = AutomationOps {
         store: &store,
         state: &state,
         events: &events,
@@ -440,9 +440,9 @@ async fn a_historical_pause_of_completed_work_still_replays() {
             chat,
             user,
             "once".to_owned(),
-            StandingTrigger::Schedule(StandingSchedule {
+            AutomationTrigger::Schedule(AutomationSchedule {
                 at: Some(at),
-                ..StandingSchedule::default()
+                ..AutomationSchedule::default()
             }),
             "do it".to_owned(),
             "UTC".to_owned(),
@@ -452,8 +452,8 @@ async fn a_historical_pause_of_completed_work_still_replays() {
     ops.fire(work.work, at, false, Id::new(), None, None)
         .await
         .unwrap();
-    let run = match state.read().unwrap().standing_history(work.work, 20)[0].outcome {
-        StandingOutcome::Started { run, .. } => run,
+    let run = match state.read().unwrap().automation_history(work.work, 20)[0].outcome {
+        AutomationOutcome::Started { run, .. } => run,
         _ => panic!("the one-time schedule started a run"),
     };
     let finished = EventDraft::new(
@@ -471,7 +471,7 @@ async fn a_historical_pause_of_completed_work_still_replays() {
         .unwrap();
     crate::commands::apply(&state, &appended.events).unwrap();
     let historical = EventDraft::new(
-        EventKind::StandingWorkUpdated,
+        EventKind::AutomationUpdated,
         Author::Bot(bot),
         json!({"work": work.work, "paused": true}),
     )
@@ -486,7 +486,7 @@ async fn a_historical_pause_of_completed_work_still_replays() {
     crate::commands::apply(&state, &appended.events).unwrap();
     let mut replayed = State::default();
     store.replay(&mut replayed).await.unwrap();
-    let replayed = replayed.standing_work.get(&work.work).unwrap();
+    let replayed = replayed.automation.get(&work.work).unwrap();
     assert!(replayed.done);
     assert!(!replayed.paused);
     assert_eq!(replayed.next_due, None);
@@ -503,8 +503,8 @@ async fn changing_a_paused_trigger_keeps_next_due_empty() {
         Arc::new(crate::expiry::ManualClock::default()),
         Duration::from_secs(30 * 60),
     );
-    let control = StandingControl::new(LimitsConfig::default());
-    let ops = StandingOps {
+    let control = AutomationControl::new(LimitsConfig::default());
+    let ops = AutomationOps {
         store: &store,
         state: &state,
         events: &events,
@@ -522,9 +522,9 @@ async fn changing_a_paused_trigger_keeps_next_due_empty() {
             chat,
             user,
             "paused".to_owned(),
-            StandingTrigger::Schedule(StandingSchedule {
+            AutomationTrigger::Schedule(AutomationSchedule {
                 every_seconds: Some(300),
-                ..StandingSchedule::default()
+                ..AutomationSchedule::default()
             }),
             "do it".to_owned(),
             "UTC".to_owned(),
@@ -535,7 +535,7 @@ async fn changing_a_paused_trigger_keeps_next_due_empty() {
         user,
         Id::new(),
         "pause".to_owned(),
-        neha::record::StandingWorkUpdate {
+        neha::record::AutomationUpdate {
             work: work.work,
             name: None,
             trigger: None,
@@ -546,7 +546,7 @@ async fn changing_a_paused_trigger_keeps_next_due_empty() {
     .await
     .unwrap();
     let id = Id::new();
-    let arguments = neha::record::StandingWorkUpdate {
+    let arguments = neha::record::AutomationUpdate {
         work: work.work,
         name: None,
         trigger: Some(daily("09:00")),
@@ -580,8 +580,8 @@ async fn admission_rechecks_pause_global_membership_overlap_and_quota() {
         Arc::new(crate::expiry::ManualClock::default()),
         Duration::from_secs(30 * 60),
     );
-    let control = StandingControl::new(LimitsConfig::default());
-    let ops = StandingOps {
+    let control = AutomationControl::new(LimitsConfig::default());
+    let ops = AutomationOps {
         store: &store,
         state: &state,
         events: &events,
@@ -599,9 +599,9 @@ async fn admission_rechecks_pause_global_membership_overlap_and_quota() {
             chat,
             user,
             "admission".to_owned(),
-            StandingTrigger::Schedule(StandingSchedule {
+            AutomationTrigger::Schedule(AutomationSchedule {
                 every_seconds: Some(300),
-                ..StandingSchedule::default()
+                ..AutomationSchedule::default()
             }),
             "do it".to_owned(),
             "UTC".to_owned(),
@@ -615,27 +615,27 @@ async fn admission_rechecks_pause_global_membership_overlap_and_quota() {
     state
         .write()
         .unwrap()
-        .standing_work
+        .automation
         .get_mut(&work.work)
         .unwrap()
         .paused = true;
     assert!(matches!(
         ops.admission(&work, true, None).await.unwrap(),
-        Admission::Skip(StandingSkipReason::Paused)
+        Admission::Skip(AutomationSkipReason::Paused)
     ));
     state
         .write()
         .unwrap()
-        .standing_work
+        .automation
         .get_mut(&work.work)
         .unwrap()
         .paused = false;
-    state.write().unwrap().standing_work_paused = true;
+    state.write().unwrap().automation_paused = true;
     assert!(matches!(
         ops.admission(&work, true, None).await.unwrap(),
-        Admission::Skip(StandingSkipReason::Paused)
+        Admission::Skip(AutomationSkipReason::Paused)
     ));
-    state.write().unwrap().standing_work_paused = false;
+    state.write().unwrap().automation_paused = false;
     state.write().unwrap().chats.remove(&chat);
     assert!(matches!(
         ops.admission(&work, true, None).await.unwrap(),
@@ -646,15 +646,15 @@ async fn admission_rechecks_pause_global_membership_overlap_and_quota() {
     state.write().unwrap().runs.insert(active.id, active);
     assert!(matches!(
         ops.admission(&work, true, None).await.unwrap(),
-        Admission::Skip(StandingSkipReason::Active)
+        Admission::Skip(AutomationSkipReason::Active)
     ));
     state.write().unwrap().runs.clear();
     let now = expiry.clock().now();
     let admitted = Timestamp::from_microseconds(now.as_microseconds() - 1_000_000).unwrap();
-    state.write().unwrap().standing_admissions = vec![(Id::new(), admitted); 60];
+    state.write().unwrap().automation_admissions = vec![(Id::new(), admitted); 60];
     assert!(matches!(
         ops.admission(&work, true, None).await.unwrap(),
-        Admission::Skip(StandingSkipReason::Throttled)
+        Admission::Skip(AutomationSkipReason::Throttled)
     ));
 }
 
@@ -697,11 +697,11 @@ async fn offline_replacement_reuses_the_occupied_concurrency_slot() {
             Arc::new(crate::expiry::ManualClock::default()),
             Duration::from_secs(30 * 60),
         );
-        let control = StandingControl::new(LimitsConfig {
-            standing_work_concurrent: concurrent,
+        let control = AutomationControl::new(LimitsConfig {
+            automation_concurrent: concurrent,
             ..LimitsConfig::default()
         });
-        let ops = StandingOps {
+        let ops = AutomationOps {
             store: &store,
             state: &state,
             events: &events,
@@ -719,9 +719,9 @@ async fn offline_replacement_reuses_the_occupied_concurrency_slot() {
                 chat,
                 user,
                 "offline".to_owned(),
-                StandingTrigger::Schedule(StandingSchedule {
+                AutomationTrigger::Schedule(AutomationSchedule {
                     every_seconds: Some(300),
-                    ..StandingSchedule::default()
+                    ..AutomationSchedule::default()
                 }),
                 "do it".to_owned(),
                 "UTC".to_owned(),
@@ -740,7 +740,7 @@ async fn offline_replacement_reuses_the_occupied_concurrency_slot() {
         let active: Vec<_> = state
             .runs
             .values()
-            .filter(|run| run.standing_work == Some(work.work))
+            .filter(|run| run.automation == Some(work.work))
             .collect();
         assert_eq!(active.len(), 3);
         assert_eq!(
@@ -755,7 +755,7 @@ async fn offline_replacement_reuses_the_occupied_concurrency_slot() {
             .find(|run| run.status == RunStatus::Queued)
             .unwrap();
         assert_eq!(
-            latest.standing_scheduled_at,
+            latest.automation_scheduled_at,
             Some(Timestamp::from_microseconds(first.as_microseconds() + 600_000_000).unwrap())
         );
     }
@@ -772,8 +772,8 @@ async fn the_fifty_item_limit_is_enforced_at_creation() {
         Arc::new(crate::expiry::ManualClock::default()),
         Duration::from_secs(30 * 60),
     );
-    let control = StandingControl::new(LimitsConfig::default());
-    let ops = StandingOps {
+    let control = AutomationControl::new(LimitsConfig::default());
+    let ops = AutomationOps {
         store: &store,
         state: &state,
         events: &events,
@@ -791,9 +791,9 @@ async fn the_fifty_item_limit_is_enforced_at_creation() {
             chat,
             user,
             format!("work {index}"),
-            StandingTrigger::Schedule(StandingSchedule {
+            AutomationTrigger::Schedule(AutomationSchedule {
                 every_seconds: Some(300),
-                ..StandingSchedule::default()
+                ..AutomationSchedule::default()
             }),
             "do it".to_owned(),
             "UTC".to_owned(),
@@ -804,7 +804,7 @@ async fn the_fifty_item_limit_is_enforced_at_creation() {
     let completed = state
         .read()
         .unwrap()
-        .standing_work
+        .automation
         .values()
         .next()
         .unwrap()
@@ -813,7 +813,7 @@ async fn the_fifty_item_limit_is_enforced_at_creation() {
         user,
         Id::new(),
         "pause".to_owned(),
-        neha::record::StandingWorkUpdate {
+        neha::record::AutomationUpdate {
             work: completed,
             name: None,
             trigger: None,
@@ -831,9 +831,9 @@ async fn the_fifty_item_limit_is_enforced_at_creation() {
             chat,
             user,
             "paused still counts".to_owned(),
-            StandingTrigger::Schedule(StandingSchedule {
+            AutomationTrigger::Schedule(AutomationSchedule {
                 every_seconds: Some(300),
-                ..StandingSchedule::default()
+                ..AutomationSchedule::default()
             }),
             "do it".to_owned(),
             "UTC".to_owned(),
@@ -842,7 +842,7 @@ async fn the_fifty_item_limit_is_enforced_at_creation() {
     assert!(paused_refusal.is_err());
     {
         let mut state = state.write().unwrap();
-        let work = state.standing_work.get_mut(&completed).unwrap();
+        let work = state.automation.get_mut(&completed).unwrap();
         work.paused = false;
         work.done = true;
     }
@@ -854,9 +854,9 @@ async fn the_fifty_item_limit_is_enforced_at_creation() {
             chat,
             user,
             "replaces a completed item".to_owned(),
-            StandingTrigger::Schedule(StandingSchedule {
+            AutomationTrigger::Schedule(AutomationSchedule {
                 every_seconds: Some(300),
-                ..StandingSchedule::default()
+                ..AutomationSchedule::default()
             }),
             "do it".to_owned(),
             "UTC".to_owned(),
@@ -871,9 +871,9 @@ async fn the_fifty_item_limit_is_enforced_at_creation() {
             chat,
             user,
             "one too many".to_owned(),
-            StandingTrigger::Schedule(StandingSchedule {
+            AutomationTrigger::Schedule(AutomationSchedule {
                 every_seconds: Some(300),
-                ..StandingSchedule::default()
+                ..AutomationSchedule::default()
             }),
             "do it".to_owned(),
             "UTC".to_owned(),
@@ -893,8 +893,8 @@ async fn concurrency_and_hourly_limits_skip_without_moving_the_due_time() {
         Arc::new(crate::expiry::ManualClock::default()),
         Duration::from_secs(30 * 60),
     );
-    let control = StandingControl::new(LimitsConfig::default());
-    let ops = StandingOps {
+    let control = AutomationControl::new(LimitsConfig::default());
+    let ops = AutomationOps {
         store: &store,
         state: &state,
         events: &events,
@@ -912,9 +912,9 @@ async fn concurrency_and_hourly_limits_skip_without_moving_the_due_time() {
             chat,
             user,
             "target".to_owned(),
-            StandingTrigger::Schedule(StandingSchedule {
+            AutomationTrigger::Schedule(AutomationSchedule {
                 every_seconds: Some(300),
-                ..StandingSchedule::default()
+                ..AutomationSchedule::default()
             }),
             "do it".to_owned(),
             "UTC".to_owned(),
@@ -931,9 +931,9 @@ async fn concurrency_and_hourly_limits_skip_without_moving_the_due_time() {
                 chat,
                 user,
                 format!("other {index}"),
-                StandingTrigger::Schedule(StandingSchedule {
+                AutomationTrigger::Schedule(AutomationSchedule {
                     every_seconds: Some(300),
-                    ..StandingSchedule::default()
+                    ..AutomationSchedule::default()
                 }),
                 "do it".to_owned(),
                 "UTC".to_owned(),
@@ -951,25 +951,25 @@ async fn concurrency_and_hourly_limits_skip_without_moving_the_due_time() {
         .unwrap();
     assert!(matches!(
         result,
-        FireResult::Fired(StandingOutcome::Skipped {
-            reason: StandingSkipReason::Throttled
+        FireResult::Fired(AutomationOutcome::Skipped {
+            reason: AutomationSkipReason::Throttled
         })
     ));
     assert_eq!(ops.view(target.work).unwrap().next_due, Some(due));
 
     state.write().unwrap().runs.clear();
-    state.write().unwrap().standing_firings.clear();
+    state.write().unwrap().automation_firings.clear();
     let now = expiry.clock().now();
     let admitted = Timestamp::from_microseconds(now.as_microseconds() - 1_000_000).unwrap();
-    state.write().unwrap().standing_admissions = vec![(Id::new(), admitted); 60];
+    state.write().unwrap().automation_admissions = vec![(Id::new(), admitted); 60];
     let result = ops
         .fire(target.work, due, false, Id::new(), None, None)
         .await
         .unwrap();
     assert!(matches!(
         result,
-        FireResult::Fired(StandingOutcome::Skipped {
-            reason: StandingSkipReason::Throttled
+        FireResult::Fired(AutomationOutcome::Skipped {
+            reason: AutomationSkipReason::Throttled
         })
     ));
     assert_eq!(ops.view(target.work).unwrap().next_due, Some(due));
@@ -986,8 +986,8 @@ async fn a_watcher_reserves_the_last_hourly_slot_before_it_runs() {
         Arc::new(crate::expiry::ManualClock::default()),
         Duration::from_secs(30 * 60),
     );
-    let control = StandingControl::new(LimitsConfig::default());
-    let ops = StandingOps {
+    let control = AutomationControl::new(LimitsConfig::default());
+    let ops = AutomationOps {
         store: &store,
         state: &state,
         events: &events,
@@ -1007,7 +1007,7 @@ async fn a_watcher_reserves_the_last_hourly_slot_before_it_runs() {
                 chat,
                 user,
                 format!("watch {index}"),
-                StandingTrigger::Watch(neha::record::StandingWatch {
+                AutomationTrigger::Watch(neha::record::AutomationWatch {
                     command: "true".to_owned(),
                     every_seconds: 300,
                 }),
@@ -1020,7 +1020,7 @@ async fn a_watcher_reserves_the_last_hourly_slot_before_it_runs() {
     }
     let admitted =
         Timestamp::from_microseconds(expiry.clock().now().as_microseconds() - 1_000_000).unwrap();
-    state.write().unwrap().standing_admissions = vec![(Id::new(), admitted); 59];
+    state.write().unwrap().automation_admissions = vec![(Id::new(), admitted); 59];
     let first = ops
         .fire(
             work[0].work,
@@ -1046,8 +1046,8 @@ async fn a_watcher_reserves_the_last_hourly_slot_before_it_runs() {
         .unwrap();
     assert!(matches!(
         second,
-        FireResult::Fired(StandingOutcome::Skipped {
-            reason: StandingSkipReason::Throttled
+        FireResult::Fired(AutomationOutcome::Skipped {
+            reason: AutomationSkipReason::Throttled
         })
     ));
     assert_eq!(
@@ -1073,8 +1073,8 @@ async fn a_changed_check_uses_the_sixtieth_slot_and_throttling_keeps_its_baselin
         Arc::new(crate::expiry::ManualClock::default()),
         Duration::from_secs(30 * 60),
     );
-    let control = StandingControl::new(LimitsConfig::default());
-    let ops = StandingOps {
+    let control = AutomationControl::new(LimitsConfig::default());
+    let ops = AutomationOps {
         store: &store,
         state: &state,
         events: &events,
@@ -1092,7 +1092,7 @@ async fn a_changed_check_uses_the_sixtieth_slot_and_throttling_keeps_its_baselin
             chat,
             user,
             "watch".to_owned(),
-            StandingTrigger::Watch(neha::record::StandingWatch {
+            AutomationTrigger::Watch(neha::record::AutomationWatch {
                 command: "check".to_owned(),
                 every_seconds: 300,
             }),
@@ -1109,12 +1109,12 @@ async fn a_changed_check_uses_the_sixtieth_slot_and_throttling_keeps_its_baselin
         let mut state = state.write().unwrap();
         state.runs.insert(previous.id, previous.clone());
         state.runs.insert(current.id, current.clone());
-        state.standing_firings.insert(
+        state.automation_firings.insert(
             work.work,
             vec![firing(
                 work.work,
                 previous_at,
-                StandingOutcome::Checked { run: previous.id },
+                AutomationOutcome::Checked { run: previous.id },
                 1,
             )],
         );
@@ -1123,11 +1123,11 @@ async fn a_changed_check_uses_the_sixtieth_slot_and_throttling_keeps_its_baselin
         let mut admissions = vec![(Id::new(), admitted); 58];
         admissions.push((previous.id, admitted));
         admissions.push((current.id, admitted));
-        state.standing_admissions = admissions;
+        state.automation_admissions = admissions;
     }
     ops.complete_check(current.id).await.unwrap();
-    assert!(state.read().unwrap().standing_history(work.work, 20).iter().any(|firing| {
-        matches!(firing.outcome, StandingOutcome::Started { check: Some(check), .. } if check == current.id)
+    assert!(state.read().unwrap().automation_history(work.work, 20).iter().any(|firing| {
+        matches!(firing.outcome, AutomationOutcome::Started { check: Some(check), .. } if check == current.id)
     }));
     let baseline = ops.view(work.work).unwrap().fingerprint;
 
@@ -1140,21 +1140,21 @@ async fn a_changed_check_uses_the_sixtieth_slot_and_throttling_keeps_its_baselin
         let admitted =
             Timestamp::from_microseconds(expiry.clock().now().as_microseconds() - 1_000_000)
                 .unwrap();
-        state.standing_admissions.push((throttled.id, admitted));
-        state.standing_admissions.push((Id::new(), admitted));
+        state.automation_admissions.push((throttled.id, admitted));
+        state.automation_admissions.push((Id::new(), admitted));
     }
     ops.complete_check(throttled.id).await.unwrap();
     assert!(
         state
             .read()
             .unwrap()
-            .standing_history(work.work, 20)
+            .automation_history(work.work, 20)
             .iter()
             .any(|firing| {
                 matches!(
                     firing.outcome,
-                    StandingOutcome::Skipped {
-                        reason: StandingSkipReason::Throttled
+                    AutomationOutcome::Skipped {
+                        reason: AutomationSkipReason::Throttled
                     }
                 )
             })
@@ -1166,17 +1166,17 @@ async fn a_changed_check_uses_the_sixtieth_slot_and_throttling_keeps_its_baselin
     {
         let mut state = state.write().unwrap();
         state.runs.insert(retry.id, retry.clone());
-        state.standing_admissions.pop();
-        state.standing_admissions.pop();
-        state.standing_admissions.pop();
+        state.automation_admissions.pop();
+        state.automation_admissions.pop();
+        state.automation_admissions.pop();
         let admitted =
             Timestamp::from_microseconds(expiry.clock().now().as_microseconds() - 1_000_000)
                 .unwrap();
-        state.standing_admissions.push((retry.id, admitted));
+        state.automation_admissions.push((retry.id, admitted));
     }
     ops.complete_check(retry.id).await.unwrap();
-    assert!(state.read().unwrap().standing_history(work.work, 20).iter().any(|firing| {
-        matches!(firing.outcome, StandingOutcome::Started { check: Some(check), .. } if check == retry.id)
+    assert!(state.read().unwrap().automation_history(work.work, 20).iter().any(|firing| {
+        matches!(firing.outcome, AutomationOutcome::Started { check: Some(check), .. } if check == retry.id)
     }));
 }
 
@@ -1191,8 +1191,8 @@ async fn five_failed_started_runs_auto_pause_and_explain_once() {
         Arc::new(crate::expiry::ManualClock::default()),
         Duration::from_secs(30 * 60),
     );
-    let control = StandingControl::new(LimitsConfig::default());
-    let ops = StandingOps {
+    let control = AutomationControl::new(LimitsConfig::default());
+    let ops = AutomationOps {
         store: &store,
         state: &state,
         events: &events,
@@ -1210,9 +1210,9 @@ async fn five_failed_started_runs_auto_pause_and_explain_once() {
             chat,
             user,
             "failures".to_owned(),
-            StandingTrigger::Schedule(StandingSchedule {
+            AutomationTrigger::Schedule(AutomationSchedule {
                 every_seconds: Some(300),
-                ..StandingSchedule::default()
+                ..AutomationSchedule::default()
             }),
             "do it".to_owned(),
             "UTC".to_owned(),
@@ -1227,7 +1227,7 @@ async fn five_failed_started_runs_auto_pause_and_explain_once() {
         history.push(firing(
             work.work,
             Timestamp::from_microseconds(index).unwrap(),
-            StandingOutcome::Started {
+            AutomationOutcome::Started {
                 run: run.id,
                 check: None,
             },
@@ -1238,7 +1238,7 @@ async fn five_failed_started_runs_auto_pause_and_explain_once() {
     state
         .write()
         .unwrap()
-        .standing_firings
+        .automation_firings
         .insert(work.work, history);
     for run in runs {
         let event = Event {
@@ -1264,7 +1264,7 @@ async fn five_failed_started_runs_auto_pause_and_explain_once() {
         user,
         Id::new(),
         "resume".to_owned(),
-        neha::record::StandingWorkUpdate {
+        neha::record::AutomationUpdate {
             work: work.work,
             name: None,
             trigger: None,
@@ -1274,7 +1274,7 @@ async fn five_failed_started_runs_auto_pause_and_explain_once() {
     )
     .await
     .unwrap();
-    let mut second_history = state.read().unwrap().standing_history(work.work, 20);
+    let mut second_history = state.read().unwrap().automation_history(work.work, 20);
     second_history.reverse();
     let mut second_runs = Vec::new();
     for index in 0..5 {
@@ -1283,7 +1283,7 @@ async fn five_failed_started_runs_auto_pause_and_explain_once() {
         second_history.push(firing(
             work.work,
             Timestamp::from_microseconds(100 + index).unwrap(),
-            StandingOutcome::Started {
+            AutomationOutcome::Started {
                 run: run.id,
                 check: None,
             },
@@ -1294,7 +1294,7 @@ async fn five_failed_started_runs_auto_pause_and_explain_once() {
     state
         .write()
         .unwrap()
-        .standing_firings
+        .automation_firings
         .insert(work.work, second_history);
     for run in second_runs {
         let event = Event {
@@ -1315,7 +1315,7 @@ async fn five_failed_started_runs_auto_pause_and_explain_once() {
     assert_eq!(
         events
             .iter()
-            .filter(|event| event.kind == EventKind::StandingWorkAutoPaused)
+            .filter(|event| event.kind == EventKind::AutomationAutoPaused)
             .count(),
         2
     );
@@ -1332,9 +1332,9 @@ fn the_stale_cutoff_includes_exactly_twenty_four_hours() {
 #[test]
 fn a_one_time_due_is_not_lost_when_it_has_no_successor() {
     let at = at("2025-01-01T00:00:00Z");
-    let trigger = StandingTrigger::Schedule(StandingSchedule {
+    let trigger = AutomationTrigger::Schedule(AutomationSchedule {
         at: Some(at),
-        ..StandingSchedule::default()
+        ..AutomationSchedule::default()
     });
     let view = work(trigger, Some(at));
     let state = State::default();
@@ -1343,35 +1343,35 @@ fn a_one_time_due_is_not_lost_when_it_has_no_successor() {
 
 #[test]
 fn latest_only_catchup_skips_handled_occurrences_and_throttling_rearms() {
-    let trigger = StandingTrigger::Schedule(StandingSchedule {
+    let trigger = AutomationTrigger::Schedule(AutomationSchedule {
         every_seconds: Some(300),
-        ..StandingSchedule::default()
+        ..AutomationSchedule::default()
     });
     let first = at("2025-01-01T00:00:00Z");
     let second = at("2025-01-01T00:05:00Z");
     let third = at("2025-01-01T00:10:00Z");
     let mut view = work(trigger, Some(first));
     let mut state = State::default();
-    state.standing_work.insert(view.work, view.clone());
+    state.automation.insert(view.work, view.clone());
     assert_eq!(latest_due(&state, &view, third), Some(third));
 
-    state.standing_firings.insert(
+    state.automation_firings.insert(
         view.work,
         vec![
-            StandingWorkFireView {
+            AutomationFireView {
                 scheduled_at: first,
                 fired_at: first,
-                outcome: StandingOutcome::Skipped {
-                    reason: StandingSkipReason::Throttled,
+                outcome: AutomationOutcome::Skipped {
+                    reason: AutomationSkipReason::Throttled,
                 },
                 run_status: None,
                 run_error: None,
             },
-            StandingWorkFireView {
+            AutomationFireView {
                 scheduled_at: second,
                 fired_at: second,
-                outcome: StandingOutcome::Skipped {
-                    reason: StandingSkipReason::Throttled,
+                outcome: AutomationOutcome::Skipped {
+                    reason: AutomationSkipReason::Throttled,
                 },
                 run_status: None,
                 run_error: None,

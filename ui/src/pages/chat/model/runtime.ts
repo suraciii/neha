@@ -4,6 +4,7 @@ import type {
   Account,
   Approval,
   ApprovalAudienceView,
+  AutomationView,
   Bot,
   BotCreateResult,
   BotPicture,
@@ -45,7 +46,6 @@ import type {
   SendOutcome,
   SendResult,
   Skill,
-  StandingWorkView,
   TakeoverDecision,
   ThinkingLevel,
   Usage,
@@ -82,6 +82,7 @@ import {
   mergeApprovals,
   mergeGroupApprovals,
 } from "./approvals";
+import { createAutomationRuntime } from "./automationRuntime";
 import { createBotPage } from "./botPage";
 import { readCard } from "./cards";
 import { computerCanControl } from "./computer";
@@ -126,7 +127,6 @@ import {
   projectRuns,
 } from "./selectors";
 import { isOlderSeq } from "./seq";
-import { createStandingWorkRuntime } from "./standingRuntime";
 import type { ChatState } from "./store";
 import {
   adoptChatCredentials,
@@ -410,7 +410,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // moves, so a File the Bot delivers while the Library is open appears
   // without polling; the open Chat keeps refreshing as it always did.
   const [fileEvents, setFileEvents] = createSignal(0);
-  const standingWork = createStandingWorkRuntime({
+  const automation = createAutomationRuntime({
     commands,
     chatState,
     setChatState,
@@ -1477,7 +1477,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       await notifications.loadMutes();
       mutesLoaded = true;
       setChatState((draft) => {
-        draft.standing.supported = commands.supportsStandingWork();
+        draft.automation.supported = commands.supportsAutomation();
       });
     } catch (reason) {
       following = false;
@@ -1943,7 +1943,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       event.kind === "neha.space.quotas_updated"
     ) {
       if (typeof data.standing_work_paused === "boolean") {
-        standingWork.applySpacePaused(data.standing_work_paused);
+        automation.applySpacePaused(data.standing_work_paused);
       }
       setPeopleEvents((count) => count + 1);
       return;
@@ -2033,7 +2033,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       botPage.memoryChanged(changed);
       return;
     }
-    if (standingWork.applyEvent(event)) return;
+    if (automation.applyEvent(event)) return;
     if (event.kind === "neha.provider.models_updated") {
       setProviderEvents((count) => count + 1);
       return;
@@ -2296,9 +2296,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         forgetPlan(run);
         return;
       }
-      // A Standing Work history row keeps its Run's later result. Refresh any
+      // An Automation history row keeps its Run's later result. Refresh any
       // loaded history that contains this Run, including a quiet Watcher check.
-      for (const [work, history] of Object.entries(chatState.standing.history)) {
+      for (const [work, history] of Object.entries(chatState.automation.history)) {
         if (
           history.some(
             (entry) =>
@@ -2306,7 +2306,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
               entry.outcome.run === run,
           )
         ) {
-          void standingWork.loadHistory(work, true);
+          void automation.loadHistory(work, true);
         }
       }
       if (data.quiet === true || quietRuns.has(run)) {
@@ -4521,16 +4521,16 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   }
 
   // Edit is a Chat request, never a form in the panel. The draft names the
-  // Standing Work by its display name so the Bot can find it without an id.
-  async function editStandingWork(
-    work: StandingWorkView,
-    field: "schedule" | "prompt",
-  ): Promise<void> {
+  // Automation by its display name so the Bot can find it without an id.
+  async function editAutomation(work: AutomationView, field: "schedule" | "prompt"): Promise<void> {
     const bot = chatState.pageBot;
     if (!bot) return;
-    const text = t(field === "prompt" ? "bot.standing.edit.prompt" : "bot.standing.edit.schedule", {
-      name: work.name,
-    });
+    const text = t(
+      field === "prompt" ? "bot.automation.edit.prompt" : "bot.automation.edit.schedule",
+      {
+        name: work.name,
+      },
+    );
     await openBotChat(bot, {
       leaveSettingsTo: (chat) => setDraft(setChatState, chat.id, text, true),
     });
@@ -4541,11 +4541,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     );
   }
 
-  // Opens one Bot's page through main's Bot page boundary. Standing Work is a
+  // Opens one Bot's page through main's Bot page boundary. Automation is a
   // separate tab with its own read generation, so each opening starts it empty
   // and rejects answers from the Bot page the User left.
   async function selectPageBot(bot: Bot) {
-    standingWork.reset();
+    automation.reset();
     await botPage.selectPageBot(bot);
   }
 
@@ -4851,12 +4851,12 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
 
   function invalidateBotReads(): void {
     botPage.invalidateBotReads();
-    standingWork.invalidate();
+    automation.invalidate();
   }
 
   function closeBotPage(): void {
     botPage.closeBotPage();
-    standingWork.reset();
+    automation.reset();
   }
 
   function dispose(): void {
@@ -4907,7 +4907,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     declineCredential,
     dispose,
     dropGrant,
-    editStandingWork,
+    editAutomation,
     beginInitialOpen,
     finishChatRetire: paneHandoff.finishChatRetire,
     finishInitialOpen,
@@ -4929,8 +4929,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     },
     leavingChat: paneHandoff.leavingChat,
     loadWorkspace,
-    loadStandingHistory: standingWork.loadHistory,
-    loadStandingWork: standingWork.load,
+    loadAutomationHistory: automation.loadHistory,
+    loadAutomation: automation.load,
     loadMutes: notifications.loadMutes,
     moveBotTo: botPage.moveBotTo,
     notificationBusy: notifications.busy,
@@ -4947,7 +4947,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     saveMemory: botPage.saveMemory,
     removeMemory: botPage.removeMemory,
     removeRule: botPage.removeRule,
-    removeStandingWork: standingWork.remove,
+    removeAutomation: automation.remove,
     renameBot,
     saveBotInstructions,
     saveBotPicture,
@@ -4955,7 +4955,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     resetWorkspace,
     saveBotModel,
     saveCredential,
-    runStandingWork: standingWork.run,
+    runAutomation: automation.run,
     setManageBots,
     screenOpen,
     selectChat,
@@ -4969,7 +4969,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     setPageBotId: botPage.setPageBotId,
     setPrimaryBot: botPage.setPrimaryBot,
     setResponseMode,
-    setStandingPaused: standingWork.setPaused,
+    setAutomationPaused: automation.setPaused,
     setScreenOpen,
     setTakeoverClaim,
     subagentShow: (subagent: string) => readSubagent(commands, subagent),

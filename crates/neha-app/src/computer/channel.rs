@@ -1391,7 +1391,7 @@ mod tests {
             screen_generation: None,
         };
         let roots = vec![root.to_str().unwrap().to_owned()];
-        let standing = AccessFrame {
+        let automation = AccessFrame {
             full_access: false,
             write_roots: roots.clone(),
             current_grants: Some(roots),
@@ -1401,7 +1401,7 @@ mod tests {
             WireAction::Shell {
                 command: "exit 0".into(),
             },
-            standing,
+            automation,
         ))
         .await;
         assert!(
@@ -1441,7 +1441,7 @@ mod tests {
         assert_eq!(
             bot_sids(),
             granted,
-            "File transfers retain the standing grant"
+            "File transfers retain the automation grant"
         );
 
         execute(action(
@@ -1454,7 +1454,7 @@ mod tests {
         .await;
         assert!(
             bot_sids().is_empty(),
-            "the Screen Action revokes the standing grant"
+            "the Screen Action revokes the automation grant"
         );
     }
 

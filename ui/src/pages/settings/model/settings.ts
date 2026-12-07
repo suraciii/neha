@@ -196,7 +196,7 @@ export function createSettings(deps: SettingsDeps) {
         hosted: space.hosted ?? false,
         yourSpacesUrl: space.your_spaces_url ?? null,
         welcomeBot: space.welcome_bot,
-        standingWorkPaused: space.standing_work_paused,
+        automationPaused: space.automation_paused,
         spaceSettingsLoaded: true,
         policiesStatus: "ready",
       });
@@ -649,11 +649,11 @@ export function createSettings(deps: SettingsDeps) {
     try {
       const answer = await commands.command<SpaceSettings>("space_update", {
         welcome_bot: value,
-        standing_work_paused: state.standingWorkPaused,
+        automation_paused: state.automationPaused,
       });
       patch({
         welcomeBot: answer.welcome_bot,
-        standingWorkPaused: answer.standing_work_paused,
+        automationPaused: answer.automation_paused,
         managing: false,
       });
       return true;
@@ -979,7 +979,7 @@ export function createSettings(deps: SettingsDeps) {
     setUserRole,
     transferSpace,
     setWelcomeBot,
-    setStandingWorkPaused: preferences.setStandingWorkPaused,
+    setAutomationPaused: preferences.setAutomationPaused,
     refreshSendingPreference: preferences.refreshSendingPreference,
     setInFlightMode: preferences.setInFlightMode,
     startAuthenticator: session.startAuthenticator,

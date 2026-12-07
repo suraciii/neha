@@ -17,7 +17,7 @@ interface SpaceDeleteDialogProps {
 export interface DepartureImpact {
   owned_bots: number;
   shared_bots: number;
-  affected_other_standing_work: number;
+  affected_other_automation: number;
   shared_pages_to_archive: number;
   private_pages_deleted: number;
   groups_needing_successor: number;
@@ -27,8 +27,8 @@ const departureImpactFields = [
   { key: "owned_bots", label: "host.departure_impact.owned_bots" },
   { key: "shared_bots", label: "host.departure_impact.shared_bots" },
   {
-    key: "affected_other_standing_work",
-    label: "host.departure_impact.affected_other_standing_work",
+    key: "affected_other_automation",
+    label: "host.departure_impact.affected_other_automation",
   },
   {
     key: "shared_pages_to_archive",
@@ -44,7 +44,7 @@ export function parseDepartureImpact(value: unknown): DepartureImpact | null {
   const impact: DepartureImpact = {
     owned_bots: 0,
     shared_bots: 0,
-    affected_other_standing_work: 0,
+    affected_other_automation: 0,
     shared_pages_to_archive: 0,
     private_pages_deleted: 0,
     groups_needing_successor: 0,

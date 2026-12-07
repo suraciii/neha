@@ -24,8 +24,8 @@ mod local_computers;
 #[cfg(target_os = "linux")]
 mod local_stop;
 
+mod automation;
 mod questions;
-mod standing_work;
 mod subagents;
 
 async fn question_bot() -> (QuestionBot, Script) {
@@ -5025,7 +5025,7 @@ async fn run_inspection_list_prints_the_space_answer() {
                 "chat": chat,
                 "bot": bot,
                 "message": neha::id::Id::new(),
-                "origin": "standing_work",
+                "origin": "automation",
                 "status": "succeeded",
                 "started_at": "2026-12-07T08:09:10Z",
                 "duration_ms": 340,
@@ -5049,7 +5049,7 @@ async fn run_inspection_list_prints_the_space_answer() {
         &["run", "list", "--group", &chat.to_string(), "--limit", "2"],
     );
     assert!(
-        output.contains(&format!("{run_id}  succeeded  standing_work")),
+        output.contains(&format!("{run_id}  succeeded  automation")),
         "{output}"
     );
     assert!(output.contains("340ms  2 calls  12 tokens"), "{output}");

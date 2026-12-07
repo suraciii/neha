@@ -785,7 +785,7 @@ async fn a_space_can_turn_off_the_first_bot() {
     // The setting starts on for a Space that never wrote it.
     let settings = command(&mut owner, Id::new(), CommandCall::SpaceSettings).await;
     assert_eq!(settings["welcome_bot"], true);
-    assert_eq!(settings["standing_work_paused"], false);
+    assert_eq!(settings["automation_paused"], false);
     assert_eq!(settings["hosted"], false);
     assert_eq!(settings["your_spaces_url"], Value::Null);
     assert_eq!(settings["space_name"], Value::Null);
@@ -794,14 +794,14 @@ async fn a_space_can_turn_off_the_first_bot() {
         Id::new(),
         CommandCall::SpaceUpdate {
             welcome_bot: false,
-            standing_work_paused: false,
+            automation_paused: false,
         },
     )
     .await;
     assert_eq!(changed["welcome_bot"], false);
     let settings = command(&mut owner, Id::new(), CommandCall::SpaceSettings).await;
     assert_eq!(settings["welcome_bot"], false);
-    assert_eq!(settings["standing_work_paused"], false);
+    assert_eq!(settings["automation_paused"], false);
     assert_eq!(settings["hosted"], false);
     assert_eq!(settings["your_spaces_url"], Value::Null);
     assert_eq!(settings["space_name"], Value::Null);
@@ -842,7 +842,7 @@ async fn a_space_can_turn_off_the_first_bot() {
         Id::new(),
         CommandCall::SpaceUpdate {
             welcome_bot: true,
-            standing_work_paused: false,
+            automation_paused: false,
         },
     )
     .await;
@@ -854,7 +854,7 @@ async fn a_space_can_turn_off_the_first_bot() {
         Id::new(),
         CommandCall::SpaceUpdate {
             welcome_bot: true,
-            standing_work_paused: false,
+            automation_paused: false,
         },
     )
     .await;
@@ -882,7 +882,7 @@ async fn a_space_settings_update_replays_its_recorded_result() {
     let command_id = Id::new();
     let update = CommandCall::SpaceUpdate {
         welcome_bot: false,
-        standing_work_paused: false,
+        automation_paused: false,
     };
 
     let first = try_command(&mut owner, command_id, update.clone())
@@ -935,7 +935,7 @@ async fn a_member_sees_a_space_settings_change() {
         Id::new(),
         CommandCall::SpaceUpdate {
             welcome_bot: false,
-            standing_work_paused: false,
+            automation_paused: false,
         },
     )
     .await;
@@ -946,7 +946,7 @@ async fn a_member_sees_a_space_settings_change() {
         wait_for_event(&mut member, |event| event.kind == EventKind::SpaceUpdated).await;
     assert_eq!(
         member_event.data,
-        json!({"welcome_bot": false, "standing_work_paused": false})
+        json!({"welcome_bot": false, "automation_paused": false})
     );
     // The command answer can overtake its broadcast. Use the frames captured
     // before Confirmed first, and only then wait on the owner's socket.
@@ -960,7 +960,7 @@ async fn a_member_sees_a_space_settings_change() {
     };
     assert_eq!(
         owner_event.data,
-        json!({"welcome_bot": false, "standing_work_paused": false})
+        json!({"welcome_bot": false, "automation_paused": false})
     );
     assert_eq!(owner_event.seq, member_event.seq);
     if !owner_events

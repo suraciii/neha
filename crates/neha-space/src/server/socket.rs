@@ -10,7 +10,7 @@ use axum::response::Response;
 use futures_util::{SinkExt, StreamExt};
 use neha::error::ErrorCode;
 use neha::surface::{
-    ClientFrame, CommandCall, MAX_FRAME_BYTES, PROTOCOL_VERSION, STANDING_WORK_CAPABILITY,
+    AUTOMATION_CAPABILITY, ClientFrame, CommandCall, MAX_FRAME_BYTES, PROTOCOL_VERSION,
     SUBSCRIBE_TAIL_CAPABILITY, ServerFrame,
 };
 use tokio::sync::mpsc;
@@ -468,12 +468,12 @@ async fn handle_socket(
                             CommandCall::PresenceReport { .. } => {
                                 Some(neha::surface::PRESENCE_CAPABILITY)
                             }
-                            CommandCall::StandingWorkList { .. }
-                            | CommandCall::StandingWorkUpdate(_)
-                            | CommandCall::StandingWorkRemove { .. }
-                            | CommandCall::StandingWorkRun { .. }
-                            | CommandCall::StandingWorkHistory { .. } => {
-                                Some(STANDING_WORK_CAPABILITY)
+                            CommandCall::AutomationList { .. }
+                            | CommandCall::AutomationUpdate(_)
+                            | CommandCall::AutomationRemove { .. }
+                            | CommandCall::AutomationRun { .. }
+                            | CommandCall::AutomationHistory { .. } => {
+                                Some(AUTOMATION_CAPABILITY)
                             }
                             _ => None,
                         };

@@ -5,6 +5,8 @@ import { vi } from "vitest";
 import type {
   Account,
   Approval,
+  AutomationFireView,
+  AutomationView,
   BoardView,
   Bot,
   BotAccess,
@@ -57,8 +59,6 @@ import type {
   Skill,
   SkillDetail,
   SkillUpdateInput,
-  StandingWorkFireView,
-  StandingWorkView,
   SubscriptionHandlers,
   TaskView,
   ThinkingLevel,
@@ -67,18 +67,18 @@ import type {
   User,
 } from "@/shared/api";
 import { compareBotIds } from "@/shared/lib/domain/botOrder";
+import {
+  automationHistory,
+  automationList,
+  automationRemove,
+  automationRun,
+  automationState,
+  automationUpdate,
+  resetAutomation,
+} from "./fakeSpace/automation";
 import { boardTaskCommand, resetBoardTask } from "./fakeSpace/boards";
 import { groupCommand, resetGroups } from "./fakeSpace/groups";
 import { providerCommand, providerState, resetProviders } from "./fakeSpace/providers";
-import {
-  resetStandingWork,
-  standingWorkHistory,
-  standingWorkList,
-  standingWorkRemove,
-  standingWorkRun,
-  standingWorkState,
-  standingWorkUpdate,
-} from "./fakeSpace/standingWork";
 import { createVaultDomain, emptyVaultState, resetVault } from "./fakeSpace/vault";
 
 type DesktopCapability = {
@@ -1271,9 +1271,9 @@ export function fileOf(overrides: Partial<FileSummary> = {}): FileSummary {
   };
 }
 
-// One Standing Work as the Bot details tab reads it. Tests change only the
+// One Automation as the Bot details tab reads it. Tests change only the
 // fields their case is about; the rest stay fixed and deterministic.
-export function standingWorkOf(overrides: Partial<StandingWorkView> = {}): StandingWorkView {
+export function automationOf(overrides: Partial<AutomationView> = {}): AutomationView {
   return {
     work: "sw1",
     bot: "b1",
@@ -1292,10 +1292,8 @@ export function standingWorkOf(overrides: Partial<StandingWorkView> = {}): Stand
   };
 }
 
-// One Firing in a Standing Work's recent history.
-export function standingFireOf(
-  overrides: Partial<StandingWorkFireView> = {},
-): StandingWorkFireView {
+// One Firing in an Automation's recent history.
+export function automationFireOf(overrides: Partial<AutomationFireView> = {}): AutomationFireView {
   return {
     scheduled_at: "2026-01-08T09:00:00.000Z",
     fired_at: "2026-01-08T09:00:01.000Z",
@@ -1653,9 +1651,9 @@ export const space = {
   computers: computers,
   // The rules each Bot holds, like rule_list answers.
   rules: [] as Rule[],
-  // Whether this fake Space speaks the Standing Work protocol. A test clears
+  // Whether this fake Space speaks the Automation protocol. A test clears
   // it to model an older Space whose panel must hide the tab.
-  ...standingWorkState(),
+  ...automationState(),
   // The memory each Bot holds, by Bot, like memory_list answers. The command's
   // rows name no Bot, so the fake keeps the entries under the Bot they belong
   // to. A test sets them directly; a removal takes one away.
@@ -1945,7 +1943,7 @@ export const space = {
     resetProviders(space);
     space.rules = [];
     resetGroups(space);
-    resetStandingWork(space);
+    resetAutomation(space);
     space.memories = {};
     space.memoryLimits = { ...MEMORY_LIMITS };
     space.updates = [];
@@ -2412,8 +2410,8 @@ export class FakeCommands {
     FakeCommands.current = this;
   }
 
-  supportsStandingWork(): boolean {
-    return space.standingWorkSupported;
+  supportsAutomation(): boolean {
+    return space.automationSupported;
   }
 
   async subscribe(handlers: SubscriptionHandlers): Promise<void> {
@@ -2508,16 +2506,16 @@ export class FakeCommands {
         space.presenceReports.push(asked);
         return {} as T;
       }
-      case "standing_work_list":
-        return standingWorkList<T>(space, args);
-      case "standing_work_history":
-        return standingWorkHistory<T>(space, args);
-      case "standing_work_update":
-        return standingWorkUpdate<T>(space, account.id, emit, refuseCommand, args);
-      case "standing_work_remove":
-        return standingWorkRemove<T>(space, account.id, emit, args);
-      case "standing_work_run":
-        return standingWorkRun<T>(space, emit, args);
+      case "automation_list":
+        return automationList<T>(space, args);
+      case "automation_history":
+        return automationHistory<T>(space, args);
+      case "automation_update":
+        return automationUpdate<T>(space, account.id, emit, refuseCommand, args);
+      case "automation_remove":
+        return automationRemove<T>(space, account.id, emit, args);
+      case "automation_run":
+        return automationRun<T>(space, emit, args);
       case "board_create":
       case "board_update":
       case "board_delete":
@@ -4395,7 +4393,7 @@ export class FakeCommands {
           your_spaces_url: space.yourSpacesUrl,
           space_name: space.spaceName,
           welcome_bot: space.welcomeBot,
-          standing_work_paused: space.standingWorkPaused,
+          automation_paused: space.automationPaused,
           default_thinking: space.defaultThinking,
           default_thinking_preference: space.defaultThinking,
         } as T;
@@ -4406,16 +4404,16 @@ export class FakeCommands {
             "only the Space Owner or an Admin changes the Space's settings",
           );
         }
-        const asked = args as { welcome_bot: boolean; standing_work_paused?: boolean };
+        const asked = args as { welcome_bot: boolean; automation_paused?: boolean };
         space.welcomeBot = asked.welcome_bot;
-        space.standingWorkPaused = asked.standing_work_paused ?? false;
+        space.automationPaused = asked.automation_paused ?? false;
         emit("neha.space.updated", {
           welcome_bot: space.welcomeBot,
-          standing_work_paused: space.standingWorkPaused,
+          standing_work_paused: space.automationPaused,
         });
         return {
           welcome_bot: space.welcomeBot,
-          standing_work_paused: space.standingWorkPaused,
+          automation_paused: space.automationPaused,
           default_thinking: space.defaultThinking,
           default_thinking_preference: space.defaultThinking,
         } as T;

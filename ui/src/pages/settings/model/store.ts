@@ -55,8 +55,8 @@ export interface SettingsState {
   // Whether a User receives the initial Bot. Every User reads it; only the
   // Space Owner or an Admin changes it.
   welcomeBot: boolean;
-  // Whether an Admin paused all Standing Work for every User in this Space.
-  standingWorkPaused: boolean;
+  // Whether an Admin paused all Automations for every User in this Space.
+  automationPaused: boolean;
   // Whether a read has supplied the Space's actual policy values. The initial
   // booleans are placeholders and must not be shown as confirmed state.
   spaceSettingsLoaded: boolean;
@@ -95,7 +95,7 @@ export function emptySettingsState(): SettingsState {
     users: [],
     invitations: [],
     welcomeBot: true,
-    standingWorkPaused: false,
+    automationPaused: false,
     spaceSettingsLoaded: false,
     inFlightMode: "steer",
     computersCapability: {

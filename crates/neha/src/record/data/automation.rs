@@ -1,4 +1,4 @@
-//! Standing Work event data, wire shapes, and validation.
+//! Automation event data, wire shapes, and validation.
 
 use ts_rs::TS;
 
@@ -8,18 +8,18 @@ use crate::id::Id;
 use crate::record::EventDataError;
 use crate::time::Timestamp;
 
-/// The shortest interval Standing Work may repeat, in seconds.
-pub const MIN_STANDING_INTERVAL_SECONDS: u64 = 300;
-/// The longest Standing Work name, in UTF-8 bytes.
-pub const MAX_STANDING_NAME_BYTES: usize = 80;
-/// The longest Standing Work instruction or Watcher command, in UTF-8 bytes.
-pub const MAX_STANDING_PROMPT_BYTES: usize = 16 * 1024;
+/// The shortest interval Automation may repeat, in seconds.
+pub const MIN_AUTOMATION_INTERVAL_SECONDS: u64 = 300;
+/// The longest Automation name, in UTF-8 bytes.
+pub const MAX_AUTOMATION_NAME_BYTES: usize = 80;
+/// The longest Automation instruction or Watcher command, in UTF-8 bytes.
+pub const MAX_AUTOMATION_PROMPT_BYTES: usize = 16 * 1024;
 
-/// The weekdays a weekly Standing Work may name.
+/// The weekdays a weekly Automation may name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(rename_all = "lowercase")]
-pub enum StandingWeekday {
+pub enum AutomationWeekday {
     /// Monday.
     Mon,
     /// Tuesday.
@@ -36,11 +36,11 @@ pub enum StandingWeekday {
     Sun,
 }
 
-/// A local wall-clock time in the Standing Work's saved IANA time zone.
+/// A local wall-clock time in the Automation's saved IANA time zone.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
-pub struct StandingDaily {
+pub struct AutomationDaily {
     /// The local time, `HH:MM` from `00:00` through `23:59`.
     pub time: String,
 }
@@ -49,9 +49,9 @@ pub struct StandingDaily {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
-pub struct StandingWeekly {
+pub struct AutomationWeekly {
     /// The weekdays, nonempty and without duplicates.
-    pub weekdays: Vec<StandingWeekday>,
+    pub weekdays: Vec<AutomationWeekday>,
     /// The local time, `HH:MM`.
     pub time: String,
 }
@@ -60,21 +60,21 @@ pub struct StandingWeekly {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
-pub struct StandingMonthly {
+pub struct AutomationMonthly {
     /// The day of the month, 1 through 31. A short month uses its last day.
     pub day: u8,
     /// The local time, `HH:MM`.
     pub time: String,
 }
 
-/// The schedule half of a Standing Work trigger.
+/// The schedule half of an Automation trigger.
 ///
 /// Exactly one of `at`, `every_seconds`, `daily`, `weekly`, or `monthly` is
 /// present. The wire shape stays `{kind:"schedule", ...}`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
-pub struct StandingSchedule {
+pub struct AutomationSchedule {
     /// A one-time absolute instant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<Timestamp>,
@@ -83,16 +83,16 @@ pub struct StandingSchedule {
     pub every_seconds: Option<u64>,
     /// A daily local time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub daily: Option<StandingDaily>,
+    pub daily: Option<AutomationDaily>,
     /// A weekly local schedule.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub weekly: Option<StandingWeekly>,
+    pub weekly: Option<AutomationWeekly>,
     /// A monthly local schedule.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub monthly: Option<StandingMonthly>,
+    pub monthly: Option<AutomationMonthly>,
 }
 
-impl StandingSchedule {
+impl AutomationSchedule {
     /// Checks that exactly one schedule mode is present and every value fits.
     pub fn validate(&self) -> Result<(), EventDataError> {
         let modes = self.at.is_some() as u8
@@ -102,25 +102,25 @@ impl StandingSchedule {
             + self.monthly.is_some() as u8;
         if modes != 1 {
             return Err(EventDataError::Data(
-                               "a Standing Work schedule names exactly one of at, every_seconds, daily, weekly, or monthly".to_owned(),
+                               "an Automation schedule names exactly one of at, every_seconds, daily, weekly, or monthly".to_owned(),
             ));
         }
         if self
             .every_seconds
-            .is_some_and(|seconds| seconds < MIN_STANDING_INTERVAL_SECONDS)
+            .is_some_and(|seconds| seconds < MIN_AUTOMATION_INTERVAL_SECONDS)
         {
             return Err(EventDataError::Data(format!(
-                "a Standing Work interval is at least {MIN_STANDING_INTERVAL_SECONDS} seconds"
+                "an Automation interval is at least {MIN_AUTOMATION_INTERVAL_SECONDS} seconds"
             )));
         }
         if let Some(daily) = &self.daily {
-            parse_standing_time(&daily.time).ok_or_else(|| {
-                EventDataError::Data("a daily Standing Work time is HH:MM".to_owned())
+            parse_automation_time(&daily.time).ok_or_else(|| {
+                EventDataError::Data("a daily Automation time is HH:MM".to_owned())
             })?;
         }
         if let Some(weekly) = &self.weekly {
-            parse_standing_time(&weekly.time).ok_or_else(|| {
-                EventDataError::Data("a weekly Standing Work time is HH:MM".to_owned())
+            parse_automation_time(&weekly.time).ok_or_else(|| {
+                EventDataError::Data("a weekly Automation time is HH:MM".to_owned())
             })?;
             if weekly.weekdays.is_empty()
                 || weekly
@@ -131,17 +131,17 @@ impl StandingSchedule {
                     != weekly.weekdays.len()
             {
                 return Err(EventDataError::Data(
-                    "a weekly Standing Work names nonempty, distinct weekdays".to_owned(),
+                    "a weekly Automation names nonempty, distinct weekdays".to_owned(),
                 ));
             }
         }
         if let Some(monthly) = &self.monthly {
-            parse_standing_time(&monthly.time).ok_or_else(|| {
-                EventDataError::Data("a monthly Standing Work time is HH:MM".to_owned())
+            parse_automation_time(&monthly.time).ok_or_else(|| {
+                EventDataError::Data("a monthly Automation time is HH:MM".to_owned())
             })?;
             if !(1..=31).contains(&monthly.day) {
                 return Err(EventDataError::Data(
-                    "a monthly Standing Work day is from 1 through 31".to_owned(),
+                    "a monthly Automation day is from 1 through 31".to_owned(),
                 ));
             }
         }
@@ -149,11 +149,11 @@ impl StandingSchedule {
     }
 }
 
-/// The Watcher half of a Standing Work trigger.
+/// The Watcher half of an Automation trigger.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
-pub struct StandingWatch {
+pub struct AutomationWatch {
     /// The shell command the Bot's Computer checks.
     pub command: String,
     /// The interval between checks, at least 300 seconds.
@@ -166,18 +166,18 @@ const fn default_watch_interval() -> u64 {
     900
 }
 
-/// What makes a Standing Work due.
+/// What makes an Automation due.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub enum StandingTrigger {
+pub enum AutomationTrigger {
     /// A one-time, interval, daily, weekly, or monthly schedule.
-    Schedule(StandingSchedule),
+    Schedule(AutomationSchedule),
     /// A shell command whose output is checked on an interval.
-    Watch(StandingWatch),
+    Watch(AutomationWatch),
 }
 
-impl<'de> Deserialize<'de> for StandingTrigger {
+impl<'de> Deserialize<'de> for AutomationTrigger {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: serde::Deserializer<'de>,
@@ -186,13 +186,13 @@ impl<'de> Deserialize<'de> for StandingTrigger {
         let value = serde_json::Value::deserialize(deserializer)?;
         let object = value
             .as_object()
-            .ok_or_else(|| D::Error::custom("a Standing Work trigger is an object"))?;
+            .ok_or_else(|| D::Error::custom("an Automation trigger is an object"))?;
         match object.get("kind").and_then(serde_json::Value::as_str) {
             Some("schedule") => {
                 let mut fields = object.clone();
                 fields.remove("kind");
                 let schedule =
-                    serde_json::from_value::<StandingSchedule>(serde_json::Value::Object(fields))
+                    serde_json::from_value::<AutomationSchedule>(serde_json::Value::Object(fields))
                         .map_err(D::Error::custom)?;
                 schedule.validate().map_err(D::Error::custom)?;
                 Ok(Self::Schedule(schedule))
@@ -201,19 +201,19 @@ impl<'de> Deserialize<'de> for StandingTrigger {
                 let mut fields = object.clone();
                 fields.remove("kind");
                 let watch =
-                    serde_json::from_value::<StandingWatch>(serde_json::Value::Object(fields))
+                    serde_json::from_value::<AutomationWatch>(serde_json::Value::Object(fields))
                         .map_err(D::Error::custom)?;
                 watch.validate().map_err(D::Error::custom)?;
                 Ok(Self::Watch(watch))
             }
             _ => Err(D::Error::custom(
-                "a Standing Work trigger kind is schedule or watch",
+                "an Automation trigger kind is schedule or watch",
             )),
         }
     }
 }
 
-impl StandingTrigger {
+impl AutomationTrigger {
     /// Checks the trigger's bounds.
     pub fn validate(&self) -> Result<(), EventDataError> {
         match self {
@@ -223,17 +223,17 @@ impl StandingTrigger {
     }
 }
 
-impl StandingWatch {
+impl AutomationWatch {
     /// Checks the Watcher command and interval.
     pub fn validate(&self) -> Result<(), EventDataError> {
-        if self.command.trim().is_empty() || self.command.len() > MAX_STANDING_PROMPT_BYTES {
+        if self.command.trim().is_empty() || self.command.len() > MAX_AUTOMATION_PROMPT_BYTES {
             return Err(EventDataError::Data(
                 "a Watcher command is bounded and not empty".to_owned(),
             ));
         }
-        if self.every_seconds < MIN_STANDING_INTERVAL_SECONDS {
+        if self.every_seconds < MIN_AUTOMATION_INTERVAL_SECONDS {
             return Err(EventDataError::Data(format!(
-                "a Watcher interval is at least {MIN_STANDING_INTERVAL_SECONDS} seconds"
+                "a Watcher interval is at least {MIN_AUTOMATION_INTERVAL_SECONDS} seconds"
             )));
         }
         Ok(())
@@ -242,7 +242,7 @@ impl StandingWatch {
 
 /// Parses the wire local time `HH:MM`.
 #[must_use]
-pub fn parse_standing_time(text: &str) -> Option<(u8, u8)> {
+pub fn parse_automation_time(text: &str) -> Option<(u8, u8)> {
     let bytes = text.as_bytes();
     if bytes.len() != 5
         || bytes[2] != b':'
@@ -256,12 +256,12 @@ pub fn parse_standing_time(text: &str) -> Option<(u8, u8)> {
     (hour < 24 && minute < 60).then_some((hour, minute))
 }
 
-/// The data of `neha.standing_work.added`.
+/// The data of `neha.automation.added`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
-pub struct StandingWorkAdded {
-    /// The Standing Work identifier.
+pub struct AutomationAdded {
+    /// The Automation identifier.
     pub work: Id,
     /// The Bot that performs it.
     pub bot: Id,
@@ -272,22 +272,22 @@ pub struct StandingWorkAdded {
     /// Its short display name.
     pub name: String,
     /// Its schedule or Watcher.
-    pub trigger: StandingTrigger,
+    pub trigger: AutomationTrigger,
     /// The instruction a normal run receives.
     pub prompt: String,
     /// The creator's IANA time zone at creation.
     pub time_zone: String,
 }
 
-impl StandingWorkAdded {
+impl AutomationAdded {
     /// Checks the creation's bounds.
     pub fn validate(&self) -> Result<(), EventDataError> {
-        validate_standing_name(&self.name)?;
-        validate_standing_prompt(&self.prompt)?;
+        validate_automation_name(&self.name)?;
+        validate_automation_prompt(&self.prompt)?;
         self.trigger.validate()?;
         if crate::time::time_zone(&self.time_zone).is_none() {
             return Err(EventDataError::Data(
-                "a Standing Work time zone is an IANA name".to_owned(),
+                "an Automation time zone is an IANA name".to_owned(),
             ));
         }
         Ok(())
@@ -298,15 +298,15 @@ impl StandingWorkAdded {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
-pub struct StandingWorkUpdate {
-    /// The Standing Work to change.
+pub struct AutomationUpdate {
+    /// The Automation to change.
     pub work: Id,
     /// A new display name; absent keeps the recorded name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// A new schedule or Watcher; absent keeps the recorded trigger.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub trigger: Option<StandingTrigger>,
+    pub trigger: Option<AutomationTrigger>,
     /// A new instruction; absent keeps the recorded prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
@@ -315,7 +315,7 @@ pub struct StandingWorkUpdate {
     pub paused: Option<bool>,
 }
 
-impl StandingWorkUpdate {
+impl AutomationUpdate {
     /// Checks that the update changes something and every new value fits.
     pub fn validate(&self) -> Result<(), EventDataError> {
         if self.name.is_none()
@@ -324,14 +324,14 @@ impl StandingWorkUpdate {
             && self.paused.is_none()
         {
             return Err(EventDataError::Data(
-                "a Standing Work update changes at least one field".to_owned(),
+                "an Automation update changes at least one field".to_owned(),
             ));
         }
         if let Some(name) = &self.name {
-            validate_standing_name(name)?;
+            validate_automation_name(name)?;
         }
         if let Some(prompt) = &self.prompt {
-            validate_standing_prompt(prompt)?;
+            validate_automation_prompt(prompt)?;
         }
         if let Some(trigger) = &self.trigger {
             trigger.validate()?;
@@ -340,21 +340,21 @@ impl StandingWorkUpdate {
     }
 }
 
-/// The data of `neha.standing_work.removed`.
+/// The data of `neha.automation.removed`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
-pub struct StandingWorkRemoved {
-    /// The Standing Work that left.
+pub struct AutomationRemoved {
+    /// The Automation that left.
     pub work: Id,
 }
 
-/// Why a due Standing Work did not start a normal run.
+/// Why a due Automation did not start a normal run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(rename_all = "snake_case")]
-pub enum StandingSkipReason {
-    /// The same Standing Work still has an unfinished run.
+pub enum AutomationSkipReason {
+    /// The same Automation still has an unfinished run.
     Active,
     /// The work is paused.
     Paused,
@@ -368,11 +368,11 @@ pub enum StandingSkipReason {
     BotUnavailable,
 }
 
-/// What became of one due Standing Work.
+/// What became of one due Automation.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum StandingOutcome {
+pub enum AutomationOutcome {
     /// The Bot went to work: a Schedule was due, or a Watcher saw a change.
     Started {
         /// The normal run.
@@ -384,7 +384,7 @@ pub enum StandingOutcome {
     /// The occurrence did not start a normal run.
     Skipped {
         /// Why it did not start.
-        reason: StandingSkipReason,
+        reason: AutomationSkipReason,
     },
     /// A Watcher checked its command and found no change (its first check too).
     Checked {
@@ -393,12 +393,12 @@ pub enum StandingOutcome {
     },
 }
 
-/// The data of `neha.standing_work.fired`.
+/// The data of `neha.automation.fired`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
-pub struct StandingWorkFired {
-    /// The Standing Work.
+pub struct AutomationFired {
+    /// The Automation.
     pub work: Id,
     /// The original scheduled instant, also the idempotency key.
     pub scheduled_at: Timestamp,
@@ -406,28 +406,28 @@ pub struct StandingWorkFired {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub manual: bool,
     /// What became of the occurrence.
-    pub outcome: StandingOutcome,
+    pub outcome: AutomationOutcome,
 }
 
-impl StandingWorkFired {
+impl AutomationFired {
     /// Checks that the outcome and run agree.
     pub fn validate(&self) -> Result<(), EventDataError> {
         Ok(())
     }
 }
 
-/// The data of `neha.standing_work.fingerprint`.
+/// The data of `neha.automation.fingerprint`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
-pub struct StandingWorkFingerprint {
-    /// The Standing Work.
+pub struct AutomationFingerprint {
+    /// The Automation.
     pub work: Id,
     /// The SHA-256 of the checked stdout and exit code.
     pub fingerprint: String,
 }
 
-impl StandingWorkFingerprint {
+impl AutomationFingerprint {
     /// Checks the digest shape.
     pub fn validate(&self) -> Result<(), EventDataError> {
         if self.fingerprint.len() != 64
@@ -437,32 +437,32 @@ impl StandingWorkFingerprint {
                 .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
         {
             return Err(EventDataError::Data(
-                "a Standing Work fingerprint is lowercase SHA-256".to_owned(),
+                "an Automation fingerprint is lowercase SHA-256".to_owned(),
             ));
         }
         Ok(())
     }
 }
 
-/// The data of `neha.standing_work.auto_paused`.
+/// The data of `neha.automation.auto_paused`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
-pub struct StandingWorkAutoPaused {
-    /// The Standing Work.
+pub struct AutomationAutoPaused {
+    /// The Automation.
     pub work: Id,
     /// The consecutive failure count that paused it.
     pub failures: u32,
 }
 
-/// A Standing Work item stopped because the Bot owner left the Space.
+/// An Automation item stopped because the Bot owner left the Space.
 ///
 /// The record keeps this notice even when the Conversation or Bot is removed.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
-pub struct StandingWorkStopped {
-    /// The Standing Work that will not run again.
+pub struct AutomationStopped {
+    /// The Automation that will not run again.
     pub work: Id,
     /// The Bot whose deletion removed it.
     pub bot: Id,
@@ -472,22 +472,22 @@ pub struct StandingWorkStopped {
     pub conversation: Id,
 }
 
-fn validate_standing_name(name: &str) -> Result<(), EventDataError> {
+fn validate_automation_name(name: &str) -> Result<(), EventDataError> {
     if name.trim().is_empty()
-        || name.len() > MAX_STANDING_NAME_BYTES
+        || name.len() > MAX_AUTOMATION_NAME_BYTES
         || name.chars().any(char::is_control)
     {
         return Err(EventDataError::Data(
-            "a Standing Work name is bounded and has no control characters".to_owned(),
+            "an Automation name is bounded and has no control characters".to_owned(),
         ));
     }
     Ok(())
 }
 
-fn validate_standing_prompt(prompt: &str) -> Result<(), EventDataError> {
-    if prompt.trim().is_empty() || prompt.len() > MAX_STANDING_PROMPT_BYTES {
+fn validate_automation_prompt(prompt: &str) -> Result<(), EventDataError> {
+    if prompt.trim().is_empty() || prompt.len() > MAX_AUTOMATION_PROMPT_BYTES {
         return Err(EventDataError::Data(
-            "a Standing Work instruction is bounded and not empty".to_owned(),
+            "an Automation instruction is bounded and not empty".to_owned(),
         ));
     }
     Ok(())
@@ -499,7 +499,7 @@ mod tests {
 
     #[test]
     fn a_trigger_round_trips_the_tagged_schedule_and_watch_shapes() {
-        let daily: StandingTrigger = serde_json::from_value(serde_json::json!({
+        let daily: AutomationTrigger = serde_json::from_value(serde_json::json!({
             "kind": "schedule",
             "daily": {"time": "09:30"}
         }))
@@ -508,7 +508,7 @@ mod tests {
             serde_json::to_value(&daily).unwrap(),
             serde_json::json!({"kind": "schedule", "daily": {"time": "09:30"}})
         );
-        let watch: StandingTrigger = serde_json::from_value(serde_json::json!({
+        let watch: AutomationTrigger = serde_json::from_value(serde_json::json!({
             "kind": "watch",
             "command": "printf ready",
             "every_seconds": 300
@@ -519,14 +519,14 @@ mod tests {
             serde_json::to_value(&watch).unwrap(),
             serde_json::json!({"kind": "watch", "command": "printf ready", "every_seconds": 300})
         );
-        let defaulted: StandingTrigger = serde_json::from_value(serde_json::json!({
+        let defaulted: AutomationTrigger = serde_json::from_value(serde_json::json!({
             "kind": "watch",
             "command": "true"
         }))
         .unwrap();
         assert!(matches!(
             defaulted,
-            StandingTrigger::Watch(StandingWatch {
+            AutomationTrigger::Watch(AutomationWatch {
                 every_seconds: 900,
                 ..
             })
@@ -547,7 +547,7 @@ mod tests {
             serde_json::json!({"kind": "watch", "command": "true", "every_seconds": 300, "extra": 1}),
         ] {
             assert!(
-                serde_json::from_value::<StandingTrigger>(value.clone()).is_err(),
+                serde_json::from_value::<AutomationTrigger>(value.clone()).is_err(),
                 "{value}"
             );
         }
@@ -556,16 +556,16 @@ mod tests {
     #[test]
     fn a_partial_update_rejects_unknown_fields_and_an_empty_change() {
         assert!(
-            serde_json::from_value::<StandingWorkUpdate>(serde_json::json!({
+            serde_json::from_value::<AutomationUpdate>(serde_json::json!({
                 "work": Id::new(),
                 "surprise": true
             }))
             .is_err()
         );
         assert!(
-            StandingWorkUpdate {
+            AutomationUpdate {
                 work: Id::new(),
-                ..StandingWorkUpdate::default()
+                ..AutomationUpdate::default()
             }
             .validate()
             .is_err()

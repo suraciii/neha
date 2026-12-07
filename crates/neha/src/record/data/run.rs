@@ -38,8 +38,9 @@ pub enum RunOrigin {
     /// A User's Message or an ordinary Bot handoff started it.
     #[default]
     User,
-    /// Standing Work scheduled or manually requested it.
-    StandingWork,
+    /// Automation scheduled or manually requested it.
+    #[serde(rename = "standing_work")]
+    Automation,
     /// A Board scheduled it for a Task.
     BoardTask,
     /// A Bot spawned it as a Subagent's own Run.
@@ -72,30 +73,58 @@ pub struct RunQueued {
     /// The run's source. Older records came from a User or Bot handoff.
     #[serde(default)]
     pub origin: RunOrigin,
-    /// The Standing Work that owns this run, when it has one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub standing_work: Option<Id>,
+    /// The Automation that owns this run, when it has one.
+    #[serde(
+        default,
+        rename = "standing_work",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub automation: Option<Id>,
     /// Whether this is a quiet Watcher check: no Message, Working state, or push.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub quiet: bool,
     /// The exact Watcher command captured when a quiet check was queued.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub standing_command: Option<String>,
+    #[serde(
+        default,
+        rename = "standing_command",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub automation_command: Option<String>,
     /// The Watcher interval captured with that command.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub standing_interval: Option<u64>,
-    /// The Standing Work configuration generation that dispatched the check.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub standing_generation: Option<u64>,
-    /// The original Standing Work occurrence this run serves.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub standing_scheduled_at: Option<Timestamp>,
+    #[serde(
+        default,
+        rename = "standing_interval",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub automation_interval: Option<u64>,
+    /// The Automation configuration generation that dispatched the check.
+    #[serde(
+        default,
+        rename = "standing_generation",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub automation_generation: Option<u64>,
+    /// The original Automation occurrence this run serves.
+    #[serde(
+        default,
+        rename = "standing_scheduled_at",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub automation_scheduled_at: Option<Timestamp>,
     /// Whether this run was requested by Run now rather than a due occurrence.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub standing_manual: bool,
-    /// The Space-assembled Standing Work context, kept for replay.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub standing_instruction: Option<String>,
+    #[serde(
+        default,
+        rename = "standing_manual",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub automation_manual: bool,
+    /// The Space-assembled Automation context, kept for replay.
+    #[serde(
+        default,
+        rename = "standing_instruction",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub automation_instruction: Option<String>,
     /// The creating session's IANA time zone, when the run came from a User.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_time_zone: Option<String>,
@@ -308,7 +337,7 @@ impl ActionStarted {
 /// The structured result of a shell command.
 ///
 /// The display text remains bounded, while `stdout_sha256` covers every byte
-/// the process printed. Standing Work compares the exit code and this digest,
+/// the process printed. Automation compares the exit code and this digest,
 /// so stderr and display truncation cannot change its fingerprint.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]

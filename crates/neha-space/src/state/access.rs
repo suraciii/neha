@@ -11,8 +11,8 @@ use neha::seq::Seq;
 use std::collections::{HashMap, HashSet};
 
 use super::VaultRequestView;
+use super::automation::{AutomationFireView, AutomationView};
 use super::chats::ChatRuns;
-use super::standing::{StandingWorkFireView, StandingWorkView};
 use super::{
     BotView, ChatStatus, ChatView, CompactionView, ComputerView, FileView, GroupView, MessageView,
     ModelView, PageRecord, PlanProgress, ProviderView, RunReply, RunUsage, RunView, State,
@@ -53,8 +53,8 @@ pub(crate) enum ReadEntity {
     Page(Id),
     /// A Run and its retained history.
     Run(Id),
-    /// A Standing Work's firing history.
-    StandingFirings(Id),
+    /// An Automation's firing history.
+    AutomationFirings(Id),
     /// A compaction boundary.
     Compaction((Id, Option<Id>, Id)),
     /// One Group Thread.
@@ -267,9 +267,9 @@ pub(crate) trait StateAccess: StateCollections {
         }
     }
 
-    /// Pauses Standing Work created or run by a removed Group principal.
+    /// Pauses Automation created or run by a removed Group principal.
     fn pause_group_work(&mut self, group: Id, principal: neha::record::GroupPrincipal) {
-        self.update_standing_work_where(
+        self.update_automation_where(
             |_, work| {
                 work.conversation == group
                     && match principal {
@@ -1118,11 +1118,11 @@ define_state_access! {
     map subagent_answers : SubagentAnswers, (Id, u32, String) => String {
         get subagent_answer; insert insert_subagent_answer; retain retain_subagent_answers;
     };
-    map standing_work : StandingWork, Id => StandingWorkView {
-        get standing_work_item; mut standing_work_item_mut;
-        iter standing_work; entries standing_work_entries;
-        insert insert_standing_work; remove remove_standing_work;
-        retain retain_standing_work; update_where update_standing_work_where;
+    map automation : Automation, Id => AutomationView {
+        get automation_item; mut automation_item_mut;
+        iter automation; entries automation_entries;
+        insert insert_automation; remove remove_automation;
+        retain retain_automation; update_where update_automation_where;
     };
     map vault_answers : VaultAnswers, (Id, u32, String) => String {
         insert insert_vault_answer; retain retain_vault_answers;
@@ -1185,9 +1185,9 @@ define_state_access! {
         get question; mut question_mut; iter questions; entries question_entries;
         insert insert_question; update_where update_questions_where;
     } |key: &Id| ReadEntity::Question(*key);
-    hmap standing_firings : StandingFirings, Id => Vec<StandingWorkFireView> {
-        get standing_firing; mut standing_firing_mut; entry standing_firing_entry;
-    } |key: &Id| ReadEntity::StandingFirings(*key);
+    hmap automation_firings : AutomationFirings, Id => Vec<AutomationFireView> {
+        get automation_firing; mut automation_firing_mut; entry automation_firing_entry;
+    } |key: &Id| ReadEntity::AutomationFirings(*key);
     hmap compactions : Compactions, (Id, Option<Id>, Id) => CompactionView {
         get compaction; insert insert_compaction; retain retain_compactions;
     } |key: &(Id, Option<Id>, Id)| ReadEntity::Compaction(*key);
@@ -1225,8 +1225,8 @@ define_state_access! {
         get vault_entry; mut vault_entry_mut; iter vault;
         push push_vault_entry; remove remove_vault_entry; retain retain_vault;
     };
-    vec standing_admissions : StandingAdmissions, Id => (Id, Timestamp) {
-        push push_standing_admission;
+    vec automation_admissions : AutomationAdmissions, Id => (Id, Timestamp) {
+        push push_automation_admission;
     };
     hvec messages : Messages, Id => MessageView {
         get message; iter messages; push push_message; retain retain_messages;
@@ -1259,7 +1259,7 @@ define_state_access! {
     order group_order { push push_group_order; retain retain_group_order; };
     scalar default_thinking : Option<neha::surface::ThinkingLevel> { set set_default_thinking; };
     scalar welcome_bot_setting : Option<bool> { set set_welcome_bot_setting; };
-    scalar standing_work_paused : bool { set set_standing_work_paused; };
+    scalar automation_paused : bool { set set_automation_paused; };
     scalar desktop_quotas : Option<(u32, u32)> { set set_desktop_quotas; };
 
 }

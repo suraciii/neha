@@ -230,7 +230,7 @@ fn draft(kind: EventKind) -> EventDraft {
                 "subscription": "mentions",
             }),
         ),
-        EventKind::StandingWorkAdded => {
+        EventKind::AutomationAdded => {
             let bot = Id::new();
             EventDraft::new(
                 kind,
@@ -248,19 +248,19 @@ fn draft(kind: EventKind) -> EventDraft {
             )
             .acting(user)
         }
-        EventKind::StandingWorkUpdated => EventDraft::new(
+        EventKind::AutomationUpdated => EventDraft::new(
             kind,
             Author::Bot(Id::new()),
             serde_json::json!({"work": Id::new(), "paused": true}),
         )
         .acting(user),
-        EventKind::StandingWorkRemoved => EventDraft::new(
+        EventKind::AutomationRemoved => EventDraft::new(
             kind,
             Author::Bot(Id::new()),
             serde_json::json!({"work": Id::new()}),
         )
         .acting(user),
-        EventKind::StandingWorkFired => EventDraft::new(
+        EventKind::AutomationFired => EventDraft::new(
             kind,
             Author::Bot(Id::new()),
             serde_json::json!({
@@ -270,19 +270,19 @@ fn draft(kind: EventKind) -> EventDraft {
             }),
         )
         .acting(user),
-        EventKind::StandingWorkFingerprint => EventDraft::new(
+        EventKind::AutomationFingerprint => EventDraft::new(
             kind,
             Author::Bot(Id::new()),
             serde_json::json!({"work": Id::new(), "fingerprint": "0".repeat(64)}),
         )
         .acting(user),
-        EventKind::StandingWorkAutoPaused => EventDraft::new(
+        EventKind::AutomationAutoPaused => EventDraft::new(
             kind,
             Author::Bot(Id::new()),
             serde_json::json!({"work": Id::new(), "failures": 5}),
         )
         .acting(user),
-        EventKind::StandingWorkStopped => EventDraft::new(
+        EventKind::AutomationStopped => EventDraft::new(
             kind,
             Author::Bot(Id::new()),
             serde_json::json!({

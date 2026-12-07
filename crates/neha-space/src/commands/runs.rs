@@ -607,7 +607,7 @@ mod tests {
     #[test]
     fn a_truncated_run_keeps_the_projection_fields_and_usage_seq() {
         let mut run = super::super::fixtures::run_view(None);
-        run.origin = RunOrigin::StandingWork;
+        run.origin = RunOrigin::Automation;
         run.quiet = true;
         run.usage = Some(neha::usage::Usage {
             uncached_input: 30,
@@ -655,7 +655,7 @@ mod tests {
         assert_eq!(value["usage_seq"], json!(run.usage_seq));
         assert_eq!(value["usage"], json!(run.usage));
         assert_eq!(value["quiet"], true);
-        assert_eq!(value["origin"], "standing_work");
+        assert_eq!(value["origin"], "automation");
         assert!(
             serde_json::to_vec(&value).unwrap().len() <= RUN_SHOW_BYTES,
             "the fallback stays inside the command-frame budget"

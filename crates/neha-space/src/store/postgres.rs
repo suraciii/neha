@@ -3519,7 +3519,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn standing_work_changes_update_the_wakeup_index_in_the_same_transaction() {
+    async fn automation_changes_update_the_wakeup_index_in_the_same_transaction() {
         let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
             eprintln!("skipping PostgreSQL wakeup test: NEHA_TEST_DATABASE_URL is not set");
             return;
@@ -3591,13 +3591,13 @@ mod tests {
         let scheduled_at =
             Timestamp::from_microseconds(now.as_microseconds() - 60 * 60 * 1_000_000).unwrap();
         let stale = Timestamp::from_microseconds(scheduled_at.as_microseconds() + day).unwrap();
-        let added = neha::record::StandingWorkAdded {
+        let added = neha::record::AutomationAdded {
             work,
             bot,
             conversation: chat,
             creator: user,
             name: "daily".to_owned(),
-            trigger: neha::record::StandingTrigger::Schedule(neha::record::StandingSchedule {
+            trigger: neha::record::AutomationTrigger::Schedule(neha::record::AutomationSchedule {
                 at: Some(due),
                 ..Default::default()
             }),
@@ -3610,7 +3610,7 @@ mod tests {
                 "wakeup:add",
                 vec![
                     EventDraft::new(
-                        EventKind::StandingWorkAdded,
+                        EventKind::AutomationAdded,
                         Author::Bot(bot),
                         serde_json::to_value(added).unwrap(),
                     )
@@ -3636,21 +3636,21 @@ mod tests {
             message,
             settles_command: true,
             allow_silent: false,
-            origin: neha::record::RunOrigin::StandingWork,
-            standing_work: Some(work),
+            origin: neha::record::RunOrigin::Automation,
+            automation: Some(work),
             quiet: false,
-            standing_command: None,
-            standing_interval: None,
-            standing_generation: None,
-            standing_scheduled_at: Some(scheduled_at),
-            standing_manual: false,
-            standing_instruction: None,
+            automation_command: None,
+            automation_interval: None,
+            automation_generation: None,
+            automation_scheduled_at: Some(scheduled_at),
+            automation_manual: false,
+            automation_instruction: None,
             session_time_zone: None,
         };
         store
             .append(AppendRequest::new(
                 Id::new(),
-                "wakeup:queue-standing-run",
+                "wakeup:queue-automation-run",
                 vec![
                     EventDraft::new(
                         EventKind::RunQueued,
@@ -3670,7 +3670,7 @@ mod tests {
         store
             .append(AppendRequest::new(
                 Id::new(),
-                "wakeup:start-standing-run",
+                "wakeup:start-automation-run",
                 vec![
                     EventDraft::new(
                         EventKind::RunStarted,
@@ -3696,9 +3696,9 @@ mod tests {
                 "wakeup:remove",
                 vec![
                     EventDraft::new(
-                        EventKind::StandingWorkRemoved,
+                        EventKind::AutomationRemoved,
                         Author::Bot(bot),
-                        serde_json::to_value(neha::record::StandingWorkRemoved { work }).unwrap(),
+                        serde_json::to_value(neha::record::AutomationRemoved { work }).unwrap(),
                     )
                     .acting(user),
                 ],
@@ -3712,13 +3712,13 @@ mod tests {
     #[test]
     fn every_projection_change_refreshes_the_wakeup_index() {
         for kind in [
-            EventKind::StandingWorkAdded,
-            EventKind::StandingWorkUpdated,
-            EventKind::StandingWorkRemoved,
-            EventKind::StandingWorkFired,
-            EventKind::StandingWorkFingerprint,
-            EventKind::StandingWorkAutoPaused,
-            EventKind::StandingWorkStopped,
+            EventKind::AutomationAdded,
+            EventKind::AutomationUpdated,
+            EventKind::AutomationRemoved,
+            EventKind::AutomationFired,
+            EventKind::AutomationFingerprint,
+            EventKind::AutomationAutoPaused,
+            EventKind::AutomationStopped,
             EventKind::BotDeleted,
             EventKind::GroupDeleted,
             EventKind::GroupMemberRemoved,
@@ -4041,15 +4041,15 @@ mod tests {
         snapshot_state.resume_notes.insert(run, "resume".to_owned());
         snapshot_state.recovered_runs.insert(run);
         snapshot_state.final_recovered_runs.insert(user);
-        snapshot_state.standing_work.insert(
+        snapshot_state.automation.insert(
             work,
-            crate::state::StandingWorkView {
+            crate::state::AutomationView {
                 work,
                 bot: user,
                 conversation: user,
                 creator: user,
                 name: "watch".to_owned(),
-                trigger: neha::record::StandingTrigger::Watch(neha::record::StandingWatch {
+                trigger: neha::record::AutomationTrigger::Watch(neha::record::AutomationWatch {
                     command: "true".to_owned(),
                     every_seconds: 900,
                 }),
@@ -4094,10 +4094,10 @@ mod tests {
         assert_eq!(state.resume_notes.get(&run), Some(&"resume".to_owned()));
         assert!(state.recovered_runs.contains(&run));
         assert!(state.final_recovered_runs.contains(&user));
-        let standing = state.standing_work.get(&work).unwrap();
-        assert_eq!(standing.trigger_generation, 9);
-        assert_eq!(standing.last_failed_run, Some(run));
-        assert_eq!(standing.fingerprint, Some("f".repeat(64)));
+        let automation = state.automation.get(&work).unwrap();
+        assert_eq!(automation.trigger_generation, 9);
+        assert_eq!(automation.last_failed_run, Some(run));
+        assert_eq!(automation.fingerprint, Some("f".repeat(64)));
         restored.close().await.unwrap();
 
         let cold = PostgresStore::open((*pool).clone(), space).await.unwrap();
@@ -4115,11 +4115,7 @@ mod tests {
         assert_eq!(cold_state.resume_note(run), Some("resume"));
         assert!(cold_state.recovered_runs.contains(&run));
         assert_eq!(
-            cold_state
-                .standing_work
-                .get(&work)
-                .unwrap()
-                .trigger_generation,
+            cold_state.automation.get(&work).unwrap().trigger_generation,
             9
         );
         cold.close().await.unwrap();

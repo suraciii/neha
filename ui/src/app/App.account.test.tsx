@@ -46,7 +46,7 @@ function hostSpace(yourSpacesUrl: string | null = "https://neha.test") {
         hosted: true,
         your_spaces_url: yourSpacesUrl,
         welcome_bot: space.welcomeBot,
-        standing_work_paused: space.standingWorkPaused,
+        automation_paused: space.automationPaused,
       } as never;
     }
     return original.call(this, name, args, timeoutMs) as never;

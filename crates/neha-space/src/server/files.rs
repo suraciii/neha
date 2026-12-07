@@ -367,7 +367,7 @@ pub(super) async fn bot_message(
                 file: request.file,
             },
             command,
-            server.standing.limits.max_thread_handoffs,
+            server.automation.limits.max_thread_handoffs,
         )
         .await?
     } else {

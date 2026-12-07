@@ -170,7 +170,7 @@ Those objects are `space_entities` and the 13 core projection tables:
 `proj_messages`, `proj_threads`, `proj_files`, `proj_runs`,
 `proj_run_actions`, `proj_approvals`, `proj_questions`, `proj_pages`,
 `proj_page_versions`, `proj_compactions`, `proj_tasks`,
-`proj_standing_firings`, and `proj_group_bot_activity`. It also installs the
+`proj_automation_firings`, and `proj_group_bot_activity`. It also installs the
 schema 38 tables `run_reasoning` and `run_metadata`.
 
 The Job enables forced row-level security and restores the configured runtime

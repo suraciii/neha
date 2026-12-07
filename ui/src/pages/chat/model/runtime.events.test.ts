@@ -39,7 +39,7 @@ function runtime(
     subscribe: vi.fn(async (value: SubscriptionHandlers) => {
       handlers = value;
     }),
-    supportsStandingWork: () => true,
+    supportsAutomation: () => true,
   } as unknown as Commands;
   const readComputers = vi.fn(async () => []);
   const [chatState, setChatState] = createStore({

@@ -75,7 +75,7 @@ const styles = read("src", "app", "styles.css");
 const groupBoard = read("src", "shared", "ui", "GroupBoard", "GroupBoard.css");
 const taskList = read("src", "shared", "ui", "TaskList", "TaskList.css");
 const taskCard = read("src", "shared", "ui", "TaskCard", "TaskCard.css");
-const standing = read("src", "pages", "chat", "ui", "BotStandingWork.css");
+const automation = read("src", "pages", "chat", "ui", "BotAutomation.css");
 const PHONE = "(max-width: 900px)";
 
 describe("the shared primitives", () => {
@@ -140,7 +140,7 @@ describe("the shared primitives", () => {
     const state = rule(taskCard, ".task-card__state");
     expect(declaration(state, "height")).toBe("24px");
     expect(declaration(state, "padding")).toBe("0 8px");
-    const status = sharedRule(standing, ".standing-work__status");
+    const status = sharedRule(automation, ".automation__status");
     expect(declaration(status, "height")).toBe("24px");
     expect(declaration(status, "padding")).toBe("0 8px");
     const host = rule(styles, ".host__badge");

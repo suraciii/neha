@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use neha::id::Id;
 use neha::record::{
-    ActionFinished, ActionStarted, Author, Compacted, GroupCreated, PageDeleted, PageSaved,
-    RunFinished, StandingOutcome, StandingWorkFired,
+    ActionFinished, ActionStarted, Author, AutomationFired, AutomationOutcome, Compacted,
+    GroupCreated, PageDeleted, PageSaved, RunFinished,
 };
 use neha::seq::Seq;
 use thiserror::Error;
@@ -87,7 +87,7 @@ impl ProjectionPlanner {
         collect_compactions(base, delta, &mut event_rows, &mut output)?;
         collect_tasks(delta, &mut output)?;
         collect_threads(base, delta, &mut output)?;
-        collect_standing_firings(delta, &mut event_rows, &mut output)?;
+        collect_automation_firings(delta, &mut event_rows, &mut output)?;
         collect_group_bot_activity(base, delta, &event_rows, &mut output)?;
         Ok(output.finish())
     }
@@ -197,8 +197,8 @@ impl EventRows {
                     let data: ActionFinished = decode(event)?;
                     rows.action_seqs.insert(data.action, event.seq);
                 }
-                neha::record::EventKind::StandingWorkFired => {
-                    let data: StandingWorkFired = decode(event)?;
+                neha::record::EventKind::AutomationFired => {
+                    let data: AutomationFired = decode(event)?;
                     rows.fired.insert(
                         (data.work, data.scheduled_at.as_microseconds()),
                         event.clone(),
@@ -361,8 +361,8 @@ fn run_row(
         message_id: run.message.to_string(),
         origin: scalar_text(&run.origin)?,
         quiet: i64::from(run.quiet),
-        standing_work_id: id(run.standing_work),
-        standing_scheduled_at: run.standing_scheduled_at.map(|at| at.as_microseconds()),
+        standing_work_id: id(run.automation),
+        standing_scheduled_at: run.automation_scheduled_at.map(|at| at.as_microseconds()),
         status: scalar_text(&run.status)?,
         started_at: run.started_at.map(|at| at.as_microseconds()),
         started_seq: run.started.map(|seq| seq.as_i64()),
@@ -825,19 +825,19 @@ fn collect_threads(
     Ok(())
 }
 
-fn outcome_run(outcome: &StandingOutcome) -> Option<Id> {
+fn outcome_run(outcome: &AutomationOutcome) -> Option<Id> {
     match outcome {
-        StandingOutcome::Started { run, .. } | StandingOutcome::Checked { run } => Some(*run),
-        StandingOutcome::Skipped { .. } => None,
+        AutomationOutcome::Started { run, .. } | AutomationOutcome::Checked { run } => Some(*run),
+        AutomationOutcome::Skipped { .. } => None,
     }
 }
 
-fn collect_standing_firings(
+fn collect_automation_firings(
     delta: &StateDelta,
     event_rows: &mut EventRows,
     output: &mut MutationSet,
 ) -> Result<(), ProjectionMaterializeError> {
-    for (work, change) in &delta.standing_firings.changes {
+    for (work, change) in &delta.automation_firings.changes {
         let Change::Upsert(touch) = change else {
             continue;
         };
@@ -850,7 +850,7 @@ fn collect_standing_firings(
                 continue;
             }
             output.upsert(
-                &StandingFiringRow {
+                &AutomationFiringRow {
                     work_id: work.to_string(),
                     scheduled_at: scheduled,
                     fired_at: fired

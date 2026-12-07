@@ -2,7 +2,7 @@
 //!
 //! Neither is recorded: a lease exists only while its session reports activity,
 //! and a restart forgets both. The lease clock is monotonic. Presence suppresses
-//! only Web Push: it changes no conversation state, no Standing Work deadline,
+//! only Web Push: it changes no conversation state, no Automation deadline,
 //! and no decision about whether a run is attended.
 
 use std::collections::{HashMap, HashSet};

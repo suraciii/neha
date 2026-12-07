@@ -275,7 +275,7 @@ impl FanoutRouter {
 /// Publishes recorded events to the internal bus and every candidate connection.
 ///
 /// This is the only production event-publishing helper. The internal broadcast is
-/// retained for push, expiry, and Standing Work; WebSocket consumers never
+/// retained for push, expiry, and Automation; WebSocket consumers never
 /// subscribe to it directly.
 pub(crate) fn publish(
     internal: &broadcast::Sender<Event>,
@@ -466,13 +466,13 @@ pub(crate) fn candidate_accounts(event: &Event, state: &State) -> Option<HashSet
         | EventKind::QuestionRequested
         | EventKind::QuestionDecided
         | EventKind::QuestionExpired
-        | EventKind::StandingWorkAdded
-        | EventKind::StandingWorkUpdated
-        | EventKind::StandingWorkRemoved
-        | EventKind::StandingWorkFired
-        | EventKind::StandingWorkFingerprint
-        | EventKind::StandingWorkAutoPaused
-        | EventKind::StandingWorkStopped
+        | EventKind::AutomationAdded
+        | EventKind::AutomationUpdated
+        | EventKind::AutomationRemoved
+        | EventKind::AutomationFired
+        | EventKind::AutomationFingerprint
+        | EventKind::AutomationAutoPaused
+        | EventKind::AutomationStopped
         | EventKind::NotificationMuted
         | EventKind::UserInFlightMode
         | EventKind::UserPrimaryBotSet => {}

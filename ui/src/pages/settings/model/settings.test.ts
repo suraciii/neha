@@ -179,7 +179,7 @@ function answer(name: string): unknown {
         hosted: false,
         your_spaces_url: null,
         welcome_bot: true,
-        standing_work_paused: false,
+        automation_paused: false,
       };
     case "session_list":
       return [];
@@ -223,7 +223,7 @@ function harness(
   const commands = {
     command,
     subscribe,
-    supportsStandingWork: () => true,
+    supportsAutomation: () => true,
   } as unknown as Commands;
   const refreshVault =
     options.refreshVault ?? vi.fn(async (): Promise<VaultRefreshResult> => "ready");
@@ -423,7 +423,7 @@ describe("Settings read state", () => {
     const { settings, state, command } = harness();
     command.mockImplementation(async (name: string) => {
       if (name === "space_settings") {
-        return { welcome_bot: false, standing_work_paused: true };
+        return { welcome_bot: false, automation_paused: true };
       }
       return answer(name);
     });
@@ -431,7 +431,7 @@ describe("Settings read state", () => {
     await settings.refreshPeople();
 
     expect(state.welcomeBot).toBe(false);
-    expect(state.standingWorkPaused).toBe(true);
+    expect(state.automationPaused).toBe(true);
     expect(state.spaceSettingsLoaded).toBe(true);
   });
 
@@ -564,7 +564,7 @@ describe("Settings read state", () => {
       hosted: boolean;
       your_spaces_url: string | null;
       welcome_bot: boolean;
-      standing_work_paused: boolean;
+      automation_paused: boolean;
     }>();
     command.mockImplementation(async (name: string) =>
       name === "space_settings" ? pending.promise : answer(name),
@@ -579,7 +579,7 @@ describe("Settings read state", () => {
       hosted: false,
       your_spaces_url: null,
       welcome_bot: true,
-      standing_work_paused: false,
+      automation_paused: false,
     });
     await opening;
     expect(command.mock.calls.map(([name]) => name)).toContain("user_list");
@@ -597,7 +597,7 @@ describe("Settings read state", () => {
           hosted: false,
           your_spaces_url: null,
           welcome_bot: true,
-          standing_work_paused: false,
+          automation_paused: false,
         };
       }
       return answer(name);
@@ -635,7 +635,7 @@ describe("Settings read state", () => {
           hosted: true,
           your_spaces_url: "https://neha.test",
           welcome_bot: true,
-          standing_work_paused: false,
+          automation_paused: false,
         };
       }
       if (name === "invitation_list" || name === "session_list") {
@@ -674,11 +674,11 @@ describe("Settings read state", () => {
     expect(state.policiesStatus).toBe("idle");
     setState((draft) => {
       draft.welcomeBot = false;
-      draft.standingWorkPaused = true;
+      draft.automationPaused = true;
       draft.spaceSettingsLoaded = true;
       draft.policiesStatus = "ready";
     });
-    const pending = deferred<{ welcome_bot: boolean; standing_work_paused: boolean }>();
+    const pending = deferred<{ welcome_bot: boolean; automation_paused: boolean }>();
     command.mockReturnValueOnce(pending.promise);
 
     const read = settings.refreshSpacePolicies();
@@ -688,15 +688,15 @@ describe("Settings read state", () => {
     expect(await read).toBe(false);
     expect(state.policiesStatus).toBe("error");
     expect(state.welcomeBot).toBe(false);
-    expect(state.standingWorkPaused).toBe(true);
+    expect(state.automationPaused).toBe(true);
     expect(state.spaceSettingsLoaded).toBe(true);
     expect(state.manageError).toBeNull();
 
-    command.mockResolvedValueOnce({ welcome_bot: true, standing_work_paused: false });
+    command.mockResolvedValueOnce({ welcome_bot: true, automation_paused: false });
     expect(await settings.refreshSpacePolicies()).toBe(true);
     expect(state.policiesStatus).toBe("ready");
     expect(state.welcomeBot).toBe(true);
-    expect(state.standingWorkPaused).toBe(false);
+    expect(state.automationPaused).toBe(false);
   });
 
   it("does not let a Computer capability failure fail General", async () => {
@@ -738,20 +738,20 @@ describe("Settings read state", () => {
 
   it("drops an older Space policy answer after a newer retry lands", async () => {
     const { settings, state, command } = harness();
-    const old = deferred<{ welcome_bot: boolean; standing_work_paused: boolean }>();
-    const current = deferred<{ welcome_bot: boolean; standing_work_paused: boolean }>();
+    const old = deferred<{ welcome_bot: boolean; automation_paused: boolean }>();
+    const current = deferred<{ welcome_bot: boolean; automation_paused: boolean }>();
     command.mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise);
 
     const first = settings.refreshSpacePolicies();
     const second = settings.refreshSpacePolicies();
-    current.resolve({ welcome_bot: false, standing_work_paused: true });
+    current.resolve({ welcome_bot: false, automation_paused: true });
     await second;
-    old.resolve({ welcome_bot: true, standing_work_paused: false });
+    old.resolve({ welcome_bot: true, automation_paused: false });
     await first;
 
     expect(state.policiesStatus).toBe("ready");
     expect(state.welcomeBot).toBe(false);
-    expect(state.standingWorkPaused).toBe(true);
+    expect(state.automationPaused).toBe(true);
   });
 
   it("keeps the last invitations on failure and retries the Admin read", async () => {

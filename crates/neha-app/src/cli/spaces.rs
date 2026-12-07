@@ -425,7 +425,7 @@ async fn member(command: MemberCommand) -> Result<()> {
         return Ok(());
     }
     println!(
-        "Their Bots, Standing Work, Vault entries, personal MCP credentials, and Computers were cleaned up."
+        "Their Bots, Automations, Vault entries, personal MCP credentials, and Computers were cleaned up."
     );
     println!("Groups chose in-Group successors.");
     println!("Shared Pages moved to the Space Owner as read-only; private Pages were deleted.");
@@ -496,7 +496,7 @@ fn confirm_space_member_remove(
     )?;
     writeln!(
         output,
-        "Their access and sessions in this Space end immediately. Their Bots, Standing Work, Vault entries, personal MCP credentials, and Computers are cleaned up; Groups choose successors."
+        "Their access and sessions in this Space end immediately. Their Bots, Automations, Vault entries, personal MCP credentials, and Computers are cleaned up; Groups choose successors."
     )?;
     writeln!(
         output,
@@ -836,7 +836,7 @@ async fn leave(target: &str, yes: bool) -> Result<()> {
         return Ok(());
     }
     println!(
-        "Your Bots, Standing Work, Vault entries, personal MCP credentials, and Computers were cleaned up."
+        "Your Bots, Automations, Vault entries, personal MCP credentials, and Computers were cleaned up."
     );
     println!("Groups chose in-Group successors.");
     println!("Shared Pages moved to the Space Owner as read-only; private Pages were deleted.");
@@ -857,9 +857,9 @@ fn write_departure_impact(output: &mut impl Write, impact: &host::DepartureImpac
     )?;
     write_departure_count(
         output,
-        impact.affected_other_standing_work,
-        "Standing Work item other Members created on those Bots affected",
-        "Standing Work items other Members created on those Bots affected",
+        impact.affected_other_automation,
+        "Other Member's Automation affected",
+        "Other Members' Automations affected",
     )?;
     write_departure_count(
         output,
@@ -910,7 +910,7 @@ fn confirm_space_leave(
     )?;
     writeln!(
         output,
-        "Your access and sessions end immediately. Your Bots, Standing Work, Vault entries, personal MCP credentials, and Computers are cleaned up; Groups choose successors."
+        "Your access and sessions end immediately. Your Bots, Automations, Vault entries, personal MCP credentials, and Computers are cleaned up; Groups choose successors."
     )?;
     writeln!(
         output,
@@ -1163,7 +1163,7 @@ mod tests {
         let impact = DepartureImpact {
             owned_bots: 1,
             shared_bots: 2,
-            affected_other_standing_work: 0,
+            affected_other_automation: 0,
             shared_pages_to_archive: 1,
             private_pages_deleted: 3,
             groups_needing_successor: 1,
@@ -1176,7 +1176,7 @@ mod tests {
                 "Departure impact:\n",
                 "  Owned Bot: 1\n",
                 "  Shared Bots other Members use: 2\n",
-                "  Standing Work items other Members created on those Bots affected: 0\n",
+                "  Other Members' Automations affected: 0\n",
                 "  Shared Page to archive as read-only: 1\n",
                 "  Private Pages to delete: 3\n",
                 "  Group needing an in-Group successor: 1\n",
@@ -1194,7 +1194,7 @@ mod tests {
                 "Departure impact:\n",
                 "  Owned Bots: 0\n",
                 "  Shared Bots other Members use: 0\n",
-                "  Standing Work items other Members created on those Bots affected: 0\n",
+                "  Other Members' Automations affected: 0\n",
                 "  Shared Pages to archive as read-only: 0\n",
                 "  Private Pages to delete: 0\n",
                 "  Groups needing an in-Group successor: 0\n",

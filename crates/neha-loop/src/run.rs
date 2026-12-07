@@ -9,7 +9,7 @@
 //! the User's answer and resumes the same way.
 //! The loop also stops when the Bot stands aside: a User holds its screen, or
 //! a served call asked the User to take control. That run records no start for
-//! the action it stood before, ends with [`RunOutcome::StandingAside`], and
+//! the action it stood before, ends with [`RunOutcome::AutomationAside`], and
 //! resumes the same step from the record.
 //! The loop stops with a final Message, a failure, or a User's stop.
 
@@ -337,7 +337,7 @@ pub enum RunOutcome {
     Cancelled,
     /// The run stood aside before an action, for a User's screen control or
     /// a takeover request. No action is recorded for the one it stood before.
-    StandingAside {
+    AutomationAside {
         /// Why the Bot stands aside.
         reason: Yield,
         /// The calls of the step already recorded as skipped, when the wait
@@ -759,7 +759,7 @@ pub trait Runtime: ComputerRuntime {
     ///
     /// A served call can ask the User to take control: the run stands aside
     /// with the call's own answer recorded, and the resume continues after it.
-    fn standing_aside(&self) -> Option<Yield> {
+    fn automation_aside(&self) -> Option<Yield> {
         None
     }
 
@@ -1051,7 +1051,7 @@ where
                             index: Some(index as u32),
                         });
                     }
-                    return Ok(RunOutcome::StandingAside { reason, skipped });
+                    return Ok(RunOutcome::AutomationAside { reason, skipped });
                 }
                 // A refused call runs nothing and asks nobody; every call that
                 // can run asks, a File move included. An action the User
@@ -1151,7 +1151,7 @@ where
                     }
                     (None, false, Ok(tools::Call::Space(space_call))) => {
                         let result = runtime.serve(action, space_call).await?;
-                        aside = runtime.standing_aside();
+                        aside = runtime.automation_aside();
                         result
                     }
                     (None, false, Ok(tools::Call::Memory(_))) => {
@@ -1202,7 +1202,7 @@ where
                 // The answered call is in the record; the run ends before it
                 // runs anything after it, and the resume replays its answer.
                 if let Some(reason) = aside {
-                    return Ok(RunOutcome::StandingAside { reason, skipped });
+                    return Ok(RunOutcome::AutomationAside { reason, skipped });
                 }
                 if result.status == ActionStatus::Unknown {
                     // The action's result never returned. The record says unknown,

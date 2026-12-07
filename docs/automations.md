@@ -45,7 +45,7 @@ A Firing is one due occurrence. Its history shows what happened:
 | `skipped` | No Run started; the row gives the reason |
 | `checked` | A Watcher saved its baseline or found no change; no Bot work, Message, Working or unread state, Notification, Model use, or failure followed |
 
-A Firing is `skipped` when an earlier Run is still active, the Automation is paused, all Automations are paused, the miss is older than 24 hours, or the Space's concurrency or hourly Firing limit is reached.
+A Firing is `skipped` when an earlier Run is still active, the Automation is paused, the miss is older than 24 hours, the creator's Account is disabled, the creator can no longer use the Bot, or the Space's concurrency or hourly Firing limit is reached.
 
 ## Where results go
 
@@ -85,22 +85,22 @@ An Admin can pause all Automations in Settings. Due Firings are `skipped` with t
 
 ## Use the CLI
 
-List Automations, optionally narrowed to one Bot (the CLI subcommand is `standing-work`):
+List Automations, optionally narrowed to one Bot (the CLI subcommand is `automation`):
 
 ```bash
-target/debug/neha standing-work list
-target/debug/neha standing-work list --bot "$BOT_ID"
+target/debug/neha automation list
+target/debug/neha automation list --bot "$BOT_ID"
 ```
 
 Show one Automation and its recent Firings, then manage it by id:
 
 ```bash
 AUTOMATION_ID="<the Automation's id>"
-target/debug/neha standing-work show "$AUTOMATION_ID"
-target/debug/neha standing-work pause "$AUTOMATION_ID"
-target/debug/neha standing-work resume "$AUTOMATION_ID"
-target/debug/neha standing-work run "$AUTOMATION_ID"
-target/debug/neha standing-work delete "$AUTOMATION_ID"
+target/debug/neha automation show "$AUTOMATION_ID"
+target/debug/neha automation pause "$AUTOMATION_ID"
+target/debug/neha automation resume "$AUTOMATION_ID"
+target/debug/neha automation run "$AUTOMATION_ID"
+target/debug/neha automation delete "$AUTOMATION_ID"
 ```
 
 The CLI has no create or direct edit command. Ask the Bot in a Chat or Group.

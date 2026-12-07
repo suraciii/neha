@@ -8,6 +8,7 @@ use neha::id::Id;
 use tokio::sync::broadcast;
 
 use crate::authenticator::Challenges;
+use crate::automation::AutomationControl;
 use crate::blobs::Blobs;
 use crate::catalog::CatalogStore;
 use crate::computer_link::ComputerLinks;
@@ -22,7 +23,6 @@ use crate::runs::RunQueue;
 use crate::screens::Screens;
 use crate::secrets::Secrets;
 use crate::server::{ApiError, AuthMode, FanoutRouter, PairingAttempts, identity_error};
-use crate::standing::StandingControl;
 use crate::state::{SharedRuntime, State};
 use crate::store::ProjectedStore;
 use crate::workers::WorkerRuntime;
@@ -54,7 +54,7 @@ pub(crate) async fn member_active(
 
 /// Counts of a Member's Space-side resources that leaving or removal disposes.
 ///
-/// The preview names no Bot, Page, Group, or Standing Work: the caller only
+/// The preview names no Bot, Page, Group, or Automation: the caller only
 /// learns how much will change.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub(crate) struct DepartureImpact {
@@ -62,8 +62,8 @@ pub(crate) struct DepartureImpact {
     pub owned_bots: usize,
     /// Owned Bots other Members may use.
     pub shared_bots: usize,
-    /// Standing Work other Members created on those Bots.
-    pub affected_other_standing_work: usize,
+    /// Automation other Members created on those Bots.
+    pub affected_other_automation: usize,
     /// Shared Pages that move to the Space Owner as read-only.
     pub shared_pages_to_archive: usize,
     /// Private Pages that will be deleted.
@@ -78,7 +78,7 @@ pub(crate) struct DepartureBotRow<'a> {
     pub access: &'a neha::record::BotAccess,
 }
 
-pub(crate) struct DepartureStandingWorkRow {
+pub(crate) struct DepartureAutomationRow {
     pub bot: Id,
     pub creator: Id,
 }
@@ -104,9 +104,9 @@ impl DepartureImpact {
                 access: &bot.access,
             }),
             state
-                .standing_work
+                .automation
                 .values()
-                .map(|work| DepartureStandingWorkRow {
+                .map(|work| DepartureAutomationRow {
                     bot: work.bot,
                     creator: work.creator,
                 }),
@@ -126,14 +126,14 @@ impl DepartureImpact {
     /// Counts departure effects from the same rows used by the replayed State.
     pub(crate) fn for_rows<'a, B, S, G, P>(
         bots: B,
-        standing_work: S,
+        automation: S,
         groups: G,
         pages: P,
         account: Id,
     ) -> Self
     where
         B: IntoIterator<Item = DepartureBotRow<'a>>,
-        S: IntoIterator<Item = DepartureStandingWorkRow>,
+        S: IntoIterator<Item = DepartureAutomationRow>,
         G: IntoIterator<Item = DepartureGroupRow<'a>>,
         P: IntoIterator<Item = DeparturePageRow<'a>>,
     {
@@ -146,7 +146,7 @@ impl DepartureImpact {
             .iter()
             .filter(|bot| bot.access != &BotAccess::OwnerOnly)
             .count();
-        let affected_other_standing_work = standing_work
+        let affected_other_automation = automation
             .into_iter()
             .filter(|work| {
                 work.creator != account && owned_bots.iter().any(|bot| bot.id == work.bot)
@@ -175,7 +175,7 @@ impl DepartureImpact {
         Self {
             owned_bots: owned_bots.len(),
             shared_bots,
-            affected_other_standing_work,
+            affected_other_automation,
             shared_pages_to_archive,
             private_pages_deleted,
             groups_needing_successor,
@@ -216,7 +216,7 @@ pub struct CommandPlane {
     pub(crate) roles: tokio::sync::Mutex<()>,
     pub(crate) runs: Arc<RunQueue>,
     pub(crate) expiry: Expiry,
-    pub(crate) standing: Arc<StandingControl>,
+    pub(crate) automation: Arc<AutomationControl>,
     pub(crate) events: broadcast::Sender<neha::record::Event>,
     pub(crate) fanout: Arc<FanoutRouter>,
     pub(crate) revocations: broadcast::Sender<Id>,
@@ -289,7 +289,7 @@ impl CommandPlane {
             roles: &self.roles,
             runs: &self.runs,
             expiry: self.expiry.clone(),
-            standing: &self.standing,
+            automation: &self.automation,
             events: &self.events,
             revocations: &self.revocations,
             catalog: &self.catalog,

@@ -35,16 +35,16 @@ export function createPreferencesSection(deps: PreferencesSectionDeps) {
     }
   }
 
-  async function setStandingWorkPaused(value: boolean): Promise<boolean> {
+  async function setAutomationPaused(value: boolean): Promise<boolean> {
     patch({ managing: true, manageError: null });
     try {
       const answer = await commands.command<SpaceSettings>("space_update", {
         welcome_bot: state.welcomeBot,
-        standing_work_paused: value,
+        automation_paused: value,
       });
       patch({
         welcomeBot: answer.welcome_bot,
-        standingWorkPaused: answer.standing_work_paused,
+        automationPaused: answer.automation_paused,
         managing: false,
       });
       return true;
@@ -57,6 +57,6 @@ export function createPreferencesSection(deps: PreferencesSectionDeps) {
   return {
     refreshSendingPreference,
     setInFlightMode,
-    setStandingWorkPaused,
+    setAutomationPaused,
   };
 }

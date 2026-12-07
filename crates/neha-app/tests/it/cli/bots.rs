@@ -468,7 +468,7 @@ async fn chat_read_marks_a_compacted_chat_without_its_summary() {
     // Two Messages build the Chat's history; the third request is refused as
     // larger than the context, so the run compacts the span, writes its
     // summary, and retries.
-    let summary = "an earlier summary standing in for the first notes";
+    let summary = "an earlier summary automation in for the first notes";
     // Long Messages make a short summary strictly shorter than the span it
     // replaces, so the refused request is retried.
     let long = |prefix: &str| format!("{prefix}{}", "x".repeat(200));

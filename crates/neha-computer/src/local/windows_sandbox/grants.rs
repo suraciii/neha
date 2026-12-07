@@ -1,4 +1,4 @@
-//! Standing owner grants and command-scoped directory ACLs.
+//! Automation owner grants and command-scoped directory ACLs.
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -14,7 +14,7 @@ use windows_sys::Win32::Security::{
 pub(in crate::local) struct ExtraRoot {
     pub(in crate::local) path: PathBuf,
     pub(in crate::local) file: File,
-    pub(in crate::local) standing: bool,
+    pub(in crate::local) automation: bool,
 }
 
 pub(super) struct SelectedRoot {
@@ -58,9 +58,9 @@ pub(super) fn select_roots(
     temporary: &Path,
     ambient: &Ambient,
 ) -> Result<Vec<SelectedRoot>, Win32Error> {
-    // Standing roots come first: a one-off outer cwd must not suppress a
-    // standing inner grant. Within each group try ancestors before children.
-    roots.sort_by(|a, b| (!a.standing, &a.path).cmp(&(!b.standing, &b.path)));
+    // Automation roots come first: a one-off outer cwd must not suppress a
+    // automation inner grant. Within each group try ancestors before children.
+    roots.sort_by(|a, b| (!a.automation, &a.path).cmp(&(!b.automation, &b.path)));
     let mut selected: Vec<SelectedRoot> = Vec::new();
     for root in roots {
         if root.path.parent().is_none() {
@@ -98,7 +98,7 @@ pub(super) fn select_roots(
         let sid_text = grant_sid(
             bot_folder,
             &root.path,
-            (!root.standing).then_some(temporary),
+            (!root.automation).then_some(temporary),
         );
         selected.push(SelectedRoot {
             sid: parse_sid(&sid_text)?,
@@ -107,7 +107,7 @@ pub(super) fn select_roots(
                 path: root.path,
                 file: windows_fs::reopen_security(&root.file).map_err(io_error)?,
             },
-            once: !root.standing,
+            once: !root.automation,
         });
     }
     Ok(selected)

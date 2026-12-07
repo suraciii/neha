@@ -362,7 +362,7 @@ impl State {
     pub fn attended(&self, run: &RunView) -> bool {
         if matches!(
             run.origin,
-            neha::record::RunOrigin::StandingWork
+            neha::record::RunOrigin::Automation
                 | neha::record::RunOrigin::Subagent
                 | neha::record::RunOrigin::SubagentDelivery
         ) {

@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 #[cfg(test)]
 pub(crate) use access::Lookup;
 pub(crate) use access::{ReadSet, StateAccess, StateCollections, optional, present, required};
+pub use automation::{AutomationFireView, AutomationView};
 pub use neha::record::RunStatus;
 /// A File, as the projection holds it and a client reads it.
 pub use neha::surface::FileSummary as FileView;
@@ -34,7 +35,6 @@ pub(crate) use overlay::MaterializeStateDelta;
 pub(crate) use overlay::{Change, GroupChange, OrderDelta, OverlayState, StateDelta, VecDelta};
 #[cfg(test)]
 pub(crate) use overlay::{Touch, VecAppend, VecBaseChange};
-pub use standing::{StandingWorkFireView, StandingWorkView};
 
 /// The deterministic command that records a User's one initial Bot offer.
 pub(crate) fn primary_bot_offer_command(user: Id) -> Id {
@@ -52,6 +52,7 @@ mod approvals;
 mod board;
 mod overlay;
 pub(crate) use board::forms_cycle;
+mod automation;
 mod bots;
 mod chats;
 mod computers;
@@ -65,7 +66,6 @@ mod questions;
 mod runs;
 pub(crate) mod runtime;
 mod skills;
-mod standing;
 mod users;
 mod vault;
 pub(crate) mod wakeup;
@@ -1115,7 +1115,7 @@ pub struct ActionView {
     pub status: ActionStatus,
     /// The text the Model reads.
     pub output: String,
-    /// Structured shell output, used by Standing Work fingerprints.
+    /// Structured shell output, used by Automation fingerprints.
     #[serde(skip)]
     pub shell: Option<Box<neha_computer::ShellOutput>>,
     /// Whether the output dropped bytes.
@@ -1201,30 +1201,30 @@ pub struct RunView {
     /// Where the run came from.
     #[serde(default)]
     pub origin: neha::record::RunOrigin,
-    /// The Standing Work that owns this run, when it has one.
+    /// The Automation that owns this run, when it has one.
     #[serde(skip)]
-    pub standing_work: Option<Id>,
+    pub automation: Option<Id>,
     /// Whether this is a quiet Watcher check, absent from Chat state and roster.
     #[serde(default)]
     pub quiet: bool,
     /// The exact Watcher command captured when this quiet check was queued.
     #[serde(skip)]
-    pub standing_command: Option<String>,
+    pub automation_command: Option<String>,
     /// The Watcher interval captured with that command.
     #[serde(skip)]
-    pub standing_interval: Option<u64>,
+    pub automation_interval: Option<u64>,
     /// The configuration generation that dispatched this check.
     #[serde(skip)]
-    pub standing_generation: Option<u64>,
-    /// The original Standing Work occurrence this run serves.
+    pub automation_generation: Option<u64>,
+    /// The original Automation occurrence this run serves.
     #[serde(skip)]
-    pub standing_scheduled_at: Option<Timestamp>,
+    pub automation_scheduled_at: Option<Timestamp>,
     /// Whether Run now requested this run.
     #[serde(skip)]
-    pub standing_manual: bool,
-    /// The Space-assembled Standing Work context, kept for replay.
+    pub automation_manual: bool,
+    /// The Space-assembled Automation context, kept for replay.
     #[serde(skip)]
-    pub standing_instruction: Option<String>,
+    pub automation_instruction: Option<String>,
     /// The creating session's IANA time zone.
     #[serde(skip)]
     pub session_time_zone: Option<String>,
@@ -1805,8 +1805,8 @@ pub struct State {
     /// Whether a User who joins without a Bot receives one. `None` is the
     /// record before the setting existed, which reads as on.
     pub(crate) welcome_bot_setting: Option<bool>,
-    /// Whether an Admin paused all Standing Work.
-    pub standing_work_paused: bool,
+    /// Whether an Admin paused all Automation.
+    pub automation_paused: bool,
     /// The Space's Desktop quotas, when an Admin set them. `None` reads the
     /// deployment defaults.
     pub(crate) desktop_quotas: Option<(u32, u32)>,
@@ -1890,12 +1890,12 @@ pub struct State {
     /// The Questions, by identifier. Decided and expired Questions stay so a
     /// client can read what became of their Cards.
     pub questions: HashMap<Id, QuestionView>,
-    /// Standing Work, by identifier. A finished one-time item stays until removal.
-    pub standing_work: HashMap<Id, StandingWorkView>,
-    /// Standing Work firings, by work, in record order.
-    pub standing_firings: HashMap<Id, Vec<StandingWorkFireView>>,
-    /// Every Standing Work run admission, for the persistent hourly quota.
-    pub standing_admissions: Vec<(Id, Timestamp)>,
+    /// Automation, by identifier. A finished one-time item stays until removal.
+    pub automation: HashMap<Id, AutomationView>,
+    /// Automation firings, by work, in record order.
+    pub automation_firings: HashMap<Id, Vec<AutomationFireView>>,
+    /// Every Automation run admission, for the persistent hourly quota.
+    pub automation_admissions: Vec<(Id, Timestamp)>,
     /// The answers Vault tool calls gave, by run, step, and call. A replay
     /// returns the answer instead of asking for the credential again.
     /// `RunFinished` drops the run's answers.
@@ -2397,17 +2397,17 @@ pub(crate) fn apply_event<S: StateAccess>(state: &mut S, event: &Event) -> Resul
             EventData::QuestionRequested(data) => questions::apply_requested(state, event, data)?,
             EventData::QuestionDecided(data) => questions::apply_decided(state, event, data)?,
             EventData::QuestionExpired(data) => questions::apply_expired(state, event, data)?,
-            EventData::StandingWorkAdded(data) => standing::apply_added(state, event, data)?,
-            EventData::StandingWorkUpdated(data) => standing::apply_updated(state, event, data)?,
-            EventData::StandingWorkRemoved(data) => standing::apply_removed(state, event, data)?,
-            EventData::StandingWorkFired(data) => standing::apply_fired(state, event, data)?,
-            EventData::StandingWorkFingerprint(data) => {
-                standing::apply_fingerprint(state, event, data)?
+            EventData::AutomationAdded(data) => automation::apply_added(state, event, data)?,
+            EventData::AutomationUpdated(data) => automation::apply_updated(state, event, data)?,
+            EventData::AutomationRemoved(data) => automation::apply_removed(state, event, data)?,
+            EventData::AutomationFired(data) => automation::apply_fired(state, event, data)?,
+            EventData::AutomationFingerprint(data) => {
+                automation::apply_fingerprint(state, event, data)?
             }
-            EventData::StandingWorkAutoPaused(data) => {
-                standing::apply_auto_paused(state, event, data)?
+            EventData::AutomationAutoPaused(data) => {
+                automation::apply_auto_paused(state, event, data)?
             }
-            EventData::StandingWorkStopped(_) => {}
+            EventData::AutomationStopped(_) => {}
         }
         if let Some(run) = activity_run {
             if event.kind == EventKind::RunFinished {

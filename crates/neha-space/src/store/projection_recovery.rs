@@ -361,7 +361,7 @@ fn parity_corpus() -> (Vec<Vec<EventDraft>>, ParityIds) {
             }),
         ),
         EventDraft::new(
-            EventKind::StandingWorkAdded,
+            EventKind::AutomationAdded,
             Author::Bot(bot),
             json!({
                 "work":work,"bot":bot,"creator":owner,"conversation":group,
@@ -443,7 +443,7 @@ fn parity_corpus() -> (Vec<Vec<EventDraft>>, ParityIds) {
     let mut lifecycle = run_start(parent_run, group, bot, root, owner);
     lifecycle.extend([
         EventDraft::new(
-            EventKind::StandingWorkFired,
+            EventKind::AutomationFired,
             Author::Bot(bot),
             json!({
                 "work":work,

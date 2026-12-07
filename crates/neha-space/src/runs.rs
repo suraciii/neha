@@ -133,7 +133,7 @@ pub(crate) struct RunDeps {
     pub(crate) provider_commit: Arc<tokio::sync::Mutex<()>>,
     pub(crate) runs: Arc<RunQueue>,
     pub(crate) expiry: Expiry,
-    pub(crate) standing: Arc<crate::standing::StandingControl>,
+    pub(crate) automation: Arc<crate::automation::AutomationControl>,
     pub(crate) plane: Arc<crate::commands::plane::CommandPlane>,
     pub(crate) closed: Arc<AtomicBool>,
 }
@@ -1536,7 +1536,7 @@ async fn work(
                                         )
                                 })
                                 .count();
-                            active >= deps.standing.limits.max_concurrent_subagents as usize
+                            active >= deps.automation.limits.max_concurrent_subagents as usize
                         } else {
                             false
                         };
@@ -1675,7 +1675,7 @@ async fn work(
                         &pending,
                         &deps.runs,
                         &deps.expiry,
-                        &deps.standing,
+                        &deps.automation,
                     )
                     .await
                     {
@@ -2168,14 +2168,14 @@ async fn enqueue_delivery(deps: &RunDeps, bot: Id, child: &RunView) -> Result<()
         settles_command: false,
         allow_silent: true,
         origin: RunOrigin::SubagentDelivery,
-        standing_work: None,
+        automation: None,
         quiet: false,
-        standing_command: None,
-        standing_interval: None,
-        standing_generation: None,
-        standing_scheduled_at: None,
-        standing_manual: false,
-        standing_instruction: None,
+        automation_command: None,
+        automation_interval: None,
+        automation_generation: None,
+        automation_scheduled_at: None,
+        automation_manual: false,
+        automation_instruction: None,
         session_time_zone: None,
         subagent: None,
         subagent_title: None,
@@ -2283,7 +2283,7 @@ fn delivery_budget_exhausted(
                 && message_thread(state, run.message) == thread
         })
         .count();
-    used >= deps.standing.limits.max_subagent_deliveries as usize
+    used >= deps.automation.limits.max_subagent_deliveries as usize
 }
 
 /// Resumes the runs whose wait for control ended because their screen was

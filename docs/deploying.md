@@ -145,12 +145,12 @@ Notifications are available in an installed browser client on the public HTTPS o
 [limits]
 run_wall_clock = "24h"
 run_max_actions = 2000
-standing_work_per_bot = 50
-standing_work_concurrent = 3
-standing_work_per_hour = 60
-standing_work_wall_clock = "1h"
-standing_work_max_actions = 200
-standing_work_auto_pause_failures = 5
+automation_per_bot = 50
+automation_concurrent = 3
+automation_per_hour = 60
+automation_wall_clock = "1h"
+automation_max_actions = 200
+automation_auto_pause_failures = 5
 max_thread_handoffs = 8
 unattended_expiry = "30m"
 ```
@@ -159,12 +159,12 @@ unattended_expiry = "30m"
 | --- | --- | --- | --- |
 | `run_wall_clock` | `"24h"` | Duration from 1 minute through 30 days | Wall-clock limit for every Run |
 | `run_max_actions` | `2000` | Integer from 1 through 100,000 | Action limit for every Run |
-| `standing_work_per_bot` | `50` | Integer from 1 through 1,000 | Active Automations per Bot |
-| `standing_work_concurrent` | `3` | Integer from 1 through 100 | Concurrent Automation Runs per Space |
-| `standing_work_per_hour` | `60` | Integer from 1 through 100,000 | Automation Firings per Space per hour |
-| `standing_work_wall_clock` | `"1h"` | Duration from 1 minute through 30 days | Wall-clock limit for an Automation Run |
-| `standing_work_max_actions` | `200` | Integer from 1 through 100,000 | Action limit for an Automation Run |
-| `standing_work_auto_pause_failures` | `5` | Integer from 1 through 1,000 | Consecutive failed Automation Runs that pause it |
+| `automation_per_bot` | `50` | Integer from 1 through 1,000 | Active Automations per Bot |
+| `automation_concurrent` | `3` | Integer from 1 through 100 | Concurrent Automation Runs per Space |
+| `automation_per_hour` | `60` | Integer from 1 through 100,000 | Automation Firings per Space per hour |
+| `automation_wall_clock` | `"1h"` | Duration from 1 minute through 30 days | Wall-clock limit for an Automation Run |
+| `automation_max_actions` | `200` | Integer from 1 through 100,000 | Action limit for an Automation Run |
+| `automation_auto_pause_failures` | `5` | Integer from 1 through 1,000 | Consecutive failed Automation Runs that pause it |
 | `max_thread_handoffs` | `8` | Integer from 1 through 32 | Consecutive automatic Handoffs after the latest human Message in a Thread |
 | `unattended_expiry` | `"30m"` | Duration from 1 minute through 30 days | Approval, Question, and Credential request expiry in an Unattended Run |
 

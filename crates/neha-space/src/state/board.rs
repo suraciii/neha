@@ -325,7 +325,7 @@ where
     Ok(())
 }
 
-/// Projects a Run standing aside on a person or resuming from one.
+/// Projects a Run automation aside on a person or resuming from one.
 pub(super) fn apply_run_waiting<S: StateAccess>(state: &mut S, run: Id, waiting: bool) {
     let Some(task) = state
         .tasks()

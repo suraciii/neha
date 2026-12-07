@@ -213,7 +213,7 @@ describe("the Bot row menu", () => {
         (line) => line.textContent,
       ),
     ).toEqual([
-      "Its private Chats, Pages, memory, and Standing Work are removed. Group Messages stay with its name marked deleted.",
+      "Its private Chats, Pages, memory, and Automations are removed. Group Messages stay with its name marked deleted.",
       "2 other Users use this Bot; they lose it and their Chats",
       "Its requests stop.",
       "Files it left on Workstation stay there.",

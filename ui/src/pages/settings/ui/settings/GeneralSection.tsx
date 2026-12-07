@@ -8,14 +8,14 @@ export default function GeneralSection(props: {
   state: ReturnType<typeof createMembersSectionState>;
   shown: boolean;
   welcomeBot: boolean;
-  standingWorkPaused: boolean;
+  automationPaused: boolean;
   loaded: boolean;
   status: SettingsReadStatus;
   canManage: boolean;
   busy: boolean;
   onRefresh: () => Promise<void>;
   onWelcomeBot: (value: boolean) => Promise<boolean>;
-  onStandingWorkPaused: (value: boolean) => Promise<boolean>;
+  onAutomationPaused: (value: boolean) => Promise<boolean>;
 }) {
   const { welcomeWanted, setWelcomeWanted } = props.state;
   const welcomeOn = () => welcomeWanted() ?? props.welcomeBot;
@@ -67,13 +67,13 @@ export default function GeneralSection(props: {
             }
           />
           <CheckRow
-            label={t("settings.people.standingWorkPaused")}
-            note={t("settings.people.standingWorkPaused.hint")}
-            name="standing_work_paused"
-            checked={props.standingWorkPaused}
+            label={t("settings.people.automationPaused")}
+            note={t("settings.people.automationPaused.hint")}
+            name="automation_paused"
+            checked={props.automationPaused}
             status={
               props.loaded
-                ? props.standingWorkPaused
+                ? props.automationPaused
                   ? t("settings.general.state.paused")
                   : t("settings.general.state.running")
                 : props.status === "error"
@@ -83,7 +83,7 @@ export default function GeneralSection(props: {
             disabled={props.busy}
             onChange={
               props.loaded && props.status === "ready" && props.canManage
-                ? (value) => void props.onStandingWorkPaused(value)
+                ? (value) => void props.onAutomationPaused(value)
                 : undefined
             }
           />

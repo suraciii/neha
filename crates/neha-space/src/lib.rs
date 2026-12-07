@@ -34,6 +34,7 @@ pub mod model;
 pub(crate) mod net;
 mod ownership;
 pub use model::catalog;
+pub mod automation;
 pub mod oauth;
 pub mod package_index;
 pub mod passkey;
@@ -55,7 +56,6 @@ pub mod server;
 pub mod skills;
 mod space;
 mod space_backend;
-pub mod standing;
 pub mod state;
 pub mod stdio;
 pub mod store;
@@ -104,11 +104,11 @@ pub use store::{AppendRequest, AppendResult, EventPage, Projection, Store, Store
 #[doc(hidden)]
 pub mod test_support {
     pub use super::authenticator::test_support as authenticator;
+    pub use super::automation::pause_check_handoff_for_test;
     pub use super::commands::test_support as commands;
     pub use super::hosting::test_support as hosting;
     pub use super::identity::test_support as identity;
     pub use super::server::test_support as server;
-    pub use super::standing::pause_check_handoff_for_test;
 
     /// The clock seam used by expiry integration tests.
     pub mod expiry {

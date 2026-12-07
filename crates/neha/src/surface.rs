@@ -21,7 +21,7 @@ use crate::usage::Usage;
 use crate::vault::{VaultBots, VaultKind};
 
 /// The protocol version this build speaks.
-pub const PROTOCOL_VERSION: u16 = 24;
+pub const PROTOCOL_VERSION: u16 = 25;
 
 /// The largest frame a client or the Space accepts.
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
@@ -121,8 +121,8 @@ pub const PRIMARY_BOT_CAPABILITY: &str = "primary_bot";
 /// The capability a caller names to report its active desktop lease.
 pub const PRESENCE_CAPABILITY: &str = "presence";
 
-/// The capability a caller names to read Standing Work events.
-pub const STANDING_WORK_CAPABILITY: &str = "standing_work";
+/// The capability a caller names to read Automation events.
+pub const AUTOMATION_CAPABILITY: &str = "automation";
 
 /// The capability the Space advertises for subscriptions that start at the
 /// current end of the record.
@@ -137,7 +137,7 @@ pub const CURSOR_EXPIRY_CAPABILITY: &str = "cursor_expiry";
 ///
 /// A kind this function does not name is one every caller of the current
 /// protocol version reads; the memory, compaction, plan, package-report, vault,
-/// vault-update, screen, page, Question, expiry, and Standing Work kinds are the
+/// vault-update, screen, page, Question, expiry, and Automation kinds are the
 /// later Presentation kinds a capability admits.
 #[must_use]
 pub const fn event_capability(kind: crate::record::EventKind) -> Option<&'static str> {
@@ -172,12 +172,12 @@ pub const fn event_capability(kind: crate::record::EventKind) -> Option<&'static
         crate::record::EventKind::ApprovalExpired | crate::record::EventKind::CredentialExpired => {
             Some(EXPIRY_CAPABILITY)
         }
-        crate::record::EventKind::StandingWorkAdded
-        | crate::record::EventKind::StandingWorkUpdated
-        | crate::record::EventKind::StandingWorkRemoved
-        | crate::record::EventKind::StandingWorkFired
-        | crate::record::EventKind::StandingWorkFingerprint
-        | crate::record::EventKind::StandingWorkAutoPaused => Some(STANDING_WORK_CAPABILITY),
+        crate::record::EventKind::AutomationAdded
+        | crate::record::EventKind::AutomationUpdated
+        | crate::record::EventKind::AutomationRemoved
+        | crate::record::EventKind::AutomationFired
+        | crate::record::EventKind::AutomationFingerprint
+        | crate::record::EventKind::AutomationAutoPaused => Some(AUTOMATION_CAPABILITY),
         _ => None,
     }
 }
@@ -257,26 +257,26 @@ pub enum CommandCall {
         /// The Conversation currently in view, when active.
         conversation: Option<Id>,
     },
-    /// Lists the Standing Work the caller may manage for one Bot.
-    StandingWorkList {
-        /// The Bot whose Standing Work to list.
+    /// Lists the Automations the caller may manage for one Bot.
+    AutomationList {
+        /// The Bot whose Automation to list.
         bot: Id,
     },
-    /// Changes a Standing Work. Only its creator or the Bot owner may.
-    StandingWorkUpdate(crate::record::StandingWorkUpdate),
-    /// Removes a Standing Work. Only its creator or the Bot owner may.
-    StandingWorkRemove {
-        /// The Standing Work to remove.
+    /// Changes an Automation. Only its creator or the Bot owner may.
+    AutomationUpdate(crate::record::AutomationUpdate),
+    /// Removes an Automation. Only its creator or the Bot owner may.
+    AutomationRemove {
+        /// The Automation to remove.
         work: Id,
     },
-    /// Runs a Standing Work once now, under the usual firing limits.
-    StandingWorkRun {
-        /// The Standing Work to run.
+    /// Runs an Automation once now, under the usual firing limits.
+    AutomationRun {
+        /// The Automation to run.
         work: Id,
     },
-    /// Lists a Standing Work's recent firings, newest first.
-    StandingWorkHistory {
-        /// The Standing Work whose history to read.
+    /// Lists an Automation's recent firings, newest first.
+    AutomationHistory {
+        /// The Automation whose history to read.
         work: Id,
         /// The maximum number of firings; absent means 20 and the cap is 20.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1090,9 +1090,9 @@ pub enum CommandCall {
     SpaceUpdate {
         /// Whether a User who joins receives their first Bot.
         welcome_bot: bool,
-        /// Whether all Standing Work is paused; absent preserves false for old clients.
+        /// Whether every Automation is paused; absent preserves false for old clients.
         #[serde(default)]
-        standing_work_paused: bool,
+        automation_paused: bool,
     },
     /// Changes the Space's Desktop quotas. Only the Space Owner or an Admin
     /// may.

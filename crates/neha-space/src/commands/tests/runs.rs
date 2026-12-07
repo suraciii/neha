@@ -3587,7 +3587,7 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
         blobs: &space.blobs,
         approvals: &space.approvals,
         expiry: space.expiry.clone(),
-        standing: &space.standing,
+        automation: &space.automation,
         bot,
         acting: owner,
         run,

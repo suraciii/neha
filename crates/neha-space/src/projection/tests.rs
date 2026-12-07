@@ -1131,7 +1131,7 @@ fn group_setup() -> (Vec<EventDraft>, GroupIds) {
     let target_computer = Id::new();
     let run = json!({
         "run":ids.run,"chat":ids.group,"bot":ids.bot,"command":Id::new(),
-        "message":ids.root,"origin":"standing_work","standing_work":ids.work,
+        "message":ids.root,"origin":"automation","automation":ids.work,
     });
     let drafts = vec![
         EventDraft::new(
@@ -1195,7 +1195,7 @@ fn group_setup() -> (Vec<EventDraft>, GroupIds) {
             json!({"message":Id::new(),"chat":ids.group,"text":"Reply","reply_to":ids.root}),
         ),
         EventDraft::new(
-            EventKind::StandingWorkAdded,
+            EventKind::AutomationAdded,
             Author::Bot(ids.bot),
             json!({
                 "work":ids.work,"bot":ids.bot,"creator":ids.owner,"conversation":ids.group,
@@ -1271,7 +1271,7 @@ fn late_projection_batch(private: &PrivateIds, group: &GroupIds) -> Vec<EventDra
         EventDraft::new(EventKind::TaskUpdated, Author::User(group.owner), json!({
             "task":group.task,"tags":["late"],
         })),
-        EventDraft::new(EventKind::StandingWorkFired, Author::Bot(group.bot), json!({
+        EventDraft::new(EventKind::AutomationFired, Author::Bot(group.bot), json!({
             "work":group.work,
             "scheduled_at":Timestamp::from_microseconds(1_700_000_900_000_000).unwrap(),
             "outcome":{"kind":"started","run":group.run},
@@ -1365,7 +1365,7 @@ async fn sqlite_group_delete_removes_threads_but_retains_history_and_activity() 
             "runs":[Id::new()],"mentions":[ids.target_bot],
             "handoff":{"root":ids.root,"hop":1,"path":[ids.bot,ids.target_bot],"command":Id::new()},
         })).acting(ids.owner),
-        EventDraft::new(EventKind::StandingWorkFired, Author::Bot(ids.bot), json!({
+        EventDraft::new(EventKind::AutomationFired, Author::Bot(ids.bot), json!({
             "work":ids.work,"scheduled_at":scheduled,"outcome":{"kind":"started","run":ids.run},
         })).acting(ids.owner),
         EventDraft::new(EventKind::ChatCompacted, Author::Bot(ids.bot), json!({
@@ -1917,7 +1917,7 @@ async fn sqlite_late_before_commit_failure_rolls_back_all_tables_fts_entities_an
                 )
                 .acting(group.owner),
                 EventDraft::new(
-                    EventKind::StandingWorkFired,
+                    EventKind::AutomationFired,
                     Author::Bot(group.bot),
                     json!({
                         "work":group.work,
@@ -2280,7 +2280,7 @@ async fn postgres_late_before_commit_failure_rolls_back_projections_and_wakeup()
                 )
                 .acting(group.owner),
                 EventDraft::new(
-                    EventKind::StandingWorkFired,
+                    EventKind::AutomationFired,
                     Author::Bot(group.bot),
                     json!({
                         "work":group.work,

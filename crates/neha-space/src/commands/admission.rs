@@ -109,8 +109,8 @@ fn command_is_read_only(command: &CommandCall) -> bool {
         CommandCall::NotificationList
             | CommandCall::PreferenceList
             | CommandCall::DevicePreview { .. }
-            | CommandCall::StandingWorkList { .. }
-            | CommandCall::StandingWorkHistory { .. }
+            | CommandCall::AutomationList { .. }
+            | CommandCall::AutomationHistory { .. }
             | CommandCall::SubagentList { .. }
             | CommandCall::SubagentShow { .. }
             | CommandCall::CatalogList

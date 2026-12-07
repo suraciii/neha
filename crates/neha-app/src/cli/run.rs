@@ -8,7 +8,7 @@ use neha::id::Id;
 use neha::surface::{CommandCall, RunItemDetail, RunItemTarget, RunList, RunTrace, TraceDirection};
 use serde_json::{Value, json};
 
-use super::standing_work::standing_local_time;
+use super::automation::automation_local_time;
 use super::{id_of, text_of, visible_text};
 use crate::client::{self, Credential};
 
@@ -172,7 +172,7 @@ fn write_list(out: &mut impl Write, result: &Value) -> Result<()> {
     for run in runs {
         let started = run["started_at"]
             .as_str()
-            .map(|instant| standing_local_time(instant, "UTC"))
+            .map(|instant| automation_local_time(instant, "UTC"))
             .transpose()?
             .unwrap_or_default();
         let duration = duration_text(run["duration_ms"].as_u64());

@@ -1,11 +1,11 @@
-//! The `neha standing-work` command family.
+//! The `neha automation` command family.
 
 use std::io::Write;
 
 use anyhow::{Context as _, Result, bail};
 use clap::Subcommand;
 use neha::id::Id;
-use neha::record::StandingWorkUpdate;
+use neha::record::AutomationUpdate;
 use neha::surface::CommandCall;
 use neha::time::Timestamp;
 use serde_json::Value;
@@ -14,36 +14,36 @@ use super::{entity_id, escape_text, find_entity, id_of, text_of};
 use crate::client::{self, Credential};
 
 #[derive(Subcommand)]
-pub(super) enum StandingWorkCommand {
-    /// List Standing Work you may manage.
+pub(super) enum AutomationCommand {
+    /// List Automations you may manage.
     List {
-        /// Only this Bot's Standing Work.
+        /// Only this Bot's Automations.
         #[arg(long)]
         bot: Option<Id>,
     },
-    /// Show one Standing Work and its recent 20 Firings.
+    /// Show one Automation and its recent 20 Firings.
     Show {
-        /// The Standing Work identifier.
+        /// The Automation identifier.
         work: Id,
     },
-    /// Pause one Standing Work; only its creator or the Bot owner may.
+    /// Pause one Automation; only its creator or the Bot owner may.
     Pause {
-        /// The Standing Work identifier.
+        /// The Automation identifier.
         work: Id,
     },
-    /// Resume one Standing Work; only its creator or the Bot owner may.
+    /// Resume one Automation; only its creator or the Bot owner may.
     Resume {
-        /// The Standing Work identifier.
+        /// The Automation identifier.
         work: Id,
     },
-    /// Run one Standing Work now; a Watcher performs one check.
+    /// Run one Automation now; a Watcher performs one check.
     Run {
-        /// The Standing Work identifier.
+        /// The Automation identifier.
         work: Id,
     },
-    /// Delete one Standing Work; only its creator or the Bot owner may.
+    /// Delete one Automation; only its creator or the Bot owner may.
     Delete {
-        /// The Standing Work identifier.
+        /// The Automation identifier.
         work: Id,
     },
 }
@@ -55,19 +55,19 @@ fn bot_display_name(bots: &Value, bot: Id) -> Result<String> {
         .unwrap_or_else(|| bot.to_string()))
 }
 
-/// The Standing Work and Bot names needed to render one command's answer.
-struct StandingWorkDirectory {
-    /// Every Standing Work the selected Bots let the caller manage.
+/// The Automation and Bot names needed to render one command's answer.
+struct AutomationDirectory {
+    /// Every Automation the selected Bots let the caller manage.
     work: Vec<Value>,
     /// The Bots whose names the rows show.
     bots: Value,
 }
 
-/// Reads Standing Work for one Bot or every Bot the caller can use.
-async fn standing_work_directory(
+/// Reads Automations for one Bot or every Bot the caller can use.
+async fn automation_directory(
     credential: &Credential,
     bot: Option<Id>,
-) -> Result<StandingWorkDirectory> {
+) -> Result<AutomationDirectory> {
     let bots = client::command(credential, CommandCall::BotList)
         .await
         .context("cannot read the Bots")?;
@@ -82,115 +82,115 @@ async fn standing_work_directory(
     };
     let mut work = Vec::new();
     for bot in ids {
-        let listed = client::command(credential, CommandCall::StandingWorkList { bot })
+        let listed = client::command(credential, CommandCall::AutomationList { bot })
             .await
-            .with_context(|| format!("cannot list Standing Work for Bot {bot}"))?;
+            .with_context(|| format!("cannot list Automations for Bot {bot}"))?;
         work.extend(
             listed
                 .as_array()
-                .context("no Standing Work in the answer")?
+                .context("no Automation in the answer")?
                 .iter()
                 .cloned(),
         );
     }
 
-    Ok(StandingWorkDirectory { work, bots })
+    Ok(AutomationDirectory { work, bots })
 }
 
-/// Runs one Standing Work command.
-pub(super) async fn standing_work(command: StandingWorkCommand) -> Result<()> {
+/// Runs one Automation command.
+pub(super) async fn automation(command: AutomationCommand) -> Result<()> {
     let credential = Credential::load()?;
     match command {
-        StandingWorkCommand::List { bot } => {
-            let directory = standing_work_directory(&credential, bot).await?;
+        AutomationCommand::List { bot } => {
+            let directory = automation_directory(&credential, bot).await?;
             for view in &directory.work {
-                println!("{}", standing_work_row(view, &directory.bots)?);
+                println!("{}", automation_row(view, &directory.bots)?);
             }
         }
-        StandingWorkCommand::Show { work } => {
-            let directory = standing_work_directory(&credential, None).await?;
-            let found = find_standing_work(&directory.work, work)?
-                .with_context(|| format!("there is no readable Standing Work {work}"))?;
+        AutomationCommand::Show { work } => {
+            let directory = automation_directory(&credential, None).await?;
+            let found = find_automation(&directory.work, work)?
+                .with_context(|| format!("there is no readable Automation {work}"))?;
             let history = client::command(
                 &credential,
-                CommandCall::StandingWorkHistory {
+                CommandCall::AutomationHistory {
                     work,
                     limit: Some(20),
                 },
             )
             .await
-            .with_context(|| format!("cannot read the Firings of Standing Work {work}"))?;
-            write_standing_work_details(
+            .with_context(|| format!("cannot read the Firings of Automation {work}"))?;
+            write_automation_details(
                 &mut std::io::stdout().lock(),
                 &found,
                 &directory.bots,
                 &history,
             )?;
         }
-        StandingWorkCommand::Pause { work } => {
-            set_standing_work_paused(&credential, work, true).await?;
+        AutomationCommand::Pause { work } => {
+            set_automation_paused(&credential, work, true).await?;
         }
-        StandingWorkCommand::Resume { work } => {
-            set_standing_work_paused(&credential, work, false).await?;
+        AutomationCommand::Resume { work } => {
+            set_automation_paused(&credential, work, false).await?;
         }
-        StandingWorkCommand::Run { work } => {
+        AutomationCommand::Run { work } => {
             let requested_at = Timestamp::now();
-            let result = client::command(&credential, CommandCall::StandingWorkRun { work })
+            let result = client::command(&credential, CommandCall::AutomationRun { work })
                 .await
-                .with_context(|| format!("cannot run Standing Work {work} now"))?;
-            println!("Ran Standing Work {work}.");
+                .with_context(|| format!("cannot run Automation {work} now"))?;
+            println!("Ran Automation {work}.");
             println!("  original due time = request time ({requested_at})");
             if let Some(outcome) = result.get("outcome").filter(|outcome| !outcome.is_null()) {
-                println!("  {}", standing_outcome_text(outcome)?);
+                println!("  {}", automation_outcome_text(outcome)?);
             } else if result["status"].as_str() == Some("checking") {
                 println!(
                     "  checking run {} (one Watcher check)",
                     id_of(&result, "run")?
                 );
             } else {
-                bail!("the Space did not say what Standing Work {work} did");
+                bail!("the Space did not say what Automation {work} did");
             }
         }
-        StandingWorkCommand::Delete { work } => {
-            let result = client::command(&credential, CommandCall::StandingWorkRemove { work })
+        AutomationCommand::Delete { work } => {
+            let result = client::command(&credential, CommandCall::AutomationRemove { work })
                 .await
-                .with_context(|| format!("cannot delete Standing Work {work}"))?;
+                .with_context(|| format!("cannot delete Automation {work}"))?;
             if result["removed"].as_bool() != Some(true) {
-                bail!("the Space did not delete Standing Work {work}");
+                bail!("the Space did not delete Automation {work}");
             }
-            println!("Deleted Standing Work {work}.");
+            println!("Deleted Automation {work}.");
         }
     }
 
     Ok(())
 }
 
-/// Pauses or resumes one Standing Work and prints its new next run.
-async fn set_standing_work_paused(credential: &Credential, work: Id, paused: bool) -> Result<()> {
+/// Pauses or resumes one Automation and prints its new next run.
+async fn set_automation_paused(credential: &Credential, work: Id, paused: bool) -> Result<()> {
     let action = if paused { "pause" } else { "resume" };
     let result = client::command(
         credential,
-        CommandCall::StandingWorkUpdate(StandingWorkUpdate {
+        CommandCall::AutomationUpdate(AutomationUpdate {
             work,
             paused: Some(paused),
-            ..StandingWorkUpdate::default()
+            ..AutomationUpdate::default()
         }),
     )
     .await
-    .with_context(|| format!("cannot {action} Standing Work {work}"))?;
+    .with_context(|| format!("cannot {action} Automation {work}"))?;
     let view = &result["work"];
     let verb = if paused { "Paused" } else { "Resumed" };
     println!(
-        "{verb} Standing Work {work} ({}).",
+        "{verb} Automation {work} ({}).",
         escape_text(text_of(view, "name")?)
     );
-    println!("  next run {}", standing_next_due(view)?);
+    println!("  next run {}", automation_next_due(view)?);
 
     Ok(())
 }
 
-/// Returns one manageable Standing Work by identifier.
-fn find_standing_work(work: &[Value], wanted: Id) -> Result<Option<Value>> {
+/// Returns one manageable Automation by identifier.
+fn find_automation(work: &[Value], wanted: Id) -> Result<Option<Value>> {
     let wanted = wanted.to_string();
 
     Ok(work
@@ -199,8 +199,8 @@ fn find_standing_work(work: &[Value], wanted: Id) -> Result<Option<Value>> {
         .cloned())
 }
 
-/// Formats one Standing Work as a single line.
-fn standing_work_row(view: &Value, bots: &Value) -> Result<String> {
+/// Formats one Automation as a single line.
+fn automation_row(view: &Value, bots: &Value) -> Result<String> {
     let bot = entity_id(view, &["bot"])?;
 
     Ok(format!(
@@ -209,15 +209,15 @@ fn standing_work_row(view: &Value, bots: &Value) -> Result<String> {
         escape_text(&bot_display_name(bots, bot)?),
         bot,
         escape_text(text_of(view, "name")?),
-        escape_text(&standing_when_to_run(view)?),
-        standing_next_due(view)?,
-        standing_work_state(view),
+        escape_text(&automation_when_to_run(view)?),
+        automation_next_due(view)?,
+        automation_state(view),
         view["failures"].as_u64().unwrap_or_default(),
     ))
 }
 
-/// Prints one Standing Work and its recent Firings.
-fn write_standing_work_details(
+/// Prints one Automation and its recent Firings.
+fn write_automation_details(
     out: &mut impl Write,
     view: &Value,
     bots: &Value,
@@ -225,8 +225,8 @@ fn write_standing_work_details(
 ) -> Result<()> {
     let work = entity_id(view, &["work"])?;
     let bot = entity_id(view, &["bot"])?;
-    let state = standing_work_state(view);
-    writeln!(out, "Standing Work {work}: {state}")?;
+    let state = automation_state(view);
+    writeln!(out, "Automation {work}: {state}")?;
     writeln!(
         out,
         "  bot {bot} ({})",
@@ -241,10 +241,10 @@ fn write_standing_work_details(
     writeln!(
         out,
         "  when to run {}",
-        escape_text(&standing_when_to_run(view)?)
+        escape_text(&automation_when_to_run(view)?)
     )?;
     writeln!(out, "  time zone {}", text_of(view, "time_zone")?)?;
-    writeln!(out, "  next run {}", standing_next_due(view)?)?;
+    writeln!(out, "  next run {}", automation_next_due(view)?)?;
     writeln!(out, "  state {state}")?;
     writeln!(
         out,
@@ -258,14 +258,14 @@ fn write_standing_work_details(
         writeln!(out, "    none")?;
     }
     for firing in firings.iter().take(20) {
-        write_standing_firing(out, view, firing)?;
+        write_automation_firing(out, view, firing)?;
     }
 
     Ok(())
 }
 
 /// Prints one Firing's original time, outcome, and later Run result.
-fn write_standing_firing(out: &mut impl Write, view: &Value, firing: &Value) -> Result<()> {
+fn write_automation_firing(out: &mut impl Write, view: &Value, firing: &Value) -> Result<()> {
     let zone = text_of(view, "time_zone")?;
     let scheduled = text_of(firing, "scheduled_at")?;
     let fired = text_of(firing, "fired_at")?;
@@ -273,8 +273,8 @@ fn write_standing_firing(out: &mut impl Write, view: &Value, firing: &Value) -> 
     let kind = text_of(outcome, "kind")?;
     let mut line = format!(
         "    scheduled {} [{scheduled}]  fired {} [{fired}]  {kind}",
-        standing_local_time(scheduled, zone)?,
-        standing_local_time(fired, zone)?,
+        automation_local_time(scheduled, zone)?,
+        automation_local_time(fired, zone)?,
     );
     let mut check = None;
     match kind {
@@ -288,9 +288,9 @@ fn write_standing_firing(out: &mut impl Write, view: &Value, firing: &Value) -> 
         "checked" => line.push_str(&format!("  run {}", id_of(outcome, "run")?)),
         "skipped" => line.push_str(&format!(
             "  {}",
-            standing_skip_reason_text(text_of(outcome, "reason")?)?
+            automation_skip_reason_text(text_of(outcome, "reason")?)?
         )),
-        _ => bail!("the Standing Work Firing has unknown outcome {kind:?}"),
+        _ => bail!("the Automation Firing has unknown outcome {kind:?}"),
     }
     if let Some(status) = firing["run_status"].as_str() {
         line.push_str(&format!("  status {status}"));
@@ -309,8 +309,8 @@ fn write_standing_firing(out: &mut impl Write, view: &Value, firing: &Value) -> 
     Ok(())
 }
 
-/// The state a Standing Work row shows.
-fn standing_work_state(view: &Value) -> &'static str {
+/// The state an Automation row shows.
+fn automation_state(view: &Value) -> &'static str {
     if view["done"].as_bool().unwrap_or(false) {
         "done"
     } else if view["paused"].as_bool().unwrap_or(false) {
@@ -320,25 +320,25 @@ fn standing_work_state(view: &Value) -> &'static str {
     }
 }
 
-/// The next due instant in the Standing Work's saved time zone.
-fn standing_next_due(view: &Value) -> Result<String> {
+/// The next due instant in the Automation's saved time zone.
+fn automation_next_due(view: &Value) -> Result<String> {
     match view["next_due"].as_str() {
-        Some(next) => standing_local_time(next, text_of(view, "time_zone")?),
+        Some(next) => automation_local_time(next, text_of(view, "time_zone")?),
         None => Ok("none".to_owned()),
     }
 }
 
 /// The human sentence under `When to run`.
-pub(super) fn standing_when_to_run(view: &Value) -> Result<String> {
+pub(super) fn automation_when_to_run(view: &Value) -> Result<String> {
     let trigger = &view["trigger"];
     let zone = text_of(view, "time_zone")?;
     match text_of(trigger, "kind")? {
         "schedule" => {
             if let Some(at) = trigger["at"].as_str() {
-                return Ok(format!("Once at {}", standing_local_time(at, zone)?));
+                return Ok(format!("Once at {}", automation_local_time(at, zone)?));
             }
             if let Some(seconds) = trigger["every_seconds"].as_u64() {
-                return Ok(format!("Every {}", standing_interval(seconds)));
+                return Ok(format!("Every {}", automation_interval(seconds)));
             }
             if let Some(daily) = trigger.get("daily") {
                 return Ok(format!("Every day at {}", text_of(daily, "time")?));
@@ -346,15 +346,15 @@ pub(super) fn standing_when_to_run(view: &Value) -> Result<String> {
             if let Some(weekly) = trigger.get("weekly") {
                 let weekdays = weekly["weekdays"]
                     .as_array()
-                    .context("the weekly Standing Work has no weekdays")?
+                    .context("the weekly Automation has no weekdays")?
                     .iter()
                     .map(|day| {
-                        standing_weekday_name(day.as_str().context("a weekday is not text")?)
+                        automation_weekday_name(day.as_str().context("a weekday is not text")?)
                     })
                     .collect::<Result<Vec<_>>>()?;
                 return Ok(format!(
                     "Every {} at {}",
-                    standing_join_words(&weekdays),
+                    automation_join_words(&weekdays),
                     text_of(weekly, "time")?
                 ));
             }
@@ -367,23 +367,23 @@ pub(super) fn standing_when_to_run(view: &Value) -> Result<String> {
                     text_of(monthly, "time")?
                 ));
             }
-            bail!("the Standing Work schedule has no supported trigger")
+            bail!("the Automation schedule has no supported trigger")
         }
         "watch" => Ok(format!(
             "Every {}, watching {}",
-            standing_interval(
+            automation_interval(
                 trigger["every_seconds"]
                     .as_u64()
                     .context("the Watcher interval is not a number")?,
             ),
             text_of(trigger, "command")?
         )),
-        kind => bail!("the Standing Work trigger has unknown kind {kind:?}"),
+        kind => bail!("the Automation trigger has unknown kind {kind:?}"),
     }
 }
 
 /// A repeating interval in the largest whole unit that fits it.
-fn standing_interval(seconds: u64) -> String {
+fn automation_interval(seconds: u64) -> String {
     for (unit, singular, plural) in [
         (86_400, "day", "days"),
         (3_600, "hour", "hours"),
@@ -404,7 +404,7 @@ fn standing_interval(seconds: u64) -> String {
 }
 
 /// The English name of one recorded weekday.
-fn standing_weekday_name(weekday: &str) -> Result<&'static str> {
+fn automation_weekday_name(weekday: &str) -> Result<&'static str> {
     match weekday {
         "mon" => Ok("Monday"),
         "tue" => Ok("Tuesday"),
@@ -413,12 +413,12 @@ fn standing_weekday_name(weekday: &str) -> Result<&'static str> {
         "fri" => Ok("Friday"),
         "sat" => Ok("Saturday"),
         "sun" => Ok("Sunday"),
-        _ => bail!("the Standing Work weekday {weekday:?} is unknown"),
+        _ => bail!("the Automation weekday {weekday:?} is unknown"),
     }
 }
 
 /// Joins weekday names as one English list.
-fn standing_join_words(words: &[&str]) -> String {
+fn automation_join_words(words: &[&str]) -> String {
     match words {
         [] => String::new(),
         [one] => (*one).to_owned(),
@@ -432,14 +432,14 @@ fn standing_join_words(words: &[&str]) -> String {
 }
 
 /// Formats an RFC 3339 instant in a saved IANA time zone.
-pub(super) fn standing_local_time(instant: &str, zone_name: &str) -> Result<String> {
+pub(super) fn automation_local_time(instant: &str, zone_name: &str) -> Result<String> {
     let instant: Timestamp = instant
         .parse()
-        .with_context(|| format!("{instant:?} is not a Standing Work time"))?;
+        .with_context(|| format!("{instant:?} is not an Automation time"))?;
     let instant = jiff::Timestamp::from_microsecond(instant.as_microseconds())
-        .context("the Standing Work time is outside the display range")?;
+        .context("the Automation time is outside the display range")?;
     let zone = neha::time::time_zone(zone_name)
-        .with_context(|| format!("the Standing Work time zone {zone_name:?} is unavailable"))?;
+        .with_context(|| format!("the Automation time zone {zone_name:?} is unavailable"))?;
     let local = instant.to_zoned_datetime(zone);
 
     Ok(format!(
@@ -449,19 +449,19 @@ pub(super) fn standing_local_time(instant: &str, zone_name: &str) -> Result<Stri
 }
 
 /// The human reason one Firing did not start a Run.
-pub(super) fn standing_skip_reason_text(reason: &str) -> Result<&'static str> {
+pub(super) fn automation_skip_reason_text(reason: &str) -> Result<&'static str> {
     match reason {
         "active" => Ok("the previous run is still active"),
-        "paused" => Ok("the Standing Work is paused"),
+        "paused" => Ok("the Automation is paused"),
         "stale" => Ok("the missed Firing is more than 24 hours old"),
         "throttled" => Ok("the Space's concurrency or hourly limit is reached"),
         "bot_unavailable" => Ok("the creator can no longer use the Bot"),
-        _ => bail!("the Standing Work skip reason {reason:?} is unknown"),
+        _ => bail!("the Automation skip reason {reason:?} is unknown"),
     }
 }
 
-/// The one-line result of a manual Standing Work run.
-fn standing_outcome_text(outcome: &Value) -> Result<String> {
+/// The one-line result of a manual Automation run.
+fn automation_outcome_text(outcome: &Value) -> Result<String> {
     match text_of(outcome, "kind")? {
         "started" => {
             let run = id_of(outcome, "run")?;
@@ -474,8 +474,8 @@ fn standing_outcome_text(outcome: &Value) -> Result<String> {
         "checked" => Ok(format!("checked run {}", id_of(outcome, "run")?)),
         "skipped" => Ok(format!(
             "skipped: {}",
-            standing_skip_reason_text(text_of(outcome, "reason")?)?
+            automation_skip_reason_text(text_of(outcome, "reason")?)?
         )),
-        kind => bail!("the Standing Work outcome {kind:?} is unknown"),
+        kind => bail!("the Automation outcome {kind:?} is unknown"),
     }
 }

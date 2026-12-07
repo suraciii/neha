@@ -93,7 +93,7 @@ pub(crate) enum ProjectionTable {
     Questions,
     Compactions,
     Tasks,
-    StandingFirings,
+    AutomationFirings,
     GroupBotActivity,
     Threads,
 }
@@ -110,7 +110,7 @@ impl ProjectionTable {
         Self::Questions,
         Self::Compactions,
         Self::Tasks,
-        Self::StandingFirings,
+        Self::AutomationFirings,
         Self::GroupBotActivity,
         Self::Threads,
     ];
@@ -128,7 +128,7 @@ impl ProjectionTable {
             Self::PageVersions => "proj_page_versions",
             Self::Compactions => "proj_compactions",
             Self::Tasks => "proj_tasks",
-            Self::StandingFirings => "proj_standing_firings",
+            Self::AutomationFirings => "proj_standing_firings",
             Self::GroupBotActivity => "proj_group_bot_activity",
         }
     }
@@ -150,7 +150,7 @@ impl ProjectionTable {
             Self::PageVersions => &["page_id", "version"],
             Self::Compactions => &["chat_id", "thread_key", "bot_id"],
             Self::Tasks => &["task_id"],
-            Self::StandingFirings => &["work_id", "scheduled_at"],
+            Self::AutomationFirings => &["work_id", "scheduled_at"],
             Self::GroupBotActivity => &["group_id", "bot_id"],
         }
     }
@@ -197,7 +197,7 @@ impl ProjectionTable {
             Self::PageVersions => matches!(column, "version" | "size" | "at" | "seq"),
             Self::Compactions => matches!(column, "up_to_seq" | "seq"),
             Self::Tasks => matches!(column, "created" | "changed_seq"),
-            Self::StandingFirings => matches!(column, "scheduled_at" | "fired_at"),
+            Self::AutomationFirings => matches!(column, "scheduled_at" | "fired_at"),
             Self::GroupBotActivity => matches!(column, "last_seq"),
         }
     }
@@ -743,7 +743,7 @@ projection_row!(
 );
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
-pub(crate) struct StandingFiringRow {
+pub(crate) struct AutomationFiringRow {
     pub(crate) work_id: String,
     pub(crate) scheduled_at: i64,
     pub(crate) fired_at: i64,
@@ -753,9 +753,9 @@ pub(crate) struct StandingFiringRow {
     pub(crate) run_error: Option<String>,
 }
 projection_row!(
-    StandingFiringRow,
-    StandingFirings,
-    StandingFiringUpsert,
+    AutomationFiringRow,
+    AutomationFirings,
+    AutomationFiringUpsert,
     [
         work_id,
         scheduled_at,
@@ -843,7 +843,7 @@ pub(crate) enum ProjectionMutation {
     },
     TaskUpsert(Box<TaskRow>),
     TaskDelete(Id),
-    StandingFiringUpsert(Box<StandingFiringRow>),
+    AutomationFiringUpsert(Box<AutomationFiringRow>),
     GroupBotActivityUpsert(Box<GroupBotActivityRow>),
 }
 
@@ -921,7 +921,7 @@ impl ProjectionMutation {
             },
             Self::TaskUpsert(row) => row.key(),
             Self::TaskDelete(id) => ProjectionRowKey::text(ProjectionTable::Tasks, *id),
-            Self::StandingFiringUpsert(row) => row.key(),
+            Self::AutomationFiringUpsert(row) => row.key(),
             Self::GroupBotActivityUpsert(row) => row.key(),
         }
     }
@@ -939,7 +939,7 @@ impl ProjectionMutation {
             Self::PageVersionUpsert(row) => Some(row.as_ref()),
             Self::CompactionUpsert(row) => Some(row.as_ref()),
             Self::TaskUpsert(row) => Some(row.as_ref()),
-            Self::StandingFiringUpsert(row) => Some(row.as_ref()),
+            Self::AutomationFiringUpsert(row) => Some(row.as_ref()),
             Self::GroupBotActivityUpsert(row) => Some(row.as_ref()),
             _ => None,
         }

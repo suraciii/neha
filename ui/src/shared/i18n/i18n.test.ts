@@ -66,7 +66,7 @@ describe("i18n", () => {
     expect(t("settings.account.passkeys")).toBe("通行密钥");
     expect(t("settings.section.vault")).toBe("凭证库");
     expect(t("bots.new.computer")).toBe("计算机");
-    expect(t("bot.standing.title")).toBe("自动任务");
+    expect(t("bot.automation.title")).toBe("自动化");
     expect(t("search.kind.group")).toBe("群组");
     expect(t("chat.title")).toBe("聊天");
     expect(t("bot.activity.section.run")).toBe("运行");

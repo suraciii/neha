@@ -861,19 +861,21 @@ export default function App() {
                             onRuleRemove={(rule) => removeRule(rule)}
                             onMemorySave={(write) => saveMemory(write)}
                             onMemoryRemove={(memory) => removeMemory(memory)}
-                            standing={chatState.standing}
-                            onStandingLoad={() => {
+                            automation={chatState.automation}
+                            onAutomationLoad={() => {
                               const bot = chatState.pageBot;
-                              if (bot) void chatRuntime.loadStandingWork(bot.id);
+                              if (bot) void chatRuntime.loadAutomation(bot.id);
                             }}
-                            onStandingHistory={(work) => void chatRuntime.loadStandingHistory(work)}
-                            onStandingPause={(work, paused) =>
-                              void chatRuntime.setStandingPaused(work, paused)
+                            onAutomationHistory={(work) =>
+                              void chatRuntime.loadAutomationHistory(work)
                             }
-                            onStandingRun={(work) => void chatRuntime.runStandingWork(work)}
-                            onStandingRemove={chatRuntime.removeStandingWork}
-                            onStandingEdit={(work, field) =>
-                              void chatRuntime.editStandingWork(work, field)
+                            onAutomationPause={(work, paused) =>
+                              void chatRuntime.setAutomationPaused(work, paused)
+                            }
+                            onAutomationRun={(work) => void chatRuntime.runAutomation(work)}
+                            onAutomationRemove={chatRuntime.removeAutomation}
+                            onAutomationEdit={(work, field) =>
+                              void chatRuntime.editAutomation(work, field)
                             }
                             notificationMuted={notificationMuted}
                             notificationBusy={notificationBusy}

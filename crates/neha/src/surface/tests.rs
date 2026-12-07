@@ -1,8 +1,8 @@
 use super::{
-    BotComputer, BotCreate, BotPicture, BotPictureColour, BotPictureShape, BotUpdate,
-    COMPACTION_CAPABILITY, ClientFrame, CommandCall, MEMORY_CAPABILITY, McpAdd, McpSignInStart,
-    MessageSend, ModelSpec, PACKAGE_REPORT_CAPABILITY, PLAN_CAPABILITY, PROTOCOL_VERSION,
-    ProviderAdd, ProviderConnect, ProviderProtocol, SCREEN_CAPABILITY, STANDING_WORK_CAPABILITY,
+    AUTOMATION_CAPABILITY, BotComputer, BotCreate, BotPicture, BotPictureColour, BotPictureShape,
+    BotUpdate, COMPACTION_CAPABILITY, ClientFrame, CommandCall, MEMORY_CAPABILITY, McpAdd,
+    McpSignInStart, MessageSend, ModelSpec, PACKAGE_REPORT_CAPABILITY, PLAN_CAPABILITY,
+    PROTOCOL_VERSION, ProviderAdd, ProviderConnect, ProviderProtocol, SCREEN_CAPABILITY,
     ServerFrame, Thinking, ThinkingApi, ThinkingLevel, ThinkingLevelInput, ThinkingOption,
     VAULT_CAPABILITY, VAULT_UPDATE_CAPABILITY, VaultSecret, VaultSet, VaultUpdate,
     event_capability,
@@ -953,9 +953,9 @@ fn question_decide_round_trips_its_tagged_decision() {
 }
 
 #[test]
-fn standing_work_commands_and_capability_round_trip() {
+fn automation_commands_and_capability_round_trip() {
     let work = Id::new();
-    let command = CommandCall::StandingWorkUpdate(crate::record::StandingWorkUpdate {
+    let command = CommandCall::AutomationUpdate(crate::record::AutomationUpdate {
         work,
         name: Some("daily".to_owned()),
         trigger: None,
@@ -963,21 +963,21 @@ fn standing_work_commands_and_capability_round_trip() {
         paused: Some(true),
     });
     let value = serde_json::to_value(&command).unwrap();
-    assert_eq!(value["name"], "standing_work_update");
+    assert_eq!(value["name"], "automation_update");
     assert_eq!(value["args"]["work"], work.to_string());
     assert_eq!(
         serde_json::from_value::<CommandCall>(value).unwrap(),
         command
     );
     for kind in [
-        crate::record::EventKind::StandingWorkAdded,
-        crate::record::EventKind::StandingWorkUpdated,
-        crate::record::EventKind::StandingWorkRemoved,
-        crate::record::EventKind::StandingWorkFired,
-        crate::record::EventKind::StandingWorkFingerprint,
-        crate::record::EventKind::StandingWorkAutoPaused,
+        crate::record::EventKind::AutomationAdded,
+        crate::record::EventKind::AutomationUpdated,
+        crate::record::EventKind::AutomationRemoved,
+        crate::record::EventKind::AutomationFired,
+        crate::record::EventKind::AutomationFingerprint,
+        crate::record::EventKind::AutomationAutoPaused,
     ] {
-        assert_eq!(event_capability(kind), Some(STANDING_WORK_CAPABILITY));
+        assert_eq!(event_capability(kind), Some(AUTOMATION_CAPABILITY));
     }
 }
 

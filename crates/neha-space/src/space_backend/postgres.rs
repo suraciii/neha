@@ -13,7 +13,7 @@ use sqlx::Row;
 use sqlx::postgres::{PgConnection, PgRow};
 
 use crate::commands::plane::{
-    DepartureBotRow, DepartureGroupRow, DepartureImpact, DeparturePageRow, DepartureStandingWorkRow,
+    DepartureAutomationRow, DepartureBotRow, DepartureGroupRow, DepartureImpact, DeparturePageRow,
 };
 use crate::entities::{EntityKindName, EntityPayload};
 use crate::identity::Identity;
@@ -291,7 +291,7 @@ impl PgSpaceBackend {
                  FROM space_entities WHERE space_id = $1 AND kind = ANY($2)",
             )
             .bind(*space_id.as_uuid())
-            .bind(["bot", "standing_work", "group"])
+            .bind(["bot", "automation", "group"])
             .fetch_all(&mut *transaction)
             .await?;
             let mut entities = Vec::new();
@@ -301,9 +301,7 @@ impl PgSpaceBackend {
                 };
                 if !matches!(
                     payload,
-                    EntityPayload::Bot(_)
-                        | EntityPayload::StandingWork(_)
-                        | EntityPayload::Group(_)
+                    EntityPayload::Bot(_) | EntityPayload::Automation(_) | EntityPayload::Group(_)
                 ) {
                     return Ok(None);
                 }
@@ -348,7 +346,7 @@ impl PgSpaceBackend {
                     _ => None,
                 }),
                 entities.iter().filter_map(|payload| match payload {
-                    EntityPayload::StandingWork(work) => Some(DepartureStandingWorkRow {
+                    EntityPayload::Automation(work) => Some(DepartureAutomationRow {
                         bot: work.bot,
                         creator: work.creator,
                     }),
@@ -815,7 +813,7 @@ mod tests {
                 json!({"group":solo_group,"owner":member,"name":"Solo Group"}),
             ),
             EventDraft::new(
-                EventKind::StandingWorkAdded,
+                EventKind::AutomationAdded,
                 Author::Bot(shared_bot),
                 json!({
                     "work":Id::new(),"bot":shared_bot,"creator":owner,"conversation":group,
@@ -825,7 +823,7 @@ mod tests {
             )
             .acting(owner),
             EventDraft::new(
-                EventKind::StandingWorkAdded,
+                EventKind::AutomationAdded,
                 Author::Bot(shared_bot),
                 json!({
                     "work":Id::new(),"bot":shared_bot,"creator":member,"conversation":group,
@@ -835,7 +833,7 @@ mod tests {
             )
             .acting(member),
             EventDraft::new(
-                EventKind::StandingWorkAdded,
+                EventKind::AutomationAdded,
                 Author::Bot(owner_bot),
                 json!({
                     "work":Id::new(),"bot":owner_bot,"creator":owner,"conversation":owner_chat,
@@ -1070,7 +1068,7 @@ mod tests {
         let expected = DepartureImpact {
             owned_bots: 2,
             shared_bots: 1,
-            affected_other_standing_work: 1,
+            affected_other_automation: 1,
             shared_pages_to_archive: 3,
             private_pages_deleted: 1,
             groups_needing_successor: 1,
@@ -1532,7 +1530,7 @@ mod tests {
         let expected = DepartureImpact {
             owned_bots: 2,
             shared_bots: 1,
-            affected_other_standing_work: 1,
+            affected_other_automation: 1,
             shared_pages_to_archive: 3,
             private_pages_deleted: 1,
             groups_needing_successor: 1,
@@ -1614,7 +1612,7 @@ mod tests {
         space_raw_query(
             fixture.space,
             "DELETE FROM space_entities \
-             WHERE space_id = $1 AND kind IN ('standing_work', 'group')",
+             WHERE space_id = $1 AND kind IN ('automation', 'group')",
         )
         .bind(*fixture.space.as_uuid())
         .execute(&*fixture.pool)
@@ -1655,7 +1653,7 @@ mod tests {
         let expected = DepartureImpact {
             owned_bots: 2,
             shared_bots: 1,
-            affected_other_standing_work: 1,
+            affected_other_automation: 1,
             shared_pages_to_archive: 3,
             private_pages_deleted: 1,
             groups_needing_successor: 1,

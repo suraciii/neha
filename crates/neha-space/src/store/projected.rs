@@ -545,7 +545,7 @@ mod tests {
     use sqlx::Row;
 
     use neha::id::Id;
-    use neha::record::{Author, EventDraft, EventKind, StandingTrigger, StandingWorkAdded};
+    use neha::record::{Author, AutomationAdded, AutomationTrigger, EventDraft, EventKind};
     use neha::seq::Seq;
     use neha::time::Timestamp;
     use serde_json::json;
@@ -574,7 +574,7 @@ mod tests {
         )
     }
 
-    fn standing_base() -> (State, Id, Id, Id, Id) {
+    fn automation_base() -> (State, Id, Id, Id, Id) {
         let user = Id::new();
         let bot = Id::new();
         let chat = Id::new();
@@ -1726,17 +1726,17 @@ mod tests {
         let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
         let space = Id::new();
         let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-        let (base, user, bot, chat, work) = standing_base();
+        let (base, user, bot, chat, work) = automation_base();
         let projected = ProjectedStore::from_state(record, base, Seq::ZERO).unwrap();
         let now = Timestamp::UNIX_EPOCH;
         let due = Timestamp::from_microseconds(now.as_microseconds() + 86_400_000_000).unwrap();
-        let added = StandingWorkAdded {
+        let added = AutomationAdded {
             work,
             bot,
             conversation: chat,
             creator: user,
             name: "daily".to_owned(),
-            trigger: StandingTrigger::Schedule(neha::record::StandingSchedule {
+            trigger: AutomationTrigger::Schedule(neha::record::AutomationSchedule {
                 at: Some(due),
                 ..Default::default()
             }),
@@ -1747,10 +1747,10 @@ mod tests {
             .append(
                 AppendRequest::new(
                     Id::new(),
-                    "standing:add".to_owned(),
+                    "automation:add".to_owned(),
                     vec![
                         EventDraft::new(
-                            EventKind::StandingWorkAdded,
+                            EventKind::AutomationAdded,
                             Author::Bot(bot),
                             serde_json::to_value(added).unwrap(),
                         )
@@ -1775,7 +1775,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(seq, Seq::from_i64(1).unwrap());
-        assert_eq!(state.standing_work[&work].next_due, Some(due));
+        assert_eq!(state.automation[&work].next_due, Some(due));
     }
 
     #[tokio::test]
@@ -2084,7 +2084,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn standing_wakeup_from_the_plan_matches_the_full_state() {
+    async fn automation_wakeup_from_the_plan_matches_the_full_state() {
         let (_directory, record, _projected) = sqlite_store().await;
         drop(_projected);
         let user = Id::new();
@@ -2141,13 +2141,13 @@ mod tests {
         let projected = ProjectedStore::from_state(record, base.clone(), Seq::ZERO).unwrap();
         let now = Timestamp::UNIX_EPOCH;
         let due = Timestamp::from_microseconds(now.as_microseconds() + 86_400_000_000).unwrap();
-        let added = StandingWorkAdded {
+        let added = AutomationAdded {
             work,
             bot,
             conversation: chat,
             creator: user,
             name: "daily".to_owned(),
-            trigger: StandingTrigger::Schedule(neha::record::StandingSchedule {
+            trigger: AutomationTrigger::Schedule(neha::record::AutomationSchedule {
                 at: Some(due),
                 ..Default::default()
             }),
@@ -2158,10 +2158,10 @@ mod tests {
             .append(
                 AppendRequest::new(
                     Id::new(),
-                    "standing:add".to_owned(),
+                    "automation:add".to_owned(),
                     vec![
                         EventDraft::new(
-                            EventKind::StandingWorkAdded,
+                            EventKind::AutomationAdded,
                             Author::Bot(bot),
                             serde_json::to_value(added).unwrap(),
                         )
@@ -2179,7 +2179,7 @@ mod tests {
         assert_eq!(*projected.shared_state().read().unwrap(), direct);
         assert_eq!(
             projected.wakeup().next_wakeup_at(now),
-            crate::standing::next_wakeup_at(&direct, now)
+            crate::automation::next_wakeup_at(&direct, now)
         );
         assert_eq!(projected.wakeup().next_wakeup_at(now), Some(due));
     }

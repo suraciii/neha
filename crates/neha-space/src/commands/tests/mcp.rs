@@ -2384,7 +2384,7 @@ async fn discovery_and_calls_send_the_configured_headers_without_a_credential() 
         log: None,
         mcp: super::super::McpCatalog::default(),
         screens: &space.screens,
-        standing_aside: Mutex::new(None),
+        automation_aside: Mutex::new(None),
         plane: None,
     };
     let answer = runtime
@@ -2582,7 +2582,7 @@ async fn an_mcp_server_error_never_carries_a_vault_value() {
         log: None,
         mcp: offered.mcp,
         screens: &space.screens,
-        standing_aside: Mutex::new(None),
+        automation_aside: Mutex::new(None),
         plane: None,
     };
     let answer = runtime

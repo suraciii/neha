@@ -89,4 +89,4 @@ The Space decides whether to suppress push delivery from the User's Active lease
 
 - A native Android push service is outside this delivery path.
 - The Electron desktop shell does not use Web Push; use the installed browser client.
-- A departing Member's `Standing Work stopped` notice is push-only and opens `/`. It has no roster row or header state, and a deployment without Web Push does not show it.
+- A departing Member's `An Automation stopped` notice is push-only and opens `/`. It has no roster row or header state, and a deployment without Web Push does not show it.

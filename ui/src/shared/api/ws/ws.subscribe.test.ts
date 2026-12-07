@@ -140,12 +140,12 @@ describe("record subscription", () => {
     const handlers: SubscriptionHandlers = { onSnapshot: vi.fn() };
     const commands = new Commands();
 
-    expect(commands.supportsStandingWork()).toBe(false);
+    expect(commands.supportsAutomation()).toBe(false);
     await commands.subscribe(handlers);
     const socket = FakeSocket.instances[0];
     if (!socket) throw new Error("no Space socket");
     expect(PROTOCOL_VERSION).toBe(SERVER_PROTOCOL_VERSION);
-    expect(commands.supportsStandingWork()).toBe(true);
+    expect(commands.supportsAutomation()).toBe(true);
     expect(socket.sent.find((frame) => frame.type === "hello")).toEqual({
       type: "hello",
       version: SERVER_PROTOCOL_VERSION,
@@ -169,7 +169,7 @@ describe("record subscription", () => {
         "in_flight_mode",
         "primary_bot",
         "presence",
-        "standing_work",
+        "automation",
         "computer_changes",
         "model_metadata",
         "model_metadata_fields",
@@ -323,7 +323,7 @@ describe("record subscription", () => {
         "in_flight_mode",
         "primary_bot",
         "presence",
-        "standing_work",
+        "automation",
         "computer_changes",
         "model_metadata",
         "model_metadata_fields",

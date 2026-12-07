@@ -348,15 +348,15 @@ async fn disabling_an_account_stops_its_queued_run_before_sessions_return() {
             .parse::<Id>()
             .expect("a Group identifier");
         let work = server
-            .standing_ops()
+            .automation_ops()
             .create(
                 Id::new(),
-                "freeze-standing".to_owned(),
+                "freeze-automation".to_owned(),
                 bot,
                 group,
                 owner.id,
                 "Frozen schedule".to_owned(),
-                neha::record::StandingTrigger::Schedule(neha::record::StandingSchedule {
+                neha::record::AutomationTrigger::Schedule(neha::record::AutomationSchedule {
                     every_seconds: Some(300),
                     ..Default::default()
                 }),
@@ -364,7 +364,7 @@ async fn disabling_an_account_stops_its_queued_run_before_sessions_return() {
                 "UTC".to_owned(),
             )
             .await
-            .expect("the Standing Work")
+            .expect("the Automation")
             .work;
         (local, run, work)
     };
@@ -411,7 +411,7 @@ async fn disabling_an_account_stops_its_queued_run_before_sessions_return() {
         ));
     }
     let fired = server
-        .standing_ops()
+        .automation_ops()
         .fire(
             work,
             neha::time::Timestamp::now(),
@@ -424,8 +424,8 @@ async fn disabling_an_account_stops_its_queued_run_before_sessions_return() {
         .expect("the frozen Firing");
     assert!(matches!(
         fired,
-        crate::standing::FireResult::Fired(neha::record::StandingOutcome::Skipped {
-            reason: neha::record::StandingSkipReason::AccountDisabled
+        crate::automation::FireResult::Fired(neha::record::AutomationOutcome::Skipped {
+            reason: neha::record::AutomationSkipReason::AccountDisabled
         })
     ));
     assert_eq!(

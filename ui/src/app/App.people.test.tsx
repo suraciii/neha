@@ -61,11 +61,9 @@ function firstBot(view: View): HTMLInputElement {
   return input;
 }
 
-function standingWorkPaused(view: View): HTMLInputElement {
-  const input = view.container.querySelector<HTMLInputElement>(
-    'input[name="standing_work_paused"]',
-  );
-  if (!input) throw new Error("no Standing Work pause checkbox in the view");
+function automationPaused(view: View): HTMLInputElement {
+  const input = view.container.querySelector<HTMLInputElement>('input[name="automation_paused"]');
+  if (!input) throw new Error("no Automation pause checkbox in the view");
   return input;
 }
 
@@ -114,24 +112,24 @@ describe("Settings Members and Invitations", () => {
     await waitFor(() =>
       expect(space.frames).toContainEqual({
         name: "space_update",
-        args: { welcome_bot: false, standing_work_paused: false },
+        args: { welcome_bot: false, automation_paused: false },
       }),
     );
     await waitFor(() => expect(firstBot(view).checked).toBe(false));
   });
 
-  it("pauses all Standing Work for an Admin without changing First Bot", async () => {
+  it("pauses all Automations for an Admin without changing First Bot", async () => {
     const view = await openSettings("General");
-    expect(standingWorkPaused(view).checked).toBe(false);
+    expect(automationPaused(view).checked).toBe(false);
 
-    fireEvent.click(standingWorkPaused(view));
+    fireEvent.click(automationPaused(view));
     await waitFor(() =>
       expect(space.frames).toContainEqual({
         name: "space_update",
-        args: { welcome_bot: true, standing_work_paused: true },
+        args: { welcome_bot: true, automation_paused: true },
       }),
     );
-    await waitFor(() => expect(standingWorkPaused(view).checked).toBe(true));
+    await waitFor(() => expect(automationPaused(view).checked).toBe(true));
     expect(firstBot(view).checked).toBe(true);
   });
 
@@ -167,7 +165,7 @@ describe("Settings Members and Invitations", () => {
 
     await waitFor(() => expect(panelText(view, "General")).toContain("This could not be read."));
     expect(view.container.querySelector('input[name="welcome_bot"]')).toBeNull();
-    expect(view.container.querySelector('input[name="standing_work_paused"]')).toBeNull();
+    expect(view.container.querySelector('input[name="automation_paused"]')).toBeNull();
   });
 
   it("lists labelled and unlabelled invitations and creates a labelled link", async () => {
@@ -500,7 +498,7 @@ describe("Settings Members and Invitations", () => {
     flush(() => fireEvent.click(settingsSection(view, "General")));
     await waitFor(() => expect(panelText(view, "General")).toContain("First Bot"));
     expect(view.container.querySelector('input[name="welcome_bot"]')).toBeNull();
-    expect(view.container.querySelector('input[name="standing_work_paused"]')).toBeNull();
+    expect(view.container.querySelector('input[name="automation_paused"]')).toBeNull();
     expect(space.asked).not.toContain("invitation_list");
     expect(space.asked).not.toContain("invitation_create");
   });

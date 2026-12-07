@@ -933,7 +933,7 @@ impl LocalRuntime {
             extra.push(super::windows_sandbox::ExtraRoot {
                 path: path.clone(),
                 file,
-                standing: self.standing_roots.contains(path),
+                automation: self.automation_roots.contains(path),
             });
         }
         // Commands sharing an external directory must finish restoring a one-off

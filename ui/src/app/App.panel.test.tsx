@@ -157,7 +157,7 @@ describe("the Bot details panel", () => {
       "Info",
       "Rules & memory",
       "Library",
-      "Standing work",
+      "Automations",
     ]);
     expect(tabs()[0]?.getAttribute("aria-selected")).toBe("true");
     // The chosen pane shows and the others are hidden, not merely off to one

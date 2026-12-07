@@ -93,6 +93,7 @@ pub use plane::CommandPlane;
 pub(crate) use admission::changes_local_identity;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use admission::fingerprint;
+mod automation;
 mod page;
 mod plugins;
 mod preferences;
@@ -102,7 +103,6 @@ mod questions;
 mod runs;
 mod search;
 mod skill;
-mod standing;
 pub(crate) mod subagents;
 mod vault;
 #[cfg(test)]
@@ -141,6 +141,10 @@ pub(crate) use approvals::claim_takeover_drafts;
 use approvals::{
     RuleInput, approval_cards_in, approval_decide, control_release, rule_add, rule_remove,
     takeover_decide,
+};
+use automation::{
+    history as automation_history, list as automation_list, remove as automation_remove,
+    run_now as automation_run, update as automation_update,
 };
 pub(crate) use bots::ensure_primary_bot;
 use bots::{
@@ -263,10 +267,6 @@ use runs::{load_resume_continuation, verify_recovered_action};
 use runs::{record_recovered_action, run_access, unrecoverable_action_reply};
 use search::search;
 use skill::{bot_skill, skill_add, skill_detail, skill_remove, skill_update, skills_list};
-use standing::{
-    history as standing_history, list as standing_list, remove as standing_remove,
-    run_now as standing_run, update as standing_update,
-};
 #[cfg(test)]
 use vault::vault_entry_readable;
 use vault::{
@@ -419,8 +419,8 @@ pub struct CommandContext<'a> {
     pub runs: &'a crate::runs::RunQueue,
     /// The clock and limit for unattended waiting requests.
     pub expiry: crate::expiry::Expiry,
-    /// Standing Work limits and serialized firing decisions.
-    pub(crate) standing: &'a crate::standing::StandingControl,
+    /// Automation limits and serialized firing decisions.
+    pub(crate) automation: &'a crate::automation::AutomationControl,
     /// The live event stream a command may broadcast on.
     pub events: &'a tokio::sync::broadcast::Sender<Event>,
     /// Tells the sockets a command ended their session.
@@ -525,23 +525,23 @@ pub async fn execute(
             active,
             conversation,
         } => presence_report(context, account, active, conversation),
-        CommandCall::StandingWorkList { bot } => standing_list(context, account.id, bot),
+        CommandCall::AutomationList { bot } => automation_list(context, account.id, bot),
         CommandCall::SubagentList { chat } => subagents::list(context, account, chat),
         CommandCall::SubagentShow { subagent } => subagents::show(context, account, subagent),
         CommandCall::SubagentStop { subagent } => {
             subagents::stop(context, account, command_id, fingerprint, subagent).await
         }
-        CommandCall::StandingWorkUpdate(arguments) => {
-            standing_update(context, account, command_id, fingerprint, arguments).await
+        CommandCall::AutomationUpdate(arguments) => {
+            automation_update(context, account, command_id, fingerprint, arguments).await
         }
-        CommandCall::StandingWorkRemove { work } => {
-            standing_remove(context, account, command_id, fingerprint, work).await
+        CommandCall::AutomationRemove { work } => {
+            automation_remove(context, account, command_id, fingerprint, work).await
         }
-        CommandCall::StandingWorkRun { work } => {
-            standing_run(context, account, command_id, fingerprint, work).await
+        CommandCall::AutomationRun { work } => {
+            automation_run(context, account, command_id, fingerprint, work).await
         }
-        CommandCall::StandingWorkHistory { work, limit } => {
-            standing_history(context, account.id, work, limit)
+        CommandCall::AutomationHistory { work, limit } => {
+            automation_history(context, account.id, work, limit)
         }
         CommandCall::ProviderAdd(arguments) => {
             if !account.is_admin {
@@ -1281,7 +1281,7 @@ pub async fn execute(
         CommandCall::SpaceSettings => space_settings(context).await,
         CommandCall::SpaceUpdate {
             welcome_bot,
-            standing_work_paused,
+            automation_paused,
         } => {
             space_update(
                 context,
@@ -1289,7 +1289,7 @@ pub async fn execute(
                 command_id,
                 fingerprint,
                 welcome_bot,
-                standing_work_paused,
+                automation_paused,
             )
             .await
         }

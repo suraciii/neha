@@ -1,9 +1,9 @@
-//! Standing Work pause, resume, delete, firing and authorization through the built CLI.
+//! Automation pause, resume, delete, firing and authorization through the built CLI.
 
 use super::*;
 
-/// Creates one Standing Work through the Bot's real tool surface.
-fn create_standing_work(
+/// Creates one Automation through the Bot's real tool surface.
+fn create_automation(
     bot: &QuestionBot,
     script: &Script,
     name: &str,
@@ -11,39 +11,39 @@ fn create_standing_work(
     prompt: &str,
 ) -> String {
     script.call(
-        "standing_work_create",
+        "automation_create",
         serde_json::json!({"name": name, "when": when, "prompt": prompt}),
     );
     script.say("created");
     let sent = run(
         &bot.home,
         &bot.credential,
-        &["chat", "send", "--chat", &bot.chat, "create standing work"],
+        &["chat", "send", "--chat", &bot.chat, "create automation"],
     );
     assert!(sent.contains("created"), "{sent}");
     let listed = run(
         &bot.home,
         &bot.credential,
-        &["standing-work", "list", "--bot", &bot.bot],
+        &["automation", "list", "--bot", &bot.bot],
     );
     listed
         .lines()
         .find(|line| line.contains(&format!("  {name}  ")))
         .map(first_word)
-        .unwrap_or_else(|| panic!("the new Standing Work is not listed:\n{listed}"))
+        .unwrap_or_else(|| panic!("the new Automation is not listed:\n{listed}"))
 }
 
-/// Returns the one list row for a Standing Work.
-fn standing_work_line<'a>(listing: &'a str, work: &str) -> &'a str {
+/// Returns the one list row for an Automation.
+fn automation_line<'a>(listing: &'a str, work: &str) -> &'a str {
     listing
         .lines()
         .find(|line| line.split_whitespace().next() == Some(work))
-        .unwrap_or_else(|| panic!("Standing Work {work} is not listed:\n{listing}"))
+        .unwrap_or_else(|| panic!("Automation {work} is not listed:\n{listing}"))
 }
 
-/// Returns the `next run` field from one Standing Work list row.
-fn standing_next_run(listing: &str, work: &str) -> String {
-    standing_work_line(listing, work)
+/// Returns the `next run` field from one Automation list row.
+fn automation_next_run(listing: &str, work: &str) -> String {
+    automation_line(listing, work)
         .split_once("next run ")
         .unwrap()
         .1
@@ -54,7 +54,7 @@ fn standing_next_run(listing: &str, work: &str) -> String {
 }
 
 /// Returns the original due time printed on one Firing line.
-fn standing_firing_due(shown: &str, outcome: &str) -> Timestamp {
+fn automation_firing_due(shown: &str, outcome: &str) -> Timestamp {
     let line = shown
         .lines()
         .find(|line| line.contains(&format!("  {outcome}  ")))
@@ -72,8 +72,8 @@ fn standing_firing_due(shown: &str, outcome: &str) -> Timestamp {
         .unwrap()
 }
 
-/// Waits for a Standing Work detail view without sleeping.
-async fn wait_for_standing_show(
+/// Waits for an Automation detail view without sleeping.
+async fn wait_for_automation_show(
     bot: &QuestionBot,
     work: &str,
     ready: impl Fn(&str) -> bool,
@@ -81,7 +81,7 @@ async fn wait_for_standing_show(
     let mut last = String::new();
     let waiting = async {
         loop {
-            last = run(&bot.home, &bot.credential, &["standing-work", "show", work]);
+            last = run(&bot.home, &bot.credential, &["automation", "show", work]);
             if ready(&last) {
                 return last.clone();
             }
@@ -90,76 +90,64 @@ async fn wait_for_standing_show(
     };
     tokio::time::timeout(Duration::from_secs(10), waiting)
         .await
-        .unwrap_or_else(|_| panic!("the Standing Work view did not change:\n{last}"))
+        .unwrap_or_else(|_| panic!("the Automation view did not change:\n{last}"))
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn standing_work_list_pause_resume_and_delete_follow_the_bot() {
+async fn automation_list_pause_resume_and_delete_follow_the_bot() {
     let (bot, script) = question_bot().await;
-    let work = create_standing_work(
+    let work = create_automation(
         &bot,
         &script,
         "daily report",
         serde_json::json!({"kind": "schedule", "every_seconds": 300}),
-        "Report the standing work result.",
+        "Report the automation result.",
     );
 
-    let listed = run(&bot.home, &bot.credential, &["standing-work", "list"]);
-    let row = standing_work_line(&listed, &work);
+    let listed = run(&bot.home, &bot.credential, &["automation", "list"]);
+    let row = automation_line(&listed, &work);
     assert!(row.contains("Scout ("), "{row}");
     assert!(row.contains("daily report"), "{row}");
     assert!(row.contains("Every 5 minutes"), "{row}");
     assert!(row.contains("active, failures 0"), "{row}");
-    assert!(standing_next_run(&listed, &work).ends_with("(UTC)"));
+    assert!(automation_next_run(&listed, &work).ends_with("(UTC)"));
     assert_eq!(
         run(
             &bot.home,
             &bot.credential,
-            &["standing-work", "list", "--bot", &bot.bot],
+            &["automation", "list", "--bot", &bot.bot],
         ),
         listed
     );
-    let shown = run(
-        &bot.home,
-        &bot.credential,
-        &["standing-work", "show", &work],
-    );
+    let shown = run(&bot.home, &bot.credential, &["automation", "show", &work]);
     assert!(
-        shown.contains("  prompt Report the standing work result."),
+        shown.contains("  prompt Report the automation result."),
         "{shown}"
     );
     assert!(shown.contains("  recent Firings:\n    none"), "{shown}");
 
-    let paused = run(
-        &bot.home,
-        &bot.credential,
-        &["standing-work", "pause", &work],
-    );
+    let paused = run(&bot.home, &bot.credential, &["automation", "pause", &work]);
     assert!(
-        paused.starts_with(&format!("Paused Standing Work {work}")),
+        paused.starts_with(&format!("Paused Automation {work}")),
         "{paused}"
     );
-    let paused_list = run(&bot.home, &bot.credential, &["standing-work", "list"]);
-    assert!(standing_work_line(&paused_list, &work).contains("paused, failures 0"));
-    assert_eq!(standing_next_run(&paused_list, &work), "none");
+    let paused_list = run(&bot.home, &bot.credential, &["automation", "list"]);
+    assert!(automation_line(&paused_list, &work).contains("paused, failures 0"));
+    assert_eq!(automation_next_run(&paused_list, &work), "none");
 
-    let resumed = run(
-        &bot.home,
-        &bot.credential,
-        &["standing-work", "resume", &work],
-    );
+    let resumed = run(&bot.home, &bot.credential, &["automation", "resume", &work]);
     assert!(
-        resumed.starts_with(&format!("Resumed Standing Work {work}")),
+        resumed.starts_with(&format!("Resumed Automation {work}")),
         "{resumed}"
     );
-    let resumed_list = run(&bot.home, &bot.credential, &["standing-work", "list"]);
-    assert!(standing_work_line(&resumed_list, &work).contains("active, failures 0"));
-    assert_ne!(standing_next_run(&resumed_list, &work), "none");
+    let resumed_list = run(&bot.home, &bot.credential, &["automation", "list"]);
+    assert!(automation_line(&resumed_list, &work).contains("active, failures 0"));
+    assert_ne!(automation_next_run(&resumed_list, &work), "none");
 
     // A started Firing keeps the Run's later failure and explanation.
     script.fail();
-    run(&bot.home, &bot.credential, &["standing-work", "run", &work]);
-    let failed = wait_for_standing_show(&bot, &work, |shown| {
+    run(&bot.home, &bot.credential, &["automation", "run", &work]);
+    let failed = wait_for_automation_show(&bot, &work, |shown| {
         shown
             .lines()
             .any(|line| line.contains("  started  ") && line.contains("  status failed"))
@@ -172,20 +160,16 @@ async fn standing_work_list_pause_resume_and_delete_follow_the_bot() {
         "{failed}"
     );
 
-    let deleted = run(
-        &bot.home,
-        &bot.credential,
-        &["standing-work", "delete", &work],
-    );
-    assert_eq!(deleted.trim(), format!("Deleted Standing Work {work}."));
+    let deleted = run(&bot.home, &bot.credential, &["automation", "delete", &work]);
+    assert_eq!(deleted.trim(), format!("Deleted Automation {work}."));
     assert!(
-        !run(&bot.home, &bot.credential, &["standing-work", "list"]).contains(&work),
-        "the deleted Standing Work is gone"
+        !run(&bot.home, &bot.credential, &["automation", "list"]).contains(&work),
+        "the deleted Automation is gone"
     );
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn standing_work_show_reports_firing_outcomes_and_watcher_checks() {
+async fn automation_show_reports_firing_outcomes_and_watcher_checks() {
     let (bot, script) = question_bot().await;
     let workspace = bot
         .home
@@ -195,7 +179,7 @@ async fn standing_work_show_reports_firing_outcomes_and_watcher_checks() {
     std::fs::create_dir_all(&workspace).unwrap();
     let value = workspace.join("value.txt");
     std::fs::write(&value, "baseline").unwrap();
-    let work = create_standing_work(
+    let work = create_automation(
         &bot,
         &script,
         "watch value",
@@ -207,15 +191,15 @@ async fn standing_work_show_reports_firing_outcomes_and_watcher_checks() {
     let requests = script.requests();
 
     let before = Timestamp::now();
-    let ran = run(&bot.home, &bot.credential, &["standing-work", "run", &work]);
+    let ran = run(&bot.home, &bot.credential, &["automation", "run", &work]);
     let after = Timestamp::now();
     assert!(ran.contains("original due time = request time"), "{ran}");
     assert!(ran.contains("checking run "), "{ran}");
-    let checked = wait_for_standing_show(&bot, &work, |shown| {
+    let checked = wait_for_automation_show(&bot, &work, |shown| {
         shown.lines().any(|line| line.contains("  checked  "))
     })
     .await;
-    let due = standing_firing_due(&checked, "checked");
+    let due = automation_firing_due(&checked, "checked");
     assert!(
         due >= before && due <= after,
         "due {due} not between {before} and {after}"
@@ -224,8 +208,8 @@ async fn standing_work_show_reports_firing_outcomes_and_watcher_checks() {
 
     std::fs::write(&value, "changed").unwrap();
     script.say("the value changed");
-    run(&bot.home, &bot.credential, &["standing-work", "run", &work]);
-    let started = wait_for_standing_show(&bot, &work, |shown| {
+    run(&bot.home, &bot.credential, &["automation", "run", &work]);
+    let started = wait_for_automation_show(&bot, &work, |shown| {
         shown
             .lines()
             .any(|line| line.contains("  started  ") && line.contains("  status succeeded"))
@@ -235,32 +219,24 @@ async fn standing_work_show_reports_firing_outcomes_and_watcher_checks() {
     assert_eq!(script.requests(), requests + 1);
     assert!(started.contains("  check "), "{started}");
 
-    run(
-        &bot.home,
-        &bot.credential,
-        &["standing-work", "pause", &work],
-    );
-    let skipped = run(&bot.home, &bot.credential, &["standing-work", "run", &work]);
+    run(&bot.home, &bot.credential, &["automation", "pause", &work]);
+    let skipped = run(&bot.home, &bot.credential, &["automation", "run", &work]);
     assert!(
-        skipped.contains("skipped: the Standing Work is paused"),
+        skipped.contains("skipped: the Automation is paused"),
         "{skipped}"
     );
-    let shown = run(
-        &bot.home,
-        &bot.credential,
-        &["standing-work", "show", &work],
-    );
+    let shown = run(&bot.home, &bot.credential, &["automation", "show", &work]);
     assert_eq!(shown.matches("  checked  ").count(), 1, "{shown}");
     assert_eq!(shown.matches("  started  ").count(), 1, "{shown}");
     assert_eq!(shown.matches("  skipped  ").count(), 1, "{shown}");
     assert!(shown.contains("a check found a change"), "{shown}");
-    assert!(shown.contains("the Standing Work is paused"), "{shown}");
+    assert!(shown.contains("the Automation is paused"), "{shown}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn standing_work_mutations_require_the_creator_or_bot_owner() {
+async fn automation_mutations_require_the_creator_or_bot_owner() {
     let (bot, script) = question_bot().await;
-    let work = create_standing_work(
+    let work = create_automation(
         &bot,
         &script,
         "owned",
@@ -283,24 +259,24 @@ async fn standing_work_mutations_require_the_creator_or_bot_owner() {
         run(
             &bot.home,
             &member,
-            &["standing-work", "list", "--bot", &bot.bot]
+            &["automation", "list", "--bot", &bot.bot]
         )
         .trim()
         .is_empty()
     );
 
     for command in ["pause", "delete"] {
-        let refused = cli(&bot.home, &member, &["standing-work", command, &work]);
+        let refused = cli(&bot.home, &member, &["automation", command, &work]);
         assert!(!refused.status.success(), "a non-creator may not {command}");
         let stderr = String::from_utf8_lossy(&refused.stderr);
         assert!(
-            stderr.contains("only the Standing Work creator or the Bot owner"),
+            stderr.contains("only the Automation creator or the Bot owner"),
             "stderr: {stderr}"
         );
     }
     assert!(
-        standing_work_line(
-            &run(&bot.home, &bot.credential, &["standing-work", "list"]),
+        automation_line(
+            &run(&bot.home, &bot.credential, &["automation", "list"]),
             &work,
         )
         .contains("active, failures 0")

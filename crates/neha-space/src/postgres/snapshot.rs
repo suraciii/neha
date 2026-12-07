@@ -31,14 +31,14 @@ struct SnapshotRuntime {
     actions: HashMap<Id, SnapshotAction>,
     runs: HashMap<Id, SnapshotRun>,
     approvals: HashMap<Id, bool>,
-    standing_work: HashMap<Id, SnapshotStandingWork>,
+    automation: HashMap<Id, SnapshotAutomation>,
     resume_notes: HashMap<Id, String>,
     recovered_runs: HashSet<Id>,
     final_recovered_runs: HashSet<Id>,
 }
 
 #[derive(Serialize, Deserialize)]
-struct SnapshotStandingWork {
+struct SnapshotAutomation {
     trigger_generation: u64,
     last_failed_run: Option<Id>,
     fingerprint: Option<String>,
@@ -54,13 +54,13 @@ struct SnapshotAction {
 struct SnapshotRun {
     settles_command: bool,
     allow_silent: bool,
-    standing_work: Option<Id>,
-    standing_command: Option<String>,
-    standing_interval: Option<u64>,
-    standing_generation: Option<u64>,
-    standing_scheduled_at: Option<Timestamp>,
-    standing_manual: bool,
-    standing_instruction: Option<String>,
+    automation: Option<Id>,
+    automation_command: Option<String>,
+    automation_interval: Option<u64>,
+    automation_generation: Option<u64>,
+    automation_scheduled_at: Option<Timestamp>,
+    automation_manual: bool,
+    automation_instruction: Option<String>,
     session_time_zone: Option<String>,
     budget_deadline: Option<Timestamp>,
     /// The parent Run of a Subagent Run. Older snapshots have none.
@@ -85,13 +85,13 @@ pub fn encode(state: &State) -> Result<Vec<u8>, String> {
             SnapshotRun {
                 settles_command: run.settles_command,
                 allow_silent: run.allow_silent,
-                standing_work: run.standing_work,
-                standing_command: run.standing_command.clone(),
-                standing_interval: run.standing_interval,
-                standing_generation: run.standing_generation,
-                standing_scheduled_at: run.standing_scheduled_at,
-                standing_manual: run.standing_manual,
-                standing_instruction: run.standing_instruction.clone(),
+                automation: run.automation,
+                automation_command: run.automation_command.clone(),
+                automation_interval: run.automation_interval,
+                automation_generation: run.automation_generation,
+                automation_scheduled_at: run.automation_scheduled_at,
+                automation_manual: run.automation_manual,
+                automation_instruction: run.automation_instruction.clone(),
                 session_time_zone: run.session_time_zone.clone(),
                 budget_deadline: run.budget_deadline,
                 subagent_parent: run.subagent_parent,
@@ -123,10 +123,10 @@ pub fn encode(state: &State) -> Result<Vec<u8>, String> {
             .approvals
             .insert(approval.approval, approval.handoff);
     }
-    for work in state.standing_work.values() {
-        runtime.standing_work.insert(
+    for work in state.automation.values() {
+        runtime.automation.insert(
             work.work,
-            SnapshotStandingWork {
+            SnapshotAutomation {
                 trigger_generation: work.trigger_generation,
                 last_failed_run: work.last_failed_run,
                 fingerprint: work.fingerprint.clone(),
@@ -188,8 +188,8 @@ pub fn decode(bytes: &[u8]) -> Result<State, String> {
             approval.handoff = handoff;
         }
     }
-    for (work_id, runtime) in document.runtime.standing_work {
-        if let Some(work) = document.state.standing_work.get_mut(&work_id) {
+    for (work_id, runtime) in document.runtime.automation {
+        if let Some(work) = document.state.automation.get_mut(&work_id) {
             work.trigger_generation = runtime.trigger_generation;
             work.last_failed_run = runtime.last_failed_run;
             work.fingerprint = runtime.fingerprint;
@@ -204,13 +204,13 @@ pub fn decode(bytes: &[u8]) -> Result<State, String> {
 fn apply_run(run: &mut RunView, runtime: SnapshotRun) {
     run.settles_command = runtime.settles_command;
     run.allow_silent = runtime.allow_silent;
-    run.standing_work = runtime.standing_work;
-    run.standing_command = runtime.standing_command;
-    run.standing_interval = runtime.standing_interval;
-    run.standing_generation = runtime.standing_generation;
-    run.standing_scheduled_at = runtime.standing_scheduled_at;
-    run.standing_manual = runtime.standing_manual;
-    run.standing_instruction = runtime.standing_instruction;
+    run.automation = runtime.automation;
+    run.automation_command = runtime.automation_command;
+    run.automation_interval = runtime.automation_interval;
+    run.automation_generation = runtime.automation_generation;
+    run.automation_scheduled_at = runtime.automation_scheduled_at;
+    run.automation_manual = runtime.automation_manual;
+    run.automation_instruction = runtime.automation_instruction;
     run.session_time_zone = runtime.session_time_zone;
     run.budget_deadline = runtime.budget_deadline;
     run.subagent_parent = runtime.subagent_parent;
@@ -239,15 +239,15 @@ mod tests {
             .insert((user, 1, "call".to_owned()), "answer".to_owned());
         let work = neha::id::Id::new();
         let run = neha::id::Id::new();
-        state.standing_work.insert(
+        state.automation.insert(
             work,
-            crate::state::StandingWorkView {
+            crate::state::AutomationView {
                 work,
                 bot: user,
                 conversation: user,
                 creator: user,
                 name: "watch".to_owned(),
-                trigger: neha::record::StandingTrigger::Watch(neha::record::StandingWatch {
+                trigger: neha::record::AutomationTrigger::Watch(neha::record::AutomationWatch {
                     command: "true".to_owned(),
                     every_seconds: 900,
                 }),
@@ -278,7 +278,7 @@ mod tests {
             decoded.vault_answers.get(&(user, 1, "call".to_owned())),
             Some(&"answer".to_owned())
         );
-        let work = decoded.standing_work.values().next().unwrap();
+        let work = decoded.automation.values().next().unwrap();
         assert_eq!(work.trigger_generation, 9);
         assert_eq!(work.last_failed_run, Some(run));
         assert_eq!(work.fingerprint, Some("f".repeat(64)));
@@ -316,14 +316,14 @@ mod tests {
                 settles_command: true,
                 allow_silent: false,
                 origin: neha::record::RunOrigin::User,
-                standing_work: None,
+                automation: None,
                 quiet: false,
-                standing_command: None,
-                standing_interval: None,
-                standing_generation: None,
-                standing_scheduled_at: None,
-                standing_manual: false,
-                standing_instruction: None,
+                automation_command: None,
+                automation_interval: None,
+                automation_generation: None,
+                automation_scheduled_at: None,
+                automation_manual: false,
+                automation_instruction: None,
                 session_time_zone: None,
                 budget_deadline: None,
                 subagent: None,

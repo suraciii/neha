@@ -650,7 +650,7 @@ A Bot reply with no tool call or reasoning offers no View process entry.
 
 Recent runs lists the Bot's top-level Runs newest first, 20 at a time. Each row shows a status dot, source, start time, duration, and tool-call count; Load more reads the next older page. An empty list says no Runs exist, and a failed read offers Retry.
 
-The source is Group for a User-started Run in one of the reader's Groups, Chat for another User-started Run, and Automatic task for an Automation or a Board Task. Subagent Runs stay out of the list and appear under their parent Run.
+The source is Group for a User-started Run in one of the reader's Groups, Chat for another User-started Run, and Automation for an Automation or a Board Task. Subagent Runs stay out of the list and appear under their parent Run.
 
 The reader's head names the Run's status and shows its Model, thinking level, duration, and total tokens when the Space recorded them. A failed Run opens at its latest steps so the failure is visible without an extra search.
 

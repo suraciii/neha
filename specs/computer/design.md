@@ -109,7 +109,7 @@ Linux's fenced PID namespace and Windows' assigned Job Object contain a command'
 
 On Windows, a granted Local Computer's shell runs under a `WRITE_RESTRICTED` token at Low integrity. The token carries the logon SID, Everyone, and capability SIDs for the Bot folder, a private temporary directory and accepted external write roots.
 
-A standing grant's SID derives from the Bot ID and canonical directory. Other request roots, including a one-off working directory, receive a command-specific SID. Command cleanup removes its ACL additions and restores the original mandatory label.
+A automation grant's SID derives from the Bot ID and canonical directory. Other request roots, including a one-off working directory, receive a command-specific SID. Command cleanup removes its ACL additions and restores the original mandatory label.
 
 The file tools enforce hidden roots with daemon path checks; the Low label supplies shell read hiding.
 
@@ -367,7 +367,7 @@ Watching a screen and taking control of it are separate grants.
 
 Taking control gives the keyboard and mouse to the User and pauses every Bot on that screen. Each Bot's other work continues. One User holds a screen at a time, and only that account's input is injected.
 
-While the User holds a Hosted Computer's Screen, that Bot's next Computer Action does not run: the Run ends standing aside and records no start for the Action. The resume starts the same Step from the Record, so the Bot observes the Screen again before it acts.
+While the User holds a Hosted Computer's Screen, that Bot's next Computer Action does not run: the Run ends automation aside and records no start for the Action. The resume starts the same Step from the Record, so the Bot observes the Screen again before it acts.
 
 Control belongs to the User, not to the client that asked for it. A client that reconnects resumes control, and the Screen returns to its Bots once no client has watched it for a while.
 

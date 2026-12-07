@@ -943,14 +943,14 @@ fn running_run(bot: Id, run_id: Id) -> crate::state::RunView {
         settles_command: false,
         allow_silent: false,
         origin: neha::record::RunOrigin::User,
-        standing_work: None,
+        automation: None,
         quiet: false,
-        standing_command: None,
-        standing_interval: None,
-        standing_generation: None,
-        standing_scheduled_at: None,
-        standing_manual: false,
-        standing_instruction: None,
+        automation_command: None,
+        automation_interval: None,
+        automation_generation: None,
+        automation_scheduled_at: None,
+        automation_manual: false,
+        automation_instruction: None,
         session_time_zone: None,
         budget_deadline: None,
         message: Id::new(),
@@ -1581,24 +1581,24 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
             .await
             .expect("the personal credential");
 
-        let standing = crate::standing::StandingOps {
+        let automation = crate::automation::AutomationOps {
             store: &server.store,
             state: &server.state,
             events: &server.events,
             runs: &server.runs,
             links: &server.links,
             expiry: &server.expiry,
-            control: &server.standing,
+            control: &server.automation,
             server: None,
         }
         .create(
             Id::new(),
-            "test-standing-create".to_owned(),
+            "test-automation-create".to_owned(),
             bot_id,
             chat_id,
             member_local.id,
             "Daily".to_owned(),
-            neha::record::StandingTrigger::Schedule(neha::record::StandingSchedule {
+            neha::record::AutomationTrigger::Schedule(neha::record::AutomationSchedule {
                 every_seconds: Some(3600),
                 ..Default::default()
             }),
@@ -1606,7 +1606,7 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
             "UTC".to_owned(),
         )
         .await
-        .expect("the Standing Work");
+        .expect("the Automation");
 
         let shared_page = Id::new();
         append_test_page(
@@ -1719,8 +1719,8 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
                 .state
                 .read()
                 .unwrap()
-                .standing_work
-                .contains_key(&standing.work)
+                .automation
+                .contains_key(&automation.work)
         );
         assert!(server.state.read().unwrap().bots.contains_key(&bot_id));
         assert!(
@@ -1912,7 +1912,7 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
             assert!(!state.computers.contains_key(&local_id));
             assert!(!state.computers.contains_key(&hosted_id));
             assert!(!state.computers.contains_key(&space_computer));
-            assert!(!state.standing_work.contains_key(&standing.work));
+            assert!(!state.automation.contains_key(&automation.work));
             assert!(!state.pages.contains_key(&private_page));
             let page = state.pages.get(&shared_page).expect("the transferred Page");
             assert_eq!(page.view.owner, owner_local.id);

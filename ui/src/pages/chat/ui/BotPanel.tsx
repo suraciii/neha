@@ -12,6 +12,7 @@ import {
 } from "solid-js";
 import type {
   Account,
+  AutomationView,
   Bot,
   BotAccess,
   BotPicture,
@@ -28,7 +29,6 @@ import type {
   RunActivity,
   Skill,
   SpaceSettings,
-  StandingWorkView,
   ThinkingLevel,
   User,
 } from "@/shared/api";
@@ -43,13 +43,13 @@ import BotAvatar, {
 } from "@/shared/ui/BotAvatar";
 import CheckRow from "@/shared/ui/CheckRow";
 import Icon from "@/shared/ui/Icon";
+import type { AutomationState } from "../model/automation";
 import type { MemorySave } from "../model/botPage";
 import { accepted, type Draft, draftOf, inUse, nearestLevel } from "../model/botPanel";
 import { createNotificationMuteToggle } from "../model/notifications";
-import type { StandingWorkState } from "../model/standing";
+import BotAutomation from "./BotAutomation";
 import BotLibrary from "./BotLibrary";
 import BotModelPicker from "./BotModelPicker";
-import BotStandingWork from "./BotStandingWork";
 import ActivityTab from "./botPanel/ActivityTab";
 import ComputerTab, {
   computerKindLabel,
@@ -64,9 +64,9 @@ import PageViewer from "./PageViewer";
 // Activity says what it is doing, Computer where it works and what it may do
 // there, Info who and what it is, and Rules & memory the rules and memory it
 // holds. Library is what the Bot made: its Pages and the Files it delivered.
-// Standing work is the schedules and Watchers the current protocol adds.
+// Automation is the schedules and Watchers the current protocol adds.
 const BASE_TABS = ["activity", "computer", "info", "rules", "library"] as const;
-type Tab = (typeof BASE_TABS)[number] | "standing";
+type Tab = (typeof BASE_TABS)[number] | "automation";
 
 interface BotPanelProps {
   account: Account;
@@ -124,14 +124,14 @@ interface BotPanelProps {
   onMemoryRemove: (memory: string) => void | Promise<void>;
   // Saves one memory entry, and answers whether the Space accepted it.
   onMemorySave: (write: MemorySave) => Promise<boolean>;
-  // The Standing work tab reads and changes the record through the runtime.
-  standing: StandingWorkState;
-  onStandingLoad: () => void;
-  onStandingHistory: (work: string) => void;
-  onStandingPause: (work: string, paused: boolean) => void;
-  onStandingRun: (work: string) => void;
-  onStandingRemove: (work: string) => Promise<void>;
-  onStandingEdit: (work: StandingWorkView, field: "schedule" | "prompt") => void;
+  // The Automation tab reads and changes the record through the runtime.
+  automation: AutomationState;
+  onAutomationLoad: () => void;
+  onAutomationHistory: (work: string) => void;
+  onAutomationPause: (work: string, paused: boolean) => void;
+  onAutomationRun: (work: string) => void;
+  onAutomationRemove: (work: string) => Promise<void>;
+  onAutomationEdit: (work: AutomationView, field: "schedule" | "prompt") => void;
   // The signed-in User's per-Bot notification mute, shared with every entry.
   notificationBusy: (scope: NotificationScope) => boolean;
   notificationMuted: (scope: NotificationScope) => boolean;
@@ -162,7 +162,8 @@ function PictureColour(props: {
 }
 
 export default function BotPanel(props: BotPanelProps) {
-  const tabs = () => (props.standing.supported ? [...BASE_TABS, "standing" as const] : BASE_TABS);
+  const tabs = () =>
+    props.automation.supported ? [...BASE_TABS, "automation" as const] : BASE_TABS;
   // The panel opens on what the Space says about this Bot. Reading it untracked
   // marks it a one-time snapshot: the effect below is what follows the Bot.
   const [draft, setDraft] = createSignal(untrack(() => draftOf(props.bot)));
@@ -208,7 +209,7 @@ export default function BotPanel(props: BotPanelProps) {
     pictureRequest += 1;
     setPendingPrimary(false);
     setPendingManage(null);
-    if (!props.standing.supported) setTab("activity");
+    if (!props.automation.supported) setTab("activity");
   });
 
   // The Space resolves the thinking level a following Bot actually uses. The
@@ -1247,26 +1248,26 @@ export default function BotPanel(props: BotPanelProps) {
                 </Show>
               </div>
 
-              <Show when={props.standing.supported}>
+              <Show when={props.automation.supported}>
                 <div
                   class="bot-tabpanel"
                   role="tabpanel"
-                  id="bot-tabpanel-standing"
-                  aria-labelledby="bot-tab-standing"
-                  hidden={tab() !== "standing"}
+                  id="bot-tabpanel-automation"
+                  aria-labelledby="bot-tab-automation"
+                  hidden={tab() !== "automation"}
                 >
-                  <Show when={tab() === "standing"}>
-                    <BotStandingWork
+                  <Show when={tab() === "automation"}>
+                    <BotAutomation
                       bot={bot()}
                       account={props.account}
                       users={props.users}
-                      standing={props.standing}
-                      onLoad={props.onStandingLoad}
-                      onHistory={props.onStandingHistory}
-                      onPause={props.onStandingPause}
-                      onRun={props.onStandingRun}
-                      onRemove={props.onStandingRemove}
-                      onEdit={props.onStandingEdit}
+                      automation={props.automation}
+                      onLoad={props.onAutomationLoad}
+                      onHistory={props.onAutomationHistory}
+                      onPause={props.onAutomationPause}
+                      onRun={props.onAutomationRun}
+                      onRemove={props.onAutomationRemove}
+                      onEdit={props.onAutomationEdit}
                     />
                   </Show>
                 </div>

@@ -450,24 +450,24 @@ pub struct SkillsConfig {
 pub struct LimitsConfig {
     /// How long an unattended Approval, credential request, or Question waits.
     pub unattended_expiry: Duration,
-    /// The global wall-clock budget of one Run; Standing Work uses the stricter
+    /// The global wall-clock budget of one Run; Automation uses the stricter
     /// of this and its own limit.
     pub run_wall_clock: Duration,
-    /// The global Action budget of one Run; Standing Work uses the stricter of
+    /// The global Action budget of one Run; Automation uses the stricter of
     /// this and its own limit.
     pub run_max_actions: u32,
-    /// How many Standing Work items one Bot may hold.
-    pub standing_work_per_bot: u32,
-    /// How many Standing Work runs one Space may run at once.
-    pub standing_work_concurrent: u32,
-    /// How many Standing Work firings one Space may record per hour.
-    pub standing_work_per_hour: u32,
-    /// The Standing Work wall-clock budget, capped by the global Run budget.
-    pub standing_work_wall_clock: Duration,
-    /// The Standing Work Action budget, capped by the global Run budget.
-    pub standing_work_max_actions: u32,
-    /// How many consecutive failed normal runs pause Standing Work.
-    pub standing_work_auto_pause_failures: u32,
+    /// How many Automations one Bot may hold.
+    pub automation_per_bot: u32,
+    /// How many Automation runs one Space may run at once.
+    pub automation_concurrent: u32,
+    /// How many Automation firings one Space may record per hour.
+    pub automation_per_hour: u32,
+    /// The Automation wall-clock budget, capped by the global Run budget.
+    pub automation_wall_clock: Duration,
+    /// The Automation Action budget, capped by the global Run budget.
+    pub automation_max_actions: u32,
+    /// How many consecutive failed normal runs pause Automation.
+    pub automation_auto_pause_failures: u32,
     /// How many automatic Thread handoffs may follow one human Message.
     pub max_thread_handoffs: u32,
     /// How many Subagents one Bot may run at once.
@@ -489,12 +489,12 @@ impl Default for LimitsConfig {
             unattended_expiry: Duration::from_secs(30 * 60),
             run_wall_clock: Duration::from_secs(24 * 60 * 60),
             run_max_actions: 2_000,
-            standing_work_per_bot: 50,
-            standing_work_concurrent: 3,
-            standing_work_per_hour: 60,
-            standing_work_wall_clock: Duration::from_secs(60 * 60),
-            standing_work_max_actions: 200,
-            standing_work_auto_pause_failures: 5,
+            automation_per_bot: 50,
+            automation_concurrent: 3,
+            automation_per_hour: 60,
+            automation_wall_clock: Duration::from_secs(60 * 60),
+            automation_max_actions: 200,
+            automation_auto_pause_failures: 5,
             max_thread_handoffs: 8,
             max_concurrent_subagents: 4,
             max_subagent_depth: 1,
@@ -852,12 +852,18 @@ struct LimitsSettings {
     unattended_expiry: Option<String>,
     run_wall_clock: Option<String>,
     run_max_actions: Option<u32>,
-    standing_work_per_bot: Option<u32>,
-    standing_work_concurrent: Option<u32>,
-    standing_work_per_hour: Option<u32>,
-    standing_work_wall_clock: Option<String>,
-    standing_work_max_actions: Option<u32>,
-    standing_work_auto_pause_failures: Option<u32>,
+    #[serde(alias = "standing_work_per_bot")]
+    automation_per_bot: Option<u32>,
+    #[serde(alias = "standing_work_concurrent")]
+    automation_concurrent: Option<u32>,
+    #[serde(alias = "standing_work_per_hour")]
+    automation_per_hour: Option<u32>,
+    #[serde(alias = "standing_work_wall_clock")]
+    automation_wall_clock: Option<String>,
+    #[serde(alias = "standing_work_max_actions")]
+    automation_max_actions: Option<u32>,
+    #[serde(alias = "standing_work_auto_pause_failures")]
+    automation_auto_pause_failures: Option<u32>,
     max_thread_handoffs: Option<u32>,
     max_concurrent_subagents: Option<u32>,
     max_subagent_depth: Option<u32>,
@@ -887,30 +893,30 @@ impl LimitsSettings {
             None => default.run_wall_clock,
         };
         let run_max_actions = self.run_max_actions.unwrap_or(default.run_max_actions);
-        let standing_work_wall_clock = match self.standing_work_wall_clock {
+        let automation_wall_clock = match self.automation_wall_clock {
             Some(text) => parse_unattended_expiry(&text).ok_or_else(|| {
                 ConfigError::Invalid(
-                    "limits.standing_work_wall_clock must be a duration from 1 minute to 30 days"
+                    "limits.automation_wall_clock must be a duration from 1 minute to 30 days"
                         .to_owned(),
                 )
             })?,
-            None => default.standing_work_wall_clock,
+            None => default.automation_wall_clock,
         };
-        let standing_work_per_bot = self
-            .standing_work_per_bot
-            .unwrap_or(default.standing_work_per_bot);
-        let standing_work_concurrent = self
-            .standing_work_concurrent
-            .unwrap_or(default.standing_work_concurrent);
-        let standing_work_per_hour = self
-            .standing_work_per_hour
-            .unwrap_or(default.standing_work_per_hour);
-        let standing_work_max_actions = self
-            .standing_work_max_actions
-            .unwrap_or(default.standing_work_max_actions);
-        let standing_work_auto_pause_failures = self
-            .standing_work_auto_pause_failures
-            .unwrap_or(default.standing_work_auto_pause_failures);
+        let automation_per_bot = self
+            .automation_per_bot
+            .unwrap_or(default.automation_per_bot);
+        let automation_concurrent = self
+            .automation_concurrent
+            .unwrap_or(default.automation_concurrent);
+        let automation_per_hour = self
+            .automation_per_hour
+            .unwrap_or(default.automation_per_hour);
+        let automation_max_actions = self
+            .automation_max_actions
+            .unwrap_or(default.automation_max_actions);
+        let automation_auto_pause_failures = self
+            .automation_auto_pause_failures
+            .unwrap_or(default.automation_auto_pause_failures);
         let max_thread_handoffs = self
             .max_thread_handoffs
             .unwrap_or(default.max_thread_handoffs);
@@ -942,17 +948,13 @@ impl LimitsSettings {
             .unwrap_or(default.subagent_max_actions);
         for (key, value, max) in [
             ("run_max_actions", run_max_actions, 100_000),
-            ("standing_work_per_bot", standing_work_per_bot, 1_000),
-            ("standing_work_concurrent", standing_work_concurrent, 100),
-            ("standing_work_per_hour", standing_work_per_hour, 100_000),
+            ("automation_per_bot", automation_per_bot, 1_000),
+            ("automation_concurrent", automation_concurrent, 100),
+            ("automation_per_hour", automation_per_hour, 100_000),
+            ("automation_max_actions", automation_max_actions, 100_000),
             (
-                "standing_work_max_actions",
-                standing_work_max_actions,
-                100_000,
-            ),
-            (
-                "standing_work_auto_pause_failures",
-                standing_work_auto_pause_failures,
+                "automation_auto_pause_failures",
+                automation_auto_pause_failures,
                 1_000,
             ),
             ("max_thread_handoffs", max_thread_handoffs, 32),
@@ -972,12 +974,12 @@ impl LimitsSettings {
             unattended_expiry,
             run_wall_clock,
             run_max_actions,
-            standing_work_per_bot,
-            standing_work_concurrent,
-            standing_work_per_hour,
-            standing_work_wall_clock,
-            standing_work_max_actions,
-            standing_work_auto_pause_failures,
+            automation_per_bot,
+            automation_concurrent,
+            automation_per_hour,
+            automation_wall_clock,
+            automation_max_actions,
+            automation_auto_pause_failures,
             max_thread_handoffs,
             max_concurrent_subagents,
             max_subagent_depth,

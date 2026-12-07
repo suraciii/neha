@@ -50,7 +50,7 @@ interface TestSpaceInvitation {
 const emptyDepartureImpact = {
   owned_bots: 0,
   shared_bots: 0,
-  affected_other_standing_work: 0,
+  affected_other_automation: 0,
   shared_pages_to_archive: 0,
   private_pages_deleted: 0,
   groups_needing_successor: 0,
@@ -1854,7 +1854,7 @@ describe("HostApp Space leaving", () => {
       spaceLeaveImpact: {
         owned_bots: 2,
         shared_bots: 1,
-        affected_other_standing_work: 3,
+        affected_other_automation: 3,
         shared_pages_to_archive: 4,
         private_pages_deleted: 5,
         groups_needing_successor: 6,
@@ -1884,7 +1884,7 @@ describe("HostApp Space leaving", () => {
     for (const summary of [
       "Owned Bots: 2",
       "Shared Bots other Members use: 1",
-      "Standing Work items other Members created on those Bots affected: 3",
+      "Other Members' Automations affected: 3",
       "Shared Pages to archive as read-only: 4",
       "Private Pages to delete: 5",
       "Groups needing an in-Group successor: 6",
@@ -2226,7 +2226,7 @@ describe("HostApp Space members", () => {
       spaceMemberRemoveImpact: {
         owned_bots: 2,
         shared_bots: 1,
-        affected_other_standing_work: 3,
+        affected_other_automation: 3,
         shared_pages_to_archive: 4,
         private_pages_deleted: 5,
         groups_needing_successor: 6,
@@ -2264,7 +2264,7 @@ describe("HostApp Space members", () => {
     for (const summary of [
       "Owned Bots: 2",
       "Shared Bots other Members use: 1",
-      "Standing Work items other Members created on those Bots affected: 3",
+      "Other Members' Automations affected: 3",
       "Shared Pages to archive as read-only: 4",
       "Private Pages to delete: 5",
       "Groups needing an in-Group successor: 6",

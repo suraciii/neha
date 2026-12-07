@@ -170,7 +170,7 @@ fn revoking_a_user_grant_keeps_work_when_everyone_still_posts() {
     let work = Id::new();
     state
         .apply(&acted_event(
-            EventKind::StandingWorkAdded,
+            EventKind::AutomationAdded,
             Author::Bot(bot),
             member,
             serde_json::json!({
@@ -186,7 +186,7 @@ fn revoking_a_user_grant_keeps_work_when_everyone_still_posts() {
             9,
         ))
         .unwrap();
-    assert!(state.standing_work[&work].next_due.is_some());
+    assert!(state.automation[&work].next_due.is_some());
     state
         .apply(&event(
             EventKind::GroupGrantRevoked,
@@ -199,8 +199,8 @@ fn revoking_a_user_grant_keeps_work_when_everyone_still_posts() {
         ))
         .unwrap();
     assert!(
-        !state.standing_work[&work].paused,
+        !state.automation[&work].paused,
         "Everyone Post keeps the creator's effective Post"
     );
-    assert!(state.standing_work[&work].next_due.is_some());
+    assert!(state.automation[&work].next_due.is_some());
 }

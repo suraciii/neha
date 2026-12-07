@@ -138,7 +138,7 @@ pub struct LocalRuntime {
     write_roots: Vec<(PathBuf, std::fs::File)>,
     /// Canonical request roots also present in the owner's current grants.
     #[cfg(windows)]
-    standing_roots: Vec<PathBuf>,
+    automation_roots: Vec<PathBuf>,
     /// The directory a run works in. It is where relative paths resolve and
     /// where the shell starts; without full access it is also a file-tool write
     /// root.
@@ -286,7 +286,7 @@ impl LocalRuntime {
             full_access: false,
             write_roots: Vec::new(),
             #[cfg(windows)]
-            standing_roots: Vec::new(),
+            automation_roots: Vec::new(),
             cwd: None,
             env: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             cli_dir: default_cli_dir(),
@@ -390,7 +390,7 @@ impl LocalRuntime {
             full_access: true,
             write_roots: Vec::new(),
             #[cfg(windows)]
-            standing_roots: Vec::new(),
+            automation_roots: Vec::new(),
             cwd: None,
             env: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             cli_dir: default_cli_dir(),
@@ -428,7 +428,7 @@ impl LocalRuntime {
             full_access: true,
             write_roots: Vec::new(),
             #[cfg(windows)]
-            standing_roots: Vec::new(),
+            automation_roots: Vec::new(),
             cwd: None,
             env: Arc::new(std::sync::Mutex::new(Vec::new())),
             cli_dir: default_cli_dir(),
@@ -644,7 +644,7 @@ impl LocalRuntime {
             full_access: false,
             write_roots: Vec::new(),
             #[cfg(windows)]
-            standing_roots: Vec::new(),
+            automation_roots: Vec::new(),
             cwd: None,
             env: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             cli_dir: default_cli_dir(),
@@ -717,7 +717,7 @@ impl LocalRuntime {
             full_access: false,
             write_roots: Vec::new(),
             #[cfg(windows)]
-            standing_roots: Vec::new(),
+            automation_roots: Vec::new(),
             cwd: None,
             env: Arc::new(std::sync::Mutex::new(Vec::new())),
             cli_dir: default_cli_dir(),
@@ -853,7 +853,7 @@ impl LocalRuntime {
             full_access: false,
             write_roots: Vec::new(),
             #[cfg(windows)]
-            standing_roots: Vec::new(),
+            automation_roots: Vec::new(),
             cwd: None,
             env: Arc::new(std::sync::Mutex::new(env)),
             cli_dir: self.cli_dir.clone(),
@@ -928,7 +928,7 @@ impl LocalRuntime {
                 .any(|current| current.eq_ignore_ascii_case(grant))
                 || canonical_grants.contains(&root)
             {
-                self.standing_roots.push(root.clone());
+                self.automation_roots.push(root.clone());
             }
             roots.push((root, file));
         }
@@ -1220,7 +1220,7 @@ pub mod test_support {
             full_access: false,
             write_roots: Vec::new(),
             #[cfg(windows)]
-            standing_roots: Vec::new(),
+            automation_roots: Vec::new(),
             cwd: None,
             env: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             cli_dir: None,

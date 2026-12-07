@@ -237,11 +237,11 @@ const ARGUMENT_COMMAND_NAMES = [
   "preference_set",
   "user_primary_bot_set",
   "presence_report",
-  "standing_work_list",
-  "standing_work_update",
-  "standing_work_remove",
-  "standing_work_run",
-  "standing_work_history",
+  "automation_list",
+  "automation_update",
+  "automation_remove",
+  "automation_run",
+  "automation_history",
 ] as const satisfies readonly ArgumentVariantName[];
 
 /** A command whose frame carries no `args` object. */
@@ -328,14 +328,14 @@ export class Commands {
   onOutdated: ((release: string | null) => void) | null = null;
 
   private connected = false;
-  // The protocol the Space answered with. Standing Work belongs to the current
+  // The protocol the Space answered with. Automation belongs to the current
   // protocol; the hello capability below admits its commands and events.
   private serverVersion: number | null = null;
   // The Space can start a subscription at its current end without scanning history.
   private subscribeTail = false;
 
-  /** Whether this Space speaks the Standing Work protocol. */
-  supportsStandingWork(): boolean {
+  /** Whether this Space speaks the Automation protocol. */
+  supportsAutomation(): boolean {
     return this.serverVersion !== null && this.serverVersion >= PROTOCOL_VERSION;
   }
 
@@ -522,7 +522,7 @@ export class Commands {
             "in_flight_mode",
             "primary_bot",
             "presence",
-            "standing_work",
+            "automation",
             "computer_changes",
             "model_metadata",
             "model_metadata_fields",

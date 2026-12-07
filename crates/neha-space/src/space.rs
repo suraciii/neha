@@ -105,10 +105,10 @@ impl Running {
             .await
             .map_err(ServerError::Expiry)?;
         tasks.track(expiry_task);
-        let standing_task = crate::standing::spawn(Arc::clone(&server))
+        let automation_task = crate::automation::spawn(Arc::clone(&server))
             .await
-            .map_err(ServerError::Standing)?;
-        tasks.track(standing_task);
+            .map_err(ServerError::Automation)?;
+        tasks.track(automation_task);
         if let Some(runtime) = server.worker_runtime.clone() {
             tasks.track(crate::workers::spawn(Arc::clone(&server), runtime));
         }

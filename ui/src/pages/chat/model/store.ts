@@ -25,11 +25,11 @@ import type {
 import { indexFiles } from "@/shared/api";
 import { sameJson } from "@/shared/lib/same-json";
 import { byApproval } from "./approvals";
+import { type AutomationState, emptyAutomation } from "./automation";
 import { byRequest, isRequestAnswered, mergeCredentials } from "./credentials";
 import { emptyMemories } from "./panels";
 import type { ChatRuns, RunStep } from "./runs";
 import { compareSeq } from "./seq";
-import { emptyStandingWork, type StandingWorkState } from "./standing";
 
 // The chat slice's store setter, so the helpers below write the page's own state
 // without reaching into the shell.
@@ -115,8 +115,8 @@ export interface ChatState {
   pageUsers: User[];
   pageSkills: Skill[];
   pageMcps: McpServer[];
-  // The Standing work tab's rows and the recent Firings it has read.
-  standing: StandingWorkState;
+  // The Automation tab's rows and the recent Firings it has read.
+  automation: AutomationState;
 }
 
 export interface TakeoverPending {
@@ -166,7 +166,7 @@ export function emptyChatState(): ChatState {
     pageUsers: [],
     pageSkills: [],
     pageMcps: [],
-    standing: emptyStandingWork(),
+    automation: emptyAutomation(),
   };
 }
 

@@ -291,7 +291,7 @@ const VERSION_TWENTY_SIX_STATEMENTS: [&str; 1] =
 /// Version 27 carries per-User notification mutes in the record vocabulary.
 const VERSION_TWENTY_SEVEN_STATEMENTS: [&str; 0] = [];
 
-/// Version 28 carries Standing Work in the record vocabulary.
+/// Version 28 carries Automation in the record vocabulary.
 const VERSION_TWENTY_EIGHT_STATEMENTS: [&str; 0] = [];
 
 /// Version 29 carries steered Messages and the in-flight-mode preference in

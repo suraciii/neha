@@ -47,7 +47,7 @@ impl EntityMaterializer {
             singleton: (),
             default_thinking: state.default_thinking,
             welcome_bot_setting: state.welcome_bot_setting,
-            standing_work_paused: state.standing_work_paused,
+            automation_paused: state.automation_paused,
             desktop_quotas: state.desktop_quotas,
             user_order: state.user_order.clone(),
             computer_order: state.computer_order.clone(),
@@ -196,7 +196,7 @@ fn collect_settings(
     if let Some(touch) = &delta.welcome_bot_setting.value {
         seq = Some(seq.map_or(touch.seq, |current: Seq| current.max(touch.seq)));
     }
-    if let Some(touch) = &delta.standing_work_paused.value {
+    if let Some(touch) = &delta.automation_paused.value {
         seq = Some(seq.map_or(touch.seq, |current: Seq| current.max(touch.seq)));
     }
     if let Some(touch) = &delta.desktop_quotas.value {
@@ -215,7 +215,7 @@ fn collect_settings(
             singleton: (),
             default_thinking: delta.default_thinking.get(&state.default_thinking),
             welcome_bot_setting: delta.welcome_bot_setting.get(&state.welcome_bot_setting),
-            standing_work_paused: delta.standing_work_paused.get(&state.standing_work_paused),
+            automation_paused: delta.automation_paused.get(&state.automation_paused),
             desktop_quotas: delta.desktop_quotas.get(&state.desktop_quotas),
             user_order: apply_order(&delta.user_order, &state.user_order),
             computer_order: apply_order(&delta.computer_order, &state.computer_order),
@@ -324,15 +324,15 @@ fn collect_simple_maps(
             Change::Delete { seq } => output.delete(EntityKindName::Board, id.to_string(), *seq),
         }
     }
-    for (id, change) in &delta.standing_work.changes {
+    for (id, change) in &delta.automation.changes {
         match change {
             Change::Upsert(touch) => output.upsert(
-                &EntityPayload::StandingWork(StandingWorkDto::from(&touch.value)),
+                &EntityPayload::Automation(AutomationDto::from(&touch.value)),
                 id.to_string(),
                 touch.seq,
             )?,
             Change::Delete { seq } => {
-                output.delete(EntityKindName::StandingWork, id.to_string(), *seq)
+                output.delete(EntityKindName::Automation, id.to_string(), *seq)
             }
         }
     }
@@ -602,13 +602,13 @@ fn collect_vec_entities(
         output,
     )?;
     collect_vec(
-        &state.standing_admissions,
-        &delta.standing_admissions,
-        EntityKindName::StandingAdmission,
+        &state.automation_admissions,
+        &delta.automation_admissions,
+        EntityKindName::AutomationAdmission,
         |(run, _)| *run,
         |_| Seq::ZERO,
         |(run, admitted_at), _| {
-            EntityPayload::StandingAdmission(StandingAdmissionDto {
+            EntityPayload::AutomationAdmission(AutomationAdmissionDto {
                 run: *run,
                 admitted_at: *admitted_at,
             })

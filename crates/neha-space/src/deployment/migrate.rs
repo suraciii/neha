@@ -1114,7 +1114,7 @@ fn primary_key(table: &str) -> &'static [&'static str] {
         "proj_page_versions" => &["page_id", "version"],
         "proj_compactions" => &["chat_id", "thread_key", "bot_id"],
         "proj_tasks" => &["task_id"],
-        "proj_standing_firings" => &["work_id", "scheduled_at"],
+        "proj_automation_firings" => &["work_id", "scheduled_at"],
         "proj_group_bot_activity" => &["group_id", "bot_id"],
         "run_reasoning" => &["run", "step"],
         "run_metadata" => &["run"],
@@ -2381,7 +2381,7 @@ async fn verify_space_in_transaction(
             .await?;
     let pg_now = Timestamp::from_microseconds(pg_now_micros)
         .ok_or_else(|| invalid("PostgreSQL now() is outside the Timestamp range"))?;
-    let next_wakeup = crate::standing::next_wakeup_at_including_overdue(&state, pg_now);
+    let next_wakeup = crate::automation::next_wakeup_at_including_overdue(&state, pg_now);
     if write_wakeup {
         if let Some(next) = next_wakeup {
             sqlx::query("INSERT INTO space_next_wakeups (space_id, next_due_at) VALUES ($1, $2)")

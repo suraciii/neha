@@ -2394,7 +2394,7 @@ fn a_quiet_watcher_run_never_enters_chat_state_or_failure_count() {
     let work = Id::new();
     state
         .apply(&acted_event(
-            EventKind::StandingWorkAdded,
+            EventKind::AutomationAdded,
             Author::Bot(bot),
             owner,
             serde_json::json!({
@@ -2423,10 +2423,10 @@ fn a_quiet_watcher_run_never_enters_chat_state_or_failure_count() {
                 "command": Id::new(),
                 "message": Id::new(),
                 "settles_command": false,
-                "origin": "standing_work",
-                "standing_work": work,
+                "origin": "automation",
+                "automation": work,
                 "quiet": true,
-                "standing_scheduled_at": "1970-01-01T00:05:00Z"
+                "automation_scheduled_at": "1970-01-01T00:05:00Z"
             }),
             5,
         ))
@@ -2442,10 +2442,10 @@ fn a_quiet_watcher_run_never_enters_chat_state_or_failure_count() {
             "command": Id::new(),
             "message": Id::new(),
             "settles_command": false,
-            "origin": "standing_work",
-            "standing_work": work,
+            "origin": "automation",
+            "automation": work,
             "quiet": true,
-            "standing_scheduled_at": "1970-01-01T00:05:00Z"
+            "automation_scheduled_at": "1970-01-01T00:05:00Z"
         }),
         6,
     );
@@ -2477,8 +2477,8 @@ fn a_quiet_watcher_run_never_enters_chat_state_or_failure_count() {
         ))
         .unwrap();
     assert_eq!(state.chats[&chat].status, ChatStatus::Idle);
-    assert_eq!(state.standing_work[&work].failures, 0);
-    assert!(!state.standing_firings.contains_key(&work));
+    assert_eq!(state.automation[&work].failures, 0);
+    assert!(!state.automation_firings.contains_key(&work));
 }
 
 #[test]

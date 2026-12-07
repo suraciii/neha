@@ -11,6 +11,7 @@ use neha::surface::ThinkingLevel;
 use neha_loop::Resume;
 use serde_json::json;
 
+use crate::automation::AutomationControl;
 use crate::commit::{append, append_request};
 use crate::config::LimitsConfig;
 use crate::conversation::drafts::MessageDraft;
@@ -19,7 +20,6 @@ use crate::runs::RunQueue;
 use crate::secrets::Secrets;
 use crate::server::ApiError;
 use crate::server::FanoutRouter;
-use crate::standing::StandingControl;
 use crate::state::{BotView, ModelView, ProviderView, RunStatus, RunView};
 use crate::store::{AppendRequest, ProjectedStore};
 
@@ -50,22 +50,22 @@ pub struct PendingRun {
     pub allow_silent: bool,
     /// The run's source.
     pub origin: neha::record::RunOrigin,
-    /// The Standing Work that owns this run.
-    pub standing_work: Option<Id>,
+    /// The Automation that owns this run.
+    pub automation: Option<Id>,
     /// Whether this is a quiet Watcher check.
     pub quiet: bool,
     /// The exact Watcher command captured when this quiet check was queued.
-    pub standing_command: Option<String>,
+    pub automation_command: Option<String>,
     /// The Watcher interval captured with that command.
-    pub standing_interval: Option<u64>,
+    pub automation_interval: Option<u64>,
     /// The configuration generation that dispatched this check.
-    pub standing_generation: Option<u64>,
-    /// The original Standing Work occurrence.
-    pub standing_scheduled_at: Option<neha::time::Timestamp>,
+    pub automation_generation: Option<u64>,
+    /// The original Automation occurrence.
+    pub automation_scheduled_at: Option<neha::time::Timestamp>,
     /// Whether Run now requested this run.
-    pub standing_manual: bool,
-    /// The persisted Standing Work instruction.
-    pub standing_instruction: Option<String>,
+    pub automation_manual: bool,
+    /// The persisted Automation instruction.
+    pub automation_instruction: Option<String>,
     /// The creating session's IANA time zone.
     pub session_time_zone: Option<String>,
     /// The directory this run works in, when it named one.
@@ -138,8 +138,8 @@ fn run_deadline_at(
     limits: &LimitsConfig,
 ) -> Option<neha::time::Timestamp> {
     let limit = match pending.origin {
-        neha::record::RunOrigin::StandingWork => {
-            limits.standing_work_wall_clock.min(limits.run_wall_clock)
+        neha::record::RunOrigin::Automation => {
+            limits.automation_wall_clock.min(limits.run_wall_clock)
         }
         neha::record::RunOrigin::Subagent => limits.subagent_wall_clock.min(limits.run_wall_clock),
         neha::record::RunOrigin::User
@@ -160,7 +160,7 @@ pub(crate) async fn start_run(
     pending: &PendingRun,
     runs: &RunQueue,
     expiry: &Expiry,
-    standing: &StandingControl,
+    automation: &AutomationControl,
 ) -> Result<bool, ApiError> {
     // The start is recorded under the Bot's gate, so it cannot land after the
     // stop that ended the run it selected.
@@ -191,7 +191,7 @@ pub(crate) async fn start_run(
                 "message": pending.message,
                 "command": pending.command,
                 "subagent": pending.subagent,
-                "budget_deadline": run_deadline_at(pending, now, &standing.limits),
+                "budget_deadline": run_deadline_at(pending, now, &automation.limits),
             }),
         )
         .acting(pending.acting),
@@ -295,14 +295,14 @@ pub async fn resume_pending(
         settles_command: run.settles_command,
         allow_silent: run.allow_silent,
         origin: run.origin,
-        standing_work: run.standing_work,
+        automation: run.automation,
         quiet: run.quiet,
-        standing_command: run.standing_command.clone(),
-        standing_interval: run.standing_interval,
-        standing_generation: run.standing_generation,
-        standing_scheduled_at: run.standing_scheduled_at,
-        standing_manual: run.standing_manual,
-        standing_instruction: run.standing_instruction.clone(),
+        automation_command: run.automation_command.clone(),
+        automation_interval: run.automation_interval,
+        automation_generation: run.automation_generation,
+        automation_scheduled_at: run.automation_scheduled_at,
+        automation_manual: run.automation_manual,
+        automation_instruction: run.automation_instruction.clone(),
         session_time_zone: run.session_time_zone.clone(),
         cwd: run.cwd.clone(),
         access,
@@ -680,14 +680,14 @@ mod tests {
             settles_command: true,
             allow_silent: false,
             origin,
-            standing_work: None,
+            automation: None,
             quiet: false,
-            standing_command: None,
-            standing_interval: None,
-            standing_generation: None,
-            standing_scheduled_at: None,
-            standing_manual: false,
-            standing_instruction: None,
+            automation_command: None,
+            automation_interval: None,
+            automation_generation: None,
+            automation_scheduled_at: None,
+            automation_manual: false,
+            automation_instruction: None,
             session_time_zone: None,
             cwd: None,
             access: AccessView {
@@ -735,23 +735,23 @@ mod tests {
         let clock = Arc::new(ManualClock::default());
         let expiry = Expiry::with_clock(clock.clone(), Duration::from_secs(30 * 60));
         let started = clock.now();
-        for (run_limit, standing_limit) in [(2 * 60 * 60, 60 * 60), (60 * 60, 2 * 60 * 60)] {
+        for (run_limit, automation_limit) in [(2 * 60 * 60, 60 * 60), (60 * 60, 2 * 60 * 60)] {
             let limits = LimitsConfig {
                 run_wall_clock: Duration::from_secs(run_limit),
-                standing_work_wall_clock: Duration::from_secs(standing_limit),
+                automation_wall_clock: Duration::from_secs(automation_limit),
                 ..LimitsConfig::default()
             };
             let ordinary = run_deadline(&pending(RunOrigin::User), &expiry, &limits).unwrap();
-            let standing =
-                run_deadline(&pending(RunOrigin::StandingWork), &expiry, &limits).unwrap();
+            let automation =
+                run_deadline(&pending(RunOrigin::Automation), &expiry, &limits).unwrap();
 
             assert_eq!(
                 ordinary.as_microseconds() - started.as_microseconds(),
                 i64::try_from(run_limit * 1_000_000).unwrap()
             );
             assert_eq!(
-                standing.as_microseconds() - started.as_microseconds(),
-                i64::try_from(run_limit.min(standing_limit) * 1_000_000).unwrap()
+                automation.as_microseconds() - started.as_microseconds(),
+                i64::try_from(run_limit.min(automation_limit) * 1_000_000).unwrap()
             );
         }
     }

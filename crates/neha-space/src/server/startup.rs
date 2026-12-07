@@ -855,7 +855,7 @@ impl SpaceServer {
                     clock,
                     space_config.limits.unattended_expiry,
                 ),
-                standing: std::sync::Arc::new(crate::standing::StandingControl::with_fanout(
+                automation: std::sync::Arc::new(crate::automation::AutomationControl::with_fanout(
                     space_config.limits,
                     Arc::clone(&fanout),
                 )),
@@ -1025,7 +1025,7 @@ impl SpaceServer {
             provider_commit: Arc::clone(&self.provider_commit),
             runs: Arc::clone(&self.runs),
             expiry: self.expiry.clone(),
-            standing: Arc::clone(&self.standing),
+            automation: Arc::clone(&self.automation),
             plane: Arc::clone(&self.plane),
             closed: Arc::clone(&self.closed),
         }

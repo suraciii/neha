@@ -418,7 +418,7 @@ impl Hosting {
                 }
             };
         }
-        // A frozen Space must not start Workers, Standing Work, or Run
+        // A frozen Space must not start Workers, Automation, or Run
         // recovery just to dispose of a Member. Its host credentials are
         // already gone; the Space-side cleanup stays pending until restore.
         if leave.space.status == "disabled" {

@@ -358,7 +358,7 @@ pub(crate) fn prompt_for(
     if let Some(instruction) = state
         .read()
         .ok()
-        .and_then(|state| state.standing_instruction(run).map(str::to_owned))
+        .and_then(|state| state.automation_instruction(run).map(str::to_owned))
     {
         prompt.push_str("\n\n");
         prompt.push_str(&instruction);

@@ -1,4 +1,4 @@
-//! Record-driven Standing Work scheduling, limits, and Watcher checks.
+//! Record-driven Automation scheduling, limits, and Watcher checks.
 //!
 //! One injected clock owns every deadline. The projection derives `next_due`;
 //! this module only watches those instants, writes idempotent firings, and wakes
@@ -13,10 +13,10 @@ use std::time::Duration;
 use futures_util::future::BoxFuture;
 use neha::id::Id;
 use neha::record::{
-    Author, Event, EventDraft, EventKind, RunFinished, RunOrigin, RunQueued, StandingOutcome,
-    StandingSchedule, StandingSkipReason, StandingTrigger, StandingWorkAdded,
-    StandingWorkFingerprint, StandingWorkFired, StandingWorkRemoved, StandingWorkUpdate,
-    parse_standing_time,
+    Author, AutomationAdded, AutomationFingerprint, AutomationFired, AutomationOutcome,
+    AutomationRemoved, AutomationSchedule, AutomationSkipReason, AutomationTrigger,
+    AutomationUpdate, Event, EventDraft, EventKind, RunFinished, RunOrigin, RunQueued,
+    parse_automation_time,
 };
 use neha::time::{Timestamp, time_zone};
 use serde_json::{Value, json};
@@ -27,23 +27,23 @@ use crate::commands::apply;
 use crate::config::LimitsConfig;
 use crate::expiry::Expiry;
 use crate::server::{ApiError, FanoutRouter, SpaceServer};
-use crate::state::{RunStatus, StandingWorkView, State};
+use crate::state::{AutomationView, RunStatus, State};
 #[cfg(any(test, feature = "test-support"))]
 use crate::store::Store;
 use crate::store::{AppendRequest, AppendResult, ProjectedStore, StoreError};
 
-/// The append seam Standing Operations use in production and focused tests.
-pub(crate) trait StandingAppend: Send + Sync {
+/// The append seam Automation Operations use in production and focused tests.
+pub(crate) trait AutomationAppend: Send + Sync {
     /// Appends and reports whether the store already applied and published it.
-    fn append_for_standing(
+    fn append_for_automation(
         &self,
         request: AppendRequest,
     ) -> BoxFuture<'_, Result<(AppendResult, bool), StoreError>>;
 }
 
 #[cfg(any(test, feature = "test-support"))]
-impl StandingAppend for Store {
-    fn append_for_standing(
+impl AutomationAppend for Store {
+    fn append_for_automation(
         &self,
         request: AppendRequest,
     ) -> BoxFuture<'_, Result<(AppendResult, bool), StoreError>> {
@@ -51,8 +51,8 @@ impl StandingAppend for Store {
     }
 }
 
-impl StandingAppend for ProjectedStore {
-    fn append_for_standing(
+impl AutomationAppend for ProjectedStore {
+    fn append_for_automation(
         &self,
         request: AppendRequest,
     ) -> BoxFuture<'_, Result<(AppendResult, bool), StoreError>> {
@@ -60,17 +60,17 @@ impl StandingAppend for ProjectedStore {
     }
 }
 
-impl StandingAppend for Arc<ProjectedStore> {
-    fn append_for_standing(
+impl AutomationAppend for Arc<ProjectedStore> {
+    fn append_for_automation(
         &self,
         request: AppendRequest,
     ) -> BoxFuture<'_, Result<(AppendResult, bool), StoreError>> {
-        self.as_ref().append_for_standing(request)
+        self.as_ref().append_for_automation(request)
     }
 }
 
-/// The Standing Work limits and the lock that serializes every firing decision.
-pub(crate) struct StandingControl {
+/// The Automation limits and the lock that serializes every firing decision.
+pub(crate) struct AutomationControl {
     /// The configured numerical limits.
     pub limits: LimitsConfig,
     /// Serializes create, update, remove, Run now, and scheduler decisions.
@@ -79,7 +79,7 @@ pub(crate) struct StandingControl {
     fanout: Arc<FanoutRouter>,
 }
 
-impl StandingControl {
+impl AutomationControl {
     /// Builds the control from a Space's limits.
     #[cfg(test)]
     pub(crate) fn new(limits: LimitsConfig) -> Self {
@@ -132,10 +132,10 @@ async fn check_handoff_pause(check: Id) {
     }
 }
 
-/// The record seams Standing Work operations share.
-pub(crate) struct StandingOps<'a> {
+/// The record seams Automation operations share.
+pub(crate) struct AutomationOps<'a> {
     /// The append-only record.
-    pub store: &'a dyn StandingAppend,
+    pub store: &'a dyn AutomationAppend,
     /// The projection.
     pub state: crate::state::StateRef<'a>,
     /// The live event stream.
@@ -147,13 +147,13 @@ pub(crate) struct StandingOps<'a> {
     /// The injected clock.
     pub expiry: &'a Expiry,
     /// Limits and decision lock.
-    pub control: &'a StandingControl,
+    pub control: &'a AutomationControl,
     /// The Space whose delegated Account status gates Firing.
     pub server: Option<&'a SpaceServer>,
 }
 
-impl<'a> StandingOps<'a> {
-    /// Creates Standing Work for the acting User.
+impl<'a> AutomationOps<'a> {
+    /// Creates Automation for the acting User.
     #[allow(clippy::too_many_arguments)]
     pub async fn create(
         &self,
@@ -163,12 +163,12 @@ impl<'a> StandingOps<'a> {
         conversation: Id,
         creator: Id,
         name: String,
-        trigger: StandingTrigger,
+        trigger: AutomationTrigger,
         prompt: String,
         time_zone: String,
-    ) -> Result<StandingWorkView, ApiError> {
+    ) -> Result<AutomationView, ApiError> {
         let _decision = self.control.lock.lock().await;
-        let data = StandingWorkAdded {
+        let data = AutomationAdded {
             work: Id::new(),
             bot,
             conversation,
@@ -184,35 +184,37 @@ impl<'a> StandingOps<'a> {
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?
-            .standing_work
+            .automation
             .values()
             .filter(|work| work.bot == bot && !work.done)
             .count();
-        if count >= self.control.limits.standing_work_per_bot as usize {
+        if count >= self.control.limits.automation_per_bot as usize {
             return Err(ApiError::invalid_argument(format!(
-                "a Bot holds at most {} Standing Work items",
-                self.control.limits.standing_work_per_bot
+                "a Bot holds at most {} Automations",
+                self.control.limits.automation_per_bot
             )));
         }
         let draft = EventDraft::new(
-            EventKind::StandingWorkAdded,
+            EventKind::AutomationAdded,
             Author::Bot(bot),
             serde_json::to_value(&data).map_err(crate::commands::json_error)?,
         )
         .acting(creator);
         draft.validate().map_err(invalid_event)?;
         let next_due = match &data.trigger {
-            StandingTrigger::Schedule(schedule) => match schedule.at {
+            AutomationTrigger::Schedule(schedule) => match schedule.at {
                 Some(at) => Some(at),
-                None => crate::standing::next_due(
+                None => crate::automation::next_due(
                     &data.trigger,
                     self.expiry.clock().now(),
                     &data.time_zone,
                 ),
             },
-            StandingTrigger::Watch(_) => {
-                crate::standing::next_due(&data.trigger, self.expiry.clock().now(), &data.time_zone)
-            }
+            AutomationTrigger::Watch(_) => crate::automation::next_due(
+                &data.trigger,
+                self.expiry.clock().now(),
+                &data.time_zone,
+            ),
         };
         self.append_with_result(
             command,
@@ -228,23 +230,23 @@ impl<'a> StandingOps<'a> {
         self.view(data.work)
     }
 
-    /// Changes Standing Work after the entry point checked permission.
+    /// Changes Automation after the entry point checked permission.
     pub async fn update(
         &self,
         account: Id,
         command: Id,
         fingerprint: String,
-        data: StandingWorkUpdate,
-    ) -> Result<StandingWorkView, ApiError> {
+        data: AutomationUpdate,
+    ) -> Result<AutomationView, ApiError> {
         let _decision = self.control.lock.lock().await;
         let work = self.manageable(account, data.work)?;
         if work.done {
             return Err(ApiError::invalid_argument(
-                "a completed one-time Standing Work cannot be paused or changed",
+                "a completed one-time Automation cannot be paused or changed",
             ));
         }
         let draft = EventDraft::new(
-            EventKind::StandingWorkUpdated,
+            EventKind::AutomationUpdated,
             Author::Bot(work.bot),
             serde_json::to_value(&data).map_err(crate::commands::json_error)?,
         )
@@ -263,7 +265,7 @@ impl<'a> StandingOps<'a> {
         self.view(data.work)
     }
 
-    /// Removes Standing Work after the entry point checked permission.
+    /// Removes Automation after the entry point checked permission.
     pub async fn remove(
         &self,
         account: Id,
@@ -278,7 +280,7 @@ impl<'a> StandingOps<'a> {
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?
-            .standing_active_runs(work)
+            .automation_active_runs(work)
             .into_iter()
             .filter(|run| run.status == RunStatus::Queued && run.started.is_none())
             .cloned()
@@ -293,7 +295,7 @@ impl<'a> StandingOps<'a> {
                     json!({
                         "message": message,
                         "chat": view.conversation,
-                        "text": "I did not run this Standing Work because it was removed before the run started.",
+                        "text": "I did not run this Automation because it was removed before the run started.",
                         "run": run.id,
                         "mentions": [],
                     }),
@@ -309,7 +311,7 @@ impl<'a> StandingOps<'a> {
                         "status": RunStatus::Cancelled,
                         "reply": message,
                         "usage": neha::usage::Usage::default(),
-                        "error": "Standing Work was removed before the run started",
+                        "error": "Automation was removed before the run started",
                     }),
                 )
                 .acting(run.acting),
@@ -317,9 +319,9 @@ impl<'a> StandingOps<'a> {
         }
         drafts.push(
             EventDraft::new(
-                EventKind::StandingWorkRemoved,
+                EventKind::AutomationRemoved,
                 Author::Bot(view.bot),
-                serde_json::to_value(&StandingWorkRemoved { work })
+                serde_json::to_value(&AutomationRemoved { work })
                     .map_err(crate::commands::json_error)?,
             )
             .acting(account),
@@ -359,31 +361,31 @@ impl<'a> StandingOps<'a> {
     }
 
     /// Returns a view after an append.
-    pub fn view(&self, work: Id) -> Result<StandingWorkView, ApiError> {
+    pub fn view(&self, work: Id) -> Result<AutomationView, ApiError> {
         self.state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?
-            .standing_work
+            .automation
             .get(&work)
             .cloned()
-            .ok_or_else(|| ApiError::not_found("no such Standing Work"))
+            .ok_or_else(|| ApiError::not_found("no such Automation"))
     }
 
     /// Checks the creator-or-Bot-owner permission shared by mutations.
-    pub fn manageable(&self, account: Id, work: Id) -> Result<StandingWorkView, ApiError> {
+    pub fn manageable(&self, account: Id, work: Id) -> Result<AutomationView, ApiError> {
         let state = self
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
-            .standing_work
+            .automation
             .get(&work)
             .cloned()
-            .ok_or_else(|| ApiError::not_found("no such Standing Work"))?;
+            .ok_or_else(|| ApiError::not_found("no such Automation"))?;
         let owner = state.bots.get(&view.bot).map(|bot| bot.owner);
         if view.creator != account && owner != Some(account) {
             return Err(ApiError::forbidden(
-                "only the Standing Work creator or the Bot owner may change it",
+                "only the Automation's creator or the Bot owner may change it",
             ));
         }
         Ok(view)
@@ -433,7 +435,7 @@ impl<'a> StandingOps<'a> {
         }
         let (appended, applied) = self
             .store
-            .append_for_standing(request)
+            .append_for_automation(request)
             .await
             .map_err(crate::commands::store_error)?;
         if !applied {
@@ -460,31 +462,31 @@ impl<'a> StandingOps<'a> {
         fingerprint: Option<String>,
         result_user: Option<Id>,
     ) -> Result<FireResult, ApiError> {
-        let fingerprint = fingerprint.unwrap_or_else(|| format!("standing-fire:{command}"));
+        let fingerprint = fingerprint.unwrap_or_else(|| format!("automation-fire:{command}"));
         let (work, existing_check) = {
             let state = self
                 .state
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             let work = state
-                .standing_work
+                .automation
                 .get(&work_id)
                 .cloned()
-                .ok_or_else(|| ApiError::not_found("no such Standing Work"))?;
+                .ok_or_else(|| ApiError::not_found("no such Automation"))?;
             let existing_check = state
                 .runs
                 .values()
                 .find(|run| {
                     run.quiet
-                        && run.standing_work == Some(work_id)
-                        && run.standing_scheduled_at == Some(scheduled_at)
+                        && run.automation == Some(work_id)
+                        && run.automation_scheduled_at == Some(scheduled_at)
                 })
                 .cloned();
             (work, existing_check)
         };
         if work.done {
             return Err(ApiError::invalid_argument(
-                "the Standing Work already finished",
+                "the Automation already finished",
             ));
         }
         if let Some(check) = existing_check {
@@ -515,7 +517,7 @@ impl<'a> StandingOps<'a> {
                             work_id,
                             scheduled_at,
                             manual,
-                            StandingSkipReason::AccountDisabled,
+                            AutomationSkipReason::AccountDisabled,
                             command,
                             fingerprint.clone(),
                             result_user,
@@ -531,7 +533,7 @@ impl<'a> StandingOps<'a> {
                     work_id,
                     scheduled_at,
                     manual,
-                    StandingSkipReason::Stale,
+                    AutomationSkipReason::Stale,
                     command,
                     fingerprint.clone(),
                     result_user,
@@ -562,12 +564,12 @@ impl<'a> StandingOps<'a> {
             self.state
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?
-                .standing_active_runs(work_id)
+                .automation_active_runs(work_id)
                 .into_iter()
                 .find(|run| {
                     run.status == RunStatus::Queued
                         && run
-                            .standing_scheduled_at
+                            .automation_scheduled_at
                             .is_some_and(|at| at < scheduled_at)
                         && !bot_online
                 })
@@ -590,8 +592,8 @@ impl<'a> StandingOps<'a> {
                 )
                 .await;
         }
-        if matches!(work.trigger, StandingTrigger::Watch(_)) {
-            let run = standing_check_run_id(work_id, scheduled_at);
+        if matches!(work.trigger, AutomationTrigger::Watch(_)) {
+            let run = automation_check_run_id(work_id, scheduled_at);
             let queue_command = if manual {
                 command
             } else {
@@ -600,7 +602,7 @@ impl<'a> StandingOps<'a> {
             let queue_fingerprint = if manual {
                 fingerprint
             } else {
-                format!("standing-check:{queue_command}")
+                format!("automation-check:{queue_command}")
             };
             let drafts =
                 vec![self.queued_draft(&work, run, scheduled_at, manual, true, queue_command)?];
@@ -611,16 +613,16 @@ impl<'a> StandingOps<'a> {
                 .await?;
             return Ok(FireResult::Check(run));
         }
-        let run = standing_run_id(work_id, scheduled_at, false);
+        let run = automation_run_id(work_id, scheduled_at, false);
         let mut drafts =
             vec![self.queued_draft(&work, run, scheduled_at, manual, false, command)?];
         drafts.push(self.fired_draft(
             &work,
             scheduled_at,
             manual,
-            StandingOutcome::Started { run, check: None },
+            AutomationOutcome::Started { run, check: None },
         )?);
-        let outcome = StandingOutcome::Started { run, check: None };
+        let outcome = AutomationOutcome::Started { run, check: None };
         let result =
             result_user.map(|user| json!({"user": user, "work": work_id, "outcome": outcome}));
         self.append_with_result(command, fingerprint, drafts, result)
@@ -648,13 +650,13 @@ impl<'a> StandingOps<'a> {
                 "status": RunStatus::Cancelled,
                 "reply": null,
                 "usage": neha::usage::Usage::default(),
-                "error": "superseded by a newer Standing Work occurrence",
+                "error": "superseded by a newer Automation occurrence",
             }),
         )
         .acting(run.acting);
         self.append(
-            Id::from_deterministic(0, &[b"standing-supersede", run.id.as_uuid().as_bytes()]),
-            format!("standing-supersede:{}", run.id),
+            Id::from_deterministic(0, &[b"automation-supersede", run.id.as_uuid().as_bytes()]),
+            format!("automation-supersede:{}", run.id),
             vec![draft],
         )
         .await
@@ -667,13 +669,13 @@ impl<'a> StandingOps<'a> {
         work_id: Id,
         scheduled_at: Timestamp,
         manual: bool,
-        reason: StandingSkipReason,
+        reason: AutomationSkipReason,
         command: Id,
         fingerprint: String,
         result_user: Option<Id>,
     ) -> Result<FireResult, ApiError> {
         let work = self.view(work_id)?;
-        let outcome = StandingOutcome::Skipped { reason };
+        let outcome = AutomationOutcome::Skipped { reason };
         let result =
             result_user.map(|user| json!({"user": user, "work": work_id, "outcome": outcome}));
         self.append_with_result(
@@ -689,7 +691,7 @@ impl<'a> StandingOps<'a> {
     /// The shared admission decision for a due occurrence or a Watcher handoff.
     async fn admission(
         &self,
-        work: &StandingWorkView,
+        work: &AutomationView,
         check_active: bool,
         excluded: Option<Id>,
     ) -> Result<Admission, ApiError> {
@@ -697,31 +699,31 @@ impl<'a> StandingOps<'a> {
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        if state.standing_work_paused
+        if state.automation_paused
             || state
-                .standing_work
+                .automation
                 .get(&work.work)
                 .is_some_and(|current| current.paused)
         {
-            return Ok(Admission::Skip(StandingSkipReason::Paused));
+            return Ok(Admission::Skip(AutomationSkipReason::Paused));
         }
         if let Some(chat) = state.owned_chat(work.conversation, work.creator)
             && chat.bot == work.bot
             && state.can_use_bot(work.bot, work.creator).is_none()
         {
-            return Ok(Admission::Skip(StandingSkipReason::BotUnavailable));
+            return Ok(Admission::Skip(AutomationSkipReason::BotUnavailable));
         }
         if !state.can_act_in_conversation(work.conversation, work.bot, work.creator) {
             return Ok(Admission::PauseAndSkip);
         }
-        if check_active && !state.standing_active_runs(work.work).is_empty() {
-            return Ok(Admission::Skip(StandingSkipReason::Active));
+        if check_active && !state.automation_active_runs(work.work).is_empty() {
+            return Ok(Admission::Skip(AutomationSkipReason::Active));
         }
-        if state.standing_active_count() >= self.control.limits.standing_work_concurrent as usize
-            || state.standing_admitted_in_hour_excluding(self.expiry.clock().now(), excluded)
-                >= self.control.limits.standing_work_per_hour as usize
+        if state.automation_active_count() >= self.control.limits.automation_concurrent as usize
+            || state.automation_admitted_in_hour_excluding(self.expiry.clock().now(), excluded)
+                >= self.control.limits.automation_per_hour as usize
         {
-            return Ok(Admission::Skip(StandingSkipReason::Throttled));
+            return Ok(Admission::Skip(AutomationSkipReason::Throttled));
         }
         Ok(Admission::Ready)
     }
@@ -730,7 +732,7 @@ impl<'a> StandingOps<'a> {
     #[allow(clippy::too_many_arguments)]
     async fn skip_admission(
         &self,
-        work: &StandingWorkView,
+        work: &AutomationView,
         scheduled_at: Timestamp,
         manual: bool,
         command: Id,
@@ -745,13 +747,13 @@ impl<'a> StandingOps<'a> {
                 ));
             }
             Admission::Skip(reason) => (reason, false),
-            Admission::PauseAndSkip => (StandingSkipReason::Paused, true),
+            Admission::PauseAndSkip => (AutomationSkipReason::Paused, true),
         };
         if pause {
-            let outcome = StandingOutcome::Skipped { reason };
+            let outcome = AutomationOutcome::Skipped { reason };
             let drafts = vec![
                 EventDraft::new(
-                    EventKind::StandingWorkUpdated,
+                    EventKind::AutomationUpdated,
                     Author::Bot(work.bot),
                     json!({"work": work.work, "paused": true}),
                 )
@@ -777,11 +779,11 @@ impl<'a> StandingOps<'a> {
     }
 
     /// Builds the fingerprint event for a normally returned shell command.
-    fn fingerprint_draft(&self, work: &StandingWorkView, digest: String) -> EventDraft {
+    fn fingerprint_draft(&self, work: &AutomationView, digest: String) -> EventDraft {
         EventDraft::new(
-            EventKind::StandingWorkFingerprint,
+            EventKind::AutomationFingerprint,
             Author::Bot(work.bot),
-            serde_json::to_value(&StandingWorkFingerprint {
+            serde_json::to_value(&AutomationFingerprint {
                 work: work.work,
                 fingerprint: digest,
             })
@@ -793,15 +795,15 @@ impl<'a> StandingOps<'a> {
     /// Builds the firing event with the injected clock's display time.
     fn fired_draft(
         &self,
-        work: &StandingWorkView,
+        work: &AutomationView,
         scheduled_at: Timestamp,
         manual: bool,
-        outcome: StandingOutcome,
+        outcome: AutomationOutcome,
     ) -> Result<EventDraft, ApiError> {
         Ok(EventDraft::new(
-            EventKind::StandingWorkFired,
+            EventKind::AutomationFired,
             Author::Bot(work.bot),
-            serde_json::to_value(&StandingWorkFired {
+            serde_json::to_value(&AutomationFired {
                 work: work.work,
                 scheduled_at,
                 manual,
@@ -812,18 +814,18 @@ impl<'a> StandingOps<'a> {
         .acting(work.creator))
     }
 
-    /// Builds a quiet check or normal Standing Work run.
+    /// Builds a quiet check or normal Automation run.
     #[allow(clippy::too_many_arguments)]
     fn queued_draft(
         &self,
-        work: &StandingWorkView,
+        work: &AutomationView,
         run: Id,
         scheduled_at: Timestamp,
         manual: bool,
         quiet: bool,
         command: Id,
     ) -> Result<EventDraft, ApiError> {
-        let instruction = standing_instruction(
+        let instruction = automation_instruction(
             work,
             scheduled_at,
             self.expiry.clock().now(),
@@ -838,32 +840,32 @@ impl<'a> StandingOps<'a> {
             chat: work.conversation,
             bot: work.bot,
             command,
-            message: standing_run_id(work.work, scheduled_at, true),
+            message: automation_run_id(work.work, scheduled_at, true),
             settles_command: false,
             allow_silent: quiet,
-            origin: RunOrigin::StandingWork,
-            standing_work: Some(work.work),
+            origin: RunOrigin::Automation,
+            automation: Some(work.work),
             quiet,
-            standing_command: if quiet {
+            automation_command: if quiet {
                 match &work.trigger {
-                    StandingTrigger::Watch(watch) => Some(watch.command.clone()),
-                    StandingTrigger::Schedule(_) => None,
+                    AutomationTrigger::Watch(watch) => Some(watch.command.clone()),
+                    AutomationTrigger::Schedule(_) => None,
                 }
             } else {
                 None
             },
-            standing_interval: if quiet {
+            automation_interval: if quiet {
                 match &work.trigger {
-                    StandingTrigger::Watch(watch) => Some(watch.every_seconds),
-                    StandingTrigger::Schedule(_) => None,
+                    AutomationTrigger::Watch(watch) => Some(watch.every_seconds),
+                    AutomationTrigger::Schedule(_) => None,
                 }
             } else {
                 None
             },
-            standing_generation: quiet.then_some(work.trigger_generation),
-            standing_scheduled_at: Some(scheduled_at),
-            standing_manual: manual,
-            standing_instruction: Some(instruction),
+            automation_generation: quiet.then_some(work.trigger_generation),
+            automation_scheduled_at: Some(scheduled_at),
+            automation_manual: manual,
+            automation_instruction: Some(instruction),
             session_time_zone: Some(work.time_zone.clone()),
             subagent: None,
             subagent_title: None,
@@ -883,11 +885,11 @@ impl<'a> StandingOps<'a> {
         &self,
         work: Id,
         scheduled_at: Timestamp,
-    ) -> Result<StandingOutcome, ApiError> {
+    ) -> Result<AutomationOutcome, ApiError> {
         self.state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?
-            .standing_firings
+            .automation_firings
             .get(&work)
             .and_then(|history| {
                 history
@@ -895,7 +897,7 @@ impl<'a> StandingOps<'a> {
                     .find(|firing| firing.scheduled_at == scheduled_at)
                     .map(|firing| firing.outcome.clone())
             })
-            .ok_or_else(|| ApiError::internal("the Standing Work firing vanished"))
+            .ok_or_else(|| ApiError::internal("the Automation firing vanished"))
     }
 
     /// Completes a quiet check from its recorded Action output.
@@ -913,47 +915,47 @@ impl<'a> StandingOps<'a> {
                 .runs
                 .get(&check)
                 .cloned()
-                .ok_or_else(|| ApiError::internal("the Standing Work check is gone"))?;
+                .ok_or_else(|| ApiError::internal("the Automation check is gone"))?;
             let work_id = run
-                .standing_work
-                .ok_or_else(|| ApiError::internal("the check has no Standing Work"))?;
+                .automation
+                .ok_or_else(|| ApiError::internal("the check has no Automation"))?;
             let scheduled_at = run
-                .standing_scheduled_at
+                .automation_scheduled_at
                 .ok_or_else(|| ApiError::internal("the check has no scheduled time"))?;
-            if state.standing_fired(work_id, scheduled_at) {
+            if state.automation_fired(work_id, scheduled_at) {
                 return Ok(());
             }
-            if !state.standing_work.contains_key(&work_id) {
+            if !state.automation.contains_key(&work_id) {
                 return Ok(());
             }
-            let current = state.standing_run_shell(check).cloned();
+            let current = state.automation_run_shell(check).cloned();
             let previous = state
                 .runs
                 .values()
                 .filter(|other| {
                     other.id != check
                         && other.quiet
-                        && other.standing_work == Some(work_id)
-                        && other.standing_command == run.standing_command
-                        && other.standing_interval == run.standing_interval
-                        && other.standing_generation == run.standing_generation
+                        && other.automation == Some(work_id)
+                        && other.automation_command == run.automation_command
+                        && other.automation_interval == run.automation_interval
+                        && other.automation_generation == run.automation_generation
                         && matches!(other.status, RunStatus::Succeeded | RunStatus::Failed)
-                        && state.standing_run_shell(other.id).is_some()
-                        && state.standing_check_is_baseline(work_id, other.id)
+                        && state.automation_run_shell(other.id).is_some()
+                        && state.automation_check_is_baseline(work_id, other.id)
                 })
                 .filter(|other| {
-                    other.standing_scheduled_at < Some(scheduled_at)
-                        || (other.standing_scheduled_at == Some(scheduled_at)
+                    other.automation_scheduled_at < Some(scheduled_at)
+                        || (other.automation_scheduled_at == Some(scheduled_at)
                             && other.seq < run.seq)
                 })
-                .max_by_key(|other| other.standing_scheduled_at)
-                .and_then(|other| state.standing_run_shell(other.id))
+                .max_by_key(|other| other.automation_scheduled_at)
+                .and_then(|other| state.automation_run_shell(other.id))
                 .cloned();
             (
                 work_id,
                 run.bot,
                 scheduled_at,
-                run.standing_manual,
+                run.automation_manual,
                 current,
                 previous,
             )
@@ -976,9 +978,9 @@ impl<'a> StandingOps<'a> {
                         work_id,
                         scheduled_at,
                         manual,
-                        StandingSkipReason::AccountDisabled,
+                        AutomationSkipReason::AccountDisabled,
                         fire_command(work_id, scheduled_at),
-                        format!("standing-fire:{work_id}:{scheduled_at}"),
+                        format!("automation-fire:{work_id}:{scheduled_at}"),
                         None,
                     )
                     .await?;
@@ -991,12 +993,12 @@ impl<'a> StandingOps<'a> {
             // kill). History shows the failed check, but the baseline stays put.
             self.append(
                 fire_command(work_id, scheduled_at),
-                format!("standing-fire:{work_id}:{scheduled_at}"),
+                format!("automation-fire:{work_id}:{scheduled_at}"),
                 vec![self.fired_draft(
                     &work,
                     scheduled_at,
                     manual,
-                    StandingOutcome::Checked { run: check },
+                    AutomationOutcome::Checked { run: check },
                 )?],
             )
             .await?;
@@ -1010,14 +1012,14 @@ impl<'a> StandingOps<'a> {
         {
             self.append(
                 fire_command(work_id, scheduled_at),
-                format!("standing-fire:{work_id}:{scheduled_at}"),
+                format!("automation-fire:{work_id}:{scheduled_at}"),
                 vec![
                     fingerprint,
                     self.fired_draft(
                         &work,
                         scheduled_at,
                         manual,
-                        StandingOutcome::Checked { run: check },
+                        AutomationOutcome::Checked { run: check },
                     )?,
                 ],
             )
@@ -1027,14 +1029,14 @@ impl<'a> StandingOps<'a> {
         let Some(before) = previous else {
             self.append(
                 fire_command(work_id, scheduled_at),
-                format!("standing-fire:{work_id}:{scheduled_at}"),
+                format!("automation-fire:{work_id}:{scheduled_at}"),
                 vec![
                     fingerprint,
                     self.fired_draft(
                         &work,
                         scheduled_at,
                         manual,
-                        StandingOutcome::Checked { run: check },
+                        AutomationOutcome::Checked { run: check },
                     )?,
                 ],
             )
@@ -1048,7 +1050,7 @@ impl<'a> StandingOps<'a> {
                 scheduled_at,
                 manual,
                 fire_command(work_id, scheduled_at),
-                format!("standing-fire:{work_id}:{scheduled_at}"),
+                format!("automation-fire:{work_id}:{scheduled_at}"),
                 None,
                 admission,
             )
@@ -1057,14 +1059,14 @@ impl<'a> StandingOps<'a> {
         }
         #[cfg(any(test, feature = "test-support"))]
         check_handoff_pause(check).await;
-        let run = standing_run_id(work_id, scheduled_at, false);
+        let run = automation_run_id(work_id, scheduled_at, false);
         let drafts = vec![
             self.queued_draft_with_instruction(
                 &work,
                 run,
                 scheduled_at,
                 manual,
-                standing_instruction(
+                automation_instruction(
                     &work,
                     scheduled_at,
                     self.expiry.clock().now(),
@@ -1081,7 +1083,7 @@ impl<'a> StandingOps<'a> {
                 &work,
                 scheduled_at,
                 manual,
-                StandingOutcome::Started {
+                AutomationOutcome::Started {
                     run,
                     check: Some(check),
                 },
@@ -1089,7 +1091,7 @@ impl<'a> StandingOps<'a> {
         ];
         self.append(
             fire_command(work_id, scheduled_at),
-            format!("standing-fire:{work_id}:{scheduled_at}"),
+            format!("automation-fire:{work_id}:{scheduled_at}"),
             drafts,
         )
         .await
@@ -1098,7 +1100,7 @@ impl<'a> StandingOps<'a> {
     /// Builds a normal run whose instruction carries the Watcher diff.
     fn queued_draft_with_instruction(
         &self,
-        work: &StandingWorkView,
+        work: &AutomationView,
         run: Id,
         scheduled_at: Timestamp,
         manual: bool,
@@ -1110,18 +1112,18 @@ impl<'a> StandingOps<'a> {
             chat: work.conversation,
             bot: work.bot,
             command,
-            message: standing_run_id(work.work, scheduled_at, true),
+            message: automation_run_id(work.work, scheduled_at, true),
             settles_command: false,
             allow_silent: false,
-            origin: RunOrigin::StandingWork,
-            standing_work: Some(work.work),
+            origin: RunOrigin::Automation,
+            automation: Some(work.work),
             quiet: false,
-            standing_command: None,
-            standing_interval: None,
-            standing_generation: None,
-            standing_scheduled_at: Some(scheduled_at),
-            standing_manual: manual,
-            standing_instruction: Some(instruction),
+            automation_command: None,
+            automation_interval: None,
+            automation_generation: None,
+            automation_scheduled_at: Some(scheduled_at),
+            automation_manual: manual,
+            automation_instruction: Some(instruction),
             session_time_zone: Some(work.time_zone.clone()),
             subagent: None,
             subagent_title: None,
@@ -1136,7 +1138,7 @@ impl<'a> StandingOps<'a> {
         .acting(work.creator))
     }
 
-    /// Ends queued Standing Work that never started within 24 hours.
+    /// Ends queued Automation that never started within 24 hours.
     pub async fn scan_stale(&self) -> Result<(), ApiError> {
         let now = self.expiry.clock().now();
         let stale: Vec<(Id, Id, Id, Option<Timestamp>, bool)> = {
@@ -1148,21 +1150,21 @@ impl<'a> StandingOps<'a> {
                 .runs
                 .values()
                 .filter(|run| {
-                    run.origin == RunOrigin::StandingWork
+                    run.origin == RunOrigin::Automation
                         && run.status == RunStatus::Queued
                         && run.started.is_none()
                         && run
-                            .standing_scheduled_at
+                            .automation_scheduled_at
                             .is_some_and(|at| is_stale(now, at))
                 })
                 .filter_map(|run| {
-                    let work = state.standing_work.get(&run.standing_work?)?;
+                    let work = state.automation.get(&run.automation?)?;
                     Some((
                         run.id,
                         run.bot,
                         work.work,
-                        run.standing_scheduled_at,
-                        run.standing_manual,
+                        run.automation_scheduled_at,
+                        run.automation_manual,
                     ))
                 })
                 .collect()
@@ -1189,8 +1191,8 @@ impl<'a> StandingOps<'a> {
                     &work,
                     at,
                     manual,
-                    StandingOutcome::Skipped {
-                        reason: StandingSkipReason::Stale,
+                    AutomationOutcome::Skipped {
+                        reason: AutomationSkipReason::Stale,
                     },
                 )?);
             }
@@ -1202,7 +1204,7 @@ impl<'a> StandingOps<'a> {
                     json!({
                         "message": message,
                         "chat": work.conversation,
-                        "text": "I did not run this Standing Work because its Computer was offline for more than 24 hours.",
+                        "text": "I did not run this Automation because its Computer was offline for more than 24 hours.",
                         "run": run,
                         "mentions": [],
                     }),
@@ -1224,8 +1226,8 @@ impl<'a> StandingOps<'a> {
                 .acting(work.creator),
             );
             self.append(
-                Id::from_deterministic(0, &[b"standing-stale", run.as_uuid().as_bytes()]),
-                format!("standing-stale:{run}"),
+                Id::from_deterministic(0, &[b"automation-stale", run.as_uuid().as_bytes()]),
+                format!("automation-stale:{run}"),
                 drafts,
             )
             .await?;
@@ -1240,20 +1242,20 @@ impl<'a> StandingOps<'a> {
                 .state
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
-            let Some(work) = state.standing_work.get(&work_id).cloned() else {
+            let Some(work) = state.automation.get(&work_id).cloned() else {
                 return Ok(());
             };
             work
         };
-        if work.paused || work.failures < self.control.limits.standing_work_auto_pause_failures {
+        if work.paused || work.failures < self.control.limits.automation_auto_pause_failures {
             return Ok(());
         }
         let message = Id::new();
         let drafts = vec![
             EventDraft::new(
-                EventKind::StandingWorkAutoPaused,
+                EventKind::AutomationAutoPaused,
                 Author::Bot(work.bot),
-                serde_json::to_value(&neha::record::StandingWorkAutoPaused {
+                serde_json::to_value(&neha::record::AutomationAutoPaused {
                     work: work_id,
                     failures: work.failures,
                 })
@@ -1266,7 +1268,7 @@ impl<'a> StandingOps<'a> {
                 json!({
                     "message": message,
                     "chat": work.conversation,
-                    "text": format!("I paused Standing Work \"{}\" after {} consecutive failed runs. Resume it when you want me to try again.", work.name, work.failures),
+                    "text": format!("I paused the Automation \"{}\" after {} consecutive failed runs. Resume it when you want me to try again.", work.name, work.failures),
                     "mentions": [],
                 }),
             )
@@ -1277,12 +1279,12 @@ impl<'a> StandingOps<'a> {
             Id::from_deterministic(
                 0,
                 &[
-                    b"standing-auto-pause",
+                    b"automation-auto-pause",
                     work_id.as_uuid().as_bytes(),
                     failed_run.as_uuid().as_bytes(),
                 ],
             ),
-            format!("standing-auto-pause:{work_id}:{failed_run}"),
+            format!("automation-auto-pause:{work_id}:{failed_run}"),
             drafts,
         )
         .await?;
@@ -1294,18 +1296,18 @@ impl<'a> StandingOps<'a> {
 #[derive(Debug)]
 pub(crate) enum FireResult {
     /// A firing was recorded.
-    Fired(StandingOutcome),
+    Fired(AutomationOutcome),
     /// A quiet check is queued or already exists.
     Check(Id),
 }
 
-/// The shared decision made before a Standing Work run is queued.
+/// The shared decision made before an Automation run is queued.
 #[derive(Debug)]
 enum Admission {
     /// The occurrence may proceed.
     Ready,
     /// The occurrence is skipped for the named reason.
-    Skip(StandingSkipReason),
+    Skip(AutomationSkipReason),
     /// Membership was revoked; persist a pause with the skipped firing.
     PauseAndSkip,
 }
@@ -1322,7 +1324,7 @@ fn state_has_firing(
     Ok(state
         .read()
         .map_err(|_| ApiError::internal("state lock"))?
-        .standing_fired(work, scheduled_at))
+        .automation_fired(work, scheduled_at))
 }
 
 fn shell_fingerprint(shell: &neha::record::ShellOutput) -> String {
@@ -1339,34 +1341,34 @@ fn shell_fingerprint(shell: &neha::record::ShellOutput) -> String {
 }
 
 fn fire_command(work: Id, at: Timestamp) -> Id {
-    standing_command_id(b"standing-fire", work, at)
+    automation_command_id(b"automation-fire", work, at)
 }
 
 fn check_command(work: Id, at: Timestamp) -> Id {
-    standing_command_id(b"standing-check", work, at)
+    automation_command_id(b"automation-check", work, at)
 }
 
 fn command_for_check(check: Id) -> Id {
-    Id::from_deterministic(0, &[b"standing-check-work", check.as_uuid().as_bytes()])
+    Id::from_deterministic(0, &[b"automation-check-work", check.as_uuid().as_bytes()])
 }
 
-fn standing_run_id(work: Id, at: Timestamp, message: bool) -> Id {
-    standing_command_id(
+fn automation_run_id(work: Id, at: Timestamp, message: bool) -> Id {
+    automation_command_id(
         if message {
-            b"standing-message"
+            b"automation-message"
         } else {
-            b"standing-run"
+            b"automation-run"
         },
         work,
         at,
     )
 }
 
-fn standing_check_run_id(work: Id, at: Timestamp) -> Id {
-    standing_command_id(b"standing-check-run", work, at)
+fn automation_check_run_id(work: Id, at: Timestamp) -> Id {
+    automation_command_id(b"automation-check-run", work, at)
 }
 
-fn standing_command_id(domain: &[u8], work: Id, at: Timestamp) -> Id {
+fn automation_command_id(domain: &[u8], work: Id, at: Timestamp) -> Id {
     Id::from_deterministic(
         (at.as_microseconds().max(0) as u64) / 1_000,
         &[
@@ -1379,8 +1381,8 @@ fn standing_command_id(domain: &[u8], work: Id, at: Timestamp) -> Id {
 
 /// The Space-assembled instruction kept in the run record for replay.
 #[allow(clippy::too_many_arguments)]
-fn standing_instruction(
-    work: &StandingWorkView,
+fn automation_instruction(
+    work: &AutomationView,
     scheduled_at: Timestamp,
     now: Timestamp,
     before: Option<&str>,
@@ -1391,12 +1393,12 @@ fn standing_instruction(
 ) -> String {
     if quiet {
         return format!(
-            "Standing Work Watcher check for {}. Original scheduled time: {}. Check time: {}. Run the configured command once and do not start any other work.",
+            "Automation Watcher check for {}. Original scheduled time: {}. Check time: {}. Run the configured command once and do not start any other work.",
             work.name, scheduled_at, now
         );
     }
     let mut text = format!(
-        "Standing Work {} was triggered. Original scheduled time: {}. Current time: {}. Work on this without asking for attendance; requests expire under the unattended policy.\n\nStanding Work instruction:\n{}",
+        "Automation {} was triggered. Original scheduled time: {}. Current time: {}. Work on this without asking for attendance; requests expire under the unattended policy.\n\nAutomation instruction:\n{}",
         work.name, scheduled_at, now, work.prompt
     );
     if let (Some(before), Some(after)) = (before, after) {
@@ -1421,14 +1423,14 @@ fn standing_instruction(
 /// Monthly schedules clamp a missing day to the month's last day. Local times
 /// are resolved in the saved IANA zone, so daily and weekly work follows DST.
 pub(crate) fn next_due(
-    trigger: &StandingTrigger,
+    trigger: &AutomationTrigger,
     after: Timestamp,
     time_zone_name: &str,
 ) -> Option<Timestamp> {
     let zone = time_zone(time_zone_name)?;
     let seconds = match trigger {
-        StandingTrigger::Watch(watch) => Some(watch.every_seconds),
-        StandingTrigger::Schedule(StandingSchedule {
+        AutomationTrigger::Watch(watch) => Some(watch.every_seconds),
+        AutomationTrigger::Schedule(AutomationSchedule {
             every_seconds: Some(seconds),
             ..
         }) => Some(*seconds),
@@ -1438,35 +1440,35 @@ pub(crate) fn next_due(
         let micros = i64::try_from(seconds.checked_mul(1_000_000)?).ok()?;
         return Timestamp::from_microseconds(after.as_microseconds().checked_add(micros)?);
     }
-    let StandingTrigger::Schedule(schedule) = trigger else {
+    let AutomationTrigger::Schedule(schedule) = trigger else {
         return None;
     };
     if let Some(at) = schedule.at {
         return (at > after).then_some(at);
     }
     let (hour, minute, month_day) = if let Some(daily) = &schedule.daily {
-        let (hour, minute) = parse_standing_time(&daily.time)?;
+        let (hour, minute) = parse_automation_time(&daily.time)?;
         (hour, minute, None)
     } else if let Some(weekly) = &schedule.weekly {
-        let (hour, minute) = parse_standing_time(&weekly.time)?;
+        let (hour, minute) = parse_automation_time(&weekly.time)?;
         return weekly
             .weekdays
             .iter()
             .filter_map(|day| {
                 let weekday = match day {
-                    neha::record::StandingWeekday::Mon => 1,
-                    neha::record::StandingWeekday::Tue => 2,
-                    neha::record::StandingWeekday::Wed => 3,
-                    neha::record::StandingWeekday::Thu => 4,
-                    neha::record::StandingWeekday::Fri => 5,
-                    neha::record::StandingWeekday::Sat => 6,
-                    neha::record::StandingWeekday::Sun => 7,
+                    neha::record::AutomationWeekday::Mon => 1,
+                    neha::record::AutomationWeekday::Tue => 2,
+                    neha::record::AutomationWeekday::Wed => 3,
+                    neha::record::AutomationWeekday::Thu => 4,
+                    neha::record::AutomationWeekday::Fri => 5,
+                    neha::record::AutomationWeekday::Sat => 6,
+                    neha::record::AutomationWeekday::Sun => 7,
                 };
                 neha::time::next_local_time(after, zone.clone(), Some(weekday), None, hour, minute)
             })
             .min();
     } else if let Some(monthly) = &schedule.monthly {
-        let (hour, minute) = parse_standing_time(&monthly.time)?;
+        let (hour, minute) = parse_automation_time(&monthly.time)?;
         (hour, minute, Some(monthly.day))
     } else {
         return None;
@@ -1477,7 +1479,7 @@ pub(crate) fn next_due(
 /// The latest unhandled due instant at or before `now`.
 pub(crate) fn latest_due(
     state: &State,
-    work: &StandingWorkView,
+    work: &AutomationView,
     now: Timestamp,
 ) -> Option<Timestamp> {
     let mut cursor = work.next_due?;
@@ -1486,8 +1488,8 @@ pub(crate) fn latest_due(
         if cursor > now {
             break;
         }
-        if !state.standing_fired(work.work, cursor)
-            && !state.standing_check_exists(work.work, cursor)
+        if !state.automation_fired(work.work, cursor)
+            && !state.automation_check_exists(work.work, cursor)
         {
             latest = Some(cursor);
         }
@@ -1500,11 +1502,11 @@ pub(crate) fn latest_due(
 }
 
 /// The next unhandled due instant, used to re-arm after a throttled occurrence.
-pub(crate) fn next_unhandled(state: &State, work: &StandingWorkView) -> Option<Timestamp> {
+pub(crate) fn next_unhandled(state: &State, work: &AutomationView) -> Option<Timestamp> {
     let mut cursor = work.next_due?;
     for _ in 0..200_000 {
-        if !state.standing_fired(work.work, cursor)
-            && !state.standing_check_exists(work.work, cursor)
+        if !state.automation_fired(work.work, cursor)
+            && !state.automation_check_exists(work.work, cursor)
         {
             return Some(cursor);
         }
@@ -1537,8 +1539,8 @@ pub(crate) async fn spawn(server: Arc<SpaceServer>) -> Result<JoinHandle<()>, St
     let mut events = server.events.subscribe();
     let mut stopping = server.subscribe_stopping();
     {
-        let _decision = server.standing.lock.lock().await;
-        let ops = server.standing_ops();
+        let _decision = server.automation.lock.lock().await;
+        let ops = server.automation_ops();
         ops.scan_stale().await.map_err(|error| error.to_string())?;
         tick(&server, &ops)
             .await
@@ -1562,7 +1564,7 @@ pub(crate) async fn spawn(server: Arc<SpaceServer>) -> Result<JoinHandle<()>, St
                         }
                         if let Err(error) = on_event(&server, &event).await {
                             backoff = next_backoff(backoff);
-                            tracing::warn!(target: "neha::standing", event = "standing.failed", error_message = %error, "cannot process Standing Work");
+                            tracing::warn!(target: "neha::automation", event = "automation.failed", error_message = %error, "cannot process Automation");
                             let retry = Timestamp::from_microseconds(server.expiry.clock().now().as_microseconds() + i64::try_from(backoff.as_micros()).unwrap_or(i64::MAX)).unwrap_or(Timestamp::UNIX_EPOCH);
                             server.expiry.clock().sleep_until(retry).await;
                         } else {
@@ -1570,10 +1572,10 @@ pub(crate) async fn spawn(server: Arc<SpaceServer>) -> Result<JoinHandle<()>, St
                         }
                     }
                     Err(RecvError::Lagged(_)) => {
-                        let _decision = server.standing.lock.lock().await;
-                        if let Err(error) = tick(&server, &server.standing_ops()).await {
+                        let _decision = server.automation.lock.lock().await;
+                        if let Err(error) = tick(&server, &server.automation_ops()).await {
                             backoff = next_backoff(backoff);
-                            tracing::warn!(target: "neha::standing", event = "standing.failed", error_message = %error, "cannot scan Standing Work");
+                            tracing::warn!(target: "neha::automation", event = "automation.failed", error_message = %error, "cannot scan Automation");
                         }
                     }
                     Err(RecvError::Closed) => return,
@@ -1588,13 +1590,13 @@ pub(crate) async fn spawn(server: Arc<SpaceServer>) -> Result<JoinHandle<()>, St
                     if server.is_closed() {
                         return;
                     }
-                    let _decision = server.standing.lock.lock().await;
+                    let _decision = server.automation.lock.lock().await;
                     if server.is_closed() {
                         return;
                     }
-                    if let Err(error) = tick(&server, &server.standing_ops()).await {
+                    if let Err(error) = tick(&server, &server.automation_ops()).await {
                         backoff = next_backoff(backoff);
-                        tracing::warn!(target: "neha::standing", event = "standing.failed", error_message = %error, "cannot fire Standing Work");
+                        tracing::warn!(target: "neha::automation", event = "automation.failed", error_message = %error, "cannot fire Automation");
                         let retry = Timestamp::from_microseconds(server.expiry.clock().now().as_microseconds() + i64::try_from(backoff.as_micros()).unwrap_or(i64::MAX)).unwrap_or(Timestamp::UNIX_EPOCH);
                         server.expiry.clock().sleep_until(retry).await;
                     } else {
@@ -1607,11 +1609,11 @@ pub(crate) async fn spawn(server: Arc<SpaceServer>) -> Result<JoinHandle<()>, St
 }
 
 async fn on_event(server: &Arc<SpaceServer>, event: &Event) -> Result<(), String> {
-    let _decision = server.standing.lock.lock().await;
+    let _decision = server.automation.lock.lock().await;
     if server.is_closed() {
         return Ok(());
     }
-    let ops = server.standing_ops();
+    let ops = server.automation_ops();
     if event.kind == EventKind::RunFinished {
         let finished: RunFinished =
             serde_json::from_value(event.data.clone()).map_err(|error| error.to_string())?;
@@ -1623,7 +1625,7 @@ async fn on_event(server: &Arc<SpaceServer>, event: &Event) -> Result<(), String
             .get(&finished.run)
             .cloned();
         if let Some(run) = run
-            && let Some(work) = run.standing_work
+            && let Some(work) = run.automation
         {
             if run.quiet {
                 ops.complete_check(run.id)
@@ -1639,7 +1641,7 @@ async fn on_event(server: &Arc<SpaceServer>, event: &Event) -> Result<(), String
     tick(server, &ops).await
 }
 
-async fn tick(server: &Arc<SpaceServer>, ops: &StandingOps<'_>) -> Result<(), String> {
+async fn tick(server: &Arc<SpaceServer>, ops: &AutomationOps<'_>) -> Result<(), String> {
     if server.is_closed() {
         return Ok(());
     }
@@ -1648,7 +1650,7 @@ async fn tick(server: &Arc<SpaceServer>, ops: &StandingOps<'_>) -> Result<(), St
         .state
         .read()
         .map_err(|_| "state lock".to_owned())?
-        .standing_work
+        .automation
         .keys()
         .copied()
         .collect();
@@ -1664,7 +1666,7 @@ async fn tick(server: &Arc<SpaceServer>, ops: &StandingOps<'_>) -> Result<(), St
     let due: Vec<(Id, Timestamp)> = {
         let state = server.state.read().map_err(|_| "state lock".to_owned())?;
         state
-            .standing_work
+            .automation
             .values()
             .filter(|work| !work.paused && !work.done)
             .filter_map(|work| latest_due(&state, work, now).map(|at| (work.work, at)))
@@ -1692,9 +1694,9 @@ async fn tick(server: &Arc<SpaceServer>, ops: &StandingOps<'_>) -> Result<(), St
                         run.status,
                         RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled
                     )
-                    && run.standing_work.is_some_and(|work| {
-                        run.standing_scheduled_at
-                            .is_some_and(|at| !state.standing_fired(work, at))
+                    && run.automation.is_some_and(|work| {
+                        run.automation_scheduled_at
+                            .is_some_and(|at| !state.automation_fired(work, at))
                     })
             })
             .map(|run| run.id)
@@ -1708,11 +1710,11 @@ async fn tick(server: &Arc<SpaceServer>, ops: &StandingOps<'_>) -> Result<(), St
             .await
             .map_err(|error| error.to_string())?;
     }
-    wake_standing_bots(server);
+    wake_automation_bots(server);
     Ok(())
 }
 
-fn wake_standing_bots(server: &Arc<SpaceServer>) {
+fn wake_automation_bots(server: &Arc<SpaceServer>) {
     let bots: Vec<Id> = server
         .state
         .read()
@@ -1722,7 +1724,7 @@ fn wake_standing_bots(server: &Arc<SpaceServer>) {
                 .runs
                 .values()
                 .filter(|run| {
-                    run.origin == RunOrigin::StandingWork && run.status == RunStatus::Queued
+                    run.origin == RunOrigin::Automation && run.status == RunStatus::Queued
                 })
                 .map(|run| run.bot)
                 .collect();
@@ -1739,16 +1741,16 @@ fn wake_standing_bots(server: &Arc<SpaceServer>) {
 fn next_wake(server: &SpaceServer, now: Timestamp) -> Option<Timestamp> {
     let state = server.state.read().ok()?;
     let mut next = state
-        .standing_work
+        .automation
         .values()
         .filter(|work| !work.paused && !work.done)
         .filter_map(|work| next_unhandled(&state, work))
         .min();
     for run in state.runs.values() {
-        if run.origin == RunOrigin::StandingWork
+        if run.origin == RunOrigin::Automation
             && run.status == RunStatus::Queued
             && run.started.is_none()
-            && let Some(at) = run.standing_scheduled_at
+            && let Some(at) = run.automation_scheduled_at
         {
             let stale =
                 Timestamp::from_microseconds(at.as_microseconds().saturating_add(STALE_MICROS))
@@ -1765,16 +1767,16 @@ fn next_wake(server: &SpaceServer, now: Timestamp) -> Option<Timestamp> {
 #[cfg(any(feature = "postgres", test))]
 pub(crate) fn next_wakeup_at(state: &State, now: Timestamp) -> Option<Timestamp> {
     let mut next = state
-        .standing_work
+        .automation
         .values()
         .filter(|work| !work.paused && !work.done)
         .filter_map(|work| next_unhandled(state, work))
         .min();
     for run in state.runs.values() {
-        if run.origin == RunOrigin::StandingWork
+        if run.origin == RunOrigin::Automation
             && run.status == RunStatus::Queued
             && run.started.is_none()
-            && let Some(at) = run.standing_scheduled_at
+            && let Some(at) = run.automation_scheduled_at
         {
             let stale =
                 Timestamp::from_microseconds(at.as_microseconds().saturating_add(STALE_MICROS))
@@ -1790,20 +1792,20 @@ pub(crate) fn next_wakeup_at(state: &State, now: Timestamp) -> Option<Timestamp>
     next
 }
 
-/// Returns the cold-migration wakeup, including stale queued Standing Runs.
+/// Returns the cold-migration wakeup, including stale queued Automation Runs.
 ///
 /// Runtime scanning has a separate stale-run recovery path. An offline
-/// migration has no live scanner, so an already-stale queued Standing Run must
+/// migration has no live scanner, so an already-stale queued Automation Run must
 /// become due immediately instead of disappearing from the wakeup table.
 #[cfg(feature = "postgres")]
 pub(crate) fn next_wakeup_at_including_overdue(state: &State, now: Timestamp) -> Option<Timestamp> {
     let mut next = next_wakeup_at(state, now);
     let mut overdue = false;
     for run in state.runs.values() {
-        if run.origin == RunOrigin::StandingWork
+        if run.origin == RunOrigin::Automation
             && run.status == RunStatus::Queued
             && run.started.is_none()
-            && let Some(at) = run.standing_scheduled_at
+            && let Some(at) = run.automation_scheduled_at
         {
             let stale =
                 Timestamp::from_microseconds(at.as_microseconds().saturating_add(STALE_MICROS))
@@ -1820,16 +1822,16 @@ pub(crate) fn next_wakeup_at_including_overdue(state: &State, now: Timestamp) ->
 }
 
 impl SpaceServer {
-    /// Builds the shared Standing Work operation seam.
-    pub(crate) fn standing_ops(&self) -> StandingOps<'_> {
-        StandingOps {
+    /// Builds the shared Automation operation seam.
+    pub(crate) fn automation_ops(&self) -> AutomationOps<'_> {
+        AutomationOps {
             store: &self.store,
             state: &self.state,
             events: &self.events,
             runs: &self.runs,
             links: &self.links,
             expiry: &self.expiry,
-            control: &self.standing,
+            control: &self.automation,
             server: Some(self),
         }
     }

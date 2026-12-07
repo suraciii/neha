@@ -1,31 +1,31 @@
-//! Standing Work command and Bot-tool entry points.
+//! Automation command and Bot-tool entry points.
 
 use neha::id::Id;
-use neha::record::StandingWorkUpdate;
+use neha::record::AutomationUpdate;
 use serde_json::{Value, json};
 
+use crate::automation::AutomationOps;
 use crate::identity::Account;
 use crate::server::ApiError;
-use crate::standing::StandingOps;
 use crate::state::State;
 
 use super::runs::RunLog;
 use super::{CommandContext, Outcome, json_error, read, replay_owned};
 
-fn ops<'a>(context: &'a CommandContext<'a>) -> StandingOps<'a> {
-    StandingOps {
+fn ops<'a>(context: &'a CommandContext<'a>) -> AutomationOps<'a> {
+    AutomationOps {
         store: context.store,
         state: context.state,
         events: context.events,
         runs: context.runs,
         links: context.links,
         expiry: &context.expiry,
-        control: context.standing,
+        control: context.automation,
         server: None,
     }
 }
 
-/// Lists the caller's manageable Standing Work for one Bot.
+/// Lists the caller's manageable Automation for one Bot.
 pub(super) fn list(
     context: &CommandContext<'_>,
     account: Id,
@@ -36,7 +36,7 @@ pub(super) fn list(
             return Err(ApiError::not_found("no such Bot"));
         }
         let mut work: Vec<_> = state
-            .standing_work
+            .automation
             .values()
             .filter(|work| work.bot == bot)
             .filter(|work| {
@@ -55,13 +55,13 @@ pub(super) fn list(
     })
 }
 
-/// Updates Standing Work for its creator or the Bot owner.
+/// Updates Automation for its creator or the Bot owner.
 pub(super) async fn update(
     context: &CommandContext<'_>,
     account: &Account,
     command: Id,
     fingerprint: String,
-    arguments: StandingWorkUpdate,
+    arguments: AutomationUpdate,
 ) -> Result<Outcome, ApiError> {
     if let Some(outcome) = replay_owned(context.store, command, &fingerprint, account).await? {
         return Ok(outcome);
@@ -75,7 +75,7 @@ pub(super) async fn update(
         .await
         .map_err(super::store_error)?
         .and_then(|record| record.result)
-        .ok_or_else(|| ApiError::internal("the Standing Work update has no recorded result"))?;
+        .ok_or_else(|| ApiError::internal("the Automation update has no recorded result"))?;
     Ok(Outcome {
         committed: None,
         result,
@@ -84,7 +84,7 @@ pub(super) async fn update(
     })
 }
 
-/// Removes Standing Work for its creator or the Bot owner.
+/// Removes Automation for its creator or the Bot owner.
 pub(super) async fn remove(
     context: &CommandContext<'_>,
     account: &Account,
@@ -123,9 +123,9 @@ pub(super) async fn run_now(
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
-            .standing_work
+            .automation
             .get(&work)
-            .ok_or_else(|| ApiError::not_found("no such Standing Work"))?;
+            .ok_or_else(|| ApiError::not_found("no such Automation"))?;
         (view.creator, view.bot)
     };
     let bot_owner = context
@@ -139,7 +139,7 @@ pub(super) async fn run_now(
         if !crate::commands::plane::member_active(context.identity, context.auth_mode, user).await?
         {
             return Err(ApiError::forbidden(
-                "the standing work owner is no longer active in this Space",
+                "the automation owner is no longer active in this Space",
             ));
         }
     }
@@ -165,8 +165,8 @@ pub(super) fn history(
 ) -> Result<Outcome, ApiError> {
     read(context.state, |state| {
         readable(state, account, work)?;
-        let mut history = state.standing_history(work, limit.unwrap_or(20).clamp(1, 20));
-        let view = state.standing_work.get(&work).expect("readable above");
+        let mut history = state.automation_history(work, limit.unwrap_or(20).clamp(1, 20));
+        let view = state.automation.get(&work).expect("readable above");
         if account != view.creator
             && state
                 .bots
@@ -185,9 +185,9 @@ pub(super) fn history(
 /// The creator, Bot owner, or a reader of the source Conversation may read it.
 pub(crate) fn readable(state: &State, account: Id, work: Id) -> Result<(), ApiError> {
     let view = state
-        .standing_work
+        .automation
         .get(&work)
-        .ok_or_else(|| ApiError::not_found("no such Standing Work"))?;
+        .ok_or_else(|| ApiError::not_found("no such Automation"))?;
     if view.creator == account
         || state
             .bots
@@ -198,31 +198,31 @@ pub(crate) fn readable(state: &State, account: Id, work: Id) -> Result<(), ApiEr
     {
         Ok(())
     } else {
-        Err(ApiError::not_found("no such Standing Work"))
+        Err(ApiError::not_found("no such Automation"))
     }
 }
 
-/// Serves one Standing Work Bot tool from the run that called it.
+/// Serves one Automation Bot tool from the run that called it.
 pub(crate) async fn tool(
     log: &RunLog<'_>,
     action: Id,
-    call: neha_loop::tools::StandingWorkCall,
+    call: neha_loop::tools::AutomationCall,
 ) -> Result<Value, ApiError> {
     let plane = log
         .plane
-        .ok_or_else(|| ApiError::internal("the Standing Work tool has no command plane"))?;
-    let operations = StandingOps {
+        .ok_or_else(|| ApiError::internal("the Automation tool has no command plane"))?;
+    let operations = AutomationOps {
         store: &plane.store,
         state: log.state,
         events: log.events,
         runs: log.runs,
         links: log.links,
         expiry: &log.expiry,
-        control: log.standing,
+        control: log.automation,
         server: None,
     };
-    let command = Id::from_deterministic(0, &[b"standing-tool", action.as_uuid().as_bytes()]);
-    let fingerprint = format!("standing-tool:{command}");
+    let command = Id::from_deterministic(0, &[b"automation-tool", action.as_uuid().as_bytes()]);
+    let fingerprint = format!("automation-tool:{command}");
     if let Some(record) = log
         .store
         .command(command)
@@ -231,7 +231,7 @@ pub(crate) async fn tool(
     {
         return record
             .result
-            .ok_or_else(|| ApiError::internal("the Standing Work command has no recorded result"));
+            .ok_or_else(|| ApiError::internal("the Automation command has no recorded result"));
     }
     let (bot, conversation, time_zone) = {
         let state = log
@@ -251,7 +251,7 @@ pub(crate) async fn tool(
         )
     };
     match call {
-        neha_loop::tools::StandingWorkCall::Create { name, when, prompt } => {
+        neha_loop::tools::AutomationCall::Create { name, when, prompt } => {
             operations
                 .create(
                     command,
@@ -266,13 +266,13 @@ pub(crate) async fn tool(
                 )
                 .await?;
         }
-        neha_loop::tools::StandingWorkCall::List => {
+        neha_loop::tools::AutomationCall::List => {
             let state = log
                 .state
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             let mut work: Vec<_> = state
-                .standing_work
+                .automation
                 .values()
                 .filter(|work| work.bot == bot)
                 .filter(|work| {
@@ -289,13 +289,13 @@ pub(crate) async fn tool(
             work.sort_by_key(|work| work.seq);
             return Ok(json!({"work": work}));
         }
-        neha_loop::tools::StandingWorkCall::Update(arguments) => {
+        neha_loop::tools::AutomationCall::Update(arguments) => {
             operations
                 .update(log.acting, command, fingerprint, arguments)
                 .await?;
         }
-        neha_loop::tools::StandingWorkCall::Pause { work } => {
-            let arguments = StandingWorkUpdate {
+        neha_loop::tools::AutomationCall::Pause { work } => {
+            let arguments = AutomationUpdate {
                 work,
                 name: None,
                 trigger: None,
@@ -306,12 +306,12 @@ pub(crate) async fn tool(
                 .update(log.acting, command, fingerprint, arguments)
                 .await?;
         }
-        neha_loop::tools::StandingWorkCall::Remove { work } => {
+        neha_loop::tools::AutomationCall::Remove { work } => {
             operations
                 .remove(log.acting, command, fingerprint, work)
                 .await?;
         }
-        neha_loop::tools::StandingWorkCall::Run { work } => {
+        neha_loop::tools::AutomationCall::Run { work } => {
             // A Bot tool call can arrive after the creator was frozen; the
             // record must not gain a RunQueued event that the pump will refuse.
             let (creator, bot) = {
@@ -320,9 +320,9 @@ pub(crate) async fn tool(
                     .read()
                     .map_err(|_| ApiError::internal("state lock"))?;
                 let view = state
-                    .standing_work
+                    .automation
                     .get(&work)
-                    .ok_or_else(|| ApiError::not_found("no such Standing Work"))?;
+                    .ok_or_else(|| ApiError::not_found("no such Automation"))?;
                 (view.creator, view.bot)
             };
             let owner = log
@@ -336,7 +336,7 @@ pub(crate) async fn tool(
                 for user in std::iter::once(creator).chain(owner) {
                     if !plane.delegated_member_active(user).await? {
                         return Err(ApiError::forbidden(
-                            "the standing work owner is no longer active in this Space",
+                            "the automation owner is no longer active in this Space",
                         ));
                     }
                 }
@@ -351,5 +351,5 @@ pub(crate) async fn tool(
         .await
         .map_err(super::store_error)?
         .and_then(|record| record.result)
-        .ok_or_else(|| ApiError::internal("the Standing Work command has no recorded result"))
+        .ok_or_else(|| ApiError::internal("the Automation command has no recorded result"))
 }

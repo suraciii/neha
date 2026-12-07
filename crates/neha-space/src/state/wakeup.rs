@@ -1,10 +1,10 @@
 //! The small, event-derived state needed to compute durable wakeups.
 //!
 //! This cache mirrors only the scheduling consequences of the full projection.
-//! It never copies Messages, Run payloads, or Standing Work instructions. Active
+//! It never copies Messages, Run payloads, or Automation instructions. Active
 //! Run and Group metadata is retained because expiry validity and Group grants
 //! depend on it. Terminal Runs survive only while an unresolved Approval or
-//! Vault request can revive them. Standing Work history is compressed into
+//! Vault request can revive them. Automation history is compressed into
 //! reachable occurrence intervals, with explicit capacity errors instead of
 //! silent truncation; quiet Runs that precede their Work retain a bounded
 //! orphan identity until the Work appears or the Run is cascaded away.
@@ -15,13 +15,13 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use neha::id::Id;
 use neha::record::{
-    Event, EventData, EventKind, GroupPrincipal, GroupRole, RunOrigin, RunStatus, StandingOutcome,
-    StandingSkipReason, StandingTrigger,
+    AutomationOutcome, AutomationSkipReason, AutomationTrigger, Event, EventData, EventKind,
+    GroupPrincipal, GroupRole, RunOrigin, RunStatus,
 };
 use neha::time::Timestamp;
 
+use crate::automation;
 use crate::model::Usage;
-use crate::standing;
 use crate::state::{RunWaitView, State};
 
 const MAX_OCCURRENCE_INTERVALS: usize = 256;
@@ -38,7 +38,7 @@ pub(crate) struct WakeupState {
     /// This set is bounded by unresolved requests, not by terminal Run history.
     terminal_runs: HashMap<Id, RunWakeup>,
     revivable: HashMap<RevivableKey, RevivableRequest>,
-    /// Quiet Runs may be recorded before their Standing Work in legacy logs.
+    /// Quiet Runs may be recorded before their Automation in legacy logs.
     /// Keep only the small identity needed to backfill or cascade them.
     orphan_quiet: HashMap<Id, BTreeSet<OrphanQuiet>>,
     /// Known private Chats. An absent entry means unknown metadata, not a Chat
@@ -46,7 +46,7 @@ pub(crate) struct WakeupState {
     chats: HashMap<Id, ChatWakeup>,
     expiries: HashMap<ExpiryKey, PendingExpiry>,
     groups: HashMap<Id, Option<GroupRole>>,
-    standing_work_paused: bool,
+    automation_paused: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -54,7 +54,7 @@ struct WorkWakeup {
     bot: Id,
     conversation: Id,
     creator: Id,
-    trigger: StandingTrigger,
+    trigger: AutomationTrigger,
     time_zone: String,
     paused: bool,
     done: bool,
@@ -83,26 +83,24 @@ impl OccurrenceLog {
     fn insert(
         &mut self,
         at: Timestamp,
-        trigger: &StandingTrigger,
+        trigger: &AutomationTrigger,
         time_zone: &str,
     ) -> Result<(), String> {
         if self.contains(at) {
             return Ok(());
         }
-        let predecessor = self
-            .intervals
-            .iter()
-            .position(|interval| standing::next_due(trigger, interval.end, time_zone) == Some(at));
+        let predecessor = self.intervals.iter().position(|interval| {
+            automation::next_due(trigger, interval.end, time_zone) == Some(at)
+        });
         let successor = self.intervals.iter().position(|interval| {
-            standing::next_due(trigger, at, time_zone) == Some(interval.start)
+            automation::next_due(trigger, at, time_zone) == Some(interval.start)
         });
         if predecessor.is_none()
             && successor.is_none()
             && self.intervals.len() >= MAX_OCCURRENCE_INTERVALS
         {
             return Err(
-                "Standing Work occurrence metadata exceeds its bounded interval capacity"
-                    .to_owned(),
+                "Automation occurrence metadata exceeds its bounded interval capacity".to_owned(),
             );
         }
         let mut start = at;
@@ -145,8 +143,8 @@ struct RunWakeup {
     usage: Option<Usage>,
     /// Mirrors takeover state so a revived Run follows the same wait lifecycle.
     waiting: Option<RunWaitView>,
-    standing_work: Option<Id>,
-    standing_scheduled_at: Option<Timestamp>,
+    automation: Option<Id>,
+    automation_scheduled_at: Option<Timestamp>,
     quiet: bool,
     approval: Option<Id>,
     vault_request: Option<Id>,
@@ -215,7 +213,7 @@ impl WakeupState {
     /// Builds the cache from a fully replayed projection.
     pub(crate) fn from_state(state: &State) -> Result<Self, String> {
         let mut wakeup = Self {
-            standing_work_paused: state.standing_work_paused,
+            automation_paused: state.automation_paused,
             ..Self::default()
         };
         for (id, group) in &state.groups {
@@ -261,21 +259,21 @@ impl WakeupState {
                 );
             }
         }
-        for (id, work) in &state.standing_work {
+        for (id, work) in &state.automation {
             let one_time = matches!(
                 &work.trigger,
-                StandingTrigger::Schedule(schedule) if schedule.at.is_some()
+                AutomationTrigger::Schedule(schedule) if schedule.at.is_some()
             );
             let mut started_runs = BTreeSet::new();
             let mut occurrences = OccurrenceLog::default();
-            if let Some(history) = state.standing_firings.get(id) {
+            if let Some(history) = state.automation_firings.get(id) {
                 for firing in history {
-                    if one_time && let StandingOutcome::Started { run, .. } = firing.outcome {
+                    if one_time && let AutomationOutcome::Started { run, .. } = firing.outcome {
                         if started_runs.len() >= MAX_STARTED_RUNS_PER_WORK
                             && !started_runs.contains(&run)
                         {
                             return Err(
-                                "Standing Work started-run metadata exceeds its bounded capacity"
+                                "Automation started-run metadata exceeds its bounded capacity"
                                     .to_owned(),
                             );
                         }
@@ -321,7 +319,7 @@ impl WakeupState {
         }
         for run in state.runs.values() {
             if run.quiet
-                && let (Some(work), Some(at)) = (run.standing_work, run.standing_scheduled_at)
+                && let (Some(work), Some(at)) = (run.automation, run.automation_scheduled_at)
             {
                 if wakeup.works.contains_key(&work) {
                     wakeup.record_occurrence(work, at, None)?;
@@ -366,8 +364,8 @@ impl WakeupState {
                 started_at: run.started_at,
                 usage: run.usage,
                 waiting: run.waiting.clone(),
-                standing_work: run.standing_work,
-                standing_scheduled_at: run.standing_scheduled_at,
+                automation: run.automation,
+                automation_scheduled_at: run.automation_scheduled_at,
                 quiet: run.quiet,
                 approval: run.approval,
                 vault_request: run.vault_request,
@@ -494,29 +492,29 @@ impl WakeupState {
                 }
             },
             EventData::SpaceUpdated(data) => {
-                if self.standing_work_paused && !data.standing_work_paused {
+                if self.automation_paused && !data.automation_paused {
                     for work in self
                         .works
                         .values_mut()
                         .filter(|work| !work.paused && !work.done)
                     {
                         work.next_due =
-                            standing::next_due(&work.trigger, event.at, &work.time_zone);
+                            automation::next_due(&work.trigger, event.at, &work.time_zone);
                     }
                     for id in self.works.keys().copied().collect::<Vec<_>>() {
                         self.prune_occurrences(id);
                     }
                 }
-                self.standing_work_paused = data.standing_work_paused;
+                self.automation_paused = data.automation_paused;
             }
-            EventData::StandingWorkAdded(data) => {
+            EventData::AutomationAdded(data) => {
                 let next_due = match &data.trigger {
-                    StandingTrigger::Schedule(schedule) => match schedule.at {
+                    AutomationTrigger::Schedule(schedule) => match schedule.at {
                         Some(at) => Some(at),
-                        None => standing::next_due(&data.trigger, event.at, &data.time_zone),
+                        None => automation::next_due(&data.trigger, event.at, &data.time_zone),
                     },
-                    StandingTrigger::Watch(_) => {
-                        standing::next_due(&data.trigger, event.at, &data.time_zone)
+                    AutomationTrigger::Watch(_) => {
+                        automation::next_due(&data.trigger, event.at, &data.time_zone)
                     }
                 };
                 self.works.insert(
@@ -543,21 +541,21 @@ impl WakeupState {
                     .values()
                     .filter(|run| {
                         run.quiet
-                            && run.standing_work == Some(data.work)
-                            && run.standing_scheduled_at.is_some()
+                            && run.automation == Some(data.work)
+                            && run.automation_scheduled_at.is_some()
                     })
-                    .map(|run| run.standing_scheduled_at.expect("checked above"))
+                    .map(|run| run.automation_scheduled_at.expect("checked above"))
                     .collect::<Vec<_>>();
                 for at in quiet_occurrences {
                     self.record_occurrence(data.work, at, None)?;
                 }
                 self.prune_occurrences(data.work);
             }
-            EventData::StandingWorkUpdated(data) => {
+            EventData::AutomationUpdated(data) => {
                 let work = self
                     .works
                     .get_mut(&data.work)
-                    .ok_or("wakeup Standing Work update names existing work")?;
+                    .ok_or("wakeup Automation update names existing work")?;
                 if work.done {
                     work.paused = false;
                     work.next_due = None;
@@ -573,12 +571,12 @@ impl WakeupState {
                         work.next_due = None;
                     } else if trigger_changed || data.paused == Some(false) {
                         work.next_due =
-                            standing::next_due(&work.trigger, event.at, &work.time_zone);
+                            automation::next_due(&work.trigger, event.at, &work.time_zone);
                     }
                 }
                 self.prune_occurrences(data.work);
             }
-            EventData::StandingWorkRemoved(data) => {
+            EventData::AutomationRemoved(data) => {
                 // The production command path creates IDs with Id::new() and
                 // relies on never reusing them; the legacy reducer itself only
                 // checks current existence and does not enforce that invariant.
@@ -590,28 +588,29 @@ impl WakeupState {
                 self.works.remove(&data.work);
                 self.occurrences.remove(&data.work);
             }
-            EventData::StandingWorkFired(data) => {
+            EventData::AutomationFired(data) => {
                 let work = self
                     .works
                     .get(&data.work)
-                    .ok_or("wakeup Standing Work firing names existing work")?;
+                    .ok_or("wakeup Automation firing names existing work")?;
                 let one_time = matches!(
                     &work.trigger,
-                    StandingTrigger::Schedule(schedule) if schedule.at.is_some()
+                    AutomationTrigger::Schedule(schedule) if schedule.at.is_some()
                 );
                 let preserve_due = data.outcome
-                    == StandingOutcome::Skipped {
-                        reason: StandingSkipReason::Throttled,
+                    == AutomationOutcome::Skipped {
+                        reason: AutomationSkipReason::Throttled,
                     }
                     || matches!(
                         data.outcome,
-                        StandingOutcome::Skipped {
-                            reason: StandingSkipReason::Paused | StandingSkipReason::BotUnavailable
+                        AutomationOutcome::Skipped {
+                            reason: AutomationSkipReason::Paused
+                                | AutomationSkipReason::BotUnavailable
                         }
                     );
                 let started = match data.outcome {
-                    StandingOutcome::Started { run, .. } => Some(run),
-                    StandingOutcome::Checked { .. } | StandingOutcome::Skipped { .. } => None,
+                    AutomationOutcome::Started { run, .. } => Some(run),
+                    AutomationOutcome::Checked { .. } | AutomationOutcome::Skipped { .. } => None,
                 };
                 self.record_occurrence(data.work, data.scheduled_at, started)?;
                 let work = self.works.get_mut(&data.work).expect("read above");
@@ -624,24 +623,24 @@ impl WakeupState {
                         work.next_due = None;
                     } else {
                         work.next_due =
-                            standing::next_due(&work.trigger, data.scheduled_at, &work.time_zone);
+                            automation::next_due(&work.trigger, data.scheduled_at, &work.time_zone);
                     }
                 }
                 self.prune_occurrences(data.work);
             }
-            EventData::StandingWorkAutoPaused(data) => {
+            EventData::AutomationAutoPaused(data) => {
                 let work = self
                     .works
                     .get_mut(&data.work)
-                    .ok_or("wakeup auto-paused Standing Work exists")?;
+                    .ok_or("wakeup auto-paused Automation exists")?;
                 work.paused = true;
                 work.done = false;
                 work.next_due = None;
             }
-            EventData::StandingWorkFingerprint(_) | EventData::StandingWorkStopped(_) => {}
+            EventData::AutomationFingerprint(_) | EventData::AutomationStopped(_) => {}
             EventData::RunQueued(data) => {
                 if data.quiet
-                    && let (Some(work), Some(at)) = (data.standing_work, data.standing_scheduled_at)
+                    && let (Some(work), Some(at)) = (data.automation, data.automation_scheduled_at)
                 {
                     if self.works.contains_key(&work) {
                         self.record_occurrence(work, at, None)?;
@@ -669,8 +668,8 @@ impl WakeupState {
                         started_at: None,
                         usage: Some(Usage::default()),
                         waiting: None,
-                        standing_work: data.standing_work,
-                        standing_scheduled_at: data.standing_scheduled_at,
+                        automation: data.automation,
+                        automation_scheduled_at: data.automation_scheduled_at,
                         quiet: data.quiet,
                         approval: None,
                         vault_request: None,
@@ -698,8 +697,8 @@ impl WakeupState {
                         started_at: Some(event.at),
                         usage: Some(Usage::default()),
                         waiting: None,
-                        standing_work: None,
-                        standing_scheduled_at: None,
+                        automation: None,
+                        automation_scheduled_at: None,
                         quiet: false,
                         approval: None,
                         vault_request: None,
@@ -757,7 +756,7 @@ impl WakeupState {
                 let started_work = self
                     .runs
                     .get(&data.run)
-                    .and_then(|run| run.standing_work)
+                    .and_then(|run| run.automation)
                     .filter(|work| self.occurrence_started(*work, data.run))
                     .or_else(|| {
                         self.works.iter().find_map(|(work, metadata)| {
@@ -768,7 +767,7 @@ impl WakeupState {
                     && let Some(work) = self.works.get_mut(&work_id)
                     && matches!(
                         &work.trigger,
-                        StandingTrigger::Schedule(schedule) if schedule.at.is_some()
+                        AutomationTrigger::Schedule(schedule) if schedule.at.is_some()
                     )
                     && matches!(
                         data.status,
@@ -999,13 +998,14 @@ impl WakeupState {
             .filter_map(|(id, work)| self.next_unhandled(*id, work))
             .min();
         for run in self.runs.values() {
-            if run.origin == RunOrigin::StandingWork
+            if run.origin == RunOrigin::Automation
                 && run.status == RunStatus::Queued
                 && !run.started
-                && let Some(at) = run.standing_scheduled_at
+                && let Some(at) = run.automation_scheduled_at
             {
                 let stale = Timestamp::from_microseconds(
-                    at.as_microseconds().saturating_add(standing::STALE_MICROS),
+                    at.as_microseconds()
+                        .saturating_add(automation::STALE_MICROS),
                 )
                 .unwrap_or(Timestamp::UNIX_EPOCH);
                 if stale > now {
@@ -1035,7 +1035,7 @@ impl WakeupState {
             if !handled {
                 return Some(cursor);
             }
-            cursor = standing::next_due(&work.trigger, cursor, &work.time_zone)?;
+            cursor = automation::next_due(&work.trigger, cursor, &work.time_zone)?;
         }
         None
     }
@@ -1052,7 +1052,7 @@ impl WakeupState {
         let next_due = metadata.next_due;
         let one_time = matches!(
             &metadata.trigger,
-            StandingTrigger::Schedule(schedule) if schedule.at.is_some()
+            AutomationTrigger::Schedule(schedule) if schedule.at.is_some()
         );
         let trigger = metadata.trigger.clone();
         let time_zone = metadata.time_zone.clone();
@@ -1062,7 +1062,7 @@ impl WakeupState {
             let started_runs = &mut self.works.get_mut(&work).expect("read above").started_runs;
             if started_runs.len() >= MAX_STARTED_RUNS_PER_WORK && !started_runs.contains(&run) {
                 return Err(
-                    "Standing Work started-run metadata exceeds its bounded capacity".to_owned(),
+                    "Automation started-run metadata exceeds its bounded capacity".to_owned(),
                 );
             }
             started_runs.insert(run);
@@ -1253,7 +1253,7 @@ impl WakeupState {
         Some((run.vault_request?, run.vault_step?, run.vault_call.clone()?))
     }
 
-    /// Returns the number of retained occurrences for one Standing Work.
+    /// Returns the number of retained occurrences for one Automation.
     #[cfg(test)]
     pub(crate) fn occurrence_count(&self, work: Id) -> usize {
         self.occurrences
@@ -1269,7 +1269,7 @@ impl WakeupState {
 }
 
 fn occurrence_reachable(
-    trigger: &StandingTrigger,
+    trigger: &AutomationTrigger,
     time_zone: &str,
     mut cursor: Timestamp,
     at: Timestamp,
@@ -1281,7 +1281,7 @@ fn occurrence_reachable(
         if cursor > at {
             return false;
         }
-        let Some(next) = standing::next_due(trigger, cursor, time_zone) else {
+        let Some(next) = automation::next_due(trigger, cursor, time_zone) else {
             return false;
         };
         cursor = next;
@@ -1293,13 +1293,13 @@ fn occurrence_reachable(
 pub(crate) fn event_affects_wakeup(kind: EventKind) -> bool {
     matches!(
         kind,
-        EventKind::StandingWorkAdded
-            | EventKind::StandingWorkUpdated
-            | EventKind::StandingWorkRemoved
-            | EventKind::StandingWorkFired
-            | EventKind::StandingWorkFingerprint
-            | EventKind::StandingWorkAutoPaused
-            | EventKind::StandingWorkStopped
+        EventKind::AutomationAdded
+            | EventKind::AutomationUpdated
+            | EventKind::AutomationRemoved
+            | EventKind::AutomationFired
+            | EventKind::AutomationFingerprint
+            | EventKind::AutomationAutoPaused
+            | EventKind::AutomationStopped
             | EventKind::BotDeleted
             | EventKind::GroupDeleted
             | EventKind::GroupMemberRemoved

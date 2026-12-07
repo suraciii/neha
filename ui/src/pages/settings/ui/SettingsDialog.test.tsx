@@ -330,16 +330,16 @@ describe("SettingsDialog section boundaries", () => {
 
   it("keeps General writable for a Hosted Space Admin", async () => {
     const onWelcomeBot = vi.fn(async () => true);
-    const onStandingWorkPaused = vi.fn(async () => true);
+    const onAutomationPaused = vi.fn(async () => true);
     const view = renderDialog("general", {
       state: { hosted: true },
-      actions: { onWelcomeBot, onStandingWorkPaused },
+      actions: { onWelcomeBot, onAutomationPaused },
     });
 
     fireEvent.click(field(view.container, "welcome_bot"));
     await waitFor(() => expect(onWelcomeBot).toHaveBeenCalledWith(false));
-    fireEvent.click(field(view.container, "standing_work_paused"));
-    await waitFor(() => expect(onStandingWorkPaused).toHaveBeenCalledWith(true));
+    fireEvent.click(field(view.container, "automation_paused"));
+    await waitFor(() => expect(onAutomationPaused).toHaveBeenCalledWith(true));
   });
 
   it("keeps only identity, sign-out, and the Your Spaces guide on a Hosted Account", () => {
@@ -393,7 +393,7 @@ describe("SettingsDialog section boundaries", () => {
     expect(view.container.querySelector(".dialog__error")?.textContent).toContain(
       "An unrelated write failed.",
     );
-    expect(field(view.container, "standing_work_paused")).toBeTruthy();
+    expect(field(view.container, "automation_paused")).toBeTruthy();
     expect(onRefreshPolicies).not.toHaveBeenCalled();
   });
 
@@ -408,7 +408,7 @@ describe("SettingsDialog section boundaries", () => {
     expect(view.container.textContent).toContain("This could not be read.");
     expect(view.container.textContent).not.toContain("Loading…");
     expect(view.container.querySelector('[name="welcome_bot"]')).toBeNull();
-    expect(view.container.querySelector('[name="standing_work_paused"]')).toBeNull();
+    expect(view.container.querySelector('[name="automation_paused"]')).toBeNull();
     fireEvent.click(button(view.container, "Try again"));
     expect(onRefreshPolicies).toHaveBeenCalledOnce();
     expect(onRefreshPeople).not.toHaveBeenCalled();
@@ -419,7 +419,7 @@ describe("SettingsDialog section boundaries", () => {
       state: { policiesStatus: status, spaceSettingsLoaded: false },
     });
     expect(view.container.querySelector('[name="welcome_bot"]')).toBeNull();
-    expect(view.container.querySelector('[name="standing_work_paused"]')).toBeNull();
+    expect(view.container.querySelector('[name="automation_paused"]')).toBeNull();
     expect(view.container.querySelectorAll(".chip")).toHaveLength(2);
     expect(view.container.textContent).toContain("Loading…");
   });
@@ -461,7 +461,7 @@ describe("SettingsDialog section boundaries", () => {
 
     flush(() => view.setStatus("loading"));
     expect(view.container.querySelector('[name="welcome_bot"]')).toBeNull();
-    expect(view.container.querySelector('[name="standing_work_paused"]')).toBeNull();
+    expect(view.container.querySelector('[name="automation_paused"]')).toBeNull();
     expect(
       Array.from(view.container.querySelectorAll(".chip")).map((chip) => chip.textContent),
     ).toEqual(["On", "Running"]);
@@ -477,7 +477,7 @@ describe("SettingsDialog section boundaries", () => {
     flush(() => view.setStatus("error"));
     expect(view.container.textContent).toContain("This could not be read.");
     expect(view.container.querySelector('[name="welcome_bot"]')).toBeNull();
-    expect(view.container.querySelector('[name="standing_work_paused"]')).toBeNull();
+    expect(view.container.querySelector('[name="automation_paused"]')).toBeNull();
     expect(
       Array.from(view.container.querySelectorAll(".chip")).map((chip) => chip.textContent),
     ).toEqual(["On", "Running"]);

@@ -1,4 +1,4 @@
-//! Standing Work projection and history.
+//! Automation projection and history.
 //!
 //! The record owns the work, its trigger, and every firing. This module derives
 //! the next due instant and the user-visible history from those events; command
@@ -6,9 +6,9 @@
 
 use neha::id::Id;
 use neha::record::{
-    Author, Event, StandingOutcome, StandingSkipReason, StandingTrigger, StandingWorkAdded,
-    StandingWorkAutoPaused, StandingWorkFingerprint, StandingWorkFired, StandingWorkRemoved,
-    StandingWorkUpdate,
+    Author, AutomationAdded, AutomationAutoPaused, AutomationFingerprint, AutomationFired,
+    AutomationOutcome, AutomationRemoved, AutomationSkipReason, AutomationTrigger,
+    AutomationUpdate, Event,
 };
 use neha::seq::Seq;
 use neha::time::Timestamp;
@@ -17,12 +17,12 @@ use ts_rs::TS;
 
 use super::{RunStatus, State, StateAccess, optional, required};
 
-/// A Standing Work item as a client reads it.
+/// An Automation item as a client reads it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "state.ts")]
 #[serde(deny_unknown_fields)]
-pub struct StandingWorkView {
-    /// The Standing Work identifier.
+pub struct AutomationView {
+    /// The Automation identifier.
     pub work: Id,
     /// The Bot that performs it.
     pub bot: Id,
@@ -33,7 +33,7 @@ pub struct StandingWorkView {
     /// Its short display name.
     pub name: String,
     /// Its schedule or Watcher.
-    pub trigger: StandingTrigger,
+    pub trigger: AutomationTrigger,
     /// The instruction a normal run receives.
     pub prompt: String,
     /// The creator's IANA time zone at creation.
@@ -59,17 +59,17 @@ pub struct StandingWorkView {
     pub fingerprint: Option<String>,
 }
 
-/// One Standing Work occurrence in history.
+/// One Automation occurrence in history.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "state.ts")]
 #[serde(deny_unknown_fields)]
-pub struct StandingWorkFireView {
+pub struct AutomationFireView {
     /// The original scheduled instant.
     pub scheduled_at: Timestamp,
     /// When the Space recorded the outcome.
     pub fired_at: Timestamp,
     /// What the occurrence did.
-    pub outcome: StandingOutcome,
+    pub outcome: AutomationOutcome,
     /// The normal or quiet run's current status.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_status: Option<RunStatus>,
@@ -78,38 +78,38 @@ pub struct StandingWorkFireView {
     pub run_error: Option<String>,
 }
 
-/// Projects a Standing Work creation.
+/// Projects an Automation creation.
 pub(super) fn apply_added<S>(
     state: &mut S,
     event: &Event,
-    data: StandingWorkAdded,
+    data: AutomationAdded,
 ) -> Result<(), String>
 where
     S: StateAccess,
 {
     if event.author != Author::Bot(data.bot) || event.acting != Some(data.creator) {
-        return Err("a Standing Work is created by its Bot for its creator".to_owned());
+        return Err("an Automation is created by its Bot for its creator".to_owned());
     }
     if state.user(&data.creator).is_none()
         || !state.can_act_in_conversation(data.conversation, data.bot, data.creator)
     {
-        return Err("a Standing Work creator may use its Bot in its Conversation".to_owned());
+        return Err("an Automation creator may use its Bot in its Conversation".to_owned());
     }
-    if state.standing_work_item(&data.work).is_some() {
-        return Err("a Standing Work is created once".to_owned());
+    if state.automation_item(&data.work).is_some() {
+        return Err("an Automation is created once".to_owned());
     }
     let next_due = match &data.trigger {
-        StandingTrigger::Schedule(schedule) => match schedule.at {
+        AutomationTrigger::Schedule(schedule) => match schedule.at {
             Some(at) => Some(at),
-            None => crate::standing::next_due(&data.trigger, event.at, &data.time_zone),
+            None => crate::automation::next_due(&data.trigger, event.at, &data.time_zone),
         },
-        StandingTrigger::Watch(_) => {
-            crate::standing::next_due(&data.trigger, event.at, &data.time_zone)
+        AutomationTrigger::Watch(_) => {
+            crate::automation::next_due(&data.trigger, event.at, &data.time_zone)
         }
     };
-    state.insert_standing_work(
+    state.insert_automation(
         data.work,
-        StandingWorkView {
+        AutomationView {
             work: data.work,
             bot: data.bot,
             conversation: data.conversation,
@@ -131,10 +131,10 @@ where
     Ok(())
 }
 
-impl StandingWorkView {
+impl AutomationView {
     /// Applies an update to a cloned view; the projection and atomic command
     /// result share this one transition.
-    pub(crate) fn updated(&self, data: &StandingWorkUpdate, at: Timestamp) -> StandingWorkView {
+    pub(crate) fn updated(&self, data: &AutomationUpdate, at: Timestamp) -> AutomationView {
         let mut next = self.clone();
         if next.done {
             if let Some(name) = &data.name {
@@ -170,61 +170,61 @@ impl StandingWorkView {
         if next.paused || next.done {
             next.next_due = None;
         } else if trigger_changed || data.paused == Some(false) {
-            next.next_due = crate::standing::next_due(&next.trigger, at, &next.time_zone);
+            next.next_due = crate::automation::next_due(&next.trigger, at, &next.time_zone);
         }
         next
     }
 }
 
-/// Projects a partial Standing Work update.
+/// Projects a partial Automation update.
 pub(super) fn apply_updated<S>(
     state: &mut S,
     event: &Event,
-    data: StandingWorkUpdate,
+    data: AutomationUpdate,
 ) -> Result<(), String>
 where
     S: StateAccess,
 {
     let work = state
-        .standing_work_item(&data.work)
+        .automation_item(&data.work)
         .cloned()
-        .ok_or("a Standing Work update names existing work")?;
+        .ok_or("an Automation update names existing work")?;
     if event.author != Author::Bot(work.bot)
         || event
             .acting
             .is_none_or(|acting| state.user(&acting).is_none())
     {
-        return Err("a Standing Work update is written by its Bot for a User".to_owned());
+        return Err("an Automation update is written by its Bot for a User".to_owned());
     }
     let mut next = work.updated(&data, event.at);
     next.seq = event.seq;
     let work = state
-        .standing_work_item_mut(&data.work)
+        .automation_item_mut(&data.work)
         .expect("checked above");
     *work = next;
     Ok(())
 }
 
-/// Removes a Standing Work while keeping its history.
+/// Removes an Automation while keeping its history.
 pub(super) fn apply_removed<S>(
     state: &mut S,
     event: &Event,
-    data: StandingWorkRemoved,
+    data: AutomationRemoved,
 ) -> Result<(), String>
 where
     S: StateAccess,
 {
     let work = state
-        .standing_work_item(&data.work)
-        .ok_or("a removed Standing Work exists")?;
+        .automation_item(&data.work)
+        .ok_or("a removed Automation exists")?;
     if event.author != Author::Bot(work.bot)
         || event
             .acting
             .is_none_or(|acting| state.user(&acting).is_none())
     {
-        return Err("a Standing Work removal is written by its Bot for a User".to_owned());
+        return Err("an Automation removal is written by its Bot for a User".to_owned());
     }
-    state.remove_standing_work(&data.work);
+    state.remove_automation(&data.work);
     Ok(())
 }
 
@@ -232,49 +232,49 @@ where
 pub(super) fn apply_fired<S>(
     state: &mut S,
     event: &Event,
-    data: StandingWorkFired,
+    data: AutomationFired,
 ) -> Result<(), String>
 where
     S: StateAccess,
 {
     let work = state
-        .standing_work_item(&data.work)
+        .automation_item(&data.work)
         .cloned()
-        .ok_or("a Standing Work firing names existing work")?;
+        .ok_or("an Automation firing names existing work")?;
     if event.author != Author::Bot(work.bot) || event.acting != Some(work.creator) {
-        return Err("a Standing Work firing is written by its Bot for its creator".to_owned());
+        return Err("an Automation firing is written by its Bot for its creator".to_owned());
     }
     let (run_status, run_error) = match &data.outcome {
-        StandingOutcome::Started { run, .. } | StandingOutcome::Checked { run } => (
+        AutomationOutcome::Started { run, .. } | AutomationOutcome::Checked { run } => (
             optional(state.run(run))?.map(|run| run.status),
             optional(state.run(run))?.and_then(|run| run.error.clone()),
         ),
-        StandingOutcome::Skipped { .. } => (None, None),
+        AutomationOutcome::Skipped { .. } => (None, None),
     };
     let history = required(
-        state.standing_firing_entry(data.work),
-        "a Standing Work firing names existing work",
+        state.automation_firing_entry(data.work),
+        "an Automation firing names existing work",
     )?;
     if history
         .iter()
         .any(|firing| firing.scheduled_at == data.scheduled_at)
     {
-        return Err("a Standing Work occurrence fires once".to_owned());
+        return Err("an Automation occurrence fires once".to_owned());
     }
     let throttled = data.outcome
-        == StandingOutcome::Skipped {
-            reason: StandingSkipReason::Throttled,
+        == AutomationOutcome::Skipped {
+            reason: AutomationSkipReason::Throttled,
         };
     let preserve_due = throttled
         || matches!(
             data.outcome,
-            StandingOutcome::Skipped {
-                reason: StandingSkipReason::Paused | StandingSkipReason::BotUnavailable
+            AutomationOutcome::Skipped {
+                reason: AutomationSkipReason::Paused | AutomationSkipReason::BotUnavailable
             }
         );
     let one_time =
-        matches!(&work.trigger, StandingTrigger::Schedule(schedule) if schedule.at.is_some());
-    history.push(StandingWorkFireView {
+        matches!(&work.trigger, AutomationTrigger::Schedule(schedule) if schedule.at.is_some());
+    history.push(AutomationFireView {
         scheduled_at: data.scheduled_at,
         fired_at: event.at,
         outcome: data.outcome,
@@ -282,7 +282,7 @@ where
         run_error,
     });
     let work = state
-        .standing_work_item_mut(&data.work)
+        .automation_item_mut(&data.work)
         .expect("checked above");
     if one_time {
         if !preserve_due {
@@ -295,7 +295,7 @@ where
         work.next_due = None;
     } else {
         work.next_due =
-            crate::standing::next_due(&work.trigger, data.scheduled_at, &work.time_zone);
+            crate::automation::next_due(&work.trigger, data.scheduled_at, &work.time_zone);
     }
     Ok(())
 }
@@ -304,16 +304,16 @@ where
 pub(super) fn apply_fingerprint<S>(
     state: &mut S,
     event: &Event,
-    data: StandingWorkFingerprint,
+    data: AutomationFingerprint,
 ) -> Result<(), String>
 where
     S: StateAccess,
 {
     let work = state
-        .standing_work_item_mut(&data.work)
-        .ok_or("a Standing Work fingerprint names existing work")?;
+        .automation_item_mut(&data.work)
+        .ok_or("an Automation fingerprint names existing work")?;
     if event.author != Author::Bot(work.bot) || event.acting != Some(work.creator) {
-        return Err("a Standing Work fingerprint is written by its Bot for its creator".to_owned());
+        return Err("an Automation fingerprint is written by its Bot for its creator".to_owned());
     }
     work.fingerprint = Some(data.fingerprint);
     Ok(())
@@ -323,16 +323,16 @@ where
 pub(super) fn apply_auto_paused<S>(
     state: &mut S,
     event: &Event,
-    data: StandingWorkAutoPaused,
+    data: AutomationAutoPaused,
 ) -> Result<(), String>
 where
     S: StateAccess,
 {
     let work = state
-        .standing_work_item_mut(&data.work)
-        .ok_or("an auto-paused Standing Work exists")?;
+        .automation_item_mut(&data.work)
+        .ok_or("an auto-paused Automation exists")?;
     if event.author != Author::Bot(work.bot) || event.acting != Some(work.creator) {
-        return Err("a Standing Work auto-pause is written by its Bot for its creator".to_owned());
+        return Err("an Automation auto-pause is written by its Bot for its creator".to_owned());
     }
     work.paused = true;
     work.done = false;
@@ -354,20 +354,20 @@ where
     let Some(record) = optional(state.run(&run))? else {
         return Ok(());
     };
-    let Some(work_id) = record.standing_work else {
+    let Some(work_id) = record.automation else {
         return Ok(());
     };
-    let started = optional(state.standing_firing(&work_id))?.is_some_and(|history| {
+    let started = optional(state.automation_firing(&work_id))?.is_some_and(|history| {
         history.iter().any(|firing| {
-            matches!(firing.outcome, StandingOutcome::Started { run: started, .. } if started == run)
+            matches!(firing.outcome, AutomationOutcome::Started { run: started, .. } if started == run)
         })
     });
-    if let Some(history) = optional(state.standing_firing_mut(&work_id))? {
+    if let Some(history) = optional(state.automation_firing_mut(&work_id))? {
         for firing in history {
             let matches = match firing.outcome {
-                StandingOutcome::Started { run: started, .. } => started == run,
-                StandingOutcome::Checked { run: checked } => checked == run,
-                StandingOutcome::Skipped { .. } => false,
+                AutomationOutcome::Started { run: started, .. } => started == run,
+                AutomationOutcome::Checked { run: checked } => checked == run,
+                AutomationOutcome::Skipped { .. } => false,
             };
             if matches {
                 firing.run_status = Some(status);
@@ -378,12 +378,12 @@ where
     if !started {
         return Ok(());
     }
-    let Some(work) = state.standing_work_item_mut(&work_id) else {
+    let Some(work) = state.automation_item_mut(&work_id) else {
         return Ok(());
     };
     if matches!(
         &work.trigger,
-        StandingTrigger::Schedule(schedule) if schedule.at.is_some()
+        AutomationTrigger::Schedule(schedule) if schedule.at.is_some()
     ) && matches!(
         status,
         RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled
@@ -407,24 +407,24 @@ where
 }
 
 impl State {
-    /// Returns the Standing Work that owns a run.
+    /// Returns the Automation that owns a run.
     #[must_use]
-    pub fn standing_work_for_run(&self, run: Id) -> Option<&StandingWorkView> {
+    pub fn automation_for_run(&self, run: Id) -> Option<&AutomationView> {
         self.runs
             .get(&run)
-            .and_then(|run| run.standing_work)
-            .and_then(|work| self.standing_work.get(&work))
+            .and_then(|run| run.automation)
+            .and_then(|work| self.automation.get(&work))
     }
 
-    /// Returns the persisted instruction a Standing Work run reads.
+    /// Returns the persisted instruction an Automation run reads.
     #[must_use]
-    pub fn standing_instruction(&self, run: Id) -> Option<&str> {
-        self.runs.get(&run)?.standing_instruction.as_deref()
+    pub fn automation_instruction(&self, run: Id) -> Option<&str> {
+        self.runs.get(&run)?.automation_instruction.as_deref()
     }
 
     /// Returns the most recent action output of a quiet check.
     #[must_use]
-    pub fn standing_run_output(&self, run: Id) -> Option<&str> {
+    pub fn automation_run_output(&self, run: Id) -> Option<&str> {
         self.runs
             .get(&run)?
             .actions
@@ -434,15 +434,15 @@ impl State {
 
     /// Returns the structured shell result of a quiet check.
     #[must_use]
-    pub fn standing_run_shell(&self, run: Id) -> Option<&neha_computer::ShellOutput> {
+    pub fn automation_run_shell(&self, run: Id) -> Option<&neha_computer::ShellOutput> {
         self.runs.get(&run)?.actions.last()?.shell.as_deref()
     }
 
     /// Returns recent firings, newest first.
     #[must_use]
-    pub fn standing_history(&self, work: Id, limit: usize) -> Vec<StandingWorkFireView> {
+    pub fn automation_history(&self, work: Id, limit: usize) -> Vec<AutomationFireView> {
         let mut history = self
-            .standing_firings
+            .automation_firings
             .get(&work)
             .cloned()
             .unwrap_or_default();
@@ -453,8 +453,8 @@ impl State {
 
     /// Returns whether an occurrence already has a firing.
     #[must_use]
-    pub fn standing_fired(&self, work: Id, scheduled_at: Timestamp) -> bool {
-        self.standing_firings.get(&work).is_some_and(|history| {
+    pub fn automation_fired(&self, work: Id, scheduled_at: Timestamp) -> bool {
+        self.automation_firings.get(&work).is_some_and(|history| {
             history
                 .iter()
                 .any(|firing| firing.scheduled_at == scheduled_at)
@@ -463,21 +463,21 @@ impl State {
 
     /// Returns whether a quiet check already owns an occurrence.
     #[must_use]
-    pub fn standing_check_exists(&self, work: Id, scheduled_at: Timestamp) -> bool {
+    pub fn automation_check_exists(&self, work: Id, scheduled_at: Timestamp) -> bool {
         self.runs.values().any(|run| {
             run.quiet
-                && run.standing_work == Some(work)
-                && run.standing_scheduled_at == Some(scheduled_at)
+                && run.automation == Some(work)
+                && run.automation_scheduled_at == Some(scheduled_at)
         })
     }
 
     /// Returns whether a quiet check established a recorded fingerprint baseline.
     #[must_use]
-    pub fn standing_check_is_baseline(&self, work: Id, check_run: Id) -> bool {
-        self.standing_firings.get(&work).is_some_and(|history| {
+    pub fn automation_check_is_baseline(&self, work: Id, check_run: Id) -> bool {
+        self.automation_firings.get(&work).is_some_and(|history| {
             history.iter().any(|firing| match firing.outcome {
-                StandingOutcome::Checked { run } => run == check_run,
-                StandingOutcome::Started {
+                AutomationOutcome::Checked { run } => run == check_run,
+                AutomationOutcome::Started {
                     check: Some(check), ..
                 } => check == check_run,
                 _ => false,
@@ -485,14 +485,14 @@ impl State {
         })
     }
 
-    /// Returns the unfinished normal or quiet runs of one Standing Work.
+    /// Returns the unfinished normal or quiet runs of one Automation.
     #[must_use]
-    pub fn standing_active_runs(&self, work: Id) -> Vec<&super::RunView> {
+    pub fn automation_active_runs(&self, work: Id) -> Vec<&super::RunView> {
         let mut runs: Vec<&super::RunView> = self
             .runs
             .values()
             .filter(|run| {
-                run.standing_work == Some(work)
+                run.automation == Some(work)
                     && matches!(
                         run.status,
                         RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
@@ -503,13 +503,13 @@ impl State {
         runs
     }
 
-    /// Returns how many Standing Work runs are active in this Space.
+    /// Returns how many Automation runs are active in this Space.
     #[must_use]
-    pub fn standing_active_count(&self) -> usize {
+    pub fn automation_active_count(&self) -> usize {
         self.runs
             .values()
             .filter(|run| {
-                run.origin == neha::record::RunOrigin::StandingWork
+                run.origin == neha::record::RunOrigin::Automation
                     && matches!(
                         run.status,
                         RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
@@ -518,15 +518,15 @@ impl State {
             .count()
     }
 
-    /// Returns how many Standing Work runs were admitted in the last hour.
+    /// Returns how many Automation runs were admitted in the last hour.
     #[must_use]
-    pub fn standing_admitted_in_hour(&self, now: Timestamp) -> usize {
-        self.standing_admitted_in_hour_excluding(now, None)
+    pub fn automation_admitted_in_hour(&self, now: Timestamp) -> usize {
+        self.automation_admitted_in_hour_excluding(now, None)
     }
 
-    /// Returns how many other Standing Work admissions occupy the hour.
+    /// Returns how many other Automation admissions occupy the hour.
     #[must_use]
-    pub fn standing_admitted_in_hour_excluding(
+    pub fn automation_admitted_in_hour_excluding(
         &self,
         now: Timestamp,
         excluded: Option<Id>,
@@ -534,7 +534,7 @@ impl State {
         let start =
             Timestamp::from_microseconds(now.as_microseconds().saturating_sub(60 * 60 * 1_000_000))
                 .unwrap_or(Timestamp::UNIX_EPOCH);
-        self.standing_admissions
+        self.automation_admissions
             .iter()
             .filter(|(run, at)| Some(*run) != excluded && *at > start && *at <= now)
             .count()

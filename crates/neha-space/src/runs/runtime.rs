@@ -372,12 +372,12 @@ pub(crate) async fn finish_recovered_final(
     Ok(Finished::Completed(Vec::new()))
 }
 
-/// Writes the wait one standing-aside run records.
+/// Writes the wait one automation-aside run records.
 ///
 /// The event is the record's bookmark for the resume: it names the run and
 /// why it waited, and a takeover request carries the sentence a User reads.
 /// No action is recorded for the one the run stood before.
-pub(crate) async fn record_standing_aside(
+pub(crate) async fn record_automation_aside(
     store: &ProjectedStore,
     state: crate::state::StateRef<'_>,
     _events: &tokio::sync::broadcast::Sender<Event>,
@@ -445,7 +445,7 @@ pub(crate) async fn finish_completion(
             runs.clear_active_run(pending.bot.id, pending.run, pending.subagent);
             return Ok(Finished::Waiting);
         }
-        RunOutcome::StandingAside { .. } => {
+        RunOutcome::AutomationAside { .. } => {
             runs.clear_active_run(pending.bot.id, pending.run, pending.subagent);
             return Ok(Finished::Waiting);
         }
@@ -649,11 +649,11 @@ fn final_message_draft(
     let message = Id::new();
     let mentions = {
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
-        let standing = state
+        let automation = state
             .runs
             .get(&run)
-            .is_some_and(|run| run.origin == neha::record::RunOrigin::StandingWork);
-        if state.groups.contains_key(&chat) && !standing {
+            .is_some_and(|run| run.origin == neha::record::RunOrigin::Automation);
+        if state.groups.contains_key(&chat) && !automation {
             resolve_message_mentions(&state, chat, text)?
         } else {
             Vec::new()
@@ -1819,7 +1819,7 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
                 runs.clear_active_run(pending.bot.id, pending.run, pending.subagent);
                 return Ok(Finished::Cancelled);
             }
-            Ok(RunOutcome::StandingAside { reason, skipped }) => {
+            Ok(RunOutcome::AutomationAside { reason, skipped }) => {
                 // The run's step is recorded as far as it got: the action it
                 // stood before has no record, so the resume meets it as new
                 // work. A takeover request's wait was committed with the
@@ -1827,7 +1827,7 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
                 // recorded here, with the calls the step already skipped, so
                 // the resume reads them at their call positions.
                 if !recorder.recorded_takeover_wait {
-                    record_standing_aside(
+                    record_automation_aside(
                         store, state, events, log.fanout, &pending, &reason, &skipped,
                     )
                     .await?;

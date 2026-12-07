@@ -888,7 +888,7 @@ impl Hosting {
                     .map_err(HostingError::Task)?,
             );
             tasks.push(
-                crate::standing::spawn(Arc::clone(&server))
+                crate::automation::spawn(Arc::clone(&server))
                     .await
                     .map_err(HostingError::Task)?,
             );

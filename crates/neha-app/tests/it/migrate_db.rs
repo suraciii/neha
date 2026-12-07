@@ -12,8 +12,8 @@ use std::time::Duration;
 
 use neha::id::Id;
 use neha::record::{
-    Author, EventDraft, EventKind, StandingOutcome, StandingSchedule, StandingTrigger,
-    StandingWorkAdded, StandingWorkFired,
+    Author, AutomationAdded, AutomationFired, AutomationOutcome, AutomationSchedule,
+    AutomationTrigger, EventDraft, EventKind,
 };
 use neha::seq::Seq;
 use neha::time::Timestamp;
@@ -175,17 +175,17 @@ async fn append_rich_migration_corpus(seed: &Seed) -> i64 {
     let run_data = json!({
         "run":run,"chat":chat,"bot":bot,"command":Id::new(),"message":root,
     });
-    let work_data = StandingWorkAdded {
+    let work_data = AutomationAdded {
         work,
         bot,
         conversation: chat,
         creator: owner,
-        name: "migration-standing".to_owned(),
-        trigger: StandingTrigger::Schedule(StandingSchedule {
+        name: "migration-automation".to_owned(),
+        trigger: AutomationTrigger::Schedule(AutomationSchedule {
             at: Some(scheduled),
-            ..StandingSchedule::default()
+            ..AutomationSchedule::default()
         }),
-        prompt: "do the standing work".to_owned(),
+        prompt: "do the automation".to_owned(),
         time_zone: "UTC".to_owned(),
     };
     let drafts = vec![
@@ -303,12 +303,12 @@ async fn append_rich_migration_corpus(seed: &Seed) -> i64 {
             json!({"task":task,"group":group,"root_message":group_root,"owner":owner,"state":"ready"}),
         ),
         EventDraft::new(
-            EventKind::StandingWorkAdded,
+            EventKind::AutomationAdded,
             Author::Bot(bot),
             serde_json::to_value(work_data).unwrap(),
         ).acting(owner),
         EventDraft::new(
-            EventKind::StandingWorkFired,
+            EventKind::AutomationFired,
             Author::Bot(bot),
             json!({"work":work,"scheduled_at":scheduled,"outcome":{"kind":"started","run":run}}),
         ).acting(owner),
@@ -341,7 +341,7 @@ async fn open_sqlite(path: &Path) -> SqliteConnection {
     .unwrap()
 }
 
-async fn seed_standing_work(seed: &Seed) -> Timestamp {
+async fn seed_automation(seed: &Seed) -> Timestamp {
     let home = Home::open(&seed.root).unwrap();
     let store = Store::open_with_space(&home, Some(&seed.space.to_string()))
         .await
@@ -351,15 +351,15 @@ async fn seed_standing_work(seed: &Seed) -> Timestamp {
     let chat = Id::new();
     let work = Id::new();
     let due = Timestamp::from_microseconds(4_102_444_800_000_000).unwrap();
-    let work_data = StandingWorkAdded {
+    let work_data = AutomationAdded {
         work,
         bot,
         conversation: chat,
         creator: seed.account,
         name: "future".to_owned(),
-        trigger: StandingTrigger::Schedule(StandingSchedule {
+        trigger: AutomationTrigger::Schedule(AutomationSchedule {
             at: Some(due),
-            ..StandingSchedule::default()
+            ..AutomationSchedule::default()
         }),
         prompt: "do the work".to_owned(),
         time_zone: "UTC".to_owned(),
@@ -367,7 +367,7 @@ async fn seed_standing_work(seed: &Seed) -> Timestamp {
     store
         .append(neha_space::AppendRequest::new(
             Id::new(),
-            "migration:standing-work",
+            "migration:automation",
             vec![
                 EventDraft::new(
                     EventKind::ComputerCreated,
@@ -396,7 +396,7 @@ async fn seed_standing_work(seed: &Seed) -> Timestamp {
                     json!({"chat": chat, "owner": seed.account, "bot": bot}),
                 ),
                 EventDraft::new(
-                    EventKind::StandingWorkAdded,
+                    EventKind::AutomationAdded,
                     Author::Bot(bot),
                     serde_json::to_value(&work_data).unwrap(),
                 )
@@ -409,7 +409,7 @@ async fn seed_standing_work(seed: &Seed) -> Timestamp {
     due
 }
 
-async fn seed_overdue_standing_run(seed: &Seed, scheduled_at: Timestamp) {
+async fn seed_overdue_automation_run(seed: &Seed, scheduled_at: Timestamp) {
     let home = Home::open(&seed.root).unwrap();
     let store = Store::open_with_space(&home, Some(&seed.space.to_string()))
         .await
@@ -419,29 +419,29 @@ async fn seed_overdue_standing_run(seed: &Seed, scheduled_at: Timestamp) {
     let chat = Id::new();
     let work = Id::new();
     let run = Id::new();
-    let work_data = StandingWorkAdded {
+    let work_data = AutomationAdded {
         work,
         bot,
         conversation: chat,
         creator: seed.account,
         name: "overdue".to_owned(),
-        trigger: StandingTrigger::Schedule(StandingSchedule {
+        trigger: AutomationTrigger::Schedule(AutomationSchedule {
             at: Some(scheduled_at),
-            ..StandingSchedule::default()
+            ..AutomationSchedule::default()
         }),
         prompt: "do the work".to_owned(),
         time_zone: "UTC".to_owned(),
     };
-    let firing = StandingWorkFired {
+    let firing = AutomationFired {
         work,
         scheduled_at,
         manual: false,
-        outcome: StandingOutcome::Started { run, check: None },
+        outcome: AutomationOutcome::Started { run, check: None },
     };
     store
         .append(neha_space::AppendRequest::new(
             Id::new(),
-            "migration:overdue-standing-work",
+            "migration:overdue-automation",
             vec![
                 EventDraft::new(
                     EventKind::ComputerCreated,
@@ -470,7 +470,7 @@ async fn seed_overdue_standing_run(seed: &Seed, scheduled_at: Timestamp) {
                     json!({"chat": chat, "owner": seed.account, "bot": bot}),
                 ),
                 EventDraft::new(
-                    EventKind::StandingWorkAdded,
+                    EventKind::AutomationAdded,
                     Author::Bot(bot),
                     serde_json::to_value(&work_data).unwrap(),
                 )
@@ -485,15 +485,15 @@ async fn seed_overdue_standing_run(seed: &Seed, scheduled_at: Timestamp) {
                         "command": Id::new(),
                         "message": Id::new(),
                         "settles_command": false,
-                        "origin": "standing_work",
-                        "standing_work": work,
+                        "origin": "automation",
+                        "automation": work,
                         "quiet": true,
-                        "standing_scheduled_at": scheduled_at
+                        "automation_scheduled_at": scheduled_at
                     }),
                 )
                 .acting(seed.account),
                 EventDraft::new(
-                    EventKind::StandingWorkFired,
+                    EventKind::AutomationFired,
                     Author::Bot(bot),
                     serde_json::to_value(&firing).unwrap(),
                 )
@@ -1770,14 +1770,14 @@ async fn a_migrated_space_restarts_with_its_identity_and_auxiliary_data() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn standing_work_rebuilds_the_next_wakeup() {
+async fn automation_rebuilds_the_next_wakeup() {
     let Some(target) = PgTarget::new().await else {
         eprintln!("skipping migrate-db: NEHA_TEST_DATABASE_URL is not set");
         return;
     };
     let directory = tempfile::tempdir().unwrap();
     let seed = seed_space(&directory.path().join("home"), Id::new()).await;
-    let due = seed_standing_work(&seed).await;
+    let due = seed_automation(&seed).await;
     let migrated = migrate(&target, &seed.root, false, false, &[]);
     assert_success(&migrated);
     assert!(stdout(&migrated).contains("space_next_wakeups: 0 -> 1"));
@@ -1793,7 +1793,7 @@ async fn standing_work_rebuilds_the_next_wakeup() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_overdue_queued_standing_run_is_due_after_migration() {
+async fn an_overdue_queued_automation_run_is_due_after_migration() {
     let Some(target) = PgTarget::new().await else {
         eprintln!("skipping migrate-db: NEHA_TEST_DATABASE_URL is not set");
         return;
@@ -1805,7 +1805,7 @@ async fn an_overdue_queued_standing_run_is_due_after_migration() {
         .await
         .unwrap();
     let scheduled_at = Timestamp::from_microseconds(pg_now - 25 * 60 * 60 * 1_000_000).unwrap();
-    seed_overdue_standing_run(&seed, scheduled_at).await;
+    seed_overdue_automation_run(&seed, scheduled_at).await;
     let migrated = migrate(&target, &seed.root, false, false, &[]);
     assert_success(&migrated);
     assert!(stdout(&migrated).contains("space_next_wakeups: 0 -> 1"));

@@ -124,12 +124,12 @@ async fn completion(
         .split_once("CHAOS_RUN:")
         .map(|(_, marker)| marker.split_whitespace().next().unwrap_or_default())
         .filter(|marker| !marker.is_empty());
-    // Queue gives every chaos round its own Run. Standing Work may still read
+    // Queue gives every chaos round its own Run. Automation may still read
     // queued chaos Messages from history, but they are not its commands.
     let marker = marker.filter(|_| {
         !messages
             .iter()
-            .any(|message| text_of(&message["content"]).contains("Standing Work instruction:"))
+            .any(|message| text_of(&message["content"]).contains("Automation instruction:"))
     });
     if let Some(marker) = marker {
         requests
@@ -200,7 +200,7 @@ async fn completion(
             "model": "smoke-model",
             "choices": [{
                 "index": 0,
-                "delta": {"role": "assistant", "content": "standing work complete"},
+                "delta": {"role": "assistant", "content": "automation complete"},
                 "finish_reason": null
             }]
         })]
@@ -356,11 +356,11 @@ mod tests {
     use std::time::Duration;
 
     #[tokio::test]
-    async fn standing_work_ignores_a_stale_chaos_marker_and_hold() {
+    async fn automation_ignores_a_stale_chaos_marker_and_hold() {
         let messages = json!([
             {
                 "role": "system",
-                "content": "Standing Work instruction:\nstanding work"
+                "content": "Automation instruction:\nautomation"
             },
             {"role": "user", "content": "CHAOS_RUN:r3"},
             {
@@ -385,12 +385,12 @@ mod tests {
             ),
         )
         .await
-        .expect("Standing Work must not wait for the chaos hold");
+        .expect("Automation must not wait for the chaos hold");
         let body = axum::body::to_bytes(response.into_body(), 1024 * 1024)
             .await
             .unwrap();
         let body = String::from_utf8(body.to_vec()).unwrap();
-        assert!(body.contains("standing work complete"));
+        assert!(body.contains("automation complete"));
         assert!(!body.contains("tool_calls"));
         assert!(!body.contains("r3-step1"));
         assert!(requests.lock().unwrap().is_empty());
@@ -398,7 +398,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn standing_work_ignores_an_unseen_queued_chaos_marker() {
+    async fn automation_ignores_an_unseen_queued_chaos_marker() {
         let model = ModelServer::start().await.unwrap();
         model.hold_after_step(1);
         let client = reqwest::Client::new();
@@ -423,7 +423,7 @@ mod tests {
                 "messages": [
                     {
                         "role": "system",
-                        "content": "Standing Work instruction:\nstanding work"
+                        "content": "Automation instruction:\nautomation"
                     },
                         {"role": "user", "content": "CHAOS_RUN:r4"}
                     ]
@@ -431,10 +431,10 @@ mod tests {
                 .send(),
         )
         .await
-        .expect("Standing Work must not execute a queued chaos command")
+        .expect("Automation must not execute a queued chaos command")
         .unwrap();
         let body = response.text().await.unwrap();
-        assert!(body.contains("standing work complete"));
+        assert!(body.contains("automation complete"));
         assert!(!body.contains("tool_calls"));
         assert!(!body.contains("r4-step1"));
     }

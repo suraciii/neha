@@ -125,7 +125,7 @@ export default function SettingsPage(props: SettingsPageProps) {
     onSetRole: settings.setUserRole,
     onTransfer: settings.transferSpace,
     onWelcomeBot: settings.setWelcomeBot,
-    onStandingWorkPaused: settings.setStandingWorkPaused,
+    onAutomationPaused: settings.setAutomationPaused,
     onAuthenticatorStart: settings.startAuthenticator,
     onAuthenticatorConfirm: settings.confirmAuthenticator,
     onAuthenticatorRemove: settings.removeAuthenticator,
@@ -190,8 +190,8 @@ export default function SettingsPage(props: SettingsPageProps) {
           get welcomeBot() {
             return props.state.welcomeBot;
           },
-          get standingWorkPaused() {
-            return props.state.standingWorkPaused;
+          get automationPaused() {
+            return props.state.automationPaused;
           },
           get spaceSettingsLoaded() {
             return props.state.spaceSettingsLoaded;

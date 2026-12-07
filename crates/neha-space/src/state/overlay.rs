@@ -1720,7 +1720,7 @@ impl IdOf<super::access::Files> for FileView {
     }
 }
 
-impl IdOf<super::access::StandingAdmissions> for (Id, Timestamp) {
+impl IdOf<super::access::AutomationAdmissions> for (Id, Timestamp) {
     fn id(&self) -> Id {
         self.0
     }

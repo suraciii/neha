@@ -1,4 +1,4 @@
-// The Bot details panel's Standing work tab: readable schedules, direct
+// The Bot details panel's Automation tab: readable schedules, direct
 // controls, recent Firings, and the live record updates that keep it current.
 
 import { fireEvent, waitFor } from "@solidjs/testing-library";
@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { Chat } from "@/shared/api";
 import { ProtocolError } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
-import { space, standingFireOf, standingWorkOf } from "@/test/fakeSpace";
+import { automationFireOf, automationOf, space } from "@/test/fakeSpace";
 import {
   drain,
   element,
@@ -27,7 +27,7 @@ vi.mock("@/shared/api", async (importOriginal) => ({
 }));
 
 function row(view: View, work = "sw1"): HTMLElement {
-  return element(view, `[data-standing-work="${work}"]`);
+  return element(view, `[data-automation="${work}"]`);
 }
 
 function action(view: View, text: string, work = "sw1"): HTMLButtonElement {
@@ -58,7 +58,7 @@ function menuAction(view: View, text: string, work = "sw1"): HTMLButtonElement {
   return found;
 }
 
-function addedData(work: ReturnType<typeof standingWorkOf>) {
+function addedData(work: ReturnType<typeof automationOf>) {
   return {
     work: work.work,
     bot: work.bot,
@@ -71,20 +71,20 @@ function addedData(work: ReturnType<typeof standingWorkOf>) {
   };
 }
 
-async function openStanding(view: View): Promise<void> {
+async function openAutomation(view: View): Promise<void> {
   await openBotPanel(view);
-  await openBotTab(view, "standing");
-  await waitFor(() => expect(element(view, ".standing-work")).toBeTruthy());
+  await openBotTab(view, "automation");
+  await waitFor(() => expect(element(view, ".automation")).toBeTruthy());
   await drain();
 }
 
-describe("Standing work", () => {
+describe("Automation", () => {
   useView();
 
   it("shows each schedule, state, creator, and Watcher semantics", async () => {
-    space.standingWork = [
-      standingWorkOf(),
-      standingWorkOf({
+    space.automation = [
+      automationOf(),
+      automationOf({
         work: "sw2",
         name: "Weekdays",
         paused: true,
@@ -93,7 +93,7 @@ describe("Standing work", () => {
           weekly: { weekdays: ["mon", "wed", "fri"], time: "08:30" },
         },
       }),
-      standingWorkOf({
+      automationOf({
         work: "sw3",
         name: "One-off",
         done: true,
@@ -101,8 +101,8 @@ describe("Standing work", () => {
         trigger: { kind: "schedule", at: "2026-01-05T14:30:00.000Z" },
         time_zone: "America/New_York",
       }),
-      standingWorkOf({ work: "sw4", name: "Retrying", failures: 3 }),
-      standingWorkOf({
+      automationOf({ work: "sw4", name: "Retrying", failures: 3 }),
+      automationOf({
         work: "sw5",
         name: "Watcher",
         creator: "u2",
@@ -110,7 +110,7 @@ describe("Standing work", () => {
       }),
     ];
     const view = await openChat();
-    await openStanding(view);
+    await openAutomation(view);
 
     expect(row(view).textContent).toContain("Every day at 09:00");
     expect(row(view).textContent).toContain("Active");
@@ -132,102 +132,100 @@ describe("Standing work", () => {
   });
 
   it("sends Pause, Resume, Run now, History, and confirmed Delete commands", async () => {
-    space.standingWork = [standingWorkOf()];
+    space.automation = [automationOf()];
     const view = await openChat();
-    await openStanding(view);
+    await openAutomation(view);
 
     flush(() => fireEvent.click(action(view, "Pause")));
     await waitFor(() => expect(row(view).textContent).toContain("Paused"));
-    expect(space.standingUpdates).toEqual([{ work: "sw1", paused: true }]);
+    expect(space.automationUpdates).toEqual([{ work: "sw1", paused: true }]);
     await waitFor(() => expect(action(view, "Resume").disabled).toBe(false));
 
     flush(() => fireEvent.click(action(view, "Resume")));
     await waitFor(() => expect(row(view).textContent).toContain("Active"));
-    expect(space.standingUpdates[1]).toEqual({ work: "sw1", paused: false });
+    expect(space.automationUpdates[1]).toEqual({ work: "sw1", paused: false });
     await waitFor(() => expect(action(view, "Run now").disabled).toBe(false));
 
     flush(() => fireEvent.click(action(view, "Run now")));
-    await waitFor(() => expect(space.standingRuns).toEqual(["sw1"]));
+    await waitFor(() => expect(space.automationRuns).toEqual(["sw1"]));
     await waitFor(() => expect(action(view, "Run now").disabled).toBe(false));
 
-    expect(space.standingHistoryReads).toContainEqual({ work: "sw1", limit: 20 });
+    expect(space.automationHistoryReads).toContainEqual({ work: "sw1", limit: 20 });
     flush(() => fireEvent.click(menuAction(view, "History")));
-    await waitFor(() => expect(element(view, "[data-standing-history='sw1']")).toBeTruthy());
+    await waitFor(() => expect(element(view, "[data-automation-history='sw1']")).toBeTruthy());
 
     flush(() => fireEvent.click(menuAction(view, "Delete")));
-    expect(space.standingRemoves).toEqual([]);
+    expect(space.automationRemoves).toEqual([]);
     expect(row(view).textContent).toContain("Delete Weekly report? This cannot be undone.");
     flush(() => fireEvent.click(action(view, "Confirm delete")));
-    await waitFor(() => expect(space.standingRemoves).toEqual(["sw1"]));
-    await waitFor(() =>
-      expect(view.container.querySelector("[data-standing-work='sw1']")).toBeNull(),
-    );
+    await waitFor(() => expect(space.automationRemoves).toEqual(["sw1"]));
+    await waitFor(() => expect(view.container.querySelector("[data-automation='sw1']")).toBeNull());
   });
 
   it("keeps another Bot's rows, error, and busy state when a held delete fails", async () => {
     space.chats = [space.chat, space.otherChat];
-    space.standingWork = [
-      standingWorkOf(),
-      standingWorkOf({ work: "sw2", bot: "b2", conversation: "h2", name: "Quill's report" }),
+    space.automation = [
+      automationOf(),
+      automationOf({ work: "sw2", bot: "b2", conversation: "h2", name: "Quill's report" }),
     ];
     const view = await openChat();
-    await openStanding(view);
-    const releaseDelete = space.holdCommand("standing_work_remove");
-    const releasePause = space.holdCommand("standing_work_update");
+    await openAutomation(view);
+    const releaseDelete = space.holdCommand("automation_remove");
+    const releasePause = space.holdCommand("automation_update");
     try {
       flush(() => fireEvent.click(menuAction(view, "Delete")));
       flush(() => fireEvent.click(action(view, "Confirm delete")));
       await waitFor(() =>
-        expect(view.container.querySelector("[data-standing-work='sw1']")).toBeNull(),
+        expect(view.container.querySelector("[data-automation='sw1']")).toBeNull(),
       );
 
       // The User moves to another Bot's tab before the first write answers.
       flush(() => fireEvent.click(rosterRow(view, "Quill")));
       await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Quill"));
-      await openStanding(view);
+      await openAutomation(view);
       expect(row(view, "sw2").textContent).toContain("Quill's report");
       flush(() => fireEvent.click(action(view, "Pause", "sw2")));
       await waitFor(() => expect(row(view, "sw2").textContent).toContain("Paused"));
 
-      space.refuse.standing_work_remove = new ProtocolError("internal", "delete failed");
+      space.refuse.automation_remove = new ProtocolError("internal", "delete failed");
       releaseDelete();
       await drain();
-      expect(view.container.querySelector("[data-standing-work='sw1']")).toBeNull();
+      expect(view.container.querySelector("[data-automation='sw1']")).toBeNull();
       expect(row(view, "sw2").textContent).toContain("Quill's report");
       expect(row(view, "sw2").textContent).toContain("Paused");
       expect(action(view, "Resume", "sw2").disabled).toBe(true);
-      expect(element(view, ".standing-work").querySelector(".banner--error")).toBeNull();
+      expect(element(view, ".automation").querySelector(".banner--error")).toBeNull();
 
       releasePause();
-      await waitFor(() => expect(space.standingUpdates).toEqual([{ work: "sw2", paused: true }]));
+      await waitFor(() => expect(space.automationUpdates).toEqual([{ work: "sw2", paused: true }]));
       await waitFor(() => expect(action(view, "Resume", "sw2").disabled).toBe(false));
       expect(row(view, "sw2").textContent).toContain("Paused");
     } finally {
       releaseDelete();
       releasePause();
-      delete space.refuse.standing_work_remove;
+      delete space.refuse.automation_remove;
     }
   });
 
   it("replaces only the updated row when another row changed during the write", async () => {
-    space.standingWork = [standingWorkOf(), standingWorkOf({ work: "sw2", name: "Other work" })];
+    space.automation = [automationOf(), automationOf({ work: "sw2", name: "Other work" })];
     const view = await openChat();
-    await openStanding(view);
-    const release = space.holdCommand("standing_work_update");
+    await openAutomation(view);
+    const release = space.holdCommand("automation_update");
     try {
       flush(() => fireEvent.click(action(view, "Pause")));
       await waitFor(() => expect(row(view).textContent).toContain("Paused"));
 
-      space.standingWork = [
-        standingWorkOf(),
-        standingWorkOf({ work: "sw2", name: "Changed while saving" }),
+      space.automation = [
+        automationOf(),
+        automationOf({ work: "sw2", name: "Changed while saving" }),
       ];
-      record("neha.standing_work.updated", { work: "sw2", name: "Changed while saving" });
+      record("neha.automation.updated", { work: "sw2", name: "Changed while saving" });
       await waitFor(() => expect(row(view, "sw2").textContent).toContain("Changed while saving"));
 
       release();
-      await waitFor(() => expect(space.standingUpdates).toEqual([{ work: "sw1", paused: true }]));
-      expect(view.container.querySelectorAll("[data-standing-work]")).toHaveLength(2);
+      await waitFor(() => expect(space.automationUpdates).toEqual([{ work: "sw1", paused: true }]));
+      expect(view.container.querySelectorAll("[data-automation]")).toHaveLength(2);
       expect(row(view, "sw2").textContent).toContain("Changed while saving");
     } finally {
       release();
@@ -245,9 +243,9 @@ describe("Standing work", () => {
     space.sharedBot.access = { kind: "named", users: ["u1"] };
     space.extraBots = [space.sharedBot];
     space.chats = [space.chat, { id: "h4", owner: "u1", bot: "b4" } as unknown as Chat];
-    space.standingWork = [standingWorkOf({ bot: "b4", conversation: "h4", creator: "u2" })];
-    space.standingHistory.sw1 = [
-      standingFireOf({
+    space.automation = [automationOf({ bot: "b4", conversation: "h4", creator: "u2" })];
+    space.automationHistory.sw1 = [
+      automationFireOf({
         outcome: { kind: "started", run: "sr1" },
         run_status: undefined,
         run_error: undefined,
@@ -256,13 +254,13 @@ describe("Standing work", () => {
     const view = await openChat();
     flush(() => fireEvent.click(rosterRow(view, "Aria")));
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Aria"));
-    await openStanding(view);
+    await openAutomation(view);
 
     expect(menuAction(view, "History").disabled).toBe(false);
     expect(action(view, "Pause").disabled).toBe(true);
     flush(() => fireEvent.click(menuAction(view, "History")));
-    await waitFor(() => expect(element(view, "[data-standing-history='sw1']")).toBeTruthy());
-    const history = element(view, "[data-standing-history='sw1']");
+    await waitFor(() => expect(element(view, "[data-automation-history='sw1']")).toBeTruthy());
+    const history = element(view, "[data-automation-history='sw1']");
     expect(history.textContent).toContain("Started");
     expect(history.textContent).not.toContain("Run succeeded");
     expect(history.textContent).not.toContain("Run failed");
@@ -278,11 +276,11 @@ describe("Standing work", () => {
     space.sharedBot.access = { kind: "named", users: ["u1"] };
     space.extraBots = [space.sharedBot];
     space.chats = [space.chat, { id: "h4", owner: "u1", bot: "b4" } as unknown as Chat];
-    space.standingWork = [standingWorkOf({ bot: "b4", conversation: "h4", creator: "u2" })];
+    space.automation = [automationOf({ bot: "b4", conversation: "h4", creator: "u2" })];
     const view = await openChat();
     flush(() => fireEvent.click(rosterRow(view, "Aria")));
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Aria"));
-    await openStanding(view);
+    await openAutomation(view);
 
     const trigger = requiredMenuTrigger(view);
     flush(() => fireEvent.click(trigger));
@@ -294,56 +292,56 @@ describe("Standing work", () => {
   });
 
   it("keeps a history read failure inside the history view", async () => {
-    space.standingWork = [standingWorkOf()];
-    space.refuse.standing_work_history = new ProtocolError("internal", "history failed");
+    space.automation = [automationOf()];
+    space.refuse.automation_history = new ProtocolError("internal", "history failed");
     const view = await openChat();
-    await openStanding(view);
+    await openAutomation(view);
 
     await waitFor(() => expect(row(view).textContent).toContain("Recent result unavailable"));
     expect(row(view).textContent).not.toContain("The Space cannot complete this request.");
-    expect(element(view, ".standing-work").querySelector(".banner--error")).toBeNull();
+    expect(element(view, ".automation").querySelector(".banner--error")).toBeNull();
     flush(() => fireEvent.click(menuAction(view, "History")));
     await waitFor(() =>
-      expect(element(view, "[data-standing-history='sw1']").textContent).toContain(
+      expect(element(view, "[data-automation-history='sw1']").textContent).toContain(
         "The Space cannot complete this request.",
       ),
     );
   });
 
   it("renders all three outcomes, four skip reasons, and failed or cancelled runs", async () => {
-    space.standingWork = [standingWorkOf()];
-    space.standingHistory.sw1 = [
-      standingFireOf({
+    space.automation = [automationOf()];
+    space.automationHistory.sw1 = [
+      automationFireOf({
         outcome: { kind: "started", run: "sr1", check: "check1" },
         run_status: "failed",
         run_error: "the Model was unavailable",
       }),
-      standingFireOf({
+      automationFireOf({
         scheduled_at: "2026-01-08T08:00:00.000Z",
         outcome: { kind: "checked", run: "check2" },
         run_status: "succeeded",
       }),
-      standingFireOf({
+      automationFireOf({
         scheduled_at: "2026-01-08T07:00:00.000Z",
         outcome: { kind: "skipped", reason: "active" },
         run_status: null,
       }),
-      standingFireOf({
+      automationFireOf({
         scheduled_at: "2026-01-08T06:00:00.000Z",
         outcome: { kind: "skipped", reason: "paused" },
         run_status: null,
       }),
-      standingFireOf({
+      automationFireOf({
         scheduled_at: "2026-01-08T05:00:00.000Z",
         outcome: { kind: "skipped", reason: "stale" },
         run_status: null,
       }),
-      standingFireOf({
+      automationFireOf({
         scheduled_at: "2026-01-08T04:00:00.000Z",
         outcome: { kind: "skipped", reason: "throttled" },
         run_status: null,
       }),
-      standingFireOf({
+      automationFireOf({
         scheduled_at: "2026-01-08T03:00:00.000Z",
         outcome: { kind: "started", run: "sr2" },
         run_status: "cancelled",
@@ -351,15 +349,15 @@ describe("Standing work", () => {
       }),
     ];
     const view = await openChat();
-    await openStanding(view);
+    await openAutomation(view);
     flush(() => fireEvent.click(menuAction(view, "History")));
-    await waitFor(() => expect(element(view, "[data-standing-history='sw1']")).toBeTruthy());
+    await waitFor(() => expect(element(view, "[data-automation-history='sw1']")).toBeTruthy());
 
-    const history = element(view, "[data-standing-history='sw1']");
+    const history = element(view, "[data-automation-history='sw1']");
     expect(history.textContent).toContain("Started after the check found a change");
     expect(history.textContent).toContain("Checked; no change");
     expect(history.textContent).toContain("previous run is still active");
-    expect(history.textContent).toContain("Standing Work is paused");
+    expect(history.textContent).toContain("this Automation is paused");
     expect(history.textContent).toContain("more than 24 hours ago");
     expect(history.textContent).toContain("Space's run limit was reached");
     expect(history.textContent).toContain("Run failed");
@@ -371,59 +369,59 @@ describe("Standing work", () => {
 
   it("shows the empty state in English and Chinese", async () => {
     const view = await openChat();
-    await openStanding(view);
-    expect(element(view, ".standing-work").textContent).toContain(
+    await openAutomation(view);
+    expect(element(view, ".automation").textContent).toContain(
       "Generate a report every Friday afternoon",
     );
-    expect(element(view, ".standing-work").textContent).toContain(
+    expect(element(view, ".automation").textContent).toContain(
       "Watch this command and tell me when it changes",
     );
 
     flush(() => setLocale("zh-CN"));
-    expect(element(view, "[data-bot-tab='standing']").textContent).toBe("自动任务");
-    expect(element(view, ".standing-work").textContent).toContain("每周五下午生成报告");
-    expect(element(view, ".standing-work").textContent).toContain("盯着这条命令，变了告诉我");
+    expect(element(view, "[data-bot-tab='automation']").textContent).toBe("自动化");
+    expect(element(view, ".automation").textContent).toContain("每周五下午生成报告");
+    expect(element(view, ".automation").textContent).toContain("盯着这条命令，变了告诉我");
   });
 
   it("shows the Space-wide pause notice and follows SpaceUpdated", async () => {
-    space.standingWork = [standingWorkOf()];
-    space.standingWorkPaused = true;
+    space.automation = [automationOf()];
+    space.automationPaused = true;
     const view = await openChat();
-    await openStanding(view);
-    expect(element(view, ".standing-work").textContent).toContain(
-      "An admin has paused all Standing Work in this Space.",
+    await openAutomation(view);
+    expect(element(view, ".automation").textContent).toContain(
+      "An admin has paused all Automations in this Space.",
     );
 
-    space.standingWorkPaused = false;
+    space.automationPaused = false;
     record("neha.space.updated", { welcome_bot: true, standing_work_paused: false });
     await waitFor(() =>
-      expect(element(view, ".standing-work").textContent).not.toContain(
-        "An admin has paused all Standing Work in this Space.",
+      expect(element(view, ".automation").textContent).not.toContain(
+        "An admin has paused all Automations in this Space.",
       ),
     );
   });
 
-  it("hides the tab and sends no Standing Work command for an older Space", async () => {
-    space.standingWorkSupported = false;
+  it("hides the tab and sends no Automation command for an older Space", async () => {
+    space.automationSupported = false;
     const view = await openChat();
     await openBotPanel(view);
 
-    expect(view.container.querySelector("[data-bot-tab='standing']")).toBeNull();
-    expect(view.container.querySelector("#bot-tabpanel-standing")).toBeNull();
-    expect(space.asked).not.toContain("standing_work_list");
+    expect(view.container.querySelector("[data-bot-tab='automation']")).toBeNull();
+    expect(view.container.querySelector("#bot-tabpanel-automation")).toBeNull();
+    expect(space.asked).not.toContain("automation_list");
   });
 
-  it("updates the row and next_due when a Standing Work event arrives", async () => {
-    space.standingWork = [standingWorkOf()];
+  it("updates the row and next_due when an Automation event arrives", async () => {
+    space.automation = [automationOf()];
     const view = await openChat();
-    await openStanding(view);
+    await openAutomation(view);
     expect(row(view).textContent).toContain("Jan 9");
 
-    space.standingWork = [
-      standingWorkOf({ next_due: "2026-01-10T10:00:00.000Z", name: "Daily summary" }),
+    space.automation = [
+      automationOf({ next_due: "2026-01-10T10:00:00.000Z", name: "Daily summary" }),
     ];
-    record("neha.standing_work.updated", { work: "sw1", name: "Daily summary" });
-    record("neha.standing_work.fired", {
+    record("neha.automation.updated", { work: "sw1", name: "Daily summary" });
+    record("neha.automation.fired", {
       work: "sw1",
       scheduled_at: "2026-01-09T09:00:00.000Z",
       outcome: { kind: "started", run: "sr2" },
@@ -434,50 +432,52 @@ describe("Standing work", () => {
   });
 
   it("accepts added events only for the Bot whose panel is open", async () => {
-    space.standingWork = [];
+    space.automation = [];
     const view = await openChat();
-    await openStanding(view);
+    await openAutomation(view);
 
-    const mine = standingWorkOf({ work: "sw1", bot: "b1", name: "Scout's work" });
-    space.standingWork = [mine];
-    record("neha.standing_work.added", addedData(mine));
+    const mine = automationOf({ work: "sw1", bot: "b1", name: "Scout's work" });
+    space.automation = [mine];
+    record("neha.automation.added", addedData(mine));
     await waitFor(() => expect(row(view, "sw1").textContent).toContain("Scout's work"));
 
-    const other = standingWorkOf({ work: "sw2", bot: "b2", name: "Quill's work" });
-    space.standingWork = [mine, other];
-    record("neha.standing_work.added", addedData(other));
+    const other = automationOf({ work: "sw2", bot: "b2", name: "Quill's work" });
+    space.automation = [mine, other];
+    record("neha.automation.added", addedData(other));
     await drain();
 
-    expect(view.container.querySelectorAll("[data-standing-work]")).toHaveLength(1);
-    expect(view.container.querySelector("[data-standing-work='sw2']")).toBeNull();
+    expect(view.container.querySelectorAll("[data-automation]")).toHaveLength(1);
+    expect(view.container.querySelector("[data-automation='sw2']")).toBeNull();
   });
 
   it("refreshes an open history when its Run finishes", async () => {
-    space.standingWork = [standingWorkOf()];
-    space.standingHistory.sw1 = [
-      standingFireOf({
+    space.automation = [automationOf()];
+    space.automationHistory.sw1 = [
+      automationFireOf({
         outcome: { kind: "started", run: "sr1" },
         run_status: "running",
       }),
     ];
     const view = await openChat();
-    await openStanding(view);
+    await openAutomation(view);
     flush(() => fireEvent.click(menuAction(view, "History")));
     await waitFor(() =>
-      expect(element(view, "[data-standing-history='sw1']").textContent).toContain(
+      expect(element(view, "[data-automation-history='sw1']").textContent).toContain(
         "Run in progress",
       ),
     );
 
-    space.standingHistory.sw1 = [
-      standingFireOf({
+    space.automationHistory.sw1 = [
+      automationFireOf({
         outcome: { kind: "started", run: "sr1" },
         run_status: "succeeded",
       }),
     ];
     record("neha.run.finished", { run: "sr1", status: "succeeded" });
     await waitFor(() =>
-      expect(element(view, "[data-standing-history='sw1']").textContent).toContain("Run succeeded"),
+      expect(element(view, "[data-automation-history='sw1']").textContent).toContain(
+        "Run succeeded",
+      ),
     );
   });
 
@@ -554,9 +554,9 @@ describe("Standing work", () => {
   });
 
   it("opens Edit in the Bot's Chat with a named draft and composer focus", async () => {
-    space.standingWork = [standingWorkOf()];
+    space.automation = [automationOf()];
     const view = await openChat();
-    await openStanding(view);
+    await openAutomation(view);
 
     flush(() => fireEvent.click(menuAction(view, "Edit time")));
     await waitFor(() => expect(view.container.querySelector(".bot-panel")).toBeNull());
@@ -567,7 +567,7 @@ describe("Standing work", () => {
     );
     await waitFor(() => expect(document.activeElement).toBe(element(view, ".composer__input")));
 
-    await openStanding(view);
+    await openAutomation(view);
     flush(() => fireEvent.click(menuAction(view, "Edit prompt")));
     await waitFor(() =>
       expect(element<HTMLTextAreaElement>(view, ".composer__input").value).toBe(
@@ -576,19 +576,19 @@ describe("Standing work", () => {
     );
   });
 
-  it("rolls a refused change back and explains who may change Standing Work", async () => {
-    space.standingWork = [standingWorkOf()];
-    space.refuse.standing_work_update = new ProtocolError(
+  it("rolls a refused change back and explains who may change Automation", async () => {
+    space.automation = [automationOf()];
+    space.refuse.automation_update = new ProtocolError(
       "forbidden",
-      "only the creator or owner may change this Standing Work",
+      "only the creator or owner may change this Automation",
     );
     const view = await openChat();
-    await openStanding(view);
+    await openAutomation(view);
 
     flush(() => fireEvent.click(action(view, "Pause")));
     await waitFor(() =>
-      expect(element(view, ".standing-work").textContent).toContain(
-        "Only the creator or the Bot's owner can change this Standing Work.",
+      expect(element(view, ".automation").textContent).toContain(
+        "Only the creator or the Bot's owner can change this Automation.",
       ),
     );
     expect(row(view).textContent).toContain("Active");

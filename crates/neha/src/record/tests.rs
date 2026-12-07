@@ -172,7 +172,7 @@ fn wire_names_keep_their_bytes() {
         (EventKind::MessageAdded, "neha.message.added"),
         (EventKind::RunFinished, "neha.run.finished"),
         (EventKind::ApprovalRequested, "neha.approval.requested"),
-        (EventKind::StandingWorkStopped, "neha.standing_work.stopped"),
+        (EventKind::AutomationStopped, "neha.automation.stopped"),
         (EventKind::NotificationMuted, "neha.notification.muted"),
         (EventKind::UserPrimaryBotSet, "neha.user.primary_bot_set"),
     ] {
@@ -470,14 +470,14 @@ fn a_run_queued_round_trips() {
         settles_command: true,
         allow_silent: false,
         origin: crate::record::RunOrigin::User,
-        standing_work: None,
+        automation: None,
         quiet: false,
-        standing_command: None,
-        standing_interval: None,
-        standing_generation: None,
-        standing_scheduled_at: None,
-        standing_manual: false,
-        standing_instruction: None,
+        automation_command: None,
+        automation_interval: None,
+        automation_generation: None,
+        automation_scheduled_at: None,
+        automation_manual: false,
+        automation_instruction: None,
         session_time_zone: None,
         subagent: None,
         subagent_title: None,
@@ -604,6 +604,37 @@ fn an_old_message_with_nul_remains_decodable() {
         panic!("the old Message still decodes");
     };
     assert_eq!(message.text, "before\0after");
+}
+
+#[test]
+fn a_record_written_before_the_automation_name_still_replays() {
+    // The kind and the Run payload keep the name the record was written with,
+    // so replay maps them to the Automation vocabulary instead of failing.
+    assert_eq!(
+        "neha.standing_work.fired".parse::<EventKind>().unwrap(),
+        EventKind::AutomationFired
+    );
+    let queued: RunQueued = serde_json::from_value(serde_json::json!({
+        "run": Id::new(),
+        "chat": Id::new(),
+        "bot": Id::new(),
+        "command": Id::new(),
+        "message": Id::new(),
+        "origin": "standing_work",
+        "standing_work": Id::new(),
+        "standing_manual": true,
+    }))
+    .unwrap();
+    assert_eq!(queued.origin, crate::record::RunOrigin::Automation);
+    assert!(queued.automation.is_some());
+    assert!(queued.automation_manual);
+
+    let updated: super::SpaceUpdated = serde_json::from_value(serde_json::json!({
+        "welcome_bot": false,
+        "standing_work_paused": true,
+    }))
+    .unwrap();
+    assert!(updated.automation_paused);
 }
 
 #[test]

@@ -111,14 +111,14 @@ fn state() -> (State, Id, Id, Id, Id) {
             command: Id::new(),
             settles_command: true,
             origin: neha::record::RunOrigin::User,
-            standing_work: None,
+            automation: None,
             quiet: false,
-            standing_command: None,
-            standing_interval: None,
-            standing_generation: None,
-            standing_scheduled_at: None,
-            standing_manual: false,
-            standing_instruction: None,
+            automation_command: None,
+            automation_interval: None,
+            automation_generation: None,
+            automation_scheduled_at: None,
+            automation_manual: false,
+            automation_instruction: None,
             session_time_zone: None,
             budget_deadline: None,
             message: Id::new(),
@@ -727,20 +727,20 @@ async fn a_new_subscription_keeps_another_accounts_live_device() {
 }
 
 #[tokio::test]
-async fn a_standing_work_result_is_addressed_only_to_its_creator() {
+async fn a_automation_result_is_addressed_only_to_its_creator() {
     let (mut state, user, bot, chat, run) = state();
     let work = Id::new();
-    state.runs.get_mut(&run).unwrap().origin = neha::record::RunOrigin::StandingWork;
-    state.runs.get_mut(&run).unwrap().standing_work = Some(work);
-    state.standing_work.insert(
+    state.runs.get_mut(&run).unwrap().origin = neha::record::RunOrigin::Automation;
+    state.runs.get_mut(&run).unwrap().automation = Some(work);
+    state.automation.insert(
         work,
-        crate::state::StandingWorkView {
+        crate::state::AutomationView {
             work,
             bot,
             conversation: chat,
             creator: user,
             name: "daily".to_owned(),
-            trigger: neha::record::StandingTrigger::Schedule(neha::record::StandingSchedule {
+            trigger: neha::record::AutomationTrigger::Schedule(neha::record::AutomationSchedule {
                 every_seconds: Some(300),
                 ..Default::default()
             }),
@@ -1155,11 +1155,11 @@ async fn a_credential_request_names_its_chat_and_card() {
 }
 
 #[tokio::test]
-async fn a_stopped_standing_work_notice_survives_its_conversation() {
+async fn a_stopped_automation_notice_survives_its_conversation() {
     let (state, user, bot, _chat, _run) = state();
     let missing = Id::new();
     let stopped_event = event(
-        EventKind::StandingWorkStopped,
+        EventKind::AutomationStopped,
         user,
         serde_json::json!({
             "work": Id::new(),
@@ -1170,8 +1170,8 @@ async fn a_stopped_standing_work_notice_survives_its_conversation() {
     );
     let notice = super::stopped(&stopped_event, &state).unwrap();
     assert_eq!(notice.account, user);
-    assert_eq!(notice.kind, "standing_stopped");
-    assert_eq!(notice.title, "Standing Work stopped");
+    assert_eq!(notice.kind, "automation_stopped");
+    assert_eq!(notice.title, "An Automation stopped");
     assert_eq!(notice.url, "/");
     assert!(notice.actor.is_none());
     assert_eq!(notice.bot, Some(bot));

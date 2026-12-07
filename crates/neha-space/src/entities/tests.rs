@@ -1,8 +1,8 @@
 use neha::id::Id;
 use neha::record::{
-    ActionStatus, ApprovalReason, Author, BotAccess, ComputerSharing, Event, EventKind,
-    KIND_VERSION, McpScope, RunOrigin, RunReply, RunStatus, RunWaitReason, SkippedCall,
-    StandingSchedule, StandingTrigger,
+    ActionStatus, ApprovalReason, Author, AutomationSchedule, AutomationTrigger, BotAccess,
+    ComputerSharing, Event, EventKind, KIND_VERSION, McpScope, RunOrigin, RunReply, RunStatus,
+    RunWaitReason, SkippedCall,
 };
 use neha::seq::Seq;
 use neha::time::Timestamp;
@@ -12,8 +12,8 @@ use serde_json::{Value, json};
 use crate::commit::CommitPlan;
 use crate::state::WakeupState;
 use crate::state::{
-    AccessView, ActionView, ApprovalView, BotView, ChatStatus, ComputerView, GroupView,
-    McpServerView, OverlayState, ReadSet, RuleView, RunView, StandingWorkView, State, StateAccess,
+    AccessView, ActionView, ApprovalView, AutomationView, BotView, ChatStatus, ComputerView,
+    GroupView, McpServerView, OverlayState, ReadSet, RuleView, RunView, State, StateAccess,
     StateCollections, StepView, TaskView, UserView, required,
 };
 
@@ -101,14 +101,14 @@ fn run(id: Id) -> RunView {
         settles_command: true,
         allow_silent: true,
         origin: RunOrigin::User,
-        standing_work: Some(Id::new()),
+        automation: Some(Id::new()),
         quiet: true,
-        standing_command: Some("pwd".to_owned()),
-        standing_interval: Some(900),
-        standing_generation: Some(3),
-        standing_scheduled_at: Some(Timestamp::UNIX_EPOCH),
-        standing_manual: true,
-        standing_instruction: Some("inspect".to_owned()),
+        automation_command: Some("pwd".to_owned()),
+        automation_interval: Some(900),
+        automation_generation: Some(3),
+        automation_scheduled_at: Some(Timestamp::UNIX_EPOCH),
+        automation_manual: true,
+        automation_instruction: Some("inspect".to_owned()),
         session_time_zone: Some("UTC".to_owned()),
         budget_deadline: Some(Timestamp::UNIX_EPOCH),
         message: Id::new(),
@@ -220,14 +220,14 @@ fn approval(id: Id, run: Id) -> ApprovalView {
     }
 }
 
-fn standing(id: Id) -> StandingWorkView {
-    StandingWorkView {
+fn automation(id: Id) -> AutomationView {
+    AutomationView {
         work: id,
         bot: Id::new(),
         conversation: Id::new(),
         creator: Id::new(),
         name: "watch".to_owned(),
-        trigger: StandingTrigger::Schedule(StandingSchedule {
+        trigger: AutomationTrigger::Schedule(AutomationSchedule {
             at: None,
             every_seconds: Some(900),
             daily: None,
@@ -274,7 +274,7 @@ fn entity_dto_preserves_all_24_wire_skips_and_rejects_bad_identity() {
         ordinal: 0,
         ..ApprovalDto::from(&approval(Id::new(), run.id))
     };
-    let work = StandingWorkDto::from(&standing(Id::new()));
+    let work = AutomationDto::from(&automation(Id::new()));
     let cases = [
         (
             EntityKindName::RunStep,
@@ -297,9 +297,9 @@ fn entity_dto_preserves_all_24_wire_skips_and_rejects_bad_identity() {
             EntityPayload::Approval(approval_dto),
         ),
         (
-            EntityKindName::StandingWork,
+            EntityKindName::Automation,
             work.work.to_string(),
-            EntityPayload::StandingWork(work),
+            EntityPayload::Automation(work),
         ),
     ];
     let mut checked = 0;
@@ -309,7 +309,7 @@ fn entity_dto_preserves_all_24_wire_skips_and_rejects_bad_identity() {
             EntityKindName::RunAction => run.actions[0].id.to_string(),
             EntityKindName::ActiveRun => run.id.to_string(),
             EntityKindName::Approval => cases[3].1.clone(),
-            EntityKindName::StandingWork => cases[4].1.clone(),
+            EntityKindName::Automation => cases[4].1.clone(),
             _ => unreachable!(),
         };
         let encoded = payload.encode(&id).unwrap();
@@ -337,13 +337,13 @@ fn entity_dto_preserves_all_24_wire_skips_and_rejects_bad_identity() {
     for field in [
         "settles_command",
         "allow_silent",
-        "standing_work",
-        "standing_command",
-        "standing_interval",
-        "standing_generation",
-        "standing_scheduled_at",
-        "standing_manual",
-        "standing_instruction",
+        "automation",
+        "automation_command",
+        "automation_interval",
+        "automation_generation",
+        "automation_scheduled_at",
+        "automation_manual",
+        "automation_instruction",
         "session_time_zone",
         "budget_deadline",
         "started",
@@ -368,7 +368,7 @@ fn entity_dto_preserves_all_24_wire_skips_and_rejects_bad_identity() {
     assert!(approval_wire.get("handoff").is_none());
     assert!(approval_entity.get("handoff").is_some());
     checked += 1;
-    let work_wire = serde_json::to_value(standing(Id::new())).unwrap();
+    let work_wire = serde_json::to_value(automation(Id::new())).unwrap();
     let work_entity = serde_json::to_value(&cases[4].2).unwrap();
     for field in ["trigger_generation", "last_failed_run", "fingerprint"] {
         assert!(work_wire.get(field).is_none());
@@ -864,14 +864,14 @@ fn every_entity_kind_round_trips_with_defaults_and_checks_its_identity() {
         &bot.to_string()
     );
     roundtrip!(
-        StandingAdmission,
-        StandingAdmissionDto,
+        AutomationAdmission,
+        AutomationAdmissionDto,
         json!({"run":run}),
         &run.to_string()
     );
     roundtrip!(
-        StandingWork,
-        StandingWorkDto,
+        Automation,
+        AutomationDto,
         json!({"work":server}),
         &server.to_string()
     );
@@ -1499,7 +1499,7 @@ fn batched_and_incremental_plans_converge_to_the_same_entity_rows() {
         event(
             EventKind::SpaceUpdated,
             Author::User(owner),
-            json!({"welcome_bot":false,"standing_work_paused":true}),
+            json!({"welcome_bot":false,"automation_paused":true}),
             4,
         ),
     ];

@@ -4,7 +4,7 @@
 
 On a Friday the user creates a writer, gives it one job and two Guidelines, and by the next launch it still knows the Guidelines, the voice, and where the drafts live.
 
-A Bot is the teammate. It has to remember, be trustworthy, and be its owner's to shape, with no settings page standing between the user and the conversation.
+A Bot is the teammate. It has to remember, be trustworthy, and be its owner's to shape, with no settings page automation between the user and the conversation.
 
 ## What
 

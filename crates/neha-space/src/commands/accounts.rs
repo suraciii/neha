@@ -905,7 +905,7 @@ pub(super) async fn space_update(
     command_id: Id,
     fingerprint: String,
     welcome_bot: bool,
-    standing_work_paused: bool,
+    automation_paused: bool,
 ) -> Result<Outcome, ApiError> {
     // Role changes take this lock too, so an Admin's demotion cannot land
     // between the check and the append: the projection must accept what the
@@ -928,12 +928,12 @@ pub(super) async fn space_update(
         Author::User(account.id),
         json!({
             "welcome_bot": welcome_bot,
-            "standing_work_paused": standing_work_paused
+            "automation_paused": automation_paused
         }),
     );
     let result = json!({
         "welcome_bot": welcome_bot,
-        "standing_work_paused": standing_work_paused,
+        "automation_paused": automation_paused,
         "user": account.id
     });
     let appended = context
@@ -1044,7 +1044,7 @@ pub(super) async fn space_settings(context: &CommandContext<'_>) -> Result<Outco
             .and_then(|model| super::selected_default_thinking(model, state.default_thinking));
         Ok(json!({
             "welcome_bot": state.welcome_bot(),
-            "standing_work_paused": state.standing_work_paused,
+            "automation_paused": state.automation_paused,
             "default_thinking": default_thinking,
             "default_thinking_preference": state.default_thinking,
             "hosted": hosted,

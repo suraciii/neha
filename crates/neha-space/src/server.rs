@@ -498,9 +498,9 @@ pub enum ServerError {
     /// The startup expiry scan cannot complete.
     #[error("expiry error: {0}")]
     Expiry(String),
-    /// The startup Standing Work scan cannot complete.
-    #[error("Standing Work error: {0}")]
-    Standing(String),
+    /// The startup Automation scan cannot complete.
+    #[error("Automation error: {0}")]
+    Automation(String),
     /// A listener beyond this machine has no TLS proxy in front.
     #[error("listener error: {0}")]
     UnencryptedListener(String),
@@ -664,12 +664,12 @@ pub mod test_support {
         server.store.simulate_crash_for_test();
     }
 
-    /// Starts the real Standing Work scheduler for a cold runtime.
+    /// Starts the real Automation scheduler for a cold runtime.
     #[cfg(feature = "postgres")]
-    pub async fn spawn_standing_for_test(
+    pub async fn spawn_automation_for_test(
         server: Arc<SpaceServer>,
     ) -> Result<tokio::task::JoinHandle<()>, String> {
-        crate::standing::spawn(server).await
+        crate::automation::spawn(server).await
     }
 
     /// Returns the runtime's Record.
@@ -757,15 +757,15 @@ pub mod test_support {
             command: neha::id::Id::new(),
             settles_command: false,
             allow_silent: false,
-            origin: neha::record::RunOrigin::StandingWork,
-            standing_work: None,
+            origin: neha::record::RunOrigin::Automation,
+            automation: None,
             quiet: false,
-            standing_command: None,
-            standing_interval: None,
-            standing_generation: None,
-            standing_scheduled_at: None,
-            standing_manual: false,
-            standing_instruction: None,
+            automation_command: None,
+            automation_interval: None,
+            automation_generation: None,
+            automation_scheduled_at: None,
+            automation_manual: false,
+            automation_instruction: None,
             session_time_zone: None,
             budget_deadline: None,
             message: neha::id::Id::new(),

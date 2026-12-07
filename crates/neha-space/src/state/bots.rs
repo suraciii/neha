@@ -224,7 +224,7 @@ where
     state.retain_skills(|skill| skill.bot != Some(data.bot));
     state.retain_compactions(|(chat, _, _), _| !chats.contains(chat));
     // The commit observer purges this Bot's process-local credentials.
-    state.retain_standing_work(|_, work| work.bot != data.bot);
+    state.retain_automation(|_, work| work.bot != data.bot);
     state.remove_screen_moved_from(&data.bot);
     // A deleted Bot leaves no pointer. The init event that gave it stays in
     // the record, so the Space does not offer another one; the resolver can

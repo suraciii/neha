@@ -29,8 +29,8 @@ use super::approvals::{
     validate_rule_arguments, write_approval_details,
 };
 
-use super::standing_work::{
-    StandingWorkCommand, standing_local_time, standing_skip_reason_text, standing_when_to_run,
+use super::automation::{
+    AutomationCommand, automation_local_time, automation_skip_reason_text, automation_when_to_run,
 };
 use super::{CleanupStyle, bot::BotMcpCommand, bot::BotSkillCommand, cleanup_notice};
 
@@ -688,44 +688,44 @@ fn the_question_commands_parse() {
 }
 
 #[test]
-fn the_standing_work_commands_parse() {
+fn the_automation_commands_parse() {
     let work = Id::new();
     let bot = Id::new();
     let work_text = work.to_string();
     let bot_text = bot.to_string();
     assert!(matches!(
-        parse(&["standing-work", "list"]),
-        Top::StandingWork {
-            command: StandingWorkCommand::List { bot: None }
+        parse(&["automation", "list"]),
+        Top::Automation {
+            command: AutomationCommand::List { bot: None }
         }
     ));
     assert!(matches!(
-        parse(&["standing-work", "list", "--bot", &bot_text]),
-        Top::StandingWork {
-            command: StandingWorkCommand::List { bot: Some(shown) }
+        parse(&["automation", "list", "--bot", &bot_text]),
+        Top::Automation {
+            command: AutomationCommand::List { bot: Some(shown) }
         } if shown == bot
     ));
     assert!(matches!(
-        parse(&["standing-work", "show", &work_text]),
-        Top::StandingWork {
-            command: StandingWorkCommand::Show { work: shown }
+        parse(&["automation", "show", &work_text]),
+        Top::Automation {
+            command: AutomationCommand::Show { work: shown }
         } if shown == work
     ));
     for arguments in [
-        vec!["standing-work", "pause", &work_text],
-        vec!["standing-work", "resume", &work_text],
-        vec!["standing-work", "run", &work_text],
-        vec!["standing-work", "delete", &work_text],
+        vec!["automation", "pause", &work_text],
+        vec!["automation", "resume", &work_text],
+        vec!["automation", "run", &work_text],
+        vec!["automation", "delete", &work_text],
     ] {
         assert!(Cli::try_parse_from(["neha"].into_iter().chain(arguments)).is_ok());
     }
     for command in ["show", "pause", "resume", "run", "delete"] {
-        assert!(Cli::try_parse_from(["neha", "standing-work", command]).is_err());
+        assert!(Cli::try_parse_from(["neha", "automation", command]).is_err());
     }
 }
 
 #[test]
-fn standing_work_triggers_read_as_human_sentences() {
+fn automation_triggers_read_as_human_sentences() {
     for (trigger, expected) in [
         (
             json!({"kind": "schedule", "daily": {"time": "09:00"}}),
@@ -751,34 +751,34 @@ fn standing_work_triggers_read_as_human_sentences() {
         ),
     ] {
         let view = json!({"trigger": trigger, "time_zone": "UTC"});
-        assert_eq!(standing_when_to_run(&view).unwrap(), expected);
+        assert_eq!(automation_when_to_run(&view).unwrap(), expected);
     }
     let once = json!({
         "trigger": {"kind": "schedule", "at": "2026-01-02T01:00:00Z"},
         "time_zone": "Asia/Taipei",
     });
     assert_eq!(
-        standing_when_to_run(&once).unwrap(),
+        automation_when_to_run(&once).unwrap(),
         "Once at 2026-01-02 09:00:00 +08:00 (Asia/Taipei)"
     );
     assert_eq!(
-        standing_local_time("2026-01-02T01:00:00Z", "Asia/Taipei").unwrap(),
+        automation_local_time("2026-01-02T01:00:00Z", "Asia/Taipei").unwrap(),
         "2026-01-02 09:00:00 +08:00 (Asia/Taipei)"
     );
 }
 
 #[test]
-fn standing_work_skip_reasons_are_human_readable() {
+fn automation_skip_reasons_are_human_readable() {
     for (reason, expected) in [
         ("active", "the previous run is still active"),
-        ("paused", "the Standing Work is paused"),
+        ("paused", "the Automation is paused"),
         ("stale", "the missed Firing is more than 24 hours old"),
         (
             "throttled",
             "the Space's concurrency or hourly limit is reached",
         ),
     ] {
-        assert_eq!(standing_skip_reason_text(reason).unwrap(), expected);
+        assert_eq!(automation_skip_reason_text(reason).unwrap(), expected);
     }
 }
 
@@ -2212,7 +2212,7 @@ fn chat_read_marks_the_compacted_span_and_never_shows_a_summary() {
             "compacted": true,
             // A summary is not a Message; a fixture that carries one must
             // not make the CLI print it.
-            "summary": "an earlier summary standing in for the span",
+            "summary": "an earlier summary automation in for the span",
         },
         {
             "id": Id::new(),

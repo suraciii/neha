@@ -42,7 +42,7 @@ where
 /// Removes a User who left a hosted Space, transferring the resources whose
 /// contract survives them. The event is written only after the trusted leave
 /// orchestration has deleted the User's Bots, Vault entries, personal MCP
-/// servers, and Standing Work and revoked or deleted their Computers.
+/// servers, and Automation and revoked or deleted their Computers.
 pub(super) fn apply_removed<S>(
     state: &mut S,
     event: &Event,
@@ -69,8 +69,8 @@ where
     if state.vault().any(|entry| entry.owner == user) {
         return Err("a removed User still owns a Vault entry".to_owned());
     }
-    if state.standing_work().any(|work| work.creator == user) {
-        return Err("a removed User still owns Standing Work".to_owned());
+    if state.automation().any(|work| work.creator == user) {
+        return Err("a removed User still owns Automations".to_owned());
     }
     if state
         .mcps()
@@ -105,7 +105,7 @@ where
         .map(|(id, _)| *id)
         .collect::<Vec<_>>();
     for group in groups {
-        state.update_standing_work_where(
+        state.update_automation_where(
             |_, work| work.conversation == group && work.creator == user,
             |_, work| {
                 work.paused = true;
@@ -243,15 +243,15 @@ where
     {
         return Err("only the Space Owner or an Admin changes the Space's settings".to_owned());
     }
-    let was_paused = state.standing_work_paused();
+    let was_paused = state.automation_paused();
     state.set_welcome_bot_setting(Some(data.welcome_bot));
-    state.set_standing_work_paused(data.standing_work_paused);
-    if was_paused && !data.standing_work_paused {
+    state.set_automation_paused(data.automation_paused);
+    if was_paused && !data.automation_paused {
         let now = event.at;
-        state.update_standing_work_where(
+        state.update_automation_where(
             |_, work| !work.paused && !work.done,
             |_, work| {
-                work.next_due = crate::standing::next_due(&work.trigger, now, &work.time_zone);
+                work.next_due = crate::automation::next_due(&work.trigger, now, &work.time_zone);
             },
         );
     }

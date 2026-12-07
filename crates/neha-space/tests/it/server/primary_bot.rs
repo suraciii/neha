@@ -299,7 +299,7 @@ async fn turning_first_bot_off_offers_nothing() {
         Id::new(),
         CommandCall::SpaceUpdate {
             welcome_bot: false,
-            standing_work_paused: false,
+            automation_paused: false,
         },
     )
     .await;

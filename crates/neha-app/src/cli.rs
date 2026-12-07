@@ -13,6 +13,7 @@ use crate::{client, diag};
 
 mod account;
 mod approvals;
+mod automation;
 mod board;
 mod bot;
 mod chats;
@@ -34,7 +35,6 @@ mod search;
 mod skill;
 mod space;
 mod spaces;
-mod standing_work;
 mod subagents;
 mod vault;
 
@@ -241,10 +241,10 @@ enum Top {
         #[command(subcommand)]
         command: approvals::QuestionCommand,
     },
-    /// List and manage Standing Work.
-    StandingWork {
+    /// List and manage Automation.
+    Automation {
         #[command(subcommand)]
-        command: standing_work::StandingWorkCommand,
+        command: automation::AutomationCommand,
     },
     /// Manage approval rules.
     Rule {
@@ -347,7 +347,7 @@ async fn run_command(cli: Cli) -> Result<()> {
         Top::Subagent { command } => subagents::subagents(command).await,
         Top::Approval { command } => approvals::approval(command).await,
         Top::Question { command } => approvals::question(command).await,
-        Top::StandingWork { command } => standing_work::standing_work(command).await,
+        Top::Automation { command } => automation::automation(command).await,
         Top::Rule { command } => approvals::rule(command).await,
         Top::Skill { command } => skill::run(command).await,
         Top::Mcp { command } => mcp::run(command).await,

@@ -804,43 +804,59 @@ fn run_max_actions_rejects_out_of_range_values_and_names_the_key() {
 }
 
 #[test]
-fn standing_work_limits_have_bounded_defaults_and_strict_keys() {
+fn automation_limits_have_bounded_defaults_and_strict_keys() {
     let dir = tempfile::tempdir().unwrap();
     let home = Home::open(dir.path()).unwrap();
     let limits = load_without_env(&home).unwrap().limits;
-    assert_eq!(limits.standing_work_per_bot, 50);
-    assert_eq!(limits.standing_work_concurrent, 3);
-    assert_eq!(limits.standing_work_per_hour, 60);
-    assert_eq!(
-        limits.standing_work_wall_clock,
-        Duration::from_secs(60 * 60)
-    );
-    assert_eq!(limits.standing_work_max_actions, 200);
-    assert_eq!(limits.standing_work_auto_pause_failures, 5);
+    assert_eq!(limits.automation_per_bot, 50);
+    assert_eq!(limits.automation_concurrent, 3);
+    assert_eq!(limits.automation_per_hour, 60);
+    assert_eq!(limits.automation_wall_clock, Duration::from_secs(60 * 60));
+    assert_eq!(limits.automation_max_actions, 200);
+    assert_eq!(limits.automation_auto_pause_failures, 5);
 
     let (_dir, home) = home_with(
-        "[limits]\nstanding_work_per_bot = 10\nstanding_work_concurrent = 2\nstanding_work_per_hour = 30\nstanding_work_wall_clock = \"2h\"\nstanding_work_max_actions = 20\nstanding_work_auto_pause_failures = 3\n",
+        "[limits]\nautomation_per_bot = 10\nautomation_concurrent = 2\nautomation_per_hour = 30\nautomation_wall_clock = \"2h\"\nautomation_max_actions = 20\nautomation_auto_pause_failures = 3\n",
     );
     let limits = load_without_env(&home).unwrap().limits;
-    assert_eq!(limits.standing_work_per_bot, 10);
-    assert_eq!(limits.standing_work_concurrent, 2);
-    assert_eq!(limits.standing_work_per_hour, 30);
+    assert_eq!(limits.automation_per_bot, 10);
+    assert_eq!(limits.automation_concurrent, 2);
+    assert_eq!(limits.automation_per_hour, 30);
     assert_eq!(
-        limits.standing_work_wall_clock,
+        limits.automation_wall_clock,
         Duration::from_secs(2 * 60 * 60)
     );
-    assert_eq!(limits.standing_work_max_actions, 20);
-    assert_eq!(limits.standing_work_auto_pause_failures, 3);
+    assert_eq!(limits.automation_max_actions, 20);
+    assert_eq!(limits.automation_auto_pause_failures, 3);
 
     for document in [
-        "[limits]\nstanding_work_per_bot = 0\n",
-        "[limits]\nstanding_work_concurrent = 101\n",
-        "[limits]\nstanding_work_wall_clock = \"30s\"\n",
-        "[limits]\nstanding_work_limits = 3\n",
+        "[limits]\nautomation_per_bot = 0\n",
+        "[limits]\nautomation_concurrent = 101\n",
+        "[limits]\nautomation_wall_clock = \"30s\"\n",
+        "[limits]\nautomation_limits = 3\n",
     ] {
         let (_dir, home) = home_with(document);
         assert!(load_without_env(&home).is_err(), "{document}");
     }
+}
+
+#[test]
+fn former_automation_limit_keys_still_load() {
+    // Operators wrote these when the limit names said Standing Work. A config
+    // that still uses them keeps its values instead of failing the start.
+    let (_dir, home) = home_with(
+        "[limits]\nstanding_work_per_bot = 10\nstanding_work_concurrent = 2\nstanding_work_per_hour = 30\nstanding_work_wall_clock = \"2h\"\nstanding_work_max_actions = 20\nstanding_work_auto_pause_failures = 3\n",
+    );
+    let limits = load_without_env(&home).unwrap().limits;
+    assert_eq!(limits.automation_per_bot, 10);
+    assert_eq!(limits.automation_concurrent, 2);
+    assert_eq!(limits.automation_per_hour, 30);
+    assert_eq!(
+        limits.automation_wall_clock,
+        Duration::from_secs(2 * 60 * 60)
+    );
+    assert_eq!(limits.automation_max_actions, 20);
+    assert_eq!(limits.automation_auto_pause_failures, 3);
 }
 
 #[test]

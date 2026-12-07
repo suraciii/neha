@@ -108,6 +108,8 @@ export default function ActivityTab(props: ActivityTabProps) {
   });
 
   function recentOrigin(run: RunListItem): string {
+    // The record writes `standing_work` for an Automation Run; the term it
+    // names is Automation.
     if (run.origin === "standing_work" || run.origin === "board_task") {
       return t("runDetails.origin.automatic");
     }

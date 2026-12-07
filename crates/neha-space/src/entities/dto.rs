@@ -22,10 +22,10 @@ use thiserror::Error;
 
 use crate::model::Usage;
 use crate::state::{
-    ActionView, ApprovalView, BoardView, BotView, ChatStatus, ChatView, ComputerView, GroupView,
-    McpServerView, MemoryView, ModelView, PluginView, ProviderView, QuestionView, RemovedMcpView,
-    RuleView, RunView, SkillView, StandingWorkView, StepView, TaskView, UserView, VaultRequestView,
-    VaultView,
+    ActionView, ApprovalView, AutomationView, BoardView, BotView, ChatStatus, ChatView,
+    ComputerView, GroupView, McpServerView, MemoryView, ModelView, PluginView, ProviderView,
+    QuestionView, RemovedMcpView, RuleView, RunView, SkillView, StepView, TaskView, UserView,
+    VaultRequestView, VaultView,
 };
 
 pub(crate) const ENTITY_DTO_VERSION: u16 = 1;
@@ -42,8 +42,8 @@ const fn true_capability() -> bool {
     true
 }
 
-fn default_standing_trigger() -> neha::record::StandingTrigger {
-    neha::record::StandingTrigger::Schedule(neha::record::StandingSchedule {
+fn default_automation_trigger() -> neha::record::AutomationTrigger {
+    neha::record::AutomationTrigger::Schedule(neha::record::AutomationSchedule {
         at: None,
         every_seconds: Some(900),
         daily: None,
@@ -202,7 +202,7 @@ pub(crate) struct SpaceSettingsDto {
     #[serde(default)]
     pub(crate) welcome_bot_setting: Option<bool>,
     #[serde(default)]
-    pub(crate) standing_work_paused: bool,
+    pub(crate) automation_paused: bool,
     #[serde(default)]
     pub(crate) desktop_quotas: Option<(u32, u32)>,
     #[serde(default)]
@@ -522,21 +522,21 @@ pub(crate) struct ActiveRunDto {
     #[serde(default)]
     pub(crate) origin: neha::record::RunOrigin,
     #[serde(default)]
-    pub(crate) standing_work: Option<Id>,
+    pub(crate) automation: Option<Id>,
     #[serde(default)]
     pub(crate) quiet: bool,
     #[serde(default)]
-    pub(crate) standing_command: Option<String>,
+    pub(crate) automation_command: Option<String>,
     #[serde(default)]
-    pub(crate) standing_interval: Option<u64>,
+    pub(crate) automation_interval: Option<u64>,
     #[serde(default)]
-    pub(crate) standing_generation: Option<u64>,
+    pub(crate) automation_generation: Option<u64>,
     #[serde(default)]
-    pub(crate) standing_scheduled_at: Option<Timestamp>,
+    pub(crate) automation_scheduled_at: Option<Timestamp>,
     #[serde(default)]
-    pub(crate) standing_manual: bool,
+    pub(crate) automation_manual: bool,
     #[serde(default)]
-    pub(crate) standing_instruction: Option<String>,
+    pub(crate) automation_instruction: Option<String>,
     #[serde(default)]
     pub(crate) session_time_zone: Option<String>,
     #[serde(default)]
@@ -620,14 +620,14 @@ impl From<&RunView> for ActiveRunDto {
             settles_command: source.settles_command,
             allow_silent: source.allow_silent,
             origin: source.origin,
-            standing_work: source.standing_work,
+            automation: source.automation,
             quiet: source.quiet,
-            standing_command: source.standing_command.clone(),
-            standing_interval: source.standing_interval,
-            standing_generation: source.standing_generation,
-            standing_scheduled_at: source.standing_scheduled_at,
-            standing_manual: source.standing_manual,
-            standing_instruction: source.standing_instruction.clone(),
+            automation_command: source.automation_command.clone(),
+            automation_interval: source.automation_interval,
+            automation_generation: source.automation_generation,
+            automation_scheduled_at: source.automation_scheduled_at,
+            automation_manual: source.automation_manual,
+            automation_instruction: source.automation_instruction.clone(),
             session_time_zone: source.session_time_zone.clone(),
             budget_deadline: source.budget_deadline,
             message: source.message,
@@ -957,20 +957,20 @@ pub(crate) struct ScreenMoveDto {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub(crate) struct StandingAdmissionDto {
+pub(crate) struct AutomationAdmissionDto {
     #[serde(default)]
     pub(crate) run: Id,
     #[serde(default = "unix_epoch")]
     pub(crate) admitted_at: Timestamp,
 }
 
-copy_dto!(StandingWorkDto, StandingWorkView {
+copy_dto!(AutomationDto, AutomationView {
     work: Id = "Default::default",
     bot: Id = "Default::default",
     conversation: Id = "Default::default",
     creator: Id = "Default::default",
     name: String = "String::new",
-    trigger: neha::record::StandingTrigger = "default_standing_trigger",
+    trigger: neha::record::AutomationTrigger = "default_automation_trigger",
     prompt: String = "String::new",
     time_zone: String = "String::new",
     paused: bool = "Default::default",
@@ -1028,8 +1028,8 @@ pub(crate) enum EntityKindName {
     AppControlRun,
     ScreenGeneration,
     ScreenMove,
-    StandingAdmission,
-    StandingWork,
+    AutomationAdmission,
+    Automation,
 }
 
 impl EntityKindName {
@@ -1077,8 +1077,8 @@ impl EntityKindName {
         Self::AppControlRun,
         Self::ScreenGeneration,
         Self::ScreenMove,
-        Self::StandingAdmission,
-        Self::StandingWork,
+        Self::AutomationAdmission,
+        Self::Automation,
     ];
 
     pub(crate) const fn as_str(self) -> &'static str {
@@ -1125,8 +1125,8 @@ impl EntityKindName {
             Self::AppControlRun => "app_control_run",
             Self::ScreenGeneration => "screen_generation",
             Self::ScreenMove => "screen_move",
-            Self::StandingAdmission => "standing_admission",
-            Self::StandingWork => "standing_work",
+            Self::AutomationAdmission => "automation_admission",
+            Self::Automation => "automation",
         }
     }
 
@@ -1183,8 +1183,8 @@ pub(crate) enum EntityPayload {
     AppControlRun(RunIdDto),
     ScreenGeneration(ScreenGenerationDto),
     ScreenMove(ScreenMoveDto),
-    StandingAdmission(StandingAdmissionDto),
-    StandingWork(StandingWorkDto),
+    AutomationAdmission(AutomationAdmissionDto),
+    Automation(AutomationDto),
 }
 
 impl EntityPayload {
@@ -1232,8 +1232,8 @@ impl EntityPayload {
             Self::AppControlRun(_) => EntityKindName::AppControlRun,
             Self::ScreenGeneration(_) => EntityKindName::ScreenGeneration,
             Self::ScreenMove(_) => EntityKindName::ScreenMove,
-            Self::StandingAdmission(_) => EntityKindName::StandingAdmission,
-            Self::StandingWork(_) => EntityKindName::StandingWork,
+            Self::AutomationAdmission(_) => EntityKindName::AutomationAdmission,
+            Self::Automation(_) => EntityKindName::Automation,
         }
     }
 
@@ -1329,11 +1329,11 @@ impl EntityPayload {
             EntityKindName::ScreenMove => {
                 Self::ScreenMove(decode_json(kind, entity_id, data_json)?)
             }
-            EntityKindName::StandingAdmission => {
-                Self::StandingAdmission(decode_json(kind, entity_id, data_json)?)
+            EntityKindName::AutomationAdmission => {
+                Self::AutomationAdmission(decode_json(kind, entity_id, data_json)?)
             }
-            EntityKindName::StandingWork => {
-                Self::StandingWork(decode_json(kind, entity_id, data_json)?)
+            EntityKindName::Automation => {
+                Self::Automation(decode_json(kind, entity_id, data_json)?)
             }
         };
         if payload.kind() != kind {
@@ -1495,8 +1495,8 @@ impl EntityPayload {
                 check_tuple_option_id(kind, entity_id, &tuple[1], dto.bot)?;
             }
             Self::ScreenMove(dto) => check_id(kind, entity_id, dto.bot)?,
-            Self::StandingAdmission(dto) => check_id(kind, entity_id, dto.run)?,
-            Self::StandingWork(dto) => check_id(kind, entity_id, dto.work)?,
+            Self::AutomationAdmission(dto) => check_id(kind, entity_id, dto.run)?,
+            Self::Automation(dto) => check_id(kind, entity_id, dto.work)?,
         }
         Ok(())
     }

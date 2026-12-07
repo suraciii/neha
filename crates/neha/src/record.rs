@@ -18,16 +18,24 @@ use crate::vault;
 
 mod data {
     mod approvals;
+    mod automation;
     mod board;
     mod group;
     mod question;
     mod run;
-    mod standing;
     mod vault;
 
     pub(crate) use approvals::decode_approval_requested;
     pub use approvals::{
         ApprovalDecided, ApprovalExpired, ApprovalReason, ApprovalRequested, ApprovalScope, Caution,
+    };
+    pub use automation::{
+        AutomationAdded, AutomationAutoPaused, AutomationDaily, AutomationFingerprint,
+        AutomationFired, AutomationMonthly, AutomationOutcome, AutomationRemoved,
+        AutomationSchedule, AutomationSkipReason, AutomationStopped, AutomationTrigger,
+        AutomationUpdate, AutomationWatch, AutomationWeekday, AutomationWeekly,
+        MAX_AUTOMATION_NAME_BYTES, MAX_AUTOMATION_PROMPT_BYTES, MIN_AUTOMATION_INTERVAL_SECONDS,
+        parse_automation_time,
     };
     pub use board::{
         BoardCreated, BoardDeleted, BoardUpdated, TaskCreated, TaskState, TaskStateChanged,
@@ -49,13 +57,6 @@ mod data {
         RunWaiting, ScreenControl, ScreenControlAction, ShellOutput, SkippedCall, SubagentAnswered,
         TakeoverAnswer,
     };
-    pub use standing::{
-        MAX_STANDING_NAME_BYTES, MAX_STANDING_PROMPT_BYTES, MIN_STANDING_INTERVAL_SECONDS,
-        StandingDaily, StandingMonthly, StandingOutcome, StandingSchedule, StandingSkipReason,
-        StandingTrigger, StandingWatch, StandingWeekday, StandingWeekly, StandingWorkAdded,
-        StandingWorkAutoPaused, StandingWorkFingerprint, StandingWorkFired, StandingWorkRemoved,
-        StandingWorkStopped, StandingWorkUpdate, parse_standing_time,
-    };
     pub use vault::{
         CredentialExpired, VaultAnswered, VaultDeclined, VaultRemoved, VaultRequested, VaultSaved,
         VaultUpdated, VaultUsed,
@@ -65,22 +66,22 @@ mod data {
 use data::decode_approval_requested;
 pub use data::{
     ActionFinished, ActionStarted, ActionStatus, ApprovalDecided, ApprovalExpired, ApprovalReason,
-    ApprovalRequested, ApprovalScope, BoardCreated, BoardDeleted, BoardUpdated, Caution,
-    CredentialExpired, GroupBoardSet, GroupBotSubscription, GroupBotSubscriptionSet, GroupCreated,
-    GroupDeleted, GroupGrantRevoked, GroupGrantSet, GroupMemberAdded, GroupMemberRef,
-    GroupMemberRemoved, GroupPrincipal, GroupRole, GroupStateChanged, MAX_PLAN_ENTRIES,
-    MAX_PLAN_TITLE_BYTES, MAX_RESUME_INSTRUCTION_BYTES, MAX_STANDING_NAME_BYTES,
-    MAX_STANDING_PROMPT_BYTES, MAX_TAKEOVER_TEXT_BYTES, MIN_STANDING_INTERVAL_SECONDS, PlanEntry,
-    PlanState, QuestionDecided, QuestionDecision, QuestionExpired, QuestionInput,
-    QuestionRequested, RecordedCall, RunAccess, RunContext, RunFinished, RunOrigin, RunPlanned,
-    RunQueued, RunReply, RunResumeReason, RunResumed, RunStarted, RunStatus, RunSteered, RunStep,
-    RunWaitReason, RunWaiting, ScreenControl, ScreenControlAction, ShellOutput, SkippedCall,
-    StandingDaily, StandingMonthly, StandingOutcome, StandingSchedule, StandingSkipReason,
-    StandingTrigger, StandingWatch, StandingWeekday, StandingWeekly, StandingWorkAdded,
-    StandingWorkAutoPaused, StandingWorkFingerprint, StandingWorkFired, StandingWorkRemoved,
-    StandingWorkStopped, StandingWorkUpdate, SubagentAnswered, TakeoverAnswer, TaskCreated,
+    ApprovalRequested, ApprovalScope, AutomationAdded, AutomationAutoPaused, AutomationDaily,
+    AutomationFingerprint, AutomationFired, AutomationMonthly, AutomationOutcome,
+    AutomationRemoved, AutomationSchedule, AutomationSkipReason, AutomationStopped,
+    AutomationTrigger, AutomationUpdate, AutomationWatch, AutomationWeekday, AutomationWeekly,
+    BoardCreated, BoardDeleted, BoardUpdated, Caution, CredentialExpired, GroupBoardSet,
+    GroupBotSubscription, GroupBotSubscriptionSet, GroupCreated, GroupDeleted, GroupGrantRevoked,
+    GroupGrantSet, GroupMemberAdded, GroupMemberRef, GroupMemberRemoved, GroupPrincipal, GroupRole,
+    GroupStateChanged, MAX_AUTOMATION_NAME_BYTES, MAX_AUTOMATION_PROMPT_BYTES, MAX_PLAN_ENTRIES,
+    MAX_PLAN_TITLE_BYTES, MAX_RESUME_INSTRUCTION_BYTES, MAX_TAKEOVER_TEXT_BYTES,
+    MIN_AUTOMATION_INTERVAL_SECONDS, PlanEntry, PlanState, QuestionDecided, QuestionDecision,
+    QuestionExpired, QuestionInput, QuestionRequested, RecordedCall, RunAccess, RunContext,
+    RunFinished, RunOrigin, RunPlanned, RunQueued, RunReply, RunResumeReason, RunResumed,
+    RunStarted, RunStatus, RunSteered, RunStep, RunWaitReason, RunWaiting, ScreenControl,
+    ScreenControlAction, ShellOutput, SkippedCall, SubagentAnswered, TakeoverAnswer, TaskCreated,
     TaskState, TaskStateChanged, TaskUpdated, VaultAnswered, VaultDeclined, VaultRemoved,
-    VaultRequested, VaultSaved, VaultUpdated, VaultUsed, parse_standing_time,
+    VaultRequested, VaultSaved, VaultUpdated, VaultUsed, parse_automation_time,
 };
 
 #[path = "record/data/mcp.rs"]
@@ -182,13 +183,13 @@ impl EventKind {
             Self::QuestionRequested | Self::QuestionDecided | Self::QuestionExpired => {
                 EventClass::Presentation
             }
-            Self::StandingWorkAdded
-            | Self::StandingWorkUpdated
-            | Self::StandingWorkRemoved
-            | Self::StandingWorkFired
-            | Self::StandingWorkFingerprint
-            | Self::StandingWorkAutoPaused
-            | Self::StandingWorkStopped => EventClass::Presentation,
+            Self::AutomationAdded
+            | Self::AutomationUpdated
+            | Self::AutomationRemoved
+            | Self::AutomationFired
+            | Self::AutomationFingerprint
+            | Self::AutomationAutoPaused
+            | Self::AutomationStopped => EventClass::Presentation,
             // Steps and actions decide which work may run again and what a
             // budget counted: a reader that does not know them must stop.
             Self::RunContext
@@ -531,20 +532,20 @@ pub enum EventData {
     QuestionDecided(QuestionDecided),
     /// An unattended run's Question expired.
     QuestionExpired(QuestionExpired),
-    /// A User created Standing Work.
-    StandingWorkAdded(StandingWorkAdded),
-    /// A User changed Standing Work.
-    StandingWorkUpdated(StandingWorkUpdate),
-    /// A User removed Standing Work.
-    StandingWorkRemoved(StandingWorkRemoved),
-    /// A Standing Work reached one of its scheduled times.
-    StandingWorkFired(StandingWorkFired),
+    /// A User created an Automation.
+    AutomationAdded(AutomationAdded),
+    /// A User changed an Automation.
+    AutomationUpdated(AutomationUpdate),
+    /// A User removed an Automation.
+    AutomationRemoved(AutomationRemoved),
+    /// An Automation reached one of its scheduled times.
+    AutomationFired(AutomationFired),
     /// A Watcher recorded an output fingerprint.
-    StandingWorkFingerprint(StandingWorkFingerprint),
-    /// Standing Work paused itself after consecutive failed runs.
-    StandingWorkAutoPaused(StandingWorkAutoPaused),
-    /// A Standing Work stopped because its Bot owner left.
-    StandingWorkStopped(StandingWorkStopped),
+    AutomationFingerprint(AutomationFingerprint),
+    /// Automation paused itself after consecutive failed runs.
+    AutomationAutoPaused(AutomationAutoPaused),
+    /// An Automation stopped because its Bot owner left.
+    AutomationStopped(AutomationStopped),
     /// A User changed a notification mute.
     NotificationMuted(NotificationMuted),
     /// A User changed how a Message behaves while a Run works.
@@ -858,29 +859,29 @@ impl EventKind {
                 EventData::QuestionDecided(data)
             }
             Self::QuestionExpired => EventData::QuestionExpired(decode(data)?),
-            Self::StandingWorkAdded => {
-                let data: StandingWorkAdded = decode(data)?;
+            Self::AutomationAdded => {
+                let data: AutomationAdded = decode(data)?;
                 data.validate()?;
-                EventData::StandingWorkAdded(data)
+                EventData::AutomationAdded(data)
             }
-            Self::StandingWorkUpdated => {
-                let data: StandingWorkUpdate = decode(data)?;
+            Self::AutomationUpdated => {
+                let data: AutomationUpdate = decode(data)?;
                 data.validate()?;
-                EventData::StandingWorkUpdated(data)
+                EventData::AutomationUpdated(data)
             }
-            Self::StandingWorkRemoved => EventData::StandingWorkRemoved(decode(data)?),
-            Self::StandingWorkFired => {
-                let data: StandingWorkFired = decode(data)?;
+            Self::AutomationRemoved => EventData::AutomationRemoved(decode(data)?),
+            Self::AutomationFired => {
+                let data: AutomationFired = decode(data)?;
                 data.validate()?;
-                EventData::StandingWorkFired(data)
+                EventData::AutomationFired(data)
             }
-            Self::StandingWorkFingerprint => {
-                let data: StandingWorkFingerprint = decode(data)?;
+            Self::AutomationFingerprint => {
+                let data: AutomationFingerprint = decode(data)?;
                 data.validate()?;
-                EventData::StandingWorkFingerprint(data)
+                EventData::AutomationFingerprint(data)
             }
-            Self::StandingWorkAutoPaused => EventData::StandingWorkAutoPaused(decode(data)?),
-            Self::StandingWorkStopped => EventData::StandingWorkStopped(decode(data)?),
+            Self::AutomationAutoPaused => EventData::AutomationAutoPaused(decode(data)?),
+            Self::AutomationStopped => EventData::AutomationStopped(decode(data)?),
             Self::NotificationMuted => EventData::NotificationMuted(decode(data)?),
             Self::UserInFlightMode => EventData::UserInFlightMode(decode(data)?),
             Self::UserPrimaryBotSet => EventData::UserPrimaryBotSet(decode(data)?),
@@ -970,14 +971,12 @@ impl EventKind {
                     return Err(EventDataError::Author);
                 }
             }
-            Self::StandingWorkAdded | Self::StandingWorkUpdated | Self::StandingWorkRemoved => {
+            Self::AutomationAdded | Self::AutomationUpdated | Self::AutomationRemoved => {
                 if !matches!(author, Author::Bot(_)) || acting.is_none() {
                     return Err(EventDataError::Author);
                 }
             }
-            Self::StandingWorkFired
-            | Self::StandingWorkFingerprint
-            | Self::StandingWorkAutoPaused => {
+            Self::AutomationFired | Self::AutomationFingerprint | Self::AutomationAutoPaused => {
                 if !matches!(author, Author::Bot(_)) || acting.is_none() {
                     return Err(EventDataError::Author);
                 }
@@ -1095,7 +1094,7 @@ impl EventKind {
                 _ => return Err(EventDataError::Author),
             },
             // The deleting Bot writes the notice while acting for the creator.
-            Self::StandingWorkStopped => {
+            Self::AutomationStopped => {
                 if !matches!(author, Author::Bot(_)) || acting.is_none() {
                     return Err(EventDataError::Author);
                 }
@@ -1264,9 +1263,9 @@ pub struct InvitationChanged {}
 pub struct SpaceUpdated {
     /// Whether a User who joins receives their first Bot.
     pub welcome_bot: bool,
-    /// Whether all Standing Work is paused by the Space's administrator.
-    #[serde(default)]
-    pub standing_work_paused: bool,
+    /// Whether every Automation is paused by the Space's administrator.
+    #[serde(default, rename = "standing_work_paused")]
+    pub automation_paused: bool,
 }
 
 /// The data of `neha.space.quotas_updated`.

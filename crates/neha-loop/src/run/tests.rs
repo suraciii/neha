@@ -387,7 +387,7 @@ impl Runtime for FakeRuntime {
         async move { reason }
     }
 
-    fn standing_aside(&self) -> Option<Yield> {
+    fn automation_aside(&self) -> Option<Yield> {
         self.aside_after_serve.lock().unwrap().take()
     }
 }
@@ -676,7 +676,7 @@ fn reply_outcome(outcome: Result<RunOutcome, LoopError>) -> (String, Usage, bool
         } => (text, usage, succeeded),
         RunOutcome::Waiting { waiting } => panic!("the run waited for {waiting:?}"),
         RunOutcome::Cancelled => panic!("the run was stopped"),
-        RunOutcome::StandingAside { reason, .. } => {
+        RunOutcome::AutomationAside { reason, .. } => {
             panic!("the run stood aside for {reason:?}")
         }
     }
@@ -685,7 +685,7 @@ fn reply_outcome(outcome: Result<RunOutcome, LoopError>) -> (String, Usage, bool
 /// Why a run stood aside.
 fn stood_aside(outcome: Result<RunOutcome, LoopError>) -> Yield {
     match outcome.unwrap() {
-        RunOutcome::StandingAside { reason, .. } => reason,
+        RunOutcome::AutomationAside { reason, .. } => reason,
         other => panic!("the run did not stand aside: {other:?}"),
     }
 }
@@ -704,7 +704,7 @@ fn waiting(outcome: Result<RunOutcome, LoopError>) -> WaitingApproval {
         } => panic!("the run waited for a Question: {question:?}"),
         RunOutcome::Reply { text, .. } => panic!("the run replied {text:?}"),
         RunOutcome::Cancelled => panic!("the run was stopped"),
-        RunOutcome::StandingAside { reason, .. } => {
+        RunOutcome::AutomationAside { reason, .. } => {
             panic!("the run stood aside for {reason:?}")
         }
     }
@@ -724,7 +724,7 @@ fn waiting_credential(outcome: Result<RunOutcome, LoopError>) -> WaitingCredenti
         } => panic!("the run waited for a Question: {question:?}"),
         RunOutcome::Reply { text, .. } => panic!("the run replied {text:?}"),
         RunOutcome::Cancelled => panic!("the run was stopped"),
-        RunOutcome::StandingAside { reason, .. } => {
+        RunOutcome::AutomationAside { reason, .. } => {
             panic!("the run stood aside for {reason:?}")
         }
     }

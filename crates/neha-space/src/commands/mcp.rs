@@ -1285,7 +1285,7 @@ pub(super) async fn mcp_view(
 /// Attaches the signed-in User's own credential to an existing MCP server.
 ///
 /// A Space server takes any signed-in User's personal credential; a server a
-/// User connected takes only its owner's, and the Admin has no standing here
+/// User connected takes only its owner's, and the Admin has no automation here
 /// beyond their own. The Vault's previous value comes back if the record does
 /// not write the update.
 pub(super) async fn mcp_connect(

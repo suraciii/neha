@@ -1,39 +1,39 @@
-// The Bot details panel's Standing work tab: schedules and Watchers, their
+// The Bot details panel's Automation tab: schedules and Watchers, their
 // recent Firings, and the direct controls the Space authorizes.
 
 import { createEffect, createSignal, For, Show } from "solid-js";
-import type { Account, Bot, StandingWorkFireView, StandingWorkView, User } from "@/shared/api";
+import type { Account, AutomationFireView, AutomationView, Bot, User } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
 import ActionMenu from "@/shared/ui/ActionMenu";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import {
-  type StandingWorkState,
-  standingAbsolute,
-  standingNext,
-  standingWhen,
-} from "../model/standing";
-import "./BotStandingWork.css";
+  type AutomationState,
+  automationAbsolute,
+  automationNext,
+  automationWhen,
+} from "../model/automation";
+import "./BotAutomation.css";
 
-interface BotStandingWorkProps {
+interface BotAutomationProps {
   bot: Bot;
   account: Account;
   users: User[];
-  standing: StandingWorkState;
+  automation: AutomationState;
   onLoad: () => void;
   onHistory: (work: string) => void;
   onPause: (work: string, paused: boolean) => void;
   onRun: (work: string) => void;
   onRemove: (work: string) => Promise<void>;
-  onEdit: (work: StandingWorkView, field: "schedule" | "prompt") => void;
+  onEdit: (work: AutomationView, field: "schedule" | "prompt") => void;
 }
 
-interface StandingWorkRowProps {
-  work: StandingWorkView;
+interface AutomationRowProps {
+  work: AutomationView;
   account: Account;
   users: User[];
   canManage: boolean;
-  standing: StandingWorkState;
+  automation: AutomationState;
   expanded: () => boolean;
   armed: () => boolean;
   onToggleHistory: (work: string) => void;
@@ -43,81 +43,81 @@ interface StandingWorkRowProps {
   onPause: (work: string, paused: boolean) => void;
   onRun: (work: string) => void;
   onRemove: (work: string) => Promise<void>;
-  onEdit: (work: StandingWorkView, field: "schedule" | "prompt") => void;
+  onEdit: (work: AutomationView, field: "schedule" | "prompt") => void;
 }
 
-function statusOf(work: StandingWorkView): { label: string; kind: string } {
-  if (work.done) return { label: t("bot.standing.status.done"), kind: "done" };
-  if (work.paused) return { label: t("bot.standing.status.paused"), kind: "paused" };
+function statusOf(work: AutomationView): { label: string; kind: string } {
+  if (work.done) return { label: t("bot.automation.status.done"), kind: "done" };
+  if (work.paused) return { label: t("bot.automation.status.paused"), kind: "paused" };
   if (work.failures > 0) {
     return {
       label:
         work.failures === 1
-          ? t("bot.standing.status.failureOne")
-          : t("bot.standing.status.failures", { count: work.failures }),
+          ? t("bot.automation.status.failureOne")
+          : t("bot.automation.status.failures", { count: work.failures }),
       kind: "failed",
     };
   }
-  return { label: t("bot.standing.status.active"), kind: "active" };
+  return { label: t("bot.automation.status.active"), kind: "active" };
 }
 
-function outcomeOf(firing: StandingWorkFireView): { label: string; kind: string } {
+function outcomeOf(firing: AutomationFireView): { label: string; kind: string } {
   const outcome = firing.outcome;
   if (outcome.kind === "started") {
     return {
       label: t(
-        outcome.check ? "bot.standing.outcome.startedChanged" : "bot.standing.outcome.started",
+        outcome.check ? "bot.automation.outcome.startedChanged" : "bot.automation.outcome.started",
       ),
       kind: "started",
     };
   }
   if (outcome.kind === "checked") {
-    return { label: t("bot.standing.outcome.checked"), kind: "checked" };
+    return { label: t("bot.automation.outcome.checked"), kind: "checked" };
   }
   return {
-    label: t(`bot.standing.skip.${outcome.reason}`),
+    label: t(`bot.automation.skip.${outcome.reason}`),
     kind: "skipped",
   };
 }
 
-function runResult(firing: StandingWorkFireView): string | null {
+function runResult(firing: AutomationFireView): string | null {
   switch (firing.run_status) {
     case "failed":
-      return t("bot.standing.run.failed");
+      return t("bot.automation.run.failed");
     case "cancelled":
-      return t("bot.standing.run.cancelled");
+      return t("bot.automation.run.cancelled");
     case "succeeded":
-      return t("bot.standing.run.succeeded");
+      return t("bot.automation.run.succeeded");
     case "running":
-      return t("bot.standing.run.running");
+      return t("bot.automation.run.running");
     case "waiting":
-      return t("bot.standing.run.waiting");
+      return t("bot.automation.run.waiting");
     case "queued":
-      return t("bot.standing.run.queued");
+      return t("bot.automation.run.queued");
     default:
       return null;
   }
 }
 
-function StandingFiring(props: { firing: StandingWorkFireView; timeZone: string }) {
+function AutomationFiring(props: { firing: AutomationFireView; timeZone: string }) {
   const outcome = () => outcomeOf(props.firing);
   const result = () => runResult(props.firing);
   const hasResult = () => props.firing.run_status !== undefined && props.firing.run_status !== null;
   return (
-    <li class="standing-work__firing">
-      <div class="standing-work__firing-head">
-        <span class={`standing-work__outcome standing-work__outcome--${outcome().kind}`}>
+    <li class="automation__firing">
+      <div class="automation__firing-head">
+        <span class={`automation__outcome automation__outcome--${outcome().kind}`}>
           {outcome().label}
         </span>
         <time datetime={props.firing.fired_at}>
-          {standingAbsolute(props.firing.fired_at, props.timeZone, locale())}
+          {automationAbsolute(props.firing.fired_at, props.timeZone, locale())}
         </time>
       </div>
       <Show when={hasResult()}>
-        <Show when={result()}>{(label) => <p class="standing-work__run-result">{label()}</p>}</Show>
+        <Show when={result()}>{(label) => <p class="automation__run-result">{label()}</p>}</Show>
         <Show when={props.firing.run_error}>
           {(error) => (
-            <p class="standing-work__error" role="alert">
+            <p class="automation__error" role="alert">
               {error()}
             </p>
           )}
@@ -127,7 +127,7 @@ function StandingFiring(props: { firing: StandingWorkFireView; timeZone: string 
   );
 }
 
-function StandingWorkRow(props: StandingWorkRowProps) {
+function AutomationRow(props: AutomationRowProps) {
   let menuTrigger: HTMLButtonElement | undefined;
   function creatorName(): string {
     if (props.work.creator === props.account.id) return t("bot.info.owner.you");
@@ -138,17 +138,17 @@ function StandingWorkRow(props: StandingWorkRowProps) {
   }
 
   function recent(): string {
-    const history = props.standing.history[props.work.work];
+    const history = props.automation.history[props.work.work];
     if (history === undefined) {
-      return props.standing.historyLoading[props.work.work]
-        ? t("bot.standing.recent.loading")
-        : props.standing.historyErrors[props.work.work]
-          ? t("bot.standing.recent.unavailable")
-          : t("bot.standing.recent.none");
+      return props.automation.historyLoading[props.work.work]
+        ? t("bot.automation.recent.loading")
+        : props.automation.historyErrors[props.work.work]
+          ? t("bot.automation.recent.unavailable")
+          : t("bot.automation.recent.none");
     }
     const latest = history[0];
-    if (!latest) return t("bot.standing.recent.none");
-    return `${outcomeOf(latest).label} · ${standingAbsolute(
+    if (!latest) return t("bot.automation.recent.none");
+    return `${outcomeOf(latest).label} · ${automationAbsolute(
       latest.fired_at,
       props.work.time_zone,
       locale(),
@@ -156,14 +156,14 @@ function StandingWorkRow(props: StandingWorkRowProps) {
   }
 
   function history() {
-    const rows = props.standing.history[props.work.work];
+    const rows = props.automation.history[props.work.work];
     return (
-      <div class="standing-work__history" data-standing-history={props.work.work}>
-        <div class="standing-work__history-head">
-          <h4>{t("bot.standing.history.title")}</h4>
+      <div class="automation__history" data-automation-history={props.work.work}>
+        <div class="automation__history-head">
+          <h4>{t("bot.automation.history.title")}</h4>
           <Show when={rows}>
-            <span class="standing-work__count">
-              {t("bot.standing.history.count", { count: rows?.length ?? 0 })}
+            <span class="automation__count">
+              {t("bot.automation.history.count", { count: rows?.length ?? 0 })}
             </span>
           </Show>
         </div>
@@ -171,22 +171,22 @@ function StandingWorkRow(props: StandingWorkRowProps) {
           when={rows}
           fallback={
             <Show
-              when={props.standing.historyErrors[props.work.work]}
+              when={props.automation.historyErrors[props.work.work]}
               fallback={
-                <p class="standing-work__muted" role="status">
-                  {t("bot.standing.history.loading")}
+                <p class="automation__muted" role="status">
+                  {t("bot.automation.history.loading")}
                 </p>
               }
             >
               {(error) => (
-                <div class="standing-work__history-error" role="alert">
+                <div class="automation__history-error" role="alert">
                   <p>{error()}</p>
                   <button
                     class="btn btn--quiet"
                     type="button"
                     onClick={() => props.onHistory(props.work.work)}
                   >
-                    {t("bot.standing.retry")}
+                    {t("bot.automation.retry")}
                   </button>
                 </div>
               )}
@@ -197,14 +197,14 @@ function StandingWorkRow(props: StandingWorkRowProps) {
             <Show
               when={firings().length > 0}
               fallback={
-                <p class="standing-work__muted" role="status">
-                  {t("bot.standing.history.empty")}
+                <p class="automation__muted" role="status">
+                  {t("bot.automation.history.empty")}
                 </p>
               }
             >
-              <ol class="standing-work__firings">
+              <ol class="automation__firings">
                 <For each={firings()}>
-                  {(firing) => <StandingFiring firing={firing} timeZone={props.work.time_zone} />}
+                  {(firing) => <AutomationFiring firing={firing} timeZone={props.work.time_zone} />}
                 </For>
               </ol>
             </Show>
@@ -215,95 +215,95 @@ function StandingWorkRow(props: StandingWorkRowProps) {
   }
 
   return (
-    <article class="standing-work__row" data-standing-work={props.work.work}>
-      <div class="standing-work__head">
+    <article class="automation__row" data-automation={props.work.work}>
+      <div class="automation__head">
         <h3>{props.work.name}</h3>
-        <span class={`standing-work__status standing-work__status--${statusOf(props.work).kind}`}>
+        <span class={`automation__status automation__status--${statusOf(props.work).kind}`}>
           {statusOf(props.work).label}
         </span>
       </div>
-      <p class="standing-work__creator">{t("bot.standing.creator", { name: creatorName() })}</p>
+      <p class="automation__creator">{t("bot.automation.creator", { name: creatorName() })}</p>
 
-      <dl class="standing-work__facts">
+      <dl class="automation__facts">
         <div>
-          <dt>{t("bot.standing.when")}</dt>
-          <dd>{standingWhen(props.work.trigger, props.work.time_zone, locale())}</dd>
+          <dt>{t("bot.automation.when")}</dt>
+          <dd>{automationWhen(props.work.trigger, props.work.time_zone, locale())}</dd>
         </div>
         <div>
-          <dt>{t("bot.standing.next")}</dt>
-          <dd>{standingNext(props.work.next_due, props.work.time_zone, locale())}</dd>
+          <dt>{t("bot.automation.next")}</dt>
+          <dd>{automationNext(props.work.next_due, props.work.time_zone, locale())}</dd>
         </div>
         <div>
-          <dt>{t("bot.standing.recent")}</dt>
+          <dt>{t("bot.automation.recent")}</dt>
           <dd>{recent()}</dd>
         </div>
       </dl>
 
       <Show when={props.work.failures > 0 && props.work.paused}>
-        <p class="standing-work__failure">
-          {t("bot.standing.status.failures", { count: props.work.failures })}
+        <p class="automation__failure">
+          {t("bot.automation.status.failures", { count: props.work.failures })}
         </p>
       </Show>
 
-      <div class="standing-work__actions">
+      <div class="automation__actions">
         <button
           class="btn btn--quiet"
           type="button"
-          disabled={!props.canManage || props.standing.busy !== null}
+          disabled={!props.canManage || props.automation.busy !== null}
           onClick={() => props.onPause(props.work.work, !props.work.paused)}
         >
           <Icon name={props.work.paused ? "play" : "pause"} size="sm" />
-          {props.work.paused ? t("bot.standing.action.resume") : t("bot.standing.action.pause")}
+          {props.work.paused ? t("bot.automation.action.resume") : t("bot.automation.action.pause")}
         </button>
         <button
           class="btn btn--quiet"
           type="button"
-          disabled={!props.canManage || props.standing.busy !== null}
+          disabled={!props.canManage || props.automation.busy !== null}
           onClick={() => props.onRun(props.work.work)}
         >
           <Icon name="play" size="sm" />
-          {t("bot.standing.action.run")}
+          {t("bot.automation.action.run")}
         </button>
         <ActionMenu
           label={t("notify.rowMenu", { name: props.work.name })}
-          disabled={props.standing.busy !== null}
+          disabled={props.automation.busy !== null}
           onTrigger={(element) => {
             menuTrigger = element;
           }}
           items={[
             {
-              label: t("bot.standing.action.editTime"),
+              label: t("bot.automation.action.editTime"),
               icon: "edit",
-              disabled: !props.canManage || props.standing.busy !== null,
+              disabled: !props.canManage || props.automation.busy !== null,
               onSelect: () => props.onEdit(props.work, "schedule"),
             },
             {
-              label: t("bot.standing.action.editPrompt"),
-              disabled: !props.canManage || props.standing.busy !== null,
+              label: t("bot.automation.action.editPrompt"),
+              disabled: !props.canManage || props.automation.busy !== null,
               onSelect: () => props.onEdit(props.work, "prompt"),
             },
             {
               label: props.expanded()
-                ? t("bot.standing.action.hideHistory")
-                : t("bot.standing.action.history"),
+                ? t("bot.automation.action.hideHistory")
+                : t("bot.automation.action.history"),
               icon: "clock",
               onSelect: () => props.onToggleHistory(props.work.work),
             },
             {
-              label: t("bot.standing.action.delete"),
+              label: t("bot.automation.action.delete"),
               icon: "trash",
               danger: true,
-              disabled: !props.canManage || props.standing.busy !== null,
+              disabled: !props.canManage || props.automation.busy !== null,
               onSelect: () => props.onArmDelete(props.work.work),
             },
           ]}
         />
         <InlineConfirm
           armed={props.armed()}
-          label={t("bot.standing.action.delete")}
-          confirmLabel={t("bot.standing.action.confirmDelete")}
-          hint={t("bot.standing.delete.confirm", { name: props.work.name })}
-          disabled={!props.canManage || props.standing.busy !== null}
+          label={t("bot.automation.action.delete")}
+          confirmLabel={t("bot.automation.action.confirmDelete")}
+          hint={t("bot.automation.delete.confirm", { name: props.work.name })}
+          disabled={!props.canManage || props.automation.busy !== null}
           hiddenTrigger
           fallback={() => menuTrigger}
           onArm={() => props.onArmDelete(props.work.work)}
@@ -313,14 +313,14 @@ function StandingWorkRow(props: StandingWorkRowProps) {
       </div>
 
       <Show when={props.work.trigger.kind === "watch"}>
-        <p class="standing-work__hint">{t("bot.standing.watcherHint")}</p>
+        <p class="automation__hint">{t("bot.automation.watcherHint")}</p>
       </Show>
       <Show when={props.expanded()}>{history()}</Show>
     </article>
   );
 }
 
-export default function BotStandingWork(props: BotStandingWorkProps) {
+export default function BotAutomation(props: BotAutomationProps) {
   const [expanded, setExpanded] = createSignal<Record<string, boolean>>({});
   const [armedDelete, setArmedDelete] = createSignal<string | null>(null);
 
@@ -332,7 +332,7 @@ export default function BotStandingWork(props: BotStandingWorkProps) {
   function toggleHistory(work: string) {
     const open = !expanded()[work];
     setExpanded((current) => ({ ...current, [work]: open }));
-    if (open && props.standing.history[work] === undefined) props.onHistory(work);
+    if (open && props.automation.history[work] === undefined) props.onHistory(work);
   }
 
   async function remove(work: string) {
@@ -341,24 +341,24 @@ export default function BotStandingWork(props: BotStandingWorkProps) {
   }
 
   return (
-    <section class="bot-section standing-work" aria-label={t("bot.standing.title")}>
-      <h2 class="bot-section__title">{t("bot.standing.title")}</h2>
+    <section class="bot-section automation" aria-label={t("bot.automation.title")}>
+      <h2 class="bot-section__title">{t("bot.automation.title")}</h2>
 
-      <Show when={props.standing.spacePaused}>
-        <div class="banner standing-work__space-paused" role="status">
+      <Show when={props.automation.spacePaused}>
+        <div class="banner automation__space-paused" role="status">
           <Icon name="pause" size="sm" />
-          <span>{t("bot.standing.spacePaused")}</span>
+          <span>{t("bot.automation.spacePaused")}</span>
         </div>
       </Show>
 
-      <Show when={props.standing.error}>
+      <Show when={props.automation.error}>
         {(error) => (
-          <div class="banner banner--error standing-work__error" role="alert">
+          <div class="banner banner--error automation__error" role="alert">
             <Icon name="alert" size="sm" />
             <span>{error()}</span>
-            <Show when={!props.standing.loaded}>
+            <Show when={!props.automation.loaded}>
               <button class="link-btn" type="button" onClick={props.onLoad}>
-                {t("bot.standing.retry")}
+                {t("bot.automation.retry")}
               </button>
             </Show>
           </div>
@@ -366,35 +366,35 @@ export default function BotStandingWork(props: BotStandingWorkProps) {
       </Show>
 
       <Show
-        when={props.standing.loaded || props.standing.error}
+        when={props.automation.loaded || props.automation.error}
         fallback={
-          <p class="standing-work__muted" role="status">
-            {t("bot.standing.loading")}
+          <p class="automation__muted" role="status">
+            {t("bot.automation.loading")}
           </p>
         }
       >
         <Show
-          when={props.standing.rows.length > 0}
+          when={props.automation.rows.length > 0}
           fallback={
-            <Show when={!props.standing.error}>
-              <div class="side-empty standing-work__empty" role="status">
-                <p class="side-empty__title">{t("bot.standing.empty.title")}</p>
-                <p class="side-empty__text">{t("bot.standing.empty.text")}</p>
+            <Show when={!props.automation.error}>
+              <div class="side-empty automation__empty" role="status">
+                <p class="side-empty__title">{t("bot.automation.empty.title")}</p>
+                <p class="side-empty__text">{t("bot.automation.empty.text")}</p>
               </div>
             </Show>
           }
         >
-          <div class="standing-work__rows">
-            <For each={props.standing.rows}>
+          <div class="automation__rows">
+            <For each={props.automation.rows}>
               {(work) => (
-                <StandingWorkRow
+                <AutomationRow
                   work={work}
                   account={props.account}
                   users={props.users}
                   canManage={
                     work.creator === props.account.id || props.bot.owner === props.account.id
                   }
-                  standing={props.standing}
+                  automation={props.automation}
                   expanded={() => expanded()[work.work] === true}
                   armed={() => armedDelete() === work.work}
                   onToggleHistory={toggleHistory}

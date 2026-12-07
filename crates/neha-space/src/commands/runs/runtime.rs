@@ -77,7 +77,7 @@ pub(crate) struct RedactingRuntime<'a> {
     /// The command authority shared with the server.
     pub(crate) plane: Option<Arc<CommandPlane>>,
     /// Why a served call wants the run to wait, once.
-    pub(crate) standing_aside: Mutex<Option<Yield>>,
+    pub(crate) automation_aside: Mutex<Option<Yield>>,
 }
 
 impl RedactingRuntime<'_> {
@@ -893,13 +893,13 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                         }
                     }
                 }
-                SpaceCall::StandingWork(call) => {
+                SpaceCall::Automation(call) => {
                     let Some(log) = self.log.as_ref() else {
                         return Ok(ActionResult::failed(
-                            "the Standing Work run is gone".to_owned(),
+                            "the Automation run is gone".to_owned(),
                         ));
                     };
-                    match crate::commands::standing::tool(log, action, call).await {
+                    match crate::commands::automation::tool(log, action, call).await {
                         Ok(value) => Ok(ActionResult::succeeded(ToolOutput::full(
                             serde_json::to_string(&value).unwrap_or_else(|_| "{}".to_owned()),
                         ))),
@@ -925,10 +925,10 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                     }
                 }
                 // Asking the User to take control records nothing here: the
-                // run ends standing aside and the wait is recorded once, with
+                // run ends automation aside and the wait is recorded once, with
                 // the step's other results, by the loop's end.
                 SpaceCall::Takeover { reason } => {
-                    if let Ok(mut aside) = self.standing_aside.lock() {
+                    if let Ok(mut aside) = self.automation_aside.lock() {
                         *aside = Some(Yield::Takeover { reason });
                     }
                     Ok(ActionResult::succeeded(ToolOutput::full(
@@ -1037,8 +1037,8 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
         }
     }
 
-    fn standing_aside(&self) -> Option<Yield> {
-        self.standing_aside
+    fn automation_aside(&self) -> Option<Yield> {
+        self.automation_aside
             .lock()
             .ok()
             .and_then(|mut aside| aside.take())

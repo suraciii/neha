@@ -132,18 +132,18 @@ pub const LEFT_MOUSE_UP: &str = "left_mouse_up";
 pub const REQUEST_TAKEOVER: &str = "request_takeover";
 /// The tool that asks the acting User a Question.
 pub const ASK_USER: &str = "ask_user";
-/// Creates Standing Work for the acting User.
-pub const STANDING_WORK_CREATE: &str = "standing_work_create";
-/// Lists Standing Work for this Bot.
-pub const STANDING_WORK_LIST: &str = "standing_work_list";
-/// Changes Standing Work.
-pub const STANDING_WORK_UPDATE: &str = "standing_work_update";
-/// Pauses Standing Work.
-pub const STANDING_WORK_PAUSE: &str = "standing_work_pause";
-/// Removes Standing Work.
-pub const STANDING_WORK_REMOVE: &str = "standing_work_remove";
-/// Runs Standing Work once now.
-pub const STANDING_WORK_RUN: &str = "standing_work_run";
+/// Creates Automation for the acting User.
+pub const AUTOMATION_CREATE: &str = "automation_create";
+/// Lists Automation for this Bot.
+pub const AUTOMATION_LIST: &str = "automation_list";
+/// Changes Automation.
+pub const AUTOMATION_UPDATE: &str = "automation_update";
+/// Pauses Automation.
+pub const AUTOMATION_PAUSE: &str = "automation_pause";
+/// Removes Automation.
+pub const AUTOMATION_REMOVE: &str = "automation_remove";
+/// Runs Automation once now.
+pub const AUTOMATION_RUN: &str = "automation_run";
 
 mod apps;
 pub use apps::NAMES as APP_NAMES;
@@ -198,12 +198,12 @@ pub const NAMES: [&str; 58] = [
     REQUEST_CREDENTIAL,
     LIST_VAULT,
     FORGET_CREDENTIAL,
-    STANDING_WORK_CREATE,
-    STANDING_WORK_LIST,
-    STANDING_WORK_UPDATE,
-    STANDING_WORK_PAUSE,
-    STANDING_WORK_REMOVE,
-    STANDING_WORK_RUN,
+    AUTOMATION_CREATE,
+    AUTOMATION_LIST,
+    AUTOMATION_UPDATE,
+    AUTOMATION_PAUSE,
+    AUTOMATION_REMOVE,
+    AUTOMATION_RUN,
     SPACE_LIST_BOTS,
     SPACE_LIST_COMPUTERS,
     SPACE_LIST_GROUPS,
@@ -250,14 +250,14 @@ pub const MEMORY_NAMES: [&str; 3] = [REMEMBER, FORGET, LIST_MEMORIES];
 /// The Vault tools, which the Space answers from its Vault.
 pub const VAULT_NAMES: [&str; 3] = [REQUEST_CREDENTIAL, LIST_VAULT, FORGET_CREDENTIAL];
 
-/// The Standing Work tools, which the Space answers from its record.
-pub const STANDING_WORK_NAMES: [&str; 6] = [
-    STANDING_WORK_CREATE,
-    STANDING_WORK_LIST,
-    STANDING_WORK_UPDATE,
-    STANDING_WORK_PAUSE,
-    STANDING_WORK_REMOVE,
-    STANDING_WORK_RUN,
+/// The Automation tools, which the Space answers from its record.
+pub const AUTOMATION_NAMES: [&str; 6] = [
+    AUTOMATION_CREATE,
+    AUTOMATION_LIST,
+    AUTOMATION_UPDATE,
+    AUTOMATION_PAUSE,
+    AUTOMATION_REMOVE,
+    AUTOMATION_RUN,
 ];
 
 /// Returns whether a tool name is one the loop declares itself.
@@ -307,10 +307,10 @@ pub fn is_subagent(name: &str) -> bool {
     SUBAGENT_NAMES.contains(&name)
 }
 
-/// Returns whether a tool operates on Standing Work.
+/// Returns whether a tool operates on Automation.
 #[must_use]
-pub fn is_standing_work(name: &str) -> bool {
-    STANDING_WORK_NAMES.contains(&name)
+pub fn is_automation(name: &str) -> bool {
+    AUTOMATION_NAMES.contains(&name)
 }
 
 /// Returns whether a tool is a Computer tool, which a lasting rule can name.
@@ -686,18 +686,18 @@ pub fn specs() -> Vec<ToolSpec> {
             }),
         },
     ];
-    tools.extend(standing_work_specs());
+    tools.extend(automation_specs());
     tools
 }
 
-/// Returns the Standing Work tool schemas.
-fn standing_work_specs() -> Vec<ToolSpec> {
+/// Returns the Automation tool schemas.
+fn automation_specs() -> Vec<ToolSpec> {
     let work =
-        json!({"type": "string", "format": "uuid", "description": "The Standing Work identifier."});
+        json!({"type": "string", "format": "uuid", "description": "The Automation identifier."});
     vec![
         ToolSpec {
-            name: STANDING_WORK_CREATE.to_owned(),
-            description: "Create Standing Work for the acting User in this Conversation. Translate natural-language timing into the structured `when` trigger. The result includes the next due time."
+            name: AUTOMATION_CREATE.to_owned(),
+            description: "Create an Automation for the acting User in this Conversation. Translate natural-language timing into the structured `when` trigger. The result includes the next due time."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
@@ -738,14 +738,14 @@ fn standing_work_specs() -> Vec<ToolSpec> {
             }),
         },
         ToolSpec {
-            name: STANDING_WORK_LIST.to_owned(),
-            description: "List the Standing Work you may manage for this Bot, with each item's next due time."
+            name: AUTOMATION_LIST.to_owned(),
+            description: "List the Automations you may manage for this Bot, with each one's next due time."
                 .to_owned(),
             parameters: json!({"type": "object", "properties": {}, "additionalProperties": false}),
         },
         ToolSpec {
-            name: STANDING_WORK_UPDATE.to_owned(),
-            description: "Change a Standing Work's name, trigger, prompt, or paused state. Only its creator or the Bot owner may."
+            name: AUTOMATION_UPDATE.to_owned(),
+            description: "Change an Automation's name, trigger, prompt, or paused state. Only its creator or the Bot owner may."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
@@ -761,20 +761,20 @@ fn standing_work_specs() -> Vec<ToolSpec> {
             }),
         },
         ToolSpec {
-            name: STANDING_WORK_PAUSE.to_owned(),
-            description: "Pause Standing Work without removing it. Only its creator or the Bot owner may."
+            name: AUTOMATION_PAUSE.to_owned(),
+            description: "Pause an Automation without removing it. Only its creator or the Bot owner may."
                 .to_owned(),
             parameters: json!({"type": "object", "properties": {"work": work}, "required": ["work"], "additionalProperties": false}),
         },
         ToolSpec {
-            name: STANDING_WORK_REMOVE.to_owned(),
-            description: "Remove Standing Work. Only its creator or the Bot owner may."
+            name: AUTOMATION_REMOVE.to_owned(),
+            description: "Remove an Automation. Only its creator or the Bot owner may."
                 .to_owned(),
             parameters: json!({"type": "object", "properties": {"work": work}, "required": ["work"], "additionalProperties": false}),
         },
         ToolSpec {
-            name: STANDING_WORK_RUN.to_owned(),
-            description: "Run Standing Work once now under its usual no-overlap and rate limits. A Watcher still checks first and only works when its output changes."
+            name: AUTOMATION_RUN.to_owned(),
+            description: "Run an Automation once now under its usual no-overlap and rate limits. A Watcher still checks first and only works when its output changes."
                 .to_owned(),
             parameters: json!({"type": "object", "properties": {"work": work}, "required": ["work"], "additionalProperties": false}),
         },
@@ -790,7 +790,7 @@ pub fn subagent_specs() -> Vec<ToolSpec> {
     vec![
         ToolSpec {
             name: SUBAGENT_SPAWN.to_owned(),
-            description: "Start a background Subagent on a long task. It works in its own \
+            description: "Start a Subagent on a long task. It works in its own \
                           isolated context while this Conversation stays responsive. It cannot \
                           talk to the User; its final answer comes back to you. Tell it exactly \
                           what to do and what to write to the shared workspace."
@@ -1279,8 +1279,8 @@ pub enum SpaceCall {
         /// The arguments the server receives.
         arguments: serde_json::Value,
     },
-    /// Operates on Standing Work in the record.
-    StandingWork(StandingWorkCall),
+    /// Operates on Automation in the record.
+    Automation(AutomationCall),
     /// Manages the acting User's Bots and Groups.
     SpaceManagement(SpaceManagementCall),
 }
@@ -1313,35 +1313,35 @@ pub enum TaskCall {
     },
 }
 
-/// What one Standing Work tool call asks for.
+/// What one Automation tool call asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum StandingWorkCall {
-    /// Creates Standing Work for the acting User.
+pub enum AutomationCall {
+    /// Creates Automation for the acting User.
     Create {
         /// Its short display name.
         name: String,
         /// The structured schedule or Watcher.
-        when: neha::record::StandingTrigger,
+        when: neha::record::AutomationTrigger,
         /// The instruction a normal run receives.
         prompt: String,
     },
-    /// Lists the Standing Work this caller may manage.
+    /// Lists the Automation this caller may manage.
     List,
-    /// Changes a Standing Work.
-    Update(neha::record::StandingWorkUpdate),
-    /// Pauses a Standing Work.
+    /// Changes an Automation.
+    Update(neha::record::AutomationUpdate),
+    /// Pauses an Automation.
     Pause {
-        /// The Standing Work.
+        /// The Automation.
         work: Id,
     },
-    /// Removes a Standing Work.
+    /// Removes an Automation.
     Remove {
-        /// The Standing Work.
+        /// The Automation.
         work: Id,
     },
     /// Runs one occurrence now.
     Run {
-        /// The Standing Work.
+        /// The Automation.
         work: Id,
     },
 }
@@ -1431,19 +1431,19 @@ struct TaskArguments {
     reason: Option<String>,
 }
 
-/// Parses the arguments of a `standing_work_create` call.
+/// Parses the arguments of a `automation_create` call.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct StandingWorkCreateArguments {
+struct AutomationCreateArguments {
     name: String,
-    when: neha::record::StandingTrigger,
+    when: neha::record::AutomationTrigger,
     prompt: String,
 }
 
-/// Parses the arguments of a Standing Work call that names one item.
+/// Parses the arguments of an Automation call that names one item.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct StandingWorkArguments {
+struct AutomationArguments {
     work: Id,
 }
 
@@ -1564,44 +1564,42 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
                 reason: arguments.reason,
             })))
         }
-        STANDING_WORK_CREATE => {
-            let arguments: StandingWorkCreateArguments =
+        AUTOMATION_CREATE => {
+            let arguments: AutomationCreateArguments =
                 serde_json::from_str(arguments).map_err(|error| error.to_string())?;
-            Ok(Call::Space(SpaceCall::StandingWork(
-                StandingWorkCall::Create {
-                    name: arguments.name,
-                    when: arguments.when,
-                    prompt: arguments.prompt,
-                },
-            )))
+            Ok(Call::Space(SpaceCall::Automation(AutomationCall::Create {
+                name: arguments.name,
+                when: arguments.when,
+                prompt: arguments.prompt,
+            })))
         }
-        STANDING_WORK_LIST => {
+        AUTOMATION_LIST => {
             serde_json::from_str::<EmptyArguments>(arguments).map_err(|error| error.to_string())?;
-            Ok(Call::Space(SpaceCall::StandingWork(StandingWorkCall::List)))
+            Ok(Call::Space(SpaceCall::Automation(AutomationCall::List)))
         }
-        STANDING_WORK_UPDATE => {
-            let arguments = serde_json::from_str::<neha::record::StandingWorkUpdate>(arguments)
+        AUTOMATION_UPDATE => {
+            let arguments = serde_json::from_str::<neha::record::AutomationUpdate>(arguments)
                 .map_err(|error| error.to_string())?;
             arguments.validate().map_err(|error| error.to_string())?;
-            Ok(Call::Space(SpaceCall::StandingWork(
-                StandingWorkCall::Update(arguments),
-            )))
+            Ok(Call::Space(SpaceCall::Automation(AutomationCall::Update(
+                arguments,
+            ))))
         }
-        STANDING_WORK_PAUSE | STANDING_WORK_REMOVE | STANDING_WORK_RUN => {
-            let arguments: StandingWorkArguments =
+        AUTOMATION_PAUSE | AUTOMATION_REMOVE | AUTOMATION_RUN => {
+            let arguments: AutomationArguments =
                 serde_json::from_str(arguments).map_err(|error| error.to_string())?;
             let call = match name {
-                STANDING_WORK_PAUSE => StandingWorkCall::Pause {
+                AUTOMATION_PAUSE => AutomationCall::Pause {
                     work: arguments.work,
                 },
-                STANDING_WORK_REMOVE => StandingWorkCall::Remove {
+                AUTOMATION_REMOVE => AutomationCall::Remove {
                     work: arguments.work,
                 },
-                _ => StandingWorkCall::Run {
+                _ => AutomationCall::Run {
                     work: arguments.work,
                 },
             };
-            Ok(Call::Space(SpaceCall::StandingWork(call)))
+            Ok(Call::Space(SpaceCall::Automation(call)))
         }
         _ if name.starts_with("mcp__") => {
             let arguments: serde_json::Value =
@@ -2097,10 +2095,9 @@ mod tests {
         MAX_PLAN_ENTRIES, MAX_WAIT_MS, MemoryCall, NAMES, PlanCall, PlanEntry, PlanState,
         REQUEST_CREDENTIAL, REQUEST_TAKEOVER, RUN_SKILL_SCRIPT, SCREEN_NAMES, SKILL, SpaceCall,
         TASK_CREATE, TASK_FAIL, TASK_LIST, TASK_RELEASE, THREAD_REPLY, TYPE, VAULT_NAMES,
-        VaultCall, action, is_builtin, is_computer, is_memory, is_plan, is_question, is_screen,
-        is_space_management, is_standing_work, is_takeover, is_vault, list_output, parse,
-        plan_output, request_output, screen_specs, space_management_specs, specs, takeover_spec,
-        vault,
+        VaultCall, action, is_automation, is_builtin, is_computer, is_memory, is_plan, is_question,
+        is_screen, is_space_management, is_takeover, is_vault, list_output, parse, plan_output,
+        request_output, screen_specs, space_management_specs, specs, takeover_spec, vault,
     };
 
     #[test]
@@ -2147,7 +2144,7 @@ mod tests {
                 is_plan(name),
                 is_vault(name),
                 is_question(name),
-                is_standing_work(name),
+                is_automation(name),
                 is_space_management(name),
                 matches!(
                     name,

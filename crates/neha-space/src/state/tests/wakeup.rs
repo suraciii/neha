@@ -1,11 +1,11 @@
 //! WakeupState equivalence with the full State projection.
 //!
-//! The production command path creates Standing Work IDs with `Id::new()` and
+//! The production command path creates Automation IDs with `Id::new()` and
 //! relies on never reusing them. One test documents that the legacy reducer
 //! accepts a synthetic remove/re-add while WakeupState does not promise
 //! equivalence for that out-of-contract path.
 
-use neha::record::{GroupRole, StandingOutcome};
+use neha::record::{AutomationOutcome, GroupRole};
 use neha::time::Timestamp;
 
 use super::*;
@@ -15,7 +15,7 @@ use crate::state::WakeupState;
 fn assert_wakeup_matches(state: &State, wakeup: &WakeupState, now: Timestamp) {
     assert_eq!(
         wakeup.next_wakeup_at(now),
-        crate::standing::next_wakeup_at(state, now),
+        crate::automation::next_wakeup_at(state, now),
         "wakeup differs at {now}"
     );
 }
@@ -31,13 +31,7 @@ fn apply_commit(state: &mut State, wakeup: &mut WakeupState, event: Event) {
     assert_wakeup_matches(state, wakeup, event.at);
 }
 
-fn standing_work(
-    work: Id,
-    bot: Id,
-    conversation: Id,
-    creator: Id,
-    name: &str,
-) -> serde_json::Value {
+fn automation(work: Id, bot: Id, conversation: Id, creator: Id, name: &str) -> serde_json::Value {
     serde_json::json!({
         "work": work,
         "bot": bot,
@@ -52,15 +46,15 @@ fn standing_work(
 
 fn manual_firing(work: Id, bot: Id, owner: Id, at: Timestamp, seq: i64) -> Event {
     let mut event = acted_event(
-        EventKind::StandingWorkFired,
+        EventKind::AutomationFired,
         Author::Bot(bot),
         owner,
         serde_json::json!({
             "work": work,
             "scheduled_at": at,
             "manual": true,
-            "outcome": StandingOutcome::Skipped {
-                reason: neha::record::StandingSkipReason::Throttled,
+            "outcome": AutomationOutcome::Skipped {
+                reason: neha::record::AutomationSkipReason::Throttled,
             },
         }),
         seq,
@@ -103,10 +97,10 @@ fn group_grant_metadata_controls_later_work_pauses() {
     let work = Id::new();
     state
         .apply(&acted_event(
-            EventKind::StandingWorkAdded,
+            EventKind::AutomationAdded,
             Author::Bot(bot),
             member,
-            standing_work(work, bot, group, member, "daily"),
+            automation(work, bot, group, member, "daily"),
             5,
         ))
         .unwrap();
@@ -168,7 +162,7 @@ fn group_grant_metadata_controls_later_work_pauses() {
         wakeup.apply_event(&event).unwrap();
         assert_wakeup_matches(&state, &wakeup, event.at);
     }
-    assert!(state.standing_work[&work].paused);
+    assert!(state.automation[&work].paused);
     assert_eq!(state.groups[&group].everyone, None);
     assert_eq!(
         state.group_role(group, owner),
@@ -926,16 +920,16 @@ fn paused_and_done_work_bound_manual_occurrences_and_resume_equivalently() {
     let recurring = Id::new();
     state
         .apply(&acted_event(
-            EventKind::StandingWorkAdded,
+            EventKind::AutomationAdded,
             Author::Bot(bot),
             owner,
-            standing_work(recurring, bot, chat, owner, "recurring"),
+            automation(recurring, bot, chat, owner, "recurring"),
             4,
         ))
         .unwrap();
     state
         .apply(&acted_event(
-            EventKind::StandingWorkUpdated,
+            EventKind::AutomationUpdated,
             Author::Bot(bot),
             owner,
             serde_json::json!({"work": recurring, "paused": true}),
@@ -945,11 +939,11 @@ fn paused_and_done_work_bound_manual_occurrences_and_resume_equivalently() {
 
     let one_time = Id::new();
     let due = Timestamp::from_microseconds(1_000_000).unwrap();
-    let mut data = standing_work(one_time, bot, chat, owner, "once");
+    let mut data = automation(one_time, bot, chat, owner, "once");
     data["trigger"] = serde_json::json!({"kind": "schedule", "at": due});
     state
         .apply(&acted_event(
-            EventKind::StandingWorkAdded,
+            EventKind::AutomationAdded,
             Author::Bot(bot),
             owner,
             data,
@@ -958,9 +952,9 @@ fn paused_and_done_work_bound_manual_occurrences_and_resume_equivalently() {
         .unwrap();
     let run = Id::new();
     let mut queued = run_data(chat, bot, run);
-    queued["origin"] = serde_json::json!("standing_work");
-    queued["standing_work"] = serde_json::json!(one_time);
-    queued["standing_scheduled_at"] = serde_json::json!(due);
+    queued["origin"] = serde_json::json!("automation");
+    queued["automation"] = serde_json::json!(one_time);
+    queued["automation_scheduled_at"] = serde_json::json!(due);
     state
         .apply(&acted_event(
             EventKind::RunQueued,
@@ -972,13 +966,13 @@ fn paused_and_done_work_bound_manual_occurrences_and_resume_equivalently() {
         .unwrap();
     state
         .apply(&acted_event(
-            EventKind::StandingWorkFired,
+            EventKind::AutomationFired,
             Author::Bot(bot),
             owner,
             serde_json::json!({
                 "work": one_time,
                 "scheduled_at": due,
-                "outcome": StandingOutcome::Started { run, check: None },
+                "outcome": AutomationOutcome::Started { run, check: None },
             }),
             8,
         ))
@@ -1004,30 +998,30 @@ fn paused_and_done_work_bound_manual_occurrences_and_resume_equivalently() {
     let active = Id::new();
     state
         .apply(&acted_event(
-            EventKind::StandingWorkAdded,
+            EventKind::AutomationAdded,
             Author::Bot(bot),
             owner,
-            standing_work(active, bot, chat, owner, "active"),
+            automation(active, bot, chat, owner, "active"),
             11,
         ))
         .unwrap();
     let mut wakeup = WakeupState::from_state(&state).unwrap();
-    assert!(state.standing_work[&one_time].done);
+    assert!(state.automation[&one_time].done);
 
     let mut seq = 12_i64;
     for index in 0..1_000_i64 {
         let clock = 300_000_000 + index * 300_000_000;
         for work in [active, recurring, one_time] {
             let mut event = acted_event(
-                EventKind::StandingWorkFired,
+                EventKind::AutomationFired,
                 Author::Bot(bot),
                 owner,
                 serde_json::json!({
                     "work": work,
                     "scheduled_at": Timestamp::from_microseconds(clock).unwrap(),
                     "manual": true,
-                    "outcome": StandingOutcome::Skipped {
-                        reason: neha::record::StandingSkipReason::Throttled,
+                    "outcome": AutomationOutcome::Skipped {
+                        reason: neha::record::AutomationSkipReason::Throttled,
                     },
                 }),
                 seq,
@@ -1045,7 +1039,7 @@ fn paused_and_done_work_bound_manual_occurrences_and_resume_equivalently() {
     assert_eq!(wakeup.occurrence_count(one_time), 0);
 
     let mut resumed = acted_event(
-        EventKind::StandingWorkUpdated,
+        EventKind::AutomationUpdated,
         Author::Bot(bot),
         owner,
         serde_json::json!({"work": recurring, "paused": false}),
@@ -1065,10 +1059,10 @@ fn non_aligned_and_mixed_manual_occurrences_do_not_consume_capacity() {
     let work = Id::new();
     state
         .apply(&acted_event(
-            EventKind::StandingWorkAdded,
+            EventKind::AutomationAdded,
             Author::Bot(bot),
             owner,
-            standing_work(work, bot, chat, owner, "manual"),
+            automation(work, bot, chat, owner, "manual"),
             4,
         ))
         .unwrap();
@@ -1099,10 +1093,10 @@ fn reachable_interval_capacity_rejects_without_changing_the_base() {
     let work = Id::new();
     state
         .apply(&acted_event(
-            EventKind::StandingWorkAdded,
+            EventKind::AutomationAdded,
             Author::Bot(bot),
             owner,
-            standing_work(work, bot, chat, owner, "capacity"),
+            automation(work, bot, chat, owner, "capacity"),
             4,
         ))
         .unwrap();
@@ -1136,9 +1130,9 @@ fn reachable_interval_capacity_rejects_without_changing_the_base() {
             Timestamp::UNIX_EPOCH,
         ),
         Err(CommitPlanError::Wakeup {
-            kind: EventKind::StandingWorkFired,
+            kind: EventKind::AutomationFired,
             seq: Seq::from_i64(261).unwrap(),
-            message: "Standing Work occurrence metadata exceeds its bounded interval capacity"
+            message: "Automation occurrence metadata exceeds its bounded interval capacity"
                 .to_owned(),
         })
     );
@@ -1153,19 +1147,19 @@ fn a_quiet_run_queued_before_its_work_is_backfilled_on_add() {
     let run = Id::new();
     let due = Timestamp::from_microseconds(300_000_000).unwrap();
     let mut queued = run_data(chat, bot, run);
-    queued["origin"] = serde_json::json!("standing_work");
-    queued["standing_work"] = serde_json::json!(work);
-    queued["standing_scheduled_at"] = serde_json::json!(due);
+    queued["origin"] = serde_json::json!("automation");
+    queued["automation"] = serde_json::json!(work);
+    queued["automation_scheduled_at"] = serde_json::json!(due);
     queued["quiet"] = serde_json::json!(true);
     let queued = acted_event(EventKind::RunQueued, Author::Bot(bot), owner, queued, 4);
     let mut wakeup = WakeupState::from_state(&state).unwrap();
     state.apply(&queued).unwrap();
     wakeup.apply_event(&queued).unwrap();
     let added = acted_event(
-        EventKind::StandingWorkAdded,
+        EventKind::AutomationAdded,
         Author::Bot(bot),
         owner,
-        standing_work(work, bot, chat, owner, "backfill"),
+        automation(work, bot, chat, owner, "backfill"),
         5,
     );
     apply_commit(&mut state, &mut wakeup, added);
@@ -1184,9 +1178,9 @@ fn a_terminal_quiet_run_queued_before_its_work_is_backfilled_on_add() {
     let run = Id::new();
     let due = Timestamp::from_microseconds(300_000_000).unwrap();
     let mut queued = run_data(chat, bot, run);
-    queued["origin"] = serde_json::json!("standing_work");
-    queued["standing_work"] = serde_json::json!(work);
-    queued["standing_scheduled_at"] = serde_json::json!(due);
+    queued["origin"] = serde_json::json!("automation");
+    queued["automation"] = serde_json::json!(work);
+    queued["automation_scheduled_at"] = serde_json::json!(due);
     queued["quiet"] = serde_json::json!(true);
     let queued = acted_event(EventKind::RunQueued, Author::Bot(bot), owner, queued, 4);
     let mut wakeup = WakeupState::from_state(&state).unwrap();
@@ -1207,10 +1201,10 @@ fn a_terminal_quiet_run_queued_before_its_work_is_backfilled_on_add() {
     assert_eq!(wakeup.orphan_quiet_count(), 1);
 
     let added = acted_event(
-        EventKind::StandingWorkAdded,
+        EventKind::AutomationAdded,
         Author::Bot(bot),
         owner,
-        standing_work(work, bot, chat, owner, "backfill-terminal"),
+        automation(work, bot, chat, owner, "backfill-terminal"),
         6,
     );
     apply_commit(&mut state, &mut wakeup, added);
@@ -1229,10 +1223,10 @@ fn pausing_keeps_future_quiet_occurrences_for_an_unchanged_resume_due() {
     let work = Id::new();
     state
         .apply(&acted_event(
-            EventKind::StandingWorkAdded,
+            EventKind::AutomationAdded,
             Author::Bot(bot),
             owner,
-            standing_work(work, bot, chat, owner, "pause-resume"),
+            automation(work, bot, chat, owner, "pause-resume"),
             4,
         ))
         .unwrap();
@@ -1240,16 +1234,16 @@ fn pausing_keeps_future_quiet_occurrences_for_an_unchanged_resume_due() {
     let run = Id::new();
     let due = Timestamp::from_microseconds(300_000_000).unwrap();
     let mut queued = run_data(chat, bot, run);
-    queued["origin"] = serde_json::json!("standing_work");
-    queued["standing_work"] = serde_json::json!(work);
-    queued["standing_scheduled_at"] = serde_json::json!(due);
+    queued["origin"] = serde_json::json!("automation");
+    queued["automation"] = serde_json::json!(work);
+    queued["automation_scheduled_at"] = serde_json::json!(due);
     queued["quiet"] = serde_json::json!(true);
     let queued = acted_event(EventKind::RunQueued, Author::Bot(bot), owner, queued, 5);
     state.apply(&queued).unwrap();
     wakeup.apply_event(&queued).unwrap();
     for (seq, paused) in [(6, true), (7, false)] {
         let event = acted_event(
-            EventKind::StandingWorkUpdated,
+            EventKind::AutomationUpdated,
             Author::Bot(bot),
             owner,
             serde_json::json!({"work": work, "paused": paused}),
@@ -1267,13 +1261,13 @@ fn pausing_keeps_future_quiet_occurrences_for_an_unchanged_resume_due() {
 }
 
 #[test]
-fn synthetic_standing_work_id_reuse_is_outside_the_cache_contract() {
+fn synthetic_automation_id_reuse_is_outside_the_cache_contract() {
     let (mut state, owner, bot, chat) = vault_state();
     let work = Id::new();
-    let data = standing_work(work, bot, chat, owner, "single-use");
+    let data = automation(work, bot, chat, owner, "single-use");
     state
         .apply(&acted_event(
-            EventKind::StandingWorkAdded,
+            EventKind::AutomationAdded,
             Author::Bot(bot),
             owner,
             data.clone(),
@@ -1282,7 +1276,7 @@ fn synthetic_standing_work_id_reuse_is_outside_the_cache_contract() {
         .unwrap();
     let mut wakeup = WakeupState::from_state(&state).unwrap();
     let removed = acted_event(
-        EventKind::StandingWorkRemoved,
+        EventKind::AutomationRemoved,
         Author::Bot(bot),
         owner,
         serde_json::json!({"work": work}),
@@ -1291,19 +1285,13 @@ fn synthetic_standing_work_id_reuse_is_outside_the_cache_contract() {
     state.apply(&removed).unwrap();
     wakeup.apply_event(&removed).unwrap();
 
-    let reused = acted_event(
-        EventKind::StandingWorkAdded,
-        Author::Bot(bot),
-        owner,
-        data,
-        6,
-    );
+    let reused = acted_event(EventKind::AutomationAdded, Author::Bot(bot), owner, data, 6);
     state.apply(&reused).unwrap();
     assert!(
-        state.standing_work.contains_key(&work),
+        state.automation.contains_key(&work),
         "the legacy reducer itself checks only current existence"
     );
-    // Production never reuses a Standing Work ID. The legacy reducer accepts
+    // Production never reuses an Automation ID. The legacy reducer accepts
     // this synthetic path, but WakeupState intentionally does not preserve the
     // removed work's unbounded history or claim runtime reuse detection.
     wakeup.apply_event(&reused).unwrap();
@@ -1317,10 +1305,10 @@ fn a_seeded_two_hundred_event_commit_sequence_matches_full_wakeups() {
     let mut expected = base.clone();
     expected
         .apply(&acted_event(
-            EventKind::StandingWorkAdded,
+            EventKind::AutomationAdded,
             Author::Bot(bot),
             owner,
-            standing_work(work, bot, chat, owner, "daily"),
+            automation(work, bot, chat, owner, "daily"),
             4,
         ))
         .unwrap();
@@ -1338,29 +1326,29 @@ fn a_seeded_two_hundred_event_commit_sequence_matches_full_wakeups() {
         let event = match step {
             0 => {
                 let run = Id::new();
-                let scheduled = expected.standing_work[&work].next_due.unwrap();
+                let scheduled = expected.automation[&work].next_due.unwrap();
                 let mut data = run_data(chat, bot, run);
-                data["origin"] = serde_json::json!("standing_work");
-                data["standing_work"] = serde_json::json!(work);
-                data["standing_scheduled_at"] = serde_json::json!(scheduled);
+                data["origin"] = serde_json::json!("automation");
+                data["automation"] = serde_json::json!(work);
+                data["automation_scheduled_at"] = serde_json::json!(scheduled);
                 acted_event(EventKind::RunQueued, Author::Bot(bot), owner, data, seq)
             }
             1 => {
                 let run = expected
                     .runs
                     .values()
-                    .find(|run| run.standing_work == Some(work) && run.status == RunStatus::Queued)
+                    .find(|run| run.automation == Some(work) && run.status == RunStatus::Queued)
                     .unwrap()
                     .id;
-                let scheduled = expected.runs[&run].standing_scheduled_at.unwrap();
+                let scheduled = expected.runs[&run].automation_scheduled_at.unwrap();
                 acted_event(
-                    EventKind::StandingWorkFired,
+                    EventKind::AutomationFired,
                     Author::Bot(bot),
                     owner,
                     serde_json::json!({
                         "work": work,
                         "scheduled_at": scheduled,
-                        "outcome": StandingOutcome::Started { run, check: None },
+                        "outcome": AutomationOutcome::Started { run, check: None },
                     }),
                     seq,
                 )
@@ -1369,7 +1357,7 @@ fn a_seeded_two_hundred_event_commit_sequence_matches_full_wakeups() {
                 let run = expected
                     .runs
                     .values()
-                    .find(|run| run.standing_work == Some(work) && run.status == RunStatus::Queued)
+                    .find(|run| run.automation == Some(work) && run.status == RunStatus::Queued)
                     .unwrap()
                     .id;
                 acted_event(
@@ -1384,7 +1372,7 @@ fn a_seeded_two_hundred_event_commit_sequence_matches_full_wakeups() {
                 let run = expected
                     .runs
                     .values()
-                    .find(|run| run.standing_work == Some(work) && run.status == RunStatus::Running)
+                    .find(|run| run.automation == Some(work) && run.status == RunStatus::Running)
                     .unwrap()
                     .id;
                 let approval = Id::new();
@@ -1421,7 +1409,7 @@ fn a_seeded_two_hundred_event_commit_sequence_matches_full_wakeups() {
                 let run = expected
                     .runs
                     .values()
-                    .find(|run| run.standing_work == Some(work) && run.status == RunStatus::Running)
+                    .find(|run| run.automation == Some(work) && run.status == RunStatus::Running)
                     .unwrap()
                     .id;
                 let request = Id::new();
@@ -1464,7 +1452,7 @@ fn a_seeded_two_hundred_event_commit_sequence_matches_full_wakeups() {
                 let run = expected
                     .runs
                     .values()
-                    .find(|run| run.standing_work == Some(work) && run.status == RunStatus::Running)
+                    .find(|run| run.automation == Some(work) && run.status == RunStatus::Running)
                     .unwrap()
                     .id;
                 acted_event(
@@ -1484,7 +1472,7 @@ fn a_seeded_two_hundred_event_commit_sequence_matches_full_wakeups() {
                 let run = expected
                     .runs
                     .values()
-                    .find(|run| run.standing_work == Some(work) && run.status == RunStatus::Running)
+                    .find(|run| run.automation == Some(work) && run.status == RunStatus::Running)
                     .unwrap()
                     .id;
                 question = Id::new();
@@ -1510,7 +1498,7 @@ fn a_seeded_two_hundred_event_commit_sequence_matches_full_wakeups() {
                 let run = expected
                     .runs
                     .values()
-                    .find(|run| run.standing_work == Some(work) && run.status == RunStatus::Running)
+                    .find(|run| run.automation == Some(work) && run.status == RunStatus::Running)
                     .unwrap()
                     .id;
                 let mut data = serde_json::json!({
@@ -1555,7 +1543,7 @@ fn a_seeded_two_hundred_event_commit_sequence_matches_full_wakeups() {
                 let run = expected
                     .runs
                     .values()
-                    .find(|run| run.standing_work == Some(work) && run.status == RunStatus::Running)
+                    .find(|run| run.automation == Some(work) && run.status == RunStatus::Running)
                     .unwrap()
                     .id;
                 acted_event(
@@ -1567,14 +1555,14 @@ fn a_seeded_two_hundred_event_commit_sequence_matches_full_wakeups() {
                 )
             }
             12 => acted_event(
-                EventKind::StandingWorkUpdated,
+                EventKind::AutomationUpdated,
                 Author::Bot(bot),
                 owner,
                 serde_json::json!({"work": work, "paused": true}),
                 seq,
             ),
             13 => acted_event(
-                EventKind::StandingWorkUpdated,
+                EventKind::AutomationUpdated,
                 Author::Bot(bot),
                 owner,
                 serde_json::json!({"work": work, "paused": false}),
@@ -1604,7 +1592,7 @@ fn a_seeded_two_hundred_event_commit_sequence_matches_full_wakeups() {
                 let run = expected
                     .runs
                     .values()
-                    .filter(|run| run.standing_work.is_none() && run.status == RunStatus::Queued)
+                    .filter(|run| run.automation.is_none() && run.status == RunStatus::Queued)
                     .max_by_key(|run| run.seq)
                     .unwrap()
                     .id;
@@ -1621,7 +1609,7 @@ fn a_seeded_two_hundred_event_commit_sequence_matches_full_wakeups() {
                 let run = expected
                     .runs
                     .values()
-                    .filter(|run| run.standing_work.is_none() && run.status == RunStatus::Running)
+                    .filter(|run| run.automation.is_none() && run.status == RunStatus::Running)
                     .max_by_key(|run| run.seq)
                     .unwrap()
                     .id;
@@ -1684,7 +1672,7 @@ fn a_seeded_two_hundred_event_commit_sequence_matches_full_wakeups() {
                 let run = expected
                     .runs
                     .values()
-                    .filter(|run| run.standing_work.is_none() && run.status == RunStatus::Running)
+                    .filter(|run| run.automation.is_none() && run.status == RunStatus::Running)
                     .max_by_key(|run| run.seq)
                     .unwrap()
                     .id;
@@ -1697,21 +1685,21 @@ fn a_seeded_two_hundred_event_commit_sequence_matches_full_wakeups() {
                 )
             }
             21 => acted_event(
-                EventKind::StandingWorkFired,
+                EventKind::AutomationFired,
                 Author::Bot(bot),
                 owner,
                 serde_json::json!({
                     "work": work,
                     "scheduled_at": Timestamp::from_microseconds(clock).unwrap(),
                     "manual": true,
-                    "outcome": StandingOutcome::Skipped {
-                        reason: neha::record::StandingSkipReason::Throttled,
+                    "outcome": AutomationOutcome::Skipped {
+                        reason: neha::record::AutomationSkipReason::Throttled,
                     },
                 }),
                 seq,
             ),
             22 => acted_event(
-                EventKind::StandingWorkFingerprint,
+                EventKind::AutomationFingerprint,
                 Author::Bot(bot),
                 owner,
                 serde_json::json!({
@@ -1721,7 +1709,7 @@ fn a_seeded_two_hundred_event_commit_sequence_matches_full_wakeups() {
                 seq,
             ),
             23 => acted_event(
-                EventKind::StandingWorkUpdated,
+                EventKind::AutomationUpdated,
                 Author::Bot(bot),
                 owner,
                 serde_json::json!({
@@ -1735,7 +1723,7 @@ fn a_seeded_two_hundred_event_commit_sequence_matches_full_wakeups() {
                 Author::User(owner),
                 serde_json::json!({
                     "welcome_bot": seed & 1 == 0,
-                    "standing_work_paused": false,
+                    "automation_paused": false,
                 }),
                 seq,
             ),

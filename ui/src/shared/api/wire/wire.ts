@@ -17,6 +17,9 @@ import type {
   ActionStatus,
   ApprovalScope,
   Author,
+  AutomationOutcome,
+  AutomationTrigger,
+  AutomationUpdate,
   BotAccess,
   CardData,
   Caution,
@@ -39,9 +42,6 @@ import type {
   RunOrigin,
   RunStatus,
   RunWaitReason,
-  StandingOutcome,
-  StandingTrigger,
-  StandingWorkUpdate,
   TakeoverAnswer,
   TaskState,
   VaultBots,
@@ -52,6 +52,8 @@ import type {
 import type {
   ActionView,
   ApprovalAudienceView,
+  AutomationFireView,
+  AutomationView,
   BoardView,
   BotTombstone,
   BotView,
@@ -70,8 +72,6 @@ import type {
   RuleView,
   RunWaitView,
   SessionView,
-  StandingWorkFireView,
-  StandingWorkView,
   StepView,
   TaskView,
   ThreadSummary,
@@ -140,6 +140,11 @@ export type {
   ApprovalAudienceView,
   ApprovalScope,
   Author,
+  AutomationFireView,
+  AutomationOutcome,
+  AutomationTrigger,
+  AutomationUpdate,
+  AutomationView,
   BotAccess,
   BotPicture,
   BotTombstone,
@@ -211,11 +216,6 @@ export type {
   SearchResults,
   ServerFrame,
   SessionView as Session,
-  StandingOutcome,
-  StandingTrigger,
-  StandingWorkFireView,
-  StandingWorkUpdate,
-  StandingWorkView,
   StepReasoningDetail,
   StepView as RunStepView,
   TakeoverAnswer,
@@ -271,7 +271,7 @@ export interface SpaceSettings {
   // Space answer no name, and the client falls back to the host.
   space_name?: string | null;
   welcome_bot: boolean;
-  standing_work_paused: boolean;
+  automation_paused: boolean;
   default_thinking?: ThinkingLevel | null;
   default_thinking_preference?: ThinkingLevel | null;
 }

@@ -49,6 +49,9 @@ macro_rules! event_kinds {
             type Err = UnknownEventKind;
 
             fn from_str(text: &str) -> Result<Self, Self::Err> {
+                if let Some(kind) = Self::legacy_name(text) {
+                    return Ok(kind);
+                }
                 match text {
                     $($wire => Ok(Self::$variant),)*
                     _ => Err(UnknownEventKind(text.to_owned())),
@@ -256,25 +259,46 @@ event_kinds! {
         QuestionDecided => "neha.question.decided",
         /// An unattended run's Question expired without an answer.
         QuestionExpired => "neha.question.expired",
-        /// A User created Standing Work.
-        StandingWorkAdded => "neha.standing_work.added",
-        /// A User changed Standing Work.
-        StandingWorkUpdated => "neha.standing_work.updated",
-        /// A User removed Standing Work.
-        StandingWorkRemoved => "neha.standing_work.removed",
-        /// A Standing Work reached one of its scheduled times.
-        StandingWorkFired => "neha.standing_work.fired",
+        /// A User created an Automation.
+        AutomationAdded => "neha.automation.added",
+        /// A User changed an Automation.
+        AutomationUpdated => "neha.automation.updated",
+        /// A User removed an Automation.
+        AutomationRemoved => "neha.automation.removed",
+        /// An Automation reached one of its scheduled times.
+        AutomationFired => "neha.automation.fired",
         /// A Watcher recorded the output fingerprint it checked.
-        StandingWorkFingerprint => "neha.standing_work.fingerprint",
-        /// Standing Work paused itself after consecutive failed runs.
-        StandingWorkAutoPaused => "neha.standing_work.auto_paused",
-        /// A Member's Standing Work stopped because its Bot owner left.
-        StandingWorkStopped => "neha.standing_work.stopped",
+        AutomationFingerprint => "neha.automation.fingerprint",
+        /// Automation paused itself after consecutive failed runs.
+        AutomationAutoPaused => "neha.automation.auto_paused",
+        /// A Member's Automation stopped because its Bot owner left.
+        AutomationStopped => "neha.automation.stopped",
         /// A User changed a notification mute.
         NotificationMuted => "neha.notification.muted",
         /// A User changed how a Message behaves while its Bot's Run works.
         UserInFlightMode => "neha.user.in_flight_mode",
         /// A User chose the Bot that is their default entry point.
         UserPrimaryBotSet => "neha.user.primary_bot_set",
+    }
+}
+
+impl EventKind {
+    /// Reads a kind under the name a record written before the vocabulary
+    /// settled on Automation used.
+    ///
+    /// The record keeps its events, so a reading build maps the old name to
+    /// the same event instead of failing the replay. The mapped kinds are
+    /// Presentation events, which a reader that predates them skips anyway.
+    fn legacy_name(text: &str) -> Option<Self> {
+        match text {
+            "neha.standing_work.added" => Some(Self::AutomationAdded),
+            "neha.standing_work.updated" => Some(Self::AutomationUpdated),
+            "neha.standing_work.removed" => Some(Self::AutomationRemoved),
+            "neha.standing_work.fired" => Some(Self::AutomationFired),
+            "neha.standing_work.fingerprint" => Some(Self::AutomationFingerprint),
+            "neha.standing_work.auto_paused" => Some(Self::AutomationAutoPaused),
+            "neha.standing_work.stopped" => Some(Self::AutomationStopped),
+            _ => None,
+        }
     }
 }

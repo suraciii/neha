@@ -1,4 +1,4 @@
-use neha::record::{StandingOutcome, StandingSkipReason};
+use neha::record::{AutomationOutcome, AutomationSkipReason};
 
 use super::*;
 
@@ -15,7 +15,7 @@ fn a_bot_unavailable_skip_keeps_the_due_time() {
     let due = Timestamp::from_microseconds(300_000_000).unwrap();
     state
         .apply(&acted_event(
-            EventKind::StandingWorkAdded,
+            EventKind::AutomationAdded,
             Author::Bot(bot),
             user,
             serde_json::json!({
@@ -31,11 +31,11 @@ fn a_bot_unavailable_skip_keeps_the_due_time() {
             4,
         ))
         .unwrap();
-    assert_eq!(state.standing_work[&work].next_due, Some(due));
+    assert_eq!(state.automation[&work].next_due, Some(due));
 
     state
         .apply(&acted_event(
-            EventKind::StandingWorkFired,
+            EventKind::AutomationFired,
             Author::Bot(bot),
             user,
             serde_json::json!({
@@ -47,11 +47,11 @@ fn a_bot_unavailable_skip_keeps_the_due_time() {
             5,
         ))
         .unwrap();
-    assert_eq!(state.standing_work[&work].next_due, Some(due));
+    assert_eq!(state.automation[&work].next_due, Some(due));
     assert_eq!(
-        state.standing_history(work, 20)[0].outcome,
-        StandingOutcome::Skipped {
-            reason: StandingSkipReason::BotUnavailable
+        state.automation_history(work, 20)[0].outcome,
+        AutomationOutcome::Skipped {
+            reason: AutomationSkipReason::BotUnavailable
         }
     );
 }
@@ -74,7 +74,7 @@ fn cold_wakeup_uses_the_database_clock_for_a_nearly_stale_run() {
         Timestamp::from_microseconds(stale.as_microseconds() - 24 * 60 * 60 * 1_000_000).unwrap();
     state
         .apply(&acted_event(
-            EventKind::StandingWorkAdded,
+            EventKind::AutomationAdded,
             Author::Bot(bot),
             user,
             serde_json::json!({
@@ -102,31 +102,31 @@ fn cold_wakeup_uses_the_database_clock_for_a_nearly_stale_run() {
                 "command": Id::new(),
                 "message": Id::new(),
                 "settles_command": false,
-                "origin": "standing_work",
-                "standing_work": work,
+                "origin": "automation",
+                "automation": work,
                 "quiet": true,
-                "standing_scheduled_at": scheduled
+                "automation_scheduled_at": scheduled
             }),
             5,
         ))
         .unwrap();
     state
         .apply(&acted_event(
-            EventKind::StandingWorkFired,
+            EventKind::AutomationFired,
             Author::Bot(bot),
             user,
             serde_json::json!({
                 "work": work,
                 "scheduled_at": scheduled,
-                "outcome": StandingOutcome::Started { run, check: None }
+                "outcome": AutomationOutcome::Started { run, check: None }
             }),
             6,
         ))
         .unwrap();
-    assert_eq!(state.standing_work[&work].next_due, None);
+    assert_eq!(state.automation[&work].next_due, None);
     assert_eq!(
-        crate::standing::next_wakeup_at_including_overdue(&state, pg_now),
+        crate::automation::next_wakeup_at_including_overdue(&state, pg_now),
         Some(stale)
     );
-    assert_eq!(crate::standing::next_wakeup_at(&state, process_now), None);
+    assert_eq!(crate::automation::next_wakeup_at(&state, process_now), None);
 }

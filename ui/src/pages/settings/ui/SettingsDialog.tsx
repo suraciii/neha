@@ -108,8 +108,8 @@ export interface SettingsDialogState {
   welcomeBot: boolean;
   /** From SettingsState.spaceSettingsLoaded. */
   spaceSettingsLoaded: boolean;
-  /** From SettingsState.standingWorkPaused. */
-  standingWorkPaused?: boolean;
+  /** From SettingsState.automationPaused. */
+  automationPaused?: boolean;
   /** From SettingsState.computersCapability. */
   computersCapability: DesktopCapability;
   /** From SettingsState.adminComputers. */
@@ -239,8 +239,8 @@ export interface SettingsDialogActions {
   onTransfer: (user: string) => Promise<boolean>;
   /** From createSettings().setWelcomeBot. */
   onWelcomeBot: (value: boolean) => Promise<boolean>;
-  /** From createSettings().setStandingWorkPaused. */
-  onStandingWorkPaused?: (value: boolean) => Promise<boolean>;
+  /** From createSettings().setAutomationPaused. */
+  onAutomationPaused?: (value: boolean) => Promise<boolean>;
   /** From createSettings().startAuthenticator. */
   onAuthenticatorStart: () => Promise<AuthenticatorStart | null>;
   /** From createSettings().confirmAuthenticator. */
@@ -304,12 +304,12 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   // The switch shows the value the Admin just chose while the write is on its
   // way: a switch that snapped back would say the press did nothing. When the
   // answer lands, the Space's value is the one it shows again.
-  const [standingPauseWanted, setStandingPauseWanted] = createSignal<boolean | null>(null);
-  const standingPaused = () => standingPauseWanted() ?? props.state.standingWorkPaused ?? false;
-  async function chooseStandingWorkPaused(value: boolean) {
-    setStandingPauseWanted(value);
-    const changed = await props.actions.onStandingWorkPaused?.(value);
-    setStandingPauseWanted(null);
+  const [automationPauseWanted, setAutomationPauseWanted] = createSignal<boolean | null>(null);
+  const automationPaused = () => automationPauseWanted() ?? props.state.automationPaused ?? false;
+  async function chooseAutomationPaused(value: boolean) {
+    setAutomationPauseWanted(value);
+    const changed = await props.actions.onAutomationPaused?.(value);
+    setAutomationPauseWanted(null);
     return changed ?? false;
   }
 
@@ -509,14 +509,14 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 state={sections.members}
                 shown={shown() === "general"}
                 welcomeBot={props.state.welcomeBot}
-                standingWorkPaused={standingPaused()}
+                automationPaused={automationPaused()}
                 loaded={props.state.spaceSettingsLoaded}
                 status={props.state.policiesStatus}
                 canManage={administers() && props.state.hosted !== null}
                 busy={props.state.busy}
                 onRefresh={props.actions.onRefreshPolicies}
                 onWelcomeBot={props.actions.onWelcomeBot}
-                onStandingWorkPaused={chooseStandingWorkPaused}
+                onAutomationPaused={chooseAutomationPaused}
               />
 
               <ComputersSection

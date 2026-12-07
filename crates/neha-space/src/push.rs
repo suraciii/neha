@@ -19,8 +19,8 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use neha::id::Id;
 use neha::record::{
-    ApprovalRequested, Author, Event, EventKind, MessageAdded, NotificationScope,
-    QuestionRequested, RunFinished, RunStatus, StandingWorkStopped, VaultRequested,
+    ApprovalRequested, Author, AutomationStopped, Event, EventKind, MessageAdded,
+    NotificationScope, QuestionRequested, RunFinished, RunStatus, VaultRequested,
 };
 use neha::seq::Seq;
 use p256::PublicKey;
@@ -563,7 +563,7 @@ impl Push {
             EventKind::VaultRequested => credential(event, state).into_iter().collect(),
             EventKind::QuestionRequested => question(event, state).into_iter().collect(),
             EventKind::MessageAdded => mentions(event, state),
-            EventKind::StandingWorkStopped => stopped(event, state).into_iter().collect(),
+            EventKind::AutomationStopped => stopped(event, state).into_iter().collect(),
             _ => Vec::new(),
         };
         notices
@@ -1028,7 +1028,7 @@ async fn process_notice(server: &Arc<SpaceServer>, notice: &Notice) {
                 // A departure notice outlives the Bot and Conversation it
                 // refers to. The subscription owner is the creator the
                 // cleanup named, so delivery does not depend on either.
-                let allowed = notice.kind == "standing_stopped"
+                let allowed = notice.kind == "automation_stopped"
                     || (state.reads_conversation(notice.conversation, notice.account)
                         && if state.groups.contains_key(&notice.conversation) {
                             true
@@ -1120,8 +1120,8 @@ fn finished(event: &Event, state: &State) -> Option<Notice> {
         RunStatus::Failed => "failed",
         _ => return None,
     };
-    let account = if run.origin == neha::record::RunOrigin::StandingWork {
-        let work = state.standing_work_for_run(run.id)?;
+    let account = if run.origin == neha::record::RunOrigin::Automation {
+        let work = state.automation_for_run(run.id)?;
         work.creator
     } else if let Some(chat) = state.chats.get(&run.chat) {
         if chat.owner != run.acting || event.acting != Some(run.acting) {
@@ -1306,7 +1306,7 @@ fn question(event: &Event, state: &State) -> Option<Notice> {
 }
 
 fn stopped(event: &Event, state: &State) -> Option<Notice> {
-    let data: StandingWorkStopped = serde_json::from_value(event.data.clone()).ok()?;
+    let data: AutomationStopped = serde_json::from_value(event.data.clone()).ok()?;
     let group = state
         .groups
         .get(&data.conversation)
@@ -1326,10 +1326,10 @@ fn stopped(event: &Event, state: &State) -> Option<Notice> {
         conversation: data.conversation,
         scope,
         attention: crate::presence::NoticeKind::Address,
-        title: "Standing Work stopped".to_owned(),
-        kind: "standing_stopped",
+        title: "An Automation stopped".to_owned(),
+        kind: "automation_stopped",
         url,
-        tag: format!("standing-stopped:{}", data.work),
+        tag: format!("automation-stopped:{}", data.work),
     })
 }
 
