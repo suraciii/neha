@@ -1180,11 +1180,19 @@ async fn a_changed_check_uses_the_sixtieth_slot_and_throttling_keeps_its_baselin
     }));
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProjectedPreviousMode {
+    Complete,
+    Legacy,
+    MalformedOutcome,
+    MalformedActions,
+}
+
 async fn insert_projected_previous(
     pool: &sqlx::SqlitePool,
     work: Id,
     previous: &crate::state::RunView,
-    legacy: bool,
+    mode: ProjectedPreviousMode,
 ) {
     let actions = serde_json::to_string(
         &previous
@@ -1194,7 +1202,7 @@ async fn insert_projected_previous(
             .collect::<Vec<_>>(),
     )
     .unwrap();
-    if legacy {
+    if mode == ProjectedPreviousMode::Legacy {
         sqlx::query(
             "INSERT INTO proj_runs (\
              run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, quiet, \
@@ -1256,11 +1264,37 @@ async fn insert_projected_previous(
     .execute(pool)
     .await
     .unwrap();
+    match mode {
+        ProjectedPreviousMode::MalformedOutcome => {
+            sqlx::query(
+                "UPDATE proj_standing_firings SET outcome_json = '{not json' \
+                 WHERE work_id = ? AND scheduled_at = ?",
+            )
+            .bind(work.to_string())
+            .bind(previous.standing_scheduled_at.unwrap().as_microseconds())
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+        ProjectedPreviousMode::MalformedActions => {
+            sqlx::query("UPDATE proj_runs SET actions_json = '{not json' WHERE run_id = ?")
+                .bind(previous.id.to_string())
+                .execute(pool)
+                .await
+                .unwrap();
+        }
+        ProjectedPreviousMode::Complete | ProjectedPreviousMode::Legacy => {}
+    }
 }
 
 #[tokio::test]
-async fn complete_check_uses_projected_baseline_and_legacy_rows_fall_back_to_hot() {
-    for legacy in [false, true] {
+async fn complete_check_uses_projected_baseline_and_legacy_or_malformed_rows_fall_back_to_hot() {
+    for mode in [
+        ProjectedPreviousMode::Complete,
+        ProjectedPreviousMode::Legacy,
+        ProjectedPreviousMode::MalformedOutcome,
+        ProjectedPreviousMode::MalformedActions,
+    ] {
         let (_directory, store) = store().await;
         let (state, user, bot, chat) = base_state();
         let (events, _) = tokio::sync::broadcast::channel(64);
@@ -1306,7 +1340,7 @@ async fn complete_check_uses_projected_baseline_and_legacy_rows_fall_back_to_hot
         {
             let mut state = state.write().unwrap();
             state.runs.insert(current.id, current.clone());
-            if legacy {
+            if mode != ProjectedPreviousMode::Complete {
                 state.runs.insert(previous.id, previous.clone());
                 state.standing_firings.insert(
                     work.work,
@@ -1325,7 +1359,7 @@ async fn complete_check_uses_projected_baseline_and_legacy_rows_fall_back_to_hot
         ))
         .await
         .unwrap();
-        insert_projected_previous(&pool, work.work, &previous, legacy).await;
+        insert_projected_previous(&pool, work.work, &previous, mode).await;
 
         ops.complete_check(current.id).await.unwrap();
 
@@ -1339,10 +1373,175 @@ async fn complete_check_uses_projected_baseline_and_legacy_rows_fall_back_to_hot
                     firing.outcome,
                     StandingOutcome::Started { check: Some(check), .. } if check == current.id
                 )),
-            "legacy={legacy} must compare against the previous shell"
+            "mode={mode:?} must compare against the previous shell"
         );
         pool.close().await;
     }
+}
+
+#[tokio::test]
+async fn complete_check_does_not_let_an_older_complete_row_hide_a_newer_legacy_baseline() {
+    let (_directory, store) = store().await;
+    let (state, user, bot, chat) = base_state();
+    let (events, _) = tokio::sync::broadcast::channel(64);
+    let runs = crate::runs::RunQueue::new();
+    let links = crate::computer_link::ComputerLinks::new();
+    let expiry = Expiry::with_clock(
+        Arc::new(crate::expiry::ManualClock::default()),
+        Duration::from_secs(30 * 60),
+    );
+    let control = StandingControl::new(LimitsConfig::default());
+    let ops = StandingOps {
+        store: &store,
+        state: &state,
+        events: &events,
+        runs: &runs,
+        links: &links,
+        expiry: &expiry,
+        control: &control,
+        server: None,
+    };
+    let work = ops
+        .create(
+            Id::new(),
+            "watch".to_owned(),
+            bot,
+            chat,
+            user,
+            "watch".to_owned(),
+            StandingTrigger::Watch(neha::record::StandingWatch {
+                command: "check".to_owned(),
+                every_seconds: 300,
+            }),
+            "do it".to_owned(),
+            "UTC".to_owned(),
+        )
+        .await
+        .unwrap();
+    let due = work.next_due.unwrap();
+    let older_at = Timestamp::from_microseconds(due.as_microseconds() - 600_000_000).unwrap();
+    let newer_at = Timestamp::from_microseconds(due.as_microseconds() - 300_000_000).unwrap();
+    let older = quiet_shell_run(work.work, bot, chat, user, older_at, 1, "older-a");
+    let newer = quiet_shell_run(work.work, bot, chat, user, newer_at, 2, "newer-b");
+    let current = quiet_shell_run(work.work, bot, chat, user, due, 3, "newer-b");
+    {
+        let mut state = state.write().unwrap();
+        state.runs.insert(newer.id, newer.clone());
+        state.runs.insert(current.id, current.clone());
+        state.standing_firings.insert(
+            work.work,
+            vec![firing(
+                work.work,
+                newer_at,
+                StandingOutcome::Checked { run: newer.id },
+                2,
+            )],
+        );
+    }
+    let pool = sqlx::SqlitePool::connect(&format!(
+        "sqlite://{}",
+        store.database_file().unwrap().display()
+    ))
+    .await
+    .unwrap();
+    insert_projected_previous(&pool, work.work, &older, ProjectedPreviousMode::Complete).await;
+    insert_projected_previous(&pool, work.work, &newer, ProjectedPreviousMode::Legacy).await;
+
+    ops.complete_check(current.id).await.unwrap();
+
+    let history = state.read().unwrap().standing_history(work.work, 20);
+    assert!(
+        history.iter().any(|firing| matches!(
+            firing.outcome,
+            StandingOutcome::Checked { run } if run == current.id
+        )),
+        "Hot must compare against the newer legacy baseline B"
+    );
+    assert!(
+        !history.iter().any(|firing| matches!(
+            firing.outcome,
+            StandingOutcome::Started { check: Some(check), .. } if check == current.id
+        )),
+        "the older complete projection A must not hide baseline B"
+    );
+    pool.close().await;
+}
+
+struct FailingBaselineStore;
+
+impl StandingAppend for FailingBaselineStore {
+    fn append_for_standing(
+        &self,
+        _request: AppendRequest,
+    ) -> BoxFuture<'_, Result<(AppendResult, bool), StoreError>> {
+        panic!("a baseline read failure must not append a firing")
+    }
+
+    fn standing_baseline(
+        &self,
+        _request: StandingBaselineRequest,
+    ) -> BoxFuture<'_, Result<Option<neha_computer::ShellOutput>, StoreError>> {
+        Box::pin(async {
+            Err(StoreError::Corrupt(
+                "injected baseline read failure".to_owned(),
+            ))
+        })
+    }
+}
+
+#[tokio::test]
+async fn complete_check_propagates_projection_read_errors_without_writing() {
+    let (state, user, bot, chat) = base_state();
+    let mut work = work(
+        StandingTrigger::Watch(neha::record::StandingWatch {
+            command: "check".to_owned(),
+            every_seconds: 300,
+        }),
+        None,
+    );
+    work.bot = bot;
+    work.conversation = chat;
+    work.creator = user;
+    let scheduled_at = Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
+    let current = quiet_shell_run(work.work, bot, chat, user, scheduled_at, 1, "new");
+    state
+        .write()
+        .unwrap()
+        .standing_work
+        .insert(work.work, work.clone());
+    state
+        .write()
+        .unwrap()
+        .runs
+        .insert(current.id, current.clone());
+    let (events, _) = tokio::sync::broadcast::channel(64);
+    let runs = crate::runs::RunQueue::new();
+    let links = crate::computer_link::ComputerLinks::new();
+    let expiry = Expiry::with_clock(
+        Arc::new(crate::expiry::ManualClock::default()),
+        Duration::from_secs(30 * 60),
+    );
+    let control = StandingControl::new(LimitsConfig::default());
+    let store = FailingBaselineStore;
+    let ops = StandingOps {
+        store: &store,
+        state: &state,
+        events: &events,
+        runs: &runs,
+        links: &links,
+        expiry: &expiry,
+        control: &control,
+        server: None,
+    };
+
+    assert!(ops.complete_check(current.id).await.is_err());
+    assert!(
+        state
+            .read()
+            .unwrap()
+            .standing_history(work.work, 20)
+            .is_empty()
+    );
 }
 
 #[tokio::test]

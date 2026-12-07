@@ -35,9 +35,9 @@ use super::legacy_marker_fails_for_test;
 use super::read::{
     FILE_COLUMNS, FileSearch, FileSearchMatch, HistoryRequest, HistorySnapshot, MESSAGE_COLUMNS,
     MessageSearch, NotificationRow, PAGE_COLUMNS, RUN_COLUMNS, ReadRequest, ReadResponse,
-    RunUsageRow, StandingBaselineRequest, THREAD_COLUMNS, bot_usages, ordered_events, read_limit,
-    search_like_pattern, sorted_unique_ids, sqlite_fts_query, standing_baseline_runs,
-    standing_baseline_shell,
+    RunUsageRow, StandingBaselineCandidateRow, StandingBaselineRequest, THREAD_COLUMNS, bot_usages,
+    ordered_events, read_limit, search_like_pattern, sorted_unique_ids, sqlite_fts_query,
+    standing_baseline_from_rows,
 };
 use super::{
     AppendPlanner, AppendRequest, AppendResult, ApprovalRouting, CommandRecord, EventPage,
@@ -2828,32 +2828,21 @@ async fn read_standing_baseline(
     connection: &mut SqliteConnection,
     request: StandingBaselineRequest,
 ) -> Result<Option<neha_computer::ShellOutput>, StoreError> {
-    let (Some(command), Some(interval), Some(generation)) =
-        (request.command, request.interval, request.generation)
-    else {
+    if request.comparable_identity().is_none() {
         return Ok(None);
-    };
-    let (Ok(interval), Ok(generation)) = (i64::try_from(interval), i64::try_from(generation))
-    else {
-        return Ok(None);
-    };
+    }
     let scheduled_at = request.scheduled_at.as_microseconds();
     let rows = sqlx::query(
-        "SELECT run_id, actions_json FROM proj_runs \
+        "SELECT run_id, actions_json, standing_command, standing_interval, \
+         standing_generation, standing_manual FROM proj_runs \
          WHERE standing_work_id = ? AND run_id <> ? AND quiet = 1 \
-           AND status IN ('succeeded', 'failed') \
-            AND standing_command = ? AND standing_interval = ? \
-            AND standing_generation = ? AND standing_manual = ? \
-            AND (standing_scheduled_at < ? \
-                 OR (standing_scheduled_at = ? AND seq < ?)) \
+            AND status IN ('succeeded', 'failed') \
+             AND (standing_scheduled_at < ? \
+                  OR (standing_scheduled_at = ? AND seq < ?)) \
          ORDER BY standing_scheduled_at DESC, seq DESC",
     )
     .bind(request.work.to_string())
     .bind(request.current_run.to_string())
-    .bind(command)
-    .bind(interval)
-    .bind(generation)
-    .bind(i64::from(request.manual))
     .bind(scheduled_at)
     .bind(scheduled_at)
     .bind(request.seq.as_i64())
@@ -2864,32 +2853,36 @@ async fn read_standing_baseline(
             .bind(request.work.to_string())
             .fetch_all(&mut *connection)
             .await?;
-    let Some(baselines) = standing_baseline_runs(outcomes) else {
-        return Ok(None);
-    };
+    let mut candidates = Vec::with_capacity(rows.len());
     for row in rows {
-        let (Ok(run_id), Ok(actions_json)) = (
+        let (
+            Ok(run_id),
+            Ok(actions_json),
+            Ok(standing_command),
+            Ok(standing_interval),
+            Ok(standing_generation),
+            Ok(standing_manual),
+        ) = (
             row.try_get::<String, _>("run_id"),
             row.try_get::<String, _>("actions_json"),
-        ) else {
+            row.try_get::<Option<String>, _>("standing_command"),
+            row.try_get::<Option<i64>, _>("standing_interval"),
+            row.try_get::<Option<i64>, _>("standing_generation"),
+            row.try_get::<Option<i64>, _>("standing_manual"),
+        )
+        else {
             return Ok(None);
         };
-        let Ok(run) = run_id.parse::<Id>() else {
-            return Ok(None);
-        };
-        if !baselines.contains(&run) {
-            continue;
-        }
-        match standing_baseline_shell(run_id, actions_json) {
-            super::read::StandingBaselineCandidate::Shell(shell) => {
-                if shell.is_some() {
-                    return Ok(shell);
-                }
-            }
-            super::read::StandingBaselineCandidate::Invalid => return Ok(None),
-        }
+        candidates.push(StandingBaselineCandidateRow {
+            run_id,
+            actions_json,
+            standing_command,
+            standing_interval,
+            standing_generation,
+            standing_manual,
+        });
     }
-    Ok(None)
+    Ok(standing_baseline_from_rows(candidates, outcomes, &request))
 }
 
 async fn search_sqlite_messages(
@@ -3634,7 +3627,19 @@ mod standing_tests {
     #[tokio::test]
     async fn standing_baseline_filters_identity_and_orders_by_schedule_then_seq() {
         let pool = pool().await;
-        let fixture = standing_baseline_fixture::contract_fixture();
+        let mut fixture = standing_baseline_fixture::contract_fixture();
+        let mut current = fixture.seeds[0].clone();
+        current.run = fixture.current_run;
+        current.scheduled_at = 999;
+        current.firing_scheduled_at = 3_000;
+        current.legacy = true;
+        current.outcome_json = Some(
+            serde_json::to_string(&neha::record::StandingOutcome::Checked {
+                run: fixture.current_run,
+            })
+            .unwrap(),
+        );
+        fixture.seeds.push(current);
         insert_fixture(&pool, &fixture).await;
 
         assert_eq!(
@@ -3672,6 +3677,7 @@ mod standing_tests {
         let pool = pool().await;
         for fixture in [
             standing_baseline_fixture::legacy_fixture(),
+            standing_baseline_fixture::mixed_legacy_fixture(),
             standing_baseline_fixture::malformed_fixture(false),
             standing_baseline_fixture::malformed_fixture(true),
         ] {

@@ -97,6 +97,14 @@ impl StandingBaselineRequest {
             seq: run.seq,
         })
     }
+
+    pub(crate) fn comparable_identity(&self) -> Option<(&str, i64, i64)> {
+        Some((
+            self.command.as_deref()?,
+            i64::try_from(self.interval?).ok()?,
+            i64::try_from(self.generation?).ok()?,
+        ))
+    }
 }
 
 impl HistoryRequest {
@@ -1191,6 +1199,62 @@ pub(crate) fn standing_baseline_runs(
     Some(runs)
 }
 
+/// One coarse baseline candidate before Watcher identity is compared.
+#[derive(Debug)]
+pub(crate) struct StandingBaselineCandidateRow {
+    pub(crate) run_id: String,
+    pub(crate) actions_json: String,
+    pub(crate) standing_command: Option<String>,
+    pub(crate) standing_interval: Option<i64>,
+    pub(crate) standing_generation: Option<i64>,
+    pub(crate) standing_manual: Option<i64>,
+}
+
+/// Selects a projected baseline without allowing an older complete row to hide
+/// a newer legacy row whose Watcher identity cannot be compared.
+pub(crate) fn standing_baseline_from_rows(
+    rows: impl IntoIterator<Item = StandingBaselineCandidateRow>,
+    outcomes: impl IntoIterator<Item = String>,
+    request: &StandingBaselineRequest,
+) -> Option<neha_computer::ShellOutput> {
+    let (command, interval, generation) = request.comparable_identity()?;
+    let manual = i64::from(request.manual);
+    let rows = rows.into_iter().collect::<Vec<_>>();
+    if rows.iter().any(|row| {
+        row.standing_command.is_none()
+            || row.standing_interval.is_none()
+            || row.standing_generation.is_none()
+            || row.standing_manual.is_none()
+    }) {
+        return None;
+    }
+    let baselines = standing_baseline_runs(outcomes)?;
+    for row in rows {
+        if row.standing_command.as_deref() != Some(command)
+            || row.standing_interval != Some(interval)
+            || row.standing_generation != Some(generation)
+            || row.standing_manual != Some(manual)
+        {
+            continue;
+        }
+        let Ok(run) = row.run_id.parse::<Id>() else {
+            return None;
+        };
+        if !baselines.contains(&run) {
+            continue;
+        }
+        match standing_baseline_shell(row.run_id, row.actions_json) {
+            StandingBaselineCandidate::Shell(shell) => {
+                if shell.is_some() {
+                    return shell;
+                }
+            }
+            StandingBaselineCandidate::Invalid => return None,
+        }
+    }
+    None
+}
+
 pub(crate) fn standing_baseline_shell(
     run_id: String,
     actions_json: String,
@@ -1771,15 +1835,6 @@ pub(crate) mod standing_baseline_fixture {
             }),
             &[Some("not-a-check")],
         ));
-        let mut legacy = Seed::new(
-            Id::new(),
-            940,
-            60,
-            Some(StandingOutcome::Checked { run: Id::new() }),
-            &[Some("legacy")],
-        );
-        legacy.legacy = true;
-        decoys.push(legacy);
         seeds.extend(decoys);
         Fixture {
             work: Id::new(),
@@ -1802,6 +1857,33 @@ pub(crate) mod standing_baseline_fixture {
             work: Id::new(),
             current_run: Id::new(),
             seeds: vec![seed],
+        }
+    }
+
+    pub(crate) fn mixed_legacy_fixture() -> Fixture {
+        let older = Id::new();
+        let newer = Id::new();
+        let mut legacy = Seed::new(
+            newer,
+            990,
+            90,
+            Some(StandingOutcome::Checked { run: newer }),
+            &[Some("newer-legacy")],
+        );
+        legacy.legacy = true;
+        Fixture {
+            work: Id::new(),
+            current_run: Id::new(),
+            seeds: vec![
+                Seed::new(
+                    older,
+                    900,
+                    20,
+                    Some(StandingOutcome::Checked { run: older }),
+                    &[Some("older-complete")],
+                ),
+                legacy,
+            ],
         }
     }
 
