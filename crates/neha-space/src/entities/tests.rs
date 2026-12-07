@@ -337,7 +337,7 @@ fn entity_dto_preserves_all_24_wire_skips_and_rejects_bad_identity() {
     for field in [
         "settles_command",
         "allow_silent",
-        "automation",
+        "standing_work",
         "standing_command",
         "standing_interval",
         "standing_generation",

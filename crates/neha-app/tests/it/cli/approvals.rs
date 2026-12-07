@@ -895,7 +895,7 @@ async fn a_tty_card_names_the_scope_and_answers() {
     let card = tty.expect_containing("for shell");
     assert!(card.contains("Approval "), "{card}");
     let reason = tty.expect_containing("reason:");
-    assert!(reason.contains("a rule you set"), "{reason}");
+    assert!(reason.contains("an Approval rule you set"), "{reason}");
     let scope = tty.expect_containing("Always allow covers:");
     assert!(
         scope.contains("shell commands starting with \"printf\""),

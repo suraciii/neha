@@ -1787,7 +1787,7 @@ const en = {
   "settings.computers.hosted.delete": "Delete",
   "settings.computers.hosted.delete.armed": "Delete {name}?",
   "settings.computers.hosted.delete.hint": "This removes the Hosted Computer and its files.",
-  "settings.computers.hosted.delete.done": "Desktop deleted",
+  "settings.computers.hosted.delete.done": "Hosted Computer deleted",
   "settings.computers.add.title": "Add a Computer",
   "settings.computers.add.hint":
     "On the other machine, run the command and enter the code it prints. The Computer belongs to you.",

@@ -655,7 +655,7 @@ mod tests {
         assert_eq!(value["usage_seq"], json!(run.usage_seq));
         assert_eq!(value["usage"], json!(run.usage));
         assert_eq!(value["quiet"], true);
-        assert_eq!(value["origin"], "automation");
+        assert_eq!(value["origin"], "standing_work");
         assert!(
             serde_json::to_vec(&value).unwrap().len() <= RUN_SHOW_BYTES,
             "the fallback stays inside the command-frame budget"

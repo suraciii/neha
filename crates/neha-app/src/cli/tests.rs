@@ -1197,7 +1197,10 @@ fn a_card_hides_always_allow_until_a_rule_asked() {
         rendered.contains("printf approved > proof.txt"),
         "{rendered}"
     );
-    assert!(rendered.contains("reason: a rule you set"), "{rendered}");
+    assert!(
+        rendered.contains("reason: an Approval rule you set"),
+        "{rendered}"
+    );
     assert_eq!(rule.options(), "[a]llow / [A]lways allow / [d]eny / [q]uit");
 
     let first_use = approval_card("shell", "first_use_local");
@@ -1494,7 +1497,7 @@ fn a_card_reads_the_space_view_fields() {
         "{rendered}"
     );
     assert!(
-        rendered.contains("reason: a form no rule can judge"),
+        rendered.contains("reason: a form no Approval rule can judge"),
         "{rendered}"
     );
 }
@@ -1594,21 +1597,28 @@ fn a_card_does_not_blame_a_rule_when_no_rule_can_judge() {
     card.ambiguous = true;
     let rendered = card.render();
     assert!(
-        rendered.contains("reason: a form no rule can judge"),
+        rendered.contains("reason: a form no Approval rule can judge"),
         "{rendered}"
     );
-    assert!(!rendered.contains("a rule you set"), "{rendered}");
+    assert!(!rendered.contains("an Approval rule you set"), "{rendered}");
 
     let card = approval_card("shell", "rule");
     let rendered = card.render();
-    assert!(rendered.contains("reason: a rule you set"), "{rendered}");
-    assert!(!rendered.contains("a form no rule can judge"), "{rendered}");
+    assert!(
+        rendered.contains("reason: an Approval rule you set"),
+        "{rendered}"
+    );
+    assert!(
+        !rendered.contains("a form no Approval rule can judge"),
+        "{rendered}"
+    );
 
     // Ambiguity also wins for a reason this build does not know.
     let mut card = approval_card("shell", "future_reason");
     card.ambiguous = true;
     assert!(
-        card.render().contains("reason: a form no rule can judge"),
+        card.render()
+            .contains("reason: a form no Approval rule can judge"),
         "{}",
         card.render()
     );
@@ -1622,8 +1632,11 @@ fn a_card_does_not_blame_a_rule_when_no_rule_can_judge() {
             rendered.contains("reason: first use of your Local Computer"),
             "{rendered}"
         );
-        assert!(!rendered.contains("a rule you set"), "{rendered}");
-        assert!(!rendered.contains("a form no rule can judge"), "{rendered}");
+        assert!(!rendered.contains("an Approval rule you set"), "{rendered}");
+        assert!(
+            !rendered.contains("a form no Approval rule can judge"),
+            "{rendered}"
+        );
     }
 }
 

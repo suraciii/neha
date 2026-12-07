@@ -525,7 +525,9 @@ describe("App computer management", () => {
     const beforeDelete = inventoryReads();
     press(view, "Delete Work?");
     await waitFor(() => expect(space.computerDeletes.length).toBe(1));
-    await waitFor(() => expect(element(view, ".dialog__note").textContent).toBe("Desktop deleted"));
+    await waitFor(() =>
+      expect(element(view, ".dialog__note").textContent).toBe("Hosted Computer deleted"),
+    );
     expect(inventoryReads()).toBe(beforeDelete);
     flush(() => fireEvent.click(settingsSection(view, "Space Computers", "space-computers")));
     await waitFor(() =>
