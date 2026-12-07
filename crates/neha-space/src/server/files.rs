@@ -621,10 +621,7 @@ pub(super) async fn page_content(
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        let current = state
-            .page(page.id)
-            .ok_or_else(|| ApiError::not_found("no such Page"))?;
-        if !state.page_readable(current, account.id) {
+        if !state.page_readable(page.id, account.id) {
             return Err(ApiError::not_found("no such Page"));
         }
         (page.sha256, page.media_type)

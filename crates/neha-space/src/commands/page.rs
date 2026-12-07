@@ -26,9 +26,11 @@ fn owned_page(
     page: Id,
     account: Id,
 ) -> Result<neha::surface::PageView, ApiError> {
+    if state.page_acl(page).is_none_or(|acl| acl.owner != account) {
+        return Err(ApiError::not_found("no such Page"));
+    }
     state
         .page(page)
-        .filter(|view| view.owner == account)
         .cloned()
         .ok_or_else(|| ApiError::not_found("no such Page"))
 }
@@ -146,13 +148,16 @@ pub(super) async fn page_sharing(
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let mut view = owned_page(&state, page, account.id)?;
-        if view.access == PageAccess::Group || access == PageAccess::Group {
+        let (owner, previous) = state
+            .page_acl(page)
+            .map(|acl| (acl.owner, acl.access.clone()))
+            .ok_or_else(|| ApiError::not_found("no such Page"))?;
+        if previous == PageAccess::Group || access == PageAccess::Group {
             return Err(ApiError::invalid_argument(
                 "a Group Page is shared with its Group",
             ));
         }
-        let access = checked_page_access(&state, view.owner, access.clone())?;
-        let previous = view.access.clone();
+        let access = checked_page_access(&state, owner, access.clone())?;
         let changed = previous != access;
         view.access = access.clone();
         let mut result = serde_json::to_value(view).map_err(json_error)?;
@@ -223,8 +228,11 @@ pub(super) async fn page_delete(
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        let view = owned_page(&state, page, account.id)?;
-        (view.access, Some(view.chat))
+        owned_page(&state, page, account.id)?;
+        let acl = state
+            .page_acl(page)
+            .ok_or_else(|| ApiError::not_found("no such Page"))?;
+        (acl.access.clone(), Some(acl.source_chat))
     };
     let result = json!({"page": page, "user": account.id});
     let data = PageDeleted {
@@ -275,10 +283,7 @@ pub(super) async fn page_show(
         .state
         .read()
         .map_err(|_| ApiError::internal("state lock"))?;
-    let current = state
-        .page(page.id)
-        .ok_or_else(|| ApiError::not_found("no such Page"))?;
-    if !state.page_readable(current, account.id) {
+    if !state.page_readable(page.id, account.id) {
         return Err(ApiError::not_found("no such Page"));
     }
     Ok(Outcome {
@@ -319,11 +324,7 @@ pub(super) async fn page_library(
     let pages = library
         .pages
         .into_iter()
-        .filter(|page| {
-            state
-                .page(page.id)
-                .is_some_and(|current| state.page_readable(current, account.id))
-        })
+        .filter(|page| state.page_readable(page.id, account.id))
         .map(|page| crate::store::read::page_summary(page, account.id))
         .collect::<Vec<_>>();
     let files = library

@@ -15,7 +15,7 @@ use super::chats::ChatRuns;
 use super::standing::{StandingWorkFireView, StandingWorkView};
 use super::{
     BotView, ChatStatus, ChatView, CompactionView, ComputerView, FileView, GroupView, MessageView,
-    ModelView, PageRecord, PlanProgress, ProviderView, RunReply, RunUsage, RunView, State,
+    ModelView, PageAcl, PageRecord, PlanProgress, ProviderView, RunReply, RunUsage, RunView, State,
     ThreadView, Usage, UserView,
 };
 use neha::time::Timestamp;
@@ -1168,6 +1168,10 @@ define_state_access! {
     };
     map removed_mcps : RemovedMcps, Id => super::RemovedMcpView {
         insert insert_removed_mcp;
+    };
+    map page_acls : PageAcls, Id => PageAcl {
+        get page_acl; entries page_acl_entries;
+        insert insert_page_acl; remove remove_page_acl;
     };
     hmap pages : Pages, Id => PageRecord {
         get page; mut page_mut; iter pages; entries pages_entries;

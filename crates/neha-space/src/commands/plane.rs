@@ -114,10 +114,12 @@ impl DepartureImpact {
                 owner: group.owner,
                 members: &group.members,
             }),
-            state.pages.values().map(|page| DeparturePageRow {
-                owner: page.view.owner,
-                access: &page.view.access,
-                read_only: page.view.read_only,
+            state.page_acls.iter().filter_map(|(id, acl)| {
+                state.pages.get(id).map(|page| DeparturePageRow {
+                    owner: acl.owner,
+                    access: &acl.access,
+                    read_only: page.view.read_only,
+                })
             }),
             account,
         )

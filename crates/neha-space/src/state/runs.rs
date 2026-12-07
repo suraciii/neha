@@ -1002,6 +1002,9 @@ impl State {
     /// keep their recovery inputs, and repeated calls are harmless.
     #[cfg(any(test, feature = "postgres"))]
     pub(crate) fn prune_finished_replay_state(&mut self) {
+        // Snapshot decode omits derived indexes. Cold snapshot restore and
+        // rebuild paths finalize the Page ACLs alongside replay-only Run state.
+        self.rebuild_page_acls();
         let finished = self
             .runs
             .iter()

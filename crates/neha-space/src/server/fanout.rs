@@ -767,14 +767,14 @@ fn add_page_audience(
     accounts: &mut HashSet<Id>,
     everyone: &mut bool,
 ) -> bool {
-    let Some(page) = state.pages.get(&page) else {
+    let Some(page) = state.page_acls.get(&page) else {
         return false;
     };
     add_page_access(
         state,
-        page.view.owner,
-        Some(page.view.chat),
-        &page.view.access,
+        page.owner,
+        Some(page.source_chat),
+        &page.access,
         accounts,
         everyone,
     );
@@ -803,8 +803,8 @@ fn add_page_access_audience(
         .and_then(|id| id.parse().ok())
         .or_else(|| {
             data_id(event, "page")
-                .and_then(|page| state.pages.get(&page))
-                .map(|page| page.view.chat)
+                .and_then(|page| state.page_acls.get(&page))
+                .map(|page| page.source_chat)
         });
     add_page_access(state, owner, source_chat, &access, accounts, everyone);
 }

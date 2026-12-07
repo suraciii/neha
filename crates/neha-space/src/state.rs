@@ -1760,6 +1760,20 @@ pub struct PageRecord {
     pub versions: HashMap<u32, PageVersionView>,
 }
 
+/// The lightweight authorization facts for one Page.
+///
+/// Page bodies and versions remain in `pages`; this index lets live fanout
+/// recheck a queued event without reading Page content.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PageAcl {
+    /// The User who owns the Page.
+    pub owner: Id,
+    /// The audience recorded by the latest access change.
+    pub access: PageAccess,
+    /// The Chat or Group the Page came from.
+    pub source_chat: Id,
+}
+
 /// The billed Model calls of one Run, without counting a step summary twice.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct RunUsage {
@@ -1847,6 +1861,9 @@ pub struct State {
     pub files: Vec<FileView>,
     /// The Pages, by identifier.
     pub pages: HashMap<Id, PageRecord>,
+    /// The lightweight Page authorization index, by Page identifier.
+    #[serde(default, skip)]
+    pub page_acls: HashMap<Id, PageAcl>,
     /// The runs, by identifier.
     pub runs: HashMap<Id, RunView>,
     /// The last record event that named each unfinished run. It is derived on
@@ -2063,9 +2080,29 @@ impl State {
         StateAccess::can_act_in_conversation(self, conversation, bot, account)
     }
 
+    /// Rebuilds the derived Page authorization index from Page records.
+    pub(crate) fn rebuild_page_acls(&mut self) {
+        self.page_acls = self
+            .pages
+            .iter()
+            .map(|(id, page)| {
+                (
+                    *id,
+                    PageAcl {
+                        owner: page.view.owner,
+                        access: page.view.access.clone(),
+                        source_chat: page.view.chat,
+                    },
+                )
+            })
+            .collect();
+    }
+
     /// Whether one Page's access lets the account read it.
-    pub(crate) fn page_readable(&self, page: &PageView, account: Id) -> bool {
-        self.page_audience_readable(&page.access, page.owner, page.chat, account)
+    pub(crate) fn page_readable(&self, page: Id, account: Id) -> bool {
+        self.page_acls.get(&page).is_some_and(|acl| {
+            self.page_audience_readable(&acl.access, acl.owner, acl.source_chat, account)
+        })
     }
 
     fn page_audience_readable(
@@ -2221,6 +2258,7 @@ pub(crate) fn speaks_to_the_model(message: &MessageView) -> bool {
 impl Projection for State {
     fn restore_snapshot(&mut self, state: &State) -> Result<(), String> {
         *self = state.clone();
+        self.rebuild_page_acls();
         Ok(())
     }
 
@@ -2409,6 +2447,7 @@ pub(crate) fn apply_event<S: StateAccess>(state: &mut S, event: &Event) -> Resul
             }
             EventData::StandingWorkStopped(_) => {}
         }
+        pages::sync_event_acls(state, event)?;
         if let Some(run) = activity_run {
             if event.kind == EventKind::RunFinished {
                 state.remove_run_activity(&run);
