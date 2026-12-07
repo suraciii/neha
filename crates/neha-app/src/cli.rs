@@ -266,7 +266,7 @@ enum Top {
         #[command(subcommand)]
         command: vault::VaultCommand,
     },
-    /// Install and manage Agent Plugins packages.
+    /// Install and manage Plugins.
     Plugin {
         #[command(subcommand)]
         command: plugin::PluginCommand,

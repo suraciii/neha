@@ -58,7 +58,7 @@ export default function PluginBotControls(props: PluginBotControlsProps) {
               <span class="plugin-bot__text">
                 <span class="plugin-bot__name">{bot.name}</span>
                 <span class="plugin-bot__state">
-                  {enabled(bot) ? t("package.enabled") : t("package.disabled")}
+                  {enabled(bot) ? t("plugin.detail.enabled") : t("plugin.detail.disabled")}
                 </span>
               </span>
             </label>

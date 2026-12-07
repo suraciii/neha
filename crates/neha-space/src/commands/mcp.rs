@@ -104,7 +104,7 @@ fn stdio_locations(
         .ok_or_else(|| "the MCP server is not a stdio server".to_owned())?;
     let plugin = server
         .plugin
-        .ok_or_else(|| "the MCP server does not belong to an installed package".to_owned())?;
+        .ok_or_else(|| "the MCP server does not belong to an installed Plugin".to_owned())?;
     let (name, digest) = {
         let state = state
             .read()
@@ -113,7 +113,7 @@ fn stdio_locations(
             .plugins
             .iter()
             .find(|view| view.plugin == plugin)
-            .ok_or_else(|| "the MCP server's package is no longer installed".to_owned())?;
+            .ok_or_else(|| "the MCP server's Plugin is no longer installed".to_owned())?;
         (view.name.clone(), view.digest.clone())
     };
 
@@ -143,12 +143,12 @@ async fn installed_stdio_package(
         .await
         .map_err(|error| error.to_string())?;
     let package = crate::plugins::validate(&files)
-        .map_err(|_| "the installed copy of the package cannot be prepared".to_owned())?;
+        .map_err(|_| "the installed copy of the Plugin cannot be prepared".to_owned())?;
     if package.manifest.name != locations.name {
-        return Err("the installed copy of the package names another package".to_owned());
+        return Err("the installed copy of the Plugin names another Plugin".to_owned());
     }
     let (root, guard) = materialize_package(&files, &package_executable_paths(&package.servers))
-        .map_err(|_| "the installed copy of the package cannot be prepared".to_owned())?;
+        .map_err(|_| "the installed copy of the Plugin cannot be prepared".to_owned())?;
 
     Ok((locations, root, guard))
 }
@@ -1017,7 +1017,7 @@ async fn mcp_attach_space_credential(
     }
     if !account.is_admin {
         return Err(ApiError::forbidden(
-            "only the Admin attaches the Space's credential to a package's stdio server",
+            "only the Admin attaches the Space's credential to a Plugin's stdio server",
         ));
     }
     if arguments.scope != neha::record::McpScope::Space {

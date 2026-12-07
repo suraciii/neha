@@ -11,7 +11,7 @@ use crate::client::{self, Credential};
 
 #[derive(Subcommand)]
 pub(super) enum PluginCommand {
-    /// Install a package from a source the Admin allows.
+    /// Install a Plugin from a source the Admin allows.
     ///
     /// A repository source is <url>@<40-or-64-hex-commit>: the commit is the
     /// 40- or 64-character lowercase hexadecimal object id of the commit to
@@ -24,45 +24,45 @@ pub(super) enum PluginCommand {
     /// in the Space's config.toml; a source the list does not allow is
     /// refused.
     ///
-    /// A package is at most 200 files, 1024 entries in all (files and
-    /// directories), 256 KiB per file, and 4 MiB per package; a package above
+    /// A Plugin is at most 200 files, 1024 entries in all (files and
+    /// directories), 256 KiB per file, and 4 MiB per Plugin; a Plugin above
     /// one of those is refused with a report.
     ///
-    /// The command first prints what the package brings, as `plugin show`
+    /// The command first prints what the Plugin brings, as `plugin show`
     /// does, and installs it only when that read succeeds.
     Install {
-        /// The source the package comes from.
+        /// The source the Plugin comes from.
         source: String,
     },
-    /// Print what a package brings, before or after installing it.
+    /// Print what a Plugin brings, before or after installing it.
     ///
-    /// An identifier names an installed package, read back from the bytes the
+    /// An identifier names an installed Plugin, read back from the bytes the
     /// install pinned. Anything else is a source, read without installing it;
     /// a source follows the install command's rules.
     Show {
-        /// The package identifier, or the source the package comes from.
+        /// The Plugin identifier, or the source the Plugin comes from.
         target: String,
     },
-    /// List the installed packages and what they brought.
+    /// List the installed Plugins and what they brought.
     List,
-    /// Remove a package and everything it brought.
+    /// Remove a Plugin and everything it brought.
     Remove {
-        /// The package identifier.
+        /// The Plugin identifier.
         plugin: Id,
     },
-    /// Let the Space offer a package's servers and skills again.
+    /// Let the Space offer a Plugin's servers and skills again.
     Enable {
-        /// The package identifier.
+        /// The Plugin identifier.
         plugin: Id,
     },
-    /// Stop the Space offering a package's servers and skills.
+    /// Stop the Space offering a Plugin's servers and skills.
     Disable {
-        /// The package identifier.
+        /// The Plugin identifier.
         plugin: Id,
     },
 }
 
-/// Installs and manages Agent Plugins packages.
+/// Installs and manages Plugins.
 pub(super) async fn run(command: PluginCommand) -> Result<()> {
     let credential = Credential::load()?;
     match command {
@@ -93,7 +93,7 @@ pub(super) async fn run(command: PluginCommand) -> Result<()> {
                 print!("{delta}");
             }
             println!(
-                "Installed package {} ({}{}).",
+                "Installed Plugin {} ({}{}).",
                 id_of(&result, "plugin")?,
                 result["name"].as_str().unwrap_or_default(),
                 result["version"]
@@ -113,7 +113,7 @@ pub(super) async fn run(command: PluginCommand) -> Result<()> {
             } else {
                 let plugin = target
                     .parse::<Id>()
-                    .map_err(|_| anyhow::anyhow!("a package identifier"))?;
+                    .map_err(|_| anyhow::anyhow!("a Plugin identifier"))?;
                 client::command(&credential, CommandCall::PluginDetail { plugin }).await?
             };
             print!("{}", package_report(&result));
@@ -127,7 +127,7 @@ pub(super) async fn run(command: PluginCommand) -> Result<()> {
         PluginCommand::Remove { plugin } => {
             let result = client::command(&credential, CommandCall::PluginRemove { plugin }).await?;
             println!(
-                "Removed package {}.",
+                "Removed Plugin {}.",
                 result["name"].as_str().unwrap_or_default()
             );
             print_cleanup(&result, CleanupStyle::Retry);
@@ -141,7 +141,7 @@ pub(super) async fn run(command: PluginCommand) -> Result<()> {
             };
             let result = client::command(&credential, call).await?;
             println!(
-                "Package {plugin} is {}.",
+                "Plugin {plugin} is {}.",
                 if enabled { "enabled" } else { "disabled" }
             );
             print_cleanup(&result, CleanupStyle::Retry);
@@ -151,10 +151,10 @@ pub(super) async fn run(command: PluginCommand) -> Result<()> {
     Ok(())
 }
 
-/// States one package the way `plugin show` reports it.
+/// States one Plugin the way `plugin show` reports it.
 ///
 /// The Space's answer is the source of truth: the same fields are shown for an
-/// installed package and for a source the install would read, so a reader
+/// installed Plugin and for a source the install would read, so a reader
 /// compares them without learning two shapes.
 fn package_report(view: &Value) -> String {
     use std::fmt::Write as _;
@@ -163,8 +163,8 @@ fn package_report(view: &Value) -> String {
     let mut out = String::new();
     let name = text("name").unwrap_or_default();
     match text("version") {
-        Some(version) => writeln!(out, "Package {name} {version}").unwrap(),
-        None => writeln!(out, "Package {name}").unwrap(),
+        Some(version) => writeln!(out, "Plugin {name} {version}").unwrap(),
+        None => writeln!(out, "Plugin {name}").unwrap(),
     }
     if let Some(description) = text("description") {
         writeln!(out, "  {description}").unwrap();
@@ -312,11 +312,11 @@ fn install_delta(preview: &Value, result: &Value) -> Option<String> {
     Some(text)
 }
 
-/// One row per package: package, name, version, commit, digest, enabled, and
+/// One row per Plugin: name, version, commit, digest, enabled, and
 /// what it brought.
 fn plugin_rows(list: &Value) -> Result<Vec<String>> {
     list.as_array()
-        .context("no packages in the answer")?
+        .context("no Plugins in the answer")?
         .iter()
         .map(|row| {
             let names = |field: &str, key: &str| -> String {
@@ -378,14 +378,14 @@ mod tests {
             "200 files",
             "1024 entries in all (files and directories)",
             "256 KiB per file",
-            "4 MiB per package",
+            "4 MiB per Plugin",
             "<url>@<40-or-64-hex-commit>",
             "40- or 64-character lowercase hexadecimal object id",
             "A directory source is a plain path",
             "supported only on Linux",
             "install from a repository",
             "[plugins] sources",
-            "first prints what the package brings",
+            "first prints what the Plugin brings",
         ] {
             assert!(
                 help.contains(stated),
@@ -408,7 +408,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join(" ");
         for stated in [
-            "An identifier names an installed package",
+            "An identifier names an installed Plugin",
             "read back from the bytes the install pinned",
             "Anything else is a source, read without installing it",
             "a source follows the install command's rules",
@@ -451,7 +451,7 @@ mod tests {
         }));
 
         for stated in [
-            "Package reports 1.2.0",
+            "Plugin reports 1.2.0",
             "  Weekly reports\\nfrom the record",
             "  author: Ada",
             "  homepage: https://example.com/reports",

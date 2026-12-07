@@ -524,7 +524,7 @@ describe("Plugins Added and Manual add", () => {
 
     await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeTruthy());
     expect(view.container.querySelector("[data-package-detail]")?.textContent).toContain(
-      "A package with this name is already added.",
+      "A Plugin with this name is already added.",
     );
     expect(view.container.querySelector("[data-package-detail]")?.textContent).toContain(
       "Use its directory entry to update it.",
@@ -565,7 +565,7 @@ describe("Plugins Added and Manual add", () => {
 
     await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeTruthy());
     const text = view.container.querySelector("[data-package-detail]")?.textContent ?? "";
-    expect(text).toContain("A package with this name is already added.");
+    expect(text).toContain("A Plugin with this name is already added.");
     expect(text).not.toContain("Use its directory entry to update it.");
   });
 
@@ -595,7 +595,7 @@ describe("Plugins Added and Manual add", () => {
 
     await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeTruthy());
     expect(view.container.querySelector("[data-package-detail]")?.textContent).toContain(
-      "Installed packages could not be confirmed.",
+      "Installed Plugins could not be confirmed.",
     );
     expect(maybeButton(view, "Install")).toBeNull();
     expect(space.asked).not.toContain("plugin_install_pinned");

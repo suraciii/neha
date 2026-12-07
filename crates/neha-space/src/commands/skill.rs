@@ -327,7 +327,7 @@ pub(super) async fn skill_update(
             .ok_or_else(|| ApiError::not_found("no such skill"))?;
         if view.plugin.is_some() {
             return Err(ApiError::forbidden(
-                "a package's skill is changed by updating or removing its package",
+                "a Plugin's Skill is changed by updating or removing its Plugin",
             ));
         }
         let allowed = match view.library {

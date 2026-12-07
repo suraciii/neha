@@ -176,7 +176,7 @@ export default function AddedView(props: AddedViewProps) {
             <ConnectionMark state={() => packageConnection(packageServers(pkg))} />
             <span class="muted">{botCount(count())}</span>
             <Show when={!pkg.enabled}>
-              <span class="badge">{t("package.disabled")}</span>
+              <span class="badge">{t("plugin.detail.disabled")}</span>
             </Show>
           </div>
         </div>
@@ -387,9 +387,9 @@ export default function AddedView(props: AddedViewProps) {
           <p class="muted browse__empty">{t("plugins.added.empty")}</p>
         </Show>
         <Show when={props.packages.length > 0}>
-          <section class="library__group" data-group="packages" aria-label={t("plugins.packages")}>
+          <section class="library__group" data-group="packages" aria-label={t("plugins.installed")}>
             <div class="library-section__head">
-              <h2>{t("plugins.packages")}</h2>
+              <h2>{t("plugins.installed")}</h2>
             </div>
             <For each={props.packages}>{(pkg) => packageRow(pkg)}</For>
           </section>

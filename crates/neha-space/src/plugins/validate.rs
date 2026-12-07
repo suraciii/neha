@@ -324,7 +324,7 @@ fn read_asset(
         return None;
     }
     let Some(bytes) = files.get(path) else {
-        ignore(skipped, "the package carries no file at that path");
+        ignore(skipped, "the Plugin carries no file at that path");
         return None;
     };
     if bytes.len() as u64 > MAX_PACKAGE_ASSET_BYTES {
@@ -467,7 +467,7 @@ fn read_manifest(
 ) -> Result<(Manifest, Vec<String>), PluginError> {
     let invalid = |cause: String| PluginError::Manifest(format!("plugin.json: {cause}"));
     let Some(bytes) = files.get("plugin.json") else {
-        return Err(invalid("a plugin package has no plugin.json".to_owned()));
+        return Err(invalid("a Plugin has no plugin.json".to_owned()));
     };
     let Ok(text) = std::str::from_utf8(bytes) else {
         return Err(invalid("plugin.json is not text".to_owned()));

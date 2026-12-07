@@ -2661,31 +2661,29 @@ fn validate_plugin_metadata(
     };
 
     if !valid(name, 64) {
-        return Err(EventDataError::Data("a package names a name".to_owned()));
+        return Err(EventDataError::Data("a Plugin names a name".to_owned()));
     }
     if digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(EventDataError::Data(
-            "a package digest is a sha256 hex string".to_owned(),
+            "a Plugin digest is a sha256 hex string".to_owned(),
         ));
     }
     if version.is_some_and(|text| !valid(text, 128)) {
         return Err(EventDataError::Data(
-            "a package version is short text".to_owned(),
+            "a Plugin version is short text".to_owned(),
         ));
     }
     if commit.is_some_and(|text| !valid(text, 128)) {
         return Err(EventDataError::Data(
-            "a package commit is short text".to_owned(),
+            "a Plugin commit is short text".to_owned(),
         ));
     }
     if !valid(source, MAX_PLUGIN_SOURCE_BYTES) {
-        return Err(EventDataError::Data(
-            "a package names its source".to_owned(),
-        ));
+        return Err(EventDataError::Data("a Plugin names its source".to_owned()));
     }
     if source_identity.is_some_and(|text| !valid(text, MAX_PLUGIN_SOURCE_IDENTITY_BYTES)) {
         return Err(EventDataError::Data(
-            "a package source identity is short text".to_owned(),
+            "a Plugin source identity is short text".to_owned(),
         ));
     }
 
@@ -2758,7 +2756,7 @@ impl PluginReported {
     pub fn validate(&self) -> Result<(), EventDataError> {
         if self.skipped.len() > MAX_PLUGIN_SKIPPED_LINES {
             return Err(EventDataError::Data(
-                "a package reports at most 32 skipped parts".to_owned(),
+                "a Plugin reports at most 32 skipped parts".to_owned(),
             ));
         }
         let mut skipped_bytes = 0;
@@ -2775,7 +2773,7 @@ impl PluginReported {
         }
         if skipped_bytes > MAX_PLUGIN_SKIPPED_BYTES {
             return Err(EventDataError::Data(
-                "a package reports at most 16 KiB of skipped parts".to_owned(),
+                "a Plugin reports at most 16 KiB of skipped parts".to_owned(),
             ));
         }
 

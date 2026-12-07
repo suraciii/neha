@@ -89,7 +89,7 @@ describe("Plugins Discover", () => {
     expect(space.asked).toContain("plugin_browse");
     // One quiet note at the top of Discover, not the same sentence on every row.
     const note = view.container.querySelector(".library__member-note");
-    expect(note?.textContent).toContain("An Admin adds packages to this Space");
+    expect(note?.textContent).toContain("An Admin adds Plugins to this Space");
     expect(view.container.querySelectorAll(".library__member-note")).toHaveLength(1);
     expect(row(view, "context7").textContent).not.toContain("Added by an Admin");
     expect(row(view, "context7").querySelector("button.btn--primary")).toBeNull();
@@ -270,7 +270,7 @@ describe("Plugins Discover", () => {
     space.refuse.plugin_list = new Error("the package list could not be read");
     const view = await boot();
     expect(view.container.textContent).toContain(
-      "Installed packages could not be confirmed. Try again shortly.",
+      "Installed Plugins could not be confirmed. Try again shortly.",
     );
 
     click(rowButton(row(view, "reports"), "reports"));

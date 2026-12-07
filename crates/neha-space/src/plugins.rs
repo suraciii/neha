@@ -204,22 +204,22 @@ pub enum PluginError {
     #[error("a directory source is read from disk, not fetched")]
     NotFetched,
     /// The source is not one the Admin allowed.
-    #[error("the package source is not one the Admin allows: {0}")]
+    #[error("the Plugin source is not one the Admin allows: {0}")]
     NotAllowed(String),
     /// The archive could not be fetched.
-    #[error("the package archive could not be fetched: {0}")]
+    #[error("the Plugin archive could not be fetched: {0}")]
     Fetch(String),
     /// A package file could not be read from disk.
-    #[error("a package file could not be read: {0}")]
+    #[error("a Plugin file could not be read: {0}")]
     Read(String),
     /// A package exceeds one of the size limits.
-    #[error("a package is too large: {0}")]
+    #[error("a Plugin is too large: {0}")]
     TooLarge(String),
     /// The bytes are not a readable gzipped tarball.
-    #[error("the package archive is not a gzipped tarball: {0}")]
+    #[error("the Plugin archive is not a gzipped tarball: {0}")]
     Archive(String),
     /// A package path leaves the plugin root.
-    #[error("a package path leaves the plugin root: {0}")]
+    #[error("a Plugin path leaves the Plugin root: {0}")]
     Escape(String),
     /// The manifest breaks the closed `plugin.json` schema.
     #[error("the plugin manifest is invalid: {0}")]

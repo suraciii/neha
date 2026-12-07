@@ -561,7 +561,7 @@ describe("installed package details", () => {
     click(button(view, "Update"));
     await waitFor(() =>
       expect(view.container.textContent).toContain(
-        "The index does not declare a newer package version.",
+        "The index does not declare a newer Plugin version.",
       ),
     );
     expect(space.asked).not.toContain("plugin_install_index");

@@ -617,7 +617,7 @@ export function createLibrary(deps: LibraryDeps) {
       reason.code === "invalid_argument" &&
       reason.message.includes("changed since it was previewed")
     ) {
-      return t("package.install.changed");
+      return t("plugin.detail.install.changed");
     }
     return messageFor(reason);
   }

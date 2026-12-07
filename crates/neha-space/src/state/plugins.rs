@@ -24,7 +24,7 @@ where
     S: StateAccess,
 {
     if state.plugins().any(|view| view.name == data.name) {
-        return Err("a Space holds one package under each name".to_owned());
+        return Err("a Space holds one Plugin under each name".to_owned());
     }
     state.push_plugin(PluginView {
         plugin: data.plugin,
@@ -54,16 +54,16 @@ where
 {
     state
         .plugin(&data.plugin)
-        .ok_or("an updated package must exist")?;
+        .ok_or("an updated Plugin must exist")?;
     if state
         .plugins()
         .any(|other| other.plugin != data.plugin && other.name == data.name)
     {
-        return Err("a Space holds one package under each name".to_owned());
+        return Err("a Space holds one Plugin under each name".to_owned());
     }
     let view = state
         .plugin_mut(&data.plugin)
-        .ok_or("an updated package must exist")?;
+        .ok_or("an updated Plugin must exist")?;
     view.name = data.name;
     view.version = data.version;
     view.digest = data.digest;
@@ -83,7 +83,7 @@ pub(super) fn apply_reported<S: StateAccess>(
 ) -> Result<(), String> {
     let view = state
         .plugin_mut(&data.plugin)
-        .ok_or("a reported package must exist")?;
+        .ok_or("a reported Plugin must exist")?;
     view.skipped = data.skipped;
     Ok(())
 }
@@ -95,7 +95,7 @@ pub(super) fn apply_removed<S: StateAccess>(
 ) -> Result<(), String> {
     let removed = state
         .remove_plugin(&data.plugin)
-        .ok_or("a removed package must exist")?;
+        .ok_or("a removed Plugin must exist")?;
     state.retain_mcps(|server| !removed.servers.contains(&server.server));
     state.retain_skills(|skill| !removed.skills.contains(&skill.id));
     state.update_bots_where(
@@ -123,7 +123,7 @@ pub(super) fn apply_enabled<S: StateAccess>(
 ) -> Result<(), String> {
     let plugin = state
         .plugin_mut(&data.plugin)
-        .ok_or("an enabled package must exist")?;
+        .ok_or("an enabled Plugin must exist")?;
     plugin.enabled = true;
     Ok(())
 }
@@ -135,7 +135,7 @@ pub(super) fn apply_disabled<S: StateAccess>(
 ) -> Result<(), String> {
     let plugin = state
         .plugin_mut(&data.plugin)
-        .ok_or("a disabled package must exist")?;
+        .ok_or("a disabled Plugin must exist")?;
     plugin.enabled = false;
     Ok(())
 }

@@ -66,7 +66,7 @@ pub(super) enum InstalledPackageError {
 impl std::fmt::Display for InstalledPackageError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
-            Self::Missing => "the installed copy of the package is missing; install it again",
+            Self::Missing => "the installed copy of the Plugin is missing; install it again",
             Self::Corrupt => "the installed copy of the package does not match its recorded digest",
             Self::Read(_) => "the installed copy of the package cannot be read",
         })
@@ -338,7 +338,7 @@ pub(super) fn view_outcome(view: PackageView) -> Result<Outcome, ApiError> {
     }
 
     Err(ApiError::invalid_argument(
-        "the package's page is too large to show; its contents are smaller than a page",
+        "the Plugin's page is too large to show; its contents are smaller than a page",
     ))
 }
 
@@ -429,7 +429,7 @@ async fn read_package(context: &CommandContext<'_>, source: &str) -> Result<Read
     // record cannot: refuse rather than record part of it.
     if source.len() > MAX_PLUGIN_SOURCE_BYTES || source.chars().any(char::is_control) {
         return Err(ApiError::invalid_argument(
-            "a package source is at most 4096 printable bytes",
+            "a Plugin source is at most 4096 printable bytes",
         ));
     }
     let parsed = parse_source(&source).map_err(plugin_error)?;
@@ -529,12 +529,12 @@ pub(super) async fn read_index_package(
     }
     if !crate::package_index::valid_package_name(name) {
         return Err(ApiError::invalid_argument(
-            "a package name is 1 to 64 printable bytes",
+            "a Plugin name is 1 to 64 printable bytes",
         ));
     }
     if builtin {
         let Some(builtin) = crate::builtin_plugins::find(name) else {
-            return Err(ApiError::not_found("the index offers no such package"));
+            return Err(ApiError::not_found("the index offers no such Plugin"));
         };
         // A built-in package has one source identity: the directory URI. An
         // archive URL cannot pin it, even when its content digest is right.
@@ -542,14 +542,14 @@ pub(super) async fn read_index_package(
             && pin.source != crate::builtin_plugins::OFFICIAL
         {
             return Err(ApiError::invalid_argument(
-                "the package's source changed since it was previewed; review it again before installing",
+                "the Plugin's source changed since it was previewed; review it again before installing",
             ));
         }
         let files = crate::builtin_plugins::files(builtin);
         let package = validate(&files).map_err(plugin_error)?;
         if package.manifest.name != name {
             return Err(ApiError::invalid_argument(format!(
-                "the index lists a package named `{name}`, and its archive names `{}`",
+                "the index lists a Plugin named `{name}`, and its archive names `{}`",
                 package.manifest.name
             )));
         }
@@ -558,7 +558,7 @@ pub(super) async fn read_index_package(
             && pin.digest != digest
         {
             return Err(ApiError::invalid_argument(
-                "the package changed since it was previewed; review it again before installing",
+                "the Plugin changed since it was previewed; review it again before installing",
             ));
         }
         let mut skipped = Vec::new();
@@ -588,7 +588,7 @@ pub(super) async fn read_index_package(
         .iter()
         .find(|package| package.name == name)
     else {
-        return Err(ApiError::not_found("the index offers no such package"));
+        return Err(ApiError::not_found("the index offers no such Plugin"));
     };
     let archive = crate::package_index::resolve_archive(index, &entry.archive)
         .map_err(ApiError::invalid_argument)?;
@@ -599,7 +599,7 @@ pub(super) async fn read_index_package(
         && pin.source != archive.as_str()
     {
         return Err(ApiError::invalid_argument(
-            "the package's source changed since it was previewed; review it again before installing",
+            "the Plugin's source changed since it was previewed; review it again before installing",
         ));
     }
     let bytes = crate::package_index::fetch_index_archive(
@@ -617,7 +617,7 @@ pub(super) async fn read_index_package(
     // installed package the Admin did not choose.
     if package.manifest.name != name {
         return Err(ApiError::invalid_argument(format!(
-            "the index lists a package named `{name}`, and its archive names `{}`",
+            "the index lists a Plugin named `{name}`, and its archive names `{}`",
             package.manifest.name
         )));
     }
@@ -629,7 +629,7 @@ pub(super) async fn read_index_package(
         && pin.digest != digest
     {
         return Err(ApiError::invalid_argument(
-            "the package changed since it was previewed; review it again before installing",
+            "the Plugin changed since it was previewed; review it again before installing",
         ));
     }
     skipped.extend(package.skipped.clone());
@@ -893,7 +893,7 @@ fn plan_package(
     });
     if state.mcps.len().saturating_sub(freed) + servers.len() > crate::state::MAX_MCP_SERVERS {
         return Err(ApiError::invalid_argument(format!(
-            "a Space connects at most {} MCP servers; this package cannot be installed now",
+            "a Space connects at most {} MCP servers; this Plugin cannot be installed now",
             crate::state::MAX_MCP_SERVERS
         )));
     }
@@ -1006,12 +1006,12 @@ pub(super) async fn plugin_preview(
     source: String,
 ) -> Result<Outcome, ApiError> {
     if !account.is_admin {
-        return Err(ApiError::forbidden("only the Admin previews a package"));
+        return Err(ApiError::forbidden("only the Admin previews a Plugin"));
     }
     let read = read_package(context, &source).await;
     // The read's answer, refused or not, is the Admins' data. Ask again before
     // forwarding it: another Admin may have changed the role while it read.
-    require_still_administers(context, account, "only the Admin previews a package")?;
+    require_still_administers(context, account, "only the Admin previews a Plugin")?;
     preview_read(context, read?)
 }
 
@@ -1276,14 +1276,14 @@ pub(super) async fn plugin_install(
     expected_digest: Option<String>,
 ) -> Result<Outcome, ApiError> {
     if !account.is_admin {
-        return Err(ApiError::forbidden("only the Admin installs a package"));
+        return Err(ApiError::forbidden("only the Admin installs a Plugin"));
     }
     if let Some(outcome) = replay_install(context, account, command_id, &fingerprint).await? {
-        require_still_administers(context, account, "only the Admin installs a package")?;
+        require_still_administers(context, account, "only the Admin installs a Plugin")?;
         return Ok(outcome);
     }
     let read = read_package(context, &source).await;
-    require_still_administers(context, account, "only the Admin installs a package")?;
+    require_still_administers(context, account, "only the Admin installs a Plugin")?;
     let read = read?;
 
     install_read(
@@ -1316,10 +1316,10 @@ pub(super) async fn plugin_install_index(
     expected_installed_digest: Option<String>,
 ) -> Result<Outcome, ApiError> {
     if !account.is_admin {
-        return Err(ApiError::forbidden("only the Admin installs a package"));
+        return Err(ApiError::forbidden("only the Admin installs a Plugin"));
     }
     if let Some(outcome) = replay_install(context, account, command_id, &fingerprint).await? {
-        require_still_administers(context, account, "only the Admin installs a package")?;
+        require_still_administers(context, account, "only the Admin installs a Plugin")?;
         return Ok(outcome);
     }
     let read = read_index_package(
@@ -1332,7 +1332,7 @@ pub(super) async fn plugin_install_index(
         }),
     )
     .await;
-    require_still_administers(context, account, "only the Admin installs a package")?;
+    require_still_administers(context, account, "only the Admin installs a Plugin")?;
     let read = read?;
 
     install_read(
@@ -1405,7 +1405,7 @@ pub(super) async fn install_read(
     // The plan, the File store writes, and the append below all run under
     // these three locks; none of them takes a lock of its own.
     let _roles = context.roles.lock().await;
-    require_still_administers(context, account, "only the Admin installs a package")?;
+    require_still_administers(context, account, "only the Admin installs a Plugin")?;
     // The install adds to the Space's library, so it takes the same lock a
     // skill add or remove takes: its checks and its append are one decision. A
     // retry of this same command may have finished while this one read, so ask

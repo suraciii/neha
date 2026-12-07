@@ -12,10 +12,10 @@ const CATEGORY_KEYS: Record<string, MessageKey> = {
 // Built-in packages carry one manifest description. These four are product
 // copy, so a Chinese client reads Chinese instead of the manifest's English.
 const DESCRIPTION_KEYS: Record<string, MessageKey> = {
-  context7: "package.description.context7",
-  linear: "package.description.linear",
-  notion: "package.description.notion",
-  sentry: "package.description.sentry",
+  context7: "plugin.description.context7",
+  linear: "plugin.description.linear",
+  notion: "plugin.description.notion",
+  sentry: "plugin.description.sentry",
 };
 
 function humanize(value: string): string {

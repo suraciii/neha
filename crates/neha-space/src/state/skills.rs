@@ -67,7 +67,7 @@ where
         .skill(&data.skill)
         .ok_or("an updated skill must exist")?;
     if current.library != data.library || current.bot != data.bot || current.plugin != data.plugin {
-        return Err("a skill update keeps its library and package".to_owned());
+        return Err("a Skill update keeps its Library and Plugin".to_owned());
     }
     if state.skills().any(|view| {
         view.id != data.skill
