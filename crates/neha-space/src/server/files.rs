@@ -135,7 +135,9 @@ pub(super) async fn file_download(
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        if !state.reads_conversation(file.chat, account.id) {
+        if state.owned_chat(file.chat, account.id).is_none()
+            && state.reads_group(file.chat, account.id).is_none()
+        {
             return Err(ApiError::not_found("no such File"));
         }
     };

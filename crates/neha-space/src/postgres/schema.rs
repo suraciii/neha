@@ -115,7 +115,6 @@ const SPACE_SCHEMA: &[&str] = &[
 
 /// The additive schema 37 tables and indexes, also used by `--expand`.
 const V37_SCHEMA: &[&str] = &[
-    "CREATE INDEX IF NOT EXISTS events_kind_seq ON events(space_id, kind, seq)",
     "CREATE TABLE IF NOT EXISTS space_entities (space_id UUID NOT NULL, kind TEXT NOT NULL, entity_id TEXT NOT NULL, dto_version INTEGER NOT NULL, data_json TEXT NOT NULL, updated_seq BIGINT NOT NULL, PRIMARY KEY(space_id, kind, entity_id))",
     "CREATE INDEX IF NOT EXISTS space_entities_kind_seq ON space_entities(space_id, kind, updated_seq)",
     "CREATE TABLE IF NOT EXISTS proj_messages (space_id UUID NOT NULL, message_id TEXT NOT NULL, chat_id TEXT NOT NULL, thread_id TEXT, run_id TEXT, author TEXT NOT NULL, acting_id TEXT, text TEXT NOT NULL, text_folded TEXT NOT NULL, file_id TEXT, card_json TEXT, at BIGINT NOT NULL, seq BIGINT NOT NULL, reply_to_id TEXT, handoff_json TEXT, runs_json TEXT NOT NULL, mentions_json TEXT NOT NULL, all_bots INTEGER NOT NULL, compacted INTEGER NOT NULL, compacted_summary TEXT, PRIMARY KEY(space_id, message_id))",
@@ -162,6 +161,9 @@ const V37_SCHEMA: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS proj_group_bot_activity_bot_group ON proj_group_bot_activity(space_id, bot_id, group_id)",
     "CREATE INDEX IF NOT EXISTS proj_group_bot_activity_bot_seq ON proj_group_bot_activity(space_id, bot_id, last_seq DESC)",
 ];
+
+const V37_EVENT_INDEX: &str =
+    "CREATE INDEX IF NOT EXISTS events_kind_seq ON events(space_id, kind, seq)";
 
 /// Additive columns applied to an already expanded schema 37 database.
 const V37_RUN_COLUMN_SCHEMA: [(&str, &str); 6] = [
@@ -271,6 +273,7 @@ pub async fn initialize(pool: &PgPool) -> Result<(), SchemaError> {
     for statement in SPACE_SCHEMA.iter().chain(V37_SCHEMA) {
         sqlx::query(*statement).execute(&mut *transaction).await?;
     }
+    ensure_v37_event_index(&mut transaction).await?;
     ensure_v37_entity_index(&mut transaction).await?;
     for statement in HOST_SCHEMA {
         sqlx::query(*statement).execute(&mut *transaction).await?;
@@ -298,7 +301,27 @@ pub(super) async fn ensure_v37_schema(connection: &mut PgConnection) -> Result<(
             .execute(&mut *connection)
             .await?;
     }
+    ensure_v37_event_index(connection).await?;
     ensure_v37_entity_index(connection).await?;
+    Ok(())
+}
+
+/// Adds the plugin-history index only after the events table has its `kind`
+/// column. Legacy baseline replacement can temporarily present the older
+/// shape; the next normal open finishes this additive index.
+async fn ensure_v37_event_index(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    let has_kind: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM information_schema.columns \
+         WHERE table_schema = current_schema() AND table_name = 'events' \
+         AND column_name = 'kind')",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if has_kind {
+        sqlx::query(V37_EVENT_INDEX)
+            .execute(&mut *connection)
+            .await?;
+    }
     Ok(())
 }
 
@@ -656,8 +679,12 @@ pub(super) async fn enable_space_security(
 mod tests {
     use std::collections::BTreeMap;
 
-    use super::{HOST_SCHEMA, SPACE_SCHEMA, SPACE_TABLES, V37_ENTITY_INDEX, V37_SCHEMA};
-    use crate::schema::{V37_TABLES, VERSION_THIRTY_SEVEN_STATEMENTS};
+    use super::{
+        HOST_SCHEMA, SPACE_SCHEMA, SPACE_TABLES, V37_ENTITY_INDEX, V37_EVENT_INDEX, V37_SCHEMA,
+    };
+    use crate::schema::{
+        V37_EVENT_INDEX as SQLITE_V37_EVENT_INDEX, V37_TABLES, VERSION_THIRTY_SEVEN_STATEMENTS,
+    };
 
     #[test]
     fn every_space_table_is_selected_for_security_and_starts_with_space_id() {
@@ -854,9 +881,11 @@ mod tests {
         let sqlite_indexes = VERSION_THIRTY_SEVEN_STATEMENTS
             .iter()
             .filter_map(|statement| index_shape(statement))
+            .chain(std::iter::once(SQLITE_V37_EVENT_INDEX).filter_map(index_shape))
             .collect::<Vec<_>>();
         let postgres_indexes = V37_SCHEMA
             .iter()
+            .chain(std::iter::once(&V37_EVENT_INDEX))
             .chain(std::iter::once(&V37_ENTITY_INDEX))
             .filter_map(|statement| index_shape(statement))
             .filter(|index| {
@@ -869,6 +898,7 @@ mod tests {
         assert_eq!(sqlite_indexes, postgres_indexes);
         let prefix_indexes = V37_SCHEMA
             .iter()
+            .chain(std::iter::once(&V37_EVENT_INDEX))
             .chain(std::iter::once(&V37_ENTITY_INDEX))
             .filter_map(|statement| index_shape(statement))
             .filter(|index| {
@@ -891,6 +921,7 @@ mod tests {
         );
         for statement in V37_SCHEMA
             .iter()
+            .chain(std::iter::once(&V37_EVENT_INDEX))
             .chain(std::iter::once(&V37_ENTITY_INDEX))
             .filter(|statement| statement.starts_with("CREATE INDEX"))
         {
@@ -1060,6 +1091,57 @@ mod tests {
         assert_eq!(data_type, "integer");
         assert_eq!(nullable, "NO");
         assert_eq!(default.as_deref(), Some("0"));
+        transaction.commit().await.unwrap();
+        drop(connection);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn postgres_event_kind_index_waits_for_the_legacy_kind_column() {
+        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+            return;
+        };
+        use sqlx::Connection as _;
+
+        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+        let mut connection = admin.acquire().await.unwrap();
+        let mut transaction = connection.begin().await.unwrap();
+        sqlx::query("DROP INDEX IF EXISTS events_kind_seq")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        sqlx::query("ALTER TABLE events DROP COLUMN kind")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+
+        super::ensure_v37_schema(&mut transaction).await.unwrap();
+        let indexes: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pg_indexes \
+             WHERE schemaname = current_schema() AND indexname = 'events_kind_seq'",
+        )
+        .fetch_one(&mut *transaction)
+        .await
+        .unwrap();
+        assert_eq!(indexes, 0, "legacy events has no kind column to index");
+
+        sqlx::query("ALTER TABLE events ADD COLUMN kind TEXT NOT NULL DEFAULT 'legacy'")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        super::ensure_v37_schema(&mut transaction).await.unwrap();
+        super::ensure_v37_schema(&mut transaction).await.unwrap();
+        let indexes: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pg_indexes \
+             WHERE schemaname = current_schema() AND indexname = 'events_kind_seq'",
+        )
+        .fetch_one(&mut *transaction)
+        .await
+        .unwrap();
+        assert_eq!(indexes, 1);
         transaction.commit().await.unwrap();
         drop(connection);
         pool.close().await;

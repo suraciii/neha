@@ -329,7 +329,10 @@ pub(super) async fn page_library(
     let files = library
         .files
         .into_iter()
-        .filter(|file| state.reads_conversation(file.chat, account.id))
+        .filter(|file| {
+            state.owned_chat(file.chat, account.id).is_some()
+                || state.reads_group(file.chat, account.id).is_some()
+        })
         .collect::<Vec<_>>();
     Ok(Outcome {
         committed: None,
