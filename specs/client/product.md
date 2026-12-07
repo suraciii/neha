@@ -416,7 +416,7 @@ On a wide viewport, the client opens the Primary Bot's Chat when no Chat is sele
 
 The owner sets the Primary Bot from the Bot row's menu as well as from Info; [Primary Bot](../bot/product.md#primary-bot) owns the slot.
 
-A Bot row opens its menu with a right-click, with Shift+F10 or the Context menu key, with a long press, and on a wide viewport with the **…** control that hover or keyboard focus reveals in place of the time.
+A Bot row opens its menu with a right-click, with Shift+F10 or the Context menu key, with a long press, or with its **…** control. On a wide viewport hover or keyboard focus reveals **…** in place of the time; on a phone **…** stays visible on every available row.
 
 Moving the finger or pressing elsewhere before the long press completes cancels it. A completed long press swallows the click that follows.
 
@@ -495,7 +495,7 @@ The composer offers no Markdown, and the Card is a form.
 
 The subset is GFM minus raw HTML and images: headings, paragraphs and single line breaks, emphasis, strikethrough, ordered and unordered lists and task lists, quotes, horizontal rules, links and autolinks, inline code, fenced and indented code, and tables.
 
-Code carries a language label and a Copy control; a table scrolls inside the Message when it cannot fit.
+Code carries a language label and a Copy control that reports both success and failure visibly while leaving code selectable; a table scrolls inside the Message when it cannot fit. Unsupported footnote definitions MUST NOT leave dangling broken references.
 
 Raw HTML is shown as text, an image shows its alt text, and remote resources are never fetched.
 
@@ -591,7 +591,7 @@ On a viewport 1280 CSS pixels or wider, a Chat shows its Bot's Computer in a thi
 
 The panel states the Chat's current work: its state, the Run's step and tool or the Plan's progress, and the Bot the work belongs to.
 
-The panel places the screen status beneath its header and the Computer's details below it. The panel reserves a preview frame for a Computer that offers a screen.
+The panel places the screen status beneath its header and the Computer's details below it. The panel reserves a preview frame for a Computer that offers a screen; choosing the preview frame opens the Screen, and the preview collapses while the Screen is open.
 
 ### The screen
 
@@ -677,6 +677,8 @@ The reader shows a Run-level failure reason in place. It shows no raw event ledg
 ## Needs attention
 
 The client has no Needs attention view. A waiting Question, Approval, or Credential request shows on the Bot's roster row and in the Chat header; [Messaging](../messaging/product.md#waiting) owns what waits and when the wait ends.
+
+When a Chat has both active work and a waiting request, the waiting state takes precedence over working across the roster row and Chat header.
 
 ## Bots
 
@@ -990,7 +992,9 @@ page's largest text. One line states what allowing grants and tells the User to
 decline a sign-in they did not start.
 
 **Allow** and **Decline** are the two actions. One press decides, and no inline
-confirmation follows.
+confirmation follows. Opening `/device` MUST NOT place initial focus on **Allow**, and pressing Escape MUST NOT decline the request.
+
+In a Hosted Deployment, `/device` offers a quiet link back to the Deployment home.
 
 The allowed state says the terminal is signed in and that the User can return to
 the terminal and close the page, with a quiet link to the Sessions list. A code
@@ -1160,9 +1164,7 @@ An online or starting Hosted Computer offers Stop, which asks a second time; an 
 
 The client supports English (en-US) and Simplified Chinese (zh-CN).
 
-A first visit follows the browser language. The User can switch language from the sign-in card and from Settings → Personal → Preferences. The choice belongs to the browser and never changes the record.
-
-The signed-in client shows its language switch in Preferences. The sign-in view keeps its own switch.
+A first visit follows the browser language. Standalone entry pages (sign-in, first-Account Host setup, Host entry, Desktop launcher, and terminal approval) and first-run Provider setup carry the language switch; the signed-in workspace places it in Settings → Personal → Preferences. The choice belongs to the browser and never changes the record.
 
 Code, commands, and serialized values stay in English in both locales. The Chinese interface uses these product terms:
 

@@ -40,6 +40,8 @@ A page whose protocol the Space refuses is terminal: it sends no command, schedu
 
 `/api/shell` serves the current entry point under `/api`, which the client's worker never answers. An explicit reload reads it, verifies the shell, and navigates; the app restores the reader's route from the query before rendering. Ordinary navigations keep the cached shell and refresh it behind the page.
 
+The Space service worker MUST NOT serve or cache Control Plane pages (`/host.html`, `/admin`, and Control Plane routes) through the Space `/` shell cache. Same-origin Control Plane navigations pass straight to the server.
+
 The Space does not serve its home directory or any file outside the client directory, except a File's bytes from the File store. A client directory that contains the Space home, or sits inside it, is a start error.
 
 ## Subagents
@@ -283,6 +285,20 @@ The Library holds no new record. Its pins are a client preference keyed by accou
 ## Group view preference
 
 The client stores each Group's selected `Stream`, `Threads`, or `Board` view in localStorage, keyed by Space and Group. The default is `Stream`. The preference sends no command and creates no Record.
+
+## Stylesheets and icon assets
+
+Each entry point (`index.html`, `host.html`, `desktop.html`, `spaces.html`) imports one shared base layer (cascade order, tokens, reset, and primitives) before any surface module. An entry point loads only the surface stylesheets it renders, and optional heavy surfaces such as the live Screen viewer load their stylesheet with their dynamic module.
+
+Client asset checks enforce these technical invariants:
+
+- Stylesheet cascade precedence MUST follow one declared CSS layer sequence (`reset`, `tokens`, `primitives`, `shell`, `pages`, `overrides`) rather than import order or specificity escalation.
+- Stylesheets MUST NOT reference undefined custom properties, and static checks verify the visual floors owned by [design-system.md](design-system.md).
+- Client icon names MUST match the single SVG sprite inventory (`ui/public/sprite.svg`) at compile time and in tests.
+
+## Fault isolation
+
+The client MUST wrap top-level route surfaces and modal dialogs (including Settings) in rendering error boundaries. An unexpected rendering fault in one surface displays an inline recovery view and MUST NOT halt the rest of the client shell.
 
 ## Limits
 
