@@ -17,7 +17,7 @@ use crate::identity::Account;
 use crate::server::ApiError;
 
 use super::{
-    CommandContext, Outcome, append, json_error, read, recorded_outcome, replay_owned, store_error,
+    CommandContext, Outcome, append, json_error, recorded_outcome, replay_owned, store_error,
 };
 
 /// Returns a Page the account owns, as the command surface shows it.
@@ -259,47 +259,82 @@ pub(super) async fn page_delete(
     })
 }
 /// Reads one Page the caller may see.
-pub(super) fn page_show(
+pub(super) async fn page_show(
     context: &CommandContext<'_>,
     account: &Account,
     page: Id,
 ) -> Result<Outcome, ApiError> {
-    read(context.state, |state| {
-        let page = state
-            .reads_page(page, account.id)
-            .ok_or_else(|| ApiError::not_found("no such Page"))?;
-        serde_json::to_value(page).map_err(json_error)
+    let page = context
+        .store
+        .reader()
+        .page_by_id(page)
+        .await
+        .map_err(store_error)?
+        .ok_or_else(|| ApiError::not_found("no such Page"))?;
+    let state = context
+        .state
+        .read()
+        .map_err(|_| ApiError::internal("state lock"))?;
+    let current = state
+        .page(page.id)
+        .ok_or_else(|| ApiError::not_found("no such Page"))?;
+    if !state.page_readable(current, account.id) {
+        return Err(ApiError::not_found("no such Page"));
+    }
+    Ok(Outcome {
+        committed: None,
+        result: serde_json::to_value(page).map_err(json_error)?,
+        queued: Vec::new(),
+        events: Vec::new(),
     })
 }
 
 /// Lists a Bot's Pages and the Files the caller may read.
-pub(super) fn page_library(
+pub(super) async fn page_library(
     context: &CommandContext<'_>,
     account: &Account,
     bot: Id,
 ) -> Result<Outcome, ApiError> {
-    read(context.state, |state| {
-        let usable = state.can_use_bot(bot, account.id).is_some()
-            || state.groups.values().any(|group| {
-                state.user_in_group(group.id, account.id)
-                    && group.members.iter().any(|member| {
-                        member.member == neha::record::GroupMemberRef::Bot { id: bot }
-                    })
-            });
-        if !usable {
-            return Err(ApiError::not_found("no such Bot"));
-        }
-        let pages = state.pages_for(bot, account.id);
-        let files = state
-            .files
-            .iter()
-            .filter(|file| file.author == Author::Bot(bot))
-            .filter(|file| {
-                state.owned_chat(file.chat, account.id).is_some()
-                    || state.reads_group(file.chat, account.id).is_some()
-            })
-            .cloned()
-            .collect::<Vec<_>>();
-        serde_json::to_value(PageLibraryView { bot, pages, files }).map_err(json_error)
+    let library = context
+        .store
+        .reader()
+        .page_library(bot)
+        .await
+        .map_err(store_error)?;
+    let state = context
+        .state
+        .read()
+        .map_err(|_| ApiError::internal("state lock"))?;
+    let usable = state.can_use_bot(bot, account.id).is_some()
+        || state.groups.values().any(|group| {
+            state.user_in_group(group.id, account.id)
+                && group
+                    .members
+                    .iter()
+                    .any(|member| member.member == neha::record::GroupMemberRef::Bot { id: bot })
+        });
+    if !usable {
+        return Err(ApiError::not_found("no such Bot"));
+    }
+    let pages = library
+        .pages
+        .into_iter()
+        .filter(|page| {
+            state
+                .page(page.id)
+                .is_some_and(|current| state.page_readable(current, account.id))
+        })
+        .map(|page| crate::store::read::page_summary(page, account.id))
+        .collect::<Vec<_>>();
+    let files = library
+        .files
+        .into_iter()
+        .filter(|file| state.reads_conversation(file.chat, account.id))
+        .collect::<Vec<_>>();
+    Ok(Outcome {
+        committed: None,
+        result: serde_json::to_value(PageLibraryView { bot, pages, files }).map_err(json_error)?,
+        queued: Vec::new(),
+        events: Vec::new(),
     })
 }

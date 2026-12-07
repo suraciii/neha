@@ -341,6 +341,8 @@ const VERSION_THIRTY_FIVE_STATEMENTS: [&str; 3] = [
 /// `neha migrate-schema --expand`.
 const VERSION_THIRTY_SIX_STATEMENTS: [&str; 0] = [];
 
+const V37_EVENT_INDEX: &str = "CREATE INDEX IF NOT EXISTS events_kind_seq ON events(kind, seq)";
+
 /// Version 37 adds the entity cache and the core projection tables.
 ///
 /// Every table keeps SQLite's standard rowid so the offline migrator can page
@@ -348,6 +350,7 @@ const VERSION_THIRTY_SIX_STATEMENTS: [&str; 0] = [];
 /// PostgreSQL. The FTS5 virtual table and its shadow tables are excluded from
 /// the business catalog and from offline migration.
 pub(crate) const VERSION_THIRTY_SEVEN_STATEMENTS: &[&str] = &[
+    V37_EVENT_INDEX,
     "CREATE TABLE IF NOT EXISTS space_entities (\
          kind TEXT NOT NULL, entity_id TEXT NOT NULL, dto_version INTEGER NOT NULL, \
          data_json TEXT NOT NULL, updated_seq BIGINT NOT NULL, \
@@ -672,6 +675,11 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
 /// databases aligned with the current projection row without advancing the
 /// physical version that N-1 readers already understand.
 async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
+    // Additive indexes are installed for both upgrades and databases that
+    // already declare version 37, without advancing the rolling-reader gate.
+    sqlx::query(V37_EVENT_INDEX)
+        .execute(&mut *connection)
+        .await?;
     // A restored or partially-created database may predate the projection
     // table; it has no Subagent columns to add yet.
     let present: i64 = sqlx::query_scalar(

@@ -683,10 +683,11 @@ pub(super) async fn bot_move(
 
     let mut moved = bot_view;
     moved.usage = context
-        .state
-        .read()
-        .map_err(|_| ApiError::internal("state lock"))?
-        .bot_usage(moved.id, context.expiry.clock().now());
+        .store
+        .reader()
+        .bot_usage(moved.id, context.expiry.clock().now())
+        .await
+        .map_err(store_error)?;
     moved.computer = computer;
     let result = json!({
         "bot": moved,
@@ -1038,6 +1039,12 @@ pub(super) async fn bot_sharing(
     let _decisions = context.approvals.lock().await;
     let _admit = context.runs.admit(arguments.bot).await;
     let _gate = context.runs.gate(arguments.bot).await;
+    let usage = context
+        .store
+        .reader()
+        .bot_usage(arguments.bot, context.expiry.clock().now())
+        .await
+        .map_err(store_error)?;
     let (result, access, changed) = {
         let state = context
             .state
@@ -1054,7 +1061,7 @@ pub(super) async fn bot_sharing(
             &bot,
             account.id,
             state.primary_bot(account.id),
-            state.bot_usage(bot.id, context.expiry.clock().now()),
+            usage,
         )?;
         result["access"] = serde_json::to_value(&access).map_err(json_error)?;
         result["user"] = json!(account.id);
@@ -1160,12 +1167,18 @@ pub(super) async fn bot_update(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
+    let usage = context
+        .store
+        .reader()
+        .bot_usage(update.bot, context.expiry.clock().now())
+        .await
+        .map_err(store_error)?;
     let plan = {
         let state = context
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        plan_update(context, &state, account.id, &update, &checked)?
+        plan_update(context, &state, account.id, &update, &checked, usage)?
     };
     let drafts = plan.drafts(update.bot, account.id);
     if drafts.is_empty() {
@@ -1440,6 +1453,7 @@ fn plan_update(
     account: Id,
     update: &BotUpdate,
     checked: &CheckedUpdate,
+    usage: BotUsage,
 ) -> Result<BotPlan, ApiError> {
     let mut bot = state
         .owned_bot(update.bot, account)
@@ -1646,7 +1660,7 @@ fn plan_update(
             }
         }
     }
-    bot.usage = state.bot_usage(bot.id, context.expiry.clock().now());
+    bot.usage = usage;
     let mut result = serde_json::to_value(bot).map_err(json_error)?;
     result["user"] = json!(account);
     let updated = data.as_object().is_some_and(|data| data.len() > 1);
@@ -1659,13 +1673,18 @@ fn plan_update(
 }
 
 /// Lists the Bots the account may use, in projection order.
-pub(super) fn bot_list(
+pub(super) async fn bot_list(
     context: &CommandContext<'_>,
     account: &Account,
 ) -> Result<Outcome, ApiError> {
     let now = context.expiry.clock().now();
+    let usages = context
+        .store
+        .reader()
+        .bot_usages(now)
+        .await
+        .map_err(store_error)?;
     read(context.state, |state| {
-        let usages = state.bot_usages(now);
         let primary = state.primary_bot(account.id);
         let bots: Vec<Value> = state
             .bots
@@ -1686,12 +1705,18 @@ pub(super) fn bot_list(
 }
 
 /// Reads one Bot with its Computer and the caller's Chat.
-pub(super) fn bot_show(
+pub(super) async fn bot_show(
     context: &CommandContext<'_>,
     account: &Account,
     bot: Id,
 ) -> Result<Outcome, ApiError> {
     let now = context.expiry.clock().now();
+    let usage = context
+        .store
+        .reader()
+        .bot_usage(bot, now)
+        .await
+        .map_err(store_error)?;
     read(context.state, |state| {
         let bot = state
             .can_use_bot(bot, account.id)
@@ -1717,7 +1742,7 @@ pub(super) fn bot_show(
                 bot,
                 account.id,
                 primary,
-                state.bot_usage(bot.id, now),
+                usage,
             )?,
             "computer": viewed_computer_for(
                 computer,

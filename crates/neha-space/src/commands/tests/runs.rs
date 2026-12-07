@@ -4187,8 +4187,7 @@ async fn stopping_a_waiting_subagent_releases_its_first_use_claim() {
 mod read_details {
     use super::*;
     use crate::state::{
-        ActionView, ChatStatus, ChatView, GroupView, McpServerView, MessageView, RunView, StepView,
-        UserView,
+        ActionView, ChatStatus, ChatView, GroupView, McpServerView, RunView, StepView, UserView,
     };
     use neha::surface::{
         CommandCall, RunItemDetail, RunItemTarget, RunList, RunTrace, TraceDirection,
@@ -4826,28 +4825,23 @@ mod read_details {
                     background: None,
                 },
             );
-            state.messages.push(MessageView {
-                id: message,
-                chat: group,
-                author: Author::Bot(details.bot),
-                acting: Some(details.owner.id),
-                text: "done".to_owned(),
-                file: None,
-                card: None,
-                at: Timestamp::UNIX_EPOCH,
-                seq: Seq::from_i64(2).unwrap(),
-                run: Some(run.id),
-                runs: Vec::new(),
-                mentions: Vec::new(),
-                all_bots: false,
-                thread_id: None,
-                reply_to: None,
-                handoff: None,
-                compacted: None,
-                compacted_summary: None,
-                run_summary: None,
-            });
         }
+        details
+            .space
+            .record(
+                Id::new(),
+                "group-reply",
+                vec![
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::Bot(details.bot),
+                        json!({"message": message, "chat": group, "text": "done", "run": run.id}),
+                    )
+                    .acting(details.owner.id),
+                ],
+                json!({}),
+            )
+            .await;
 
         let owner_read = details
             .call(
@@ -4982,34 +4976,23 @@ mod read_details {
     async fn bot_replies_carry_only_the_details_their_run_has() {
         let details = Details::open().await;
         let reply = Id::new();
-        let mut message = MessageView {
-            id: reply,
-            chat: details.chat,
-            author: Author::Bot(details.bot),
-            acting: Some(details.owner.id),
-            text: "hello".to_owned(),
-            file: None,
-            card: None,
-            at: Timestamp::UNIX_EPOCH,
-            seq: Seq::from_i64(2).unwrap(),
-            run: Some(details.run.id),
-            runs: Vec::new(),
-            mentions: Vec::new(),
-            all_bots: false,
-            thread_id: None,
-            reply_to: None,
-            handoff: None,
-            compacted: None,
-            compacted_summary: None,
-            run_summary: None,
-        };
         details
             .space
-            .state
-            .write()
-            .unwrap()
-            .messages
-            .push(message.clone());
+            .record(
+                Id::new(),
+                "bot-reply",
+                vec![
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::Bot(details.bot),
+                        json!({"message": reply, "chat": details.chat, "text": "hello",
+                           "run": details.run.id}),
+                    )
+                    .acting(details.owner.id),
+                ],
+                json!({}),
+            )
+            .await;
         let read = details
             .call(
                 &details.owner,
@@ -5031,10 +5014,19 @@ mod read_details {
             ..neha::usage::Usage::default()
         });
         details.replace_run(&run);
-        message.id = Id::new();
-        message.seq = Seq::from_i64(3).unwrap();
-        message.author = Author::User(details.owner.id);
-        details.space.state.write().unwrap().messages.push(message);
+        details
+            .space
+            .record(
+                Id::new(),
+                "user-message",
+                vec![EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(details.owner.id),
+                    json!({"message": Id::new(), "chat": details.chat, "text": "next"}),
+                )],
+                json!({}),
+            )
+            .await;
         let read = details
             .call(
                 &details.owner,
