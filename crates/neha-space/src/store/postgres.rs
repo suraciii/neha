@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use futures_util::future::BoxFuture;
 use neha::event::EventClass;
 use neha::id::Id;
-use neha::record::{Author, Event, EventDataError, EventDraft, EventKind};
+use neha::record::{Author, Event, EventDataError, EventDraft, EventKind, PageAccess};
 use neha::seq::Seq;
 use neha::time::Timestamp;
 use sqlx::postgres::{PgConnection, PgPool, PgRow};
@@ -34,9 +34,10 @@ use crate::state::wakeup::event_affects_wakeup;
 use crate::state::{State, WakeupState};
 
 use super::{
-    AppendPlanner, AppendRequest, AppendResult, CommandRecord, EventPage, PlannedAppend,
-    Projection, RawEvent, RawEventPage, ReadBackend, RecordBackend, StoreError,
-    StoredPushSubscription, StoredSecret, StoredVaultValue, VaultValueWrite,
+    AppendPlanner, AppendRequest, AppendResult, ApprovalRouting, CommandRecord, EventPage,
+    PageRouting, PlannedAppend, Projection, RawEvent, RawEventPage, ReadBackend, RecordBackend,
+    Routing, RoutingIds, RunRouting, StoreError, StoredPushSubscription, StoredSecret,
+    StoredVaultValue, TaskRouting, VaultValueWrite,
 };
 
 const EVENTS: &str = "SELECT seq, kind, class, version, at, author, acting, command, data \
@@ -83,6 +84,13 @@ impl ReadBackend for PostgresReader {
     ) -> BoxFuture<'_, Result<EventPage, StoreError>> {
         Box::pin(read_events(&self.pool, self.space_id, cursor, limit))
     }
+
+    fn routing_for<'a>(
+        &'a self,
+        ids: &'a RoutingIds,
+    ) -> BoxFuture<'a, Result<Routing, StoreError>> {
+        Box::pin(read_routing(&self.pool, self.space_id, ids))
+    }
 }
 
 impl ReadBackend for PostgresStore {
@@ -92,6 +100,13 @@ impl ReadBackend for PostgresStore {
         limit: usize,
     ) -> BoxFuture<'_, Result<EventPage, StoreError>> {
         Box::pin(self.events_from(cursor, limit))
+    }
+
+    fn routing_for<'a>(
+        &'a self,
+        ids: &'a RoutingIds,
+    ) -> BoxFuture<'a, Result<Routing, StoreError>> {
+        Box::pin(read_routing(&self.pool, self.space_id, ids))
     }
 }
 
@@ -1762,6 +1777,130 @@ async fn read_events(
     Ok(page)
 }
 
+async fn read_routing(
+    pool: &PgPool,
+    space_id: Id,
+    ids: &RoutingIds,
+) -> Result<Routing, StoreError> {
+    let _permit = space_semaphore(space_id)
+        .clone()
+        .acquire_owned()
+        .await
+        .unwrap();
+    let mut connection = pool.acquire().await?;
+    let mut transaction = connection.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *transaction)
+        .await?;
+    let mut routing = Routing::default();
+
+    if !ids.runs.is_empty() {
+        let rows = space_raw_query(
+            space_id,
+            "SELECT run_id, chat_id, acting_id, message_id, subagent_title, thread_id \
+             FROM proj_runs WHERE space_id = $1 AND run_id = ANY($2)",
+        )
+        .bind(*space_id.as_uuid())
+        .bind(ids.runs.iter().map(Id::to_string).collect::<Vec<_>>())
+        .fetch_all(&mut *transaction)
+        .await?;
+        for row in rows {
+            let run = required_id(row.try_get("run_id")?)?;
+            let thread_id: Option<String> = row.try_get("thread_id")?;
+            routing.runs.insert(
+                run,
+                RunRouting {
+                    chat: required_id(row.try_get("chat_id")?)?,
+                    acting: required_id(row.try_get("acting_id")?)?,
+                    message: required_id(row.try_get("message_id")?)?,
+                    subagent_title: row.try_get("subagent_title")?,
+                    thread_id: thread_id
+                        .map(|text| text.parse().map_err(|_| corrupt("thread_id is not a UUID")))
+                        .transpose()?,
+                },
+            );
+        }
+    }
+
+    if !ids.approvals.is_empty() {
+        let rows = space_raw_query(
+            space_id,
+            "SELECT approval_id, chat_id, run_id FROM proj_approvals \
+             WHERE space_id = $1 AND approval_id = ANY($2)",
+        )
+        .bind(*space_id.as_uuid())
+        .bind(ids.approvals.iter().map(Id::to_string).collect::<Vec<_>>())
+        .fetch_all(&mut *transaction)
+        .await?;
+        for row in rows {
+            let approval = required_id(row.try_get("approval_id")?)?;
+            routing.approvals.insert(
+                approval,
+                ApprovalRouting {
+                    chat: required_id(row.try_get("chat_id")?)?,
+                    run: required_id(row.try_get("run_id")?)?,
+                },
+            );
+        }
+    }
+
+    if !ids.tasks.is_empty() {
+        let rows = space_raw_query(
+            space_id,
+            "SELECT task_id, group_id FROM proj_tasks \
+             WHERE space_id = $1 AND task_id = ANY($2)",
+        )
+        .bind(*space_id.as_uuid())
+        .bind(ids.tasks.iter().map(Id::to_string).collect::<Vec<_>>())
+        .fetch_all(&mut *transaction)
+        .await?;
+        for row in rows {
+            let task = required_id(row.try_get("task_id")?)?;
+            routing.tasks.insert(
+                task,
+                TaskRouting {
+                    group: required_id(row.try_get("group_id")?)?,
+                },
+            );
+        }
+    }
+
+    if !ids.pages.is_empty() {
+        let rows = space_raw_query(
+            space_id,
+            "SELECT page_id, owner_id, access, chat_id, read_only FROM proj_pages \
+             WHERE space_id = $1 AND page_id = ANY($2)",
+        )
+        .bind(*space_id.as_uuid())
+        .bind(ids.pages.iter().map(Id::to_string).collect::<Vec<_>>())
+        .fetch_all(&mut *transaction)
+        .await?;
+        for row in rows {
+            let page = required_id(row.try_get("page_id")?)?;
+            let access: String = row.try_get("access")?;
+            let access = serde_json::from_str::<PageAccess>(&access)
+                .map_err(|_| corrupt("page access is not valid JSON"))?;
+            let read_only = match row.try_get::<i32, _>("read_only")? {
+                0 => false,
+                1 => true,
+                _ => return Err(corrupt("page read_only is not boolean")),
+            };
+            routing.pages.insert(
+                page,
+                PageRouting {
+                    owner: required_id(row.try_get("owner_id")?)?,
+                    access,
+                    chat: required_id(row.try_get("chat_id")?)?,
+                    read_only,
+                },
+            );
+        }
+    }
+
+    transaction.commit().await?;
+    Ok(routing)
+}
+
 async fn read_raw_events(
     pool: &PgPool,
     space_id: Id,
@@ -1961,6 +2100,10 @@ fn decode_event(row: &PgRow) -> Result<Option<Event>, StoreError> {
 fn parse_id(text: Option<String>) -> Result<Option<Id>, StoreError> {
     text.map(|text| text.parse().map_err(|_| corrupt("id is not a UUID")))
         .transpose()
+}
+
+fn required_id(text: String) -> Result<Id, StoreError> {
+    text.parse().map_err(|_| corrupt("id is not a UUID"))
 }
 
 fn corrupt(reason: impl Into<String>) -> StoreError {
@@ -2236,7 +2379,7 @@ mod tests {
     use crate::postgres::lease::{
         expire_lease_for_test, fencing_token_for_test, stop_heartbeat_for_test,
     };
-    use crate::postgres::{space_query, test_pool};
+    use crate::postgres::{space_query, space_raw_query, test_pool};
 
     #[test]
     fn purge_deletes_the_shared_catalog_except_the_fencing_tombstone() {
@@ -2269,6 +2412,33 @@ mod tests {
                 .await
                 .unwrap();
         }
+    }
+
+    async fn insert_routing_run(pool: &PgPool, space: Id, run: Id, chat: Id, title: Option<&str>) {
+        space_raw_query(
+            space,
+            "INSERT INTO proj_runs (\
+                 space_id, run_id, chat_id, thread_id, bot_id, acting_id, command_id,\
+                 message_id, origin, quiet, status, seq, usage_seq, cwd_writable,\
+                 usage_uncached_input, usage_cache_read, usage_cache_write, usage_output,\
+                 usage_reasoning, steps_json, actions_json, plan_json, delivered,\
+                 subagent_title\
+             ) VALUES (\
+                 $1, $2, $3, NULL, $4, $5, $6, $7, 'user', 0, 'running', 1, 0, 0,\
+                 0, 0, 0, 0, 0, '[]', '[]', '[]', 0, $8\
+             )",
+        )
+        .bind(*space.as_uuid())
+        .bind(run.to_string())
+        .bind(chat.to_string())
+        .bind(Id::new().to_string())
+        .bind(Id::new().to_string())
+        .bind(Id::new().to_string())
+        .bind(Id::new().to_string())
+        .bind(title)
+        .execute(pool)
+        .await
+        .unwrap();
     }
 
     fn spawn_append(
@@ -2348,6 +2518,166 @@ mod tests {
             .unwrap()
             .unwrap();
         store.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn routing_reads_requested_rows_and_is_rls_scoped() {
+        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+            eprintln!("skipping PostgreSQL routing test: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let space = Id::new();
+        let other_space = Id::new();
+        let run = Id::new();
+        let chat = Id::new();
+        let other_chat = Id::new();
+        let approval = Id::new();
+        let task = Id::new();
+        let page = Id::new();
+        let owner = Id::new();
+        let group = Id::new();
+        let other_owner = Id::new();
+        let other_group = Id::new();
+        insert_routing_run(&pool, space, run, chat, Some("Research")).await;
+        insert_routing_run(&pool, other_space, run, other_chat, None).await;
+        space_raw_query(
+            space,
+            "INSERT INTO proj_approvals (\
+                 space_id, approval_id, run_id, chat_id, bot_id, action_id, tool, summary,\
+                 reason, expired, seq, handoff, card_json\
+             ) VALUES ($1, $2, $3, $4, $5, $6, 'shell', 'summary', 'rule', 0, 1, 0, '{}')",
+        )
+        .bind(*space.as_uuid())
+        .bind(approval.to_string())
+        .bind(run.to_string())
+        .bind(chat.to_string())
+        .bind(Id::new().to_string())
+        .bind(Id::new().to_string())
+        .execute(&*pool)
+        .await
+        .unwrap();
+        space_raw_query(
+            space,
+            "INSERT INTO proj_tasks (\
+                 space_id, task_id, group_id, root_message_id, thread_id, owner_id, state,\
+                 created, changed_seq, tags_json, needs_json\
+             ) VALUES ($1, $2, $3, $4, $5, $6, 'ready', 0, 1, '[]', '[]')",
+        )
+        .bind(*space.as_uuid())
+        .bind(task.to_string())
+        .bind(group.to_string())
+        .bind(Id::new().to_string())
+        .bind(Id::new().to_string())
+        .bind(owner.to_string())
+        .execute(&*pool)
+        .await
+        .unwrap();
+        space_raw_query(
+            space,
+            "INSERT INTO proj_pages (\
+                 space_id, page_id, chat_id, owner_id, bot_id, title, access, read_only,\
+                 current_version, media_type, size, sha256, created, updated, seq\
+             ) VALUES ($1, $2, $3, $4, $5, 'Page', $6, 1, 1, 'text/html', 1, $7, 0, 0, 1)",
+        )
+        .bind(*space.as_uuid())
+        .bind(page.to_string())
+        .bind(chat.to_string())
+        .bind(owner.to_string())
+        .bind(Id::new().to_string())
+        .bind(serde_json::to_string(&PageAccess::Space).unwrap())
+        .bind("a".repeat(64))
+        .execute(&*pool)
+        .await
+        .unwrap();
+        space_raw_query(
+            other_space,
+            "INSERT INTO proj_approvals (\
+                 space_id, approval_id, run_id, chat_id, bot_id, action_id, tool, summary,\
+                 reason, expired, seq, handoff, card_json\
+             ) VALUES ($1, $2, $3, $4, $5, $6, 'shell', 'summary', 'rule', 0, 1, 0, '{}')",
+        )
+        .bind(*other_space.as_uuid())
+        .bind(approval.to_string())
+        .bind(run.to_string())
+        .bind(other_chat.to_string())
+        .bind(Id::new().to_string())
+        .bind(Id::new().to_string())
+        .execute(&*pool)
+        .await
+        .unwrap();
+        space_raw_query(
+            other_space,
+            "INSERT INTO proj_tasks (\
+                 space_id, task_id, group_id, root_message_id, thread_id, owner_id, state,\
+                 created, changed_seq, tags_json, needs_json\
+             ) VALUES ($1, $2, $3, $4, $5, $6, 'ready', 0, 1, '[]', '[]')",
+        )
+        .bind(*other_space.as_uuid())
+        .bind(task.to_string())
+        .bind(other_group.to_string())
+        .bind(Id::new().to_string())
+        .bind(Id::new().to_string())
+        .bind(other_owner.to_string())
+        .execute(&*pool)
+        .await
+        .unwrap();
+        space_raw_query(
+            other_space,
+            "INSERT INTO proj_pages (\
+                 space_id, page_id, chat_id, owner_id, bot_id, title, access, read_only,\
+                 current_version, media_type, size, sha256, created, updated, seq\
+             ) VALUES ($1, $2, $3, $4, $5, 'Page', $6, 0, 1, 'text/html', 1, $7, 0, 0, 1)",
+        )
+        .bind(*other_space.as_uuid())
+        .bind(page.to_string())
+        .bind(other_chat.to_string())
+        .bind(other_owner.to_string())
+        .bind(Id::new().to_string())
+        .bind(serde_json::to_string(&PageAccess::OwnerOnly).unwrap())
+        .bind("b".repeat(64))
+        .execute(&*pool)
+        .await
+        .unwrap();
+
+        let ids = RoutingIds {
+            runs: vec![run],
+            approvals: vec![approval],
+            tasks: vec![task],
+            pages: vec![page],
+        };
+        let reader = PostgresReader {
+            pool: (*pool).clone(),
+            space_id: space,
+        };
+        let routing = reader.routing_for(&ids).await.unwrap();
+        assert_eq!(routing.runs.len(), 1);
+        assert_eq!(routing.runs[&run].chat, chat);
+        assert_eq!(
+            routing.runs[&run].subagent_title.as_deref(),
+            Some("Research")
+        );
+        assert_eq!(routing.approvals[&approval].chat, chat);
+        assert_eq!(routing.approvals[&approval].run, run);
+        assert_eq!(routing.tasks[&task].group, group);
+        assert_eq!(routing.pages[&page].owner, owner);
+        assert_eq!(routing.pages[&page].access, PageAccess::Space);
+        assert!(routing.pages[&page].read_only);
+
+        let other = PostgresReader {
+            pool: (*pool).clone(),
+            space_id: other_space,
+        };
+        let other = other.routing_for(&ids).await.unwrap();
+        assert_eq!(other.runs.len(), 1);
+        assert_eq!(other.runs[&run].chat, other_chat);
+        assert_eq!(other.runs[&run].subagent_title, None);
+        assert_eq!(other.approvals[&approval].chat, other_chat);
+        assert_eq!(other.approvals[&approval].run, run);
+        assert_eq!(other.tasks[&task].group, other_group);
+        assert_eq!(other.pages[&page].owner, other_owner);
+        assert_eq!(other.pages[&page].access, PageAccess::OwnerOnly);
+        assert!(!other.pages[&page].read_only);
     }
 
     #[tokio::test]

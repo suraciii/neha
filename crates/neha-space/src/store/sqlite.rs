@@ -14,7 +14,7 @@ use std::time::Duration;
 use futures_util::future::BoxFuture;
 use neha::event::EventClass;
 use neha::id::Id;
-use neha::record::{Author, Event, EventDataError, EventDraft, EventKind};
+use neha::record::{Author, Event, EventDataError, EventDraft, EventKind, PageAccess};
 use neha::seq::Seq;
 use neha::time::Timestamp;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
@@ -30,14 +30,17 @@ use crate::state::{State, WakeupState};
 #[cfg(feature = "test-support")]
 use super::legacy_marker_fails_for_test;
 use super::{
-    AppendPlanner, AppendRequest, AppendResult, CommandRecord, EventPage, PlannedAppend,
-    Projection, RawEvent, RawEventPage, ReadBackend, RecordBackend, StoreError,
-    StoredPushSubscription, StoredSecret, StoredVaultValue, VaultValueWrite,
+    AppendPlanner, AppendRequest, AppendResult, ApprovalRouting, CommandRecord, EventPage,
+    PageRouting, PlannedAppend, Projection, RawEvent, RawEventPage, ReadBackend, RecordBackend,
+    Routing, RoutingIds, RunRouting, StoreError, StoredPushSubscription, StoredSecret,
+    StoredVaultValue, TaskRouting, VaultValueWrite,
 };
 
 const EVENTS: &str = "SELECT seq, kind, class, version, at, author, acting, command, data \
                        FROM events";
 const PAGE_SIZE: usize = 256;
+/// SQLite's default variable limit is 999; keep room for future predicates.
+const ROUTING_CHUNK: usize = 998;
 
 enum WriteRequest {
     PutSecret {
@@ -149,6 +152,13 @@ impl ReadBackend for SqliteReader {
     ) -> BoxFuture<'_, Result<EventPage, StoreError>> {
         Box::pin(read_events(&self.pool, cursor, limit))
     }
+
+    fn routing_for<'a>(
+        &'a self,
+        ids: &'a RoutingIds,
+    ) -> BoxFuture<'a, Result<Routing, StoreError>> {
+        Box::pin(read_routing(&self.pool, ids))
+    }
 }
 
 impl ReadBackend for SqliteStore {
@@ -158,6 +168,13 @@ impl ReadBackend for SqliteStore {
         limit: usize,
     ) -> BoxFuture<'_, Result<EventPage, StoreError>> {
         Box::pin(self.events_from(cursor, limit))
+    }
+
+    fn routing_for<'a>(
+        &'a self,
+        ids: &'a RoutingIds,
+    ) -> BoxFuture<'a, Result<Routing, StoreError>> {
+        Box::pin(read_routing(&self.reader, ids))
     }
 }
 
@@ -1882,6 +1899,120 @@ async fn read_events(
     read_events_from(&mut connection, cursor, limit).await
 }
 
+async fn read_routing(pool: &SqlitePool, ids: &RoutingIds) -> Result<Routing, StoreError> {
+    let mut transaction = pool.begin().await?;
+    let mut routing = Routing::default();
+
+    for chunk in ids.runs.chunks(ROUTING_CHUNK) {
+        let placeholders = std::iter::repeat_n("?", chunk.len())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT run_id, chat_id, acting_id, message_id, subagent_title, thread_id \
+             FROM proj_runs WHERE run_id IN ({placeholders})"
+        )));
+        for run in chunk {
+            query = query.bind(run.to_string());
+        }
+        for row in query.fetch_all(&mut *transaction).await? {
+            let run = required_id(row.try_get("run_id")?)?;
+            let thread_id = row.try_get::<Option<String>, _>("thread_id")?;
+            routing.runs.insert(
+                run,
+                RunRouting {
+                    chat: required_id(row.try_get("chat_id")?)?,
+                    acting: required_id(row.try_get("acting_id")?)?,
+                    message: required_id(row.try_get("message_id")?)?,
+                    subagent_title: row.try_get("subagent_title")?,
+                    thread_id: thread_id
+                        .map(|text| text.parse().map_err(|_| corrupt("thread_id is not a UUID")))
+                        .transpose()?,
+                },
+            );
+        }
+    }
+
+    for chunk in ids.approvals.chunks(ROUTING_CHUNK) {
+        let placeholders = std::iter::repeat_n("?", chunk.len())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT approval_id, chat_id, run_id FROM proj_approvals \
+             WHERE approval_id IN ({placeholders})"
+        )));
+        for approval in chunk {
+            query = query.bind(approval.to_string());
+        }
+        for row in query.fetch_all(&mut *transaction).await? {
+            let approval = required_id(row.try_get("approval_id")?)?;
+            routing.approvals.insert(
+                approval,
+                ApprovalRouting {
+                    chat: required_id(row.try_get("chat_id")?)?,
+                    run: required_id(row.try_get("run_id")?)?,
+                },
+            );
+        }
+    }
+
+    for chunk in ids.tasks.chunks(ROUTING_CHUNK) {
+        let placeholders = std::iter::repeat_n("?", chunk.len())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT task_id, group_id FROM proj_tasks WHERE task_id IN ({placeholders})"
+        )));
+        for task in chunk {
+            query = query.bind(task.to_string());
+        }
+        for row in query.fetch_all(&mut *transaction).await? {
+            let task = required_id(row.try_get("task_id")?)?;
+            routing.tasks.insert(
+                task,
+                TaskRouting {
+                    group: required_id(row.try_get("group_id")?)?,
+                },
+            );
+        }
+    }
+
+    for chunk in ids.pages.chunks(ROUTING_CHUNK) {
+        let placeholders = std::iter::repeat_n("?", chunk.len())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT page_id, owner_id, access, chat_id, read_only FROM proj_pages \
+             WHERE page_id IN ({placeholders})"
+        )));
+        for page in chunk {
+            query = query.bind(page.to_string());
+        }
+        for row in query.fetch_all(&mut *transaction).await? {
+            let page = required_id(row.try_get("page_id")?)?;
+            let access: String = row.try_get("access")?;
+            let access = serde_json::from_str::<PageAccess>(&access)
+                .map_err(|_| corrupt("page access is not valid JSON"))?;
+            let read_only = match row.try_get::<i64, _>("read_only")? {
+                0 => false,
+                1 => true,
+                _ => return Err(corrupt("page read_only is not boolean")),
+            };
+            routing.pages.insert(
+                page,
+                PageRouting {
+                    owner: required_id(row.try_get("owner_id")?)?,
+                    access,
+                    chat: required_id(row.try_get("chat_id")?)?,
+                    read_only,
+                },
+            );
+        }
+    }
+
+    transaction.commit().await?;
+    Ok(routing)
+}
+
 /// Reads one event page without opening a writer or migrating the database.
 pub(crate) async fn read_events_from(
     connection: &mut SqliteConnection,
@@ -1977,6 +2108,10 @@ fn decode_event(row: &sqlx::sqlite::SqliteRow) -> Result<Option<Event>, StoreErr
 fn parse_id(text: Option<String>) -> Result<Option<Id>, StoreError> {
     text.map(|text| text.parse().map_err(|_| corrupt("id is not a UUID")))
         .transpose()
+}
+
+fn required_id(text: String) -> Result<Id, StoreError> {
+    text.parse().map_err(|_| corrupt("id is not a UUID"))
 }
 
 fn corrupt(reason: impl Into<String>) -> StoreError {

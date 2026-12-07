@@ -1,12 +1,14 @@
 use std::sync::Arc;
 
 use neha::id::Id;
-use neha::record::{Author, Event, EventDraft, EventKind};
+use neha::record::{Author, Event, EventDraft, EventKind, PageAccess};
 use neha::seq::Seq;
 use sqlx::sqlite::SqliteConnectOptions;
-use sqlx::{Connection as _, SqliteConnection};
+use sqlx::{Connection as _, SqliteConnection, SqlitePool};
 
-use super::{AppendRequest, ContinuationWrite, Projection, Store, StoreError, VaultValueWrite};
+use super::{
+    AppendRequest, ContinuationWrite, Projection, RoutingIds, Store, StoreError, VaultValueWrite,
+};
 use crate::home::Home;
 use crate::schema::SCHEMA_VERSION;
 
@@ -1625,4 +1627,160 @@ async fn insert_raw(home: &Home, seq: i64, kind: &str, class: &str) {
     .execute(&mut connection)
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn routing_reads_requested_projection_rows_and_chunks_sqlite_ids() {
+    let (_dir, home, store) = open().await;
+    let pool = SqlitePool::connect(home.db_path().to_str().unwrap())
+        .await
+        .unwrap();
+    let chat = Id::new();
+    let group = Id::new();
+    let bot = Id::new();
+    let owner = Id::new();
+    let acting = Id::new();
+    let command = Id::new();
+    let message = Id::new();
+    let ids = (1..=1_001)
+        .map(|number| {
+            format!("00000000-0000-7000-8000-{number:012x}")
+                .parse::<Id>()
+                .unwrap()
+        })
+        .collect::<Vec<_>>();
+    let approval = ids[0];
+    let task = ids[0];
+    let page = ids[0];
+
+    sqlx::query(
+        "WITH RECURSIVE numbers(number) AS (\
+             VALUES(1) UNION ALL SELECT number + 1 FROM numbers WHERE number < 1001\
+         )\
+         INSERT INTO proj_runs (\
+             run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, quiet,\
+             status, seq, usage_seq, cwd_writable, usage_uncached_input, usage_cache_read,\
+             usage_cache_write, usage_output, usage_reasoning, steps_json, actions_json,\
+             plan_json, delivered\
+         )\
+         SELECT printf('00000000-0000-7000-8000-%012x', number), ?, ?, ?, ?, ?, 'user', 0,\
+                 'running', number, 0, 0, 0, 0, 0, 0, 0, '[]', '[]', '[]', 0 \
+         FROM numbers",
+    )
+    .bind(chat.to_string())
+    .bind(bot.to_string())
+    .bind(acting.to_string())
+    .bind(command.to_string())
+    .bind(message.to_string())
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "WITH RECURSIVE numbers(number) AS (\
+             VALUES(1) UNION ALL SELECT number + 1 FROM numbers WHERE number < 1001\
+         )\
+         INSERT INTO proj_approvals (\
+             approval_id, run_id, chat_id, bot_id, action_id, tool, summary, reason,\
+             expired, seq, handoff, card_json\
+         )\
+         SELECT printf('00000000-0000-7000-8000-%012x', number),\
+                printf('00000000-0000-7000-8000-%012x', number), ?, ?, ?,\
+                'shell', 'summary', 'rule', 0, 1, 0, '{}' \
+         FROM numbers",
+    )
+    .bind(chat.to_string())
+    .bind(bot.to_string())
+    .bind(Id::new().to_string())
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "WITH RECURSIVE numbers(number) AS (\
+             VALUES(1) UNION ALL SELECT number + 1 FROM numbers WHERE number < 1001\
+         )\
+         INSERT INTO proj_tasks (\
+             task_id, group_id, root_message_id, thread_id, owner_id, state, created,\
+             changed_seq, tags_json, needs_json\
+         )\
+         SELECT printf('00000000-0000-7000-8000-%012x', number), ?, ?, ?, ?,\
+                'ready', 0, 1, '[]', '[]' \
+         FROM numbers",
+    )
+    .bind(group.to_string())
+    .bind(Id::new().to_string())
+    .bind(Id::new().to_string())
+    .bind(owner.to_string())
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "WITH RECURSIVE numbers(number) AS (\
+             VALUES(1) UNION ALL SELECT number + 1 FROM numbers WHERE number < 1001\
+         )\
+         INSERT INTO proj_pages (\
+             page_id, chat_id, owner_id, bot_id, title, access, read_only, current_version,\
+             media_type, size, sha256, created, updated, seq\
+         )\
+         SELECT printf('00000000-0000-7000-8000-%012x', number), ?, ?, ?, 'Page', ?,\
+                1, 1, 'text/html', 1, ?, 0, 0, 1 \
+         FROM numbers",
+    )
+    .bind(chat.to_string())
+    .bind(owner.to_string())
+    .bind(bot.to_string())
+    .bind(serde_json::to_string(&PageAccess::Space).unwrap())
+    .bind("a".repeat(64))
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let reader = store.reader();
+    let routing = reader
+        .routing_for(&RoutingIds {
+            runs: ids[..1_000].to_vec(),
+            approvals: ids[..1_000].to_vec(),
+            tasks: ids[..1_000].to_vec(),
+            pages: ids[..1_000].to_vec(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(routing.runs.len(), 1_000);
+    assert!(!routing.runs.contains_key(&ids[1_000]));
+    assert_eq!(routing.approvals.len(), 1_000);
+    assert!(!routing.approvals.contains_key(&ids[1_000]));
+    assert_eq!(routing.tasks.len(), 1_000);
+    assert!(!routing.tasks.contains_key(&ids[1_000]));
+    assert_eq!(routing.pages.len(), 1_000);
+    assert!(!routing.pages.contains_key(&ids[1_000]));
+    let run = &routing.runs[&ids[999]];
+    assert_eq!(run.chat, chat);
+    assert_eq!(run.acting, acting);
+    assert_eq!(run.message, message);
+    assert_eq!(run.subagent_title, None);
+    assert_eq!(run.thread_id, None);
+    assert_eq!(routing.approvals[&approval].chat, chat);
+    assert_eq!(routing.approvals[&approval].run, ids[0]);
+    assert_eq!(routing.tasks[&task].group, group);
+    assert_eq!(routing.pages[&page].owner, owner);
+    assert_eq!(routing.pages[&page].access, PageAccess::Space);
+    assert_eq!(routing.pages[&page].chat, chat);
+    assert!(routing.pages[&page].read_only);
+
+    let missing_id = Id::new();
+    let missing = reader
+        .routing_for(&RoutingIds {
+            runs: vec![missing_id],
+            approvals: vec![missing_id],
+            tasks: vec![missing_id],
+            pages: vec![missing_id],
+        })
+        .await
+        .unwrap();
+    assert!(missing.runs.is_empty());
+    assert!(missing.approvals.is_empty());
+    assert!(missing.tasks.is_empty());
+    assert!(missing.pages.is_empty());
+
+    pool.close().await;
+    store.close().await.unwrap();
 }
