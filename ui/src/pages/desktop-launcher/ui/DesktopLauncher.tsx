@@ -3,6 +3,7 @@ import { launcherBridge, type SpaceEntry, spacesBridge, validSpaceUrl } from "@/
 import { t } from "@/shared/i18n";
 import { watchSystemTheme } from "@/shared/lib/theme";
 import Brand from "@/shared/ui/Brand";
+import DesktopUpdateFooter from "@/shared/ui/DesktopUpdateFooter";
 import Icon from "@/shared/ui/Icon";
 import LocaleSwitch from "@/shared/ui/LocaleSwitch";
 import SpaceList from "@/shared/ui/SpaceList";
@@ -296,6 +297,7 @@ export default function DesktopLauncher() {
           </Show>
 
           <p class="auth__fine">{t("desktop.fine")}</p>
+          <DesktopUpdateFooter />
         </div>
       </section>
     </div>

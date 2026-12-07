@@ -69,6 +69,7 @@
     }
   },
   "dependencies": {
+    "electron-updater": "6.8.11",
     "electron-log": "^5.4.4"
   }
 }

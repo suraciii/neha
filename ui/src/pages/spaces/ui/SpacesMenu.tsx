@@ -1,6 +1,7 @@
 import { createEffect, createSignal, onSettled, Show } from "solid-js";
 import { launcherBridge, type SpaceEntry, spacesBridge, validSpaceUrl } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
+import DesktopUpdateFooter from "@/shared/ui/DesktopUpdateFooter";
 import Icon from "@/shared/ui/Icon";
 import SpaceList from "@/shared/ui/SpaceList";
 
@@ -423,6 +424,7 @@ export default function SpacesMenu() {
             </div>
           </Show>
         </div>
+        <DesktopUpdateFooter />
       </Show>
     </div>
   );

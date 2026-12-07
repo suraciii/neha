@@ -1,0 +1,420 @@
+const assert = require("node:assert/strict");
+const { EventEmitter } = require("node:events");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { test } = require("node:test");
+const {
+  CHECK_INTERVAL_MS,
+  CLEANUP_TIMEOUT_MS,
+  FIRST_CHECK_MS,
+  STATUS,
+  compareVersions,
+  createUpdater,
+  isNewerVersion,
+} = require("../src/updater");
+
+function fakeClock() {
+  let now = 0;
+  let nextId = 1;
+  const tasks = new Map();
+  return {
+    setTimeout(callback, delay = 0) {
+      const id = nextId++;
+      tasks.set(id, { callback, at: now + delay, interval: 0 });
+      return id;
+    },
+    clearTimeout(id) { tasks.delete(id); },
+    setInterval(callback, delay) {
+      const id = nextId++;
+      tasks.set(id, { callback, at: now + delay, interval: delay });
+      return id;
+    },
+    clearInterval(id) { tasks.delete(id); },
+    advance(milliseconds) {
+      const end = now + milliseconds;
+      for (;;) {
+        const due = [...tasks.entries()]
+          .filter(([, task]) => task.at <= end)
+          .sort((a, b) => a[1].at - b[1].at)[0];
+        if (!due) break;
+        const [id, task] = due;
+        now = task.at;
+        if (task.interval > 0) task.at += task.interval;
+        else tasks.delete(id);
+        task.callback();
+      }
+      now = end;
+    },
+    pending() { return [...tasks.values()].map((task) => task.at - now); },
+  };
+}
+
+function fakeUpdater(remoteVersion, options = {}) {
+  const emitter = new EventEmitter();
+  const calls = [];
+  const api = Object.assign(emitter, {
+    autoDownload: false,
+    autoInstallOnAppQuit: true,
+    allowPrerelease: true,
+    allowDowngrade: true,
+    async checkForUpdates() {
+      calls.push("check");
+      emitter.emit("checking-for-update");
+      if (options.checkError) {
+        emitter.emit("error", options.checkError);
+        throw options.checkError;
+      }
+      const info = { version: remoteVersion };
+      emitter.emit("update-available", info);
+      return { updateInfo: info };
+    },
+    async downloadUpdate() {
+      calls.push("download");
+      emitter.emit("download-progress", { percent: 42 });
+      if (options.downloadError) {
+        emitter.emit("error", options.downloadError);
+        throw options.downloadError;
+      }
+      if (options.emitDownloaded !== false) {
+        emitter.emit("update-downloaded", { version: remoteVersion });
+      }
+      return null;
+    },
+    quitAndInstall(...args) {
+      calls.push(["quitAndInstall", ...args]);
+      if (options.installError) throw options.installError;
+    },
+  });
+  return { api, calls };
+}
+
+function flush() {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
+function harness(t, options = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "neha-updater-"));
+  const userData = path.join(root, "user-data");
+  const spaceHome = path.join(root, "space");
+  fs.mkdirSync(userData, { recursive: true });
+  fs.mkdirSync(spaceHome, { recursive: true });
+  const clock = fakeClock();
+  const flags = { quitting: false, cleanupDone: false };
+  const events = [];
+  const logs = [];
+  const updaters = [];
+  const currentVersion = options.currentVersion ?? "0.2.0";
+  const base = {
+    app: {
+      isPackaged: options.packaged ?? true,
+      getVersion: () => options.appVersion ?? currentVersion,
+    },
+    env: options.env ?? {},
+    fs,
+    path,
+    userDataDir: () => userData,
+    spaceHome: () => spaceHome,
+    currentVersion,
+    cleanup: options.cleanup ?? (async () => {
+      events.push("cleanup");
+      flags.cleanupDone = true;
+    }),
+    getQuitState: () => ({ ...flags }),
+    setQuitState: (next) => Object.assign(flags, next),
+    localState: options.localState ?? (() => ({})),
+    log: (...args) => logs.push(args.map(String).join(" ")),
+    openExternal: async (url) => events.push(["openExternal", url]),
+    timers: clock,
+  };
+  function make(remoteVersion = "0.2.1", overrides = {}) {
+    const fake = overrides.fake ?? fakeUpdater(remoteVersion, overrides.updaterOptions);
+    const updater = createUpdater({
+      ...base,
+      ...overrides.deps,
+      autoUpdater: overrides.autoUpdater ?? fake.api,
+    });
+    updaters.push(updater);
+    return { updater, fake };
+  }
+  t.after(() => {
+    for (const updater of updaters) updater.dispose();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  return { root, userData, spaceHome, clock, flags, events, logs, make };
+}
+
+test("strict SemVer comparison accepts only ordered stable versions", () => {
+  assert.equal(compareVersions("0.2.1", "0.2.0"), 1);
+  assert.equal(compareVersions("0.10.0", "0.9.9"), 1);
+  assert.equal(compareVersions("1.0.0", "0.99.99"), 1);
+  assert.equal(compareVersions("0.2.10", "0.2.9"), 1);
+  assert.equal(compareVersions("v0.2.1", "0.2.1"), 0);
+  assert.equal(isNewerVersion("0.2.0", "0.2.0"), false);
+  assert.equal(isNewerVersion("0.1.9", "0.2.0"), false);
+  for (const invalid of ["0.2", "0.2.1-nightly.1", "0.2.1+build", "00.2.1", "latest"]) {
+    assert.equal(compareVersions(invalid, "0.2.0"), null, invalid);
+  }
+});
+
+test("only packaged stable builds schedule the 20 second and 12 hour checks", async (t) => {
+  const development = harness(t, { packaged: false });
+  const dev = development.make();
+  dev.updater.start();
+  assert.deepEqual(development.clock.pending(), []);
+  const devAnswer = await dev.updater.check({ manual: true });
+  assert.equal(devAnswer.reason, "development");
+  assert.match(devAnswer.message, /development build/i);
+  assert.deepEqual(dev.fake.calls, []);
+
+  const nightly = harness(t, { appVersion: "0.2.0-nightly.4" });
+  const testBuild = nightly.make();
+  testBuild.updater.start();
+  assert.deepEqual(nightly.clock.pending(), []);
+  assert.equal((await testBuild.updater.check({ manual: true })).reason, "nightly");
+  assert.deepEqual(testBuild.fake.calls, []);
+
+  const channel = harness(t, { env: { NEHA_UPDATE_CHANNEL: "nightly" } });
+  const channelBuild = channel.make();
+  channelBuild.updater.start();
+  assert.deepEqual(channel.clock.pending(), []);
+  assert.equal((await channelBuild.updater.check({ manual: true })).reason, "nightly");
+  assert.deepEqual(channelBuild.fake.calls, []);
+
+  const stable = harness(t);
+  const release = stable.make();
+  release.updater.start();
+  assert.deepEqual(stable.clock.pending(), [FIRST_CHECK_MS]);
+  assert.equal(release.fake.api.autoDownload, true);
+  assert.equal(release.fake.api.autoInstallOnAppQuit, false);
+  stable.clock.advance(FIRST_CHECK_MS);
+  await flush();
+  assert.deepEqual(release.fake.calls, ["check", "download"]);
+  assert.equal(release.updater.getState().status, STATUS.READY);
+  assert.deepEqual(stable.clock.pending(), [CHECK_INTERVAL_MS]);
+  stable.clock.advance(CHECK_INTERVAL_MS);
+  await flush();
+  assert.equal(release.fake.calls.filter((call) => call === "check").length, 2);
+});
+
+test("a remote version that is equal, older, or prerelease never downloads", async (t) => {
+  for (const version of ["0.2.0", "0.1.9", "0.3.0-nightly.1", "not-a-version"]) {
+    const h = harness(t);
+    const { updater, fake } = h.make(version);
+    const answer = await updater.check({ manual: true });
+    assert.equal(answer.ok, true, version);
+    assert.equal(updater.getState().status, STATUS.UP_TO_DATE, version);
+    assert.equal(updater.getState().availableVersion, null, version);
+    assert.deepEqual(fake.calls, ["check"], version);
+  }
+});
+
+test("concurrent checks reuse one task and a manual press makes its result visible", async (t) => {
+  const h = harness(t);
+  let releaseCheck;
+  const gate = new Promise((resolve) => { releaseCheck = resolve; });
+  const fake = fakeUpdater("0.2.1");
+  fake.api.checkForUpdates = async () => {
+    fake.calls.push("check");
+    await gate;
+    const info = { version: "0.2.1" };
+    fake.api.emit("update-available", info);
+    return { updateInfo: info };
+  };
+  const { updater } = h.make("0.2.1", { fake });
+  const silent = updater.check({ manual: false });
+  const manual = updater.check({ manual: true });
+  assert.equal(silent, manual);
+  assert.equal(updater.getState().status, STATUS.CHECKING);
+  releaseCheck();
+  await manual;
+  assert.equal(fake.calls.filter((call) => call === "check").length, 1);
+  assert.equal(updater.getState().status, STATUS.READY);
+
+  const again = updater.check({ manual: true });
+  assert.notEqual(again, manual, "a completed task is not reused");
+  await again;
+  assert.equal(fake.calls.filter((call) => call === "check").length, 2);
+});
+
+test("a silent failure is logged without replacing the page with an error", async (t) => {
+  const h = harness(t);
+  const { updater } = h.make("0.2.1", {
+    updaterOptions: { checkError: new Error("offline") },
+  });
+  const answer = await updater.check({ manual: false });
+  assert.equal(answer.ok, false);
+  assert.equal(updater.getState().status, STATUS.IDLE);
+  assert.equal(updater.getState().error, null);
+  assert.match(h.logs.join("\n"), /offline/);
+
+  const manual = h.make("0.2.1", {
+    updaterOptions: { checkError: new Error("offline") },
+  });
+  await manual.updater.check({ manual: true });
+  assert.equal(manual.updater.getState().status, STATUS.ERROR);
+  assert.equal(manual.updater.getState().error, "offline");
+
+  const download = h.make("0.2.1", {
+    updaterOptions: { downloadError: new Error("connection lost") },
+  });
+  await download.updater.check({ manual: false });
+  assert.equal(download.updater.getState().status, STATUS.IDLE);
+  assert.equal(download.updater.getState().error, null);
+  assert.match(h.logs.join("\n"), /connection lost/);
+  const manualDownload = h.make("0.2.1", {
+    updaterOptions: { downloadError: new Error("connection lost") },
+  });
+  await manualDownload.updater.check({ manual: true });
+  assert.equal(manualDownload.updater.getState().status, STATUS.ERROR);
+  assert.equal(manualDownload.updater.getState().reason, "download-failed");
+});
+
+test("dismissal survives restart and a newer ready version clears it", async (t) => {
+  const h = harness(t);
+  const first = h.make("0.2.1");
+  await first.updater.check({ manual: true });
+  assert.equal(first.updater.dismiss().ok, true);
+  assert.equal(first.updater.getState().dismissedVersion, "0.2.1");
+  const file = path.join(h.userData, "desktop-update.json");
+  assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).dismissedVersion, "0.2.1");
+
+  const restarted = h.make("0.2.1");
+  assert.equal(restarted.updater.getState().dismissedVersion, "0.2.1");
+  await restarted.updater.check({ manual: true });
+  assert.equal(restarted.updater.getState().dismissedVersion, "0.2.1");
+
+  const newer = h.make("0.2.2");
+  await newer.updater.check({ manual: true });
+  assert.equal(newer.updater.getState().dismissedVersion, null);
+  assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).dismissedVersion, null);
+});
+
+test("install waits for cleanup, backs up only the three database files, then quits", async (t) => {
+  const copies = [];
+  const h = harness(t, {
+    cleanup: async () => {
+      h.events.push("cleanup");
+      h.flags.cleanupDone = true;
+    },
+  });
+  const db = path.join(h.spaceHome, "db");
+  fs.mkdirSync(db, { recursive: true });
+  for (const suffix of ["", "-wal", "-shm"]) {
+    fs.writeFileSync(path.join(db, `neha.sqlite3${suffix}`), `database${suffix}`);
+  }
+  fs.mkdirSync(path.join(h.spaceHome, "blobs"), { recursive: true });
+  fs.writeFileSync(path.join(h.spaceHome, "blobs", "large.bin"), "never copy this");
+  const trackedFs = {
+    ...fs,
+    copyFileSync(from, to) {
+      copies.push(path.basename(from));
+      h.events.push(`copy:${path.basename(from)}`);
+      return fs.copyFileSync(from, to);
+    },
+  };
+  const { updater, fake } = h.make("0.2.1", { deps: { fs: trackedFs } });
+  const quitAndInstall = fake.api.quitAndInstall;
+  fake.api.quitAndInstall = (...args) => {
+    h.events.push(["quitAndInstall", ...args]);
+    quitAndInstall(...args);
+  };
+  await updater.check({ manual: true });
+  h.events.length = 0;
+  const answer = await updater.install();
+  assert.equal(answer.ok, true);
+  assert.deepEqual(copies, ["neha.sqlite3", "neha.sqlite3-wal", "neha.sqlite3-shm"]);
+  assert.deepEqual(h.events, [
+    "cleanup",
+    "copy:neha.sqlite3",
+    "copy:neha.sqlite3-wal",
+    "copy:neha.sqlite3-shm",
+    ["quitAndInstall", true, true],
+  ]);
+  assert.deepEqual(
+    fs.readdirSync(path.join(h.userData, "space-db-backup")).sort(),
+    ["neha.sqlite3", "neha.sqlite3-shm", "neha.sqlite3-wal"],
+  );
+  assert.equal(fs.existsSync(path.join(h.userData, "space-db-backup.tmp")), false);
+  assert.deepEqual(h.flags, { quitting: true, cleanupDone: true });
+  assert.equal(fake.calls.at(-1)[0], "quitAndInstall");
+});
+
+test("running local services require confirmation and name a remote session", async (t) => {
+  const h = harness(t, {
+    localState: () => ({ spaceRunning: true, computerRunning: true, remoteSession: true }),
+  });
+  const { updater, fake } = h.make();
+  await updater.check({ manual: true });
+  h.events.length = 0;
+  const answer = await updater.install();
+  assert.equal(answer.confirmationRequired, true);
+  assert.equal(answer.remoteSession, true);
+  assert.deepEqual(h.events, []);
+  assert.equal(fake.calls.includes("check"), true);
+  assert.equal(fake.calls.some((call) => Array.isArray(call) && call[0] === "quitAndInstall"), false);
+  assert.equal(updater.getState().status, STATUS.READY);
+
+  assert.equal((await updater.install({ confirmed: true })).ok, true);
+  assert.equal(h.events[0], "cleanup");
+});
+
+test("a cleanup timeout aborts installation and restores the quit flags", async (t) => {
+  let finishCleanup;
+  const h = harness(t, {
+    cleanup: () => {
+      h.events.push("cleanup");
+      h.flags.cleanupDone = true;
+      return new Promise((resolve) => { finishCleanup = resolve; });
+    },
+  });
+  const { updater, fake } = h.make();
+  updater.start();
+  await updater.check({ manual: true });
+  const installing = updater.install({ confirmed: true });
+  assert.equal(updater.check({ manual: true }), installing);
+  await flush();
+  assert.equal(updater.getState().status, STATUS.INSTALLING);
+  h.clock.advance(CLEANUP_TIMEOUT_MS);
+  const answer = await installing;
+  assert.equal(answer.ok, false);
+  assert.equal(answer.reason, "cleanup-timeout");
+  assert.match(answer.error, /15 seconds/);
+  assert.equal(updater.getState().status, STATUS.READY);
+  assert.deepEqual(h.flags, { quitting: false, cleanupDone: false });
+  assert.deepEqual(h.clock.pending(), [FIRST_CHECK_MS]);
+  assert.equal(fake.calls.some((call) => Array.isArray(call) && call[0] === "quitAndInstall"), false);
+  finishCleanup();
+});
+
+test("a cleanup exception and a backup failure both leave the app quit-safe", async (t) => {
+  const failedCleanup = harness(t, {
+    cleanup: async () => {
+      failedCleanup.flags.cleanupDone = true;
+      throw new Error("stop failed");
+    },
+  });
+  const first = failedCleanup.make();
+  await first.updater.check({ manual: true });
+  assert.equal((await first.updater.install({ confirmed: true })).reason, "install-failed");
+  assert.deepEqual(failedCleanup.flags, { quitting: false, cleanupDone: false });
+  assert.equal(first.updater.getState().status, STATUS.READY);
+
+  const h = harness(t);
+  const db = path.join(h.spaceHome, "db");
+  fs.mkdirSync(db, { recursive: true });
+  fs.writeFileSync(path.join(db, "neha.sqlite3"), "database");
+  const failingFs = {
+    ...fs,
+    copyFileSync() { throw new Error("disk full"); },
+  };
+  const second = h.make("0.2.1", { deps: { fs: failingFs } });
+  await second.updater.check({ manual: true });
+  const answer = await second.updater.install({ confirmed: true });
+  assert.equal(answer.reason, "backup-failed");
+  assert.equal(answer.error, "disk full");
+  assert.equal(second.updater.getState().status, STATUS.READY);
+  assert.deepEqual(h.flags, { quitting: false, cleanupDone: false });
+  assert.equal(fs.existsSync(path.join(h.userData, "space-db-backup.tmp")), false);
+  assert.equal(second.fake.calls.some((call) => Array.isArray(call) && call[0] === "quitAndInstall"), false);
+});

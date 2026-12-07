@@ -4,7 +4,7 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { SpaceEntry } from "@/shared/desktop";
+import type { DesktopUpdaterBridge, SpaceEntry } from "@/shared/desktop";
 import { setLocale } from "@/shared/i18n";
 import DesktopLauncher from "./DesktopLauncher";
 
@@ -68,6 +68,7 @@ afterEach(() => {
   cleanup();
   delete (window as { nehaDesktop?: unknown }).nehaDesktop;
   delete (window as { nehaSpaces?: unknown }).nehaSpaces;
+  delete window.nehaUpdater;
   flush(() => setLocale("en-US"));
   vi.restoreAllMocks();
 });
@@ -198,5 +199,34 @@ describe("DesktopLauncher", () => {
     expect(view.container.querySelector(".form__error")?.textContent).toBe(
       "Open Neha from the desktop app to choose a Space.",
     );
+  });
+
+  it("shares the desktop update foot on the trusted launcher", async () => {
+    bridges();
+    const updater: DesktopUpdaterBridge = {
+      state: async () => ({
+        status: "idle",
+        currentVersion: "0.2.0",
+        availableVersion: null,
+        progress: 0,
+        dismissedVersion: null,
+        manual: false,
+        error: null,
+        releaseUrl: "https://github.com/suraciii/neha/releases",
+        supported: true,
+        reason: null,
+      }),
+      check: async () => ({ ok: true }),
+      install: async () => ({ ok: true }),
+      dismiss: async () => ({ ok: true }),
+      openReleaseNotes: async () => ({ ok: true }),
+      onChanged: () => () => {},
+    };
+    window.nehaUpdater = updater;
+    const view = render(() => <DesktopLauncher />);
+    await waitFor(() =>
+      expect(view.container.querySelector(".desktop-update")?.textContent).toContain("Neha v0.2.0"),
+    );
+    expect(button(view, "Check for updates")).toBeTruthy();
   });
 });

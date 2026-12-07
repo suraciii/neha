@@ -4,7 +4,7 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { SpaceEntry } from "@/shared/desktop";
+import type { DesktopUpdaterBridge, SpaceEntry } from "@/shared/desktop";
 import { setLocale } from "@/shared/i18n";
 import SpacesMenu from "./SpacesMenu";
 
@@ -77,6 +77,7 @@ function button(view: ReturnType<typeof render>, text: string): HTMLButtonElemen
 afterEach(() => {
   cleanup();
   delete (window as { nehaSpaces?: unknown }).nehaSpaces;
+  delete window.nehaUpdater;
   flush(() => setLocale("en-US"));
   vi.restoreAllMocks();
 });
@@ -273,6 +274,36 @@ describe("the Spaces picker", () => {
     await waitFor(() => expect(api.hostedRoot).toHaveBeenCalledTimes(1));
 
     await waitFor(() => expect(button(view, "Your Spaces")).toBeTruthy());
+  });
+
+  it("shares the desktop update foot on the trusted picker", async () => {
+    picker();
+    const updater: DesktopUpdaterBridge = {
+      state: async () => ({
+        status: "ready",
+        currentVersion: "0.2.0",
+        availableVersion: "0.2.1",
+        progress: 100,
+        dismissedVersion: null,
+        manual: true,
+        error: null,
+        releaseUrl: "https://github.com/suraciii/neha/releases/tag/v0.2.1",
+        supported: true,
+        reason: null,
+      }),
+      check: async () => ({ ok: true }),
+      install: async () => ({ ok: true }),
+      dismiss: async () => ({ ok: true }),
+      openReleaseNotes: async () => ({ ok: true }),
+      onChanged: () => () => {},
+    };
+    window.nehaUpdater = updater;
+    const view = render(() => <SpacesMenu />);
+    await waitFor(() =>
+      expect(view.container.querySelector(".desktop-update")?.textContent).toContain(
+        "Neha v0.2.1 is ready",
+      ),
+    );
   });
 
   it("opens Your Spaces from the foot", async () => {

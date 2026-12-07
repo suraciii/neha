@@ -1,11 +1,11 @@
 // The shell's page bridges.
 //
 // The launcher and the Spaces picker are the shell's own pages, so they may read
-// the saved Space list and act on it. A Space page gets three methods and never
-// the list: it can ask for the picker, learn its own label, hear how much work
-// waits elsewhere, and open its deployment's Your Spaces page. A root page gets
-// no bridge. Every call is authorized again in the main process against the
-// view it came from.
+// the saved Space list, act on it, and update the shell. A Space page gets only
+// its own narrow methods: it can ask for the picker, learn its own label, hear
+// how much work waits elsewhere, and open its deployment's Your Spaces page. A
+// root page gets no bridge. Every call is authorized again in the main process
+// against the view it came from.
 const { contextBridge, ipcRenderer } = require("electron");
 
 const pageKind = process.argv.includes("--neha-root")
@@ -14,7 +14,7 @@ const pageKind = process.argv.includes("--neha-root")
     ? "space"
     : "trusted";
 
-if (window.location.protocol === "neha:") {
+if (pageKind === "trusted" && window.location.protocol === "neha:") {
   contextBridge.exposeInMainWorld("nehaDesktop", {
     chooseLocal: (useLocalComputer) =>
       ipcRenderer.invoke("desktop:choose-local", useLocalComputer === true),
@@ -35,6 +35,20 @@ if (window.location.protocol === "neha:") {
       const listener = () => callback();
       ipcRenderer.on("desktop:spaces-changed", listener);
       return () => ipcRenderer.removeListener("desktop:spaces-changed", listener);
+    },
+  });
+
+  contextBridge.exposeInMainWorld("nehaUpdater", {
+    state: () => ipcRenderer.invoke("updater:state"),
+    check: () => ipcRenderer.invoke("updater:check"),
+    install: (confirmed = false) =>
+      ipcRenderer.invoke("updater:install", { confirmed: confirmed === true }),
+    dismiss: () => ipcRenderer.invoke("updater:dismiss"),
+    openReleaseNotes: () => ipcRenderer.invoke("updater:release-notes"),
+    onChanged: (callback) => {
+      const listener = (_event, state) => callback(state);
+      ipcRenderer.on("updater:changed", listener);
+      return () => ipcRenderer.removeListener("updater:changed", listener);
     },
   });
 } else if (pageKind === "space") {
