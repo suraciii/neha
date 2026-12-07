@@ -6,7 +6,7 @@ const fs = require("node:fs/promises");
 const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
-const { ensureAgentDesktop } = require("../src/agent-desktop");
+const { ensureAgentDesktop, tarPath } = require("../src/agent-desktop");
 
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
 
@@ -26,8 +26,7 @@ async function fixture(t) {
     linux: ["agent-desktop", "agent-desktop-linux-clipboard-owner"],
   }[process.platform];
   for (const file of [...files, "LICENSE"]) await fs.writeFile(path.join(root, file), file);
-  const tar = process.platform === "win32" ? path.join(process.env.SystemRoot, "System32", "tar.exe") : "/usr/bin/tar";
-  execFileSync(tar, ["-czf", path.join(root, archive), "-C", root, ...files, "LICENSE"]);
+  execFileSync(tarPath(), ["-czf", path.join(root, archive), "-C", root, ...files, "LICENSE"]);
   const body = await fs.readFile(path.join(root, archive));
   const manifest = path.join(root, "manifest");
   await fs.writeFile(manifest, `${sha(body)}  ${archive}\n`);
@@ -104,4 +103,13 @@ test("a locked backup after publication still reports the new driver for reconne
   assert.equal(warnings.length, 1);
   assert.equal(await f.install(), false);
   assert.deepEqual(f.urls, [`/${f.archive}`]);
+});
+
+test("tarPath resolves Windows tar from SystemRoot with a C:\\Windows fallback", () => {
+  assert.equal(tarPath("win32", { SystemRoot: "D:\\Windows" }), "D:\\Windows\\System32\\tar.exe");
+  assert.equal(tarPath("win32", { SYSTEMROOT: "E:\\Win" }), "E:\\Win\\System32\\tar.exe");
+  assert.equal(tarPath("win32", {}), "C:\\Windows\\System32\\tar.exe");
+  assert.equal(tarPath("win32", { SystemRoot: "   " }), "C:\\Windows\\System32\\tar.exe");
+  assert.equal(tarPath("linux", {}), "/usr/bin/tar");
+  assert.equal(tarPath("darwin", {}), "/usr/bin/tar");
 });
