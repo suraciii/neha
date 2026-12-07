@@ -1,12 +1,23 @@
-import { type Accessor, For, Show } from "solid-js";
-import type { Bot, ChatStatus, Computer, RunActivity } from "@/shared/api";
+import { type Accessor, createEffect, createSignal, For, onCleanup, Show } from "solid-js";
+import type {
+  Bot,
+  ChatStatus,
+  Commands,
+  Computer,
+  RunActivity,
+  RunListItem,
+  RunListResult,
+} from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 import { dateTimeLabel } from "@/shared/lib/format";
+import { runDetailsEnabled } from "@/shared/lib/runDetails";
 import Icon from "@/shared/ui/Icon";
 import BotUsageGroup from "../BotUsageGroup";
+import "./ActivityTab.css";
 import Row from "./Row";
 
 interface ActivityTabProps {
+  commands: Commands;
   // BotPanel.status: what the Bot's Chat is doing now.
   status: Accessor<ChatStatus>;
   // BotPanel.computer: the Computer the Run works on.
@@ -15,6 +26,11 @@ interface ActivityTabProps {
   activity: Accessor<RunActivity | null>;
   // BotPanel's Show callback: bot().usage, the Bot's retained Usage totals.
   usage: Accessor<Bot["usage"]>;
+  // Recent runs reads only while this tab is visible and the reader opted in.
+  active: boolean;
+  botId: Accessor<string>;
+  groupIds: string[];
+  onOpenRun?: (run: string, trigger: HTMLElement) => void;
 }
 
 // The Bot's Usage groups, in the contract's order. A group with no tokens keeps
@@ -40,7 +56,89 @@ function actionStateOf(status: RunActivity["actions"][number]["status"]): string
   return t("chat.activity.unknown");
 }
 
+function durationLabel(milliseconds: number | undefined): string {
+  if (milliseconds === undefined) return "—";
+  if (milliseconds < 1_000) return t("runDetails.duration.ms", { count: milliseconds });
+  const seconds = Math.round(milliseconds / 1_000);
+  if (seconds < 60) return t("runDetails.duration.seconds", { seconds });
+  if (seconds < 3_600) {
+    return t("runDetails.duration.minutes", {
+      minutes: Math.floor(seconds / 60),
+      seconds: seconds % 60,
+    });
+  }
+  return t("runDetails.duration.hours", {
+    hours: Math.floor(seconds / 3_600),
+    minutes: Math.floor((seconds % 3_600) / 60),
+  });
+}
+
+function statusClass(status: RunListItem["status"]): string {
+  if (status === "failed") return "failed";
+  if (status === "waiting") return "waiting";
+  if (status === "running" || status === "queued") return "working";
+  return "idle";
+}
+
 export default function ActivityTab(props: ActivityTabProps) {
+  const [recentState, setRecentState] = createSignal<"idle" | "loading" | "ready" | "failed">(
+    "idle",
+  );
+  const [recentRuns, setRecentRuns] = createSignal<RunListItem[]>([]);
+  const [recentCursor, setRecentCursor] = createSignal<string | null>(null);
+  let recentGeneration = 0;
+
+  async function readRecentRuns(bot: string, before: string | null) {
+    const generation = ++recentGeneration;
+    setRecentState("loading");
+    try {
+      const answer = await props.commands.command<RunListResult>("run_list", {
+        bot,
+        limit: 20,
+        ...(before === null ? {} : { before_seq: before }),
+      });
+      if (generation !== recentGeneration) return;
+      setRecentRuns((previous) => {
+        const kept = before === null ? [] : previous;
+        const seen = new Set(kept.map((entry) => entry.run));
+        return [...kept, ...answer.runs.filter((entry) => !seen.has(entry.run))];
+      });
+      setRecentCursor(answer.next_cursor ?? null);
+      setRecentState("ready");
+    } catch {
+      if (generation === recentGeneration) setRecentState("failed");
+    }
+  }
+
+  createEffect(
+    () => [props.active, runDetailsEnabled(), props.botId()] as const,
+    ([active, enabled, bot]) => {
+      recentGeneration += 1;
+      setRecentRuns([]);
+      setRecentCursor(null);
+      setRecentState("idle");
+      if (active && enabled && bot !== "") void readRecentRuns(bot, null);
+    },
+  );
+  onCleanup(() => {
+    recentGeneration += 1;
+  });
+
+  function recentOrigin(run: RunListItem): string {
+    if (run.origin === "standing_work" || run.origin === "board_task") {
+      return t("runDetails.origin.automatic");
+    }
+    if (run.origin === "user" && props.groupIds.includes(run.chat)) {
+      return t("runDetails.origin.group");
+    }
+    return t("runDetails.origin.chat");
+  }
+
+  function retryRecentRuns() {
+    const bot = props.botId();
+    if (bot !== "") void readRecentRuns(bot, recentCursor());
+  }
+
   // What the Chat shows the Bot doing: the Run's own word, and why it failed.
   const runStatus = (): string => {
     if (props.status() === "working") return t("chat.working");
@@ -134,6 +232,93 @@ export default function ActivityTab(props: ActivityTabProps) {
           <p class="side-empty__title">{t("bot.activity.empty.title")}</p>
           <p class="side-empty__text">{t("bot.activity.empty.text")}</p>
         </div>
+      </Show>
+
+      <Show when={props.active && runDetailsEnabled()}>
+        <section class="bot-section bot-recent-runs" aria-labelledby="bot-recent-runs-title">
+          <h2 class="bot-section__title" id="bot-recent-runs-title">
+            {t("runDetails.recentRuns")}
+          </h2>
+          <Show when={recentState() === "loading"}>
+            <p class="rows__empty" role="status">
+              {t("common.loading")}
+            </p>
+          </Show>
+          <Show when={recentState() === "failed"}>
+            <div class="bot-recent-runs__error" role="alert">
+              <span>{t("runDetails.recentRunsFailed")}</span>
+              <button
+                class="btn btn--quiet bot-recent-runs__retry"
+                type="button"
+                onClick={retryRecentRuns}
+              >
+                {t("runDetails.retry")}
+              </button>
+            </div>
+          </Show>
+          <Show when={recentState() === "ready" && recentRuns().length === 0}>
+            <p class="rows__empty">{t("runDetails.recentRunsEmpty")}</p>
+          </Show>
+          <Show when={recentRuns().length > 0}>
+            <div class="rows">
+              <For each={recentRuns()}>
+                {(entry) => (
+                  <button
+                    class="row bot-recent-runs__row"
+                    type="button"
+                    aria-label={t("runDetails.openRun", {
+                      source: recentOrigin(entry),
+                      status: t(`runDetails.status.${entry.status}`),
+                      time: entry.started_at ? dateTimeLabel(entry.started_at) : "—",
+                    })}
+                    onClick={(event) => props.onOpenRun?.(entry.run, event.currentTarget)}
+                  >
+                    <span class="row__text">
+                      <span class="row__name">
+                        <span
+                          class={`bot-recent-runs__dot bot-status--${statusClass(entry.status)}`}
+                          aria-hidden="true"
+                        />
+                        <span class="bot-recent-runs__origin">{recentOrigin(entry)}</span>
+                        {" · "}
+                        <span
+                          class={`bot-recent-runs__status bot-recent-runs__status--${statusClass(entry.status)}`}
+                        >
+                          {t(`runDetails.status.${entry.status}`)}
+                        </span>
+                      </span>
+                      <span class="row__meta">
+                        {entry.started_at ? dateTimeLabel(entry.started_at) : "—"}
+                        {" · "}
+                        {durationLabel(entry.duration_ms)}
+                        {" · "}
+                        {t(entry.action_count === 1 ? "runDetails.calls.one" : "runDetails.calls", {
+                          count: entry.action_count,
+                        })}
+                      </span>
+                    </span>
+                    <span class="bot-recent-runs__chev" aria-hidden="true">
+                      ›
+                    </span>
+                  </button>
+                )}
+              </For>
+            </div>
+          </Show>
+          <Show when={recentState() === "ready" && recentCursor() !== null}>
+            <button
+              class="btn btn--quiet bot-recent-runs__more"
+              type="button"
+              onClick={() => {
+                const cursor = recentCursor();
+                const bot = props.botId();
+                if (cursor !== null && bot !== "") void readRecentRuns(bot, cursor);
+              }}
+            >
+              {t("runDetails.loadMore")}
+            </button>
+          </Show>
+        </section>
       </Show>
 
       <section class="bot-section bot-usage" aria-label={t("usage.title")}>

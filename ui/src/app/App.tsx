@@ -9,6 +9,7 @@ import {
 } from "solid-js";
 import { createChatShell } from "@/app/chat/shell";
 import { createRoute } from "@/app/model/route";
+import { createRunDetailsOverlay } from "@/app/model/runDetailsOverlay";
 import { createSession } from "@/app/model/session";
 import { emptyShellState, type ShellState } from "@/app/model/store";
 import Boot from "@/app/shell/Boot";
@@ -26,6 +27,7 @@ import {
   createChatRuntime,
   DeleteBotDialog,
   emptyChatState,
+  RunDetailsView,
   WorkspaceFailure,
 } from "@/pages/chat";
 import TerminalApprovalPage from "@/pages/device";
@@ -51,6 +53,7 @@ import {
 } from "@/shared/api";
 import { spacePageBridge } from "@/shared/desktop";
 import { messageFor } from "@/shared/lib/errors";
+import { runDetailsEnabled } from "@/shared/lib/runDetails";
 import { shortcutLayerCount } from "@/shared/lib/shortcuts";
 
 export default function App() {
@@ -241,6 +244,16 @@ export default function App() {
     chooseSettingsSection,
     closeBotPanel,
   } = route;
+
+  // The reader covers the mounted Chat or Bot panel without taking either out
+  // of the tree, so both keep their tab, draft, and scroll while it is open.
+  const runDetails = createRunDetailsOverlay({ isMobile });
+  createEffect(
+    () => !runDetailsEnabled() && runDetails.run() !== null,
+    (shouldClose) => {
+      if (shouldClose) runDetails.close();
+    },
+  );
 
   // The library route is cross-page state; the Chat shell derives what that
   // view means for setup, the conversation, the Bot panel and the frame classes.
@@ -462,6 +475,9 @@ export default function App() {
         // for the next one.
         hostedSpaceRead += 1;
         setHostedSpace(null);
+        // The reader belongs to the Account that opened it; signing out or an
+        // expired session drops it before another Account can see it.
+        runDetails.reset();
         return;
       }
       void readHostedSpace();
@@ -862,6 +878,8 @@ export default function App() {
                             notificationMuted={notificationMuted}
                             notificationBusy={notificationBusy}
                             onNotificationMute={setNotificationMuted}
+                            groupIds={chatState.groups.map((group) => group.id)}
+                            onOpenRun={runDetails.open}
                           />
                         </Show>
                         <ChatPage
@@ -958,8 +976,19 @@ export default function App() {
                           onNotificationMute={setNotificationMuted}
                           onOpenBoards={() => selectView("boards")}
                           onOpenTask={(task) => void openTask(task)}
+                          onOpenRun={runDetails.open}
                         />
                       </main>
+                      <Show when={runDetailsEnabled() && runDetails.run()} keyed>
+                        {(run) => (
+                          <RunDetailsView
+                            run={run}
+                            commands={commands}
+                            onClose={runDetails.close}
+                            onOpenRun={runDetails.open}
+                          />
+                        )}
+                      </Show>
                       <SearchPage
                         commands={commands}
                         account={account}

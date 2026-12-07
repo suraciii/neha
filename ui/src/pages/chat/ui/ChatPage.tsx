@@ -153,6 +153,7 @@ export interface ChatPageProps {
   onNotificationMute: (scope: NotificationScope, muted: boolean) => Promise<boolean>;
   onOpenBoards: () => void;
   onOpenTask: (task: TaskView) => void;
+  onOpenRun?: (run: string, trigger: HTMLElement) => void;
 }
 
 export default function ChatPage(props: ChatPageProps) {
@@ -464,6 +465,7 @@ export default function ChatPage(props: ChatPageProps) {
                 threadRequest={props.threadRequest}
                 onOpenBoards={props.onOpenBoards}
                 onOpenTask={props.onOpenTask}
+                onOpenRun={props.onOpenRun}
                 bot={bot()}
                 chat={openChat()}
                 group={group()}

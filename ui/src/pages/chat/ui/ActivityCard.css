@@ -297,6 +297,18 @@
   overflow-wrap: anywhere;
 }
 
+.activity__details {
+  align-self: flex-start;
+  min-height: 40px;
+  padding: 4px 12px 12px 40px;
+  color: var(--ink-4);
+  font-size: var(--text-sm);
+}
+
+.activity__details:hover {
+  color: var(--ink-2);
+}
+
 /* The indicator that the Run is working: three bars that rise, so the row
    reads as live even when its words do not change. */
 .work-bars {
@@ -340,7 +352,8 @@
   .activity__plan,
   .activity__label,
   .activity__files,
-  .activity__reason {
+  .activity__reason,
+  .activity__details {
     padding-left: 26px;
     padding-right: 0;
   }

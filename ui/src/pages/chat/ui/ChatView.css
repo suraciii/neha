@@ -1049,6 +1049,31 @@
   align-items: flex-end;
 }
 
+/* The opt-in Run reader entry keeps its line while hidden. Hover and keyboard
+   focus change opacity only, so revealing it never moves a Message. */
+.chat__run-entry {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  padding: 0 10px;
+  border-radius: var(--r-sm);
+  color: var(--ink-4);
+  font-size: var(--text-sm);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 140ms var(--ease-soft);
+}
+
+.chat__run-entry:hover {
+  color: var(--ink-2);
+}
+
+.chat__turn:hover .chat__run-entry,
+.chat__turn:focus-within .chat__run-entry {
+  opacity: 1;
+  pointer-events: auto;
+}
+
 /* A bubble is one turn's own surface: the reference's grey for the Bot and
    black for the User (a light bubble in the dark theme, as the ink turns
    over). The reference draws the Bot's 300px bubble across about four fifths
@@ -1892,6 +1917,12 @@
   .chat__turn-action {
     min-height: 40px;
     padding: 0 10px;
+  }
+
+  .chat__run-entry {
+    min-height: 40px;
+    opacity: 1;
+    pointer-events: auto;
   }
 
   .composer__reply {

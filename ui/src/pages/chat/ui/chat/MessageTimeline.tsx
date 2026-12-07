@@ -1,5 +1,6 @@
 import type { Accessor } from "solid-js";
 import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
+import { canReadRun } from "@/pages/chat/model/runAccess";
 import type {
   Approval,
   ApprovalAudienceView,
@@ -11,6 +12,7 @@ import type {
 } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
 import { dayLabel, timeOfDay } from "@/shared/lib/format";
+import { runDetailsEnabled } from "@/shared/lib/runDetails";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
 import MemberPictures from "@/shared/ui/MemberPictures";
@@ -53,6 +55,7 @@ type MessageTimelineProps = Pick<
   | "approvalSeqs"
   | "credentials"
   | "questions"
+  | "messages"
   | "decidingQuestion"
   | "answering"
   | "deciding"
@@ -69,6 +72,7 @@ type MessageTimelineProps = Pick<
   | "onAllowAll"
   | "onSend"
   | "onEdit"
+  | "onOpenRun"
 > & {
   identity: ChatIdentity;
   status: ChatStatusView;
@@ -462,6 +466,28 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                           </Show>
                         </div>
                       </Show>
+                      <Show
+                        when={
+                          isBot() &&
+                          runDetailsEnabled() &&
+                          message.run_summary?.has_details === true &&
+                          props.onOpenRun
+                            ? message.run_summary
+                            : null
+                        }
+                      >
+                        {(summary) => (
+                          <button
+                            class="chat__run-entry"
+                            type="button"
+                            onClick={(event) =>
+                              props.onOpenRun?.(summary().run, event.currentTarget)
+                            }
+                          >
+                            {t("runDetails.viewProcess")}
+                          </button>
+                        )}
+                      </Show>
                       {/* A Message shows its Card beside its text; neither is
                         nested in the other. A Question Card is the exception:
                         it renders the Message's own words, so no bubble
@@ -650,6 +676,11 @@ export default function MessageTimeline(props: MessageTimelineProps) {
               failed={false}
               stopped={true}
               showBot={!!props.group}
+              onOpenRun={
+                runDetailsEnabled() && canReadRun(props.messages, props.account.id, stopped().run)
+                  ? props.onOpenRun
+                  : undefined
+              }
             />
           )}
         </Show>
@@ -664,6 +695,11 @@ export default function MessageTimeline(props: MessageTimelineProps) {
               failed={status.failed()}
               stopped={false}
               showBot={false}
+              onOpenRun={
+                runDetailsEnabled() && canReadRun(props.messages, props.account.id, activity().run)
+                  ? props.onOpenRun
+                  : undefined
+              }
             />
           )}
         </Show>
@@ -680,6 +716,12 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                   failed={status.failed()}
                   stopped={false}
                   showBot={true}
+                  onOpenRun={
+                    runDetailsEnabled() &&
+                    canReadRun(props.messages, props.account.id, activity.run)
+                      ? props.onOpenRun
+                      : undefined
+                  }
                 />
               );
             }}

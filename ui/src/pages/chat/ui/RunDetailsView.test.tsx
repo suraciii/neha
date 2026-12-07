@@ -1,0 +1,557 @@
+import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type {
+  ActionDetail,
+  Commands,
+  RunItemDetail,
+  RunItemDetailResult,
+  RunListItem,
+  RunTrace,
+  RunTraceResult,
+  StepReasoningDetail,
+  TraceAction,
+  TraceStep,
+  TraceText,
+} from "@/shared/api";
+import { setLocale } from "@/shared/i18n";
+import { closeShortcutLayer, forgetShortcutLayers, shortcutFor } from "@/shared/lib/shortcuts";
+import RunDetailsView from "./RunDetailsView";
+
+function text(value?: string, inlined = true): TraceText {
+  return { text: value, inlined, bytes: value?.length ?? 4_096 };
+}
+
+function action(overrides: Partial<TraceAction> = {}): TraceAction {
+  return {
+    action: "a1",
+    tool: "shell",
+    status: "succeeded",
+    summary: "printf hello",
+    arguments: text('{"command":"printf hello"}'),
+    output: text("hello"),
+    truncated: false,
+    omitted_bytes: 0,
+    ...overrides,
+  };
+}
+
+function step(overrides: Partial<TraceStep> = {}): TraceStep {
+  return { step: 1, omitted_actions: 0, actions: [], ...overrides };
+}
+
+function runItem(overrides: Partial<RunListItem> = {}): RunListItem {
+  return {
+    run: "r1",
+    chat: "h1",
+    bot: "b1",
+    message: "m1",
+    origin: "user",
+    status: "failed",
+    action_count: 1,
+    has_reasoning: false,
+    has_details: true,
+    total_tokens: 12_480,
+    ...overrides,
+  };
+}
+
+function trace(overrides: Partial<RunTraceResult> = {}): RunTraceResult {
+  return {
+    run: runItem(),
+    steps: [],
+    has_earlier: false,
+    has_later: false,
+    ...overrides,
+  };
+}
+
+type Answer = (name: string, args: unknown) => unknown | Promise<unknown>;
+
+const keyListeners = new Set<(event: KeyboardEvent) => void>();
+
+function setup(
+  initial: RunTraceResult,
+  answer?: Answer,
+  onOpenRun?: (run: string, trigger: HTMLElement) => void,
+) {
+  const calls: Array<{ name: string; args: unknown }> = [];
+  const command = vi.fn(async (name: string, args?: object) => {
+    calls.push({ name, args });
+    if (answer) return (await answer(name, args)) as never;
+    if (name === "run_trace") return initial as never;
+    throw new Error(`unexpected ${name}`);
+  });
+  const commands = { command } as unknown as Commands;
+  const onClose = vi.fn();
+  // The shell owns this dispatch in the client. Keep the same path so Escape
+  // is checked against the real shortcut layer rather than a component listener.
+  const onKeyDown = (event: KeyboardEvent) => {
+    const press = shortcutFor(event);
+    if (press?.id !== "escape" || event.defaultPrevented) return;
+    if (closeShortcutLayer()) event.preventDefault();
+  };
+  keyListeners.add(onKeyDown);
+  document.addEventListener("keydown", onKeyDown);
+  const view = render(() => (
+    <RunDetailsView run="r1" commands={commands} onClose={onClose} onOpenRun={onOpenRun} />
+  ));
+  return { view, calls, command, onClose };
+}
+
+function element<T extends Element>(container: HTMLElement, selector: string): T {
+  const found = container.querySelector<T>(selector);
+  if (!found) throw new Error(`no ${selector} in the view`);
+  return found;
+}
+
+function button(container: HTMLElement, label: string): HTMLButtonElement {
+  const found = [...container.querySelectorAll<HTMLButtonElement>("button")].find(
+    (known) => known.textContent?.trim() === label,
+  );
+  if (!found) throw new Error(`no ${label} button in the view`);
+  return found;
+}
+
+function traceCalls(calls: Array<{ name: string; args: unknown }>): RunTrace[] {
+  return calls.filter((call) => call.name === "run_trace").map((call) => call.args as RunTrace);
+}
+
+function detailCalls(calls: Array<{ name: string; args: unknown }>): RunItemDetail[] {
+  return calls
+    .filter((call) => call.name === "run_item_detail")
+    .map((call) => call.args as RunItemDetail);
+}
+
+beforeEach(() => setLocale("en-US"));
+
+afterEach(() => {
+  cleanup();
+  forgetShortcutLayers();
+  for (const listener of keyListeners) document.removeEventListener("keydown", listener);
+  keyListeners.clear();
+  vi.restoreAllMocks();
+  setLocale("en-US");
+});
+
+describe("RunDetailsView", () => {
+  it("opens at the backward tail and renders the Step and action", async () => {
+    const initial = trace({
+      steps: [
+        step({
+          step: 2,
+          actions: [
+            action({
+              action: "a2",
+              summary: "printf tail",
+              exit_code: 2,
+              truncated: true,
+              omitted_bytes: 128,
+            }),
+          ],
+        }),
+      ],
+      has_earlier: true,
+    });
+    const h = setup(initial);
+
+    await waitFor(() => expect(h.view.container.querySelector('[data-action="a2"]')).toBeTruthy());
+    expect(traceCalls(h.calls)).toEqual([{ run: "r1", direction: "backward", limit: 20 }]);
+    expect(h.view.container.textContent).toContain("Step 2");
+    expect(h.view.container.textContent).toContain("shell");
+    expect(h.view.container.textContent).toContain("printf tail");
+    expect(h.view.container.textContent).toContain("12,480 tokens");
+    const row = element<HTMLElement>(h.view.container, '[data-action="a2"]');
+    fireEvent.click(element<HTMLButtonElement>(row, "button"));
+    await waitFor(() => expect(row.querySelector(".run-details__action-body")).toBeTruthy());
+    expect(row.textContent).toContain("exit 2");
+    expect(row.textContent).toContain("128 B");
+  });
+
+  it("opens failed actions, caches their large fields, and retries a failed read", async () => {
+    const first = action({
+      action: "a1",
+      status: "failed",
+      arguments: text(undefined, false),
+      output: text(undefined, false),
+    });
+    const second = action({
+      action: "a2",
+      status: "timed_out",
+      arguments: text(undefined, false),
+      output: text(undefined, false),
+    });
+    const initial = trace({ steps: [step({ actions: [first, second] })] });
+    let secondAttempts = 0;
+    const h = setup(initial, (name, args) => {
+      if (name === "run_trace") return initial;
+      if (name !== "run_item_detail") throw new Error(`unexpected ${name}`);
+      const target = (args as RunItemDetail).target;
+      if (target.kind !== "action") throw new Error("expected an action");
+      if (target.action === "a1") {
+        return {
+          run: "r1",
+          action: {
+            action: "a1",
+            tool: "shell",
+            arguments: { command: "false" },
+            output: "first full output",
+            truncated: false,
+            omitted_bytes: 0,
+          } satisfies ActionDetail,
+        } satisfies RunItemDetailResult;
+      }
+      secondAttempts += 1;
+      if (secondAttempts === 1) throw new Error("read failed");
+      return {
+        run: "r1",
+        action: {
+          action: "a2",
+          tool: "shell",
+          arguments: { command: "sleep 10" },
+          output: "second full output",
+          truncated: false,
+          omitted_bytes: 0,
+        } satisfies ActionDetail,
+      } satisfies RunItemDetailResult;
+    });
+
+    await waitFor(() => expect(h.view.container.textContent).toContain("first full output"));
+    const firstRow = element<HTMLElement>(h.view.container, '[data-action="a1"]');
+    const firstToggle = element<HTMLButtonElement>(firstRow, "button");
+    expect(firstToggle.getAttribute("aria-expanded")).toBe("true");
+    expect(
+      detailCalls(h.calls).filter(
+        (call) => call.target.kind === "action" && call.target.action === "a1",
+      ),
+    ).toHaveLength(1);
+
+    fireEvent.click(firstToggle);
+    fireEvent.click(firstToggle);
+    await waitFor(() => expect(h.view.container.textContent).toContain("first full output"));
+    expect(
+      detailCalls(h.calls).filter(
+        (call) => call.target.kind === "action" && call.target.action === "a1",
+      ),
+    ).toHaveLength(1);
+
+    const secondRow = element<HTMLElement>(h.view.container, '[data-action="a2"]');
+    await waitFor(() =>
+      expect(secondRow.textContent).toContain("The action details could not be loaded."),
+    );
+    fireEvent.click(button(secondRow, "Try again"));
+    await waitFor(() => expect(secondRow.textContent).toContain("second full output"));
+    expect(
+      detailCalls(h.calls).filter(
+        (call) => call.target.kind === "action" && call.target.action === "a2",
+      ),
+    ).toHaveLength(2);
+
+    const secondToggle = element<HTMLButtonElement>(secondRow, "button");
+    fireEvent.click(secondToggle);
+    fireEvent.click(secondToggle);
+    expect(
+      detailCalls(h.calls).filter(
+        (call) => call.target.kind === "action" && call.target.action === "a2",
+      ),
+    ).toHaveLength(2);
+  });
+
+  it("loads earlier steps from the smallest Step and restores the viewport anchor", async () => {
+    const initial = trace({
+      steps: [step({ step: 2 }), step({ step: 3 })],
+      has_earlier: true,
+    });
+    const h = setup(initial, (name, args) => {
+      if (name !== "run_trace") throw new Error(`unexpected ${name}`);
+      const request = args as RunTrace;
+      if (request.step_cursor === 1) {
+        return trace({ steps: [step({ step: 1 })], has_earlier: false, has_later: true });
+      }
+      return initial;
+    });
+    await waitFor(() => expect(h.view.container.querySelector('[data-step="3"]')).toBeTruthy());
+
+    let anchorTop = 40;
+    const rect = (top: number) =>
+      ({
+        top,
+        bottom: top + 20,
+        left: 0,
+        right: 100,
+        width: 100,
+        height: 20,
+        x: 0,
+        y: top,
+        toJSON: () => ({}),
+      }) as DOMRect;
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element,
+    ) {
+      if (this.classList.contains("run-details__body")) {
+        return { ...rect(0), top: 0, bottom: 800, height: 800 } as DOMRect;
+      }
+      if (this instanceof HTMLElement && this.dataset.stepTitle === "2") return rect(anchorTop);
+      return rect(0);
+    });
+    const body = element<HTMLElement>(h.view.container, ".run-details__body");
+    body.scrollTop = 100;
+
+    fireEvent.click(button(h.view.container, "Load earlier steps"));
+    expect(traceCalls(h.calls).at(-1)).toEqual({
+      run: "r1",
+      step_cursor: 1,
+      direction: "backward",
+      limit: 20,
+    });
+    anchorTop = 140;
+    await waitFor(() => expect(h.view.container.querySelector('[data-step="1"]')).toBeTruthy());
+    await Promise.resolve();
+    expect(body.scrollTop).toBe(200);
+    expect(
+      [...h.view.container.querySelectorAll<HTMLElement>(".run-details__step")].map(
+        (known) => known.dataset.step,
+      ),
+    ).toEqual(["1", "2", "3"]);
+  });
+
+  it("continues a backward action cursor inside the same Step", async () => {
+    const initial = trace({
+      steps: [
+        step({
+          step: 2,
+          omitted_actions: 2,
+          actions: [action({ action: "a3" }), action({ action: "a4" })],
+        }),
+      ],
+      has_earlier: true,
+      next_action_cursor: 2,
+    });
+    const h = setup(initial, (name, args) => {
+      if (name !== "run_trace") throw new Error(`unexpected ${name}`);
+      const request = args as RunTrace;
+      if (request.action_cursor === 2) {
+        return trace({
+          steps: [
+            step({
+              step: 2,
+              omitted_actions: 0,
+              actions: [action({ action: "a1" }), action({ action: "a2" })],
+            }),
+          ],
+          has_earlier: false,
+          has_later: false,
+        });
+      }
+      return initial;
+    });
+    await waitFor(() => expect(h.view.container.querySelector('[data-action="a4"]')).toBeTruthy());
+
+    fireEvent.click(button(h.view.container, "Load earlier steps"));
+    expect(traceCalls(h.calls).at(-1)).toEqual({
+      run: "r1",
+      step_cursor: 2,
+      action_cursor: 2,
+      direction: "backward",
+      limit: 20,
+    });
+    await waitFor(() => expect(h.view.container.querySelector('[data-action="a1"]')).toBeTruthy());
+    expect(
+      [...h.view.container.querySelectorAll<HTMLElement>(".run-details__action")].map(
+        (known) => known.dataset.action,
+      ),
+    ).toEqual(["a1", "a2", "a3", "a4"]);
+    expect(h.view.container.querySelectorAll(".run-details__step")).toHaveLength(1);
+    expect(h.view.container.querySelector(".run-details__page")).toBeNull();
+  });
+
+  it("shows a silent reasoning placeholder and loads provided reasoning once", async () => {
+    const initial = trace({
+      steps: [
+        step({
+          step: 1,
+          usage: {
+            uncached_input: 0,
+            cache_read: 0,
+            cache_write: 0,
+            output: 0,
+            reasoning: 5,
+          },
+          reasoning: {
+            provided: false,
+            redacted: true,
+            inlined: false,
+            bytes: 0,
+            omitted_bytes: 0,
+          },
+        }),
+        step({
+          step: 2,
+          reasoning: {
+            provided: true,
+            redacted: false,
+            preview: "First thought",
+            inlined: false,
+            bytes: 5_000,
+            omitted_bytes: 128,
+          },
+        }),
+        step({ step: 3 }),
+      ],
+    });
+    const h = setup(initial, (name, args) => {
+      if (name === "run_trace") return initial;
+      if (name !== "run_item_detail") throw new Error(`unexpected ${name}`);
+      const target = (args as RunItemDetail).target;
+      if (target.kind !== "step" || target.step !== 2) throw new Error("wrong Step");
+      return {
+        run: "r1",
+        reasoning: {
+          step: 2,
+          provided: true,
+          redacted: false,
+          text: "The full reasoning text.",
+          omitted_bytes: 128,
+        } satisfies StepReasoningDetail,
+      } satisfies RunItemDetailResult;
+    });
+
+    await waitFor(() =>
+      expect(h.view.container.textContent).toContain("Reasoning text not provided by the Provider"),
+    );
+    const missing = element<HTMLElement>(h.view.container, '[data-step="1"]');
+    expect(missing.querySelector("button")).toBeNull();
+    const provided = element<HTMLElement>(h.view.container, '[data-step="2"]');
+    const reasoningToggle = element<HTMLButtonElement>(provided, ".run-details__toggle--reasoning");
+    fireEvent.click(reasoningToggle);
+    await waitFor(() => expect(provided.textContent).toContain("The full reasoning text."));
+    expect(provided.textContent).toContain("128 B");
+    expect(detailCalls(h.calls)).toHaveLength(1);
+    fireEvent.click(reasoningToggle);
+    fireEvent.click(reasoningToggle);
+    expect(detailCalls(h.calls)).toHaveLength(1);
+    const quiet = element<HTMLElement>(h.view.container, '[data-step="3"]');
+    expect(quiet.querySelector(".run-details__missing")).toBeNull();
+    expect(quiet.querySelector("button")).toBeNull();
+  });
+
+  it("opens an action screenshot in the root's FileLightbox without a download", async () => {
+    const initial = trace({
+      steps: [step({ actions: [action({ image: "sha256" })] })],
+    });
+    const h = setup(initial);
+    await waitFor(() => expect(h.view.container.querySelector('[data-action="a1"]')).toBeTruthy());
+    const row = element<HTMLElement>(h.view.container, '[data-action="a1"]');
+    fireEvent.click(element<HTMLButtonElement>(row, "button"));
+    await waitFor(() => expect(row.querySelector(".run-details__action-body")).toBeTruthy());
+    fireEvent.click(element<HTMLButtonElement>(row, ".run-details__image"));
+
+    await waitFor(() =>
+      expect(h.view.container.querySelector(".file-lightbox [role='dialog']")).toBeTruthy(),
+    );
+    const lightbox = element<HTMLElement>(h.view.container, ".file-lightbox [role='dialog']");
+    const image = element<HTMLImageElement>(lightbox, "img");
+    expect(image.getAttribute("src")).toBe("/api/runs/r1/actions/a1/image");
+    expect(image.alt).toBe("Screenshot");
+    expect(lightbox.querySelector("a[download]")).toBeNull();
+    expect(element<HTMLElement>(h.view.container, ".run-details").contains(lightbox)).toBe(true);
+  });
+
+  it("renders Subagents and opens the chosen child Run", async () => {
+    const child = runItem({
+      run: "child-1",
+      status: "running",
+      started_at: "2026-01-01T12:00:00.000Z",
+      action_count: 2,
+    });
+    const onOpenRun = vi.fn();
+    const h = setup(trace({ subagents: [child] }), undefined, onOpenRun);
+
+    await waitFor(() =>
+      expect(h.view.container.querySelector(".run-details__subagents")).toBeTruthy(),
+    );
+    expect(h.view.container.textContent).toContain("Subagents");
+    const row = element<HTMLButtonElement>(
+      h.view.container,
+      '[data-run-details-subagent="child-1"]',
+    );
+    expect(row.textContent).toContain("Running");
+    expect(row.textContent).toContain("2 calls");
+    expect(row.textContent).toContain("child-1");
+    expect(row.textContent).not.toContain("—");
+    fireEvent.click(row);
+    expect(onOpenRun).toHaveBeenCalledWith("child-1", row);
+  });
+
+  it("stops offering an edge once the loaded range covers it", async () => {
+    const initial = trace({
+      steps: [step({ step: 2 }), step({ step: 3 })],
+      has_earlier: true,
+      has_later: false,
+    });
+    const h = setup(initial, (name, args) => {
+      if (name !== "run_trace") throw new Error(`unexpected ${name}`);
+      const request = args as RunTrace;
+      if (request.step_cursor === 1) {
+        return trace({ steps: [step({ step: 1 })], has_earlier: false, has_later: true });
+      }
+      return initial;
+    });
+    await waitFor(() => expect(element(h.view.container, '[data-step="3"]')).toBeTruthy());
+    fireEvent.click(button(h.view.container, "Load earlier steps"));
+    await waitFor(() => expect(element(h.view.container, '[data-step="1"]')).toBeTruthy());
+    expect(
+      [...h.view.container.querySelectorAll("button")].some(
+        (known) => known.textContent?.trim() === "Load earlier steps",
+      ),
+    ).toBe(false);
+    expect(
+      [...h.view.container.querySelectorAll("button")].some(
+        (known) => known.textContent?.trim() === "Load newer steps",
+      ),
+    ).toBe(false);
+  });
+
+  it("stops offering a later edge once the loaded range covers it", async () => {
+    const initial = trace({
+      steps: [step({ step: 1 }), step({ step: 2 })],
+      has_earlier: false,
+      has_later: true,
+    });
+    const h = setup(initial, (name, args) => {
+      if (name !== "run_trace") throw new Error(`unexpected ${name}`);
+      const request = args as RunTrace;
+      if (request.step_cursor === 3) {
+        return trace({ steps: [step({ step: 3 })], has_earlier: true, has_later: false });
+      }
+      return initial;
+    });
+    await waitFor(() => expect(element(h.view.container, '[data-step="2"]')).toBeTruthy());
+    fireEvent.click(button(h.view.container, "Load newer steps"));
+    await waitFor(() => expect(element(h.view.container, '[data-step="3"]')).toBeTruthy());
+    expect(
+      [...h.view.container.querySelectorAll("button")].some(
+        (known) =>
+          known.textContent?.trim() === "Load earlier steps" ||
+          known.textContent?.trim() === "Load newer steps",
+      ),
+    ).toBe(false);
+  });
+
+  it("localizes the title and closes from Back and Escape", async () => {
+    setLocale("zh-CN");
+    const h = setup(trace());
+    await waitFor(() =>
+      expect(element<HTMLElement>(h.view.container, ".run-details__title").textContent).toBe(
+        "运行详情",
+      ),
+    );
+    const back = element<HTMLButtonElement>(h.view.container, ".run-details__back");
+    expect(back.getAttribute("aria-label")).toBe("返回");
+    expect(back.hasAttribute("data-run-details-back")).toBe(true);
+    await waitFor(() => expect(document.activeElement).toBe(back));
+    fireEvent.click(back);
+    expect(h.onClose).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(h.onClose).toHaveBeenCalledTimes(2);
+  });
+});

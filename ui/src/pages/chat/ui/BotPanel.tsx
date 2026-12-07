@@ -136,6 +136,9 @@ interface BotPanelProps {
   notificationBusy: (scope: NotificationScope) => boolean;
   notificationMuted: (scope: NotificationScope) => boolean;
   onNotificationMute: (scope: NotificationScope, muted: boolean) => Promise<boolean>;
+  // The Group ids distinguish a Group Run from a private Chat in Recent runs.
+  groupIds: string[];
+  onOpenRun?: (run: string, trigger: HTMLElement) => void;
 }
 
 function PictureColour(props: {
@@ -696,10 +699,15 @@ export default function BotPanel(props: BotPanelProps) {
                 hidden={tab() !== "activity"}
               >
                 <ActivityTab
+                  commands={props.commands}
                   status={() => props.status}
                   computer={() => props.computer}
                   activity={() => props.activity}
                   usage={() => bot().usage}
+                  active={tab() === "activity"}
+                  botId={() => bot().id}
+                  groupIds={props.groupIds}
+                  onOpenRun={props.onOpenRun}
                 />
               </div>
 

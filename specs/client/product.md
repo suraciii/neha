@@ -582,6 +582,32 @@ Expanding the row shows the Plan's entries with their states, then the tools the
 
 An action appears when it starts and updates with its result when it completes. A failed Run expands the row and shows its reason. The row never shows raw arguments.
 
+## Run details
+
+The Run details reader shows the reasoning and external tool calls of a Run the signed-in User acted for and can still read. Another User's private Run and another User's Run in a shared Group stay unreadable.
+
+The reader opens over the Chat or Bot details without replacing either surface. Back closes it and returns focus to its entry; the surface keeps its selected tab, draft, and scroll position. On a phone it is a sheet and a history step, so system Back closes it before the surface beneath it.
+
+When [Preferences](#preferences) enables the feature, the client offers these entries:
+
+| Entry | When it appears | What it opens |
+| --- | --- | --- |
+| View process | A Bot reply whose Run has an external tool call or reasoning | That reply's Run |
+| View details | The expanded body of an active, failed, or stopped Activity row | That row's Run |
+| Recent runs | Bot Details → Activity, between the current Run and Usage | The chosen Run |
+
+A Bot reply with no tool call or reasoning offers no View process entry.
+
+Recent runs lists the Bot's top-level Runs newest first, 20 at a time. Each row shows a status dot, source, start time, duration, and tool-call count; Load more reads the next older page. An empty list says no Runs exist, and a failed read offers Retry.
+
+The source is Group for a User-started Run in one of the reader's Groups, Chat for another User-started Run, and Automatic task for Standing Work or a Board Task. Subagent Runs stay out of the list and appear under their parent Run.
+
+The reader's head names the Run's status and shows its Model, thinking level, duration, and total tokens when the Space recorded them. A failed Run opens at its latest steps so the failure is visible without an extra search.
+
+The step stream shows one-line reasoning previews and one merged row for each external tool call's input and result. Failed and timed-out calls start expanded. Large reasoning, input, and output fields load when their row opens; screenshots load when their row is visible.
+
+The reader shows a Run-level failure reason in place. It shows no raw event ledger, internal bookkeeping, or opaque Provider state.
+
 ## Needs attention
 
 The client has no Needs attention view. A waiting Question, Approval, or Credential request shows on the Bot's roster row and in the Chat header; [Messaging](../messaging/product.md#waiting) owns what waits and when the wait ends.
@@ -616,7 +642,7 @@ A row states its label and its value, or the control that changes it; some rows 
 
 | Tab | What it shows |
 | --- | --- |
-| Activity | The Run the Bot's Chat holds now: its state, its Computer, its Plan and how far it has come, the Plan's entries, the tools it used, and why a Run failed; the Bot's Usage totals |
+| Activity | The Run the Bot's Chat holds now: its state, its Computer, its Plan and how far it has come, the Plan's entries, the tools it used, and why a Run failed; Recent runs when enabled; the Bot's Usage totals |
 | Computer | Where the Bot works: the Computer's name, kind, sharing, status, and the Workspace when the Space knows it, the folders it MAY write, full access, moving the Bot, and resetting the Workspace of a Hosted Computer the User created |
 | Info | Who the Bot is: its name and picture, its owner, its instructions, its Model and thinking level with the Model's limits, who MAY use it, and the skills and MCP servers it has enabled |
 | Rules & memory | What the Bot holds: its Ask and Allow rules and its memory entries |
@@ -765,7 +791,7 @@ The dialog groups its sections under Personal and Space. Personal appears first.
 
 | Group | Section | What it holds | Who changes it |
 | --- | --- | --- | --- |
-| Personal | [Preferences](#preferences) | Language, Appearance, and Sending | The signed-in User |
+| Personal | [Preferences](#preferences) | Language, Appearance, Sending, and Run details | The signed-in User |
 | Personal | [Notifications](#notifications) | The whole-Space mute and this device's push setting | The signed-in User |
 | Personal | [Vault](#vault) | The signed-in User's Vault entries | The entry's owner |
 | Personal | [Personal Computers](#personal-computers) | The Computers the User added or created | Each Computer's owner |
@@ -817,7 +843,7 @@ Copy writes the full command to the clipboard. Success says the command was copi
 
 ### Preferences
 
-The Preferences section holds the signed-in User's Language, Appearance, and Sending choices. [Language](#language) owns the language contract.
+The Preferences section holds the signed-in User's Language, Appearance, Sending, and Run details choices. [Language](#language) owns the language contract.
 
 #### Appearance
 
@@ -838,6 +864,16 @@ The choice belongs to the User, applies to every client, and changes no Run alre
 The composer adds no per-Message mode. It shows a notice only when a wait or the followed queue changes what sending does. A Run that waits queues the Message instead.
 
 Sending a Message never stops a Run. The Sending subsection states that only Stop ends one.
+
+#### Run details preference
+
+Run details is off by default. The choice belongs to this browser for the Space's origin, applies at once, and changes no Record.
+
+The subsection follows Sending. Its checkbox shows On or Off and explains that it adds conversation entries for inspecting a Bot's reasoning and tool calls.
+
+While the choice is off, the client adds no Run details entry, Recent runs list, detail surface, or Run inspection request. The conversation, Bot details, and their requests keep the behavior they had before the choice existed.
+
+[Run details](#run-details) owns the enabled behavior.
 
 ### Notifications
 
