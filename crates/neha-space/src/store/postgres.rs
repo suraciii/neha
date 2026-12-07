@@ -1312,8 +1312,10 @@ impl PostgresStore {
     ) -> Result<Option<StoredReasoning>, StoreError> {
         let row = space_query(
             self.space_id,
-            "SELECT text, preview, text_bytes::BIGINT AS text_bytes, omitted_bytes, \
-             redacted::BIGINT AS redacted FROM run_reasoning \
+            "SELECT CASE WHEN octet_length(text) <= 65536 THEN text END AS text, \
+             CASE WHEN char_length(preview) <= 160 THEN preview ELSE '' END AS preview, \
+             CASE WHEN text_bytes <= 65536 THEN text_bytes::BIGINT ELSE 0::BIGINT END AS text_bytes, \
+             omitted_bytes, redacted::BIGINT AS redacted FROM run_reasoning \
              WHERE run = ? AND step = ?",
         )
         .bind(run.to_string())
@@ -1350,8 +1352,11 @@ impl PostgresStore {
             let mut query = space_query(
                 self.space_id,
                 &format!(
-                    "SELECT step::BIGINT AS step, text IS NOT NULL AS provided, \
-                     redacted::BIGINT AS redacted, preview, text_bytes::BIGINT AS text_bytes, \
+                    "SELECT step::BIGINT AS step, \
+                     (text IS NOT NULL AND octet_length(text) <= 65536) AS provided, \
+                     redacted::BIGINT AS redacted, \
+                     CASE WHEN char_length(preview) <= 160 THEN preview ELSE '' END AS preview, \
+                     CASE WHEN text_bytes <= 65536 THEN text_bytes::BIGINT ELSE 0::BIGINT END AS text_bytes, \
                      omitted_bytes FROM run_reasoning \
                      WHERE run = ? AND step IN ({placeholders})"
                 ),

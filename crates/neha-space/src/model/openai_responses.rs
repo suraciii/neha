@@ -60,33 +60,73 @@ fn rejects_reasoning_summary(error: &ModelError) -> bool {
                 let code = field("code");
                 let kind = field("type");
                 let message = field("message");
+                let rejected = rejects_parameter(&code)
+                    || rejects_parameter(&kind)
+                    || rejects_parameter(&message);
                 if !param.is_empty() {
-                    // A structured parameter is authoritative. An unrelated
-                    // 400 must not retry merely because its prose mentions a
-                    // summary, and a coded unknown parameter needs no prose.
-                    if names_reasoning_summary(&param)
-                        && [&code, &kind, &message]
-                            .into_iter()
-                            .any(|field| rejects_parameter(field))
+                    // A structured parameter is authoritative. Only the exact
+                    // field this request sends, or its parent, may trigger the
+                    // fallback; `reasoning.summary_format` is not our field.
+                    if !rejected {
+                        continue;
+                    }
+                    if param == "reasoning.summary"
+                        || (param == "reasoning" && names_summary_word(&message))
                     {
                         return true;
                     }
                     continue;
                 }
-                if names_reasoning_summary(&message) && rejects_parameter(&message) {
+                // A proxy may name the parent and child only in prose.
+                if message.contains("reasoning")
+                    && (names_summary_field(&message) || names_summary_word(&message))
+                    && rejected
+                {
                     return true;
                 }
             }
         }
     } else {
         let body = body.to_ascii_lowercase();
-        return names_reasoning_summary(&body) && rejects_parameter(&body);
+        return body.contains("reasoning")
+            && (names_summary_field(&body) || names_summary_word(&body))
+            && rejects_parameter(&body);
     }
     false
 }
 
-fn names_reasoning_summary(text: &str) -> bool {
-    text.contains("reasoning.summary")
+/// True for the exact `reasoning.summary` field name, not a sibling such as
+/// `reasoning.summary_format`.
+fn names_summary_field(text: &str) -> bool {
+    let mut rest = text;
+    while let Some(at) = rest.find("reasoning.summary") {
+        let after = &rest[at + "reasoning.summary".len()..];
+        if !after
+            .chars()
+            .next()
+            .is_some_and(|character| character.is_ascii_alphanumeric() || character == '_')
+        {
+            return true;
+        }
+        rest = after;
+    }
+    false
+}
+
+/// True for `summary` as a whole word or quoted child field, not a longer
+/// name such as `summary_format`.
+fn names_summary_word(text: &str) -> bool {
+    for (at, _) in text.match_indices("summary") {
+        let before = text[..at].chars().next_back();
+        let after = text[at + "summary".len()..].chars().next();
+        let before_ok = !before.is_some_and(|character| character.is_ascii_alphanumeric());
+        let after_ok =
+            !after.is_some_and(|character| character.is_ascii_alphanumeric() || character == '_');
+        if before_ok && after_ok {
+            return true;
+        }
+    }
+    false
 }
 
 fn rejects_parameter(text: &str) -> bool {

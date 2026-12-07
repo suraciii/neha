@@ -412,6 +412,42 @@ async fn reasoning_rows_normalize_nul_for_postgres_text<F: ContractFixture>() {
     assert_eq!(stored.row.text_bytes, 12);
 }
 
+async fn oversized_reasoning_rows_are_not_returned<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let run = Id::new();
+    let row = ReasoningRow {
+        // A corrupt or hostile row: the stored body is over the limit while its
+        // declared byte count is tiny. Reads must bound the body in SQL, not
+        // materialize it and notice afterwards.
+        text: Some("x".repeat(70 * 1024)),
+        preview: "p".repeat(200),
+        text_bytes: 1,
+        omitted_bytes: 0,
+        redacted: false,
+    };
+    fixture
+        .store
+        .append(
+            AppendRequest::new(Id::new(), "reasoning:oversized", vec![event()]).with_reasoning(
+                ReasoningWrite {
+                    run,
+                    step: 1,
+                    row: Some(row),
+                },
+            ),
+        )
+        .await
+        .unwrap();
+
+    let stored = fixture.store.reasoning(run, 1).await.unwrap().unwrap();
+    assert_eq!(stored.row.text, None, "the oversized body is not returned");
+    assert_eq!(stored.row.preview, "");
+    let summaries = fixture.store.reasoning_summaries(run, &[1]).await.unwrap();
+    let summary = &summaries[&1];
+    assert!(!summary.provided);
+    assert_eq!(summary.preview, "");
+}
+
 async fn reasoning_and_metadata_roll_back_with_the_append<F: ContractFixture>() {
     let fixture = F::open().await;
     let run = Id::new();
@@ -1378,6 +1414,15 @@ macro_rules! contract_tests {
                     return;
                 }
                 super::reasoning_rows_normalize_nul_for_postgres_text::<$fixture>().await;
+            }
+
+            #[tokio::test]
+            async fn oversized_reasoning_rows_are_not_returned() {
+                if let Some(reason) = skip_reason() {
+                    eprintln!("skipping PostgreSQL contract: {reason}");
+                    return;
+                }
+                super::oversized_reasoning_rows_are_not_returned::<$fixture>().await;
             }
 
             #[tokio::test]
