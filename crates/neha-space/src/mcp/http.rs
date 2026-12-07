@@ -72,7 +72,11 @@ impl McpClient {
     ///
     /// Returns [`McpError::Protocol`] when the address is empty, invalid, or
     /// does not meet that rule.
-    pub fn new(url: &str, credential: Option<&str>) -> Result<Self, McpError> {
+    pub fn new(
+        url: &str,
+        credential: Option<&str>,
+        security: crate::config::SecurityPolicy,
+    ) -> Result<Self, McpError> {
         let url = reqwest::Url::parse(url.trim())
             .map_err(|_| protocol_error("the MCP server URL is not valid"))?;
         let allowed = match url.scheme() {
@@ -82,7 +86,7 @@ impl McpClient {
         };
         // reqwest connects IP literals without calling the DNS resolver.
         if !allowed
-            || (crate::hosting::is_multi_space()
+            || (!security.allow_private_endpoints
                 && !destination_is_allowed(url.host_str().unwrap_or_default(), false))
             || !url.username().is_empty()
             || url.password().is_some()
@@ -97,7 +101,7 @@ impl McpClient {
             // A redirect could leave the address rule behind; a server answers
             // where it was connected.
             .redirect(reqwest::redirect::Policy::none());
-        if crate::hosting::is_multi_space() {
+        if !security.allow_private_endpoints {
             // A proxy would resolve the destination outside the policy.
             builder = builder.no_proxy().dns_resolver(Arc::new(EgressResolver {
                 allow_loopback: false,

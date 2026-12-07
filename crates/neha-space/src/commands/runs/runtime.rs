@@ -76,6 +76,15 @@ pub(crate) struct RedactingRuntime<'a> {
 }
 
 impl RedactingRuntime<'_> {
+    /// Returns the deployment's sign-in and egress policy.
+    pub(crate) fn security(&self) -> crate::config::SecurityPolicy {
+        self.plane
+            .as_ref()
+            .map(|plane| plane.config.policy.security)
+            .or_else(|| self.deps.map(|deps| deps.config.policy.security))
+            .unwrap_or_default()
+    }
+
     /// Returns whether the owning Space has stopped accepting work.
     fn is_closed(&self) -> bool {
         self.deps.is_some_and(|deps| deps.is_closed())

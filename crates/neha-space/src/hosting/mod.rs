@@ -40,7 +40,7 @@ use tower::ServiceExt as _;
 
 use crate::auth_state::{self, AuthStateBackend};
 use crate::blobs::Blobs;
-use crate::config::Storage;
+use crate::config::{DeploymentPolicy, Storage};
 use crate::home::Home;
 use crate::identity::MAX_DISPLAY_NAME_CHARS;
 use crate::proxy::ProxyConfig;
@@ -67,50 +67,9 @@ fn public_authority(value: &str) -> Option<String> {
     })
 }
 
-/// Whether this process is a multi-Space deployment.
-///
-/// A hosting process never runs a tenant's local subprocess MCP server: only
-/// remote HTTP servers are allowed.
-static MULTI_SPACE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Returns whether this process hosts more than one Space.
-#[must_use]
-pub fn is_multi_space() -> bool {
-    MULTI_SPACE.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-/// Applies the process-wide policy before any Hosting-owned HTTP pool is built.
-fn apply_multi_space_policy(config: &Config) {
-    if config.multi_space {
-        MULTI_SPACE.store(true, std::sync::atomic::Ordering::Relaxed);
-    }
-}
-
-/// Sets the process-wide hosting observation inside an isolated test process.
-#[cfg(feature = "test-support")]
-#[doc(hidden)]
-pub fn set_multi_space_for_test(value: bool) {
-    MULTI_SPACE.store(value, std::sync::atomic::Ordering::Relaxed);
-}
-
 /// The fixed refusal a deployment that cannot host local processes gives.
 pub const STDIO_REFUSAL: &str = "this deployment allows only remote HTTP MCP servers; stdio MCP servers require a Local or \
      non-containerized Standalone Space";
-
-/// Returns whether this Space may install and run local stdio processes.
-///
-/// `containerized` is the Space's Worker-runtime mode. Multi-Space hosting and
-/// containerized Standalone or Cluster Spaces keep no supported local-process
-/// sandbox, so neither may install or launch a stdio MCP server.
-#[must_use]
-pub fn stdio_allowed(containerized: bool) -> bool {
-    stdio_allowed_for(containerized, is_multi_space())
-}
-
-/// The deployment rule without the process-wide hosting observation.
-fn stdio_allowed_for(containerized: bool, multi_space: bool) -> bool {
-    !containerized && !multi_space
-}
 
 /// How long one handoff code lives.
 const HANDOFF_TTL: Duration = Duration::from_secs(120);
@@ -229,6 +188,7 @@ type RestoreLocks = tokio::sync::Mutex<HashMap<Id, std::sync::Weak<tokio::sync::
 
 pub struct Hosting {
     config: Config,
+    policy: DeploymentPolicy,
     storage: Storage,
     role: Role,
     store: HostStore,
@@ -476,7 +436,14 @@ impl Hosting {
     /// Builds hosting state without a listener for backend-boundary tests.
     #[cfg(test)]
     pub(crate) fn for_test(config: Config, store: HostStore) -> Arc<Self> {
-        apply_multi_space_policy(&config);
+        let policy = DeploymentPolicy::resolve(
+            crate::config::DeploymentMode::Local,
+            config.multi_space,
+            Some(&config.domain),
+            config.worker_config.is_some(),
+            None,
+        )
+        .expect("a test deployment policy");
         let proxy = ProxyConfig::from_env(crate::config::DeploymentMode::Local)
             .expect("the local proxy policy");
         let mail_http = reqwest::Client::builder()
@@ -484,8 +451,10 @@ impl Hosting {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .expect("a mail client");
-        let shared_transport = Arc::new(SharedTransport::new().expect("the shared HTTP pools"));
+        let shared_transport =
+            Arc::new(SharedTransport::new(policy.security).expect("the shared HTTP pools"));
         Arc::new(Self {
+            policy,
             storage: config.storage.clone(),
             config,
             role: Role::All,
@@ -532,7 +501,6 @@ impl Hosting {
         listener: TcpListener,
         role: Role,
     ) -> Result<RunningHosting, HostingError> {
-        apply_multi_space_policy(&config);
         let origin = reqwest::Url::parse(config.origin.trim_end_matches('/'))
             .map_err(|error| HostingError::Message(format!("the deployment origin: {error}")))?;
         if !matches!(origin.scheme(), "http" | "https")
@@ -612,6 +580,25 @@ impl Hosting {
         }
         let deployment = crate::config::DeploymentMode::from_env()
             .map_err(|error| HostingError::Message(error.to_string()))?;
+        let max_spaces = match std::env::var("NEHA_MAX_SPACES") {
+            Ok(value) if !value.trim().is_empty() => {
+                let parsed = value.trim().parse::<u32>().map_err(|_| {
+                    HostingError::Message(
+                        "NEHA_MAX_SPACES must be a whole number of Spaces".to_owned(),
+                    )
+                })?;
+                (parsed > 0).then_some(parsed)
+            }
+            _ => None,
+        };
+        let policy = DeploymentPolicy::resolve(
+            deployment,
+            config.multi_space,
+            Some(&config.domain),
+            config.worker_config.is_some(),
+            max_spaces,
+        )
+        .map_err(|error| HostingError::Message(error.to_string()))?;
         let storage = config.storage.clone();
         crate::config::validate_startup_config_with_resources(
             deployment,
@@ -697,22 +684,13 @@ impl Hosting {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|_| HostingError::Message("the email could not be sent".to_owned()))?;
-        let shared_transport = Arc::new(SharedTransport::new().map_err(|error| {
-            HostingError::Message(format!("the shared HTTP pools could not be built: {error}"))
-        })?);
+        let shared_transport =
+            Arc::new(SharedTransport::new(policy.security).map_err(|error| {
+                HostingError::Message(format!("the shared HTTP pools could not be built: {error}"))
+            })?);
         let workers_disabled = crate::workers::workers_disabled_from_env();
-        let max_spaces = match std::env::var("NEHA_MAX_SPACES") {
-            Ok(value) if !value.trim().is_empty() => {
-                let parsed = value.trim().parse::<u32>().map_err(|_| {
-                    HostingError::Message(
-                        "NEHA_MAX_SPACES must be a whole number of Spaces".to_owned(),
-                    )
-                })?;
-                (parsed > 0).then_some(parsed)
-            }
-            _ => None,
-        };
         let hosting = Arc::new(Self {
+            policy,
             storage,
             config,
             role,
@@ -864,7 +842,14 @@ impl Hosting {
         gateway_secret: &str,
         trusted_proxies: &str,
     ) -> Result<RunningHosting, HostingError> {
-        apply_multi_space_policy(&config);
+        let policy = DeploymentPolicy::resolve(
+            crate::config::DeploymentMode::Cluster,
+            config.multi_space,
+            Some(&config.domain),
+            config.worker_config.is_some(),
+            None,
+        )
+        .map_err(|error| HostingError::Message(error.to_string()))?;
         let addr = listener.local_addr()?;
         if role != Role::Host {
             Self::check_deployment_storage(&config.storage).await?;
@@ -888,11 +873,13 @@ impl Hosting {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|_| HostingError::Message("the email could not be sent".to_owned()))?;
-        let shared_transport = Arc::new(SharedTransport::new().map_err(|error| {
-            HostingError::Message(format!("the shared HTTP pools could not be built: {error}"))
-        })?);
+        let shared_transport =
+            Arc::new(SharedTransport::new(policy.security).map_err(|error| {
+                HostingError::Message(format!("the shared HTTP pools could not be built: {error}"))
+            })?);
         let workers_disabled = crate::workers::workers_disabled_from_env();
         let hosting = Arc::new(Self {
+            policy,
             storage: config.storage.clone(),
             config,
             role,

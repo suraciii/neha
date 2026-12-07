@@ -79,6 +79,7 @@ const ANTHROPIC_BASE_URL: &str = "https://api.anthropic.com/v1";
 
 /// Reads the catalog and keeps the last good copy in memory.
 pub struct CatalogStore {
+    security: crate::config::SecurityPolicy,
     cache: CatalogCache,
     config: CatalogConfig,
     /// The Hosting-owned pool, or `None` for an independent standalone store.
@@ -108,14 +109,23 @@ struct CacheMetadata {
 impl CatalogStore {
     /// Opens the local-file catalog cache used by existing callers.
     #[must_use]
-    pub fn open(home: &Home, config: &CatalogConfig) -> Self {
-        Self::with_cache(config, CatalogCache::local(home.root()))
+    pub fn open(
+        home: &Home,
+        config: &CatalogConfig,
+        security: crate::config::SecurityPolicy,
+    ) -> Self {
+        Self::with_cache(config, CatalogCache::local(home.root()), security)
     }
 
     /// Opens the catalog with an explicit cache; nothing is read or fetched yet.
     #[must_use]
-    pub fn with_cache(config: &CatalogConfig, cache: CatalogCache) -> Self {
+    pub fn with_cache(
+        config: &CatalogConfig,
+        cache: CatalogCache,
+        security: crate::config::SecurityPolicy,
+    ) -> Self {
         Self {
+            security,
             cache,
             config: config.clone(),
             http: None,
@@ -132,6 +142,7 @@ impl CatalogStore {
         http: Arc<reqwest::Client>,
     ) -> Self {
         Self {
+            security: crate::config::SecurityPolicy::default(),
             cache,
             config: config.clone(),
             http: Some(http),
@@ -185,9 +196,11 @@ impl CatalogStore {
 
         let client = match &self.http {
             Some(client) => Arc::clone(client),
-            None => Arc::new(build_http_client().map_err(|source| CatalogError::Fetch {
-                url: self.config.url.clone(),
-                source,
+            None => Arc::new(build_http_client(self.security).map_err(|source| {
+                CatalogError::Fetch {
+                    url: self.config.url.clone(),
+                    source,
+                }
             })?),
         };
         let mut request = client.get(&self.config.url);
@@ -442,9 +455,11 @@ impl CatalogStore {
 }
 
 /// Builds the catalog pool with the standalone refresh policy.
-pub(crate) fn build_http_client() -> Result<reqwest::Client, reqwest::Error> {
+pub(crate) fn build_http_client(
+    security: crate::config::SecurityPolicy,
+) -> Result<reqwest::Client, reqwest::Error> {
     let mut builder = reqwest::Client::builder().timeout(FETCH_TIMEOUT);
-    if crate::hosting::is_multi_space() {
+    if !security.allow_private_endpoints {
         builder = builder
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())

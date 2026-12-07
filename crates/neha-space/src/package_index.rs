@@ -455,10 +455,13 @@ pub fn resolve_archive(base: &str, archive: &str) -> Result<Url, String> {
 /// # Errors
 ///
 /// Returns a reason that is shown to an Admin and carries no address.
-pub async fn fetch_index(base: &str) -> Result<IndexDocument, String> {
+pub async fn fetch_index(
+    base: &str,
+    security: crate::config::SecurityPolicy,
+) -> Result<IndexDocument, String> {
     let (_, mut address, path) = base_parts(base)?;
     address.set_path(&format!("{path}/index.json"));
-    let bytes = fetch_bytes(&address, MAX_INDEX_BYTES, "the index").await?;
+    let bytes = fetch_bytes(&address, MAX_INDEX_BYTES, "the index", security).await?;
 
     parse_document(&bytes)
 }
@@ -472,8 +475,12 @@ pub async fn fetch_index(base: &str) -> Result<IndexDocument, String> {
 /// # Errors
 ///
 /// Returns a reason that is shown to an Admin and carries no address.
-pub async fn fetch_index_archive(address: &Url, expected_sha256: &str) -> Result<Vec<u8>, String> {
-    let bytes = fetch_bytes(address, MAX_ARCHIVE_BYTES, "the archive").await?;
+pub async fn fetch_index_archive(
+    address: &Url,
+    expected_sha256: &str,
+    security: crate::config::SecurityPolicy,
+) -> Result<Vec<u8>, String> {
+    let bytes = fetch_bytes(address, MAX_ARCHIVE_BYTES, "the archive", security).await?;
     if hex(&Sha256::digest(&bytes)) != expected_sha256 {
         return Err("the archive does not match the index's digest".to_owned());
     }
@@ -482,9 +489,14 @@ pub async fn fetch_index_archive(address: &Url, expected_sha256: &str) -> Result
 }
 
 /// Fetches one URL with the limits every index request shares.
-async fn fetch_bytes(address: &Url, limit: u64, what: &str) -> Result<Vec<u8>, String> {
+async fn fetch_bytes(
+    address: &Url,
+    limit: u64,
+    what: &str,
+    security: crate::config::SecurityPolicy,
+) -> Result<Vec<u8>, String> {
     // reqwest connects IP literals without calling the DNS resolver.
-    if crate::hosting::is_multi_space()
+    if !security.allow_private_endpoints
         && !destination_is_allowed(address.host_str().unwrap_or_default(), false)
     {
         return Err(format!("{what} names an address the Space will not reach"));
@@ -497,7 +509,7 @@ async fn fetch_bytes(address: &Url, limit: u64, what: &str) -> Result<Vec<u8>, S
         // An index names exact addresses, and a redirect would move the request
         // outside the base the caller checked.
         .redirect(reqwest::redirect::Policy::none());
-    if crate::hosting::is_multi_space() {
+    if !security.allow_private_endpoints {
         // A proxy would resolve the destination outside the policy below.
         builder = builder.no_proxy().dns_resolver(Arc::new(EgressResolver {
             allow_loopback: false,
@@ -606,11 +618,12 @@ impl PackageIndexCache {
         &self,
         base: &str,
         refresh: bool,
+        security: crate::config::SecurityPolicy,
     ) -> Result<(IndexDocument, Option<Timestamp>), String> {
         if !refresh && let Some((document, fetched_at_wall)) = cached_document(&self.inner, base) {
             return Ok((document, Some(fetched_at_wall)));
         }
-        let document = fetch_index(base).await?;
+        let document = fetch_index(base, security).await?;
         let fetched_at_wall = Timestamp::now();
         if let Ok(mut cache) = self.inner.lock() {
             cache.insert(
@@ -731,9 +744,10 @@ pub async fn browse(
     installed: &[InstalledPackage],
     builtin: bool,
     refresh: bool,
+    security: crate::config::SecurityPolicy,
 ) -> PackageBrowseView {
     let answers = join_all(indexes.iter().map(|base| async move {
-        let answer = cache.document(base, refresh).await;
+        let answer = cache.document(base, refresh, security).await;
 
         (base.clone(), answer)
     }))

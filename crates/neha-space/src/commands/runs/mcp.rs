@@ -194,7 +194,9 @@ impl RedactingRuntime<'_> {
                 let Some(url) = server.url.as_deref() else {
                     return ActionResult::failed("the MCP server is not connected");
                 };
-                let Ok(client) = crate::mcp::McpClient::new(url, credential.as_deref()) else {
+                let Ok(client) =
+                    crate::mcp::McpClient::new(url, credential.as_deref(), self.security())
+                else {
                     return ActionResult::failed("the MCP server's address is not usable");
                 };
                 let mut client = client.with_headers(&server.headers);
@@ -243,9 +245,7 @@ impl RedactingRuntime<'_> {
                             self.state,
                             self.local,
                             self.blobs,
-                            self.plane
-                                .as_ref()
-                                .is_some_and(|plane| plane.worker_runtime.is_some()),
+                            self.security().allow_stdio_mcp,
                             secrets,
                             self.bot,
                             self.acting,

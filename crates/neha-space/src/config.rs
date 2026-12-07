@@ -45,6 +45,8 @@ pub struct Config {
 /// read a setting.
 #[derive(Clone, Debug, Default)]
 pub struct SpaceConfig {
+    /// The deployment policy this Space runs under.
+    pub policy: DeploymentPolicy,
     /// What the Space does with the scripts a skill carries.
     pub skills: SkillsConfig,
     /// Where the Space may install a package from, and which package indexes
@@ -89,6 +91,144 @@ impl DeploymentMode {
     #[must_use]
     pub fn is_cluster(self) -> bool {
         self == Self::Cluster
+    }
+}
+
+/// The address one deployment gives its only Space when it hosts one.
+pub const DEFAULT_SPACE_ADDRESS: &str = "default";
+
+/// What a deployment's client surface offers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UxMode {
+    /// One Space: the deployment hides its directory and enters that Space.
+    #[default]
+    Single,
+    /// Many Spaces: the deployment lists them, reports quotas, and runs the
+    /// Operator view.
+    Multi,
+}
+
+/// How one origin's requests reach the Control Plane and the Spaces.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AddressMode {
+    /// One origin serves `/api/host/*` and the default Space, so a browser
+    /// shares one Host Session cookie with both.
+    SingleOrigin {
+        /// The address of the one Space this deployment hosts.
+        default_address: String,
+    },
+    /// The root domain serves the Control Plane and each Space answers on its
+    /// own `<address>.<domain>` subdomain.
+    Subdomain {
+        /// The public root domain, such as `neha.example.com`.
+        domain: String,
+    },
+}
+
+impl Default for AddressMode {
+    fn default() -> Self {
+        Self::SingleOrigin {
+            default_address: DEFAULT_SPACE_ADDRESS.to_owned(),
+        }
+    }
+}
+
+/// The sign-in and egress rules one deployment enforces.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SecurityPolicy {
+    /// Whether an Account signs in with an email address. Local deployments
+    /// sign in with a username instead.
+    pub require_email: bool,
+    /// Whether this deployment may install and launch a local stdio MCP
+    /// server. A containerized or multi-Space deployment keeps no supported
+    /// local-process sandbox, so neither may.
+    pub allow_stdio_mcp: bool,
+    /// Whether a Provider, MCP server, or package index may name a private or
+    /// loopback address. A multi-Space deployment reaches public addresses
+    /// only and follows no redirect.
+    pub allow_private_endpoints: bool,
+    /// Whether `NEHA_MASTER_KEY` may supply the master key. A deployment that
+    /// hosts more than one Space refuses a process-wide key that would unlock
+    /// every Space.
+    pub allow_process_master_key: bool,
+}
+
+impl Default for SecurityPolicy {
+    fn default() -> Self {
+        Self {
+            require_email: false,
+            allow_stdio_mcp: true,
+            allow_private_endpoints: true,
+            allow_process_master_key: true,
+        }
+    }
+}
+
+/// The resolved policy one deployment runs under.
+///
+/// The policy is one value rather than a process-wide observation, so a test
+/// or a second Space in the same process cannot change another's rules.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DeploymentPolicy {
+    /// What a client of this deployment sees.
+    pub ux_mode: UxMode,
+    /// How this deployment splits requests between its planes.
+    pub address_mode: AddressMode,
+    /// The sign-in and egress rules this deployment enforces.
+    pub security: SecurityPolicy,
+    /// The most Spaces this deployment hosts, or none for the default.
+    pub max_spaces: Option<u32>,
+}
+
+impl DeploymentPolicy {
+    /// Resolves the policy a deployment runs under before it opens a listener.
+    ///
+    /// `multi_space` is the Operator's request to host many Spaces, `domain`
+    /// is the public host that request needs, and `containerized` is whether
+    /// the Space runs on a Worker backend instead of a local sandbox.
+    pub fn resolve(
+        deployment: DeploymentMode,
+        multi_space: bool,
+        domain: Option<&str>,
+        containerized: bool,
+        max_spaces: Option<u32>,
+    ) -> Result<Self, ConfigError> {
+        if multi_space {
+            let domain = domain
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| {
+                    ConfigError::Invalid(
+                        "a multi-Space deployment needs a public domain".to_owned(),
+                    )
+                })?;
+            return Ok(Self {
+                ux_mode: UxMode::Multi,
+                address_mode: AddressMode::Subdomain {
+                    domain: domain.to_owned(),
+                },
+                security: SecurityPolicy {
+                    require_email: true,
+                    allow_stdio_mcp: false,
+                    allow_private_endpoints: false,
+                    allow_process_master_key: false,
+                },
+                max_spaces,
+            });
+        }
+        Ok(Self {
+            ux_mode: UxMode::Single,
+            address_mode: AddressMode::SingleOrigin {
+                default_address: DEFAULT_SPACE_ADDRESS.to_owned(),
+            },
+            security: SecurityPolicy {
+                require_email: deployment != DeploymentMode::Local,
+                allow_stdio_mcp: !containerized,
+                allow_private_endpoints: true,
+                allow_process_master_key: true,
+            },
+            max_spaces: Some(1),
+        })
     }
 }
 
@@ -437,8 +577,9 @@ impl Config {
 
     /// Returns the values the running Space keeps after startup.
     #[must_use]
-    pub fn runtime(&self) -> SpaceConfig {
+    pub fn runtime(&self, policy: DeploymentPolicy) -> SpaceConfig {
         SpaceConfig {
+            policy,
             skills: self.skills,
             plugins: self.plugins.clone(),
             limits: self.limits,

@@ -2,27 +2,29 @@
 
 ## Authority
 
-Owned by client. Every client reaches a Space through the command surface that [Space](../space/design.md#the-command-surface) owns. Identity owns the session token, and messaging owns the record a Chat shows.
+Owned by client. Every client reaches a Space through the command surface that [Space](../space/design.md#the-command-surface) owns. Identity owns the Host Session, and messaging owns the Record a Chat shows.
 
 The **browser client** is the Space-served client a User reaches over HTTP and one WebSocket. It joins a Space, signs in, and carries Chats, Groups, and Boards.
 
 ## Laws
 
 1. The Space serves the browser client from its own origin.
-2. The browser client keeps its session token only in the Space's HttpOnly cookie.
+2. The browser client keeps every Session token only in an HttpOnly cookie.
 3. The browser client never puts the token in JavaScript state, local storage, or a URL.
 4. The browser client shows only the Chats, Groups, and Bots the signed-in User can read.
-5. A browser client reaches one Space.
+5. A browser client reaches one Space at a time; a multi-Space Deployment also serves its Control Plane and Your Spaces at the root origin.
 
 ## Joining
 
-A fresh Space prints one invitation link. The link carries the secret in its fragment, so the page request never sends it to the Space. The client sends the secret only in the join request.
+A single-Space Deployment opens one-step setup on first use. Setup creates the first Account and the default Space together, then opens Provider setup and Chat.
 
-The invitation page asks for a display name and a password. It joins the first User as the Space Owner and an invited User as a Member, and a used invitation is not usable again.
+A Space invitation carries its secret in its fragment, so the page request never sends it to the server. The client sends the secret only in the join request, and a used invitation is not usable again.
 
-When the Space already has an account, the client asks for the display name and password of an existing account, and offers the other sign-in ways the Space offers there. A successful sign-in sets the session cookie and opens the client.
+The invitation page asks a new Local User for a username and password. It asks a new Hosted User for email, a display name, and a password, with email verification when delivery is configured.
 
-A client without a valid session shows the sign-in page. A client with a valid session opens the Chats view. An invitation page is the one exception: it opens whether or not the client is signed in, because it joins a new User rather than the signed-in one.
+An existing Account signs in with its identifier and password or another offered method. A successful sign-in sets the Host Session cookie and opens the client.
+
+A client without a valid Host Session shows sign-in. A client with one opens the Chats view. An invitation page opens whether or not the client is signed in, so an existing Account can accept it.
 
 On a viewport 900 CSS pixels or narrower, the sign-in page is the reference's centred composition: the mark and one tagline over the white ground, then the form's one ink action.
 
@@ -30,68 +32,58 @@ Bot pictures float above the mark and below the form as decoration hidden from a
 
 ## The deployment entry
 
-A multi-Space deployment serves its root domain as the Your Spaces page. The Account signs in there, sees the Spaces it belongs to, and makes, renames, or opens one.
+The Space entry point serves the browser client. In a SingleOrigin Deployment, the same origin and entry point also serve the Control Plane's setup, sign-in, invitation, device approval, and Account pages.
 
-Every signed-in Account sees **Join a Space** on Your Spaces, whatever its Space quota and however many Spaces it belongs to. The field takes a Space invitation link (`/space-invite#<token>`) or an Account invitation link (`/invite#<token>`) from this deployment, and accepts the relative path alone.
+A multi-Space Deployment serves its root page at the root domain for sign-in, Your Spaces, Account security, and Operator controls. It uses the same authentication and Account security components as the Space entry point.
 
-An accepted link opens that invitation page in place, without loading the page again. Any other address shows one line that says where an invitation comes from and does not leave the page.
+Every signed-in Account sees **Join a Space** on Your Spaces, whatever its Space quota and however many Spaces it belongs to. The field takes a Space invitation link (`/space-invite#<token>`) or Account invitation link (`/invite#<token>`) from that Deployment and accepts the relative path alone.
 
-**Make a Space** appears only while the Account's Space quota has room. An Account with no quota reads one quiet line instead of a form that would be refused, and so does an Account that has used its whole quota; both point to **Join a Space** or to deleting a Space.
+An accepted link opens its invitation page in place. Any other address shows one line that says where an invitation comes from and does not leave the page.
 
-Each Space opens at its own address, so the browser treats it as its own origin. The deployment page keeps its own host-only session cookie and registers no Service Worker.
+**Make a Space** appears only while the Account's Space quota has room. An Account with no quota reads one quiet line instead of a form that would be refused, and so does an Account that has used its whole quota; both point to **Join a Space** or deleting a Space.
 
-Opening a Space hands the browser a one-time code at that address; the Space exchanges it for its own host-only cookie and opens the Space.
+Your Spaces lists only opening, renaming, deleting, and leaving Spaces. Members and Invitations live in each Space's Settings for every Deployment.
 
-Inside a Space on a browser, an installed window, or the Android app, the roster's Space chip names the Space from the display name its deployment directory gives it. Until that name arrives, or when the directory cannot answer, it names the Space by its host.
+Each multi-Space Deployment Space opens at `<address>.<domain>`, so the browser treats it as its own origin. Opening it hands the browser a one-time code at that address; `/__auth` exchanges the code for a Space credential and opens the Space.
 
-The chip opens a quiet menu with the Space's name, host, and the User's role, then **Your Spaces**, **Join a Space**, and **Space settings**. A pasted link is read by the same rule Your Spaces uses. The page reads its own Space's name and deployment root through `space_settings` and no other Space's name or list.
+A SingleOrigin Deployment shares one Host Session cookie between `/api/host/*` and the default Space. Its browser makes no `/__auth` handoff and shows no Your Spaces page.
 
-The window title names the Space: `{name} — Neha`, and `({n}) {name} — Neha` while n Bots in the Space wait on the User. A Local Space keeps its host as the name.
+Inside a Space on a browser, installed window, or Android app, the roster's Space chip names the Space from the deployment directory. Until that name arrives, or when the directory cannot answer, it names the Space by its host.
 
-A Space with no session sends its page to the deployment root's `/login`, naming that Space. After sign-in the root page returns the browser to the same Space without asking the User to choose it again. A failed return shows an error and stops rather than retrying indefinitely.
+In a multi-Space Deployment, the chip opens **Your Spaces**, **Join a Space**, and **Space settings**. A pasted link follows the same rule as Your Spaces, and the page reads no other Space's name or list.
 
-An Operator sees an Operator panel on the deployment page. It makes Account invitations with a Space quota, shows each invitation's state, and revokes a pending one. An Account opens `/invite#<token>` to create a new Account with that quota or to accept it as the signed-in Account.
+The window title names the Space: `{name} — Neha`, and `({n}) {name} — Neha` while n Bots wait on the User. A Local Space keeps its host as the name.
 
-When the deployment sends email, the invitation page asks for a six-digit code before creating the Account. A signed-in Account whose email is unverified sees a prompt to verify it before using password reset.
+A Subdomain Space with no Session sends its page to the root `/login`, naming that Space. After sign-in, the root returns the browser to that Space without another choice. A failed return shows an error and stops.
 
-A password-reset page sends a code to the email and sets a new password with it. A deployment without email delivery says so instead of pretending to send a message.
+An Operator sees an Operator panel on the multi-Space Deployment page. It makes Account invitations with a Space quota, shows their state, and revokes a pending one. An Account opens `/invite#<token>` to create an Account with that quota or accept it as the signed-in Account.
+
+When the Deployment sends email, the invitation page asks for a six-digit code before creating the Account. A signed-in Account whose email is unverified sees a prompt to verify it before password reset.
+
+A password-reset page sends a code to the email and sets a new password with it. A Deployment without email delivery says so instead of pretending to send a message.
 
 The invitation page shows the quota change before accepting and says when no change is needed.
 
-A Member sees **Leave Space** on a joined Space. A confirmation says access ends at once, personal Bots, work, credentials, and Computers are cleaned up, shared Pages move to the Space Owner without changing their audience, and a new invitation is needed to return. Leaving removes the Space from Your Spaces.
+A Member sees **Leave Space** on a joined Space. A confirmation says access ends at once, personal Space resources are cleaned up, shared Pages move to the Space Owner without changing their audience, and a new invitation is needed to return.
 
 A `503 cleanup_pending` answer still means the leave succeeded: the client shows “你已离开，清理将在后台完成” and does not restore the row.
 
-A Space Owner sees **Members** for an owned Space: the active roster with each email, display name, and role. The Owner MAY remove a non-Owner Member after a confirmation that says access ends at once, personal Space resources are cleaned up, and their Account and other Spaces are unchanged.
+A Space Owner MAY remove a non-Owner Member from Settings → Members after a confirmation that says access ends at once, personal Space resources are cleaned up, and their Account and other Spaces are unchanged. An Admin MAY remove a Member. Unfinished cleanup still succeeds with a background-cleanup notice.
 
-The person needs a new invitation to return.
-
-A removal with unfinished cleanup still succeeds with a background-cleanup notice.
-
-A Space Owner can delete a Space after typing its name. The page says that service stops at once, the quota is released, data stays seven days, and an Operator MAY restore it or release its sealed address.
+In a multi-Space Deployment, a Space Owner can delete a Space from Your Spaces after typing its name. The page says service stops at once, the quota is released, data stays seven days, and an Operator MAY restore it or release its sealed address.
 
 The `/admin` Spaces view lists active, paused, and deleted Spaces with their deletion time. A deleted Space offers Restore after a confirmation that says old Sessions, invitations, handoffs, Local Computer pairings, and Worker tokens end.
 
-A Space Owner sees **Invite** on a Space and can make a one-time `/space-invite#<token>` link. **Invitations** lists each invitation's identifier, creator, creation and expiry times, and `pending`, `used`, `expired`, or `revoked` state; it never shows a token.
-
-The Owner MAY revoke a pending invitation after a confirmation, and the link stops working immediately. An existing Account signs in; a new person MAY create an Account from the same page, with an email code when delivery is configured.
-
-Both confirm the Space and Member role, and join. A person who already belongs joins without using the link.
-
-An Operator opens `/admin` for Invitations, Accounts, and Spaces. The Accounts and Spaces views show metadata only and MAY freeze or resume an Account or a Space after a confirmation. An Operator's own row and another Operator's row offer no freeze action.
+An Operator opens `/admin` for Invitations, Accounts, and Spaces. The Accounts and Spaces views show metadata only and MAY freeze or resume an Account or Space after confirmation. An Operator's own row and another Operator's row offer no freeze action.
 
 ## The desktop entry
 
 The desktop shell uses the same browser client and the same Space sign-in. It
 adds the choice of Space.
 
-On first launch the desktop app opens **Your Spaces**, and the Space chip opens
-**Spaces**. Both show the Spaces saved on this computer, and each row shows the
-Space's label and host. A row also states how many of its Bots wait on the User,
-or that the Space is offline.
+On first launch the desktop app opens the Local Deployment's setup or sign-in page. The Space chip opens **Spaces**, which shows the Spaces saved on this computer, each row's label and host, and how many of its Bots wait on the User or that the Space is offline.
 
-When both kinds are present, the list separates **On this computer** from
-**Hosted Spaces**; a list with only one kind shows no heading.
+When both kinds are present, the list separates **On this computer** from **Hosted Spaces**; a list with only one kind shows no heading.
 
 Opening the list asks each deployment root this app recorded for the active
 Spaces it can open, and adds the missing ones under **Hosted Spaces**.
@@ -107,21 +99,19 @@ again with **Add a Space**.
 A root that cannot be reached or has no session leaves the saved list unchanged.
 Rows keep the order the User first added them; a newly synced Space appends.
 
-The desktop shell opens a deployment root in its own view. That view shares the
-root Session for its deployment and creates no saved Space entry. One root
-sign-in covers every Space from that deployment.
+In a multi-Space Deployment, the desktop shell opens the root in its own view. That view shares the root Host Session and creates no saved Space entry. One root sign-in covers every Space from that Deployment; a SingleOrigin Deployment needs no root view.
 
 Returning from the root to a Space refreshes the Account catalog and both Space
 lists. The root visit does not replace the last Space.
 
 | Item | Where it appears | What it does |
 | --- | --- | --- |
-| A Space's row | **Your Spaces** and **Spaces** | Opens that Space; **Spaces** marks the Space on screen |
+| A Space's row | **Your Spaces** and **Spaces** in a multi-Space Deployment | Opens that Space; **Spaces** marks the Space on screen |
 | **Sync deployments** | **Spaces** | Asks every saved deployment root again and reports whether the Space list changed |
 | **Rename** | **Spaces** | Sets the label this computer uses for that Space |
-| **Remove** | **Spaces** | Asks first; the confirmation says **Remove from this app**, that it signs this computer out when the Space answers, and that it does not leave or delete the Space |
-| **Add a Space** | **Your Spaces** and **Spaces** | Takes an `https://` address or an invitation page that Space serves, and opens that Space's sign-in page or invitation page. An invitation on a deployment root belongs in **Your Spaces**, which follows its handoff in the root view |
-| **This computer** | **Your Spaces** and **Spaces**, while this computer has no Local Space | Starts a Local Space on this computer and opens its invitation or sign-in page |
+| **Remove** | **Spaces** | Asks first; the confirmation says **Remove from this app**, that it clears this computer's saved credential and Space cookies, and that it does not leave or delete the Space |
+| **Add a Space** | **Your Spaces** and **Spaces** in a multi-Space Deployment | Takes an `https://` address or invitation page and opens its sign-in or invitation page. A root invitation opens in **Your Spaces** and follows its handoff in the root view |
+| **This computer** | **Spaces**, while this computer has no Local Space | Starts a Local Deployment and opens setup or sign-in |
 
 A loopback `http://` address is accepted for development.
 
@@ -142,18 +132,11 @@ to this computer and never changes the Space's record.
 The Local Space's label is fixed at **This computer**. Its row offers neither
 Rename nor Remove.
 
-Removing asks the Space to end this computer's Space session, then forgets the
-entry and clears the Space cookies it can see. It keeps the deployment root
-session that the other saved Spaces share, and it never leaves or deletes the
-Space. The Space stays hidden from the
-Account catalog until the User adds it again.
+Removing forgets the saved Space entry and clears the Space cookies it can see. In a multi-Space Deployment it keeps the root Host Session that other saved Spaces share, and it never leaves or deletes the Space.
 
 Remove is not Leave Space and not Delete Space.
 
-The desktop shell permits only the Space's own pages, the canonical loopback
-hostname of a Local Space, and the same deployment's `/login?space=…` page. A
-root view permits only its own origin and a same-deployment
-`/__auth?code=…` handoff.
+The desktop shell permits only the Space's own pages, the canonical loopback hostname of a Local Space, and a Subdomain Deployment's `/login?space=…` page. A root view permits only its own origin and a same-deployment `/__auth?code=…` handoff.
 
 The window title names the Space's label: `{label} — Neha`. While n Bots in the
 Space wait on the User, the title is `({n}) {label} — Neha`. A Hosted Space in a
@@ -209,10 +192,7 @@ active Space and offers Switch, Remove, and Add another.
 Back closes an open Add another form or Remove confirmation before it leaves
 the app.
 
-A Space switched to keeps the WebView's cookie session. Remove signs this device
-out with a best-effort `POST /api/logout/space`, clears the Space cookies it can
-see, and forgets the local entry even when sign-out fails or cannot be
-confirmed.
+A switched Space keeps the WebView's cookie Session. Remove forgets the local entry and clears the Space cookies it can see; it does not end the shared Host Session or leave or delete the Space.
 
 Remove does not promise to clear cookies on other paths, such as an MCP sign-in
 nonce, and it never leaves or deletes the Space.
@@ -341,6 +321,8 @@ The Space decides whether the lease suppresses a push. [Notification](../messagi
 A new build of the client takes effect the next time the client opens. A page still on an older build than the one the Space serves says so and offers a reload; it never reloads on its own.
 
 ## First run
+
+A single-Space Deployment's setup creates the first Account and default Space in one step and opens first run. A multi-Space Deployment's Operator creates a Space from Your Spaces before its Owner opens first run.
 
 A new Space has no Provider and no default Model. The main area then shows Provider setup. Setup is the Provider step alone: it never asks the User to name the first Bot.
 
@@ -779,9 +761,7 @@ Technical details collapse source address, commit, digest, supported Neha versio
 
 The account menu opens the Space's settings in a dialog over the client. Each section states who reads it and who changes it.
 
-The dialog groups its sections under Personal and Space. Personal appears first.
-
-The table distinguishes Local and Standalone Settings from Hosted Settings on a Delegated Space.
+The dialog groups its sections under Personal and Space. Personal appears first. Every Space uses the same sections.
 
 | Group | Section | What it holds | Who changes it |
 | --- | --- | --- | --- |
@@ -789,14 +769,14 @@ The table distinguishes Local and Standalone Settings from Hosted Settings on a 
 | Personal | [Notifications](#notifications) | The whole-Space mute and this device's push setting | The signed-in User |
 | Personal | [Vault](#vault) | The signed-in User's Vault entries | The entry's owner |
 | Personal | [Personal Computers](#personal-computers) | The Computers the User added or created | Each Computer's owner |
-| Personal | [Account](#account) | Identity, sign-out, and Your Spaces guidance on a Delegated Space; Local and Standalone Spaces also hold Passkeys, password, Sessions, and terminal sign-in | The signed-in User |
+| Personal | [Account](#account) | Identity and Account security, inline in SingleOrigin and linked to the root Account page in Subdomain | The signed-in User |
 | Space | [General](#general) | First Bot and the Standing Work pause | The Space Owner or an Admin |
 | Space | [Models](#models) | Providers, the default Model, thinking levels, and the Catalog | An Admin |
 | Space | [Space Computers](#space-computers) | Desktop quotas and managed Computers | The Space Owner or an Admin |
-| Space | [Members](#members) | Users and roles | The Space Owner on a Local, Standalone, or Delegated Space |
-| Space | [Invitations](#invitations) | Pending invitations on a Local or Standalone Space | The Space Owner or an Admin on a Local or Standalone Space |
+| Space | [Members](#members) | Users, roles, removal, and Operator Authenticator reset | The Space Owner; an Admin removes only a Member |
+| Space | [Invitations](#invitations) | Pending invitations in every Space | The Space Owner or an Admin |
 
-Every User reads Preferences, Notifications, Vault, Account, General, Models, and Members. Only the Space Owner and Admins read Space Computers and, on a Local or Standalone Space, Invitations. A Delegated Space has no Invitations section.
+Every User reads Preferences, Notifications, Vault, Account, General, Models, and Members. Only the Space Owner and Admins read Space Computers and Invitations.
 
 On a wide viewport the list marks the selected section and shows that section on the right. It shows the section the User chose last while the page lives, and Personal → Preferences when the page has none. The narrow sheet opens on its list.
 
@@ -885,24 +865,15 @@ An entry's name never changes, and the section offers no way to rename one. With
 
 ### Account
 
-The Account section shows the signed-in Account's display name and current role.
+The Account section shows the signed-in Account's display name and current role. Every Deployment uses the same Account security component for passkeys, Authenticator, Sessions, password changes, and device-code approval.
 
-On a Delegated Space, it also points to Your Spaces for Account management. The
-guidance opens the deployment root in a browser or the desktop app's root view.
+In a SingleOrigin Deployment, that component appears inline in Settings → Account. In a Subdomain Deployment, it appears on the root `/account` page, and Settings → Account shows the Account and a link to that page.
 
-When `your_spaces_url` is unavailable, the browser says so and offers no link.
-The desktop app still tries its own validated root and reports a failed open.
+A Space subdomain renders no passkey, Authenticator, Session, password, or device-approval form. The link opens the authentication origin reported by `/api/host/config`, and an unavailable root offers no navigation.
 
-The Delegated Account section offers Sign out this client and Sign out
-everywhere. The first ends the current root Session; the second ends every root
-Session of the Account. Both end the Space credentials derived from those
-Sessions.
+The Account section offers Sign out this client and Sign out everywhere. The first ends the current Host Session; the second ends every Host Session of the Account. Both end all derived Space credentials and return the User to sign-in.
 
-Sign out everywhere follows the inline confirmation pattern. Both actions
-return the User to sign-in.
-
-A Delegated Space shows no Passkey, Authenticator, Sessions list, terminal
-approval, or password form.
+Sign out everywhere follows the inline confirmation pattern.
 
 Terminal sign-in has its own page at `/device`, one centred column without the
 workspace shell. Arrived at by the link the terminal prints, its heading names
@@ -933,15 +904,11 @@ code field, **Continue**, a one-line caution about untrusted codes, and a
 collapsed command for getting a code. The page keeps `/device?code=` in the
 address bar until a decision, then replaces it with `/device`.
 
-The Account section's quiet action opens that page in place: the dialog closes,
-no reload happens, and leaving the page returns to the workspace.
+In a SingleOrigin Deployment, the Account section's quiet action opens that page in place: the dialog closes, no reload happens, and leaving returns to the workspace. In a Subdomain Deployment, it opens the root `/device` page.
 
-A signed-out browser shows the sign-in form with one line naming the pending code
-and returns to the approval page after sign-in. The Account section keeps the
-CommandSnippet and a quiet action that opens `/device`; it holds no code field
-and no approval control.
+A signed-out browser shows sign-in with one line naming the pending code and returns to approval after sign-in. The Account section keeps the CommandSnippet and a quiet action that opens `/device`; it holds no code field or approval control.
 
-A Local or Standalone Space shows the clients signed in as the User. Each Session shows its kind, the name it gave, when it signed in, when it last acted, and marks the current client. The list records no address.
+The Account security component lists the clients signed in as the User. Each Session shows its kind, name, sign-in time, last activity, and current-client marker. The list records no address, and revoking one closes its open Space sockets at once.
 
 The Sessions list distinguishes loading, a successful response with an empty list, and a failed read. Loading and the ready-empty state each replace the rows with their own message. A failed read offers Retry and keeps the Account section open.
 
@@ -961,7 +928,7 @@ A failed copy leaves the secret available for manual selection.
 
 The User signs one Session out there, or signs out everywhere after an inline confirmation. Signing out everywhere ends every Session, including the current client, and returns the User to sign-in. A client whose Session is removed stops at once and shows the sign-in screen, including a Session removed from another client.
 
-The User changes their password there with the current password and a new one they type twice. The Space ends the account's other Sessions, and the panel says so while the current client stays signed in.
+The User changes their password there with the current password and a new one typed twice. The Control Plane ends the Account's other Sessions, and the panel says so while the current client stays signed in.
 
 ### General
 
@@ -971,7 +938,7 @@ The Space Owner or an Admin sets First Bot there, which decides whether a User r
 
 The Space Owner or an Admin also pauses or resumes all Standing Work there. Every User reads whether Standing Work is running or paused, and only those roles change it. [Runaway controls](../space/product.md#runaway-controls) owns the effect on Firings.
 
-These controls remain writable by the Space Owner or an Admin on a Delegated Space.
+These controls remain writable by the Space Owner or an Admin in every Deployment.
 
 ### Models
 
@@ -1033,17 +1000,17 @@ Each Provider shows its own empty state when it offers no Models.
 
 The Members section lists the Space's Users and each User's role for every signed-in User. [Identity](../identity/product.md#roles) covers the roles.
 
-On any Space, the Space Owner changes a User's role there, and transfers the Space at the foot of the section. A User who is neither the Space Owner nor an Admin reads the list and changes nothing.
+On every Space, the Space Owner changes a User's role there and transfers the Space at the foot of the section. A User who is neither the Space Owner nor an Admin reads the list and changes nothing.
 
-A Delegated Space shows the same role and transfer controls, but no Authenticator state or reset control because the deployment owns credentials.
+The section shows Authenticator state in every Deployment. Only an Operator sees the control to reset another User's Authenticator, and the control never targets the Operator's own Account.
 
 ### Invitations
 
-The Invitations section belongs to a Local or Standalone Space. It lists each pending invitation and when it expires. The Space Owner and Admins create an invitation there and revoke a pending one.
+The Invitations section belongs to every Space. It lists each pending invitation and its expiry, and the Space Owner and Admins create an invitation there and revoke a pending one.
 
 The invitation link and its QR code appear only in the answer that creates them; a client hides that one-time panel as soon as that invitation leaves the pending list. Another Admin's create or revoke reaches an open Invitations section as a secret-free event, so no client keeps copying a link the Space no longer offers.
 
-A User who is neither the Space Owner nor an Admin sees no Invitations section. A Delegated Space has no Invitations section or route, including for the Space Owner and Admins. The deployment root's Your Spaces page owns invitation entry points.
+A User who is neither the Space Owner nor an Admin sees no Invitations section. Your Spaces holds no Space invitation controls.
 
 ## Personal Computers
 

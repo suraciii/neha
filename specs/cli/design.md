@@ -1,24 +1,44 @@
 # CLI
 
-[product.md](product.md) states what the CLI does for a user or an agent. This page states how the CLI reaches a Space and what it alone holds.
+[product.md](product.md) states what the CLI does for a User or an agent. This page states how the CLI reaches a Deployment and what it alone holds.
 
 ## Authority
 
-Owned by cli. The CLI is a client of the Command surface that [Space](../space/design.md#the-command-surface) owns, and no topic depends on the CLI for what it does.
+Owned by cli. The CLI is a client of the Control Plane and the Command surface that [Space](../space/design.md#the-command-surface) owns, and no topic depends on the CLI for what it does.
+
+## Credentials
+
+The CLI keeps one `HostCredential` per Deployment: its root URL, Host Session token, and Account. It keeps saved Space entries for that Deployment and one selected Space.
+
+A saved Space entry holds the Space's address and credential. In `SingleOrigin`, it reuses the Host Session token; in `Subdomain`, `/__auth` exchanges the Host Session for a Space credential tied to that Session.
+
+The CLI keeps no separate standalone-Space credential model. A Host Session authenticates Account operations at `/api/host/*` and admits every Space whose Membership is active.
+
+`neha space use` changes only the selected Space. A command-scoped `--target` or `NEHA_TARGET` overrides that selection without changing saved state.
+
+The CLI never prints or accepts a Host Session token as a command argument. It stores tokens only in its owner-only credential store and sends native-client tokens in the Authorization header.
+
+## Account and Space surfaces
+
+Account, passkey, Authenticator, Session, password, device-code, and Operator operations use the Control Plane's HTTP surface. Space work uses the selected Space's Command surface.
+
+Space Members and invitation operations use `/api/space/*`, which the Space delegates to the Control Plane. Role changes and ownership transfers remain `user_set_role` and `user_transfer` on the Command surface and write Record Events.
+
+The CLI never forwards an identity command to the Command surface. [Space design](../space/design.md#versions) owns the protocol version gate and lists the identity commands the surface omits.
 
 ## Management
 
-Management is what a signed-in User changes on the Space: its Providers and Models, the Vault, a Bot and its memory, the access and Workspace of that Bot's Computer, the rules, and its Users' roles and invitations. An authenticated browser session and the CLI reach the same management commands.
+Management is what a signed-in User changes on a Space: its Providers and Models, the Vault, a Bot and its memory, the access and Workspace of that Bot's Computer, the rules, and its Users' roles and invitations. An authenticated browser session and the CLI reach the same Space management operations.
 
-The browser's Bot details panel, Settings dialog, and Computers section issue the same commands the CLI issues for a Bot, its memory, a Model, and a Computer. The Settings dialog's Members and Invitations sections issue the invitation, role, and transfer commands. Turning full access on means the same consent in both.
+The browser's Bot details panel, Settings dialog, and Computers section issue the same commands the CLI issues for a Bot, its memory, a Model, and a Computer. The Settings dialog's Members and Invitations sections use the same Space routes as the CLI. Turning full access on means the same consent in both.
 
 Settings' Vault section and the CLI both change one entry's label, hint, and Bots and replace its value. The browser issues the `vault_update` and `vault_replace` commands that `neha vault edit` and `neha vault replace` send; a value comes from `NEHA_VAULT_VALUE` or a prompt that hides it, never from an argument, and no command prints it.
 
 ## A Bot's shell
 
-A run's shell gets `NEHA_BOT_TOKEN`, `NEHA_SPACE_URL`, and `NEHA_CHAT`. The token is bound to that run's Bot and Chat. It lives only in the Space's memory and expires; a restart drops it and a later run issues a new one.
+A Run's shell gets `NEHA_BOT_TOKEN`, `NEHA_SPACE_URL`, and `NEHA_CHAT`. The token is bound to that Run's Bot and Chat. It lives only in the Space's memory and expires; a restart drops it and a later Run issues a new one.
 
-With the run token, `neha file get <id>` and `neha chat send --file <path>` move a File's bytes. No other command is open to it.
+With the Run token, `neha file get <id>` and `neha chat send --file <path>` move a File's bytes. No other command is open to it.
 
 ## Pairing a Local Computer
 

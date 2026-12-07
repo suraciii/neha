@@ -13,7 +13,7 @@ A subdomain is one class of problem: the same actor wanting the same outcome, fa
 | Messaging | Core | Getting words, Files, and Cards to the other side, and seeing what happened while away | Messaging: Chat, Group, Message (File, Card), Notification |
 | Board | Core | Several Bots taking work in parallel, claiming it, and handing it off in the open | Board: Task (state, active run, dependencies), Handoff; Board owns scheduling and tag filters |
 | Space | Supporting | The product is the User's, runs where they choose, and keeps its Record | Space / Record: Space, Record (Event), File bytes; a Projection is a read model |
-| Identity | Supporting | Who belongs to a Space, and which role they hold | Identity: Account (Authenticator), Invitation, Session, Local ticket, Pairing code |
+| Identity | Supporting | Who may enter a Deployment and what they may do in each Space | Identity: Account (Authenticator), Invitation, Session, Membership, Local ticket, Pairing code |
 | Library | Supporting | Reading again what a Bot made | Library: Page (versions); the Library view lists Pages and delivered Files |
 | Vault | Supporting | Letting a Bot use a credential without seeing it | Vault: Vault entry; MCP server credentials are held the same way |
 | Plugin | Supporting | Adding MCP tools and Skills to Bots, and distributing the Packages that provide them | Plugin: Package, Package index, the Space's Skills, MCP server |
@@ -62,36 +62,48 @@ A word that names many things is qualified: a token, a credential, a session, a 
 A human actor who owns Bots and Computers and grants authority. An OS account is never a User.
 _Avoid_: person, principal
 
+**Deployment**:
+One Control Plane and one or more Spaces, run either locally on a User's machine or hosted on a server. A single-Space Deployment is the one-Space case of the same model, and its Space has address `default`.
+_Avoid_: installation, instance, site
+
+**Control Plane**:
+The authority that owns a Deployment's Accounts, credentials, Sessions, invitations, and Space directory. Each Space owns its business data and delegates identity and Membership changes to the Control Plane.
+_Avoid_: host server, identity service, deployment root
+
 **Account**:
-A User's sign-in identity. On a Local Space or a single-Space deployment it belongs to that Space; on a multi-Space deployment one Account signs in to every Space the User belongs to.
+A User's sign-in identity in a Deployment's Control Plane. One Account signs in to every Space the User belongs to, and Hosted Deployments identify it by email while Local Deployments identify it by username.
 _Avoid_: login, profile, credential
 
+**Username**:
+The case-insensitive sign-in identifier of a Local Account. Its ASCII letters are folded for uniqueness, and it supplies the Account's initial display name by default.
+_Avoid_: login, nickname, handle
+
 **Membership**:
-One Account's place in one Space: the display name, picture, and role it holds there. A multi-Space deployment keeps one Membership per Space; a Local Space and a single-Space deployment keep one for their only Space.
+One Account's place in one Space: the display name, picture, and role it holds there. Every Space Membership maps that Account to the Space, and changing one Membership changes no other.
 _Avoid_: Space Account, seat, participant
 
 **Session**:
-A signed-in client's hold on a Space: one per sign-in, named by the client, ended by sign-out, by the User removing it from the session list, by removing the passkey it signed in with, by a password change made from another Session, or when its lifetime runs out. Every client and the CLI acts through one; a Bot's shell holds a Run token instead. On a multi-Space deployment a Session belongs to the Account and admits every Space the Account belongs to; ending it ends that client's access everywhere.
+A signed-in client's hold on an Account, issued by the Control Plane as a Host Session. It is named by the client and admits each Space the Account belongs to; ending it ends that client's access everywhere. Every client and the CLI acts through one; a Bot's shell holds a Run token instead.
 _Avoid_: login (as the term), connection (as the term)
 
 **Space**:
-What Users belong to and what holds what they share there: the Record, the Users, the Bots, and their memory. A Space runs as a Local Space or a Hosted Space. On a multi-Space deployment each Space has its own Record, files, keys, and Bots, and its own address.
+What Users belong to and what holds what they share there: the Record, the Users, the Bots, and their memory. Every Space keeps its own Record, Files, keys, Bots, and address inside a Deployment.
 _Avoid_: instance, workspace, server, community, tenant, organization
 
 **Space address**:
-The immutable subdomain prefix of a Space on a multi-Space deployment, as in `<address>.<domain>`. A Space may change its name; its address stays.
+The immutable routing name of a Space. A single-Space Deployment uses `default`; a multi-Space Deployment uses a subdomain prefix, as in `<address>.<domain>`. A Space may change its name; its address stays.
 _Avoid_: slug, handle, subdomain
 
 **Your Spaces**:
-The deployment page that lists the Spaces one Account belongs to and opens the chosen one. A Local Space and a single-Space deployment show no such page.
+The deployment root page that lists the Spaces one Account belongs to and opens the chosen one. A multi-Space Deployment shows it; a single-Space Deployment hides it.
 _Avoid_: Hub, Portal, Dashboard, Space list
 
 **Local Space**:
-A Space that runs on a User's own computer, started from the desktop app or with `neha serve`. The User who starts it is its first User, and another client reaches it only through an origin that computer exposes.
+The sole Space of a Local Deployment, started from the desktop app or with `neha serve`. Its Accounts use usernames, and another client reaches it only through an origin that computer exposes.
 _Avoid_: built-in Space, desktop Space, local server
 
 **Hosted Space**:
-A Space deployed on a server or a cluster. Its Users reach it over the network; its Operator, which may be a User or Neha, runs it. A Hosted Space runs as a Standalone single-host deployment or a Cluster deployment on Kubernetes, and may run one Worker per Hosted Computer.
+A Space in a Hosted Deployment on a server or cluster. Its Accounts use email, whether the Deployment hosts one Space or many. It runs as a Standalone single-host deployment or a Cluster deployment on Kubernetes.
 _Avoid_: remote Space, cloud Space, hosted server
 
 **Worker**:
@@ -127,7 +139,7 @@ A User who belongs to a Space without administering it: uses the Space, reads it
 _Avoid_: regular user, participant, non-admin
 
 **Operator**:
-The party that runs a deployment: supplies its machine and its origin, names its configuration, and can read its Record. A Local Space's Operator is its first User; a Hosted Space's Operator supplies its server, may hold no Account on the Space, and may be Neha. On a multi-Space deployment the Operator signs Accounts in, sets Space quota, and manages Space lifecycle; that authority never makes it a Member of another Space.
+The party that runs a Deployment: supplies its infrastructure and origin, and manages its Accounts and Space lifecycle. A single-Space Deployment's Space Owner is its Operator, and ownership transfer transfers Operator; a multi-Space Deployment's Operator is separate from Space ownership. Only an Operator may reset another User's Authenticator, never their own.
 _Avoid_: sysadmin, system administrator, deployment owner
 
 **Space quota**:
@@ -140,21 +152,27 @@ _Avoid_: access (as the term), share (as the term)
 
 **Email code**:
 A six-digit code that proves control of an email address for an Account invitation, a Space invitation that creates an Account, or a password reset. It lasts five minutes, may be tried five times, and is used once. A deployment without an email sender uses no invitation code and refuses password reset.
+_Avoid_: verification code, reset code, OTP
 
 **Account invitation**:
-A one-time link an Operator makes to admit one Account to a multi-Space deployment and give it a Space quota. It lasts seven days, may be revoked until used, and the deployment stores only a hash of its secret. Redeeming it creates the Account and its first Session together; an existing Account may accept it to raise its quota. A quota invitation never makes its holder an Operator.
+A one-time link an Operator makes to admit one Account to a multi-Space deployment and give it a Space quota. It lasts seven days, may be revoked until used, and the deployment stores only a hash of its secret. Redeeming it creates the Account and its first Session together, and an existing Account may accept it to raise its quota; it never makes its holder an Operator.
+_Avoid_: quota link, deployment invitation
 
 **Space invitation**:
-A one-time link a Space Owner or Admin makes to admit one Account—existing or new—as a Member of a Space. It lasts seven days, is used once, and grants no Space quota. A person who already belongs joins without using it.
+A one-time link a Space Owner or Admin makes to admit one Account—existing or new—as a Member of that Space. Every Deployment offers it in the Space's Settings, it lasts seven days and is used once, and it grants no Space quota. A person who already belongs joins without using it.
+_Avoid_: member invite, join link
 
 **Member leave**:
 A Member ending their own Space Membership. It takes effect at once, keeps authored history, disposes of personal Space resources, and requires a new invitation to return. The Space Owner cannot leave.
+_Avoid_: exit Space, quit Space
 
 **Member removal**:
 A Space Owner or Admin ending another Account's Membership in that Space; an Admin removes only a Member. It has the same immediate access loss and resource disposal as leaving, leaves the Account and its other Spaces untouched, and requires a new invitation to return.
+_Avoid_: kick, ban, delete User
 
 **Deployment backup**:
-A verified offline snapshot of a Local or Standalone Hosting root, host database, and every Space Home. Restoring one ends all old Sessions, invitations, handoffs, one-time codes, Worker credentials, and Local Computer pairings; accounts, passwords, passkeys, and Space data remain. Workers are rebuilt. Cluster deployments back up PostgreSQL and the File store with native tooling instead.
+A verified offline snapshot of a Local or Standalone Deployment's Control Plane and every Space home. Restoring one ends all old Sessions, invitations, handoffs, one-time codes, Worker credentials, and Local Computer pairings; Accounts, credentials, and Space data remain. Workers are rebuilt. Cluster deployments back up PostgreSQL and the File store with native tooling instead.
+_Avoid_: Space backup, root backup
 
 **Space restore**:
 Bringing a Space deleted within its seven-day retention back to service. The address stays sealed, old credentials end, and Members sign in again.
@@ -163,7 +181,7 @@ Bringing a Space deleted within its seven-day retention back to service. The add
 A Space its Owner removed. It stops serving at once, leaves every Space listing, releases its Owner's Space quota, and keeps its data for seven cold days. Its address stays sealed until an Operator releases it.
 
 **Invitation**:
-A link that admits exactly one new User to a Space. The Space prints the first one at start while it has no User, and the User who completes sign-up with it becomes Space Owner; the Space Owner or an Admin makes the rest for Members. The Space shows an Invitation an Admin made once and stores only a hash of its secret.
+A one-time Account invitation or Space invitation. The Control Plane stores only a hash of its secret, and the client shows the link only when it is created. A Space invitation never changes Space quota or Operator authority.
 _Avoid_: invite, invite link, referral
 
 **Local ticket**:
@@ -175,7 +193,7 @@ The code a Local Computer on another machine prints to join one Space: eight let
 _Avoid_: device code (as the term)
 
 **Authenticator**:
-An app a User carries that shows a one-time code from a seed the Space gave the User's Account. A User who adds one enters the code after the password, and the Space Owner or an Admin can remove it for a User who lost the app.
+An app a User carries that shows a one-time code from a seed sealed with the Control Plane's key for the User's Account. A User who adds one enters the code after the password, and only an Operator can remove another User's Authenticator.
 _Avoid_: TOTP, MFA, second factor, 2FA, one-time password
 
 **Bot**:

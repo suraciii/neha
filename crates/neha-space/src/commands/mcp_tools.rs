@@ -134,7 +134,7 @@ pub(super) async fn mcp_tools(
         &view,
         &CommandMcp {
             blobs: context.blobs,
-            containerized: context.workers,
+            security: context.config.policy.security,
         },
     )
     .await;

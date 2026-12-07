@@ -223,8 +223,8 @@ pub(crate) async fn migrate_installed_packages(
 }
 
 /// Refuses a package whose stdio servers this deployment cannot host.
-fn require_supported_stdio(package: &Package, containerized: bool) -> Result<(), ApiError> {
-    if !crate::hosting::stdio_allowed(containerized)
+fn require_supported_stdio(package: &Package, allow_stdio: bool) -> Result<(), ApiError> {
+    if !allow_stdio
         && package
             .servers
             .iter()
@@ -580,7 +580,7 @@ pub(super) async fn read_index_package(
     // index that answered a moment ago is the index an install reads.
     let (document, _) = context
         .plugin_indexes
-        .document(index, false)
+        .document(index, false, context.config.policy.security)
         .await
         .map_err(ApiError::invalid_argument)?;
     let Some(entry) = document
@@ -602,9 +602,13 @@ pub(super) async fn read_index_package(
             "the package's source changed since it was previewed; review it again before installing",
         ));
     }
-    let bytes = crate::package_index::fetch_index_archive(&archive, &entry.sha256)
-        .await
-        .map_err(ApiError::invalid_argument)?;
+    let bytes = crate::package_index::fetch_index_archive(
+        &archive,
+        &entry.sha256,
+        context.config.policy.security,
+    )
+    .await
+    .map_err(ApiError::invalid_argument)?;
     let mut skipped = Vec::new();
     let files = extract_archive(&bytes, &mut skipped).map_err(plugin_error)?;
     let package = validate(&files).map_err(plugin_error)?;
@@ -1024,13 +1028,16 @@ pub(super) async fn plugin_preview_index(
     name: String,
 ) -> Result<Outcome, ApiError> {
     let read = read_index_package(context, &index, &name, None).await?;
-    require_supported_stdio(&read.package, context.workers)?;
+    require_supported_stdio(
+        &read.package,
+        context.config.policy.security.allow_stdio_mcp,
+    )?;
     // The fetch can outlive the role that admitted it. Only the current Admin
     // sees conflicts derived from the Space's private libraries.
     if still_administers(context, account)? {
         preview_read(context, read)
     } else {
-        preview_declared(read, context.workers)
+        preview_declared(read, context.config.policy.security.allow_stdio_mcp)
     }
 }
 
@@ -1039,7 +1046,10 @@ pub(super) async fn plugin_preview_index(
 /// The plan is the one an install would apply: it is made against the state the
 /// preview reads, and the install plans again against the state it writes to.
 fn preview_read(context: &CommandContext<'_>, read: ReadPackage) -> Result<Outcome, ApiError> {
-    require_supported_stdio(&read.package, context.workers)?;
+    require_supported_stdio(
+        &read.package,
+        context.config.policy.security.allow_stdio_mcp,
+    )?;
     let name = read.package.manifest.name.clone();
     let published_root = planned_package_root();
     let published_data = context
@@ -1076,8 +1086,8 @@ fn preview_read(context: &CommandContext<'_>, read: ReadPackage) -> Result<Outco
 /// The full plan names conflicts with servers and skills the Space holds,
 /// including another User's private resources. A Member's read-only preview
 /// therefore states only the package's own contents and loader report.
-fn preview_declared(read: ReadPackage, containerized: bool) -> Result<Outcome, ApiError> {
-    require_supported_stdio(&read.package, containerized)?;
+fn preview_declared(read: ReadPackage, allow_stdio: bool) -> Result<Outcome, ApiError> {
+    require_supported_stdio(&read.package, allow_stdio)?;
     let view = read.view(
         None,
         None,
@@ -1487,7 +1497,10 @@ fn prepare_install(
     read: ReadPackage,
     expected_digest: Option<&str>,
 ) -> Result<PreparedInstall, ApiError> {
-    require_supported_stdio(&read.package, context.workers)?;
+    require_supported_stdio(
+        &read.package,
+        context.config.policy.security.allow_stdio_mcp,
+    )?;
     // A caller that read the package first names the digest it showed, and a
     // directory source can change between the two reads. Refuse instead of
     // installing and recording bytes that are not the ones the caller showed.
@@ -2010,6 +2023,7 @@ pub(super) async fn plugin_browse(
         &installed,
         context.config.plugins.builtin_index,
         refresh,
+        context.config.policy.security,
     )
     .await;
     // A browse answer rides one command frame like a package page. Drop a

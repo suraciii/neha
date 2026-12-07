@@ -1,177 +1,165 @@
 # Identity
 
-[product.md](product.md) states the roles, how a User signs in, and how a device joins. This page states what every Space requires of a connection.
+[product.md](product.md) states the Accounts, roles, sign-in methods, and invitations. This page states the authority boundaries and the state every Deployment requires of a connection.
 
 ## Authority
 
-Owned by identity. [CLI](../cli/product.md) and [Computer](../computer/product.md)
-join through this topic, and every client signs in through it. A Local or
-Standalone Space owns its Accounts; a Delegated Space binds each root Account to
-a local Membership.
+Owned by identity. Every Deployment's Control Plane owns Accounts, Host Sessions, passkeys, Authenticators, device logins, and invitations. A Space owns its Record and Membership projections and checks the Control Plane's authority before each command.
+
+[CLI](../cli/product.md) and [Computer](../computer/product.md) join through this topic.
 
 ## Laws
 
-1. A Space admits a connection only from a caller it has signed in, a device that is pairing, or a Local Computer presenting a valid local ticket.
+1. A Space admits a connection only from a caller the Control Plane has signed in, a device that is pairing, or a Local Computer presenting a valid local ticket.
 2. A connection to a Space is encrypted, except one from the Space's own machine or from a proxy the Space trusts.
 3. A code works once, expires, and belongs to one caller and one Space. A code that a User types can be tried only a limited number of times.
 4. A device on another machine validates the Space's certificate against the system trust store before it connects; without a public certificate it checks a key it received from a signed-in User.
-5. The Space stores only a hash of a token, never its plaintext.
-
-6. A client that loads the Space's own pages keeps its session token only in an HttpOnly cookie. Any other client sends its session token in the Authorization header.
-7. An invitation admits one Account or User, and its issuer stores only a hash of its secret.
+5. The Control Plane stores only a hash of a token, never its plaintext.
+6. A browser keeps its Host Session token only in an HttpOnly cookie. Any other client sends the token in the Authorization header.
+7. An invitation admits one Account, and the Control Plane stores only a hash of its secret.
 
 ## Passkey
 
-This section applies to a Local or Standalone Space. A Delegated Space offers no passkey ceremony.
+Every Deployment offers passkeys through its Control Plane when its authentication origin is secure. The Address mode determines the relying party and expected origin.
 
-A Space offers a passkey when its browser origin is one a browser treats as secure: HTTPS, or the loopback `.localhost` address a Local Space serves. Both ceremonies use that origin as their expected origin, and the RP ID is its exact DNS hostname.
+| Address mode | RP ID | Expected origin |
+| --- | --- | --- |
+| `SingleOrigin` | The exact DNS hostname of the authentication origin | That origin's scheme and host |
+| `Subdomain` | The root domain | The root domain's HTTPS origin |
 
-Each ceremony starts with a challenge the Space holds for five minutes and binds to one account and one purpose; a challenge authorizes one completion, so two responses with one challenge earn one result.
+A Local Space uses its stable loopback `.localhost` origin. A Space subdomain never hosts a passkey ceremony.
+
+Each ceremony starts with a challenge the Control Plane holds for five minutes and binds to one Account and one purpose. A challenge authorizes one completion, so two responses with one challenge earn one result.
 
 | Ceremony | Starts with | Accepted when |
 | --- | --- | --- |
-| Registration | a signed-in User asks | the response covers the challenge, matches the origin and the relying party, and shows user verification |
-| Sign-in | a display name asks | the credential belongs to that account, the response covers the challenge and matches origin and relying party, its signature verifies with the stored key, and user verification is present |
+| Registration | A signed-in User asks | The response covers the challenge, matches the origin and relying party, and shows user verification |
+| Sign-in | An identifier asks | The credential belongs to that Account, the response covers the challenge and matches origin and relying party, its signature verifies with the stored key, and user verification is present |
 
-A registration stores the credential's identifier, public key, account, counter, and optional name, and no private key. The Space never receives a private key, so the record cannot sign anything.
+A registration stores the credential's identifier, public key, Account, counter, and optional name, and no private key. The Control Plane never receives a private key, so its database cannot sign anything.
 
 Registration and renaming apply the name rules in [product.md](product.md#signing-in) before storage. The 64-character limit counts Unicode scalar values. An empty name is stored as `NULL`.
 
 | Request | Name contract |
 | --- | --- |
-| `POST /api/passkey/register/finish` | Accepts an optional `name`; an omitted or null name stores no name |
-| `PATCH /api/passkey/{id}` | Sets or clears the name of one of the caller's passkeys and answers `204 No Content` |
+| `POST /api/host/passkey/register/finish` | Accepts an optional `name`; an omitted or null name stores no name |
+| `PATCH /api/host/passkeys/{id}` | Sets or clears the name of one of the caller's passkeys and answers `204 No Content` |
 
-An invalid name is refused with `400 invalid_argument`. An invalid identifier, a missing passkey, or another account's passkey is not found.
+An invalid name is refused with `400 invalid_argument`. An invalid identifier, a missing passkey, or another Account's passkey is not found.
 
-`GET /api/passkey` returns `id`, `createdAt`, nullable `name`, `currentSession`, and `sessionCount`. A newly registered passkey answers with `currentSession` false and `sessionCount` zero.
+`GET /api/host/passkeys` returns `id`, `createdAt`, nullable `name`, `currentSession`, and `sessionCount`. A newly registered passkey answers with `currentSession` false and `sessionCount` zero.
 
-`currentSession` is true only when the passkey signed in the caller's current HTTP session. `sessionCount` includes that session and counts only live rows in `sessions` whose `passkey_id` matches.
+`currentSession` is true only when the passkey signed in the caller's current Host Session. `sessionCount` includes that Session and counts only live Control Plane `sessions` rows whose `passkey_id` matches.
 
-Passkey session details come from the existing `sessions.passkey_id` and the Session lifetime filters. `SessionView` stays unchanged.
+A registration finish that omits `name` remains valid. A client that reads only `id` and `createdAt` keeps working; missing `name`, `currentSession`, and `sessionCount` mean no name, `false`, and `0`.
 
-A registration finish that omits `name` remains valid, and a client that reads only `id` and `createdAt` keeps working. When a client reads an older answer, a missing `name` means no name, and missing `currentSession` or `sessionCount` mean `false` or `0`.
+A sign-in inserts the Host Session the password path inserts, under the same lifetime. A failed assertion counts against the same identifier and source budgets as a failed password.
 
-A sign-in inserts the session the password path inserts, under the same lifetime. A failed assertion counts against the same display-name and source budgets as a failed password.
+A verified passkey completes sign-in on its own; the Authenticator code stays the password path's second step. An Account holds at most ten passkeys.
 
-A verified passkey completes the sign-in on its own; the Authenticator code stays the password path's second step. A registration adds a passkey while the account holds fewer than ten. A User removes one at a time from a signed-in session, and the sessions it signed in end with it.
+A User removes one passkey at a time from a signed-in Session, and the Sessions it signed in end with it. Removing the current Session's passkey closes its sockets and makes its next request unauthorized.
 
-Removing the current session's passkey closes its socket and makes its next request unauthorized.
-
-Attestation is none. A credential that has only ever reported zero is accepted; any other counter MUST move past the one the record holds.
+Attestation is none. A credential that has only ever reported zero is accepted; any other counter MUST move past the one the Control Plane holds.
 
 ## Sessions
 
-A signed-in client is one row of the `sessions` table. The row holds the identifier the wire carries, the session token's digest, the account, the client's kind, and the name it supplied.
+A signed-in client is one row of the Control Plane's `sessions` table. The row holds the identifier the wire carries, the session token's digest, the Account, the client's kind, and the name it supplied.
 
-The row also holds when it signed in, when it last acted, and the nullable `passkey_id` of the passkey that signed it in, when one did. The table replaces the older token table, and an upgrade copies its rows as sessions of an unknown client.
+The row also holds when it signed in, when it last acted, and the nullable `passkey_id` of the passkey that signed it in. No Session row exists in a Space database.
 
-Login and join name the client. A browser is named by its user agent's family, and the CLI sends its machine name. No session stores an address.
+Login and join name the client. A browser is named by its user agent's family, and the CLI sends its machine name. No Session stores an address.
 
-`authenticate` reads the session token's account and session and records the session's last activity at most once a minute, so reading does not write on every request.
+Authentication reads the token's Account and Session and records last activity at most once a minute. Reading therefore does not write on every request.
 
-The session's times are read with it, and every reader of a session filters on them: authentication, a socket's check before each command, the push dispatch, the list of sessions, and the broadcast of live sessions. An expired client therefore never authenticates, receives, or lists, and no timer sweeps the table.
+Every reader filters on the Session's times: authentication, each command's socket check, push dispatch, the Sessions list, and live-Session broadcast. An expired client never authenticates, receives, or lists, and no timer sweeps the table.
 
-On a Local or Standalone Space, the session commands are identity commands: `session_list`, `session_revoke`, `session_revoke_all`, and `password_change`. Each write records its redacted answer in the same immediate transaction as its effect, as invitation commands do, so a retry answers from the record.
+The Control Plane owns Session listing, single-Session revocation, sign-out, sign-out-everywhere, and password change. These operations use `/api/host/*` and never the Space's Command surface.
 
-A Delegated Space refuses those session and password commands over the Command surface.
+Revocation matches only a Session of the caller; another Account's Session is not found. The Control Plane broadcasts the revoked identifier to every open Space belonging to that Account.
 
-On a Local or Standalone Space, revoke only matches a session of the caller (`WHERE id = ? AND account_id = ?`); another account's session is not found.
+A socket whose own Host Session is revoked sends one `unauthorized` error and closes. Before each command, the socket checks that its Host Session and Membership are still live, so a lost broadcast cannot leave a revoked client acting.
 
-A revoked session's identifier is broadcast to the Space's open sockets. A socket whose own session is revoked sends one `unauthorized` error and closes, so a removed client stops acting instead of retrying a dead session.
+`POST /api/host/logout` ends the current Host Session, or every Session of the Account with `{ "all": true }`. The Control Plane then ends every derived Space credential and clears the browser's Host Session cookie.
 
-Before each command the socket checks that its session is still live, so a removal whose broadcast a crash lost cannot leave a removed session acting.
+A password change verifies the current password, stores the new Argon2id hash, ends the Account's other Sessions, and answers with their identifiers so their sockets close. The calling Session stays.
 
-Signing out through `POST /api/logout` ends the current session, or every session of the account with `{ "all": true }`. `POST /api/logout/space` ends only the current Space's delegated credential and keeps the deployment root session, so one Space can be forgotten without signing out its siblings.
+A retried Session or password operation returns its recorded redacted answer without repeating the effect. The Control Plane never stores a password or password guess in that answer.
 
-The separate path lets a client notice an older deployment that lacks it and fall back to local removal instead of a full sign-out.
+## Identifiers
 
-The Space broadcasts the ended sessions and clears the browser's session cookie.
+A Local Account has one unique username. Registration and sign-in fold the case of its ASCII letters for comparison, and the display name defaults to the username.
 
-On a Delegated Space, the request revokes the root Session or every root Session of the Account. The hosting layer then removes every derived Space credential.
+A Hosted Account has one unique email address. Registration and sign-in normalize its case, and the Control Plane requires it regardless of whether a mailer is configured.
 
-On a Local or Standalone Space, changing a password verifies the current password, stores the new Argon2id hash, ends the account's other sessions, and answers with their identifiers so their sockets close. The calling session stays.
-
-A Local or Standalone Space keys a password command's fingerprint by its own secret, so a retry with the same payload matches while the command table holds nothing a password guess could confirm.
-
-## Display names
-
-The record keeps one account per display name, comparing names with the case of their ASCII letters folded away. The fold covers the whole name, so a name is never compared as a prefix.
-
-A database whose names already collide under that comparison is refused rather than opened with one of the accounts chosen by chance.
+The resolved deployment policy selects the identifier class. A Space does not infer it from its hostname, topology, or Space count.
 
 ## Authenticator
 
-This section applies to a Local or Standalone Space. A Delegated Space refuses Authenticator commands.
+Every Deployment stores its Authenticator seeds in the Control Plane. The seed is 160 random bits sealed with the Control Plane key and stored unconfirmed until one code confirms it; the creating answer is the only place the seed appears.
 
-The seed is 160 random bits. The Space seals it with its own key and stores it beside the account, unconfirmed until one code confirms it. The answer that creates the seed is the only place it appears.
+The sealed seed is bound to its Account as associated data, so a copied row cannot be opened under another Account. No seed or unsealed secret appears in a Space database or Record Event.
 
-A code is RFC 6238: HMAC-SHA1 over the thirty-second counter, six digits, accepted one step either side of the Space's clock. The row keeps the last step the Space took, and a code passes only for a greater step, in the same transaction as what it authorizes.
+A code is RFC 6238: HMAC-SHA1 over the thirty-second counter, six digits, accepted one step either side of the Control Plane's clock. The row keeps the last accepted step, and a code passes only for a greater step in the same transaction as what it authorizes.
 
-Whether an account holds a confirmed seed is read under the write lock that inserts a session, so a seed confirmed while a password was checked earns no password-only session.
+Whether an Account holds a confirmed seed is read under the write lock that inserts a Session. A seed confirmed while a password was checked therefore earns no password-only Session.
 
-A password that checks out for such an account earns a challenge: a random identifier valid for five minutes and bound to the account, the client, and the password hash it was checked against. A challenge settles in one step, so two requests with one code earn one session.
+A valid password for such an Account earns a challenge: a random identifier valid for five minutes and bound to the Account, client, and checked password hash. A challenge settles in one step, so two requests with one code earn one Session.
 
-Only a fresh code settles a challenge. The session is then inserted in one transaction that checks the password hash still matches, the confirmed seed is still the one the code was checked against, and the step is unconsumed. A password change, a reset, or a spent step admits no one.
+Only a fresh code settles a challenge. The Session is inserted in one transaction that checks the password hash still matches, the confirmed seed is still the one checked, and the step is unconsumed. A password change, reset, or spent step admits no one.
 
-Five wrong codes void a challenge, and five wrong confirmations within fifteen minutes end the attempts; an attempt counts before its code is checked. A wrong code counts as a failed sign-in against the challenge's account and the source.
+Five wrong codes void a challenge, and five wrong confirmations within fifteen minutes end the attempts. An attempt counts before its code is checked, and a wrong code counts as a failed sign-in against the Account and source.
 
-Start, confirm, remove, and reset each record their answer in the transaction that reads or changes the seed, so a retry answers from the record and repeats none of the handler's own work.
+Start, confirm, and remove record their redacted answers in the transaction that reads or changes the seed. A retry never rotates a waiting seed, confirms a replaced one, or removes a seed added since.
 
-A retry never rotates a waiting seed, confirms a replaced one, or removes a seed added since. A confirmed seed gives way only to a removal with a code, and a User cannot reset their own.
+A confirmed seed gives way only to a removal with a code or an Operator's reset of another Account. A User cannot reset their own Authenticator, and an Admin without Operator authority cannot reset one.
 
-The Users list names which accounts carry a confirmed seed.
+The Members list names which Accounts carry a confirmed seed and reveals no seed.
 
-## Local Space and Hosted Space
+## Deployment policy
 
-A Local or Standalone Space holds Accounts and signs Users in. A Delegated Space
-holds Membership projections and accepts sign-in only from its deployment root.
+[Space](../space/design.md#the-deployment-policy) states the resolved policy that distinguishes a Deployment. Identity reads its identifier rule and its Address mode.
 
-A Local Space listens on its own machine until its Admin opens it to the network. A Hosted Space listens on its server from its first start.
+Local is the only Deployment class that uses usernames; every Hosted Deployment uses email. Email delivery decides whether the Deployment sends verification and reset codes, never whether email identifies the Account.
 
-Both modes keep the same Record, roles, and Space settings. The Account authority and sign-in boundary differ.
+Every Space keeps the same Record, roles, and Settings, and the Control Plane owns Account authority in every topology.
 
-Every Local or Standalone Space offers invitations. A Delegated Space refuses invitation and local Account-security commands.
-
-A Delegated Space accepts a one-use handoff only at `/__auth` from its configured root origin. The code belongs to one Account, one Space, and one root Session.
+A Subdomain Space accepts a one-use handoff only at `/__auth` from its configured root origin. The code belongs to one Account, one Space, and one Host Session; a SingleOrigin Space shares the Host Session cookie directly.
 
 ## Signing in on the Space's own machine
 
-[Client](../client/product.md#the-desktop-entry) states how the desktop app starts a Local Space and opens its invitation or sign-in page.
+[Client](../client/product.md#the-desktop-entry) states how the desktop app starts a Local Deployment and opens setup.
 
-A Local Space's first User joins through the invitation page, in a browser or the CLI, exactly as a User on another machine does.
+A single-Space Deployment's first Account joins through one-step setup, in a browser or the CLI. Setup creates that Account and the default Space together and signs the Account in. A crash between the Account and the Space leaves an Operator Account whose default Space the next start completes.
 
 ## Roles
 
-On a Local or Standalone Space, the record gives an account its role: a role change is a `neha.user.updated` Event and a transfer is a `neha.user.transferred` Event. [Space](../space/design.md#user-events) states their data.
+Every Deployment's Record gives an Account its role: a role change is a `neha.user.updated` Event and a transfer is a `neha.user.transferred` Event. [Space](../space/design.md#user-events) states their data.
 
-A Delegated Space reads the Membership role but refuses role-change and transfer commands.
+The `user_set_role` and `user_transfer` commands remain on the Command surface. The Space records the role before the Control Plane updates the Membership, and a startup sync reconciles the directory from the Record.
 
-The Space records a role before it writes the account's role, and a startup sync reads every role again. A crash between the two therefore leaves no account out of step.
+A single-Space ownership transfer also moves Operator authority to the new Space Owner in the Control Plane's transaction, after the Record holds the transfer. A start reconciles a transfer the Control Plane missed. A multi-Space transfer changes only Space ownership.
 
-The record enforces one Space Owner on replay. A role change and the transfer serialize on one lock, so the Owner each checks and the Event it writes cannot interleave with another such command.
+The Record enforces one Space Owner on replay. A role change and transfer serialize on one lock, so the Owner each checks and the Event it writes cannot interleave.
 
 ## Invitations
 
-This section applies to a Local or Standalone Space. A Delegated Space refuses invitation commands; the deployment root issues Account and Space invitations.
+Every invitation lives in the Control Plane. A Space exposes its Members and Invitations operations under `/api/space/*` and delegates them to the Control Plane, scoped to that Space.
 
-An invitation admits one new User to a Space as a Member. Any number of invitations MAY wait at once, and each stands on its own. The invitation lives in the Space, which stores only a hash of its secret and returns the secret once, in the live answer that creates it.
+A Space invitation admits one Account as a Member. Any number of invitations MAY wait at once, each admits once, and the Control Plane returns its secret only in the live answer that creates it.
 
-The stored answer names the invitation and its label, and omits the secret, so a retry after a crash recovers the invitation but not its link.
+The stored answer names the invitation and label and omits the secret. A retry after a crash recovers the invitation but not its link.
 
-The invitation takes the identifier of the command that made it and the label that command gave. The create or revoke writes the command's answer in the same immediate database transaction as the invitation change, so a crash leaves both or neither. The recorded answer and the caller's authority are checked before the label.
+A create or revoke records its redacted answer in the same Control Plane transaction as the invitation change. A repeated create makes nothing new, and a new identifier adds an invitation while leaving every pending one in place.
 
-A retry therefore cannot make a second invitation or report a revoke it did not just perform. A repeated create answers the same invitation and makes nothing; a create with a new identifier adds an invitation and leaves every pending one, claimed or not, in place.
+Each invitation expires seven days after creation, and a used or revoked invitation admits no one. An Admin revokes a pending one alone; the others stay.
 
-Each invitation expires 7 days after it is made, and a used or revoked invitation admits no one. An Admin revokes a pending one alone; the others stay.
+Every create and revoke also appends `neha.invitation.changed` to the Space Record, so an Admin's open clients read pending invitations again. The Event names no invitation and carries no secret.
 
-Every create and revoke also appends `neha.invitation.changed`, so an Admin's open clients read the pending invitation again. The Event names no invitation and carries no secret.
+The Control Plane commits the invitation first and the Space appends its change Event after. A lost append changes no invitation, and the next successful change or start converges the view.
 
-The transaction also records the Event command that notification takes. A crash before the append leaves that notice behind, and the next start appends the same Event and forgets the notice.
+A join claims the Control Plane invitation, creates or finds the Account, and creates its Membership in one Control Plane transaction. The Space then records the join. A start reconciles the two: it completes a claimed invitation whose Record entry is missing and releases a claim whose Membership never committed.
 
-Joining claims the invitation before the Space writes the account and finishes after the record holds the join. A startup repair resolves claims first, then drops accounts the record never held, then refuses to serve when the record names a User no account signs in.
-
-The repair completes a claim whose User the record holds, and releases one whose join never reached the record.
+Only a multi-Space Deployment offers Account invitations. An Account invitation changes Space quota and never creates a Space Membership by itself.
 
 ## A Space without a domain
 
@@ -181,21 +169,19 @@ A device that receives a link from a signed-in User trusts the certificate the l
 
 ## Codes
 
-A pairing code admits one caller to one Space, works once, and expires. A pairing code is typed, so a User gets only a limited number of tries at it. The Space keeps a pairing code only as a hash, and a paired machine keeps the machine token that admits it.
+A pairing code admits one caller to one Space, works once, and expires. A pairing code is typed, so a User gets only a limited number of tries at it. The Space keeps only its hash, and a paired machine keeps the token that admits it.
 
 A Local Computer started on the Space's own machine uses no code. The User who pairs the machine confirms the pairing there.
 
-A Local Computer started on another machine uses a pairing code. The machine shows the code, and a signed-in User enters it in an app or a browser. The code admits that User and one Space.
+A Local Computer started on another machine uses a pairing code. The machine shows the code, and a signed-in User enters it in an app or browser. The code admits that User and one Space.
 
 A pairing code is eight letters shown as `XXXX-XXXX`, and it expires after fifteen minutes. The machine polls the Space for its answer; an approved code records the Computer, and an expired or replaced code answers no poll.
 
-On a Local or Standalone Space, a CLI signing in without a session uses the same code shape and lifetime. The CLI generates its session token and polling secret, the Space stores only their digests, and approving the code inserts the session token's hash as that User's ordinary session in the same transaction that claims the code.
+In every Deployment, a CLI signing in without a Session uses a device code with the same lifetime. The CLI generates its Session token and polling secret, and the Control Plane stores only their digests.
 
-A Delegated Space refuses `device_approve`, `device_deny`, and `device_preview`.
+Approving the device code inserts the Session token's hash as that Account's ordinary Host Session in the same transaction that claims the code. A retry answers with the Account already bound instead of minting a second Session.
 
-On a Local or Standalone Space, a retry of the approving command answers the account already bound instead of minting a second session.
-
-The Space bounds how many pairings wait at once and how many one source address MAY start, and refuses a start when a bound is reached.
+The Control Plane bounds how many device logins wait at once and how many one source address MAY start, and refuses a start when a bound is reached.
 
 A local ticket is offered only on the Space's own machine: its route answers a direct loopback request with no forwarded header, so a public origin does not expose it.
 
@@ -203,15 +189,20 @@ The Space issues a short-lived, one-use ticket that binds one User, one Space, a
 
 A Space with a Space Owner issues a ticket for the Space Owner, even with no signed-in client, as one file per Space under the machine's Neha configuration directory, with mode 0600. A Bot with granted folders cannot read it; [Computer](../computer/product.md#what-a-bot-can-do) states what full access reaches.
 
-A signed-in User MAY request a ticket from the Space, and it stays in the answer.
-
-The ticket's User owns the Computer it pairs. A process that can read the startup ticket MAY pair the machine as the Space Owner, and a signed-in caller MAY pair as itself.
+A signed-in User MAY request a ticket from the Space, and it stays in the answer. The ticket's User owns the Computer it pairs, and a process that can read the startup ticket MAY pair the machine as the Space Owner.
 
 ## Cluster deployments
 
-In a Cluster deployment, root-domain requests load-balance across multiple stateless host replicas. Transient authentication state MUST live in PostgreSQL rather than Pod-local memory:
+In a Cluster Deployment, Control Plane requests load-balance across multiple stateless Host replicas. Transient authentication state MUST live in PostgreSQL rather than Pod-local memory.
 
-- Per-account and per-source sign-in and email-code rate-limit counters.
-- Space handoff codes and email verification or password-reset codes.
+| State | Authority |
+| --- | --- |
+| Sign-in and email-code rate limits | PostgreSQL |
+| Space handoff codes | PostgreSQL |
+| Email verification and password-reset codes | PostgreSQL |
+| WebAuthn challenges | PostgreSQL |
+| Authenticator second-step challenges | PostgreSQL |
 
-Passkey challenges, Authenticator second-step challenges, and OAuth sign-in bind nonces belong to one Space Owner. They MAY remain process-local because PostgreSQL fencing gives that Owner sole write authority. An Owner migration MAY end an in-progress ceremony, and the client then starts it again.
+A Host replica failover preserves an in-progress authentication ceremony. The challenge remains single-use and keeps its original lifetime.
+
+An OAuth sign-in bind nonce belongs to one Space Owner and MAY remain process-local, because PostgreSQL fencing gives that Owner sole write authority. An Owner migration MAY end an in-progress bind.

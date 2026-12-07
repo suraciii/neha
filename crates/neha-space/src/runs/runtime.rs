@@ -57,6 +57,9 @@ pub(crate) type StdioSpecFuture<'a> = std::pin::Pin<
 
 /// The command-side MCP capabilities a run's tool offer needs.
 pub(crate) trait RunMcpCapabilities: Send + Sync {
+    /// Returns the deployment's sign-in and egress policy.
+    fn security(&self) -> crate::config::SecurityPolicy;
+
     /// Returns the credential a call by the acting User would find.
     fn selected_mcp_credential<'a>(
         &'a self,
@@ -1202,9 +1205,10 @@ pub(crate) async fn discover_server_tools(
                 .await
                 .map_err(|_| McpDiscoveryFailure::Failed)?;
             let url = server.url.as_deref().ok_or(McpDiscoveryFailure::Failed)?;
-            let client = crate::mcp::McpClient::new(url, credential.as_deref())
-                .map_err(|_| McpDiscoveryFailure::Failed)?
-                .with_headers(&server.headers);
+            let client =
+                crate::mcp::McpClient::new(url, credential.as_deref(), capabilities.security())
+                    .map_err(|_| McpDiscoveryFailure::Failed)?
+                    .with_headers(&server.headers);
             let mut client = client;
             let listed = tokio::time::timeout(DISCOVERY_TIMEOUT, async {
                 client.open().await?;

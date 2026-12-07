@@ -150,7 +150,12 @@ async fn performs_the_handshake_and_echoes_the_session() {
         }),
     )
     .await;
-    let mut client = McpClient::new(&url, Some("secret-token")).unwrap();
+    let mut client = McpClient::new(
+        &url,
+        Some("secret-token"),
+        crate::config::SecurityPolicy::default(),
+    )
+    .unwrap();
 
     client.open().await.unwrap();
 
@@ -245,9 +250,13 @@ async fn a_configured_header_never_replaces_or_duplicates_the_clients_own() {
     .into_iter()
     .map(|(name, value)| (name.to_owned(), value.to_owned()))
     .collect();
-    let mut client = McpClient::new(&url, Some("secret-token"))
-        .unwrap()
-        .with_headers(&configured);
+    let mut client = McpClient::new(
+        &url,
+        Some("secret-token"),
+        crate::config::SecurityPolicy::default(),
+    )
+    .unwrap()
+    .with_headers(&configured);
 
     client.open().await.unwrap();
 
@@ -351,7 +360,7 @@ async fn lists_tools_across_pages() {
         }),
     )
     .await;
-    let mut client = McpClient::new(&url, None).unwrap();
+    let mut client = McpClient::new(&url, None, crate::config::SecurityPolicy::default()).unwrap();
     client.open().await.unwrap();
 
     let tools = client.tools().await.unwrap();
@@ -403,7 +412,7 @@ async fn a_repeated_page_cursor_is_a_protocol_error() {
         }),
     )
     .await;
-    let mut client = McpClient::new(&url, None).unwrap();
+    let mut client = McpClient::new(&url, None, crate::config::SecurityPolicy::default()).unwrap();
     client.open().await.unwrap();
 
     let error = client.tools().await.unwrap_err();
@@ -461,7 +470,7 @@ async fn calls_a_tool_and_decodes_its_content() {
         }),
     )
     .await;
-    let mut client = McpClient::new(&url, None).unwrap();
+    let mut client = McpClient::new(&url, None, crate::config::SecurityPolicy::default()).unwrap();
     client.open().await.unwrap();
 
     let answer = client.call("render", &json!({"count": 3})).await.unwrap();
@@ -530,7 +539,7 @@ async fn a_tool_error_is_an_answer() {
         }),
     )
     .await;
-    let mut client = McpClient::new(&url, None).unwrap();
+    let mut client = McpClient::new(&url, None, crate::config::SecurityPolicy::default()).unwrap();
     client.open().await.unwrap();
 
     let answer = client.call("read", &json!({})).await.unwrap();
@@ -570,7 +579,7 @@ async fn reads_the_answer_from_an_event_stream() {
         }),
     )
     .await;
-    let mut client = McpClient::new(&url, None).unwrap();
+    let mut client = McpClient::new(&url, None, crate::config::SecurityPolicy::default()).unwrap();
     client.open().await.unwrap();
 
     let tools = client.tools().await.unwrap();
@@ -606,7 +615,7 @@ async fn reads_the_matching_answer_from_a_batch() {
         }),
     )
     .await;
-    let mut client = McpClient::new(&url, None).unwrap();
+    let mut client = McpClient::new(&url, None, crate::config::SecurityPolicy::default()).unwrap();
     client.open().await.unwrap();
 
     let tools = client.tools().await.unwrap();
@@ -632,7 +641,7 @@ async fn an_event_stream_without_the_answer_is_a_protocol_error() {
         }),
     )
     .await;
-    let mut client = McpClient::new(&url, None).unwrap();
+    let mut client = McpClient::new(&url, None, crate::config::SecurityPolicy::default()).unwrap();
     client.open().await.unwrap();
 
     let error = client.tools().await.unwrap_err();
@@ -648,7 +657,7 @@ async fn a_malformed_answer_is_a_protocol_error() {
         Arc::new(|_: &Value, _: &HeaderMap| json_response("not json")),
     )
     .await;
-    let mut client = McpClient::new(&url, None).unwrap();
+    let mut client = McpClient::new(&url, None, crate::config::SecurityPolicy::default()).unwrap();
 
     let error = client.open().await.unwrap_err();
 
@@ -664,7 +673,8 @@ async fn unauthorized_or_forbidden_is_not_connected() {
             Arc::new(move |_: &Value, _: &HeaderMap| empty(status)),
         )
         .await;
-        let mut client = McpClient::new(&url, None).unwrap();
+        let mut client =
+            McpClient::new(&url, None, crate::config::SecurityPolicy::default()).unwrap();
 
         let error = client.open().await.unwrap_err();
 
@@ -683,7 +693,7 @@ async fn a_server_failure_is_a_protocol_error() {
         Arc::new(|_: &Value, _: &HeaderMap| empty(StatusCode::INTERNAL_SERVER_ERROR)),
     )
     .await;
-    let mut client = McpClient::new(&url, None).unwrap();
+    let mut client = McpClient::new(&url, None, crate::config::SecurityPolicy::default()).unwrap();
 
     let error = client.open().await.unwrap_err();
 
@@ -700,7 +710,12 @@ async fn a_json_rpc_error_is_a_protocol_error_without_the_credential() {
         }),
     )
     .await;
-    let mut client = McpClient::new(&url, Some("secret-token")).unwrap();
+    let mut client = McpClient::new(
+        &url,
+        Some("secret-token"),
+        crate::config::SecurityPolicy::default(),
+    )
+    .unwrap();
 
     let error = client.open().await.unwrap_err();
 
@@ -718,35 +733,89 @@ async fn an_unreachable_server_is_unreachable() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     drop(listener);
-    let mut client = McpClient::new(&format!("http://{address}"), None).unwrap();
+    let mut client = McpClient::new(
+        &format!("http://{address}"),
+        None,
+        crate::config::SecurityPolicy::default(),
+    )
+    .unwrap();
 
     let error = client.open().await.unwrap_err();
 
     assert!(matches!(error, McpError::Unreachable(_)), "{error}");
 }
 
+#[test]
+fn a_strict_policy_refuses_a_loopback_server_url() {
+    let strict = crate::config::SecurityPolicy {
+        allow_private_endpoints: false,
+        ..Default::default()
+    };
+    assert!(matches!(
+        McpClient::new("http://127.0.0.1:8080/mcp", None, strict),
+        Err(McpError::Protocol(_))
+    ));
+    assert!(McpClient::new("https://example.com/mcp", None, strict).is_ok());
+}
+
 #[tokio::test]
 async fn new_rejects_a_url_that_is_not_https_or_loopback_http() {
     assert!(matches!(
-        McpClient::new("", None),
+        McpClient::new("", None, crate::config::SecurityPolicy::default()),
         Err(McpError::Protocol(_))
     ));
     assert!(matches!(
-        McpClient::new("not a url", None),
+        McpClient::new("not a url", None, crate::config::SecurityPolicy::default()),
         Err(McpError::Protocol(_))
     ));
     assert!(matches!(
-        McpClient::new("http://example.com/mcp", None),
+        McpClient::new(
+            "http://example.com/mcp",
+            None,
+            crate::config::SecurityPolicy::default()
+        ),
         Err(McpError::Protocol(_))
     ));
     assert!(matches!(
-        McpClient::new("ftp://127.0.0.1/mcp", None),
+        McpClient::new(
+            "ftp://127.0.0.1/mcp",
+            None,
+            crate::config::SecurityPolicy::default()
+        ),
         Err(McpError::Protocol(_))
     ));
-    assert!(McpClient::new("https://example.com/mcp", None).is_ok());
-    assert!(McpClient::new("http://127.0.0.1:8080/mcp", None).is_ok());
-    assert!(McpClient::new("http://localhost:8080/mcp", None).is_ok());
-    assert!(McpClient::new("http://[::1]:8080/mcp", None).is_ok());
+    assert!(
+        McpClient::new(
+            "https://example.com/mcp",
+            None,
+            crate::config::SecurityPolicy::default()
+        )
+        .is_ok()
+    );
+    assert!(
+        McpClient::new(
+            "http://127.0.0.1:8080/mcp",
+            None,
+            crate::config::SecurityPolicy::default()
+        )
+        .is_ok()
+    );
+    assert!(
+        McpClient::new(
+            "http://localhost:8080/mcp",
+            None,
+            crate::config::SecurityPolicy::default()
+        )
+        .is_ok()
+    );
+    assert!(
+        McpClient::new(
+            "http://[::1]:8080/mcp",
+            None,
+            crate::config::SecurityPolicy::default()
+        )
+        .is_ok()
+    );
 }
 
 #[tokio::test]
@@ -759,7 +828,7 @@ async fn an_answer_larger_than_the_limit_is_a_protocol_error() {
         }),
     )
     .await;
-    let mut client = McpClient::new(&url, None).unwrap();
+    let mut client = McpClient::new(&url, None, crate::config::SecurityPolicy::default()).unwrap();
 
     let error = client.open().await.unwrap_err();
 
@@ -792,7 +861,7 @@ async fn a_handshake_version_this_client_does_not_speak_is_refused() {
         }),
     )
     .await;
-    let mut client = McpClient::new(&url, None).unwrap();
+    let mut client = McpClient::new(&url, None, crate::config::SecurityPolicy::default()).unwrap();
 
     let error = client.open().await.unwrap_err();
     assert!(matches!(error, McpError::Protocol(_)), "{error}");
@@ -818,7 +887,7 @@ async fn an_event_stream_may_end_events_with_carriage_returns() {
         }),
     )
     .await;
-    let mut client = McpClient::new(&url, None).unwrap();
+    let mut client = McpClient::new(&url, None, crate::config::SecurityPolicy::default()).unwrap();
     client.open().await.unwrap();
 
     let tools = client.tools().await.unwrap();
@@ -854,7 +923,7 @@ async fn the_sixteenth_page_may_be_the_last() {
         }),
     )
     .await;
-    let mut client = McpClient::new(&url, None).unwrap();
+    let mut client = McpClient::new(&url, None, crate::config::SecurityPolicy::default()).unwrap();
     client.open().await.unwrap();
 
     let tools = client.tools().await.unwrap();
@@ -911,7 +980,7 @@ async fn a_tool_declaration_names_the_app_that_renders_it() {
         }),
     )
     .await;
-    let mut client = McpClient::new(&url, None).unwrap();
+    let mut client = McpClient::new(&url, None, crate::config::SecurityPolicy::default()).unwrap();
     client.open().await.unwrap();
 
     let tools = client.tools().await.unwrap();
@@ -972,7 +1041,12 @@ async fn a_resource_is_read_by_its_uri() {
         (url, (log, task))
     };
     let (log, task) = log;
-    let mut client = McpClient::new(&url, Some("secret-token")).unwrap();
+    let mut client = McpClient::new(
+        &url,
+        Some("secret-token"),
+        crate::config::SecurityPolicy::default(),
+    )
+    .unwrap();
     client.open().await.unwrap();
 
     let resource = client.read_resource("ui://charts/bar").await.unwrap();
@@ -1026,7 +1100,7 @@ async fn a_blob_resource_is_decoded() {
         }),
     )
     .await;
-    let mut client = McpClient::new(&url, None).unwrap();
+    let mut client = McpClient::new(&url, None, crate::config::SecurityPolicy::default()).unwrap();
     client.open().await.unwrap();
 
     let resource = client.read_resource("ui://charts/blob").await.unwrap();
@@ -1055,7 +1129,7 @@ async fn a_resource_read_reports_its_media_type() {
         }),
     )
     .await;
-    let mut client = McpClient::new(&url, None).unwrap();
+    let mut client = McpClient::new(&url, None, crate::config::SecurityPolicy::default()).unwrap();
     client.open().await.unwrap();
 
     // The client reports what the server answered; the Space decides
@@ -1081,7 +1155,7 @@ async fn a_resource_read_answers_only_the_uri_it_was_asked_for() {
         }),
     )
     .await;
-    let mut client = McpClient::new(&url, None).unwrap();
+    let mut client = McpClient::new(&url, None, crate::config::SecurityPolicy::default()).unwrap();
     client.open().await.unwrap();
 
     let error = client.read_resource("ui://charts/bar").await.unwrap_err();
@@ -1112,7 +1186,7 @@ async fn an_unknown_resource_metadata_is_no_policy() {
         }),
     )
     .await;
-    let mut client = McpClient::new(&url, None).unwrap();
+    let mut client = McpClient::new(&url, None, crate::config::SecurityPolicy::default()).unwrap();
     client.open().await.unwrap();
 
     let resource = client.read_resource("ui://charts/bar").await.unwrap();
@@ -1138,7 +1212,7 @@ async fn a_resource_larger_than_the_limit_is_refused() {
         }),
     )
     .await;
-    let mut client = McpClient::new(&url, None).unwrap();
+    let mut client = McpClient::new(&url, None, crate::config::SecurityPolicy::default()).unwrap();
     client.open().await.unwrap();
 
     let error = client.read_resource("ui://charts/bar").await.unwrap_err();
@@ -1168,7 +1242,12 @@ fn one_call_carries_one_traceparent_in_header_and_meta() {
         tracing_subscriber::registry().with(tracing_opentelemetry::layer().with_tracer(tracer));
     let _guard = tracing::subscriber::set_default(subscriber);
 
-    let client = McpClient::new("http://127.0.0.1:1", Some("secret-token")).unwrap();
+    let client = McpClient::new(
+        "http://127.0.0.1:1",
+        Some("secret-token"),
+        crate::config::SecurityPolicy::default(),
+    )
+    .unwrap();
     let span = tracing::info_span!("mcp.call");
     span.in_scope(|| {
         // The header and the JSON-RPC field are built from the same

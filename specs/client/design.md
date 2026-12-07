@@ -4,31 +4,33 @@
 
 ## Authority
 
-Owned by client. The Space serves the client, and the command surface carries every action a client takes except the transfer of a File's bytes.
+Owned by client. The Control Plane or Space serves the client, and the command surface carries every Space action except the transfer of a File's bytes. Account operations use the Control Plane's HTTP surface.
 
 ## Laws
 
-1. A browser client reaches a Space through the Space's origin. A browser without a Space session MAY pass through the deployment root's `/login` once before the root hands it back to that Space.
+1. A browser client reaches a Space through the Space's origin. A Subdomain Space without a Space credential MAY pass through the root `/login` and `/__auth`; a SingleOrigin Space uses the shared Host Session directly.
 2. The Space serves client files only from the configured client directory, and a File's bytes only from its File store.
 3. A same-origin request carries the session cookie; a foreign origin requires a Bearer token.
-4. The session cookie is `HttpOnly`, and its name is unique to the Space's home. It is `SameSite=Strict`, except that a delegated HTTP deployment uses `SameSite=Lax` so the root's top-level handoff return carries it.
+4. The Host Session cookie is `HttpOnly` and `SameSite=Strict`. A SingleOrigin Deployment uses one Host Session cookie for the Control Plane and default Space; a Subdomain Deployment adds a host-only Space credential after `/__auth`.
 5. The client holds no second copy of the record; the Space's record is the source of truth.
 
 ## Serving
 
-The Space serves the built client from a directory. The directory defaults to `ui/dist` and can be set with `--ui` or `NEHA_UI_DIR`.
+The Control Plane or Space serves the built client from a directory. The directory defaults to `ui/dist` and can be set with `--ui` or `NEHA_UI_DIR`.
 
-A Space without a public origin listens on `127.0.0.1` and serves the browser client from a hostname stable for its home, under `.localhost`. The session cookie is host-only on that hostname. The Space does not accept a browser session on `127.0.0.1` or `localhost`.
+A Local Space listens on `127.0.0.1` and serves the browser client from a hostname stable for its home, under `.localhost`. The Host Session cookie is host-only on that hostname. The Deployment redirects browser requests on `127.0.0.1` or `localhost` to that canonical hostname and accepts no browser Session there.
 
-A Space that a browser reaches over a network sits behind a trusted TLS proxy that forwards to loopback. The public origin is named by `NEHA_PUBLIC_URL`, a full `https://` origin, or by `--domain`/`NEHA_DOMAIN`, a host with an optional port.
+A Hosted Deployment sits behind a trusted TLS proxy that forwards to loopback. `SingleOrigin` uses one public origin; `Subdomain` uses the root domain and `<address>.<domain>`. The public origin is named by `NEHA_PUBLIC_URL`, a full `https://` origin, or by `--domain`/`NEHA_DOMAIN`, a host with an optional port.
 
-That origin is the browser hostname. The Space accepts its `Host` and `https` `Origin`, issues a `Secure` session cookie, and redirects a loopback browser request to it. The proxy MUST preserve the public `Host` and `Origin` and terminate TLS; the Space still listens on loopback only.
+That origin is the browser hostname. The listener accepts its `Host` and `https` `Origin`, issues a `Secure` cookie, and redirects a loopback browser request to it. The proxy MUST preserve the public `Host` and `Origin` and terminate TLS; the Space still listens on loopback only.
 
 The Space sends HSTS on the public origin, a Content Security Policy limited to its own origin, and cache rules that keep the shell fresh and content-named assets immutable.
 
 Without a public origin, the browser client uses its local hostname over `http`. An Origin is accepted only when it names the request's own host with the scheme the Space serves.
 
-A path that does not name a file returns `index.html`, the browser entry point. The build also carries `desktop.html` and `spaces.html`, the desktop host's pages. A missing or escaping entry point is a start error, not a partial page.
+A path that does not name a file returns `index.html` for a Space or SingleOrigin Control Plane page. A multi-Space root returns `host.html` for sign-in, Your Spaces, Account security, and Operator controls. Both entry points import the same authentication and Account security components.
+
+The build also carries the desktop shell's local pages. A missing or escaping entry point is a start error, not a partial page.
 
 The build stamps the client's release identity into `index.html` as `neha-build`: the package version plus a digest of the entry point and every other built file, so stable boot resources count as well as content-named assets.
 
@@ -88,8 +90,7 @@ The desktop shell serves the same built client. A private `neha://ui` protocol
 serves the start page and the Spaces page from the client directory; no remote
 content is loaded there. Those two pages are the only trusted pages.
 
-A deployment root loads in a separate remote view. The root view is untrusted,
-gets no Space-list access, and creates no saved Space entry.
+A multi-Space Deployment root loads in a separate remote view. The root view is untrusted, gets no Space-list access, and creates no saved Space entry. A SingleOrigin Deployment uses its Space view for Control Plane pages and opens no root view.
 
 Only a trusted page reads or changes the saved Space list. A Space page loads
 over its own origin with the same sandbox and no Node integration. It gets five
@@ -101,7 +102,7 @@ methods and never the list:
 | `getSpaceLabel()` | Resolves the label of the Space on this computer |
 | `onSpaceAttention(callback)` | Calls back with the number of Bots waiting in the other Spaces, and returns a function that ends the subscription |
 | `hostedRoot()` | Resolves the normalized deployment-root origin for this Space, or `null` when no same-deployment root can be derived |
-| `openYourSpaces()` | Opens that root in the shell's root view and resolves `{ok:true}` or `{ok:false,message?}` |
+| `openYourSpaces()` | In a multi-Space Deployment, opens that root in the root view and resolves `{ok:true}` or `{ok:false,message?}`; in SingleOrigin, resolves `{ok:false}` |
 
 The shell exposes these methods only to a page whose origin belongs to a saved
 Space. A Space page learns no other Space's name or address. Until the saved
@@ -112,9 +113,7 @@ that root in the root view. Its current Space's root comes first; a root the
 shell recorded earlier is the fallback. Both answers come from the shell's
 saved model, never from a claim a renderer makes.
 
-The root view shares the Electron session, so one host-only root Session serves
-that deployment's root pages and catalog reads. The root view never becomes a
-saved Space or the last Space.
+The root view shares the Electron session, so one host-only root Host Session serves that Deployment's root pages and catalog reads. The root view never becomes a saved Space or the last Space.
 
 At most four Space views stay alive. The root view is separate and does not
 consume this limit.
@@ -131,9 +130,7 @@ A Space page writes its waiting count into `document.title` in the shape
 [product.md](product.md#the-desktop-entry) states for the window title. The
 shell parses the count and keeps it for the chip and the Spaces page.
 
-The shell starts the bundled Space only for the Local Space. Every other Space
-loads over its own `https://` origin, or a loopback `http://` origin for
-development. The shell opens no sidecar for them.
+The shell starts the bundled Deployment only for the Local Space. Every other Space loads over its own `https://` origin, or a loopback `http://` origin for development. The shell opens no sidecar for them.
 
 A root view MUST stay on its deployment-root origin. Its only cross-origin
 navigation is a same-deployment Space `/__auth` URL with exactly one nonempty
@@ -156,10 +153,7 @@ refreshes the launcher and Spaces lists. A failed return performs neither.
 Only a deployment root the app recorded itself is queried with the root Session;
 a root inferred from a saved Space is never queried, because cookies ignore ports.
 
-**Remove** sends `POST /api/logout/space`, which ends only this Space's
-credential, then removes the saved entry and clears the Space cookies visible for
-its origin. It keeps the deployment root session every saved
-Space shares, and it never leaves or deletes the Space.
+**Remove** removes the saved entry and clears the Space cookies visible for its origin. In a multi-Space Deployment it keeps the root Host Session, and it never leaves or deletes the Space.
 
 The shell MAY read the local Space's `HttpOnly` cookie from its own Electron
 session to ask the Space for a Local Computer ticket after sign-in. It sends the
@@ -167,36 +161,26 @@ ticket to the bundled CLI over loopback. It MUST NOT expose the token to a page.
 
 ## Settings discovery
 
-Every signed-in User reads `space_settings`. The answer keeps `welcome_bot` and
-`standing_work_paused` and adds the deployment fields below.
+Every client reads `GET /api/host/config` for Deployment capabilities. The client MUST NOT infer them from the hostname, Space count, or a `hosted` field in `space_settings`.
 
-Local means the Space owns its Accounts, whether on a desktop or a Standalone
-server. Delegated means sign-in belongs to a multi-Space deployment root.
+| Field | Contract |
+| --- | --- |
+| `initialized` | Whether the Deployment has completed first-Account setup |
+| `ux_mode` | `single` or `multi` |
+| `address_mode` | `single_origin` or `subdomain` |
+| `require_email` | Whether Hosted email is the required Account identifier |
+| `email_delivery` | Whether the Deployment can send verification and reset codes |
+| `passkey_enabled` | Whether the authentication origin supports passkey ceremonies |
+| `default_space_id` | The default Space identifier, or `null` when none exists |
+| `root_origin` | The Control Plane's authentication origin |
 
-| Field | JSON type | Local | Delegated |
-| --- | --- | --- | --- |
-| `hosted` | boolean | `false` | `true` |
-| `your_spaces_url` | string or null | `null` | The root origin from `DelegatedAuth::root_origin(space_id)`, or `null` when unavailable |
-| `space_name` | string or null | `null` | The display name the hosting directory holds for this Space, or `null` when the directory cannot answer |
+The client selects navigation and Account security placement from `ux_mode` and `address_mode`. A Subdomain Space renders Account security forms only at `root_origin`.
 
-The client selects Settings behavior from `hosted` and MUST NOT infer it from
-the hostname. The Account shape and `/api/me` stay unchanged.
+Every signed-in User reads `space_settings` for Space settings and the Space's directory name. A refused name read yields `null` without failing the Settings policies, and the client falls back to the host.
 
-The client shows `space_name` where it names the Space on screen and in the
-window title, and falls back to the host while the name is absent. A refused
-directory read MUST yield `null` rather than failing `space_settings`: the
-name is decoration, and the policies the command also carries MUST still load.
+## Navigating between a Space and its Deployment
 
-When `your_spaces_url` is `null`, browser guidance states that Your Spaces is
-unavailable and renders no link. The desktop shell MAY still open a root it
-derives for the saved Space.
-
-## Navigating a Hosted Space to its deployment
-
-A Hosted Space page learns its deployment root from `space_settings`; it reads
-no other Space's name or list. The page MAY leave its own origin for that root
-in exactly three cases: **Your Spaces**, the root's `/login` page that names
-this Space, and an invitation page the User pasted after the client checked it.
+A Space page learns its root from `/api/host/config`; it reads no other Space's name or list. A Subdomain Space page MAY leave its origin for that root in exactly three cases: **Your Spaces**, the root's `/login` page that names this Space, and a checked invitation page.
 
 One rule checks pasted invitations, and the Space menu and Your Spaces both
 call it. It accepts only an `http(s)` URL on the deployment root, with the path
@@ -208,7 +192,9 @@ actionable line. The client never navigates to a foreign origin.
 
 ## Sessions
 
-Joining and signing in set the session cookie. The cookie carries the same device token the CLI keeps in its credential file.
+Joining and signing in set the Host Session cookie. In `SingleOrigin`, that one cookie authenticates both `/api/host/*` and the default Space with `SameSite=Strict` and no `/__auth` handoff.
+
+In `Subdomain`, the root holds the Host Session cookie and a Space receives its own host-only credential through `/__auth`. A Space credential grants only that Space and remains tied to its Host Session.
 
 The `Authorization` header remains for the CLI and other native clients. The browser client does not use it.
 

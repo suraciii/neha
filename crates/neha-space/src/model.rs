@@ -243,16 +243,17 @@ impl Default for RetryPolicy {
 pub struct ModelClient {
     http: Arc<reqwest::Client>,
     policy: RetryPolicy,
+    security: crate::config::SecurityPolicy,
 }
 
 impl ModelClient {
-    /// Builds the client.
-    pub fn new() -> Result<Self, ModelError> {
+    /// Builds the client under the deployment's egress policy.
+    pub fn new(security: crate::config::SecurityPolicy) -> Result<Self, ModelError> {
         let mut builder = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(10))
             .read_timeout(Duration::from_secs(60))
             .timeout(Duration::from_secs(120));
-        if crate::hosting::is_multi_space() && !private_endpoints_for_test() {
+        if !security.allow_private_endpoints && !private_endpoints_for_test() {
             builder = builder
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
@@ -262,15 +263,11 @@ impl ModelClient {
         }
         let http = Arc::new(builder.build().map_err(|_| ModelError::Transport)?);
 
-        Ok(Self::with_http(http))
-    }
-
-    /// Builds a Model client around an existing connection pool.
-    pub(crate) fn with_http(http: Arc<reqwest::Client>) -> Self {
-        Self {
+        Ok(Self {
             http,
             policy: RetryPolicy::default(),
-        }
+            security,
+        })
     }
 
     /// Returns the shared pool for hosting structure tests.
@@ -282,7 +279,7 @@ impl ModelClient {
     /// Opens one Provider request after checking an address literal.
     pub(crate) fn post(&self, url: &str) -> Result<reqwest::RequestBuilder, ModelError> {
         let parsed = reqwest::Url::parse(url).map_err(|_| ModelError::Transport)?;
-        if crate::hosting::is_multi_space()
+        if !self.security.allow_private_endpoints
             && !private_endpoints_for_test()
             && !crate::net::destination_is_allowed(parsed.host_str().unwrap_or_default(), false)
         {
@@ -293,7 +290,7 @@ impl ModelClient {
 
     #[cfg(test)]
     fn fast_retry() -> Result<Self, ModelError> {
-        let mut client = Self::new()?;
+        let mut client = Self::new(crate::config::SecurityPolicy::default())?;
         client.policy = RetryPolicy {
             max_attempts: MAX_ATTEMPTS,
             base_delay: Duration::from_millis(1),
@@ -940,6 +937,25 @@ mod tests {
         });
 
         (format!("http://{addr}/v1"), task)
+    }
+
+    #[test]
+    fn two_policies_in_one_process_keep_their_own_egress_rules() {
+        let local = ModelClient::new(crate::config::SecurityPolicy::default()).unwrap();
+        let strict = ModelClient::new(crate::config::SecurityPolicy {
+            allow_private_endpoints: false,
+            ..Default::default()
+        })
+        .unwrap();
+
+        // Constructing the strict client must not change the one built before it.
+        assert!(local.post("http://127.0.0.1:1/v1/chat").is_ok());
+        assert!(matches!(
+            strict.post("http://127.0.0.1:1/v1/chat"),
+            Err(ModelError::Transport)
+        ));
+        assert!(local.post("https://api.example.com/v1/chat").is_ok());
+        assert!(strict.post("https://api.example.com/v1/chat").is_ok());
     }
 
     pub(super) fn request(base_url: &str, api_key: &'static str) -> ChatRequest<'static> {
