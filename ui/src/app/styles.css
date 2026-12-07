@@ -6856,9 +6856,9 @@ html.spaces-page body {
   font-size: var(--text-md);
 }
 
-/* The takeover Card reuses the Approval Card's raised shape and actions; its
+/* The controlRequest Card reuses the Approval Card's raised shape and actions; its
    reason is the Bot's own sentence, so it reads as the card's body. */
-.takeover__text {
+.controlRequest__text {
   margin-top: 8px;
   color: var(--ink-2);
   font-size: var(--text-md);
@@ -6867,7 +6867,7 @@ html.spaces-page body {
 
 /* An accepted request says so above its actions: the Card stays answerable
    until the User holds the screen, and Not now withdraws the acceptance. */
-.takeover__note {
+.controlRequest__note {
   margin-top: 6px;
   color: var(--ink-3);
   font-size: var(--text-sm);

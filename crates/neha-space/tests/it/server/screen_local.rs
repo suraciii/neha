@@ -772,7 +772,7 @@ async fn a_control_capable_local_owner_chat_offers_and_completes_takeover() {
     let answered = command(
         &mut socket,
         Id::new(),
-        CommandCall::TakeoverDecide {
+        CommandCall::ControlRequestDecide {
             run,
             request,
             take_control: true,

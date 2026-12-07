@@ -24,6 +24,7 @@ import type {
   CardData,
   Caution,
   ComputerSharing,
+  ControlRequestAnswer,
   EventKind,
   GroupPrincipal,
   GroupRole,
@@ -42,7 +43,6 @@ import type {
   RunOrigin,
   RunStatus,
   RunWaitReason,
-  TakeoverAnswer,
   TaskState,
   VaultBots,
   VaultKind,
@@ -156,6 +156,7 @@ export type {
   CommandCall,
   ComputerSharing,
   ComputerView as Computer,
+  ControlRequestAnswer,
   ErrorCode,
   EventKind,
   FileSummary,
@@ -218,7 +219,6 @@ export type {
   SessionView as Session,
   StepReasoningDetail,
   StepView as RunStepView,
-  TakeoverAnswer,
   TaskState,
   Thinking,
   ThinkingLevel,
@@ -296,9 +296,9 @@ export interface AuthenticatorStart {
   period: 30;
 }
 
-// What `takeover_decide` answers. The pressed answer may have been stale, so
+// What `control_request_decide` answers. The pressed answer may have been stale, so
 // the client follows the state this carries instead of the button it pressed.
-export interface TakeoverDecision {
+export interface ControlRequestDecision {
   run: string;
   request?: string;
   status: "taking_control" | "declined" | "stale_request" | "already_resolved";
@@ -666,7 +666,7 @@ export interface VaultReplaceResult {
 }
 
 // One item that waits for the User in the attention list: a pending Approval, a
-// pending credential request, or a takeover request. Each is its own entry, so a
+// pending credential request, or a controlRequest request. Each is its own entry, so a
 // Chat with two of them needs two answers.
 export type AttentionEntry =
   | {
@@ -693,7 +693,7 @@ export type AttentionEntry =
       detail: string;
     }
   | {
-      kind: "takeover";
+      kind: "controlRequest";
       // The Run that stands aside, and the wait that says why.
       run: string;
       wait: RunWaitView;

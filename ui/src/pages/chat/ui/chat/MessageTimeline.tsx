@@ -26,12 +26,12 @@ import ActivityCard from "../ActivityCard";
 import AppCard from "../AppCard";
 import ApprovalCard from "../ApprovalCard";
 import CardPlaceholder from "../CardPlaceholder";
+import ControlRequestCard from "../ControlRequestCard";
 import CredentialCard from "../CredentialCard";
 import FileCard from "../FileCard";
 import GroupApprovalCard from "../GroupApprovalCard";
 import PageCard from "../PageCard";
 import QuestionCard from "../QuestionCard";
-import TakeoverCard from "../TakeoverCard";
 import type { ChatIdentity } from "./identity";
 import type { ChatViewProps } from "./props";
 import { startsAuthorRun, startsDay, startsTimeGroup } from "./rows";
@@ -62,9 +62,9 @@ type MessageTimelineProps = Pick<
   | "activity"
   | "activities"
   | "stopped"
-  | "takeoverPending"
+  | "controlRequestPending"
   | "retiring"
-  | "onTakeover"
+  | "onControlRequest"
   | "onSaveCredential"
   | "onDeclineCredential"
   | "onDecide"
@@ -90,7 +90,7 @@ type MessageTimelineProps = Pick<
 };
 
 // The complete conversation stream: Message identity and grouping, inline
-// Cards, waiting and ended approvals, takeover and credential requests, and Run
+// Cards, waiting and ended approvals, controlRequest and credential requests, and Run
 // activity. It owns no page state; the timeline controller owns the row and
 // scroll bookkeeping shared with the header and composer.
 export default function MessageTimeline(props: MessageTimelineProps) {
@@ -234,7 +234,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
           timeline.rows().length > 0 ||
           status.approvalCards().length > 0 ||
           props.credentials.length > 0 ||
-          status.takeover() !== null
+          status.controlRequest() !== null
         }
         fallback={
           <div class="chat__empty">
@@ -633,17 +633,17 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             Message. */}
         <For each={endedTrailing()}>{endedApproval}</For>
 
-        <Show when={status.takeover()}>
+        <Show when={status.controlRequest()}>
           {(card) => (
-            <TakeoverCard
+            <ControlRequestCard
               botName={status.botName()}
               botPicture={props.bot?.picture ?? undefined}
               text={card().text}
               accepted={card().accepted}
-              pending={props.takeoverPending}
+              pending={props.controlRequestPending}
               canControl={canControl()}
               readOnly={unavailable()}
-              onDecide={(takeControl) => props.onTakeover(card().run, takeControl)}
+              onDecide={(takeControl) => props.onControlRequest(card().run, takeControl)}
             />
           )}
         </Show>

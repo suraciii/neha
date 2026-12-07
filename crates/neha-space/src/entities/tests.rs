@@ -175,7 +175,7 @@ fn run(id: Id) -> RunView {
         }],
         plan: Vec::new(),
         waiting: Some(crate::state::RunWaitView {
-            reason: RunWaitReason::Takeover,
+            reason: RunWaitReason::ControlRequest,
             text: Some("screen".to_owned()),
             answer: None,
             request: Some(Id::new()),

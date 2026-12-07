@@ -12,9 +12,9 @@ use super::{
 };
 
 use super::{
-    ApprovalCard, Decision, LastingScope, TakeoverChoice, control_release_advice,
-    decision_from_input, escape_text, read_decision, read_takeover_choice, takeover_advice,
-    takeover_choice_from_input, waiting_advice, waiting_question_advice,
+    ApprovalCard, ControlRequestChoice, Decision, LastingScope, control_release_advice,
+    control_request_advice, control_request_choice_from_input, decision_from_input, escape_text,
+    read_control_request_choice, read_decision, waiting_advice, waiting_question_advice,
 };
 
 use super::board::{BoardCommand, TaskCommand};
@@ -1940,33 +1940,33 @@ fn a_card_reprompts_until_the_answer_is_offered() {
 }
 
 #[test]
-fn a_takeover_answer_reads_now_and_not_now() {
+fn a_control_request_answer_reads_now_and_not_now() {
     assert_eq!(
-        takeover_choice_from_input("now"),
-        Some(TakeoverChoice::TakeControl)
+        control_request_choice_from_input("now"),
+        Some(ControlRequestChoice::TakeControl)
     );
     assert_eq!(
-        takeover_choice_from_input(" NOW \n"),
-        Some(TakeoverChoice::TakeControl)
+        control_request_choice_from_input(" NOW \n"),
+        Some(ControlRequestChoice::TakeControl)
     );
     for line in ["n", "N\n", "not now", " Not  Now "] {
         assert_eq!(
-            takeover_choice_from_input(line),
-            Some(TakeoverChoice::NotNow),
+            control_request_choice_from_input(line),
+            Some(ControlRequestChoice::NotNow),
             "{line:?}"
         );
     }
     for line in ["", "yes", "never", "no"] {
-        assert_eq!(takeover_choice_from_input(line), None, "{line:?}");
+        assert_eq!(control_request_choice_from_input(line), None, "{line:?}");
     }
 }
 
 #[test]
-fn a_takeover_prompt_reprompts_until_an_offered_answer() {
+fn a_control_request_prompt_reprompts_until_an_offered_answer() {
     let mut input = std::io::Cursor::new(b"maybe\nn\n");
     let mut output = Vec::new();
-    let choice = read_takeover_choice(&mut input, &mut output).unwrap();
-    assert_eq!(choice, Some(TakeoverChoice::NotNow));
+    let choice = read_control_request_choice(&mut input, &mut output).unwrap();
+    assert_eq!(choice, Some(ControlRequestChoice::NotNow));
     let output = String::from_utf8(output).unwrap();
     assert!(
         output.contains("Take control in the web app, or type `n` for Not now:"),
@@ -1977,14 +1977,17 @@ fn a_takeover_prompt_reprompts_until_an_offered_answer() {
     // A terminal that closed leaves the request for another client.
     let mut input = std::io::Cursor::new(b"");
     let mut output = Vec::new();
-    assert_eq!(read_takeover_choice(&mut input, &mut output).unwrap(), None);
+    assert_eq!(
+        read_control_request_choice(&mut input, &mut output).unwrap(),
+        None
+    );
 
     // Taking control in the browser is an answer too.
     let mut input = std::io::Cursor::new(b"now\n");
     let mut output = Vec::new();
     assert_eq!(
-        read_takeover_choice(&mut input, &mut output).unwrap(),
-        Some(TakeoverChoice::TakeControl)
+        read_control_request_choice(&mut input, &mut output).unwrap(),
+        Some(ControlRequestChoice::TakeControl)
     );
 }
 
@@ -1999,8 +2002,8 @@ fn a_waiting_run_names_the_command_to_answer_it() {
         )
     );
     assert_eq!(
-        takeover_advice(run),
-        format!("run {run} is waiting for takeover; answer it in the web app")
+        control_request_advice(run),
+        format!("run {run} is waiting for control_request; answer it in the web app")
     );
     // A screen wait says how to give the screen back, naming the Bot when
     // the view carries it.

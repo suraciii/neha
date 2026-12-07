@@ -1,6 +1,6 @@
-//! The Approval, Takeover, and Rule commands.
+//! The Approval, ControlRequest, and Rule commands.
 //!
-//! An answer to an Approval or a takeover request, and the lasting rules a
+//! An answer to an Approval or a Control request, and the lasting rules a
 //! User writes or removes. The Run execution's approval-card helpers stay in
 //! the parent module because a run builds the same cards without a command.
 
@@ -30,9 +30,9 @@ mod list;
 pub(super) use decide::approval_decide;
 pub(super) use list::approval_cards_in;
 
+mod control_request;
 mod rules;
-mod takeover;
 
+pub(crate) use control_request::claim_control_request_drafts;
+pub(super) use control_request::{control_release, control_request_decide};
 pub(super) use rules::{RuleInput, rule_add, rule_remove};
-pub(crate) use takeover::claim_takeover_drafts;
-pub(super) use takeover::{control_release, takeover_decide};

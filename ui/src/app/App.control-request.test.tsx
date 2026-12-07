@@ -1,4 +1,4 @@
-// The takeover Card: a Run that asks the User to take over its screen says why
+// The controlRequest Card: a Run that asks the User to take over its screen says why
 // and offers the two answers. Taking control opens the screen and claims it;
 // Not now lets the Run continue. The screen client is stood in.
 import { fireEvent, waitFor } from "@solidjs/testing-library";
@@ -73,7 +73,7 @@ function waitingRun(reason: "takeover" | "control", text: string | null = null, 
 }
 
 function card(view: View): HTMLElement | null {
-  return view.container.querySelector<HTMLElement>(".takeover");
+  return view.container.querySelector<HTMLElement>(".controlRequest");
 }
 
 function cardButtons(view: View): HTMLButtonElement[] {
@@ -86,7 +86,7 @@ function press(view: View, label: string) {
   fireEvent.click(button);
 }
 
-describe("the takeover Card", () => {
+describe("the controlRequest Card", () => {
   // The screen client is stood in for the whole file; a test that opens the
   // panel reads only the opens it caused.
   const onlyThisTest = () => {
@@ -103,8 +103,8 @@ describe("the takeover Card", () => {
     await waitFor(() => expect(card(view)).toBeTruthy());
 
     expect(card(view)?.textContent).toContain("Scout");
-    expect(card(view)?.textContent).toContain("asks you to take over");
-    // The takeover Card draws the same d20 as the Chat header.
+    expect(card(view)?.textContent).toContain("asks you to take control");
+    // The controlRequest Card draws the same d20 as the Chat header.
     expect(card(view)?.querySelector("svg[data-die-value]")?.getAttribute("data-die-value")).toBe(
       "13",
     );
@@ -115,11 +115,13 @@ describe("the takeover Card", () => {
       "Not now",
     ]);
     // The header names the wait where it names an Approval's.
-    expect(element(view, ".chat__attention").textContent).toContain("Waiting for you to take over");
+    expect(element(view, ".chat__attention").textContent).toContain(
+      "Waiting for you to take control",
+    );
 
     press(view, "Not now");
     await waitFor(() =>
-      expect(space.takeovers).toEqual([{ run: "r1", request: "q1", take_control: false }]),
+      expect(space.controlRequests).toEqual([{ run: "r1", request: "q1", take_control: false }]),
     );
     // The Run continues without the User, so the Card goes with the wait.
     await waitFor(() => expect(card(view)).toBeNull());
@@ -133,7 +135,7 @@ describe("the takeover Card", () => {
 
     press(view, "Take control");
     await waitFor(() =>
-      expect(space.takeovers).toEqual([{ run: "r1", request: "q1", take_control: true }]),
+      expect(space.controlRequests).toEqual([{ run: "r1", request: "q1", take_control: true }]),
     );
     // The panel opens for the Bot's screen and claims its picture.
     await waitFor(() => expect(screens.opened).toEqual(["b1"]));
@@ -156,12 +158,12 @@ describe("the takeover Card", () => {
     expect(notNow?.disabled).toBe(false);
     expect(card(view)?.textContent).toContain("Use a remote client");
     take?.click();
-    expect(space.takeovers).toEqual([]);
+    expect(space.controlRequests).toEqual([]);
     expect(screens.opened).toEqual([]);
 
     press(view, "Not now");
     await waitFor(() =>
-      expect(space.takeovers).toEqual([{ run: "r1", request: "q1", take_control: false }]),
+      expect(space.controlRequests).toEqual([{ run: "r1", request: "q1", take_control: false }]),
     );
     await waitFor(() => expect(card(view)).toBeNull());
   });
@@ -180,11 +182,11 @@ describe("the takeover Card", () => {
     expect(take?.disabled).toBe(true);
     expect(notNow?.disabled).toBe(false);
     expect(card(view)?.textContent).toContain("Use a remote client");
-    expect(space.takeovers).toEqual([]);
+    expect(space.controlRequests).toEqual([]);
 
     press(view, "Not now");
     await waitFor(() =>
-      expect(space.takeovers).toEqual([{ run: "r1", request: "q1", take_control: false }]),
+      expect(space.controlRequests).toEqual([{ run: "r1", request: "q1", take_control: false }]),
     );
     await waitFor(() => expect(card(view)).toBeNull());
     expect(screens.opened).toEqual([]);
@@ -210,14 +212,14 @@ describe("the takeover Card", () => {
     // The shared answer belongs to the client that accepted it. This bystander
     // may decline explicitly, but its own read-only Screen does not cancel the
     // other client's acceptance.
-    expect(space.takeovers).toEqual([]);
+    expect(space.controlRequests).toEqual([]);
     expect(space.waiting.r1?.answer).toBe("take_control");
     expect(screens.opened).toEqual([]);
     expect(view.container.textContent).toContain("Use a remote client");
 
     press(view, "Not now");
     await waitFor(() =>
-      expect(space.takeovers).toEqual([{ run: "r1", request: "q1", take_control: false }]),
+      expect(space.controlRequests).toEqual([{ run: "r1", request: "q1", take_control: false }]),
     );
     await waitFor(() => expect(card(view)).toBeNull());
   });
@@ -232,7 +234,7 @@ describe("the takeover Card", () => {
       desktopBridge(null);
       waitingRun("takeover", null, space.computer.id);
       let release = () => {};
-      space.takeoverDelay = () =>
+      space.controlRequestDelay = () =>
         new Promise<void>((resolve) => {
           release = resolve;
         });
@@ -242,7 +244,7 @@ describe("the takeover Card", () => {
 
       press(view, "Take control");
       await waitFor(() =>
-        expect(space.takeovers).toEqual([{ run: "r1", request: "q1", take_control: true }]),
+        expect(space.controlRequests).toEqual([{ run: "r1", request: "q1", take_control: true }]),
       );
       expect(screens.opened).toEqual([]);
 
@@ -252,9 +254,9 @@ describe("the takeover Card", () => {
       await waitFor(() => expect(cardButtons(view)[0]?.disabled).toBe(true));
 
       release();
-      space.takeoverDelay = null;
+      space.controlRequestDelay = null;
       await waitFor(() =>
-        expect(space.takeovers).toEqual([
+        expect(space.controlRequests).toEqual([
           { run: "r1", request: "q1", take_control: true },
           { run: "r1", request: "q1", take_control: false },
         ]),
@@ -314,7 +316,7 @@ describe("the takeover Card", () => {
     // longer answers: the Space returns the request that waits now, and the
     // page shows that one rather than opening the screen.
     waitingRun("takeover", "Sign in to the bank, then tell me.");
-    space.takeoverReply = {
+    space.controlRequestReply = {
       status: "stale_request",
       run_status: "waiting",
       waiting: {
@@ -328,17 +330,17 @@ describe("the takeover Card", () => {
     await waitFor(() => expect(card(view)).toBeTruthy());
 
     press(view, "Take control");
-    await waitFor(() => expect(space.takeovers.length).toBe(1));
+    await waitFor(() => expect(space.controlRequests.length).toBe(1));
     await drain();
     // The button pressed is not applied: the screen stays closed and the Card
     // shows the request the Space says waits now.
     expect(screens.opened).toEqual([]);
     expect(card(view)?.textContent).toContain("The bank still asks for the code.");
     // The next answer names the request that waits now.
-    space.takeoverReply = null;
+    space.controlRequestReply = null;
     press(view, "Not now");
-    await waitFor(() => expect(space.takeovers.length).toBe(2));
-    expect(space.takeovers[1]).toEqual({ run: "r1", request: "q2", take_control: false });
+    await waitFor(() => expect(space.controlRequests.length).toBe(2));
+    expect(space.controlRequests[1]).toEqual({ run: "r1", request: "q2", take_control: false });
     await waitFor(() => expect(card(view)).toBeNull());
   });
 
@@ -358,7 +360,7 @@ describe("the takeover Card", () => {
     expect(card(view)?.textContent).toContain("You accepted");
     press(view, "Not now");
     await waitFor(() =>
-      expect(space.takeovers).toEqual([{ run: "r1", request: "q1", take_control: false }]),
+      expect(space.controlRequests).toEqual([{ run: "r1", request: "q1", take_control: false }]),
     );
     await waitFor(() => expect(card(view)).toBeNull());
   });
@@ -370,7 +372,7 @@ describe("the takeover Card", () => {
 
     record("neha.run.resumed", {
       run: "r1",
-      reason: "takeover_declined",
+      reason: "controlRequest_declined",
       instruction: "The User cannot take over now; continue without them.",
     });
     await waitFor(() => expect(card(view)).toBeNull());

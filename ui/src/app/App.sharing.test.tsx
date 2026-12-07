@@ -223,7 +223,7 @@ describe("who may use a Bot", () => {
     // the owner saves it.
     flush(() => fireEvent.change(select, { target: { value: "everyone" } }));
     await waitFor(() =>
-      expect(panelText(view, "Access")).toContain("This Bot runs on Ada's computer."),
+      expect(panelText(view, "Access")).toContain("This Bot runs on Ada's Computer."),
     );
     expect(panelText(view, "Access")).toContain("approved by them");
 

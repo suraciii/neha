@@ -137,10 +137,10 @@ use accounts::{
     session_revoke, session_revoke_all, space_quotas_update, space_settings, space_update,
     user_list, user_set_role, user_transfer,
 };
-pub(crate) use approvals::claim_takeover_drafts;
+pub(crate) use approvals::claim_control_request_drafts;
 use approvals::{
-    RuleInput, approval_cards_in, approval_decide, control_release, rule_add, rule_remove,
-    takeover_decide,
+    RuleInput, approval_cards_in, approval_decide, control_release, control_request_decide,
+    rule_add, rule_remove,
 };
 use automation::{
     history as automation_history, list as automation_list, remove as automation_remove,
@@ -995,12 +995,12 @@ pub async fn execute(
                 .collect::<Result<Vec<_>, _>>()?;
             serde_json::to_value(views).map_err(json_error)
         }),
-        CommandCall::TakeoverDecide {
+        CommandCall::ControlRequestDecide {
             run,
             request,
             take_control,
         } => {
-            takeover_decide(
+            control_request_decide(
                 context,
                 account,
                 command_id,
@@ -2373,7 +2373,7 @@ type WithdrawPause = (
 static WITHDRAW_PAUSES: std::sync::Mutex<Option<std::collections::HashMap<Id, WithdrawPause>>> =
     std::sync::Mutex::new(None);
 
-/// Installs a pause after a withdrawal read the accepted takeover it answers
+/// Installs a pause after a withdrawal read the accepted control_request it answers
 /// and before it records the answer; returns (reached, release).
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) fn pause_withdraw_before_answer_for_test(computer: Id) -> WithdrawPause {

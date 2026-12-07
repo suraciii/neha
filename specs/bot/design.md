@@ -144,7 +144,7 @@ A screenshot clears that wait for the Model's next decision, and only once the b
 
 The wait lasts the whole step: a restart after the picture and before the step's own record keeps refusing the calls the reply made without it.
 
-The built-in loop offers `request_takeover` with one required `reason` of at most 1000 bytes. Its call is served by the Space and recorded as an answered action, in one append with the wait it makes; the run stands aside after it, and a replay returns the recorded answer instead of asking the User twice.
+The built-in loop offers `request_control` with one required `reason` of at most 1000 bytes. Its call is served by the Space and recorded as an answered action, in one append with the wait it makes; the run stands aside after it, and a replay returns the recorded answer instead of asking the User twice.
 
 An answer names the request it answers. An accepted request stays answerable and visible until a claim for that User takes the screen; the claim records a wait for control, and a release resumes the run. Declining answers the request, before or after an acceptance, and continues the run without the User.
 
@@ -454,7 +454,7 @@ The parent's `Recorder::deliveries` returns every finished child Run that no mai
 
 When no main Run is working the Chat or Group, one `subagent_delivery` Run is queued; a second finished child joins it instead of queueing another. The delivery is a projection, not a separate event.
 
-The parent Run offers `subagent_spawn`, `subagent_list`, and `subagent_stop`; a Board Task Run offers none. A Subagent Run keeps the ordinary work tools but loses `ask_user`, `thread_reply`, `request_takeover`, the screen and app tools, `remember`, `forget`, `request_credential`, `forget_credential`, the Automation tools, and the Space management tools. It keeps `list_memories`, `list_vault`, `plan`, `skill`, and `run_skill_script`.
+The parent Run offers `subagent_spawn`, `subagent_list`, and `subagent_stop`; a Board Task Run offers none. A Subagent Run keeps the ordinary work tools but loses `ask_user`, `thread_reply`, `request_control`, the screen and app tools, `remember`, `forget`, `request_credential`, `forget_credential`, the Automation tools, and the Space management tools. It keeps `list_memories`, `list_vault`, `plan`, `skill`, and `run_skill_script`.
 
 A Subagent's `BotToken` carries its identifier. The token MAY `GET /api/bot/files/{id}`; `POST /api/bot/messages`, `POST /api/bot/files`, `POST /api/bot/pages`, and `POST /api/bot/pages/{page}` answer `403`. The parent therefore remains the only writer to the Chat's Messages, Files, and Pages.
 

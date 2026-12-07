@@ -122,7 +122,7 @@ describe("the Chat's Computer panel", () => {
     expect(element(hosted, ".computer__screen").textContent).toContain(
       "The live screen opens from the Chat's Screen control.",
     );
-    expect(element(hosted, ".computer__note").textContent).toContain("Take control pauses the Bot");
+    expect(element(hosted, ".computer__note").textContent).toContain("Take control pauses it");
 
     // A Local Computer's record names no Workspace, so the panel says nothing.
     space.bot.computer = "p1";

@@ -2239,25 +2239,25 @@ async fn record_startup_events(
 /// its first request reads.
 ///
 /// A wait for control is over at a start because control is live state; a
-/// takeover the User declined resumes with the sentence that says so. A
-/// takeover nobody answered stays waiting.
+/// control_request the User declined resumes with the sentence that says so. A
+/// control_request nobody answered stays waiting.
 fn resume_reason(
     run: &crate::state::RunView,
 ) -> Option<(neha::record::RunResumeReason, &'static str)> {
     let waiting = run.waiting.as_ref()?;
     match waiting.reason {
         neha::record::RunWaitReason::Control => Some((
-            if waiting.answer == Some(neha::record::TakeoverAnswer::TakeControl) {
-                neha::record::RunResumeReason::TakeoverAccepted
+            if waiting.answer == Some(neha::record::ControlRequestAnswer::TakeControl) {
+                neha::record::RunResumeReason::ControlRequestAccepted
             } else {
                 neha::record::RunResumeReason::Control
             },
             crate::state::AFTER_CONTROL_NOTE,
         )),
-        neha::record::RunWaitReason::Takeover => {
-            (waiting.answer == Some(neha::record::TakeoverAnswer::NotNow)).then_some((
-                neha::record::RunResumeReason::TakeoverDeclined,
-                crate::state::TAKEOVER_DECLINED_NOTE,
+        neha::record::RunWaitReason::ControlRequest => {
+            (waiting.answer == Some(neha::record::ControlRequestAnswer::NotNow)).then_some((
+                neha::record::RunResumeReason::ControlRequestDeclined,
+                crate::state::CONTROL_REQUEST_DECLINED_NOTE,
             ))
         }
     }

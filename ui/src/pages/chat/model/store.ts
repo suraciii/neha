@@ -102,8 +102,8 @@ export interface ChatState {
   // asked the User to take control. The record names each wait, so the page
   // can say why a Chat waits without reading it again.
   waits: Record<string, RunWait>;
-  // The takeover request whose answer is on its way to the Space.
-  takeover: TakeoverPending | null;
+  // The controlRequest request whose answer is on its way to the Space.
+  controlRequest: ControlRequestPending | null;
   // The Bot details panel: the Bot on screen, the Computer it works on, the
   // Computers it may move to, the rules that hold it, the memory it keeps, and
   // the Users, skills, and MCP servers the panel names.
@@ -119,7 +119,7 @@ export interface ChatState {
   automation: AutomationState;
 }
 
-export interface TakeoverPending {
+export interface ControlRequestPending {
   run: string;
   request: string;
   takeControl: boolean;
@@ -157,7 +157,7 @@ export function emptyChatState(): ChatState {
     answering: null,
     decidingQuestion: null,
     waits: {},
-    takeover: null,
+    controlRequest: null,
     pageBot: null,
     pageComputer: null,
     computers: [],

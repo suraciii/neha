@@ -868,7 +868,7 @@ async fn a_takeover_accepted_while_the_user_holds_the_screen_binds_the_claim() {
     let answered = command(
         &mut socket,
         Id::new(),
-        CommandCall::TakeoverDecide {
+        CommandCall::ControlRequestDecide {
             run,
             request,
             take_control: true,

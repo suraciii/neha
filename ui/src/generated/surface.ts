@@ -703,7 +703,7 @@ decision: QuestionDecision, } } | { "name": "question_list", "args": {
 /**
  * The Chat or Group.
  */
-conversation: string, } } | { "name": "takeover_decide", "args": { 
+conversation: string, } } | { "name": "control_request_decide", "args": { 
 /**
  * The run that asked.
  */

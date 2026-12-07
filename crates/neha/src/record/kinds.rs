@@ -249,7 +249,7 @@ event_kinds! {
         VaultUpdated => "neha.vault.updated",
         /// A User took control of a screen, gave it back, or lost it.
         ScreenControl => "neha.computer.control",
-        /// A run stood aside for a User's screen control or takeover request.
+        /// A run stood aside for a User's screen control or Control request.
         RunWaiting => "neha.run.waiting",
         /// A run that stood aside resumed its work.
         RunResumed => "neha.run.resumed",

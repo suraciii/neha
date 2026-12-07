@@ -641,10 +641,10 @@ pub(crate) struct RunRecorder<'a> {
     pub(crate) mcp: McpCatalog,
     /// What each started action records, by its identifier.
     pub(crate) identities: HashMap<Id, (String, Option<Id>)>,
-    /// The sentence a started takeover request will record.
-    pub(crate) pending_takeover: Option<String>,
-    /// Whether the run's takeover wait was recorded with its request.
-    pub(crate) recorded_takeover_wait: bool,
+    /// The sentence a started Control request will record.
+    pub(crate) pending_control_request: Option<String>,
+    /// Whether the run's control_request wait was recorded with its request.
+    pub(crate) recorded_control_request_wait: bool,
     /// The Model calls a compaction makes, on the run's own Provider.
     pub(crate) compactor: Compactor<'a>,
 }
@@ -1074,7 +1074,7 @@ impl Recorder for RunRecorder<'_> {
         }
         // Asking the User to take control asks nobody's permission: it is
         // already a request to the User, and no lasting rule covers it.
-        if call.server.is_none() && neha_loop::tools::is_takeover(&call.tool) {
+        if call.server.is_none() && neha_loop::tools::is_control_request(&call.tool) {
             return Ok(neha_loop::Authorization::Allow(
                 neha_loop::Dispatched::default(),
             ));
@@ -1304,16 +1304,16 @@ impl Recorder for RunRecorder<'_> {
             Some(mcp) => (mcp.tool.clone(), Some(mcp.server)),
             None => (tool, None),
         };
-        // A takeover request is served without a Computer action, and the
+        // A Control request is served without a Computer action, and the
         // wait it makes is recorded with the served result. The sentence is
         // kept here so the two events commit together.
         if server.is_none()
-            && neha_loop::tools::is_takeover(&tool)
-            && let Ok(neha_loop::tools::Call::Space(neha_loop::tools::SpaceCall::Takeover {
+            && neha_loop::tools::is_control_request(&tool)
+            && let Ok(neha_loop::tools::Call::Space(neha_loop::tools::SpaceCall::ControlRequest {
                 reason,
             })) = neha_loop::tools::parse(&tool, &arguments.to_string())
         {
-            self.pending_takeover = Some(reason);
+            self.pending_control_request = Some(reason);
         }
         self.identities.insert(action, (tool.clone(), server));
         self.log
@@ -1397,14 +1397,14 @@ impl Recorder for RunRecorder<'_> {
                 "observation_required": self.log.observation_required(),
             }),
         ));
-        // A served takeover request records its wait in the same append as
+        // A served Control request records its wait in the same append as
         // its result: a restart between them would lose the Card, and the
         // run's wait must name the request an answer binds to.
-        if let Some(text) = self.pending_takeover.take() {
+        if let Some(text) = self.pending_control_request.take() {
             let request = Id::new();
             let mut data = json!({
                 "run": self.log.run,
-                "reason": neha::record::RunWaitReason::Takeover,
+                "reason": neha::record::RunWaitReason::ControlRequest,
                 "text": text,
                 "request": request,
                 "decision": self.log.decision(),
@@ -1418,7 +1418,7 @@ impl Recorder for RunRecorder<'_> {
                 EventDraft::new(EventKind::RunWaiting, Author::Bot(self.log.bot), data)
                     .acting(self.log.acting),
             );
-            self.recorded_takeover_wait = true;
+            self.recorded_control_request_wait = true;
         }
         self.log.append(drafts).await?;
         if !matches!(status, RecordedActionStatus::Succeeded) {

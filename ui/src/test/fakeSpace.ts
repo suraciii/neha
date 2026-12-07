@@ -323,7 +323,7 @@ const computer: Computer & { sandboxed: boolean | null } = {
   sharing: "shared" as Computer["sharing"],
   default_computer: false,
   // A Local Computer declares no screen; the fake Space's Hosted Computer
-  // below does, because the panel's screen and takeover tests open it.
+  // below does, because the panel's screen and controlRequest tests open it.
   screen: false,
   supports_local_viewing: false,
   supports_local_control: false,
@@ -1566,17 +1566,17 @@ export const space = {
   activeRuns: {} as Record<string, string | null>,
   // Why a Run waits for the User's screen, by Run, as the Space projects it.
   waiting: {} as Record<string, RunWait | undefined>,
-  // The takeover answers the client sent, in order.
-  takeovers: [] as { run: string; request: string; take_control: boolean }[],
-  // What the next takeover answer returns instead of the state the fake Space
+  // The controlRequest answers the client sent, in order.
+  controlRequests: [] as { run: string; request: string; take_control: boolean }[],
+  // What the next controlRequest answer returns instead of the state the fake Space
   // would derive, so a test can stand a stale or already-resolved answer in.
-  takeoverReply: null as null | {
+  controlRequestReply: null as null | {
     status: "taking_control" | "declined" | "stale_request";
     run_status?: string;
     waiting?: RunWait | null;
   },
-  // A takeover answer can be held open while the Computer's grant changes.
-  takeoverDelay: null as null | (() => Promise<void>),
+  // A controlRequest answer can be held open while the Computer's grant changes.
+  controlRequestDelay: null as null | (() => Promise<void>),
   chatDelay: null as null | ((chatId: string) => Promise<void>),
   // A `page_library` read can be held open, so a test can read the loading
   // state and a failed read's retry.
@@ -1916,9 +1916,9 @@ export const space = {
     space.statuses = {};
     space.activeRuns = {};
     space.waiting = {};
-    space.takeovers = [];
-    space.takeoverReply = null;
-    space.takeoverDelay = null;
+    space.controlRequests = [];
+    space.controlRequestReply = null;
+    space.controlRequestDelay = null;
     space.chatDelay = null;
     space.pageLibraryDelay = null;
     space.handlers = null;
@@ -3673,12 +3673,12 @@ export class FakeCommands {
           }
         return { run: stopped.run, status: "cancelled" } as T;
       }
-      case "takeover_decide": {
+      case "control_request_decide": {
         const decided = args as { run: string; request: string; take_control: boolean };
-        space.takeovers.push(decided);
-        const hold = space.takeoverDelay;
+        space.controlRequests.push(decided);
+        const hold = space.controlRequestDelay;
         if (hold) await hold();
-        const override = space.takeoverReply;
+        const override = space.controlRequestReply;
         if (override) {
           return { run: decided.run, user: "u1", ...override } as T;
         }

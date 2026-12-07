@@ -50,12 +50,12 @@ mod data {
         QuestionDecided, QuestionDecision, QuestionExpired, QuestionInput, QuestionRequested,
     };
     pub use run::{
-        ActionFinished, ActionStarted, ActionStatus, MAX_PLAN_ENTRIES, MAX_PLAN_TITLE_BYTES,
-        MAX_RESUME_INSTRUCTION_BYTES, MAX_TAKEOVER_TEXT_BYTES, PlanEntry, PlanState, RecordedCall,
-        RunAccess, RunContext, RunFinished, RunOrigin, RunPlanned, RunQueued, RunReply,
-        RunResumeReason, RunResumed, RunStarted, RunStatus, RunSteered, RunStep, RunWaitReason,
-        RunWaiting, ScreenControl, ScreenControlAction, ShellOutput, SkippedCall, SubagentAnswered,
-        TakeoverAnswer,
+        ActionFinished, ActionStarted, ActionStatus, ControlRequestAnswer,
+        MAX_CONTROL_REQUEST_TEXT_BYTES, MAX_PLAN_ENTRIES, MAX_PLAN_TITLE_BYTES,
+        MAX_RESUME_INSTRUCTION_BYTES, PlanEntry, PlanState, RecordedCall, RunAccess, RunContext,
+        RunFinished, RunOrigin, RunPlanned, RunQueued, RunReply, RunResumeReason, RunResumed,
+        RunStarted, RunStatus, RunSteered, RunStep, RunWaitReason, RunWaiting, ScreenControl,
+        ScreenControlAction, ShellOutput, SkippedCall, SubagentAnswered,
     };
     pub use vault::{
         CredentialExpired, VaultAnswered, VaultDeclined, VaultRemoved, VaultRequested, VaultSaved,
@@ -70,18 +70,19 @@ pub use data::{
     AutomationFingerprint, AutomationFired, AutomationMonthly, AutomationOutcome,
     AutomationRemoved, AutomationSchedule, AutomationSkipReason, AutomationStopped,
     AutomationTrigger, AutomationUpdate, AutomationWatch, AutomationWeekday, AutomationWeekly,
-    BoardCreated, BoardDeleted, BoardUpdated, Caution, CredentialExpired, GroupBoardSet,
-    GroupBotSubscription, GroupBotSubscriptionSet, GroupCreated, GroupDeleted, GroupGrantRevoked,
-    GroupGrantSet, GroupMemberAdded, GroupMemberRef, GroupMemberRemoved, GroupPrincipal, GroupRole,
-    GroupStateChanged, MAX_AUTOMATION_NAME_BYTES, MAX_AUTOMATION_PROMPT_BYTES, MAX_PLAN_ENTRIES,
-    MAX_PLAN_TITLE_BYTES, MAX_RESUME_INSTRUCTION_BYTES, MAX_TAKEOVER_TEXT_BYTES,
-    MIN_AUTOMATION_INTERVAL_SECONDS, PlanEntry, PlanState, QuestionDecided, QuestionDecision,
-    QuestionExpired, QuestionInput, QuestionRequested, RecordedCall, RunAccess, RunContext,
-    RunFinished, RunOrigin, RunPlanned, RunQueued, RunReply, RunResumeReason, RunResumed,
-    RunStarted, RunStatus, RunSteered, RunStep, RunWaitReason, RunWaiting, ScreenControl,
-    ScreenControlAction, ShellOutput, SkippedCall, SubagentAnswered, TakeoverAnswer, TaskCreated,
-    TaskState, TaskStateChanged, TaskUpdated, VaultAnswered, VaultDeclined, VaultRemoved,
-    VaultRequested, VaultSaved, VaultUpdated, VaultUsed, parse_automation_time,
+    BoardCreated, BoardDeleted, BoardUpdated, Caution, ControlRequestAnswer, CredentialExpired,
+    GroupBoardSet, GroupBotSubscription, GroupBotSubscriptionSet, GroupCreated, GroupDeleted,
+    GroupGrantRevoked, GroupGrantSet, GroupMemberAdded, GroupMemberRef, GroupMemberRemoved,
+    GroupPrincipal, GroupRole, GroupStateChanged, MAX_AUTOMATION_NAME_BYTES,
+    MAX_AUTOMATION_PROMPT_BYTES, MAX_CONTROL_REQUEST_TEXT_BYTES, MAX_PLAN_ENTRIES,
+    MAX_PLAN_TITLE_BYTES, MAX_RESUME_INSTRUCTION_BYTES, MIN_AUTOMATION_INTERVAL_SECONDS, PlanEntry,
+    PlanState, QuestionDecided, QuestionDecision, QuestionExpired, QuestionInput,
+    QuestionRequested, RecordedCall, RunAccess, RunContext, RunFinished, RunOrigin, RunPlanned,
+    RunQueued, RunReply, RunResumeReason, RunResumed, RunStarted, RunStatus, RunSteered, RunStep,
+    RunWaitReason, RunWaiting, ScreenControl, ScreenControlAction, ShellOutput, SkippedCall,
+    SubagentAnswered, TaskCreated, TaskState, TaskStateChanged, TaskUpdated, VaultAnswered,
+    VaultDeclined, VaultRemoved, VaultRequested, VaultSaved, VaultUpdated, VaultUsed,
+    parse_automation_time,
 };
 
 #[path = "record/data/mcp.rs"]
@@ -522,7 +523,7 @@ pub enum EventData {
     VaultUpdated(VaultUpdated),
     /// A User's control of a screen changed.
     ScreenControl(ScreenControl),
-    /// A run stood aside for a User's screen control or takeover request.
+    /// A run stood aside for a User's screen control or Control request.
     RunWaiting(RunWaiting),
     /// A run that stood aside resumed its work.
     RunResumed(RunResumed),

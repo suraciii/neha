@@ -507,8 +507,8 @@ pub(super) fn vault_recorder<'a>(
         calls: calls_by_step,
         mcp: McpCatalog::default(),
         identities: HashMap::new(),
-        pending_takeover: None,
-        recorded_takeover_wait: false,
+        pending_control_request: None,
+        recorded_control_request_wait: false,
         compactor: super::super::Compactor::new(
             model,
             &request,

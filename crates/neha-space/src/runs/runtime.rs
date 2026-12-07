@@ -375,7 +375,7 @@ pub(crate) async fn finish_recovered_final(
 /// Writes the wait one automation-aside run records.
 ///
 /// The event is the record's bookmark for the resume: it names the run and
-/// why it waited, and a takeover request carries the sentence a User reads.
+/// why it waited, and a Control request carries the sentence a User reads.
 /// No action is recorded for the one the run stood before.
 pub(crate) async fn record_automation_aside(
     store: &ProjectedStore,
@@ -388,9 +388,10 @@ pub(crate) async fn record_automation_aside(
 ) -> Result<(), ApiError> {
     let (wait_reason, text) = match reason {
         Yield::Control => (neha::record::RunWaitReason::Control, Value::Null),
-        Yield::Takeover { reason } => {
-            (neha::record::RunWaitReason::Takeover, json!(reason.clone()))
-        }
+        Yield::ControlRequest { reason } => (
+            neha::record::RunWaitReason::ControlRequest,
+            json!(reason.clone()),
+        ),
     };
     // A test pauses here: the move of a Bot whose screen a User holds must
     // not strand the wait it records after that move read the screen.
@@ -1101,7 +1102,7 @@ pub(crate) enum ScreenOffer {
     Hosted,
     Local {
         apps: bool,
-        takeover: bool,
+        control_request: bool,
     },
 }
 
@@ -1116,7 +1117,7 @@ pub(crate) fn screens_offered(
     match state.computers.get(&pending.computer) {
         Some(view) if view.kind == "local" => ScreenOffer::Local {
             apps: links.offers_apps(view, pending.acting),
-            takeover: pending.bot.owner == pending.acting
+            control_request: pending.bot.owner == pending.acting
                 && pending.acting == view.owner
                 && matches!(pending.chat, crate::state::ConversationView::Chat(_))
                 && links.supports_local_control(view.id),
@@ -1763,8 +1764,8 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
         calls: HashMap::new(),
         mcp: offered.mcp.clone(),
         identities: HashMap::new(),
-        pending_takeover: None,
-        recorded_takeover_wait: false,
+        pending_control_request: None,
+        recorded_control_request_wait: false,
         compactor: Compactor::new(model, &pending, provider_protocol(&pending.provider)?)
             .with_budget_guard(&budget),
     };
@@ -1822,11 +1823,11 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
             Ok(RunOutcome::AutomationAside { reason, skipped }) => {
                 // The run's step is recorded as far as it got: the action it
                 // stood before has no record, so the resume meets it as new
-                // work. A takeover request's wait was committed with the
+                // work. A Control request's wait was committed with the
                 // served result; a wait for control names no request and is
                 // recorded here, with the calls the step already skipped, so
                 // the resume reads them at their call positions.
-                if !recorder.recorded_takeover_wait {
+                if !recorder.recorded_control_request_wait {
                     record_automation_aside(
                         store, state, events, log.fanout, &pending, &reason, &skipped,
                     )
@@ -1869,8 +1870,8 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
                 else {
                     return Ok(Finished::Cancelled);
                 };
-                recorder.pending_takeover = None;
-                recorder.recorded_takeover_wait = false;
+                recorder.pending_control_request = None;
+                recorder.recorded_control_request_wait = false;
                 history = next.history;
                 continuation = None;
                 resume = next.resume;

@@ -749,8 +749,8 @@ pub enum CommandCall {
         /// The Chat or Group.
         conversation: Id,
     },
-    /// Answers a run's takeover request.
-    TakeoverDecide {
+    /// Answers a run's Control request.
+    ControlRequestDecide {
         /// The run that asked.
         run: Id,
         /// The request the answer is for.

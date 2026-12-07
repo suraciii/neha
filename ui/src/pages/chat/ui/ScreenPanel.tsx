@@ -62,7 +62,7 @@ export interface ScreenPanelProps {
   // and its draft underneath. A wider viewport keeps the inline card and may
   // expand it.
   immersive?: boolean;
-  // The page accepted a takeover request: claim the screen once its picture is
+  // The page accepted a controlRequest request: claim the screen once its picture is
   // live, so the User can start on it without pressing again.
   claim?: boolean;
   // The panel holds the screen, so the page may clear its request.
@@ -352,7 +352,7 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     },
   );
 
-  // A takeover the User accepted claims as soon as there is a picture to type
+  // A controlRequest the User accepted claims as soon as there is a picture to type
   // on. A screenshot from another client may hold the screen for a moment, so
   // this waits for the Space's own word instead of guessing.
   createEffect(

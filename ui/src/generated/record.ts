@@ -1054,6 +1054,11 @@ computer: string,
 sharing: ComputerSharing, };
 
 /**
+ * What the acting User answered a Control request.
+ */
+export type ControlRequestAnswer = "take_control" | "not_now";
+
+/**
  * The data of `neha.credential.expired`.
  */
 export type CredentialExpired = { 
@@ -2390,15 +2395,15 @@ run: string,
  */
 reason: RunWaitReason, 
 /**
- * For a takeover request: what the User should do, in one sentence.
+ * For a Control request: what the User should do, in one sentence.
  */
 text?: string | null, 
 /**
  * What the acting User answered, when they answered.
  */
-answer?: TakeoverAnswer | null, 
+answer?: ControlRequestAnswer | null, 
 /**
- * For a takeover request: its identity, which an answer names.
+ * For a Control request: its identity, which an answer names.
  *
  * A request keeps one identity until it is answered. A record written
  * before requests had one has none, and its wait is answered by the run
@@ -2539,11 +2544,6 @@ welcome_bot: boolean,
  * Whether every Automation is paused by the Space's administrator.
  */
 standing_work_paused: boolean, };
-
-/**
- * What the acting User answered a takeover request.
- */
-export type TakeoverAnswer = "take_control" | "not_now";
 
 /**
  * The data of `neha.task.created`.

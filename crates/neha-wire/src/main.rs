@@ -142,7 +142,7 @@ fn main() {
         neha::record::AutomationRemoved,
         neha::record::AutomationStopped,
         neha::record::AutomationUpdate,
-        neha::record::TakeoverAnswer,
+        neha::record::ControlRequestAnswer,
         neha::record::UserInFlightMode,
         neha::record::UserPrimaryBotSet,
         neha::record::UserJoined,

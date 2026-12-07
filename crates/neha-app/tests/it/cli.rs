@@ -4757,7 +4757,7 @@ async fn a_takeover_request_is_answered_not_now_on_a_terminal() {
                     ))
                 }
             }
-            CommandCall::TakeoverDecide {
+            CommandCall::ControlRequestDecide {
                 run: asked,
                 request: answered_request,
                 take_control,
@@ -4808,7 +4808,7 @@ async fn a_takeover_request_is_answered_not_now_on_a_terminal() {
     assert!(
         commands.iter().any(|command| matches!(
             command,
-            CommandCall::TakeoverDecide {
+            CommandCall::ControlRequestDecide {
                 take_control: false,
                 ..
             }
@@ -4818,7 +4818,7 @@ async fn a_takeover_request_is_answered_not_now_on_a_terminal() {
     assert!(
         !commands.iter().any(|command| matches!(
             command,
-            CommandCall::TakeoverDecide {
+            CommandCall::ControlRequestDecide {
                 take_control: true,
                 ..
             }

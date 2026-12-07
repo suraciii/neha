@@ -17,7 +17,9 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use neha::id::Id;
-use neha::record::{Author, EventDraft, EventKind, RunResumeReason, RunWaitReason, TakeoverAnswer};
+use neha::record::{
+    Author, ControlRequestAnswer, EventDraft, EventKind, RunResumeReason, RunWaitReason,
+};
 use neha_computer::channel::HostFrame;
 use serde_json::json;
 use tokio::sync::Mutex as AsyncMutex;
@@ -929,16 +931,16 @@ pub(crate) fn run_resumed_draft(
 /// The resume event for a run whose wait for control just ended, or `None`
 /// when its wait is not one a release ends.
 ///
-/// A wait a takeover acceptance turned into a wait for control ends as the
-/// accepted takeover, which names the sentence it reads; any other wait for
+/// A wait a control_request acceptance turned into a wait for control ends as the
+/// accepted control_request, which names the sentence it reads; any other wait for
 /// control ends as the screen's User finishing with it.
 fn control_resume_draft(run: &crate::state::RunView) -> Option<EventDraft> {
     let wait = run.waiting.as_ref()?;
     if wait.reason != RunWaitReason::Control {
         return None;
     }
-    let reason = if wait.answer == Some(TakeoverAnswer::TakeControl) {
-        RunResumeReason::TakeoverAccepted
+    let reason = if wait.answer == Some(ControlRequestAnswer::TakeControl) {
+        RunResumeReason::ControlRequestAccepted
     } else {
         RunResumeReason::Control
     };
@@ -1500,15 +1502,19 @@ where
         }
     };
     // The claim's plan is ordered with everything that converts or answers an
-    // accepted takeover on this screen: a test can hold it here to race one.
+    // accepted control_request on this screen: a test can hold it here to race one.
     if let Some(pause) = pause {
         pause(held_computer).await;
     }
-    // The claim takes the screen a User accepted a takeover request for: their
+    // The claim takes the screen a User accepted a control_request request for: their
     // wait becomes a wait for control, in the same append as the control change
     // that made it true.
-    let settled =
-        crate::commands::claim_takeover_drafts(&server.state, held_computer, held_bot, account);
+    let settled = crate::commands::claim_control_request_drafts(
+        &server.state,
+        held_computer,
+        held_bot,
+        account,
+    );
     match intent {
         crate::screens::ControlClaim::Claimed(change) => {
             if let Err(error) = record_control_change(server, &change, settled).await {
@@ -1529,7 +1535,7 @@ where
         }
         crate::screens::ControlClaim::AlreadyHeld => {
             // A second claim still confirms who controls, and it binds a
-            // takeover request this account accepted while the screen was
+            // control_request request this account accepted while the screen was
             // already held: the acceptance becomes the wait for control the
             // release then answers.
             if !settled.is_empty()

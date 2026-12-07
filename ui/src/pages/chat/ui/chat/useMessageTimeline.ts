@@ -33,7 +33,7 @@ type MessageTimelineProps = Pick<
 // composer can release a notification anchor after a send.
 export function createMessageTimeline(
   props: MessageTimelineProps,
-  status: Pick<ChatStatusView, "approvalCards" | "waiting" | "takeover">,
+  status: Pick<ChatStatusView, "approvalCards" | "waiting" | "controlRequest">,
   messages: () => Message[] = () => props.messages,
   focusMessage: () => string | null = () => props.focusMessage,
 ) {
@@ -116,7 +116,7 @@ export function createMessageTimeline(
         status.approvalCards().length +
         props.credentials.length +
         Object.keys(props.questions).length +
-        (status.takeover() === null ? 0 : 1) +
+        (status.controlRequest() === null ? 0 : 1) +
         (props.activity === null ? 0 : 1) +
         (props.stopped === null ? 0 : 1) +
         (props.activities?.length ?? 0),

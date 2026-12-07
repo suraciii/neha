@@ -1,17 +1,18 @@
 use neha::id::Id;
 use neha::memory::MemoryKind;
 use neha::record::{
-    ActionStatus, Author, BotAccess, ComputerSharing, Event, EventKind, GroupBotSubscription,
-    GroupRole, KIND_VERSION, McpScope, McpTransport, PageAccess, RunWaitReason, TakeoverAnswer,
+    ActionStatus, Author, BotAccess, ComputerSharing, ControlRequestAnswer, Event, EventKind,
+    GroupBotSubscription, GroupRole, KIND_VERSION, McpScope, McpTransport, PageAccess,
+    RunWaitReason,
 };
 use neha::seq::Seq;
 use neha::time::Timestamp;
 use neha::vault::{VaultBots, VaultKind};
 
 use super::{
-    AFTER_CONTROL_NOTE, AccessView, ChatStatus, ChatView, FULL_ACCESS_CONSENT_VERSION, Lookup,
-    MaterializeStateDelta, OverlayState, PlanProgress, ReadSet, RunStatus, State,
-    TAKEOVER_DECLINED_NOTE, apply_event,
+    AFTER_CONTROL_NOTE, AccessView, CONTROL_REQUEST_DECLINED_NOTE, ChatStatus, ChatView,
+    FULL_ACCESS_CONSENT_VERSION, Lookup, MaterializeStateDelta, OverlayState, PlanProgress,
+    ReadSet, RunStatus, State, apply_event,
 };
 use crate::store::Projection as _;
 
@@ -1325,7 +1326,7 @@ fn a_release_resumes_only_the_control_waits_of_its_own_screen() {
         owner,
         serde_json::json!({
             "run": second,
-            "reason": "takeover",
+            "reason": "control_request",
             "text": "Sign in.",
             "request": request,
         }),
@@ -1342,13 +1343,17 @@ fn a_release_resumes_only_the_control_waits_of_its_own_screen() {
     );
 
     // A release of one Bot's screen resumes only that screen's waits for
-    // control: an unanswered takeover and another Computer's run stay.
+    // control: an unanswered control_request and another Computer's run stay.
     let waiting = state.runs_waiting_for_control(computer, bot);
     assert_eq!(
         waiting.iter().map(|run| run.id).collect::<Vec<_>>(),
         vec![first]
     );
-    assert!(state.accepted_takeovers(computer, bot, owner).is_empty());
+    assert!(
+        state
+            .accepted_control_requests(computer, bot, owner)
+            .is_empty()
+    );
     assert_eq!(
         state
             .runs_waiting_for_control(other_computer, other_bot)
@@ -1366,7 +1371,7 @@ fn a_release_resumes_only_the_control_waits_of_its_own_screen() {
 }
 
 #[test]
-fn an_accepted_takeover_waits_for_the_claim_and_then_for_the_screen() {
+fn an_accepted_control_request_waits_for_the_claim_and_then_for_the_screen() {
     let owner = Id::new();
     let (computer, bot, chat, run) = (Id::new(), Id::new(), Id::new(), Id::new());
     let request = Id::new();
@@ -1404,7 +1409,7 @@ fn an_accepted_takeover_waits_for_the_claim_and_then_for_the_screen() {
             owner,
             serde_json::json!({
                 "run": run,
-                "reason": "takeover",
+                "reason": "control_request",
                 "text": "Sign in to the bank, then tell me.",
                 "request": request,
             }),
@@ -1421,7 +1426,7 @@ fn an_accepted_takeover_waits_for_the_claim_and_then_for_the_screen() {
             owner,
             serde_json::json!({
                 "run": run,
-                "reason": "takeover",
+                "reason": "control_request",
                 "text": "Sign in to the bank, then tell me.",
                 "answer": "take_control",
                 "request": request,
@@ -1430,13 +1435,13 @@ fn an_accepted_takeover_waits_for_the_claim_and_then_for_the_screen() {
         ),
     );
     let wait = state.runs[&run].waiting.clone().unwrap();
-    assert_eq!(wait.reason, RunWaitReason::Takeover);
-    assert_eq!(wait.answer, Some(TakeoverAnswer::TakeControl));
+    assert_eq!(wait.reason, RunWaitReason::ControlRequest);
+    assert_eq!(wait.answer, Some(ControlRequestAnswer::TakeControl));
     assert_eq!(wait.request, Some(request));
     assert_eq!(state.runs[&run].status, RunStatus::Waiting);
     assert_eq!(
         state
-            .accepted_takeovers(computer, bot, owner)
+            .accepted_control_requests(computer, bot, owner)
             .iter()
             .map(|waiting| waiting.id)
             .collect::<Vec<_>>(),
@@ -1461,9 +1466,13 @@ fn an_accepted_takeover_waits_for_the_claim_and_then_for_the_screen() {
     );
     let wait = state.runs[&run].waiting.clone().unwrap();
     assert_eq!(wait.reason, RunWaitReason::Control);
-    assert_eq!(wait.answer, Some(TakeoverAnswer::TakeControl));
+    assert_eq!(wait.answer, Some(ControlRequestAnswer::TakeControl));
     assert_eq!(state.runs[&run].status, RunStatus::Waiting);
-    assert!(state.accepted_takeovers(computer, bot, owner).is_empty());
+    assert!(
+        state
+            .accepted_control_requests(computer, bot, owner)
+            .is_empty()
+    );
     assert_eq!(
         state
             .runs_waiting_for_control(computer, bot)
@@ -1472,7 +1481,7 @@ fn an_accepted_takeover_waits_for_the_claim_and_then_for_the_screen() {
             .collect::<Vec<_>>(),
         vec![run]
     );
-    // The release resumes the run as the accepted takeover it was.
+    // The release resumes the run as the accepted control_request it was.
     apply_recorded(
         &mut state,
         &mut record,
@@ -1482,7 +1491,7 @@ fn an_accepted_takeover_waits_for_the_claim_and_then_for_the_screen() {
             owner,
             serde_json::json!({
                 "run": run,
-                "reason": "takeover_accepted",
+                "reason": "control_request_accepted",
                 "instruction": AFTER_CONTROL_NOTE,
             }),
             9,

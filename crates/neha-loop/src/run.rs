@@ -336,7 +336,7 @@ pub enum RunOutcome {
     /// records the end the stop command did not: this end carries no Message.
     Cancelled,
     /// The run stood aside before an action, for a User's screen control or
-    /// a takeover request. No action is recorded for the one it stood before.
+    /// a Control request. No action is recorded for the one it stood before.
     AutomationAside {
         /// Why the Bot stands aside.
         reason: Yield,
@@ -363,7 +363,7 @@ pub enum Yield {
     /// A User holds the Bot's screen's keyboard and mouse.
     Control,
     /// The Bot asked the User to take control, and says what they should do.
-    Takeover {
+    ControlRequest {
         /// The request's sentence, which a User reads.
         reason: String,
     },
@@ -773,7 +773,7 @@ pub trait Runtime: ComputerRuntime {
 ///
 /// A plain action does, and so does a skill's script: the Space delivers the
 /// script to the Computer as an action, so it must stand aside for a User who
-/// holds the screen exactly like one. A skill's body, a takeover request, an
+/// holds the screen exactly like one. A skill's body, a Control request, an
 /// MCP call, a memory write, and a plan write are served by the Space and run
 /// nothing on the Computer.
 fn runs_on_computer(call: &Result<tools::Call, String>) -> bool {

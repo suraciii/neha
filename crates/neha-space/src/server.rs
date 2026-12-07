@@ -1333,7 +1333,7 @@ pub mod test_support {
         super::pause_claim_for_test(computer)
     }
 
-    /// Installs a pause after a withdrawal read the accepted takeover it
+    /// Installs a pause after a withdrawal read the accepted control_request it
     /// answers and before it records the answer; returns (reached, release).
     pub fn pause_withdraw_before_answer_for_test(
         computer: neha::id::Id,

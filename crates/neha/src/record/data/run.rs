@@ -20,7 +20,7 @@ pub enum RunStatus {
     Running,
     /// The run waits for the acting User: to allow or deny an action, to answer
     /// a Question or credential request, to hold the screen, or to answer a
-    /// takeover request.
+    /// Control request.
     Waiting,
     /// The run produced a reply.
     Succeeded,
@@ -704,22 +704,23 @@ pub enum RunWaitReason {
     /// A User holds the screen's keyboard and mouse.
     Control,
     /// The Bot asked the User to take control.
-    Takeover,
+    #[serde(rename = "takeover")]
+    ControlRequest,
 }
 
-/// What the acting User answered a takeover request.
+/// What the acting User answered a Control request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(rename_all = "snake_case")]
-pub enum TakeoverAnswer {
+pub enum ControlRequestAnswer {
     /// The User takes the screen; the run waits for it to be given back.
     TakeControl,
     /// The User cannot take over; the run continues without them.
     NotNow,
 }
 
-/// The largest takeover request text, in UTF-8 bytes.
-pub const MAX_TAKEOVER_TEXT_BYTES: usize = 1000;
+/// The largest Control request text, in UTF-8 bytes.
+pub const MAX_CONTROL_REQUEST_TEXT_BYTES: usize = 1000;
 
 /// The data of `neha.run.waiting`.
 ///
@@ -735,13 +736,13 @@ pub struct RunWaiting {
     pub run: Id,
     /// Why it stands aside.
     pub reason: RunWaitReason,
-    /// For a takeover request: what the User should do, in one sentence.
+    /// For a Control request: what the User should do, in one sentence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
     /// What the acting User answered, when they answered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub answer: Option<TakeoverAnswer>,
-    /// For a takeover request: its identity, which an answer names.
+    pub answer: Option<ControlRequestAnswer>,
+    /// For a Control request: its identity, which an answer names.
     ///
     /// A request keeps one identity until it is answered. A record written
     /// before requests had one has none, and its wait is answered by the run
@@ -774,26 +775,26 @@ impl RunWaiting {
                         "a wait for control carries no request text".to_owned(),
                     ));
                 }
-                if self.answer == Some(TakeoverAnswer::NotNow) {
+                if self.answer == Some(ControlRequestAnswer::NotNow) {
                     return Err(EventDataError::Data(
-                        "only a takeover request is answered Not now".to_owned(),
+                        "only a Control request is answered Not now".to_owned(),
                     ));
                 }
             }
-            RunWaitReason::Takeover => {
+            RunWaitReason::ControlRequest => {
                 let Some(text) = &self.text else {
                     return Err(EventDataError::Data(
-                        "a takeover request says what the User should do".to_owned(),
+                        "a Control request says what the User should do".to_owned(),
                     ));
                 };
                 if text.trim().is_empty() {
                     return Err(EventDataError::Data(
-                        "a takeover request needs what the User should do".to_owned(),
+                        "a Control request needs what the User should do".to_owned(),
                     ));
                 }
-                if text.len() > MAX_TAKEOVER_TEXT_BYTES {
+                if text.len() > MAX_CONTROL_REQUEST_TEXT_BYTES {
                     return Err(EventDataError::Data(format!(
-                        "a takeover request is larger than {MAX_TAKEOVER_TEXT_BYTES} bytes"
+                        "a Control request is larger than {MAX_CONTROL_REQUEST_TEXT_BYTES} bytes"
                     )));
                 }
             }
@@ -809,10 +810,12 @@ impl RunWaiting {
 pub enum RunResumeReason {
     /// A User gave a screen back, or the Space restarted with no one holding it.
     Control,
-    /// The acting User answered the takeover request Not now.
-    TakeoverDeclined,
-    /// The User who accepted a takeover request gave that screen back.
-    TakeoverAccepted,
+    /// The acting User answered the Control request Not now.
+    #[serde(rename = "takeover_declined")]
+    ControlRequestDeclined,
+    /// The User who accepted a Control request gave that screen back.
+    #[serde(rename = "takeover_accepted")]
+    ControlRequestAccepted,
 }
 
 /// The largest sentence a resumed run reads on its first request.

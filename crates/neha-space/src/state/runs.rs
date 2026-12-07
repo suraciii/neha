@@ -674,59 +674,61 @@ where
             });
             run.status = RunStatus::Waiting;
         }
-        Some(TakeoverAnswer::NotNow) => {
+        Some(ControlRequestAnswer::NotNow) => {
             // The User declined, or withdrew an acceptance. The
             // request is answered, and the resume event that
             // follows clears the wait.
             let Some(waiting) = run.waiting.as_mut() else {
-                return Err("a declined takeover answers a request".to_owned());
+                return Err("a declined control_request answers a request".to_owned());
             };
-            if waiting.reason != RunWaitReason::Takeover
-                || waiting.answer == Some(TakeoverAnswer::NotNow)
+            if waiting.reason != RunWaitReason::ControlRequest
+                || waiting.answer == Some(ControlRequestAnswer::NotNow)
             {
-                return Err("only an answered takeover request is declined".to_owned());
+                return Err("only an answered Control request is declined".to_owned());
             }
             if waiting.request != data.request {
                 return Err("a decline answers the request it names".to_owned());
             }
-            waiting.answer = Some(TakeoverAnswer::NotNow);
+            waiting.answer = Some(ControlRequestAnswer::NotNow);
             run.status = RunStatus::Running;
         }
-        Some(TakeoverAnswer::TakeControl) => {
+        Some(ControlRequestAnswer::TakeControl) => {
             if data.reason == RunWaitReason::Control {
                 // The User's claim took the screen: the accepted
                 // request becomes a wait for that screen. An old
                 // record converted the wait at the answer itself,
                 // with no request and no second event.
                 let Some(waiting) = run.waiting.as_mut() else {
-                    return Err("an accepted takeover answers a request".to_owned());
+                    return Err("an accepted control_request answers a request".to_owned());
                 };
-                if waiting.reason != RunWaitReason::Takeover
-                    || waiting.answer == Some(TakeoverAnswer::NotNow)
+                if waiting.reason != RunWaitReason::ControlRequest
+                    || waiting.answer == Some(ControlRequestAnswer::NotNow)
                 {
-                    return Err("only an accepted takeover becomes a wait for control".to_owned());
+                    return Err(
+                        "only an accepted control_request becomes a wait for control".to_owned(),
+                    );
                 }
                 if waiting.request != data.request {
                     return Err("a claim names the request it answers".to_owned());
                 }
                 waiting.reason = RunWaitReason::Control;
                 waiting.text = None;
-                waiting.answer = Some(TakeoverAnswer::TakeControl);
+                waiting.answer = Some(ControlRequestAnswer::TakeControl);
                 run.status = RunStatus::Waiting;
             } else {
                 // The User accepted: the request stays answerable
                 // and visible until a claim for that User takes
                 // the screen.
                 let Some(waiting) = run.waiting.as_mut() else {
-                    return Err("an accepted takeover answers a request".to_owned());
+                    return Err("an accepted control_request answers a request".to_owned());
                 };
-                if waiting.reason != RunWaitReason::Takeover || waiting.answer.is_some() {
-                    return Err("only an unanswered takeover request is accepted".to_owned());
+                if waiting.reason != RunWaitReason::ControlRequest || waiting.answer.is_some() {
+                    return Err("only an unanswered Control request is accepted".to_owned());
                 }
                 if waiting.request != data.request {
                     return Err("an answer names the request it answers".to_owned());
                 }
-                waiting.answer = Some(TakeoverAnswer::TakeControl);
+                waiting.answer = Some(ControlRequestAnswer::TakeControl);
                 run.status = RunStatus::Waiting;
             }
         }
@@ -770,13 +772,13 @@ where
         RunResumeReason::Control => {
             waiting.reason == RunWaitReason::Control && waiting.answer.is_none()
         }
-        RunResumeReason::TakeoverAccepted => {
+        RunResumeReason::ControlRequestAccepted => {
             waiting.reason == RunWaitReason::Control
-                && waiting.answer == Some(TakeoverAnswer::TakeControl)
+                && waiting.answer == Some(ControlRequestAnswer::TakeControl)
         }
-        RunResumeReason::TakeoverDeclined => {
-            waiting.reason == RunWaitReason::Takeover
-                && waiting.answer == Some(TakeoverAnswer::NotNow)
+        RunResumeReason::ControlRequestDeclined => {
+            waiting.reason == RunWaitReason::ControlRequest
+                && waiting.answer == Some(ControlRequestAnswer::NotNow)
         }
     };
     if !fits {
@@ -793,7 +795,7 @@ where
     // it acts on what it sees.
     if matches!(
         data.reason,
-        RunResumeReason::Control | RunResumeReason::TakeoverAccepted
+        RunResumeReason::Control | RunResumeReason::ControlRequestAccepted
     ) {
         state.insert_handoff_run(data.run);
         state.insert_handoff_since(data.run, event.seq);
@@ -1246,8 +1248,8 @@ impl State {
     /// oldest first.
     ///
     /// A release wakes only the runs whose wait is for control: an unanswered
-    /// takeover request is not woken, and a run that started on another
-    /// Computer is not on this screen. A control wait an accepted takeover
+    /// Control request is not woken, and a run that started on another
+    /// Computer is not on this screen. A control wait an accepted control_request
     /// became is one of them.
     #[must_use]
     pub fn runs_waiting_for_control(&self, computer: Id, bot: Id) -> Vec<RunView> {
@@ -1268,10 +1270,10 @@ impl State {
         runs.into_iter().cloned().collect()
     }
 
-    /// Returns the runs of one Bot whose takeover request the User accepted on
+    /// Returns the runs of one Bot whose Control request the User accepted on
     /// one Computer and whose claim has not taken the screen, oldest first.
     #[must_use]
-    pub fn accepted_takeovers(&self, computer: Id, bot: Id, user: Id) -> Vec<RunView> {
+    pub fn accepted_control_requests(&self, computer: Id, bot: Id, user: Id) -> Vec<RunView> {
         let mut runs: Vec<&RunView> = self
             .runs
             .values()
@@ -1280,8 +1282,8 @@ impl State {
                     && run.acting == user
                     && run.computer == Some(computer)
                     && run.waiting.as_ref().is_some_and(|wait| {
-                        wait.reason == RunWaitReason::Takeover
-                            && wait.answer == Some(TakeoverAnswer::TakeControl)
+                        wait.reason == RunWaitReason::ControlRequest
+                            && wait.answer == Some(ControlRequestAnswer::TakeControl)
                     })
             })
             .collect();
@@ -1290,11 +1292,11 @@ impl State {
         runs.into_iter().cloned().collect()
     }
 
-    /// Returns the run of one Bot whose accepted takeover request the User is
+    /// Returns the run of one Bot whose accepted Control request the User is
     /// withdrawing from one Computer, when there is one.
     #[must_use]
-    pub fn accepted_takeover_of(&self, computer: Id, bot: Id, user: Id) -> Option<RunView> {
-        self.accepted_takeovers(computer, bot, user)
+    pub fn accepted_control_request_of(&self, computer: Id, bot: Id, user: Id) -> Option<RunView> {
+        self.accepted_control_requests(computer, bot, user)
             .into_iter()
             .next()
     }

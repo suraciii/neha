@@ -212,8 +212,8 @@ function view(overrides: Overrides = {}) {
     waitingRun: null,
     claim: false,
     onClaimed: () => undefined,
-    takeoverPending: false,
-    onTakeover: () => undefined,
+    controlRequestPending: false,
+    onControlRequest: () => undefined,
   };
   const Harness = () => (
     <ChatView
@@ -1118,8 +1118,8 @@ describe("ChatView", () => {
           waitingRun={null}
           claim={false}
           onClaimed={() => undefined}
-          takeoverPending={false}
-          onTakeover={() => undefined}
+          controlRequestPending={false}
+          onControlRequest={() => undefined}
           draft={draft()}
           edits={edits()}
           onDraft={(text) => setDraft(text)}
@@ -1210,8 +1210,8 @@ describe("ChatView", () => {
         waitingRun={null}
         claim={false}
         onClaimed={() => undefined}
-        takeoverPending={false}
-        onTakeover={() => undefined}
+        controlRequestPending={false}
+        onControlRequest={() => undefined}
         draft=""
         edits={0}
         onDraft={() => undefined}

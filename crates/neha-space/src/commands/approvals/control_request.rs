@@ -1,15 +1,15 @@
-//! Answers and releases a Run's screen takeover request.
+//! Answers and releases a Run's screen Control request.
 
 use super::*;
 
-/// Answers one run's takeover request.
+/// Answers one run's Control request.
 ///
 /// Take control records the User's acceptance and changes nothing else: the
 /// request stays answerable and visible until a claim for that User takes the
 /// screen, which turns it into a wait for control. Not now records the
 /// answer and resumes the run with the sentence that says the User could not
 /// take over; after an acceptance the same answer withdraws it.
-pub(crate) async fn takeover_decide(
+pub(crate) async fn control_request_decide(
     context: &CommandContext<'_>,
     account: &Account,
     command_id: Id,
@@ -38,7 +38,7 @@ pub(crate) async fn takeover_decide(
     };
     if first.acting != account.id {
         return Err(ApiError::forbidden(
-            "only the User the Bot acts for answers a takeover request",
+            "only the User the Bot acts for answers a Control request",
         ));
     }
     // Taking the Bot's access away takes the right to answer for its Run.
@@ -74,10 +74,10 @@ pub(crate) async fn takeover_decide(
     // request of the same run reads the run's current state and changes
     // nothing, so a retry from a slow client cannot answer a later Card.
     let Some(waiting) = view.waiting.clone().filter(|wait| {
-        wait.reason == neha::record::RunWaitReason::Takeover && wait.request == Some(request)
+        wait.reason == neha::record::RunWaitReason::ControlRequest && wait.request == Some(request)
     }) else {
         drop(ordering);
-        return current_takeover(
+        return current_control_request(
             context,
             command_id,
             fingerprint,
@@ -87,9 +87,9 @@ pub(crate) async fn takeover_decide(
         )
         .await;
     };
-    if waiting.answer == Some(neha::record::TakeoverAnswer::NotNow) {
+    if waiting.answer == Some(neha::record::ControlRequestAnswer::NotNow) {
         drop(ordering);
-        return current_takeover(
+        return current_control_request(
             context,
             command_id,
             fingerprint,
@@ -111,7 +111,7 @@ pub(crate) async fn takeover_decide(
         // it records nothing new and answers with the state it found.
         if waiting.answer.is_some() {
             drop(ordering);
-            return current_takeover(
+            return current_control_request(
                 context,
                 command_id,
                 fingerprint,
@@ -127,16 +127,16 @@ pub(crate) async fn takeover_decide(
                 Author::User(account.id),
                 json!({
                     "run": run,
-                    "reason": neha::record::RunWaitReason::Takeover,
+                    "reason": neha::record::RunWaitReason::ControlRequest,
                     "text": waiting.text,
-                    "answer": neha::record::TakeoverAnswer::TakeControl,
+                    "answer": neha::record::ControlRequestAnswer::TakeControl,
                     "request": request,
                 }),
             )
             .acting(account.id),
         );
         let mut result_waiting = json!({
-            "reason": "takeover",
+            "reason": "control_request",
             "text": waiting.text,
             "answer": "take_control",
             "request": request,
@@ -154,7 +154,7 @@ pub(crate) async fn takeover_decide(
                     json!({
                         "run": run,
                         "reason": neha::record::RunWaitReason::Control,
-                        "answer": neha::record::TakeoverAnswer::TakeControl,
+                        "answer": neha::record::ControlRequestAnswer::TakeControl,
                         "request": request,
                     }),
                 )
@@ -184,9 +184,9 @@ pub(crate) async fn takeover_decide(
                 Author::User(account.id),
                 json!({
                     "run": run,
-                    "reason": neha::record::RunWaitReason::Takeover,
+                    "reason": neha::record::RunWaitReason::ControlRequest,
                     "text": waiting.text,
-                    "answer": neha::record::TakeoverAnswer::NotNow,
+                    "answer": neha::record::ControlRequestAnswer::NotNow,
                     "request": request,
                 }),
             )
@@ -194,8 +194,8 @@ pub(crate) async fn takeover_decide(
         );
         drafts.push(crate::screens::run_resumed_draft(
             &view,
-            neha::record::RunResumeReason::TakeoverDeclined,
-            crate::state::TAKEOVER_DECLINED_NOTE,
+            neha::record::RunResumeReason::ControlRequestDeclined,
+            crate::state::CONTROL_REQUEST_DECLINED_NOTE,
         ));
         result["status"] = json!("declined");
         result["message"] = json!(message);
@@ -231,14 +231,14 @@ pub(crate) async fn takeover_decide(
     })
 }
 
-/// Answers a takeover request the record did not take.
+/// Answers a Control request the record did not take.
 ///
 /// The answer changed nothing: the request was already answered, a later one
 /// replaced it, or a release resolved it. The Space records the answer and
 /// replies with the run's current state, so a client that retried after a
 /// race reads where the run went rather than a failure it cannot act on. A
 /// client must follow the state it reads and never apply the answer it sent.
-async fn current_takeover(
+async fn current_control_request(
     context: &CommandContext<'_>,
     command_id: Id,
     fingerprint: String,
@@ -270,9 +270,9 @@ async fn current_takeover(
     })
 }
 
-/// The drafts that turn the takeover requests one User accepted on a screen
+/// The drafts that turn the Control requests one User accepted on a screen
 /// into waits for that screen, when their claim took it.
-pub(crate) fn claim_takeover_drafts(
+pub(crate) fn claim_control_request_drafts(
     state: crate::state::StateRef<'_>,
     computer: Id,
     bot: Id,
@@ -282,7 +282,7 @@ pub(crate) fn claim_takeover_drafts(
         return Vec::new();
     };
     state
-        .accepted_takeovers(computer, bot, user)
+        .accepted_control_requests(computer, bot, user)
         .iter()
         .map(|run| {
             let request = run.waiting.as_ref().and_then(|wait| wait.request);
@@ -292,7 +292,7 @@ pub(crate) fn claim_takeover_drafts(
                 json!({
                     "run": run.id,
                     "reason": neha::record::RunWaitReason::Control,
-                    "answer": neha::record::TakeoverAnswer::TakeControl,
+                    "answer": neha::record::ControlRequestAnswer::TakeControl,
                     "request": request,
                 }),
             )
@@ -309,7 +309,7 @@ pub(crate) fn claim_takeover_drafts(
 /// and the resume of the runs it held are recorded together, and the Bot's
 /// queue wakes.
 ///
-/// A User who accepted a takeover and never claimed the screen holds no
+/// A User who accepted a control_request and never claimed the screen holds no
 /// control to release. Their release answers that request instead: the run
 /// continues without them, which is the state the command reports.
 pub(crate) async fn control_release(
@@ -358,10 +358,10 @@ pub(crate) async fn control_release(
         .screens
         .release_held_intent(computer, bot, account.id)
     else {
-        // The screen's guard stays held: answering the accepted takeover is a
+        // The screen's guard stays held: answering the accepted control_request is a
         // wait transition of the same screen, ordered with every claim and
         // with a claim's conversion of the same request.
-        return release_unclaimed_takeover(
+        return release_unclaimed_control_request(
             context,
             account,
             command_id,
@@ -422,14 +422,14 @@ pub(crate) async fn control_release(
     })
 }
 
-/// Answers the accepted takeover a release finds where no control is held.
+/// Answers the accepted control_request a release finds where no control is held.
 ///
 /// The User accepted the Bot's request but the screen was never claimed, so
 /// there is nothing to give back. Their I'm done still ends the request: the
 /// run continues without them, and the command reports that instead of a
 /// conflict. A request nobody answered, and a screen nobody controls, are
 /// reported as the state they are.
-async fn release_unclaimed_takeover(
+async fn release_unclaimed_control_request(
     context: &CommandContext<'_>,
     account: &Account,
     command_id: Id,
@@ -444,7 +444,7 @@ async fn release_unclaimed_takeover(
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         (
-            state.accepted_takeover_of(computer, bot, account.id),
+            state.accepted_control_request_of(computer, bot, account.id),
             state
                 .runs
                 .values()
@@ -453,7 +453,7 @@ async fn release_unclaimed_takeover(
                         && run.acting == account.id
                         && run.computer == Some(computer)
                         && run.waiting.as_ref().is_some_and(|wait| {
-                            wait.reason == neha::record::RunWaitReason::Takeover
+                            wait.reason == neha::record::RunWaitReason::ControlRequest
                                 && wait.answer.is_none()
                                 && wait.request.is_some()
                         })
@@ -464,7 +464,7 @@ async fn release_unclaimed_takeover(
     let Some(run) = accepted else {
         if unanswered.is_some() {
             return Err(ApiError::conflict(
-                "the Bot is waiting for your answer to its takeover request",
+                "the Bot is waiting for your answer to its Control request",
             ));
         }
         return Err(ApiError::conflict("you are not controlling this screen"));
@@ -473,7 +473,7 @@ async fn release_unclaimed_takeover(
         .waiting
         .as_ref()
         .and_then(|wait| wait.request)
-        .ok_or_else(|| ApiError::internal("an accepted takeover names its request"))?;
+        .ok_or_else(|| ApiError::internal("an accepted control_request names its request"))?;
     // The screen's guard stays held by the caller, so a claim that wants to
     // convert this same accepted request is ordered after this withdrawal.
     #[cfg(any(test, feature = "test-support"))]
@@ -499,17 +499,17 @@ async fn release_unclaimed_takeover(
             Author::User(account.id),
             json!({
                 "run": run.id,
-                "reason": neha::record::RunWaitReason::Takeover,
+                "reason": neha::record::RunWaitReason::ControlRequest,
                 "text": run.waiting.as_ref().and_then(|wait| wait.text.clone()),
-                "answer": neha::record::TakeoverAnswer::NotNow,
+                "answer": neha::record::ControlRequestAnswer::NotNow,
                 "request": request,
             }),
         )
         .acting(account.id),
         crate::screens::run_resumed_draft(
             &run,
-            neha::record::RunResumeReason::TakeoverDeclined,
-            crate::state::TAKEOVER_DECLINED_NOTE,
+            neha::record::RunResumeReason::ControlRequestDeclined,
+            crate::state::CONTROL_REQUEST_DECLINED_NOTE,
         ),
     ];
     let appended = append(

@@ -309,8 +309,8 @@ export default function App() {
     backToList,
     busyChat,
     canStop,
-    cancelTakeover,
-    clearTakeoverIntent,
+    cancelControlRequest,
+    clearControlRequestIntent,
     chatProgress,
     chatStates,
     chatStatus,
@@ -327,7 +327,7 @@ export default function App() {
     deleteGroup,
     decideApproval,
     decideQuestion,
-    decideTakeover,
+    decideControlRequest,
     declineCredential,
     dispose,
     dropGrant,
@@ -380,15 +380,15 @@ export default function App() {
     setPageBotId,
     setResponseMode,
     setScreenOpen,
-    setTakeoverClaim,
+    setControlRequestClaim,
     shownActivity,
     shownActivities,
     startFollowing,
     stopRun,
     selectGroup,
     stoppedActivity,
-    takeoverClaim,
-    takeoverIntent,
+    controlRequestClaim,
+    controlRequestIntent,
     waitingBots,
     waitingOf,
     waitingRunOf,
@@ -925,9 +925,9 @@ export default function App() {
                           setFocus={setFocus}
                           setFocusMessage={setFocusMessage}
                           screenOpen={screenOpen}
-                          takeoverClaim={takeoverClaim}
+                          controlRequestClaim={controlRequestClaim}
                           setScreenOpen={setScreenOpen}
-                          setTakeoverClaim={setTakeoverClaim}
+                          setControlRequestClaim={setControlRequestClaim}
                           isMobile={isMobile}
                           isWide={isWide}
                           chatSurface={chatSurface}
@@ -966,10 +966,10 @@ export default function App() {
                           saveCredential={saveCredential}
                           declineCredential={declineCredential}
                           allowAllApprovals={allowAllApprovals}
-                          decideTakeover={decideTakeover}
-                          cancelTakeover={cancelTakeover}
-                          takeoverIntent={takeoverIntent}
-                          clearTakeoverIntent={clearTakeoverIntent}
+                          decideControlRequest={decideControlRequest}
+                          cancelControlRequest={cancelControlRequest}
+                          controlRequestIntent={controlRequestIntent}
+                          clearControlRequestIntent={clearControlRequestIntent}
                           closeChat={closeChat}
                           openBotPanel={openBotPanel}
                           finishChatRetire={finishChatRetire}

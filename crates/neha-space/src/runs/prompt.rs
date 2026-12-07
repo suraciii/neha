@@ -739,14 +739,17 @@ pub(crate) fn run_tools_and_skills(
     match screens {
         super::ScreenOffer::Hosted => {
             tools.extend(neha_loop::tools::screen_specs());
-            tools.push(neha_loop::tools::takeover_spec());
+            tools.push(neha_loop::tools::control_request_spec());
         }
-        super::ScreenOffer::Local { apps, takeover } => {
+        super::ScreenOffer::Local {
+            apps,
+            control_request,
+        } => {
             if apps {
                 tools.extend(neha_loop::tools::app_specs());
             }
-            if takeover {
-                tools.push(neha_loop::tools::takeover_spec());
+            if control_request {
+                tools.push(neha_loop::tools::control_request_spec());
             }
         }
         super::ScreenOffer::None => {}

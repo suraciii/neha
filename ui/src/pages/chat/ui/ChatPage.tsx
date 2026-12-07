@@ -95,9 +95,9 @@ export interface ChatPageProps {
   setFocus: Setter<string | null>;
   setFocusMessage: Setter<string | null>;
   screenOpen: Accessor<boolean>;
-  takeoverClaim: Accessor<boolean>;
+  controlRequestClaim: Accessor<boolean>;
   setScreenOpen: Setter<boolean>;
-  setTakeoverClaim: Setter<boolean>;
+  setControlRequestClaim: Setter<boolean>;
   // The viewport the shell reads for the phone and the third column.
   isMobile: Accessor<boolean>;
   isWide: Accessor<boolean>;
@@ -136,15 +136,19 @@ export interface ChatPageProps {
   saveCredential: (request: VaultRequest, value: string) => Promise<void>;
   declineCredential: (request: VaultRequest) => Promise<void>;
   allowAllApprovals: (cards: Approval[]) => Promise<void>;
-  decideTakeover: (
+  decideControlRequest: (
     run: string,
     takeControl: boolean,
     localComputerId?: string | null,
     unavailable?: boolean,
   ) => Promise<void>;
-  cancelTakeover: (run: string, request: string, localComputerId?: string | null) => Promise<void>;
-  takeoverIntent: Accessor<{ run: string; request: string } | null>;
-  clearTakeoverIntent: () => void;
+  cancelControlRequest: (
+    run: string,
+    request: string,
+    localComputerId?: string | null,
+  ) => Promise<void>;
+  controlRequestIntent: Accessor<{ run: string; request: string } | null>;
+  clearControlRequestIntent: () => void;
   closeChat: () => void;
   openBotPanel: (bot: Bot) => void;
   finishChatRetire: (id: string) => void;
@@ -218,7 +222,7 @@ export default function ChatPage(props: ChatPageProps) {
     const activeIds = new Set(active.map((item) => item.subagent));
     return [...active, ...groupRecent().filter((item) => !activeIds.has(item.subagent))];
   };
-  // Accepting a takeover is only useful while this client can reach a
+  // Accepting a controlRequest is only useful while this client can reach a
   // controllable Screen. A same-machine identity, an older daemon, an offline
   // Computer, or a grant withdrawn while the answer is in flight cancels the
   // acceptance and resumes the Run through Not now.
@@ -226,9 +230,9 @@ export default function ChatPage(props: ChatPageProps) {
     () => {
       const run = props.waitingRunOf();
       const waiting = props.waitingOf();
-      const pending = props.chat.takeover;
+      const pending = props.chat.controlRequest;
       const request = waiting?.request ?? pending?.request ?? null;
-      const intent = props.takeoverIntent();
+      const intent = props.controlRequestIntent();
       if (!run || !request || intent?.run !== run || intent.request !== request) return null;
       const computer = props.chat.activeComputer;
       if (!computer || !props.chat.activeBot) return null;
@@ -243,7 +247,7 @@ export default function ChatPage(props: ChatPageProps) {
       return { run, request, localId };
     },
     (request) => {
-      if (request) void props.cancelTakeover(request.run, request.request, request.localId);
+      if (request) void props.cancelControlRequest(request.run, request.request, request.localId);
     },
   );
   // A failed status means the workspace was never read in this session: a
@@ -279,10 +283,10 @@ export default function ChatPage(props: ChatPageProps) {
     setFocus,
     setFocusMessage,
     screenOpen,
-    takeoverClaim,
-    clearTakeoverIntent,
+    controlRequestClaim,
+    clearControlRequestIntent,
     setScreenOpen,
-    setTakeoverClaim,
+    setControlRequestClaim,
     isMobile,
     isWide,
     sendMessage,
@@ -296,7 +300,7 @@ export default function ChatPage(props: ChatPageProps) {
     saveCredential,
     declineCredential,
     allowAllApprovals,
-    decideTakeover,
+    decideControlRequest,
     closeChat,
     openBotPanel,
     finishChatRetire,
@@ -433,9 +437,9 @@ export default function ChatPage(props: ChatPageProps) {
             () => waitingRunOf(),
             (values) => values.waitingRun,
           );
-          const takeoverPending = shown(
-            () => chat.takeover !== null,
-            (values) => values.takeoverPending,
+          const controlRequestPending = shown(
+            () => chat.controlRequest !== null,
+            (values) => values.controlRequestPending,
           );
           const error = shown(
             () => errorText(),
@@ -555,20 +559,20 @@ export default function ChatPage(props: ChatPageProps) {
                 }}
                 waiting={waiting()}
                 waitingRun={waitingRun()}
-                takeoverPending={takeoverPending()}
-                onTakeover={(run, takeControl) => {
-                  if (!retiring()) void decideTakeover(run, takeControl, localComputerId());
+                controlRequestPending={controlRequestPending()}
+                onControlRequest={(run, takeControl) => {
+                  if (!retiring()) void decideControlRequest(run, takeControl, localComputerId());
                 }}
                 screenOpen={!leavingChat() && screenOpen()}
-                claim={takeoverClaim()}
+                claim={controlRequestClaim()}
                 onClaimed={() => {
-                  clearTakeoverIntent();
-                  setTakeoverClaim(false);
+                  clearControlRequestIntent();
+                  setControlRequestClaim(false);
                 }}
                 onScreenToggle={() => {
                   if (leavingChat()) return;
                   setScreenOpen(!screenOpen());
-                  setTakeoverClaim(false);
+                  setControlRequestClaim(false);
                 }}
                 onBack={() => {
                   if (!retiring()) closeChat();
@@ -609,7 +613,7 @@ export default function ChatPage(props: ChatPageProps) {
           activity={activity()}
           onWatch={() => {
             setScreenOpen(true);
-            setTakeoverClaim(false);
+            setControlRequestClaim(false);
           }}
         />
       </Show>

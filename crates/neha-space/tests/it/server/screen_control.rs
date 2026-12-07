@@ -1,4 +1,4 @@
-//! Screen claims, releases, takeovers, and control races.
+//! Screen claims, releases, control_requests, and control races.
 
 use super::*;
 
@@ -502,7 +502,7 @@ async fn screen_events_reach_only_a_caller_that_names_the_capability() {
     let (mut socket, owner) = admin(&running, &invite).await;
     let (base, provider_task, _recorded) = scripted_provider_recording(vec![
         tool(
-            "request_takeover",
+            "request_control_request",
             json!({"reason": "Sign in to the bank, then tell me."}),
         ),
         text("done"),
@@ -575,7 +575,7 @@ async fn screen_events_reach_only_a_caller_that_names_the_capability() {
     let answered = command(
         &mut socket,
         Id::new(),
-        CommandCall::TakeoverDecide {
+        CommandCall::ControlRequestDecide {
             run,
             request,
             take_control: false,
@@ -695,16 +695,16 @@ async fn a_run_stands_aside_while_a_user_holds_the_screen_and_resumes_after_rele
 // request and continues the run. A run that asks twice cannot be confused by
 // a delayed answer to its earlier request.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_takeover_request_waits_and_not_now_continues_the_run() {
+async fn a_control_request_request_waits_and_not_now_continues_the_run() {
     let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
     let (mut socket, _owner) = admin(&running, &invite).await;
     let (base, provider_task, recorded) = scripted_provider_recording(vec![
         tool(
-            "request_takeover",
+            "request_control_request",
             json!({"reason": "Sign in to the bank, then tell me."}),
         ),
         tool(
-            "request_takeover",
+            "request_control_request",
             json!({"reason": "The bank still asks for the code."}),
         ),
         text("done"),
@@ -716,7 +716,7 @@ async fn a_takeover_request_waits_and_not_now_continues_the_run() {
     wait_status(&mut socket, run, "waiting").await;
     let shown = command(&mut socket, Id::new(), CommandCall::RunShow { run }).await;
     assert_eq!(shown["status"], "waiting");
-    assert_eq!(shown["waiting"]["reason"], "takeover");
+    assert_eq!(shown["waiting"]["reason"], "control_request");
     assert_eq!(
         shown["waiting"]["text"], "Sign in to the bank, then tell me.",
         "the card reads what the User should do: {shown}"
@@ -726,10 +726,10 @@ async fn a_takeover_request_waits_and_not_now_continues_the_run() {
     // The request is a call the Space answered, not an action on the Computer.
     let actions = started_actions(&running, run).await;
     assert_eq!(actions.len(), 1);
-    assert_eq!(actions[0].data["tool"], "request_takeover");
+    assert_eq!(actions[0].data["tool"], "request_control_request");
     let waits = run_events(&running, run, EventKind::RunWaiting).await;
     assert_eq!(waits.len(), 1);
-    assert_eq!(waits[0].data["reason"], "takeover");
+    assert_eq!(waits[0].data["reason"], "control_request");
     assert_eq!(waits[0].data["text"], "Sign in to the bank, then tell me.");
     assert_eq!(
         waits[0].data["request"],
@@ -742,7 +742,7 @@ async fn a_takeover_request_waits_and_not_now_continues_the_run() {
     let finished = finished
         .iter()
         .find(|event| event.data["action"] == actions[0].data["action"])
-        .expect("the takeover call's result is recorded");
+        .expect("the control_request call's result is recorded");
     assert_eq!(
         waits[0].seq.as_i64(),
         finished.seq.as_i64() + 1,
@@ -757,11 +757,11 @@ async fn a_takeover_request_waits_and_not_now_continues_the_run() {
     // request the User has not answered: the Card stays the request it was.
     let refused = try_command(&mut socket, Id::new(), CommandCall::ControlRelease { bot })
         .await
-        .expect_err("a release does not answer an unanswered takeover request");
+        .expect_err("a release does not answer an unanswered Control request");
     assert_eq!(refused.0, ErrorCode::Conflict);
     assert_eq!(
         refused.1,
-        "the Bot is waiting for your answer to its takeover request"
+        "the Bot is waiting for your answer to its Control request"
     );
     let current = wait_status(&mut socket, run, "waiting").await;
     assert_eq!(current["waiting"]["request"], json!(first_request));
@@ -771,18 +771,21 @@ async fn a_takeover_request_waits_and_not_now_continues_the_run() {
     let refused = try_command(
         &mut socket,
         Id::new(),
-        CommandCall::TakeoverDecide {
+        CommandCall::ControlRequestDecide {
             run: Id::new(),
             request: first_request,
             take_control: false,
         },
     )
     .await;
-    assert!(refused.is_err(), "an unknown run has no takeover to answer");
+    assert!(
+        refused.is_err(),
+        "an unknown run has no control_request to answer"
+    );
     let stale = command(
         &mut socket,
         Id::new(),
-        CommandCall::TakeoverDecide {
+        CommandCall::ControlRequestDecide {
             run,
             request: Id::new(),
             take_control: false,
@@ -803,7 +806,7 @@ async fn a_takeover_request_waits_and_not_now_continues_the_run() {
     let answered = command(
         &mut socket,
         Id::new(),
-        CommandCall::TakeoverDecide {
+        CommandCall::ControlRequestDecide {
             run,
             request: first_request,
             take_control: false,
@@ -829,7 +832,7 @@ async fn a_takeover_request_waits_and_not_now_continues_the_run() {
     let late = command(
         &mut socket,
         Id::new(),
-        CommandCall::TakeoverDecide {
+        CommandCall::ControlRequestDecide {
             run,
             request: first_request,
             take_control: true,
@@ -842,7 +845,7 @@ async fn a_takeover_request_waits_and_not_now_continues_the_run() {
     let answered = command(
         &mut socket,
         Id::new(),
-        CommandCall::TakeoverDecide {
+        CommandCall::ControlRequestDecide {
             run,
             request: second_request,
             take_control: false,
@@ -857,7 +860,7 @@ async fn a_takeover_request_waits_and_not_now_continues_the_run() {
     let late = command(
         &mut socket,
         retry,
-        CommandCall::TakeoverDecide {
+        CommandCall::ControlRequestDecide {
             run,
             request: second_request,
             take_control: false,
@@ -873,7 +876,7 @@ async fn a_takeover_request_waits_and_not_now_continues_the_run() {
     let replayed = command(
         &mut socket,
         retry,
-        CommandCall::TakeoverDecide {
+        CommandCall::ControlRequestDecide {
             run,
             request: second_request,
             take_control: false,
@@ -898,7 +901,7 @@ async fn a_takeover_request_waits_and_not_now_continues_the_run() {
     let resumed = run_events(&running, run, EventKind::RunResumed).await;
     assert_eq!(resumed.len(), 2, "each wait is resumed: {resumed:?}");
     for event in &resumed {
-        assert_eq!(event.data["reason"], "takeover_declined");
+        assert_eq!(event.data["reason"], "control_request_declined");
         assert!(
             event.data["instruction"]
                 .as_str()
@@ -922,16 +925,16 @@ async fn a_takeover_request_waits_and_not_now_continues_the_run() {
     finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
 }
 
-// A takeover the User accepts stays answerable until their claim takes the
+// A control_request the User accepts stays answerable until their claim takes the
 // screen: the claim turns it into a wait for control, and the release resumes
 // the run with the sentence that asks it to look again.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_takeover_the_user_accepts_waits_for_the_claim_then_resumes() {
+async fn a_control_request_the_user_accepts_waits_for_the_claim_then_resumes() {
     let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
     let (mut socket, owner) = admin(&running, &invite).await;
     let (base, provider_task, recorded) = scripted_provider_recording(vec![
         tool(
-            "request_takeover",
+            "request_control_request",
             json!({"reason": "Sign in to the bank, then tell me."}),
         ),
         text("done"),
@@ -951,7 +954,7 @@ async fn a_takeover_the_user_accepts_waits_for_the_claim_then_resumes() {
     let answered = command(
         &mut socket,
         Id::new(),
-        CommandCall::TakeoverDecide {
+        CommandCall::ControlRequestDecide {
             run,
             request,
             take_control: true,
@@ -963,7 +966,7 @@ async fn a_takeover_the_user_accepts_waits_for_the_claim_then_resumes() {
     let shown = command(&mut socket, Id::new(), CommandCall::RunShow { run }).await;
     assert_eq!(shown["status"], "waiting");
     assert_eq!(
-        shown["waiting"]["reason"], "takeover",
+        shown["waiting"]["reason"], "control_request",
         "accepting does not silently convert the wait: {shown}"
     );
     assert_eq!(shown["waiting"]["answer"], "take_control");
@@ -974,7 +977,7 @@ async fn a_takeover_the_user_accepts_waits_for_the_claim_then_resumes() {
     let again = command(
         &mut socket,
         Id::new(),
-        CommandCall::TakeoverDecide {
+        CommandCall::ControlRequestDecide {
             run,
             request,
             take_control: true,
@@ -985,7 +988,7 @@ async fn a_takeover_the_user_accepts_waits_for_the_claim_then_resumes() {
     let stale = command(
         &mut socket,
         Id::new(),
-        CommandCall::TakeoverDecide {
+        CommandCall::ControlRequestDecide {
             run,
             request: Id::new(),
             take_control: false,
@@ -1028,8 +1031,8 @@ async fn a_takeover_the_user_accepts_waits_for_the_claim_then_resumes() {
     let resumed = run_events(&running, run, EventKind::RunResumed).await;
     assert_eq!(resumed.len(), 1, "the release resumes the run: {resumed:?}");
     assert_eq!(
-        resumed[0].data["reason"], "takeover_accepted",
-        "the wait began as an accepted takeover"
+        resumed[0].data["reason"], "control_request_accepted",
+        "the wait began as an accepted control_request"
     );
     {
         // The sentence reaches the first request the resumed run makes. The
@@ -1049,11 +1052,11 @@ async fn a_takeover_the_user_accepts_waits_for_the_claim_then_resumes() {
 
 // A reply takes a screenshot and then asks the User to take over. The User
 // changes the desktop while holding it and gives it back: the picture the
-// reply took before the takeover is not the look the guard needs, so the
+// reply took before the control_request is not the look the guard needs, so the
 // resumed run refuses the click that reply made and takes a fresh picture
 // before it acts.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_takeover_resume_requires_a_screenshot_after_the_handoff() {
+async fn a_control_request_resume_requires_a_screenshot_after_the_handoff() {
     let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
     let (mut socket, owner) = admin(&running, &invite).await;
     let (base, provider_task, recorded) = scripted_provider_recording(vec![
@@ -1063,11 +1066,11 @@ async fn a_takeover_resume_requires_a_screenshot_after_the_handoff() {
         tools(&[
             ("screenshot", json!({})),
             (
-                "request_takeover",
+                "request_control_request",
                 json!({"reason": "Sign in to the bank, then tell me."}),
             ),
         ]),
-        // The resume does not act on the picture taken before the takeover:
+        // The resume does not act on the picture taken before the control_request:
         // the click is refused, and the next decision takes a fresh picture.
         tool("left_click", json!({"x": 10, "y": 20})),
         tool("screenshot", json!({})),
@@ -1088,11 +1091,11 @@ async fn a_takeover_resume_requires_a_screenshot_after_the_handoff() {
     let action = answer_screen_picture(&mut device).await;
     assert!(
         matches!(action, WireAction::Screen { .. }),
-        "the reply's screenshot runs before the takeover request"
+        "the reply's screenshot runs before the Control request"
     );
     wait_status(&mut socket, run, "waiting").await;
     let shown = command(&mut socket, Id::new(), CommandCall::RunShow { run }).await;
-    assert_eq!(shown["waiting"]["reason"], "takeover");
+    assert_eq!(shown["waiting"]["reason"], "control_request");
     let request: Id = serde_json::from_value(shown["waiting"]["request"].clone())
         .expect("the request names its identity");
 
@@ -1103,7 +1106,7 @@ async fn a_takeover_resume_requires_a_screenshot_after_the_handoff() {
     let answered = command(
         &mut socket,
         Id::new(),
-        CommandCall::TakeoverDecide {
+        CommandCall::ControlRequestDecide {
             run,
             request,
             take_control: true,
@@ -1140,7 +1143,7 @@ async fn a_takeover_resume_requires_a_screenshot_after_the_handoff() {
         .collect();
     assert_eq!(
         started,
-        ["screenshot", "request_takeover", "screenshot"],
+        ["screenshot", "request_control_request", "screenshot"],
         "the old picture's click never starts; the fresh screenshot does: {started:?}"
     );
     let steps = run_events(&running, run, EventKind::RunStep).await;
@@ -1164,7 +1167,7 @@ async fn a_takeover_resume_requires_a_screenshot_after_the_handoff() {
         "the Model is told to look again: {refused:?}"
     );
     {
-        // The step that took the pre-takeover picture does not count as the
+        // The step that took the pre-control_request picture does not count as the
         // observation, so a fresh look reaches the Model before it decides.
         let requests = recorded.lock().unwrap();
         let fresh = requests
@@ -1189,16 +1192,16 @@ async fn a_takeover_resume_requires_a_screenshot_after_the_handoff() {
     finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
 }
 
-// A User who accepted a takeover and never claimed the screen can withdraw
+// A User who accepted a control_request and never claimed the screen can withdraw
 // the acceptance: the Card stays answerable until the claim, and Not now ends
 // the request and continues the run.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_takeover_accepted_without_a_claim_is_withdrawn() {
+async fn a_control_request_accepted_without_a_claim_is_withdrawn() {
     let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
     let (mut socket, _owner) = admin(&running, &invite).await;
     let (base, provider_task, recorded) = scripted_provider_recording(vec![
         tool(
-            "request_takeover",
+            "request_control_request",
             json!({"reason": "Sign in to the bank, then tell me."}),
         ),
         text("done"),
@@ -1214,7 +1217,7 @@ async fn a_takeover_accepted_without_a_claim_is_withdrawn() {
     let answered = command(
         &mut socket,
         Id::new(),
-        CommandCall::TakeoverDecide {
+        CommandCall::ControlRequestDecide {
             run,
             request,
             take_control: true,
@@ -1228,7 +1231,7 @@ async fn a_takeover_accepted_without_a_claim_is_withdrawn() {
     let withdrawn = command(
         &mut socket,
         Id::new(),
-        CommandCall::TakeoverDecide {
+        CommandCall::ControlRequestDecide {
             run,
             request,
             take_control: false,
@@ -1239,7 +1242,7 @@ async fn a_takeover_accepted_without_a_claim_is_withdrawn() {
     assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
     let resumed = run_events(&running, run, EventKind::RunResumed).await;
     assert_eq!(resumed.len(), 1);
-    assert_eq!(resumed[0].data["reason"], "takeover_declined");
+    assert_eq!(resumed[0].data["reason"], "control_request_declined");
     let prompt = {
         let requests = recorded.lock().unwrap();
         system_text(
@@ -1256,15 +1259,15 @@ async fn a_takeover_accepted_without_a_claim_is_withdrawn() {
     finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
 }
 
-// A terminal's release does not conflict with an accepted takeover the User
+// A terminal's release does not conflict with an accepted control_request the User
 // never claimed: it answers the request, and the run continues without them.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_release_withdraws_an_accepted_takeover_the_user_never_claimed() {
+async fn a_release_withdraws_an_accepted_control_request_the_user_never_claimed() {
     let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
     let (mut socket, _owner) = admin(&running, &invite).await;
     let (base, provider_task, recorded) = scripted_provider_recording(vec![
         tool(
-            "request_takeover",
+            "request_control_request",
             json!({"reason": "Sign in to the bank, then tell me."}),
         ),
         text("done"),
@@ -1280,7 +1283,7 @@ async fn a_release_withdraws_an_accepted_takeover_the_user_never_claimed() {
     command(
         &mut socket,
         Id::new(),
-        CommandCall::TakeoverDecide {
+        CommandCall::ControlRequestDecide {
             run,
             request,
             take_control: true,
@@ -1295,7 +1298,7 @@ async fn a_release_withdraws_an_accepted_takeover_the_user_never_claimed() {
     assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
     let resumed = run_events(&running, run, EventKind::RunResumed).await;
     assert_eq!(resumed.len(), 1);
-    assert_eq!(resumed[0].data["reason"], "takeover_declined");
+    assert_eq!(resumed[0].data["reason"], "control_request_declined");
     let prompt = {
         let requests = recorded.lock().unwrap();
         system_text(
@@ -2186,15 +2189,15 @@ async fn a_skipped_event_never_hides_an_earlier_visible_one() {
 }
 
 // A terminal withdrawal and a viewer claim both answer the same accepted
-// takeover: the screen's guard orders them, so the record holds one answer and
+// control_request: the screen's guard orders them, so the record holds one answer and
 // replays from scratch.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_withdrawal_that_races_a_claim_answers_the_takeover_once() {
+async fn a_withdrawal_that_races_a_claim_answers_the_control_request_once() {
     let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
     let (mut socket, owner) = admin(&running, &invite).await;
     let (base, provider_task, _recorded) = scripted_provider_recording(vec![
         tool(
-            "request_takeover",
+            "request_control_request",
             json!({"reason": "Sign in to the bank, then tell me."}),
         ),
         text("done"),
@@ -2213,7 +2216,7 @@ async fn a_withdrawal_that_races_a_claim_answers_the_takeover_once() {
     command(
         &mut socket,
         Id::new(),
-        CommandCall::TakeoverDecide {
+        CommandCall::ControlRequestDecide {
             run,
             request,
             take_control: true,
@@ -2257,7 +2260,7 @@ async fn a_withdrawal_that_races_a_claim_answers_the_takeover_once() {
     assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
     let resumed = run_events(&running, run, EventKind::RunResumed).await;
     assert_eq!(resumed.len(), 1, "one answer resumes the run: {resumed:?}");
-    assert_eq!(resumed[0].data["reason"], "takeover_declined");
+    assert_eq!(resumed[0].data["reason"], "control_request_declined");
     let waits = run_events(&running, run, EventKind::RunWaiting).await;
     assert_eq!(
         waits.len(),
@@ -2266,7 +2269,9 @@ async fn a_withdrawal_that_races_a_claim_answers_the_takeover_once() {
     );
     assert_eq!(waits[2].data["answer"], "not_now");
     assert!(
-        waits.iter().all(|event| event.data["reason"] == "takeover"),
+        waits
+            .iter()
+            .all(|event| event.data["reason"] == "control_request"),
         "the claim did not convert the answered request: {waits:?}"
     );
     let mut replayed = neha_space::state::State::default();
@@ -2296,7 +2301,7 @@ async fn an_approval_resume_reads_the_skip_the_step_already_recorded() {
     let (mut socket, owner) = admin(&running, &invite).await;
     let (base, provider_task, _recorded) = scripted_provider_recording(vec![
         tool(
-            "request_takeover",
+            "request_control_request",
             json!({"reason": "Sign in to the bank, then tell me."}),
         ),
         tools(&[
@@ -2326,7 +2331,7 @@ async fn an_approval_resume_reads_the_skip_the_step_already_recorded() {
     command(
         &mut socket,
         Id::new(),
-        CommandCall::TakeoverDecide {
+        CommandCall::ControlRequestDecide {
             run,
             request,
             take_control: true,

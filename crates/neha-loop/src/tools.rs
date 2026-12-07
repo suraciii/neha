@@ -129,7 +129,7 @@ pub const LEFT_MOUSE_DOWN: &str = "left_mouse_down";
 /// The tool that releases the left button.
 pub const LEFT_MOUSE_UP: &str = "left_mouse_up";
 /// The tool that asks the User to take control of the Bot's screen.
-pub const REQUEST_TAKEOVER: &str = "request_takeover";
+pub const REQUEST_CONTROL_REQUEST: &str = "request_control_request";
 /// The tool that asks the acting User a Question.
 pub const ASK_USER: &str = "ask_user";
 /// Creates Automation for the acting User.
@@ -288,11 +288,11 @@ pub fn is_vault(name: &str) -> bool {
 
 /// Returns whether a tool asks the User to take control of the Bot's screen.
 ///
-/// A takeover request is a call the Space serves, not an action: it asks no
+/// A Control request is a call the Space serves, not an action: it asks no
 /// approval, runs nothing on the Computer, and no lasting rule covers it.
 #[must_use]
-pub fn is_takeover(name: &str) -> bool {
-    name == REQUEST_TAKEOVER
+pub fn is_control_request(name: &str) -> bool {
+    name == REQUEST_CONTROL_REQUEST
 }
 
 /// Returns whether a tool asks the acting User a Question.
@@ -1063,12 +1063,12 @@ pub fn screen_specs() -> Vec<ToolSpec> {
     ]
 }
 
-/// Returns the takeover request, which a run offers when its Bot has a screen
+/// Returns the Control request, which a run offers when its Bot has a screen
 /// a User can take control of.
 #[must_use]
-pub fn takeover_spec() -> ToolSpec {
+pub fn control_request_spec() -> ToolSpec {
     ToolSpec {
-        name: REQUEST_TAKEOVER.to_owned(),
+        name: REQUEST_CONTROL_REQUEST.to_owned(),
         description: "Ask the User to take control of the screen, for a sign-in or a decision \
                       only they can make. The run waits for them; Not now continues without \
                       them."
@@ -1078,7 +1078,7 @@ pub fn takeover_spec() -> ToolSpec {
             "properties": {
                 "reason": {
                     "type": "string",
-                    "maxLength": neha::record::MAX_TAKEOVER_TEXT_BYTES,
+                    "maxLength": neha::record::MAX_CONTROL_REQUEST_TEXT_BYTES,
                     "description": "What the User should do, in one sentence."
                 }
             },
@@ -1267,7 +1267,7 @@ pub enum SpaceCall {
     },
     /// Asks the User to take control of the Bot's screen, for a sign-in or a
     /// decision only they can make.
-    Takeover {
+    ControlRequest {
         /// What the User should do, in one sentence.
         reason: String,
     },
@@ -1365,10 +1365,10 @@ struct ScriptArguments {
     arguments: Vec<String>,
 }
 
-/// Parses the arguments of a `request_takeover` call.
+/// Parses the arguments of a `request_control_request` call.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct TakeoverArguments {
+struct ControlRequestArguments {
     reason: String,
 }
 
@@ -1492,20 +1492,20 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
                 arguments: arguments.arguments,
             }))
         }
-        REQUEST_TAKEOVER => {
-            let arguments: TakeoverArguments =
+        REQUEST_CONTROL_REQUEST => {
+            let arguments: ControlRequestArguments =
                 serde_json::from_str(arguments).map_err(|error| error.to_string())?;
             let reason = arguments.reason.trim().to_owned();
             if reason.is_empty() {
-                return Err("the takeover request says what the User should do".to_owned());
+                return Err("the Control request says what the User should do".to_owned());
             }
-            if reason.len() > neha::record::MAX_TAKEOVER_TEXT_BYTES {
+            if reason.len() > neha::record::MAX_CONTROL_REQUEST_TEXT_BYTES {
                 return Err(format!(
-                    "the takeover request is larger than {} bytes",
-                    neha::record::MAX_TAKEOVER_TEXT_BYTES
+                    "the Control request is larger than {} bytes",
+                    neha::record::MAX_CONTROL_REQUEST_TEXT_BYTES
                 ));
             }
-            Ok(Call::Space(SpaceCall::Takeover { reason }))
+            Ok(Call::Space(SpaceCall::ControlRequest { reason }))
         }
         ASK_USER => {
             let arguments: QuestionArguments =
@@ -2093,11 +2093,12 @@ mod tests {
     use super::{
         ASK_USER, Call, FORGET_CREDENTIAL, KEY, LEFT_MOUSE_DOWN, LEFT_MOUSE_UP, LIST_VAULT,
         MAX_PLAN_ENTRIES, MAX_WAIT_MS, MemoryCall, NAMES, PlanCall, PlanEntry, PlanState,
-        REQUEST_CREDENTIAL, REQUEST_TAKEOVER, RUN_SKILL_SCRIPT, SCREEN_NAMES, SKILL, SpaceCall,
-        TASK_CREATE, TASK_FAIL, TASK_LIST, TASK_RELEASE, THREAD_REPLY, TYPE, VAULT_NAMES,
-        VaultCall, action, is_automation, is_builtin, is_computer, is_memory, is_plan, is_question,
-        is_screen, is_space_management, is_takeover, is_vault, list_output, parse, plan_output,
-        request_output, screen_specs, space_management_specs, specs, takeover_spec, vault,
+        REQUEST_CONTROL_REQUEST, REQUEST_CREDENTIAL, RUN_SKILL_SCRIPT, SCREEN_NAMES, SKILL,
+        SpaceCall, TASK_CREATE, TASK_FAIL, TASK_LIST, TASK_RELEASE, THREAD_REPLY, TYPE,
+        VAULT_NAMES, VaultCall, action, control_request_spec, is_automation, is_builtin,
+        is_computer, is_control_request, is_memory, is_plan, is_question, is_screen,
+        is_space_management, is_vault, list_output, parse, plan_output, request_output,
+        screen_specs, space_management_specs, specs, vault,
     };
 
     #[test]
@@ -2191,9 +2192,9 @@ mod tests {
     }
 
     #[test]
-    fn a_takeover_request_is_a_space_call_with_one_sentence() {
-        let spec = takeover_spec();
-        assert_eq!(spec.name, REQUEST_TAKEOVER);
+    fn a_control_request_request_is_a_space_call_with_one_sentence() {
+        let spec = control_request_spec();
+        assert_eq!(spec.name, REQUEST_CONTROL_REQUEST);
         assert_eq!(spec.parameters["required"], serde_json::json!(["reason"]));
         assert_eq!(spec.parameters["additionalProperties"], false);
         assert!(
@@ -2203,34 +2204,44 @@ mod tests {
         );
         assert!(
             spec.parameters["properties"]["reason"]["maxLength"]
-                == serde_json::json!(neha::record::MAX_TAKEOVER_TEXT_BYTES)
+                == serde_json::json!(neha::record::MAX_CONTROL_REQUEST_TEXT_BYTES)
         );
 
         assert_eq!(
-            parse(REQUEST_TAKEOVER, r#"{"reason":"Sign in to the bank."}"#).unwrap(),
-            Call::Space(SpaceCall::Takeover {
+            parse(
+                REQUEST_CONTROL_REQUEST,
+                r#"{"reason":"Sign in to the bank."}"#
+            )
+            .unwrap(),
+            Call::Space(SpaceCall::ControlRequest {
                 reason: "Sign in to the bank.".to_owned(),
             })
         );
         // A request says what the User should do; blank and oversized text is
         // refused, and so is a field the schema does not declare.
-        assert!(parse(REQUEST_TAKEOVER, r#"{"reason":"  "}"#).is_err());
+        assert!(parse(REQUEST_CONTROL_REQUEST, r#"{"reason":"  "}"#).is_err());
         assert!(
             parse(
-                REQUEST_TAKEOVER,
+                REQUEST_CONTROL_REQUEST,
                 &serde_json::json!({
-                    "reason": "x".repeat(neha::record::MAX_TAKEOVER_TEXT_BYTES + 1),
+                    "reason": "x".repeat(neha::record::MAX_CONTROL_REQUEST_TEXT_BYTES + 1),
                 })
                 .to_string()
             )
             .is_err()
         );
-        assert!(parse(REQUEST_TAKEOVER, r#"{"reason":"Sign in.","extra":1}"#).is_err());
-        assert!(parse(REQUEST_TAKEOVER, "{}").is_err());
+        assert!(
+            parse(
+                REQUEST_CONTROL_REQUEST,
+                r#"{"reason":"Sign in.","extra":1}"#
+            )
+            .is_err()
+        );
+        assert!(parse(REQUEST_CONTROL_REQUEST, "{}").is_err());
         // It is not a Computer action, so no rule and no approval names it.
-        assert!(!is_computer(REQUEST_TAKEOVER));
-        assert!(!is_builtin(REQUEST_TAKEOVER));
-        assert!(is_takeover(REQUEST_TAKEOVER));
+        assert!(!is_computer(REQUEST_CONTROL_REQUEST));
+        assert!(!is_builtin(REQUEST_CONTROL_REQUEST));
+        assert!(is_control_request(REQUEST_CONTROL_REQUEST));
     }
 
     #[test]

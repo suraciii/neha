@@ -48,7 +48,7 @@ export interface FrozenChat {
   decidingQuestion: string | null;
   waiting: RunWait | null;
   waitingRun: string | null;
-  takeoverPending: boolean;
+  controlRequestPending: boolean;
   error: string | null;
 }
 

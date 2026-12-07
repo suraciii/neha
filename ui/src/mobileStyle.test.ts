@@ -88,7 +88,7 @@ const activity = read("src", "pages", "chat", "ui", "ActivityCard.css");
 const auth = read("src", "pages", "auth", "ui", "AuthView.tsx");
 const panel = read("src", "pages", "chat", "ui", "BotPanel.tsx");
 const screenPanel = read("src", "pages", "chat", "ui", "ScreenPanel.tsx");
-const takeover = read("src", "pages", "chat", "ui", "TakeoverCard.tsx");
+const controlRequest = read("src", "pages", "chat", "ui", "ControlRequestCard.tsx");
 
 const PHONE = "(max-width: 900px)";
 const SMALL = "(max-width: 560px)";
@@ -296,11 +296,11 @@ describe("the phone screen", () => {
     }
   });
 
-  it("gives the takeover Card the phone's card shell and 40px actions", () => {
+  it("gives the controlRequest Card the phone's card shell and 40px actions", () => {
     // The Card reuses the Approval Card's raised shell and actions, so the
     // phone card contract covers it.
-    expect(takeover).toContain("approval");
-    expect(takeover).toContain("approval__actions");
+    expect(controlRequest).toContain("approval");
+    expect(controlRequest).toContain("approval__actions");
     expect(declaration(media(approval, PHONE, ".approval"), "border-radius")).toBe("16px");
     expect(declaration(media(approval, PHONE, ".approval__actions .btn", true), "min-height")).toBe(
       "40px",

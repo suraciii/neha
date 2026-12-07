@@ -141,7 +141,7 @@ struct RunWakeup {
     started_at: Option<Timestamp>,
     /// Mirrors the active Run's usage snapshot without retaining Run history.
     usage: Option<Usage>,
-    /// Mirrors takeover state so a revived Run follows the same wait lifecycle.
+    /// Mirrors control_request state so a revived Run follows the same wait lifecycle.
     waiting: Option<RunWaitView>,
     automation: Option<Id>,
     automation_scheduled_at: Option<Timestamp>,
@@ -717,7 +717,7 @@ impl WakeupState {
                     .runs
                     .get_mut(&data.run)
                     .ok_or("wakeup run wait names an active run")?;
-                run.status = if data.answer == Some(neha::record::TakeoverAnswer::NotNow) {
+                run.status = if data.answer == Some(neha::record::ControlRequestAnswer::NotNow) {
                     RunStatus::Running
                 } else {
                     RunStatus::Waiting
@@ -734,7 +734,7 @@ impl WakeupState {
                     Some(answer) => {
                         if let Some(waiting) = run.waiting.as_mut() {
                             waiting.answer = Some(answer);
-                            if answer == neha::record::TakeoverAnswer::TakeControl
+                            if answer == neha::record::ControlRequestAnswer::TakeControl
                                 && data.reason == neha::record::RunWaitReason::Control
                             {
                                 waiting.reason = neha::record::RunWaitReason::Control;

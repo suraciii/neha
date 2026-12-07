@@ -258,8 +258,8 @@ pub(crate) async fn finish_quiet_run(
         calls: HashMap::new(),
         mcp: McpCatalog::default(),
         identities: HashMap::new(),
-        pending_takeover: None,
-        recorded_takeover_wait: false,
+        pending_control_request: None,
+        recorded_control_request_wait: false,
         compactor: Compactor::new(model, &pending, provider_protocol(&pending.provider)?),
     };
     let arguments = json!({"command": command});
@@ -904,7 +904,7 @@ pub(crate) fn offer_subagent_tools(
         offered.tools.retain(|tool| match tool.name.as_str() {
             neha_loop::tools::ASK_USER
             | neha_loop::tools::THREAD_REPLY
-            | neha_loop::tools::REQUEST_TAKEOVER
+            | neha_loop::tools::REQUEST_CONTROL_REQUEST
             | neha_loop::tools::REMEMBER
             | neha_loop::tools::FORGET
             | neha_loop::tools::REQUEST_CREDENTIAL

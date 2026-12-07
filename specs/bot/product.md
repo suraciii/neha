@@ -184,7 +184,7 @@ It types text, including text its keyboard map cannot produce, and presses one k
 
 The Bot asks before its first screen action of each run. That answer permits every later screen action of the run, and an Always allow covers every screen tool for that Bot. A denial or a removed Approval rule makes the next run ask again.
 
-A Bot can ask its Acting User to take control with `request_takeover`, naming the User's task in one sentence. The run waits for them: Take control gives the User the keyboard and mouse until I'm done, and Not now continues the run without them.
+A Bot can ask its Acting User to take control with `request_control`, naming the User's task in one sentence. The run waits for them: Take control gives the User the keyboard and mouse until I'm done, and Not now continues the run without them.
 
 ## Messages to other Bots
 

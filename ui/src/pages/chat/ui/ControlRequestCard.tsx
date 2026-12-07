@@ -3,7 +3,7 @@ import { Show } from "solid-js";
 import { t } from "@/shared/i18n";
 import BotAvatar, { type BotColour, type BotShape } from "@/shared/ui/BotAvatar";
 
-interface TakeoverCardProps {
+interface ControlRequestCardProps {
   // The Bot that asks.
   botName: string;
   // The same picture the Chat header and Approval Cards draw.
@@ -29,9 +29,9 @@ interface TakeoverCardProps {
 // The two answers are the whole choice: Take control gives the User the
 // keyboard and mouse until I'm done, and Not now lets the Bot continue
 // without them. The Card stays until the Space answers.
-export default function TakeoverCard(props: TakeoverCardProps) {
+export default function ControlRequestCard(props: ControlRequestCardProps) {
   return (
-    <article class="msg msg--bot approval takeover" aria-live="polite">
+    <article class="msg msg--bot approval controlRequest" aria-live="polite">
       <BotAvatar
         name={props.botName}
         shape={props.botPicture?.shape}
@@ -42,15 +42,15 @@ export default function TakeoverCard(props: TakeoverCardProps) {
       <div class="msg__body">
         <div class="approval__head">
           <b>{props.botName}</b>
-          <span>{t("chat.takeover.heading")}</span>
+          <span>{t("chat.controlRequest.heading")}</span>
         </div>
-        <p class="takeover__text">{props.text || t("chat.takeover.text")}</p>
+        <p class="controlRequest__text">{props.text || t("chat.controlRequest.text")}</p>
         <Show when={props.accepted && !props.readOnly}>
-          <p class="takeover__note">{t("chat.takeover.accepted")}</p>
+          <p class="controlRequest__note">{t("chat.controlRequest.accepted")}</p>
         </Show>
         <Show when={!props.canControl && !props.readOnly}>
-          <p class="takeover__note" role="status">
-            {t("chat.takeover.unavailable")}
+          <p class="controlRequest__note" role="status">
+            {t("chat.controlRequest.unavailable")}
           </p>
         </Show>
         <Show
@@ -68,7 +68,7 @@ export default function TakeoverCard(props: TakeoverCardProps) {
               disabled={props.pending || !props.canControl}
               onClick={() => props.onDecide(true)}
             >
-              {t("chat.takeover.take")}
+              {t("chat.controlRequest.take")}
             </button>
             <button
               class="btn btn--quiet"
@@ -76,7 +76,7 @@ export default function TakeoverCard(props: TakeoverCardProps) {
               disabled={props.pending}
               onClick={() => props.onDecide(false)}
             >
-              {t("chat.takeover.notNow")}
+              {t("chat.controlRequest.notNow")}
             </button>
           </div>
         </Show>

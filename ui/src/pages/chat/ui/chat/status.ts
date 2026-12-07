@@ -73,7 +73,10 @@ export function createChatStatus(props: ChatStatusProps, identity: ChatIdentity)
   const waitingReason = () => (waitingForAnswer() && props.waiting ? props.waiting.reason : null);
   const attention = () => {
     if (waitingReason() === "takeover") {
-      return { long: t("chat.waiting.takeover"), short: t("chat.waiting.takeover.short") };
+      return {
+        long: t("chat.waiting.controlRequest"),
+        short: t("chat.waiting.controlRequest.short"),
+      };
     }
     if (waitingReason() === "control") {
       return { long: t("chat.waiting.control"), short: t("chat.waiting.control.short") };
@@ -81,10 +84,10 @@ export function createChatStatus(props: ChatStatusProps, identity: ChatIdentity)
     return { long: waitingLabel(), short: t("chat.waiting.short") };
   };
 
-  // The Card the User answers: a takeover request, including one the User
+  // The Card the User answers: a controlRequest request, including one the User
   // accepted and has not claimed the screen for. A request answered Not now
   // is over.
-  const takeover = () => {
+  const controlRequest = () => {
     const run = props.waitingRun;
     const wait = props.waiting;
     if (!run || !wait || wait.reason !== "takeover" || wait.answer === "not_now") return null;
@@ -97,7 +100,7 @@ export function createChatStatus(props: ChatStatusProps, identity: ChatIdentity)
   const sendNotice = (): string | null => {
     if (myQuestionWaiting()) return t("chat.composer.question", { name: title() });
     if (waitingReason() === "control") return t("chat.composer.control", { name: title() });
-    if (waitingReason() === "takeover") return t("chat.composer.takeover", { name: title() });
+    if (waitingReason() === "takeover") return t("chat.composer.controlRequest", { name: title() });
     if (waitingForAnswer()) return t("chat.composer.queued", { name: title() });
     return null;
   };
@@ -128,7 +131,7 @@ export function createChatStatus(props: ChatStatusProps, identity: ChatIdentity)
     waitingLabel,
     waitingReason,
     attention,
-    takeover,
+    controlRequest,
     sendNotice,
     queueLabel,
   };

@@ -521,7 +521,7 @@ fn a_late_decision_can_revive_a_terminal_run_without_losing_later_expiries() {
     assert_eq!(wakeup.revivable_count(), 0);
     assert_wakeup_matches(&state, &wakeup, Timestamp::UNIX_EPOCH);
 
-    let takeover = Id::new();
+    let control_request = Id::new();
     apply_commit(
         &mut state,
         &mut wakeup,
@@ -531,9 +531,9 @@ fn a_late_decision_can_revive_a_terminal_run_without_losing_later_expiries() {
             owner,
             serde_json::json!({
                 "run": run,
-                "reason": "takeover",
+                "reason": "control_request",
                 "text": "Take control, then give it back.",
-                "request": takeover,
+                "request": control_request,
             }),
             9,
         ),
@@ -548,10 +548,10 @@ fn a_late_decision_can_revive_a_terminal_run_without_losing_later_expiries() {
             owner,
             serde_json::json!({
                 "run": run,
-                "reason": "takeover",
+                "reason": "control_request",
                 "text": "Take control, then give it back.",
                 "answer": "not_now",
-                "request": takeover,
+                "request": control_request,
             }),
             10,
         ),
@@ -566,8 +566,8 @@ fn a_late_decision_can_revive_a_terminal_run_without_losing_later_expiries() {
             owner,
             serde_json::json!({
                 "run": run,
-                "reason": "takeover_declined",
-                "instruction": TAKEOVER_DECLINED_NOTE,
+                "reason": "control_request_declined",
+                "instruction": CONTROL_REQUEST_DECLINED_NOTE,
             }),
             11,
         ),
@@ -653,7 +653,7 @@ fn a_late_vault_save_revives_the_run_and_allows_a_wait() {
             owner,
             serde_json::json!({
                 "run": run,
-                "reason": "takeover",
+                "reason": "control_request",
                 "text": "Take control, then give it back.",
                 "request": Id::new(),
             }),
@@ -728,7 +728,7 @@ fn an_active_vault_answer_clears_request_metadata_without_an_expiry() {
             owner,
             serde_json::json!({
                 "run": run,
-                "reason": "takeover",
+                "reason": "control_request",
                 "text": "Take control, then give it back.",
                 "request": Id::new(),
             }),
@@ -801,7 +801,7 @@ fn a_denied_late_approval_keeps_the_run_terminal_and_rejects_a_wait() {
         owner,
         serde_json::json!({
             "run": run,
-            "reason": "takeover",
+            "reason": "control_request",
             "text": "Too late.",
             "request": Id::new(),
         }),
@@ -1316,7 +1316,7 @@ fn a_seeded_two_hundred_event_commit_sequence_matches_full_wakeups() {
     let mut wakeup = WakeupState::from_state(&expected).unwrap();
     let mut seed = 0x5eed_u64;
     let mut clock = 1_000_000_i64;
-    let mut takeover = Id::new();
+    let mut control_request = Id::new();
     let mut question = Id::new();
 
     for (seq, index) in (5_i64..205).zip(0..200) {
@@ -1605,7 +1605,7 @@ fn a_seeded_two_hundred_event_commit_sequence_matches_full_wakeups() {
                 )
             }
             17 => {
-                takeover = Id::new();
+                control_request = Id::new();
                 let run = expected
                     .runs
                     .values()
@@ -1619,9 +1619,9 @@ fn a_seeded_two_hundred_event_commit_sequence_matches_full_wakeups() {
                     owner,
                     serde_json::json!({
                         "run": run,
-                        "reason": "takeover",
+                        "reason": "control_request",
                         "text": "Take control, then give it back.",
-                        "request": takeover,
+                        "request": control_request,
                     }),
                     seq,
                 )
@@ -1643,7 +1643,7 @@ fn a_seeded_two_hundred_event_commit_sequence_matches_full_wakeups() {
                         "reason": "control",
                         "text": null,
                         "answer": "take_control",
-                        "request": takeover,
+                        "request": control_request,
                     }),
                     seq,
                 )
@@ -1662,7 +1662,7 @@ fn a_seeded_two_hundred_event_commit_sequence_matches_full_wakeups() {
                     owner,
                     serde_json::json!({
                         "run": run,
-                        "reason": "takeover_accepted",
+                        "reason": "control_request_accepted",
                         "instruction": AFTER_CONTROL_NOTE,
                     }),
                     seq,

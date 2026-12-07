@@ -253,9 +253,9 @@ export function createChatSelectors({
     return isAudienceApproval(another) ? another.waiting_on : (another.acting ?? null);
   };
 
-  // Every approval, credential request, and takeover request that waits for the
+  // Every approval, credential request, and controlRequest request that waits for the
   // User, one entry each. Opening its Chat does not answer it, so a Chat the
-  // User is reading stays listed until its answer is sent; a takeover leaves
+  // User is reading stays listed until its answer is sent; a controlRequest leaves
   // when it is answered or the claim takes the screen.
   const attentionEntries = createMemo<AttentionEntry[]>(() => {
     const questions: AttentionEntry[] = Object.values(chatState.questions)
@@ -309,11 +309,11 @@ export function createChatSelectors({
           },
         ];
       });
-    // A takeover request in a Chat the User is not reading is still theirs to
+    // A controlRequest request in a Chat the User is not reading is still theirs to
     // answer: the roster names it by the request's identity, so it leaves only
     // when the User answers or the claim takes the screen. A claim turns the
     // wait into a wait for control, which is no request to answer.
-    const takeovers: AttentionEntry[] = Object.entries(chatState.waits)
+    const controlRequests: AttentionEntry[] = Object.entries(chatState.waits)
       .filter(([, wait]) => wait.reason === "takeover" && wait.answer !== "not_now")
       .sort(([left], [right]) => left.localeCompare(right))
       .flatMap(([run, wait]) => {
@@ -321,16 +321,16 @@ export function createChatSelectors({
         if (!chat) return [];
         return [
           {
-            kind: "takeover" as const,
+            kind: "controlRequest" as const,
             run,
             wait,
             chat,
             botName: chatState.bots.find((bot) => bot.id === chat.bot)?.name ?? "Bot",
-            detail: t("attention.takeover.detail"),
+            detail: t("attention.controlRequest.detail"),
           },
         ];
       });
-    return [...approvals, ...questions, ...requests, ...takeovers].sort((left, right) =>
+    return [...approvals, ...questions, ...requests, ...controlRequests].sort((left, right) =>
       attentionId(left).localeCompare(attentionId(right)),
     );
   });

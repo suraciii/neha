@@ -196,10 +196,10 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
             let result = client::command(&credential, CommandCall::ControlRelease { bot }).await?;
             let bot = id_of(&result, "bot")?;
             // The Space says which of the two happened: a release gives the
-            // screen back, and an accepted takeover nobody claimed is
+            // screen back, and an accepted control_request nobody claimed is
             // withdrawn because the release names no screen to give back.
             if result["action"] == "withdrawn" {
-                println!("Withdrew the takeover request for Bot {bot}.");
+                println!("Withdrew the Control request for Bot {bot}.");
             } else {
                 println!("Released the screen of Bot {bot}.");
             }

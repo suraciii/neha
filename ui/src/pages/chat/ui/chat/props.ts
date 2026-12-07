@@ -114,14 +114,14 @@ export interface ChatViewProps {
   waiting: RunWait | null;
   // The Run the Space names as the Chat's, which is the Run to answer.
   waitingRun: string | null;
-  // The User accepted a takeover request: the panel claims the screen when its
+  // The User accepted a controlRequest request: the panel claims the screen when its
   // picture is live.
   claim: boolean;
   // The panel holds the screen, so the page may clear the request.
   onClaimed: () => void;
-  // The User answered a takeover request; the page sends it.
-  takeoverPending: boolean;
-  onTakeover: (run: string, takeControl: boolean) => void;
+  // The User answered a controlRequest request; the page sends it.
+  controlRequestPending: boolean;
+  onControlRequest: (run: string, takeControl: boolean) => void;
   // The approval whose answer is on its way to the Space.
   deciding: string | null;
   // The credential request whose answer is on its way to the Space.

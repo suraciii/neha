@@ -11,9 +11,9 @@ use neha::id::Id;
 use neha::memory::{MemoryKind, MemoryScope, MemorySourceKind};
 use neha::record::{
     ActionStatus, ApprovalReason, ApprovalScope, Author, BotAccess, CardData, Caution,
-    ComputerSharing, Event, EventData, EventKind, GroupBotSubscription, GroupMemberRef, GroupRole,
-    McpScope, McpTransport, NotificationScope, PageAccess, PlanEntry, QuestionDecision,
-    QuestionInput, RuleEffect, RunReply, RunWaitReason, SkillFile, SkillLibrary, TakeoverAnswer,
+    ComputerSharing, ControlRequestAnswer, Event, EventData, EventKind, GroupBotSubscription,
+    GroupMemberRef, GroupRole, McpScope, McpTransport, NotificationScope, PageAccess, PlanEntry,
+    QuestionDecision, QuestionInput, RuleEffect, RunReply, RunWaitReason, SkillFile, SkillLibrary,
 };
 use neha::seq::Seq;
 use neha::time::Timestamp;
@@ -1151,13 +1151,13 @@ pub struct AccessView {
 pub struct RunWaitView {
     /// Why it stands aside.
     pub reason: RunWaitReason,
-    /// For a takeover request: what the User should do.
+    /// For a Control request: what the User should do.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
-    /// What the User answered a takeover request, when they answered.
+    /// What the User answered a Control request, when they answered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub answer: Option<TakeoverAnswer>,
-    /// For a takeover request: its identity, which an answer names.
+    pub answer: Option<ControlRequestAnswer>,
+    /// For a Control request: its identity, which an answer names.
     ///
     /// A request keeps one identity until it is answered or the Space
     /// restarts the wait; a record written before requests had one has none.
@@ -1175,7 +1175,7 @@ pub const AFTER_CONTROL_NOTE: &str =
 
 /// The sentence a run reads on its first request after its acting User could
 /// not take over.
-pub const TAKEOVER_DECLINED_NOTE: &str =
+pub const CONTROL_REQUEST_DECLINED_NOTE: &str =
     "The User cannot take over now; continue without them and try another way if you can.";
 
 /// A run.

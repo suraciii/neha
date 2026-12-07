@@ -210,7 +210,7 @@ describe("the screen panel's controls", () => {
       ["offline", "The Computer is offline."],
       ["moved", "The Bot moved to another Computer. Open its screen from the Chat again."],
       ["not_taking_work", "The Computer is not taking new work. Try again in a moment."],
-      ["taken", "Another viewer is using this screen."],
+      ["taken", "Another User is using this screen."],
       ["not_started", "The screen could not be shown."],
     ] as const;
     for (const [code, expected] of cases) {
@@ -225,7 +225,7 @@ describe("the screen panel's controls", () => {
     expect(note()).toContain("the screen did not start");
   });
 
-  it("claims as soon as the picture is live after a takeover was accepted", async () => {
+  it("claims as soon as the picture is live after a controlRequest was accepted", async () => {
     const claimed = vi.fn();
     const _view = render(() => (
       <ScreenPanel bot="b1" onClose={() => {}} claim onClaimed={claimed} />

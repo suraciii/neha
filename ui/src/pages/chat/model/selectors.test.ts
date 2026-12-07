@@ -294,7 +294,11 @@ describe("chat selectors", () => {
         expect(selectors.shownActivities().map((entry) => entry.run)).toEqual(["r1"]);
         expect(selectors.busyChat()).toBe(true);
 
-        const wait = { reason: "takeover", text: "Please look", request: "takeover-1" } as const;
+        const wait = {
+          reason: "takeover",
+          text: "Please look",
+          request: "controlRequest-1",
+        } as const;
         setChatState((draft) => {
           draft.runs.h1 = { active: { r1: "waiting" }, last: "failed" };
           draft.waits.r1 = wait;
@@ -348,12 +352,12 @@ describe("chat selectors", () => {
               v2: request("v2", { chat: "h2", bot: "b2", saved: true }),
             },
             waits: {
-              "r-takeover": { reason: "takeover", text: "Look", request: "t1", answer: null },
+              "r-controlRequest": { reason: "takeover", text: "Look", request: "t1", answer: null },
               "r-control": { reason: "control" },
               "r-declined": { reason: "takeover", request: "t2", answer: "not_now" },
             },
           },
-          { "r-takeover": "h1" },
+          { "r-controlRequest": "h1" },
         ),
       ({ selectors }) => {
         const entries = selectors.attentionEntries();
@@ -362,7 +366,7 @@ describe("chat selectors", () => {
           "approval",
           "approval",
           "question",
-          "takeover",
+          "controlRequest",
           "credential",
         ]);
         expect(entries.map((entry) => entry.botName)).toEqual(["One", "Two", "One", "One", "One"]);
