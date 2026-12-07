@@ -32,7 +32,6 @@ use crate::model::ModelClient;
 use crate::proxy::ProxyConfig;
 use crate::runs::{RecoveryPlan, RunDeps, RunQueue, known_usage};
 use crate::secrets::Secrets;
-use crate::state::RunStatus;
 use crate::state::SharedRuntime;
 use crate::store::{AppendRequest, ProjectedStore, Store, StoreError};
 use crate::ticket::{self, PairLimiter};
@@ -1749,22 +1748,13 @@ async fn metrics(
 
     let instruments = crate::metrics::install();
     instruments.scrape();
-    let (queued, running, waiting) = server.state.read().ok().map_or((0, 0, 0), |state| {
-        let mut queued = 0_u64;
-        let mut running = 0_u64;
-        let mut waiting = 0_u64;
-        for run in state.runs.values() {
-            match run.status {
-                crate::state::RunStatus::Queued => queued += 1,
-                crate::state::RunStatus::Running => running += 1,
-                crate::state::RunStatus::Waiting => waiting += 1,
-                crate::state::RunStatus::Succeeded
-                | crate::state::RunStatus::Failed
-                | crate::state::RunStatus::Cancelled => {}
-            }
+    let (queued, running, waiting) = match server.store.reader().run_status_counts().await {
+        Ok(counts) => (counts.queued, counts.running, counts.waiting),
+        Err(_) => {
+            instruments.store_error("metrics");
+            (0, 0, 0)
         }
-        (queued, running, waiting)
-    });
+    };
     instruments.runs_queued.record(queued, &[]);
     instruments.runs_running.record(running, &[]);
     instruments.runs_waiting.record(waiting, &[]);
@@ -1841,55 +1831,65 @@ async fn diagnostics(
     if !account.is_admin {
         return Err(ApiError::forbidden("only the Admin may read diagnostics"));
     }
-    let (counts, recent_runs) = {
+    let (accounts, bots, chats, computers) = {
         let state = server
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        let mut runs: Vec<_> = state.runs.values().collect();
-        runs.sort_by_key(|run| std::cmp::Reverse(run.seq));
-        let recent_runs: Vec<Value> = runs
-            .into_iter()
-            .take(10)
-            .map(|run| {
-                json!({
-                    "run": run.id,
-                    "bot": run.bot,
-                    "status": run.status,
-                    "queued_seq": run.seq,
-                    "started_seq": run.started,
-                    "usage": run.usage,
-                })
-            })
-            .collect();
-        let counts = json!({
-            "accounts": state.users.len(),
-            "bots": state.bots.len(),
-            "chats": state.chats.len(),
-            "computers": {
-                // A simulated Computer is online whenever the Space is; a
-                // remote one only while its channel is up, exactly as the
-                // Computer views show it.
-                "online": state.computers.values().filter(|computer| {
-                    let remote = computer.kind == "local"
-                        || (computer.kind == "hosted" && server.links.hosted_workers());
-                    !remote || server.links.online(computer.id)
-                }).count(),
-                "offline": state.computers.values().filter(|computer| {
-                    let remote = computer.kind == "local"
-                        || (computer.kind == "hosted" && server.links.hosted_workers());
-                    remote && !server.links.online(computer.id)
-                }).count(),
-            },
-            "runs": {
-                "queued": state.runs.values().filter(|run| run.status == RunStatus::Queued).count(),
-                "running": state.runs.values().filter(|run| run.status == RunStatus::Running).count(),
-                "waiting": state.runs.values().filter(|run| run.status == RunStatus::Waiting).count(),
-            },
-            "approvals_pending": state.approvals.iter().filter(|approval| approval.decided.is_none()).count(),
+        let computers = json!({
+            // A simulated Computer is online whenever the Space is; a remote
+            // one only while its channel is up, exactly as the Computer views
+            // show it.
+            "online": state.computers.values().filter(|computer| {
+                let remote = computer.kind == "local"
+                    || (computer.kind == "hosted" && server.links.hosted_workers());
+                !remote || server.links.online(computer.id)
+            }).count(),
+            "offline": state.computers.values().filter(|computer| {
+                let remote = computer.kind == "local"
+                    || (computer.kind == "hosted" && server.links.hosted_workers());
+                remote && !server.links.online(computer.id)
+            }).count(),
         });
-        (counts, recent_runs)
+        (
+            state.users.len(),
+            state.bots.len(),
+            state.chats.len(),
+            computers,
+        )
     };
+    let projection = server
+        .store
+        .reader()
+        .projection_metrics()
+        .await
+        .map_err(|_| ApiError::internal("projection metrics"))?;
+    let recent_runs: Vec<Value> = projection
+        .recent_runs
+        .into_iter()
+        .map(|run| {
+            json!({
+                "run": run.id,
+                "bot": run.bot,
+                "status": run.status,
+                "queued_seq": run.queued_seq,
+                "started_seq": run.started_seq,
+                "usage": run.usage,
+            })
+        })
+        .collect();
+    let counts = json!({
+        "accounts": accounts,
+        "bots": bots,
+        "chats": chats,
+        "computers": computers,
+        "runs": {
+            "queued": projection.queued,
+            "running": projection.running,
+            "waiting": projection.waiting,
+        },
+        "approvals_pending": projection.approvals_pending,
+    });
     let storage = match &server.storage {
         Storage::Local => "local",
         Storage::S3(_) => "s3",
@@ -2400,5 +2400,201 @@ mod projected_store_tests {
         assert!(Arc::ptr_eq(&server.store.shared_state(), &server.state));
         server.store.drain().await;
         server.store.checkpoint().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn metrics_and_diagnostics_use_projected_run_rows() {
+        struct RestoreToken;
+        impl Drop for RestoreToken {
+            fn drop(&mut self) {
+                crate::metrics::restore_token_for_test();
+            }
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        let home = Home::open(directory.path()).unwrap();
+        let database = home.db_path();
+        let server = Arc::new(SpaceServer::open(home).await.unwrap());
+        crate::metrics::set_token_for_test(Some("projection-metrics-token"));
+        let _restore = RestoreToken;
+        let pool = sqlx::SqlitePool::connect(database.to_str().unwrap())
+            .await
+            .unwrap();
+        let chat = Id::new();
+        let bot = Id::new();
+        let acting = Id::new();
+        let mut runs = Vec::new();
+        for index in (0_usize..12).rev() {
+            let run = Id::new();
+            runs.push((index, run));
+            let status = [
+                "queued",
+                "running",
+                "waiting",
+                "succeeded",
+                "failed",
+                "cancelled",
+            ][index % 6];
+            sqlx::query(
+                "INSERT INTO proj_runs (\
+                     run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, quiet,\
+                     status, started_seq, seq, usage_seq, cwd_writable, usage_uncached_input,\
+                     usage_cache_read, usage_cache_write, usage_output, usage_reasoning,\
+                     steps_json, actions_json, plan_json, delivered\
+                 ) VALUES (?, ?, ?, ?, ?, ?, 'user', 0, ?, ?, ?, ?, 0, 1, 2, 3, 4, 5, \
+                           '[]', '[]', '[]', 0)",
+            )
+            .bind(run.to_string())
+            .bind(chat.to_string())
+            .bind(bot.to_string())
+            .bind(acting.to_string())
+            .bind(Id::new().to_string())
+            .bind(Id::new().to_string())
+            .bind(status)
+            .bind(if index % 2 == 0 {
+                Some((index + 1) as i64)
+            } else {
+                None
+            })
+            .bind((index + 1) as i64)
+            .bind(i64::from(index % 2 == 0))
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        for decided in [None, None, Some(0_i64)] {
+            sqlx::query(
+                "INSERT INTO proj_approvals (\
+                     approval_id, run_id, chat_id, bot_id, action_id, tool, summary, reason,\
+                     decided, expired, seq, handoff, card_json\
+                 ) VALUES (?, ?, ?, ?, ?, 'shell', 'summary', 'rule', ?, 0, 1, 0, '{}')",
+            )
+            .bind(Id::new().to_string())
+            .bind(Id::new().to_string())
+            .bind(chat.to_string())
+            .bind(bot.to_string())
+            .bind(Id::new().to_string())
+            .bind(decided)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        runs.reverse();
+
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            axum::http::header::AUTHORIZATION,
+            axum::http::HeaderValue::from_static("Bearer projection-metrics-token"),
+        );
+        // `/metrics` reads only Run status counts; it must not depend on the
+        // diagnostics-only Approval and recent-Run queries.
+        sqlx::query("ALTER TABLE proj_approvals RENAME TO proj_approvals_saved")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let response = metrics(State(server.clone()), axum::http::Method::GET, headers).await;
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body = String::from_utf8(body.to_vec()).unwrap();
+        let gauge = |name: &str| {
+            body.lines()
+                .find_map(|line| {
+                    let (key, value) = line.split_once(' ')?;
+                    (key == name).then(|| value.parse::<u64>().unwrap())
+                })
+                .unwrap()
+        };
+        assert_eq!(gauge("neha_runs_queued"), 2);
+        assert_eq!(gauge("neha_runs_running"), 2);
+        assert_eq!(gauge("neha_runs_waiting"), 2);
+        sqlx::query("ALTER TABLE proj_approvals_saved RENAME TO proj_approvals")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let account = crate::identity::Account {
+            id: Id::new(),
+            display_name: "Ada".to_owned(),
+            is_admin: true,
+            role: neha::role::Role::Owner,
+        };
+        let session = crate::identity::Session {
+            id: Id::new(),
+            kind: "test".to_owned(),
+            name: String::new(),
+            created_at: 0,
+            last_seen: 0,
+        };
+        let Json(report) = diagnostics(State(server.clone()), Authed { account, session })
+            .await
+            .unwrap();
+        assert_eq!(report["counts"]["accounts"], 0);
+        assert_eq!(report["counts"]["bots"], 0);
+        assert_eq!(report["counts"]["chats"], 0);
+        assert_eq!(
+            report["counts"]["runs"],
+            json!({"queued": 2, "running": 2, "waiting": 2})
+        );
+        assert_eq!(report["counts"]["approvals_pending"], 2);
+        let recent = report["recent_runs"].as_array().unwrap();
+        assert_eq!(recent.len(), 10);
+        for (position, row) in recent.iter().enumerate() {
+            let expected = 12 - position;
+            assert_eq!(row["queued_seq"], expected.to_string());
+            assert_eq!(
+                row["run"],
+                runs.iter()
+                    .find(|(index, _)| *index + 1 == expected)
+                    .unwrap()
+                    .1
+                    .to_string()
+            );
+        }
+        assert_eq!(recent[0]["usage"]["output"], 4);
+        assert_eq!(recent[1]["usage"]["output"], 4);
+        pool.close().await;
+        server.store.drain().await;
+        server.store.checkpoint().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn sqlite_recent_run_index_is_recreated_idempotently() {
+        let directory = tempfile::tempdir().unwrap();
+        let home = Home::open(directory.path()).unwrap();
+        let index_count = || async {
+            let pool = sqlx::SqlitePool::connect(home.db_path().to_str().unwrap())
+                .await
+                .unwrap();
+            let count: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM sqlite_master \
+                 WHERE type = 'index' AND name = 'proj_runs_seq_desc'",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            pool.close().await;
+            count
+        };
+        let store = Store::open(&home).await.unwrap();
+        assert_eq!(index_count().await, 1);
+        {
+            let pool = sqlx::SqlitePool::connect(home.db_path().to_str().unwrap())
+                .await
+                .unwrap();
+            sqlx::query("DROP INDEX proj_runs_seq_desc")
+                .execute(&pool)
+                .await
+                .unwrap();
+            pool.close().await;
+        }
+        store.close().await.unwrap();
+        let store = Store::open(&home).await.unwrap();
+        assert_eq!(index_count().await, 1);
+        store.close().await.unwrap();
+        let store = Store::open(&home).await.unwrap();
+        assert_eq!(index_count().await, 1);
+        store.close().await.unwrap();
     }
 }

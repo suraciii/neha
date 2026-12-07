@@ -176,6 +176,9 @@ const V38_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS run_metadata (space_id UUID NOT NULL, run TEXT NOT NULL, model_name TEXT NOT NULL, thinking_level TEXT, PRIMARY KEY(space_id, run))",
 ];
 
+const V38_RUN_SEQ_INDEX: &str =
+    "CREATE INDEX IF NOT EXISTS proj_runs_seq_desc ON proj_runs(space_id, seq DESC)";
+
 const V37_EVENT_INDEX: &str =
     "CREATE INDEX IF NOT EXISTS events_kind_seq ON events(space_id, kind, seq)";
 
@@ -435,6 +438,18 @@ pub(super) async fn ensure_v37_schema(connection: &mut PgConnection) -> Result<(
 pub(super) async fn ensure_v38_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
     for statement in V38_SCHEMA {
         sqlx::query(*statement).execute(&mut *connection).await?;
+    }
+    let has_seq: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM information_schema.columns \
+         WHERE table_schema = current_schema() AND table_name = 'proj_runs' \
+         AND column_name = 'seq')",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if has_seq {
+        sqlx::query(V38_RUN_SEQ_INDEX)
+            .execute(&mut *connection)
+            .await?;
     }
     Ok(())
 }

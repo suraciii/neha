@@ -6,7 +6,7 @@
 //! that waits for its User. The VAPID key is sealed with the Space's other
 //! secrets.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -29,13 +29,14 @@ use sad_web_push::{
     ContentEncoding, SubscriptionInfo, VapidSignatureBuilder, WebPushMessageBuilder,
 };
 use serde::{Deserialize, Serialize};
-use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 use tokio::task::JoinHandle;
 
 use crate::secrets::{Secrets, SecretsError};
 use crate::server::SpaceServer;
 use crate::state::State;
 use crate::store::Store as DatabaseStore;
+use crate::store::read::{PushMessage, PushNotificationRequest, PushNotifications, PushRun};
 
 const MAX_SUBSCRIPTIONS: usize = 10;
 const MAX_ENDPOINT_BYTES: usize = 2_048;
@@ -82,6 +83,9 @@ struct Notice {
     kind: &'static str,
     url: String,
     tag: String,
+    /// The Run whose Hot presence was observed before the SQL snapshot. Terminal
+    /// Runs may already be evicted, so absence alone is not a deletion signal.
+    run: Option<Id>,
 }
 
 #[derive(Serialize)]
@@ -552,20 +556,67 @@ impl Push {
         Ok(())
     }
 
-    /// Builds the notifications an event names, addressed by the record.
-    fn notices(&self, event: &Event, state: &State) -> Vec<Notice> {
+    /// Builds one batch's notifications from one projection snapshot.
+    async fn notices_batch(&self, server: &Arc<SpaceServer>, events: &[Event]) -> Vec<Notice> {
         if self.public.is_none() {
             return Vec::new();
         }
-        let mut notices = match event.kind {
-            EventKind::RunFinished => finished(event, state).into_iter().collect(),
-            EventKind::ApprovalRequested => approval(event, state).into_iter().collect(),
-            EventKind::VaultRequested => credential(event, state).into_iter().collect(),
-            EventKind::QuestionRequested => question(event, state).into_iter().collect(),
-            EventKind::MessageAdded => mentions(event, state),
-            EventKind::StandingWorkStopped => stopped(event, state).into_iter().collect(),
-            _ => Vec::new(),
+        let request = push_request(events);
+        let mut projections = PushNotifications::default();
+        if !request.runs.is_empty() || !request.messages.is_empty() || !request.bots.is_empty() {
+            let runs_before = {
+                let Ok(state) = server.state.read() else {
+                    return Vec::new();
+                };
+                request
+                    .runs
+                    .iter()
+                    .filter(|run| state.runs.contains_key(run))
+                    .copied()
+                    .collect::<HashSet<_>>()
+            };
+            projections = match server.store.reader().push_notifications(request).await {
+                Ok(projections) => projections,
+                Err(_) => {
+                    crate::metrics::install().store_error("push_notifications");
+                    tracing::warn!(
+                        target: "neha::push",
+                        event = "push.disabled_batch",
+                        reason = "projection_read_failed",
+                        error_kind = "database",
+                        "a notification batch was not sent because its projection read failed"
+                    );
+                    return Vec::new();
+                }
+            };
+            let Ok(state) = server.state.read() else {
+                return Vec::new();
+            };
+            // A Run present before SQL but absent afterwards was deleted in the
+            // read window. A Run absent at both observations is historical/evicted
+            // state and keeps its projected route.
+            projections
+                .runs
+                .retain(|run, _| !runs_before.contains(run) || state.runs.contains_key(run));
+        }
+        let Ok(state) = server.state.read() else {
+            return Vec::new();
         };
+        let mut notices = events
+            .iter()
+            .flat_map(|event| event_notices(event, &state, &projections))
+            .collect::<Vec<_>>();
+        notices
+            .retain(|notice| !state.notification_muted(notice.account, notice.scope, notice.bot));
+        notices
+    }
+
+    /// Builds the same notices from a Hot fixture for classification unit tests.
+    /// Production always reads `notices_batch` from the SQL projection snapshot.
+    #[cfg(test)]
+    fn notices(&self, event: &Event, state: &State) -> Vec<Notice> {
+        let projections = projections_from_state(state);
+        let mut notices = event_notices(event, state, &projections);
         notices
             .retain(|notice| !state.notification_muted(notice.account, notice.scope, notice.bot));
         notices
@@ -961,7 +1012,32 @@ pub(crate) fn spawn(server: Arc<SpaceServer>, mut cursor: Seq) -> JoinHandle<()>
                         catch_up(&server, &mut cursor).await;
                         continue;
                     }
-                    process(&server, event, &mut cursor).await;
+                    let mut batch = vec![event];
+                    let mut recover = false;
+                    while batch.len() < 256 {
+                        match receiver.try_recv() {
+                            Ok(next) if next.seq <= cursor => {}
+                            Ok(next) => {
+                                if batch.last().and_then(|last| last.seq.next()) == Some(next.seq) {
+                                    batch.push(next);
+                                } else {
+                                    // This buffered event stays in the record;
+                                    // catch-up reads it after the contiguous batch.
+                                    recover = true;
+                                    break;
+                                }
+                            }
+                            Err(TryRecvError::Lagged(_)) => {
+                                recover = true;
+                                break;
+                            }
+                            Err(TryRecvError::Empty | TryRecvError::Closed) => break,
+                        }
+                    }
+                    process_batch(&server, batch, &mut cursor).await;
+                    if recover {
+                        catch_up(&server, &mut cursor).await;
+                    }
                 }
                 Err(RecvError::Lagged(_)) => catch_up(&server, &mut cursor).await,
                 Err(RecvError::Closed) => break,
@@ -970,24 +1046,22 @@ pub(crate) fn spawn(server: Arc<SpaceServer>, mut cursor: Seq) -> JoinHandle<()>
     })
 }
 
-async fn process(server: &Arc<SpaceServer>, event: Event, cursor: &mut Seq) {
-    if event.seq <= *cursor {
+async fn process_batch(server: &Arc<SpaceServer>, events: Vec<Event>, cursor: &mut Seq) {
+    let Some(last) = events.last().map(|event| event.seq) else {
+        return;
+    };
+    if last <= *cursor {
         return;
     }
-    *cursor = event.seq;
-    let notices = {
-        let Ok(state) = server.state.read() else {
-            return;
-        };
-        server.push.notices(&event, &state)
-    };
+    *cursor = last;
+    let notices = server.push.notices_batch(server, &events).await;
     for notice in notices {
         process_notice(server, &notice).await;
     }
     server
         .push
         .processed
-        .store(event.seq.as_i64() as u64, Ordering::SeqCst);
+        .store(last.as_i64() as u64, Ordering::SeqCst);
 }
 
 async fn process_notice(server: &Arc<SpaceServer>, notice: &Notice) {
@@ -1028,15 +1102,17 @@ async fn process_notice(server: &Arc<SpaceServer>, notice: &Notice) {
                 // A departure notice outlives the Bot and Conversation it
                 // refers to. The subscription owner is the creator the
                 // cleanup named, so delivery does not depend on either.
+                let group = matches!(notice.scope, NotificationScope::Group { .. });
+                let bot_present = notice.bot.is_none_or(|bot| state.bots.contains_key(&bot));
+                let run_present = notice.run.is_none_or(|run| state.runs.contains_key(&run));
                 let allowed = notice.kind == "standing_stopped"
-                    || (state.reads_conversation(notice.conversation, notice.account)
-                        && if state.groups.contains_key(&notice.conversation) {
-                            true
-                        } else {
-                            notice
-                                .bot
-                                .is_none_or(|bot| state.can_use_bot(bot, notice.account).is_some())
-                        });
+                    || (bot_present
+                        && run_present
+                        && state.reads_conversation(notice.conversation, notice.account)
+                        && (group
+                            || notice.bot.is_none_or(|bot| {
+                                state.can_use_bot(bot, notice.account).is_some()
+                            })));
                 let suppressed = state.notification_muted(notice.account, notice.scope, notice.bot)
                     || server.presence.suppresses(
                         notice.account,
@@ -1094,8 +1170,8 @@ async fn catch_up(server: &Arc<SpaceServer>, cursor: &mut Seq) {
         let Ok(page) = reader.events_from(before, 256).await else {
             return;
         };
-        for event in page.events {
-            process(server, event, cursor).await;
+        if !page.events.is_empty() {
+            process_batch(server, page.events, cursor).await;
         }
         if page.next <= before {
             return;
@@ -1104,83 +1180,181 @@ async fn catch_up(server: &Arc<SpaceServer>, cursor: &mut Seq) {
     }
 }
 
-fn finished(event: &Event, state: &State) -> Option<Notice> {
+fn event_notices(event: &Event, state: &State, projections: &PushNotifications) -> Vec<Notice> {
+    match event.kind {
+        EventKind::RunFinished => finished(event, state, projections).into_iter().collect(),
+        EventKind::ApprovalRequested => approval(event, state, projections).into_iter().collect(),
+        EventKind::VaultRequested => credential(event, state, projections).into_iter().collect(),
+        EventKind::QuestionRequested => question(event, state, projections).into_iter().collect(),
+        EventKind::MessageAdded => mentions(event, state, projections),
+        EventKind::StandingWorkStopped => stopped(event, state).into_iter().collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Collects every projection identifier one batch can name. The backend adds
+/// each Run's source/reply/replied Message and Bot, so this stays
+/// constant-query work.
+fn push_request(events: &[Event]) -> PushNotificationRequest {
+    let mut runs = HashSet::new();
+    let mut messages = HashSet::new();
+    let mut bots = HashSet::new();
+    for event in events {
+        match event.kind {
+            EventKind::RunFinished => {
+                if let Ok(data) = serde_json::from_value::<RunFinished>(event.data.clone()) {
+                    runs.insert(data.run);
+                    if let Some(reply) = data.reply {
+                        messages.insert(reply);
+                    }
+                }
+            }
+            EventKind::ApprovalRequested => {
+                if let Ok(data) = serde_json::from_value::<ApprovalRequested>(event.data.clone()) {
+                    runs.insert(data.run);
+                    bots.insert(data.bot);
+                }
+            }
+            EventKind::VaultRequested => {
+                if let Ok(data) = serde_json::from_value::<VaultRequested>(event.data.clone()) {
+                    runs.insert(data.run);
+                    bots.insert(data.bot);
+                }
+            }
+            EventKind::QuestionRequested => {
+                if let Ok(data) = serde_json::from_value::<QuestionRequested>(event.data.clone()) {
+                    runs.insert(data.run);
+                    bots.insert(data.bot);
+                }
+            }
+            EventKind::MessageAdded => {
+                if let Ok(data) = serde_json::from_value::<MessageAdded>(event.data.clone()) {
+                    if data.mentions.is_empty() {
+                        continue;
+                    }
+                    messages.insert(data.message);
+                    if let Author::Bot(bot) = event.author {
+                        bots.insert(bot);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    PushNotificationRequest {
+        runs: runs.into_iter().collect(),
+        messages: messages.into_iter().collect(),
+        bots: bots.into_iter().collect(),
+    }
+}
+
+#[cfg(test)]
+fn projections_from_state(state: &State) -> PushNotifications {
+    let mut projections = PushNotifications::default();
+    for message in &state.messages {
+        projections.messages.insert(
+            message.id,
+            PushMessage {
+                id: message.id,
+                chat: message.chat,
+                thread: message.thread_id,
+                author: message.author,
+                mentions: message.mentions.clone(),
+                reply_to: message.reply_to,
+            },
+        );
+    }
+    for run in state.runs.values() {
+        let source = projections.messages.get(&run.message);
+        projections.runs.insert(
+            run.id,
+            PushRun {
+                id: run.id,
+                chat: run.chat,
+                thread: source.and_then(|message| message.thread),
+                bot: run.bot,
+                acting: run.acting,
+                message: run.message,
+                source_reply_to: source.and_then(|message| message.reply_to),
+                origin: run.origin,
+                quiet: run.quiet,
+                subagent: run.subagent,
+                reply: run.reply,
+            },
+        );
+    }
+    for bot in state.bots.values() {
+        projections.bot_names.insert(bot.id, bot.name.clone());
+    }
+    projections
+}
+
+fn run_route(projections: &PushNotifications, run: Id) -> Option<(&PushRun, &PushMessage)> {
+    let run = projections.runs.get(&run)?;
+    let source = projections.messages.get(&run.message)?;
+    (source.chat == run.chat).then_some((run, source))
+}
+
+fn finished(event: &Event, state: &State, projections: &PushNotifications) -> Option<Notice> {
     let data: RunFinished = serde_json::from_value(event.data.clone()).ok()?;
-    let run = state.runs.get(&data.run)?;
-    if run.quiet {
+    let (run, source) = run_route(projections, data.run)?;
+    if run.quiet || run.subagent.is_some() {
         return None;
     }
     // A Subagent's finish is the parent's data, not a User-facing event: the
     // parent's later reply is what reaches the Notification.
-    if run.subagent.is_some() {
-        return None;
-    }
     let kind = match data.status {
         RunStatus::Succeeded => "finished",
         RunStatus::Failed => "failed",
         _ => return None,
     };
+    let group = source.thread.is_some();
     let account = if run.origin == neha::record::RunOrigin::StandingWork {
-        let work = state.standing_work_for_run(run.id)?;
-        work.creator
-    } else if let Some(chat) = state.chats.get(&run.chat) {
-        if chat.owner != run.acting || event.acting != Some(run.acting) {
-            return None;
-        }
-        run.acting
-    } else {
-        let group = state.groups.get(&run.chat)?;
-        let source = state
-            .messages
-            .iter()
-            .find(|message| message.id == run.message)?;
+        state.standing_work_for_run(run.id)?.creator
+    } else if group {
         let Author::User(author) = source.author else {
             return None;
         };
         let addressed = source.mentions.contains(&run.bot)
             || source.reply_to.is_some_and(|reply| {
-                state
+                projections
                     .messages
-                    .iter()
-                    .find(|message| message.id == reply)
+                    .get(&reply)
                     .is_some_and(|message| message.author == Author::Bot(run.bot))
             });
         if !addressed || event.acting != Some(run.acting) {
             return None;
         }
-        if !group.public()
-            && !group
-                .members
-                .iter()
-                .any(|member| member.member == neha::record::GroupMemberRef::User { id: author })
-        {
+        author
+    } else {
+        // A Chat has one owner, and its source Message is that owner's. This
+        // keeps the own-event rule without reading the Hot Chat roster.
+        if source.author != Author::User(run.acting) || event.acting != Some(run.acting) {
             return None;
         }
-        author
+        run.acting
     };
     if !state.reads_conversation(run.chat, account) {
         return None;
     }
     // In a Chat, a User whose Bot Access was taken away gets no notice. A Group
     // notice follows the Group Grant instead.
-    if !state.groups.contains_key(&run.chat) {
+    if !group {
         state.can_use_bot(run.bot, account)?;
     }
-    let title = state
-        .bots
-        .get(&run.bot)
-        .map(|bot| bot.name.clone())
-        .unwrap_or_else(|| "Neha".to_owned());
+    let title = projections.bot_names.get(&run.bot)?.clone();
+    let reply = data.reply.or(run.reply);
+    if let Some(reply) = reply {
+        let message = projections.messages.get(&reply)?;
+        if message.chat != run.chat {
+            return None;
+        }
+    }
     let mut url = format!("/?chat={}", run.chat);
-    if let Some(thread) = state
-        .messages
-        .iter()
-        .find(|message| message.id == run.message)
-        .and_then(|message| message.thread_id)
-    {
+    if let Some(thread) = run.thread.or(source.thread) {
         url.push_str(&format!("&thread={thread}"));
     }
-    if let Some(message) = data.reply.or(run.reply) {
+    if let Some(message) = reply {
         url.push_str(&format!("&message={message}"));
     }
 
@@ -1189,7 +1363,7 @@ fn finished(event: &Event, state: &State) -> Option<Notice> {
         actor: None,
         bot: Some(run.bot),
         conversation: run.chat,
-        scope: if state.groups.contains_key(&run.chat) {
+        scope: if group {
             NotificationScope::Group { group: run.chat }
         } else {
             NotificationScope::Bot { bot: run.bot }
@@ -1199,11 +1373,14 @@ fn finished(event: &Event, state: &State) -> Option<Notice> {
         kind,
         url,
         tag: format!("chat-{}", run.chat),
+        run: state.runs.contains_key(&run.id).then_some(run.id),
     })
 }
 
-fn approval(event: &Event, state: &State) -> Option<Notice> {
+fn approval(event: &Event, state: &State, projections: &PushNotifications) -> Option<Notice> {
     let data: ApprovalRequested = serde_json::from_value(event.data.clone()).ok()?;
+    let (run, source) = run_route(projections, data.run)?;
+    let title = projections.bot_names.get(&data.bot)?;
     waiting_notice(
         state,
         event.acting?,
@@ -1212,7 +1389,9 @@ fn approval(event: &Event, state: &State) -> Option<Notice> {
         data.chat,
         "approval",
         &format!("approval={}", data.approval),
-        run_thread(state, data.run),
+        run,
+        source,
+        title,
     )
 }
 
@@ -1225,49 +1404,39 @@ fn waiting_notice(
     chat: Id,
     kind: &'static str,
     target: &str,
-    thread: Option<Id>,
+    run: &PushRun,
+    source: &PushMessage,
+    title: &str,
 ) -> Option<Notice> {
-    if event_acting != acting || !state.reads_conversation(chat, acting) {
+    if event_acting != acting || run.chat != chat || !state.reads_conversation(chat, acting) {
         return None;
     }
-    if !state.groups.contains_key(&chat) {
+    let group = source.thread.is_some();
+    if !group {
         state.can_use_bot(bot, acting)?;
     }
-    let title = state
-        .bots
-        .get(&bot)
-        .map(|bot| bot.name.clone())
-        .unwrap_or_else(|| "Neha".to_owned());
+    let thread = run.thread.or(source.thread);
 
     Some(Notice {
         account: acting,
         actor: None,
         bot: Some(bot),
         conversation: chat,
-        scope: if state.groups.contains_key(&chat) {
+        scope: if group {
             NotificationScope::Group { group: chat }
         } else {
             NotificationScope::Bot { bot }
         },
         attention: crate::presence::NoticeKind::Waiting,
-        title,
+        title: title.to_owned(),
         kind,
         url: match thread {
             Some(thread) => format!("/?chat={chat}&thread={thread}&{target}"),
             None => format!("/?chat={chat}&{target}"),
         },
         tag: format!("chat-{chat}"),
+        run: state.runs.contains_key(&run.id).then_some(run.id),
     })
-}
-
-/// The Thread that holds one Run's source Message.
-fn run_thread(state: &State, run: Id) -> Option<Id> {
-    let run = state.runs.get(&run)?;
-    state
-        .messages
-        .iter()
-        .find(|message| message.id == run.message)
-        .and_then(|message| message.thread_id)
 }
 
 /// A credential request the Bot waits for: the User answers it in the Chat.
@@ -1276,8 +1445,10 @@ fn run_thread(state: &State, run: Id) -> Option<Id> {
 /// title is the Bot's name alone. The request's label and purpose are the
 /// Chat's content, and the value does not exist yet; the link opens the Chat
 /// where the User answers.
-fn credential(event: &Event, state: &State) -> Option<Notice> {
+fn credential(event: &Event, state: &State, projections: &PushNotifications) -> Option<Notice> {
     let data: VaultRequested = serde_json::from_value(event.data.clone()).ok()?;
+    let (run, source) = run_route(projections, data.run)?;
+    let title = projections.bot_names.get(&data.bot)?;
     waiting_notice(
         state,
         event.acting?,
@@ -1286,13 +1457,17 @@ fn credential(event: &Event, state: &State) -> Option<Notice> {
         data.chat,
         "credential",
         &format!("credential={}", data.request),
-        run_thread(state, data.run),
+        run,
+        source,
+        title,
     )
 }
 
 /// A Question the acting User answers in the Chat.
-fn question(event: &Event, state: &State) -> Option<Notice> {
+fn question(event: &Event, state: &State, projections: &PushNotifications) -> Option<Notice> {
     let data: QuestionRequested = serde_json::from_value(event.data.clone()).ok()?;
+    let (run, source) = run_route(projections, data.run)?;
+    let title = projections.bot_names.get(&data.bot)?;
     waiting_notice(
         state,
         event.acting?,
@@ -1301,7 +1476,9 @@ fn question(event: &Event, state: &State) -> Option<Notice> {
         data.chat,
         "question",
         &format!("question={}", data.question),
-        run_thread(state, data.run),
+        run,
+        source,
+        title,
     )
 }
 
@@ -1330,13 +1507,20 @@ fn stopped(event: &Event, state: &State) -> Option<Notice> {
         kind: "standing_stopped",
         url,
         tag: format!("standing-stopped:{}", data.work),
+        run: None,
     })
 }
 
-fn mentions(event: &Event, state: &State) -> Vec<Notice> {
+fn mentions(event: &Event, state: &State, projections: &PushNotifications) -> Vec<Notice> {
     let Ok(data) = serde_json::from_value::<MessageAdded>(event.data.clone()) else {
         return Vec::new();
     };
+    let Some(message) = projections.messages.get(&data.message) else {
+        return Vec::new();
+    };
+    if message.chat != data.chat {
+        return Vec::new();
+    }
     let Some(group) = state.groups.get(&data.chat) else {
         return Vec::new();
     };
@@ -1356,7 +1540,12 @@ fn mentions(event: &Event, state: &State) -> Vec<Notice> {
     let title = group.name.clone();
     let actor = match event.author {
         Author::User(user) => state.users.get(&user).map(|user| user.display_name.clone()),
-        Author::Bot(bot) => state.bots.get(&bot).map(|bot| bot.name.clone()),
+        Author::Bot(bot) => {
+            let Some(name) = projections.bot_names.get(&bot) else {
+                return Vec::new();
+            };
+            Some(name.clone())
+        }
     };
     let bot = match event.author {
         Author::User(_) => None,
@@ -1375,12 +1564,7 @@ fn mentions(event: &Event, state: &State) -> Vec<Notice> {
             attention: crate::presence::NoticeKind::Address,
             title: title.clone(),
             kind: "message",
-            url: match state
-                .messages
-                .iter()
-                .find(|message| message.id == data.message)
-                .and_then(|message| message.thread_id)
-            {
+            url: match message.thread {
                 Some(thread) => {
                     format!(
                         "/?chat={}&thread={thread}&message={}",
@@ -1390,6 +1574,7 @@ fn mentions(event: &Event, state: &State) -> Vec<Notice> {
                 None => format!("/?chat={}&message={}", group.id, data.message),
             },
             tag: format!("chat-{}", group.id),
+            run: None,
         })
         .collect()
 }

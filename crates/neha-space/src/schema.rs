@@ -522,6 +522,10 @@ pub(crate) const VERSION_THIRTY_EIGHT_STATEMENTS: &[&str] = &[
          PRIMARY KEY (run))",
 ];
 
+/// Supports the global recent-Run read without sorting the projection.
+pub(crate) const V38_RUN_SEQ_INDEX: &str =
+    "CREATE INDEX IF NOT EXISTS proj_runs_seq_desc ON proj_runs(seq DESC)";
+
 /// Additive columns applied to an already expanded schema 37 database.
 const V37_RUN_COLUMN_STATEMENTS: [&str; 6] = [
     "ALTER TABLE proj_runs ADD COLUMN subagent TEXT",
@@ -748,6 +752,11 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
         {
             sqlx::query(statement).execute(&mut *connection).await?;
         }
+    }
+    if columns.iter().any(|column| column == "seq") {
+        sqlx::query(V38_RUN_SEQ_INDEX)
+            .execute(&mut *connection)
+            .await?;
     }
     Ok(())
 }

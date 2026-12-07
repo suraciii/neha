@@ -2,6 +2,70 @@
 
 use super::*;
 
+/// Adds the projection rows consumed by push while the test keeps its small
+/// Hot fixture. Delivery still runs through the real append/publish/push path.
+async fn seed_push_projection(
+    running: &Running,
+    account: Id,
+    bot: Id,
+    chat: Id,
+    run: Id,
+    message: Id,
+    reply: Id,
+) {
+    let pool = sqlx::SqlitePool::connect(running.test_fields().home.db_path().to_str().unwrap())
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT OR IGNORE INTO space_entities (kind, entity_id, dto_version, data_json, updated_seq) \
+         VALUES ('bot', ?, 1, ?, 0)",
+    )
+    .bind(bot.to_string())
+    .bind(serde_json::json!({"entity": "bot", "id": bot, "name": "Scout"}).to_string())
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO proj_runs (\
+             run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, quiet,\
+             status, seq, usage_seq, cwd_writable, usage_uncached_input, usage_cache_read,\
+             usage_cache_write, usage_output, usage_reasoning, steps_json, actions_json,\
+             plan_json, delivered\
+         ) VALUES (?, ?, ?, ?, ?, ?, 'user', 0, 'running', 1, 0, 0, 0, 0, 0, 0, 0, \
+                   '[]', '[]', '[]', 0)",
+    )
+    .bind(run.to_string())
+    .bind(chat.to_string())
+    .bind(bot.to_string())
+    .bind(account.to_string())
+    .bind(Id::new().to_string())
+    .bind(message.to_string())
+    .execute(&pool)
+    .await
+    .unwrap();
+    for (id, author, text, seq) in [
+        (message, Author::User(account), "hello", 1),
+        (reply, Author::Bot(bot), "done", 2),
+    ] {
+        sqlx::query(
+            "INSERT INTO proj_messages (\
+                 message_id, chat_id, author, text, text_folded, at, seq, runs_json, \
+                 mentions_json, all_bots, compacted\
+             ) VALUES (?, ?, ?, ?, ?, 0, ?, '[]', '[]', 0, 0)",
+        )
+        .bind(id.to_string())
+        .bind(chat.to_string())
+        .bind(serde_json::to_string(&author).unwrap())
+        .bind(text)
+        .bind(text)
+        .bind(seq)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    pool.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn push_subscriptions_are_stored_and_the_legacy_mute_routes_are_gone() {
     const P256DH: &str =
@@ -89,6 +153,7 @@ async fn a_finished_run_reaches_its_subscribed_device() {
     let bot = Id::new();
     let chat = Id::new();
     let run = Id::new();
+    let message = Id::new();
     let reply = Id::new();
     let computer = Id::new();
 
@@ -201,7 +266,7 @@ async fn a_finished_run_reaches_its_subscribed_device() {
                 standing_instruction: None,
                 session_time_zone: None,
                 budget_deadline: None,
-                message: Id::new(),
+                message,
                 seq: neha::seq::Seq::ZERO,
                 started: None,
                 started_at: None,
@@ -227,6 +292,7 @@ async fn a_finished_run_reaches_its_subscribed_device() {
             },
         );
     }
+    seed_push_projection(&running, account, bot, chat, run, message, reply).await;
 
     // Commit two real events, then publish the later one first. The push
     // task must recover the missing lower sequence from the ordered store
@@ -298,6 +364,7 @@ async fn a_mute_stops_the_next_device_in_the_same_event() {
     let bot = Id::new();
     let chat = Id::new();
     let run = Id::new();
+    let message = Id::new();
     let reply = Id::new();
     let computer = Id::new();
 
@@ -420,7 +487,7 @@ async fn a_mute_stops_the_next_device_in_the_same_event() {
                 standing_instruction: None,
                 session_time_zone: None,
                 budget_deadline: None,
-                message: Id::new(),
+                message,
                 seq: neha::seq::Seq::ZERO,
                 started: None,
                 started_at: None,
@@ -446,6 +513,7 @@ async fn a_mute_stops_the_next_device_in_the_same_event() {
             },
         );
     }
+    seed_push_projection(&running, account, bot, chat, run, message, reply).await;
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     let appended = running
         .test_fields()
@@ -519,6 +587,7 @@ async fn a_revoked_device_behind_a_slow_endpoint_receives_nothing() {
     let bot = Id::new();
     let chat = Id::new();
     let run = Id::new();
+    let message = Id::new();
     let reply = Id::new();
     let computer = Id::new();
 
@@ -641,7 +710,7 @@ async fn a_revoked_device_behind_a_slow_endpoint_receives_nothing() {
                 standing_instruction: None,
                 session_time_zone: None,
                 budget_deadline: None,
-                message: Id::new(),
+                message,
                 seq: neha::seq::Seq::ZERO,
                 started: None,
                 started_at: None,
@@ -667,6 +736,7 @@ async fn a_revoked_device_behind_a_slow_endpoint_receives_nothing() {
             },
         );
     }
+    seed_push_projection(&running, account, bot, chat, run, message, reply).await;
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     let appended = running
         .test_fields()
@@ -726,4 +796,212 @@ async fn a_revoked_device_behind_a_slow_endpoint_receives_nothing() {
             .is_err(),
         "a session ended while its notice was queued starts no delivery"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reply_only_group_finish_uses_the_replied_bot_projection() {
+    const P256DH: &str =
+        "BLn9b-VR0ca83knDNZ32dCHGyjJp-1riX9ZTN40MqV8K_LpQmLqxC_DoHvqvFXO_nGdAB4W9dogZb_sM-uV4JbY";
+    const AUTH: &str = "_ordMnz7uTCmrpBTeUV4Bw";
+
+    let (_dir, running, invite) = running().await;
+    let session = join(&running, &invite, "Ada", "correct horse battery").await;
+    let token = session["token"].as_str().unwrap();
+    let account: Id = session["account"]["id"].as_str().unwrap().parse().unwrap();
+    let signed_in = signed_in_session(&running, token).await;
+    let bot = Id::new();
+    let chat = Id::new();
+    let group = Id::new();
+    let computer = Id::new();
+    let root = Id::new();
+    let source = Id::new();
+    let run = Id::new();
+    let reply = Id::new();
+    let command = Id::new();
+    running
+        .append_for_test(AppendRequest::new(
+            Id::new(),
+            "reply-only-group-seed",
+            vec![
+                neha::record::EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(account),
+                    serde_json::json!({
+                        "computer": computer,
+                        "owner": account,
+                        "kind": "managed",
+                        "workspace": "/tmp/workspace",
+                    }),
+                ),
+                neha::record::EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(account),
+                    serde_json::json!({
+                        "bot": bot,
+                        "owner": account,
+                        "name": "Scout",
+                        "computer": computer,
+                        "chat": chat,
+                    }),
+                ),
+                neha::record::EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(account),
+                    serde_json::json!({"chat": chat, "owner": account, "bot": bot}),
+                ),
+                neha::record::EventDraft::new(
+                    EventKind::GroupCreated,
+                    Author::User(account),
+                    serde_json::json!({"group": group, "owner": account, "name": "Team"}),
+                ),
+                neha::record::EventDraft::new(
+                    EventKind::GroupMemberAdded,
+                    Author::User(account),
+                    serde_json::json!({
+                        "group": group,
+                        "member": neha::record::GroupMemberRef::Bot { id: bot },
+                        "added_by": account,
+                    }),
+                ),
+                neha::record::EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::Bot(bot),
+                    serde_json::json!({
+                        "message": root,
+                        "chat": group,
+                        "text": "earlier Bot Message",
+                    }),
+                )
+                .acting(account),
+                neha::record::EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(account),
+                    serde_json::json!({
+                        "message": source,
+                        "chat": group,
+                        "text": "reply without a structured address",
+                        "reply_to": root,
+                        "runs": [run],
+                    }),
+                ),
+                neha::record::EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    serde_json::json!({
+                        "run": run,
+                        "chat": group,
+                        "bot": bot,
+                        "command": command,
+                        "message": source,
+                        "settles_command": false,
+                    }),
+                )
+                .acting(account),
+                neha::record::EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    serde_json::json!({
+                        "run": run,
+                        "chat": group,
+                        "bot": bot,
+                        "command": command,
+                        "message": source,
+                    }),
+                )
+                .acting(account),
+            ],
+        ))
+        .await
+        .unwrap();
+
+    // Prove the old/N-1 shape reached SQL: no mentions, and the source Reply
+    // names the earlier Bot Message that the finish must use as its fallback.
+    let pool = sqlx::SqlitePool::connect(running.test_fields().home.db_path().to_str().unwrap())
+        .await
+        .unwrap();
+    let (mentions, reply_to, author): (String, Option<String>, String) = sqlx::query_as(
+        "SELECT s.mentions_json, s.reply_to_id, r.author \
+         FROM proj_messages s \
+         JOIN proj_messages r ON r.message_id = s.reply_to_id \
+         WHERE s.message_id = ?",
+    )
+    .bind(source.to_string())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(mentions, "[]");
+    assert_eq!(reply_to, Some(root.to_string()));
+    assert_eq!(author, serde_json::to_string(&Author::Bot(bot)).unwrap());
+    pool.close().await;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let device = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = Vec::new();
+        loop {
+            let mut chunk = [0_u8; 4096];
+            let read = tokio::io::AsyncReadExt::read(&mut socket, &mut chunk)
+                .await
+                .unwrap();
+            request.extend_from_slice(&chunk[..read]);
+            if read == 0 || request.windows(4).any(|window| window == b"\r\n\r\n") {
+                break;
+            }
+        }
+        tokio::io::AsyncWriteExt::write_all(
+            &mut socket,
+            b"HTTP/1.1 201 Created\r\ncontent-length: 0\r\n\r\n",
+        )
+        .await
+        .unwrap();
+        String::from_utf8_lossy(&request).to_lowercase()
+    });
+    neha_space::test_support::server::subscribe_push(
+        &running,
+        account,
+        signed_in,
+        format!("http://{address}/push"),
+        P256DH.to_owned(),
+        AUTH.to_owned(),
+    )
+    .await
+    .unwrap();
+
+    let appended = running
+        .append_for_test(AppendRequest::new(
+            Id::new(),
+            "reply-only-group-finish",
+            vec![
+                neha::record::EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::Bot(bot),
+                    serde_json::json!({
+                        "message": reply,
+                        "chat": group,
+                        "text": "done",
+                        "run": run,
+                        "reply_to": source,
+                    }),
+                )
+                .acting(account),
+                neha::record::EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    serde_json::json!({"run": run, "status": "succeeded", "reply": reply}),
+                )
+                .acting(account),
+            ],
+        ))
+        .await
+        .unwrap();
+    let finished = appended.events.last().unwrap().seq;
+    neha_space::test_support::server::wait_push_processed(&running, finished).await;
+    let request = tokio::time::timeout(std::time::Duration::from_secs(5), device)
+        .await
+        .expect("the reply-only Group finish reached the device")
+        .unwrap();
+    assert!(request.contains("authorization: vapid t="), "{request}");
+    assert!(request.contains("content-encoding: aes128gcm"), "{request}");
+    running.shutdown().await;
 }
