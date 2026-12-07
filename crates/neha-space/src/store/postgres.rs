@@ -2999,6 +2999,65 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn postgres_search_across_bind_chunks_keeps_global_order_and_limit() {
+        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+            return;
+        };
+        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let space = Id::new();
+        let chats = (0..=PG_SEARCH_CHAT_CHUNK)
+            .map(|_| Id::new())
+            .collect::<Vec<_>>();
+        let oldest = Id::new();
+        let newest = Id::new();
+        let middle = Id::new();
+        let author = json!({"kind": "user", "id": Id::new()}).to_string();
+        for (message, chat, seq) in [
+            (oldest, chats[0], 10_i64),
+            (newest, chats[PG_SEARCH_CHAT_CHUNK], 30_i64),
+            (middle, chats[1], 20_i64),
+        ] {
+            space_raw_query(
+                space,
+                "INSERT INTO proj_messages \
+                 (space_id, message_id, chat_id, author, text, text_folded, at, seq, \
+                  runs_json, mentions_json, all_bots, compacted) \
+                 VALUES ($1, $2, $3, $4, 'needle', 'needle', 0, $5, '[]', '[]', 0, 0)",
+            )
+            .bind(*space.as_uuid())
+            .bind(message.to_string())
+            .bind(chat.to_string())
+            .bind(&author)
+            .bind(seq)
+            .execute(&*pool)
+            .await
+            .unwrap();
+        }
+        let reader = PostgresReader {
+            pool: (*pool).clone(),
+            space_id: space,
+        };
+        let response = reader
+            .projection_read(ReadRequest::SearchMessages(MessageSearch {
+                query: "needle".to_owned(),
+                chats,
+                files_only: false,
+                since: None,
+                until: None,
+                limit: 2,
+            }))
+            .await
+            .unwrap();
+        let rows = response.search_messages().unwrap();
+        assert_eq!(
+            rows.iter().map(|row| row.id).collect::<Vec<_>>(),
+            [newest, middle]
+        );
+        drop(reader);
+        pool.close().await;
+    }
+
     #[test]
     fn purge_deletes_the_shared_catalog_except_the_fencing_tombstone() {
         assert!(SPACE_TABLES.contains(&"space_leases"));

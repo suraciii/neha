@@ -2935,6 +2935,90 @@ mod search_tests {
     }
 
     #[tokio::test]
+    async fn schema_open_backfills_legacy_nuls_and_reindexes_the_same_rowid() {
+        let pool = pool().await;
+        let chat = Id::new();
+        let message = Id::new();
+        let file = Id::new();
+        let author = json!({"kind": "user", "id": Id::new()}).to_string();
+        let rowid: i64 = {
+            let mut connection = pool.acquire().await.unwrap();
+            let mut transaction = connection.begin().await.unwrap();
+            let rowid = sqlx::query(
+                "INSERT INTO proj_messages \
+                 (message_id, chat_id, author, text, text_folded, at, seq, runs_json, \
+                  mentions_json, all_bots, compacted) \
+                 VALUES (?, ?, ?, 'before' || char(0) || 'after', \
+                         'before' || char(0) || 'after', 0, 1, '[]', '[]', 0, 0) \
+                 RETURNING rowid",
+            )
+            .bind(message.to_string())
+            .bind(chat.to_string())
+            .bind(&author)
+            .fetch_one(&mut *transaction)
+            .await
+            .unwrap()
+            .try_get(0)
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO proj_messages_fts(rowid, message_id, chat_id, text_folded) \
+                 VALUES (?, ?, ?, 'before' || char(0) || 'after')",
+            )
+            .bind(rowid)
+            .bind(message.to_string())
+            .bind(chat.to_string())
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO proj_files \
+                 (file_id, chat_id, name, name_folded, media_type, sha256, size, author, at, seq) \
+                 VALUES (?, ?, 'legacy.txt', 'legacy' || char(0) || 'name.txt', \
+                         'text/plain', ?, 1, ?, 0, 2)",
+            )
+            .bind(file.to_string())
+            .bind(chat.to_string())
+            .bind("a".repeat(64))
+            .bind(&author)
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+            transaction.commit().await.unwrap();
+            rowid
+        };
+
+        let mut connection = pool.acquire().await.unwrap();
+        schema::migrate(&mut connection).await.unwrap();
+        schema::migrate(&mut connection).await.unwrap();
+        let stored: (String, String) =
+            sqlx::query_as("SELECT text, text_folded FROM proj_messages WHERE message_id = ?")
+                .bind(message.to_string())
+                .fetch_one(&mut *connection)
+                .await
+                .unwrap();
+        assert_eq!(
+            stored,
+            ("before\0after".to_owned(), "before after".to_owned())
+        );
+        let indexed: (i64, String) =
+            sqlx::query_as("SELECT rowid, text_folded FROM proj_messages_fts WHERE message_id = ?")
+                .bind(message.to_string())
+                .fetch_one(&mut *connection)
+                .await
+                .unwrap();
+        assert_eq!(indexed, (rowid, "before after".to_owned()));
+        let name_folded: String =
+            sqlx::query_scalar("SELECT name_folded FROM proj_files WHERE file_id = ?")
+                .bind(file.to_string())
+                .fetch_one(&mut *connection)
+                .await
+                .unwrap();
+        assert_eq!(name_folded, "legacy name.txt");
+        drop(connection);
+        pool.close().await;
+    }
+
+    #[tokio::test]
     async fn search_explain_uses_fts_and_conversation_indexes() {
         let pool = pool().await;
         let mut connection = pool.acquire().await.unwrap();

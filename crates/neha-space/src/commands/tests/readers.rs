@@ -1021,20 +1021,47 @@ async fn socket_search(fixture: &Fixture, user: &User, arguments: Search) -> Val
 async fn search_contract(fixture: &Fixture) {
     let base = base(fixture).await;
     let nul_message = Id::new();
-    let error = fixture
-        .running()
-        .append_for_test(AppendRequest::new(
-            Id::new(),
-            "nul-message",
-            vec![draft(
-                EventKind::MessageAdded,
-                Author::User(base.owner.account.id),
-                json!({"message": nul_message, "chat": base.chat, "text": "before\0after"}),
-            )],
-        ))
-        .await
-        .unwrap_err();
-    assert!(matches!(&error, StoreError::InvalidEvent(_)), "{error}");
+    if matches!(fixture, Fixture::Sqlite { .. }) {
+        let appended = fixture
+            .running()
+            .append_for_test(AppendRequest::new(
+                Id::new(),
+                "nul-message",
+                vec![draft(
+                    EventKind::MessageAdded,
+                    Author::User(base.owner.account.id),
+                    json!({"message": nul_message, "chat": base.chat, "text": "before\0after"}),
+                )],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(appended.events.len(), 1);
+        for query in ["before", "after"] {
+            assert_eq!(
+                search_ids(
+                    &search_value(fixture, &base.owner, search_args(query)).await,
+                    "message"
+                ),
+                [nul_message],
+                "legacy NUL text is searchable through its normalized projection"
+            );
+        }
+        let history = fixture
+            .command_ok(
+                &base.owner,
+                CommandCall::ChatRead {
+                    chat: base.chat,
+                    from: None,
+                },
+            )
+            .await;
+        assert!(
+            history.as_array().unwrap().iter().any(|message| {
+                message["id"] == json!(nul_message) && message["text"] == json!("before\0after")
+            }),
+            "normalization preserves the original Message text"
+        );
+    }
     let error = fixture
         .command(
             &base.owner,

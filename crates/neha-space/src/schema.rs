@@ -7,6 +7,8 @@
 use sqlx::{Connection, Row, SqliteConnection};
 use thiserror::Error;
 
+use crate::search::normalize_search_character;
+
 /// The schema version this build writes.
 pub const SCHEMA_VERSION: i64 = 38;
 
@@ -714,6 +716,7 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
             .await?;
     }
     ensure_v37_search_index(connection).await?;
+    ensure_v37_search_normalization(connection).await?;
     // A restored or partially-created database may predate the projection
     // table; it has no Subagent columns to add yet.
     let present: i64 = sqlx::query_scalar(
@@ -777,6 +780,102 @@ async fn ensure_v37_search_index(connection: &mut SqliteConnection) -> Result<()
     sqlx::query(V37_SEARCH_INDEX)
         .execute(&mut *connection)
         .await?;
+    Ok(())
+}
+
+/// Normalizes legacy SQLite NULs in folded search columns. The original text
+/// stays untouched; only affected FTS rowids are reindexed.
+async fn ensure_v37_search_normalization(
+    connection: &mut SqliteConnection,
+) -> Result<(), SchemaError> {
+    let tables: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master \
+         WHERE type = 'table' AND name IN ('proj_messages', 'proj_files', 'proj_messages_fts')",
+    )
+    .fetch_all(&mut *connection)
+    .await?;
+    let message_columns: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_messages')")
+            .fetch_all(&mut *connection)
+            .await?;
+    if tables.iter().any(|table| table == "proj_messages")
+        && ["message_id", "chat_id", "text_folded"]
+            .iter()
+            .all(|column| message_columns.iter().any(|known| known == column))
+    {
+        let affected: Vec<(i64, String, String, String)> = sqlx::query_as(
+            "SELECT rowid, message_id, chat_id, text_folded \
+             FROM proj_messages WHERE instr(text_folded, char(0)) > 0",
+        )
+        .fetch_all(&mut *connection)
+        .await?;
+        if !affected.is_empty() {
+            if tables.iter().any(|table| table == "proj_messages_fts") {
+                for (rowid, message, chat, folded) in affected {
+                    let normalized = folded
+                        .chars()
+                        .map(normalize_search_character)
+                        .collect::<String>();
+                    sqlx::query("UPDATE proj_messages SET text_folded = ? WHERE rowid = ?")
+                        .bind(&normalized)
+                        .bind(rowid)
+                        .execute(&mut *connection)
+                        .await?;
+                    sqlx::query("DELETE FROM proj_messages_fts WHERE rowid = ?")
+                        .bind(rowid)
+                        .execute(&mut *connection)
+                        .await?;
+                    sqlx::query(
+                        "INSERT INTO proj_messages_fts(rowid, message_id, chat_id, text_folded) \
+                         VALUES (?, ?, ?, ?)",
+                    )
+                    .bind(rowid)
+                    .bind(message)
+                    .bind(chat)
+                    .bind(normalized)
+                    .execute(&mut *connection)
+                    .await?;
+                }
+            } else {
+                for (rowid, _, _, folded) in affected {
+                    let normalized = folded
+                        .chars()
+                        .map(normalize_search_character)
+                        .collect::<String>();
+                    sqlx::query("UPDATE proj_messages SET text_folded = ? WHERE rowid = ?")
+                        .bind(normalized)
+                        .bind(rowid)
+                        .execute(&mut *connection)
+                        .await?;
+                }
+            }
+        }
+    }
+    let file_columns: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_files')")
+            .fetch_all(&mut *connection)
+            .await?;
+    if tables.iter().any(|table| table == "proj_files")
+        && file_columns.iter().any(|column| column == "name_folded")
+    {
+        let files: Vec<(String, String)> = sqlx::query_as(
+            "SELECT file_id, name_folded FROM proj_files \
+             WHERE instr(name_folded, char(0)) > 0",
+        )
+        .fetch_all(&mut *connection)
+        .await?;
+        for (file, folded) in files {
+            let normalized = folded
+                .chars()
+                .map(normalize_search_character)
+                .collect::<String>();
+            sqlx::query("UPDATE proj_files SET name_folded = ? WHERE file_id = ?")
+                .bind(normalized)
+                .bind(file)
+                .execute(&mut *connection)
+                .await?;
+        }
+    }
     Ok(())
 }
 

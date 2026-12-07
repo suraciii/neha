@@ -594,16 +594,16 @@ fn an_old_message_and_run_decode_without_group_fields() {
 }
 
 #[test]
-fn a_message_rejects_nul_at_the_record_boundary() {
+fn an_old_message_with_nul_remains_decodable() {
     let value = serde_json::json!({
         "message": Id::new(),
         "chat": Id::new(),
         "text": "before\0after",
     });
-    assert!(matches!(
-        EventKind::MessageAdded.decode(&value),
-        Err(EventDataError::Data(message)) if message.contains("NUL")
-    ));
+    let EventData::MessageAdded(message) = EventKind::MessageAdded.decode(&value).unwrap() else {
+        panic!("the old Message still decodes");
+    };
+    assert_eq!(message.text, "before\0after");
 }
 
 #[test]
