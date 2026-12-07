@@ -324,7 +324,52 @@ These commands are not `neha bot access`, which shows and changes the folders a 
 
 ## Runs
 
-`neha run show <run>` prints a Run's status, its steps, and its actions. A stopped Run prints `cancelled` as its status.
+`neha run list [--bot <id>] [--chat <id> | --group <id>] [--limit <N>] [--json]` lists the Runs the caller acts for, newest first. `--bot` narrows the list to one Bot.
+
+The default page holds 20 Runs. `--limit` accepts 1 through 50. `--bot`, `--chat`, and `--group` are mutually exclusive.
+
+`--chat` and `--group` both select one Conversation. A Group identifier is its Conversation identifier.
+
+Each line has the Run identifier, status, origin, UTC start time, duration, external call count, and total tokens:
+
+```text
+<run>  <status>  <origin>  <started>  <duration>  <N> calls  <tokens> tokens
+```
+
+`origin` is `user`, `standing_work`, `board_task`, `subagent`, or `subagent_delivery`. A Run without elapsed time omits the duration.
+
+A non-empty error follows the line as ` — <summary>`. Line breaks and control characters in the summary print escaped. An empty list prints `No runs.`.
+
+`neha run list --json` prints the Space's answer as JSON, including `next_cursor` when the Space supplies one.
+
+`neha run show <run> [--step <N>] [--reasoning] [--raw] [--json]` reads a Run's trace. The first line is `Run <run>: <status>`.
+
+The header prints `position` for a queued Run, `approval` or `question` for a waiting Run, and `reply` when present.
+
+The next lines show the working directory when set, then the duration and total tokens:
+
+```text
+Run <run>: <status>
+  cwd <path>
+  1.2s  ·  12480 tokens
+  step 1: 8231 tokens
+    shell (succeeded)  printf hello
+      arguments {"command":"printf hello"}
+      output hello
+  error: <summary>
+```
+
+The CLI reads every Step page and every call page. The default view shows external actions, the first argument line, and at most eight output lines per action. It reads a call in full when the trace page carried only its size.
+
+`--step <N>` prints only that Step. A missing Step prints `Run <run> has no step N.` and exits non-zero.
+
+`--raw` includes internal actions. It prints arguments as compact JSON and the full stored output.
+
+`--json` prints one object with `run`, `steps`, and `subagents`. It reads every Step page and fills non-inlined action arguments and output before printing.
+
+`--step` also limits the Steps in JSON output. Flags MAY be combined.
+
+`--reasoning` is accepted. A Step with reasoning tokens and no Provider text prints `reasoning: not provided by the Provider`.
 
 `neha run stop <run>` stops a Run that works or waits for the User, and prints the Run and that it stopped. It refuses a Run that already ended, and a Run that only waits in the queue.
 
@@ -696,3 +741,5 @@ The command MUST report source and target row counts for every migrated table, e
 ## Gaps
 
 - On a multi-Space deployment, the CLI creates a new Account from a Space invitation with `neha space register`. It does not invite a second Member or change a quota outside an invitation.
+- `neha run show --reasoning` reports only the missing-text placeholder; Provider reasoning text is not part of this read contract.
+- `neha run show --raw` reads internal Actions. It does not yet print Record operations, Steers, Compactions, or the raw Event sequence.

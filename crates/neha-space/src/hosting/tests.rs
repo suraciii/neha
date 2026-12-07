@@ -823,6 +823,7 @@ fn running_run(bot: Id, run_id: Id) -> crate::state::RunView {
         seq: Seq::from_i64(1).expect("a run cursor"),
         started: Some(Seq::from_i64(2).expect("a start cursor")),
         started_at: Some(neha::time::Timestamp::now()),
+        finished_at: None,
         status: crate::state::RunStatus::Running,
         reply: None,
         usage: None,

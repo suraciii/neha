@@ -273,6 +273,7 @@ where
         handoff: data.handoff,
         compacted: Some(false),
         compacted_summary: None,
+        run_summary: None,
     });
     let recorded = state
         .messages()

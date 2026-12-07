@@ -8,6 +8,7 @@
 
 mod execution;
 mod mcp;
+mod read;
 pub(crate) mod recovery;
 mod redaction;
 mod runtime;
@@ -18,6 +19,7 @@ pub(super) use self::execution::offered_tools;
 pub(crate) use self::execution::{CommandMcp, finish_quiet_run, finish_run};
 #[cfg(test)]
 pub(super) use self::mcp::McpCallClient;
+pub(super) use self::read::{fill_run_summaries, run_item_detail, run_list, run_trace};
 pub(crate) use self::recovery::{prepare_recovery, resume_run};
 #[cfg(test)]
 pub(super) use self::recovery::{prepare_resume, record_recovered_action};

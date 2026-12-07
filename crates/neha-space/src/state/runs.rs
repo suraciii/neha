@@ -92,6 +92,7 @@ where
             seq: event.seq,
             started: None,
             started_at: None,
+            finished_at: None,
             status: RunStatus::Queued,
             budget_deadline: None,
             reply: None,
@@ -162,6 +163,7 @@ where
                 seq: event.seq,
                 started: Some(event.seq),
                 started_at: Some(event.at),
+                finished_at: None,
                 status: RunStatus::Running,
                 budget_deadline: data.budget_deadline,
                 reply: None,
@@ -268,6 +270,7 @@ where
     run.reply = data.reply;
     run.usage = projected_usage;
     run.usage_seq = event.seq;
+    run.finished_at = Some(event.at);
     let error = data.error.clone();
     run.error = data.error;
     run.approval = None;

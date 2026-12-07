@@ -374,6 +374,7 @@ mod search_tests {
             handoff: None,
             compacted: None,
             compacted_summary: None,
+            run_summary: None,
         }
     }
 

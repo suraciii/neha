@@ -249,6 +249,7 @@ use runs::{carries_credential, content_carries_vault, scrubbed_app_card, seriali
 use runs::{compaction_span, history_messages_for_run, model_message};
 #[cfg(test)]
 use runs::{distinct_forms, percent_encoded, redaction_spans};
+use runs::{fill_run_summaries, run_item_detail, run_list, run_show, run_stop, run_trace};
 pub(crate) use runs::{finish_quiet_run, finish_run, resume_run};
 #[cfg(test)]
 use runs::{history_messages, memory_prompt, system_prompt};
@@ -258,7 +259,6 @@ use runs::{lasting_rule_path_at, path_covers, persistable_grant};
 use runs::{load_resume_continuation, verify_recovered_action};
 #[cfg(test)]
 use runs::{record_recovered_action, run_access, unrecoverable_action_reply};
-use runs::{run_show, run_stop};
 use search::search;
 use skill::{bot_skill, skill_add, skill_detail, skill_remove, skill_update, skills_list};
 use standing::{
@@ -914,6 +914,9 @@ pub async fn execute(
             run_stop(context, account, command_id, fingerprint, run).await
         }
         CommandCall::RunShow { run } => run_show(context, account, run),
+        CommandCall::RunList(arguments) => run_list(context, account, arguments),
+        CommandCall::RunTrace(arguments) => run_trace(context, account, arguments),
+        CommandCall::RunItemDetail(arguments) => run_item_detail(context, account, arguments),
         CommandCall::ApprovalList { chat } => read(context.state, |state| {
             let mut shown = Vec::new();
             if chat.is_none_or(|id| state.chats.contains_key(&id)) {
@@ -2442,6 +2445,7 @@ mod prompt_tests {
             handoff: None,
             compacted: None,
             compacted_summary: None,
+            run_summary: None,
         };
         let group = Id::new();
         let actor = Id::new();
@@ -2536,6 +2540,7 @@ mod prompt_tests {
             handoff: None,
             compacted: None,
             compacted_summary: None,
+            run_summary: None,
         };
         let group = Id::new();
         let actor = Id::new();
@@ -2617,6 +2622,7 @@ mod prompt_tests {
             handoff: None,
             compacted: None,
             compacted_summary: None,
+            run_summary: None,
         };
         let root_message = message(root, "root one", root, 1);
         let reply = message(Id::new(), "reply one", root, 2);

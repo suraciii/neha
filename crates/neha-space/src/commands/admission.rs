@@ -140,6 +140,9 @@ fn command_is_read_only(command: &CommandCall) -> bool {
             | CommandCall::ConversationRead { .. }
             | CommandCall::Search(_)
             | CommandCall::RunShow { .. }
+            | CommandCall::RunList(_)
+            | CommandCall::RunTrace(_)
+            | CommandCall::RunItemDetail(_)
             | CommandCall::ApprovalList { .. }
             | CommandCall::QuestionList { .. }
             | CommandCall::RuleList { .. }

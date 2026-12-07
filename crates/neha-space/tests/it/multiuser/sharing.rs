@@ -1446,7 +1446,13 @@ async fn deleting_a_bot_ends_its_work_but_keeps_group_history_and_files_after_re
             .iter()
             .any(|member| { member["member"] == json!({"kind": "bot", "id": bot}) })
     );
-    assert_eq!(group_history(&mut fixture).await, history);
+    // The Run entry is a read-time projection of live State, not record
+    // history: deleting the Bot removes the Run it owned, and another member
+    // never reads the owner's entry.
+    assert_eq!(
+        without_run_summary(json!(group_history(&mut fixture).await)),
+        without_run_summary(json!(history))
+    );
     assert_eq!(
         command(
             &mut fixture.member,
@@ -1564,16 +1570,18 @@ async fn deleting_a_bot_ends_its_work_but_keeps_group_history_and_files_after_re
     let shown_again = command(&mut owner, CommandCall::GroupShow { group }).await;
     assert_eq!(shown_again, shown);
     assert_eq!(
-        command(
-            &mut member,
-            CommandCall::ConversationRead {
-                conversation: group,
-                from: None,
-                thread: None,
-            },
-        )
-        .await,
-        json!(history)
+        without_run_summary(
+            command(
+                &mut member,
+                CommandCall::ConversationRead {
+                    conversation: group,
+                    from: None,
+                    thread: None,
+                },
+            )
+            .await
+        ),
+        without_run_summary(json!(history))
     );
     assert_eq!(
         command(&mut member, CommandCall::FileList { chat: group }).await,
@@ -1783,4 +1791,14 @@ async fn deleting_a_bot_notifies_other_standing_work_creators_and_messages_only_
 
     member.close(None).await.unwrap();
     fixture.close().await;
+}
+
+/// Drops the read-time Run entry a caller sees only for a Run it acts for.
+fn without_run_summary(mut messages: Value) -> Value {
+    if let Some(items) = messages.as_array_mut() {
+        for message in items {
+            message.as_object_mut().unwrap().remove("run_summary");
+        }
+    }
+    messages
 }

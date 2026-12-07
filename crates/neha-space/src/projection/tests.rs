@@ -108,6 +108,7 @@ fn state_message(id: Id, chat: Id) -> MessageView {
         handoff: None,
         compacted: Some(false),
         compacted_summary: None,
+        run_summary: None,
     }
 }
 

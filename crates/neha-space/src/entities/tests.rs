@@ -121,6 +121,7 @@ fn run(id: Id) -> RunView {
         seq: seq(1),
         started: Some(seq(2)),
         started_at: Some(Timestamp::UNIX_EPOCH),
+        finished_at: None,
         status: RunStatus::Queued,
         reply: None,
         usage: None,

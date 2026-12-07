@@ -351,6 +351,7 @@ fn a_finished_run_releases_replay_only_state_but_keeps_history() {
         }),
         25,
     );
+    expected_run.finished_at = Some(finished.at);
     state.apply(&finished).unwrap();
     record.push(finished);
 
