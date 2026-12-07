@@ -9,7 +9,7 @@ use axum::extract::State;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{ApiError, Authed, SpaceServer, identity_error};
+use super::{ApiError, Authed, SpaceServer};
 
 #[derive(Serialize)]
 pub(super) struct PushStatusBody {
@@ -63,11 +63,9 @@ pub(super) async fn push_subscribe(
     Authed { account, session }: Authed,
     Json(body): Json<PushSubscribeBody>,
 ) -> Result<Json<Value>, ApiError> {
-    let live = server
-        .identity
-        .live_session_ids()
-        .await
-        .map_err(identity_error)?;
+    // Subscription pruning is Space-wide, so the live set must include every
+    // Member's Host Sessions rather than only the registering Account's.
+    let live = server.all_live_session_ids().await?;
     server
         .push
         .subscribe(

@@ -654,6 +654,66 @@ async fn a_subscription_survives_a_restart() {
 }
 
 #[tokio::test]
+async fn one_members_registrations_never_prune_or_replace_another_members_devices() {
+    let (_directory, push) = push().await;
+    let first = Id::new();
+    let second = Id::new();
+    let first_session = Id::new();
+    let second_session = Id::new();
+    let live = std::collections::HashSet::from([first_session, second_session]);
+    push.subscribe(
+        first,
+        first_session,
+        "https://push.example.com/first".to_owned(),
+        P256DH.to_owned(),
+        AUTH.to_owned(),
+        Some(&live),
+    )
+    .await
+    .unwrap();
+    push.subscribe(
+        second,
+        second_session,
+        "https://push.example.com/second".to_owned(),
+        P256DH.to_owned(),
+        AUTH.to_owned(),
+        Some(&live),
+    )
+    .await
+    .unwrap();
+    assert_eq!(push.store.lock().await.subscriptions.len(), 2);
+
+    let replacement_session = Id::new();
+    let live = std::collections::HashSet::from([replacement_session, second_session]);
+    push.subscribe(
+        first,
+        replacement_session,
+        "https://push.example.com/first-new".to_owned(),
+        P256DH.to_owned(),
+        AUTH.to_owned(),
+        Some(&live),
+    )
+    .await
+    .unwrap();
+    let store = push.store.lock().await;
+    assert_eq!(store.subscriptions.len(), 2);
+    assert!(
+        store
+            .subscriptions
+            .iter()
+            .any(|subscription| subscription.account == second
+                && subscription.session == Some(second_session))
+    );
+    assert!(
+        store
+            .subscriptions
+            .iter()
+            .any(|subscription| subscription.account == first
+                && subscription.session == Some(replacement_session))
+    );
+}
+
+#[tokio::test]
 async fn a_shared_pool_keeps_subscriptions_and_vapid_keys_per_space() {
     let client = Arc::new(build_http_client());
     let open = |name: &str| {

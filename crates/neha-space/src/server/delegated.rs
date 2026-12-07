@@ -1,5 +1,7 @@
 //! Delegated authentication: handoffs, token resolution, and liveness.
 
+use std::collections::HashSet;
+
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Redirect, Response};
@@ -8,7 +10,7 @@ use neha::id::Id;
 use neha::role::Role;
 use serde::Deserialize;
 
-use crate::identity::{Authenticated, SessionClient};
+use crate::identity::{Authenticated, Session, SessionClient};
 
 use super::{ApiError, DELEGATED_ISSUER, DelegatedSignIn, SpaceServer, identity_error};
 
@@ -16,6 +18,15 @@ impl SpaceServer {
     /// Returns whether this Space delegates every sign-in.
     pub(crate) fn delegated(&self) -> bool {
         self.auth_mode.is_delegated()
+    }
+
+    /// Returns whether this Space shares its Control Plane's origin and cookie.
+    pub(crate) fn single_origin(&self) -> bool {
+        self.delegated()
+            && matches!(
+                self.plane.config.policy.address_mode,
+                crate::config::AddressMode::SingleOrigin { .. }
+            )
     }
 
     /// Returns the account and session a token signs in, resolving a delegated
@@ -29,6 +40,37 @@ impl SpaceServer {
         &self,
         token: &str,
     ) -> Result<Option<Authenticated>, ApiError> {
+        if self.single_origin() {
+            let (space_id, auth) = self
+                .auth_mode
+                .delegated()
+                .ok_or_else(|| ApiError::internal("this Space has no delegated authority"))?;
+            let Some(identity) = auth
+                .resolve_token(space_id, token)
+                .await
+                .map_err(delegated_error)?
+            else {
+                return Ok(None);
+            };
+            let Some(account) = self
+                .identity
+                .delegated_account(DELEGATED_ISSUER, &identity.subject)
+                .await
+                .map_err(identity_error)?
+            else {
+                return Ok(None);
+            };
+            return Ok(Some(Authenticated {
+                account,
+                session: Session {
+                    id: identity.host_session_id,
+                    kind: identity.kind,
+                    name: identity.name,
+                    created_at: identity.created_at,
+                    last_seen: identity.last_seen,
+                },
+            }));
+        }
         if let Some(authenticated) = self
             .identity
             .authenticate_session(token)
@@ -103,6 +145,9 @@ impl SpaceServer {
     /// Returns whether a session still signs its account in, without marking
     /// it seen, and checks the host session in a delegated Space.
     pub(crate) async fn session_exists(&self, account: Id, session: Id) -> Result<bool, ApiError> {
+        if self.single_origin() {
+            return self.host_session_active(account, session).await;
+        }
         let exists = self
             .identity
             .session_exists(account, session)
@@ -123,6 +168,13 @@ impl SpaceServer {
 
     /// Returns whether a session still signs its account in, and marks it seen.
     pub(crate) async fn session_is_live(&self, account: Id, session: Id) -> Result<bool, ApiError> {
+        if self.single_origin() {
+            let active = self.host_session_active(account, session).await?;
+            if active {
+                self.touch_host_session(session).await;
+            }
+            return Ok(active);
+        }
         let live = self
             .identity
             .session_is_live(account, session)
@@ -156,11 +208,61 @@ impl SpaceServer {
             .space_session_active(space_id, &subject, session)
             .await
             .map_err(delegated_error)?;
-        if !active {
+        if !active && !self.single_origin() {
             let _ = self.identity.forget_session(session).await;
         }
 
         Ok(active)
+    }
+
+    /// Returns the live Session identifiers this Space admits for one Account.
+    pub(crate) async fn live_session_ids(&self, account: Id) -> Result<HashSet<Id>, ApiError> {
+        if self.single_origin() {
+            let (space_id, auth) = self
+                .auth_mode
+                .delegated()
+                .ok_or_else(|| ApiError::internal("this Space has no delegated authority"))?;
+            let subject = self
+                .identity
+                .delegated_subject(account)
+                .await
+                .map_err(identity_error)?
+                .ok_or_else(|| {
+                    ApiError::new(
+                        StatusCode::UNAUTHORIZED,
+                        ErrorCode::Unauthorized,
+                        "this Account has no Membership",
+                    )
+                })?;
+            let sessions = auth
+                .live_sessions(space_id, &subject)
+                .await
+                .map_err(delegated_error)?;
+            return Ok(sessions.into_iter().collect());
+        }
+        self.identity
+            .live_session_ids()
+            .await
+            .map_err(identity_error)
+    }
+
+    /// Returns every live Session identifier this Space admits.
+    pub(crate) async fn all_live_session_ids(&self) -> Result<HashSet<Id>, ApiError> {
+        if self.single_origin() {
+            let (space_id, auth) = self
+                .auth_mode
+                .delegated()
+                .ok_or_else(|| ApiError::internal("this Space has no delegated authority"))?;
+            let sessions = auth
+                .all_live_sessions(space_id)
+                .await
+                .map_err(delegated_error)?;
+            return Ok(sessions.into_iter().collect());
+        }
+        self.identity
+            .live_session_ids()
+            .await
+            .map_err(identity_error)
     }
 
     /// Consumes a handoff code and stores the local session it admits.
@@ -238,7 +340,9 @@ impl SpaceServer {
         auth.revoke_session(session)
             .await
             .map_err(delegated_error)?;
-        let _ = self.identity.forget_session(session).await;
+        if !self.single_origin() {
+            let _ = self.identity.forget_session(session).await;
+        }
 
         Ok(())
     }
@@ -279,7 +383,9 @@ impl SpaceServer {
     /// Drops a session the hosting layer ended and tells every long-lived
     /// reader in this Space to stop.
     pub(crate) async fn end_delegated_session(&self, session: Id) {
-        let _ = self.identity.forget_session(session).await;
+        if !self.single_origin() {
+            let _ = self.identity.forget_session(session).await;
+        }
         let _ = self.revocations.send(session);
     }
 
@@ -287,11 +393,14 @@ impl SpaceServer {
     /// Returns whether push cleanup is still pending after sockets were
     /// revoked and the rest of the leave can proceed.
     pub(crate) async fn end_delegated_sessions(&self, account: Id) -> Result<bool, ApiError> {
-        let sessions = self
-            .identity
-            .end_sessions_for_account(account)
-            .await
-            .map_err(identity_error)?;
+        let sessions = if self.single_origin() {
+            self.fanout.sessions_for_account(account)
+        } else {
+            self.identity
+                .end_sessions_for_account(account)
+                .await
+                .map_err(identity_error)?
+        };
         // Revoke live sockets before any best-effort push cleanup. A corrupt
         // or unwritable push store must not keep the Member's Runs and
         // Computers authorized.
@@ -458,11 +567,14 @@ pub(super) async fn space_page(
     headers: axum::http::HeaderMap,
     uri: axum::http::Uri,
 ) -> Response {
-    if page_asset(uri.path())
+    if super::client::page_asset(uri.path())
         || super::client::browser_session(&server, &headers)
             .await
             .is_some()
     {
+        return super::client::client_file(State(server), headers, uri).await;
+    }
+    if server.single_origin() {
         return super::client::client_file(State(server), headers, uri).await;
     }
     let Some((space_id, auth)) = server.auth_mode.delegated() else {
@@ -491,22 +603,6 @@ pub(super) async fn space_page(
         [(axum::http::header::LOCATION, root.as_str())],
     )
         .into_response()
-}
-
-/// Files a page needs before it can check a session.
-fn page_asset(path: &str) -> bool {
-    path.starts_with("/assets/")
-        || path.starts_with("/fonts/")
-        || path.starts_with("/icons/")
-        || path == "/theme-boot.js"
-        || path == "/manifest.webmanifest"
-        || path == "/sw.js"
-        || path.ends_with(".css")
-        || path.ends_with(".js")
-        || path.ends_with(".woff2")
-        || path.ends_with(".png")
-        || path.ends_with(".svg")
-        || path.ends_with(".ico")
 }
 
 /// A handoff is a navigation from the deployment's root page, never a link

@@ -15,6 +15,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use neha::id::Id;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use subtle::ConstantTimeEq as _;
 
 use crate::identity::SessionClient;
 
@@ -33,7 +34,7 @@ async fn no_store_api(request: axum::extract::Request, next: axum::middleware::N
 }
 
 pub(super) fn router(hosting: Arc<Hosting>) -> Router {
-    Router::new()
+    let router = Router::new()
         .route("/healthz", get(health))
         .route("/readyz", get(health))
         .route("/api/host/config", get(config))
@@ -149,7 +150,13 @@ pub(super) fn router(hosting: Arc<Hosting>) -> Router {
         .route("/api/host/admin/invitations", get(list_invitations))
         .route("/api", any(api_not_found))
         .route("/api/", any(api_not_found))
-        .route("/api/{*rest}", any(api_not_found))
+        .route("/api/{*rest}", any(api_not_found));
+    let router = if hosting.single_origin() {
+        router.route("/metrics", get(hosting_metrics))
+    } else {
+        router
+    };
+    router
         .fallback(get(static_file))
         .layer(axum::middleware::from_fn(no_store_api))
         .with_state(hosting)
@@ -157,6 +164,34 @@ pub(super) fn router(hosting: Arc<Hosting>) -> Router {
 
 async fn health() -> &'static str {
     "ok"
+}
+
+async fn hosting_metrics(headers: HeaderMap) -> Response {
+    let Some(expected) = crate::metrics::token() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let supplied = crate::credentials::request_credential(&headers)
+        .ok()
+        .flatten()
+        .unwrap_or("");
+    let authorized = supplied.len() == expected.len()
+        && bool::from(supplied.as_bytes().ct_eq(expected.as_bytes()));
+    if !authorized {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let instruments = crate::metrics::install();
+    instruments.scrape();
+    match instruments.render() {
+        Ok(body) => (
+            [
+                (CONTENT_TYPE, "text/plain; version=0.0.4; charset=utf-8"),
+                (axum::http::header::CACHE_CONTROL, "no-store"),
+            ],
+            body,
+        )
+            .into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
 }
 
 async fn api_not_found() -> HostApiError {
@@ -426,23 +461,19 @@ impl FromRequestParts<Arc<Hosting>> for HostAuthed {
         parts: &mut Parts,
         hosting: &Arc<Hosting>,
     ) -> Result<Self, Self::Rejection> {
-        let authenticated = if parts
-            .headers
-            .contains_key(axum::http::header::AUTHORIZATION)
-        {
-            let Some(token) = bearer_token(&parts.headers) else {
-                return Err(HostApiError::unauthorized(
-                    "sign in to the deployment first",
-                ));
-            };
-            hosting
+        let authenticated = match crate::credentials::request_credential(&parts.headers) {
+            Ok(Some(token)) => hosting
                 .store()
                 .authenticate(&super::store::hash_token(token))
                 .await
                 .ok()
-                .flatten()
-        } else {
-            hosting.session_from_cookie(&parts.headers).await
+                .flatten(),
+            Ok(None) => hosting.session_from_cookie(&parts.headers).await,
+            Err(()) => {
+                return Err(HostApiError::unauthorized(
+                    "sign in to the deployment first",
+                ));
+            }
         };
         let Some((account, session)) = authenticated else {
             return Err(HostApiError::unauthorized(
@@ -451,19 +482,6 @@ impl FromRequestParts<Arc<Hosting>> for HostAuthed {
         };
         Ok(Self { account, session })
     }
-}
-
-/// Returns the bearer token a non-browser client sends.
-fn bearer_token(headers: &HeaderMap) -> Option<&str> {
-    let value = headers
-        .get(axum::http::header::AUTHORIZATION)?
-        .to_str()
-        .ok()?;
-    let (scheme, token) = value.split_once(' ')?;
-    scheme
-        .eq_ignore_ascii_case("bearer")
-        .then_some(token.trim())
-        .filter(|token| !token.is_empty())
 }
 
 #[derive(Deserialize)]
@@ -838,12 +856,49 @@ fn passkey_enabled(origin: &str) -> bool {
 
 async fn setup(
     State(hosting): State<Arc<Hosting>>,
+    ConnectInfo(source): ConnectInfo<std::net::SocketAddr>,
     headers: HeaderMap,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
     Json(request): Json<SetupRequest>,
 ) -> Result<Response, HostApiError> {
     require_origin(&headers, &hosting)?;
     if request.password.len() < crate::identity::MIN_PASSWORD_BYTES {
         return Err(HostApiError::invalid("a password is at least 8 characters"));
+    }
+    if hosting.single_origin() && hosting.store().has_accounts().await? {
+        let identifier = if hosting.policy.security.require_email {
+            request.email.as_deref()
+        } else {
+            request.username.as_deref()
+        }
+        .ok_or_else(|| HostApiError::invalid("enter your sign-in identifier"))?;
+        let source = hosting.client_ip(source.ip(), &method, &uri, &headers);
+        let Some(result) = hosting
+            .login(
+                source,
+                identifier,
+                &request.password,
+                SessionClient::new("browser", ""),
+            )
+            .await?
+        else {
+            return Err(HostApiError::unauthorized(
+                "the identifier or password is not correct",
+            ));
+        };
+        let (account, token) = match result {
+            super::HostLogin::Session { account, token } => (account, token),
+            super::HostLogin::Authenticator { challenge } => {
+                return Ok(
+                    Json(json!({"totp_required": true, "challenge": challenge})).into_response()
+                );
+            }
+        };
+        hosting.ensure_default_space(&account).await?;
+        let mut response = Json(account_json(&account)).into_response();
+        set_cookie(&mut response, hosting.session_cookie(&token));
+        return Ok(response);
     }
     let (account, token) = hosting
         .setup_operator(
@@ -1441,6 +1496,7 @@ async fn set_space_disabled(
     Json(request): Json<SetDisabledRequest>,
 ) -> Result<Json<Value>, HostApiError> {
     require_admin_origin(&headers, &hosting)?;
+    hosting.reject_single_origin_mutation()?;
     let id: Id = id
         .parse()
         .map_err(|_| HostApiError::not_found("no such Space"))?;
@@ -1918,7 +1974,11 @@ async fn accept_space_invitation(
     Ok(Json(json!({"url": url})))
 }
 
-async fn static_file(State(hosting): State<Arc<Hosting>>, uri: Uri) -> Response {
+async fn static_file(
+    State(hosting): State<Arc<Hosting>>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
     let Some(configured) = hosting.ui() else {
         return HostApiError::not_found("no browser client is configured").into_response();
     };
@@ -1926,15 +1986,17 @@ async fn static_file(State(hosting): State<Arc<Hosting>>, uri: Uri) -> Response 
         return HostApiError::not_found("the browser client is missing").into_response();
     };
     let requested = uri.path().trim_start_matches('/');
+    let single_origin = hosting.single_origin();
     let requested = if requested.is_empty()
-        || requested == "setup"
-        || requested == "login"
-        || requested == "invite"
-        || requested == "space-invite"
-        || requested == "admin"
-        || requested == "reset"
-    {
-        PathBuf::from("host.html")
+        || matches!(
+            requested,
+            "setup" | "login" | "invite" | "space-invite" | "admin" | "device" | "reset"
+        ) {
+        PathBuf::from(if single_origin {
+            "index.html"
+        } else {
+            "host.html"
+        })
     } else {
         PathBuf::from(requested)
     };
@@ -1951,7 +2013,13 @@ async fn static_file(State(hosting): State<Arc<Hosting>>, uri: Uri) -> Response 
         _ if requested.extension().is_some() => {
             return HostApiError::not_found("no such file").into_response();
         }
-        _ => match tokio::fs::canonicalize(root.join("host.html")).await {
+        _ => match tokio::fs::canonicalize(root.join(if single_origin {
+            "index.html"
+        } else {
+            "host.html"
+        }))
+        .await
+        {
             Ok(index) if index.starts_with(&root) && index.is_file() => index,
             _ => return HostApiError::not_found("the browser client is missing").into_response(),
         },
@@ -1960,18 +2028,34 @@ async fn static_file(State(hosting): State<Arc<Hosting>>, uri: Uri) -> Response 
         return HostApiError::not_found("no such file").into_response();
     };
     let content_type = content_type(&target);
-    let cache = if target
-        .strip_prefix(&root)
-        .is_ok_and(|relative| relative.starts_with("assets"))
-    {
-        "public, max-age=31536000, immutable"
+    let cache = if single_origin {
+        crate::server::client_cache_control(&root, &target)
     } else {
-        "no-cache"
+        if target
+            .strip_prefix(&root)
+            .is_ok_and(|relative| relative.starts_with("assets"))
+        {
+            "public, max-age=31536000, immutable"
+        } else {
+            "no-cache"
+        }
     };
     let mut response = ([(CONTENT_TYPE, content_type)], bytes).into_response();
     response
         .headers_mut()
         .insert("cache-control", HeaderValue::from_static(cache));
+    if single_origin {
+        let host = headers
+            .get(axum::http::header::HOST)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or(&hosting.config.domain);
+        crate::server::add_space_security_headers(
+            &mut response,
+            Some(&hosting.config.origin),
+            host,
+        );
+        return response;
+    }
     response.headers_mut().insert(
         "content-security-policy",
         HeaderValue::from_static(

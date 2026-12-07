@@ -607,7 +607,7 @@ impl SpaceServer {
         home.prepare_after_lock(worker_config.is_some())?;
         let worker_backed = worker_config.is_some();
         let delegated = auth_mode.is_delegated();
-        let session_cookie = session_cookie_name_for(&home, &auth_mode, public_url.as_deref());
+        let session_cookie = session_cookie_name_for(&home, &auth_mode);
         let browser_host = public_url
             .as_deref()
             .and_then(|value| reqwest::Url::parse(value).ok())
@@ -1076,7 +1076,6 @@ impl SpaceServer {
             .route("/api/me", get(me))
             .route("/api/diagnostics", get(diagnostics))
             .route("/api/logout", post(logout))
-            .route("/api/logout/space", post(logout_space))
             .route("/api/push", get(push_status))
             .route(
                 "/api/push/subscriptions",
@@ -1121,9 +1120,9 @@ impl SpaceServer {
             .route("/api", any(api_not_found))
             .route("/api/", any(api_not_found))
             .route("/api/{*rest}", any(api_not_found));
-        if self.delegated() {
+        if self.delegated() && !self.single_origin() {
             router = router.route("/__auth", get(super::delegated::host_auth));
-        } else {
+        } else if !self.delegated() {
             router = router
                 .route("/api/join", post(join))
                 .route("/api/login", post(login))
@@ -1142,9 +1141,12 @@ impl SpaceServer {
                 .route("/api/devices/login", post(device_login_start))
                 .route("/api/devices/login/{device}", post(device_login_poll));
         }
-        let router = if self.auth_mode.is_delegated() {
+        if !self.single_origin() {
+            router = router.route("/api/logout/space", post(logout_space));
+        }
+        let router = if self.auth_mode.is_delegated() && !self.single_origin() {
             router.fallback(get(super::delegated::space_page))
-        } else if self.ui.is_some() {
+        } else if self.single_origin() || self.ui.is_some() {
             router.fallback(get(client_file))
         } else {
             router.route("/invite", get(invite_page))
@@ -1739,7 +1741,10 @@ async fn metrics(
         )
             .into_response();
     }
-    let supplied = bearer(&headers).unwrap_or("");
+    let supplied = crate::credentials::request_credential(&headers)
+        .ok()
+        .flatten()
+        .unwrap_or("");
     let authorized = supplied.len() == expected.len()
         && bool::from(supplied.as_bytes().ct_eq(expected.as_bytes()));
     if !authorized {

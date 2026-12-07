@@ -28,6 +28,7 @@ mod identity;
 mod invitations;
 mod membership;
 mod security;
+mod single_origin;
 mod spaces;
 
 #[test]
@@ -345,7 +346,7 @@ impl Fixture {
         mailer: Option<Mailer>,
         storage: Storage,
     ) -> Self {
-        Self::start_with_options_and_multi(worker_config, mailer, storage, false).await
+        Self::start_with_options_and_multi(worker_config, mailer, storage, true).await
     }
 
     async fn start_multi() -> Self {

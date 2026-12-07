@@ -30,6 +30,10 @@ pub(super) struct Serve {
     /// each Space answers on its own subdomain.
     #[arg(long)]
     multi_space: bool,
+    /// Run the unified single-Space deployment runtime (transitional; becomes
+    /// the default in the next deployment PR).
+    #[arg(long)]
+    single_origin: bool,
 }
 
 /// The component selected by `neha serve --role`.
@@ -52,6 +56,7 @@ pub(super) async fn run(command: Serve) -> Result<()> {
         ui,
         domain,
         multi_space,
+        single_origin,
         role,
     } = command;
     // Register before the home opens or the listener binds: a service manager
@@ -97,6 +102,8 @@ pub(super) async fn run(command: Serve) -> Result<()> {
             Err(error) => bail!("NEHA_PUBLIC_URL is not usable: {error}"),
         },
     };
+    let single_origin =
+        single_origin || std::env::var("NEHA_SINGLE_ORIGIN").is_ok_and(|value| value == "1");
     let multi_space = multi_space
         || std::env::var("NEHA_MULTI_SPACE").is_ok_and(|value| value == "1")
         || matches!(role, Role::Host | Role::Space);
@@ -128,22 +135,7 @@ pub(super) async fn run(command: Serve) -> Result<()> {
             Err(error) => bail!("NEHA_PUBLIC_URL is not usable: {error}"),
         };
         let host = domain.split(':').next().unwrap_or(&domain).to_owned();
-        let mailer = std::env::var("NEHA_MAIL_URL")
-            .ok()
-            .map(|url| url.trim().to_owned())
-            .filter(|url| !url.is_empty())
-            .map(|url| neha_space::hosting::Mailer {
-                url,
-                token: std::env::var("NEHA_MAIL_TOKEN")
-                    .ok()
-                    .map(|token| token.trim().to_owned())
-                    .filter(|token| !token.is_empty()),
-                from: std::env::var("NEHA_MAIL_FROM")
-                    .ok()
-                    .map(|from| from.trim().to_owned())
-                    .filter(|from| !from.is_empty())
-                    .unwrap_or_else(|| format!("no-reply@{host}")),
-            });
+        let mailer = mailer_from_env(&host);
         let hosting_role = match role {
             Role::All => neha_space::hosting::Role::All,
             Role::Host => neha_space::hosting::Role::Host,
@@ -186,6 +178,95 @@ pub(super) async fn run(command: Serve) -> Result<()> {
             event = "space.stop",
             reason = %reason,
             "the multi-Space deployment is stopping"
+        );
+        running.shutdown().await;
+        return Ok(());
+    }
+    if single_origin {
+        let home = Home::resolve_from_env()
+            .context("NEHA_HOME is not set; set it to the deployment's data directory")?;
+        let deployment = neha_space::DeploymentMode::from_env()?;
+        if deployment.is_cluster() {
+            bail!(
+                "--single-origin is not supported in Cluster mode until P2-2 adds the Cluster owner path"
+            );
+        }
+        let storage = neha_space::config::deployment_storage(home.root())?;
+        neha_space::validate_startup_config_with_resources(deployment, Some(&storage), true)
+            .context("the single-Space configuration is invalid")?;
+        let bind = std::env::var("NEHA_BIND").unwrap_or_else(|_| "127.0.0.1".to_owned());
+        let listener = TcpListener::bind((bind.as_str(), port))
+            .await
+            .context("the single-Space listener cannot bind")?;
+        let addr = listener.local_addr()?;
+        let public_url = match std::env::var("NEHA_PUBLIC_URL") {
+            Ok(value) => Some(value),
+            Err(std::env::VarError::NotPresent) => public_url,
+            Err(error) => bail!("NEHA_PUBLIC_URL is not usable: {error}"),
+        };
+        let domain = match domain {
+            Some(domain) => domain.split(':').next().unwrap_or(&domain).to_owned(),
+            None => match &public_url {
+                Some(origin) => {
+                    let url = reqwest::Url::parse(origin)
+                        .context("NEHA_PUBLIC_URL must be one http or https origin")?;
+                    url.host_str()
+                        .ok_or_else(|| anyhow::anyhow!("NEHA_PUBLIC_URL has no host"))?
+                        .to_owned()
+                }
+                None if deployment == neha_space::DeploymentMode::Local => {
+                    neha_space::hosting::local_domain(home.root())
+                }
+                None => {
+                    bail!(
+                        "a Hosted single-Space deployment needs --domain, NEHA_DOMAIN, or NEHA_PUBLIC_URL"
+                    )
+                }
+            },
+        };
+        let origin = public_url.unwrap_or_else(|| {
+            if deployment == neha_space::DeploymentMode::Local
+                && std::env::var("NEHA_DOMAIN").is_err()
+            {
+                format!("http://{domain}:{}", addr.port())
+            } else {
+                format!("https://{domain}")
+            }
+        });
+        let mailer = mailer_from_env(&domain);
+        let running = neha_space::hosting::Hosting::start(
+            neha_space::hosting::Config {
+                root: home.root().to_path_buf(),
+                storage,
+                domain,
+                origin: origin.clone(),
+                ui,
+                multi_space: false,
+                worker_config: neha_space::workers::WorkerConfig::from_env(),
+                mailer,
+            },
+            listener,
+        )
+        .await
+        .context("the single-Space deployment cannot start")?;
+        let running_since = Instant::now();
+        println!("Neha is listening on http://{addr}");
+        if let Some(setup) = running.setup_url() {
+            println!("Setup: {setup}");
+        }
+        println!("Open in a browser: {origin}");
+        println!("Files are stored in {}", running.storage());
+        println!("Press Ctrl-C to stop.");
+        let reason = stop
+            .wait()
+            .await
+            .context("cannot listen for a stop signal")?;
+        tracing::info!(
+            target: "neha::space",
+            event = "space.stop",
+            reason = %reason,
+            uptime_s = running_since.elapsed().as_secs(),
+            "the single-Space deployment is stopping"
         );
         running.shutdown().await;
         return Ok(());
@@ -360,6 +441,26 @@ async fn run_gateway(port: u16, stop: signals::Stop) -> Result<()> {
     }
 }
 
+/// Reads the optional Account email gateway from the environment.
+fn mailer_from_env(host: &str) -> Option<neha_space::hosting::Mailer> {
+    std::env::var("NEHA_MAIL_URL")
+        .ok()
+        .map(|url| url.trim().to_owned())
+        .filter(|url| !url.is_empty())
+        .map(|url| neha_space::hosting::Mailer {
+            url,
+            token: std::env::var("NEHA_MAIL_TOKEN")
+                .ok()
+                .map(|token| token.trim().to_owned())
+                .filter(|token| !token.is_empty()),
+            from: std::env::var("NEHA_MAIL_FROM")
+                .ok()
+                .map(|from| from.trim().to_owned())
+                .filter(|from| !from.is_empty())
+                .unwrap_or_else(|| format!("no-reply@{host}")),
+        })
+}
+
 /// Records a failed start that may happen before the prepared start opens the
 /// home. When the home is usable the private report is written; otherwise the
 /// event alone carries the typed summary.
@@ -421,6 +522,12 @@ mod tests {
             panic!("serve parsed");
         };
         assert_eq!(serve.role, Role::All);
+        assert!(!serve.single_origin);
+        let cli = Cli::try_parse_from(["neha", "serve", "--single-origin"]).unwrap();
+        let Top::Serve(serve) = cli.command else {
+            panic!("serve parsed");
+        };
+        assert!(serve.single_origin);
         for (name, expected) in [
             ("all", Role::All),
             ("host", Role::Host),

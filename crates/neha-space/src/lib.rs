@@ -14,6 +14,7 @@ mod commit;
 pub mod computer_link;
 pub mod config;
 mod conversation;
+mod credentials;
 mod crypto;
 mod deployment;
 pub mod diagnostics;

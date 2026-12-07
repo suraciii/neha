@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use axum::extract::{Request, State};
-use axum::http::header::{AUTHORIZATION, HOST, ORIGIN};
+use axum::http::header::{HOST, ORIGIN};
 use axum::http::{HeaderName, HeaderValue};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -157,11 +157,17 @@ pub(super) async fn guard(
         .headers()
         .get(ORIGIN)
         .and_then(|value| value.to_str().ok());
-    let bearer = request
-        .headers()
-        .get(AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.starts_with("Bearer "));
+    let bearer = match crate::credentials::request_credential(request.headers()) {
+        Ok(credential) => credential.is_some(),
+        Err(()) => {
+            return ApiError::new(
+                axum::http::StatusCode::UNAUTHORIZED,
+                neha::error::ErrorCode::Unauthorized,
+                "the Authorization header is not valid",
+            )
+            .into_response();
+        }
+    };
     if let Some(origin) = origin {
         let same_site = same_authority(origin, host, server.browser_scheme());
         if (!same_site || !browser_host) && !bearer {
@@ -171,7 +177,7 @@ pub(super) async fn guard(
     }
 
     let mut response = next.run(request).await;
-    add_security_headers(&mut response, &server, host);
+    add_space_security_headers(&mut response, server.public_url.as_deref(), host);
     if path == "/healthz" || path == "/api" || path.starts_with("/api/") {
         let headers = response.headers_mut();
         if !headers.contains_key("cache-control") {
@@ -181,8 +187,12 @@ pub(super) async fn guard(
     response
 }
 
-/// Adds the headers every response uses, and HSTS on a public origin.
-fn add_security_headers(response: &mut Response, server: &SpaceServer, host: &str) {
+/// Adds the headers every Space response uses, and HSTS on a public origin.
+pub(crate) fn add_space_security_headers(
+    response: &mut Response,
+    public_url: Option<&str>,
+    host: &str,
+) {
     let headers = response.headers_mut();
     headers.insert(
         "x-content-type-options",
@@ -197,15 +207,11 @@ fn add_security_headers(response: &mut Response, server: &SpaceServer, host: &st
     // A route may bring its own policy (the Card sandbox proxy does); it is
     // the narrower one, so it wins over the Space-wide policy.
     if !headers.contains_key("content-security-policy")
-        && let Ok(value) = HeaderValue::from_str(&content_security_policy(server, host))
+        && let Ok(value) = HeaderValue::from_str(&content_security_policy(public_url, host))
     {
         headers.insert("content-security-policy", value);
     }
-    if server
-        .public_url
-        .as_deref()
-        .is_some_and(|url| url.starts_with("https://"))
-    {
+    if public_url.is_some_and(|url| url.starts_with("https://")) {
         headers.insert(
             "strict-transport-security",
             HeaderValue::from_static("max-age=31536000"),
@@ -214,12 +220,12 @@ fn add_security_headers(response: &mut Response, server: &SpaceServer, host: &st
 }
 
 /// Names the origin the client may load from and talk to.
-fn content_security_policy(server: &SpaceServer, host: &str) -> String {
-    let (http, ws) = match &server.public_url {
+fn content_security_policy(public_url: Option<&str>, host: &str) -> String {
+    let (http, ws) = match public_url {
         Some(public) if public.starts_with("https://") => {
-            (public.clone(), public.replacen("https://", "wss://", 1))
+            (public.to_owned(), public.replacen("https://", "wss://", 1))
         }
-        Some(public) => (public.clone(), public.replacen("http://", "ws://", 1)),
+        Some(public) => (public.to_owned(), public.replacen("http://", "ws://", 1)),
         None => (format!("http://{host}"), format!("ws://{host}")),
     };
     format!(

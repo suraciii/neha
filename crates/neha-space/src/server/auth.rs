@@ -16,12 +16,22 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// What the hosting layer knows about a signed-in Account.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DelegatedIdentity {
+    /// The Control Plane Account this Membership belongs to.
+    pub host_account_id: Id,
     /// The opaque subject this Space uses for the Account.
     pub subject: String,
     /// The Account's display name, the first name its Membership takes.
     pub display_name: String,
     /// The hosting layer's session identifier.
     pub host_session_id: Id,
+    /// The client kind recorded by the Control Plane Session.
+    pub kind: String,
+    /// The client name recorded by the Control Plane Session.
+    pub name: String,
+    /// When the Control Plane Session was created, in Unix microseconds.
+    pub created_at: i64,
+    /// When the Control Plane Session last acted, in Unix microseconds.
+    pub last_seen: i64,
 }
 
 /// A handoff exchanged for the host session token it names.
@@ -38,6 +48,9 @@ pub struct DelegatedSignIn {
 /// Every method is scoped to one Space by the caller; the hosting layer
 /// decides whether an Account belongs here.
 pub trait DelegatedAuth: Send + Sync {
+    /// Returns the cookie name this Space uses for delegated Sessions.
+    fn session_cookie_name(&self, space_id: &str) -> String;
+
     /// Returns the Account a host session token names for this Space.
     fn resolve_token<'a>(
         &'a self,
@@ -55,6 +68,17 @@ pub trait DelegatedAuth: Send + Sync {
 
     /// Returns whether the host session still admits its Account.
     fn session_active<'a>(&'a self, session: Id) -> BoxFuture<'a, Result<bool, String>>;
+
+    /// Returns the live Control Plane Session identifiers for one Membership.
+    fn live_sessions<'a>(
+        &'a self,
+        space_id: &'a str,
+        subject: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<Id>, String>>;
+
+    /// Returns every live Control Plane Session admitted to this Space.
+    fn all_live_sessions<'a>(&'a self, space_id: &'a str)
+    -> BoxFuture<'a, Result<Vec<Id>, String>>;
 
     /// Returns whether this Space's credential, its root Session, and the
     /// delegated Account's Membership in this Space are all still live.

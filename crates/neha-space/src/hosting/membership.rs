@@ -660,6 +660,12 @@ impl Hosting {
                     .await?;
             }
         }
+        if matches!(
+            self.policy.address_mode,
+            crate::config::AddressMode::SingleOrigin { .. }
+        ) {
+            return Ok(self.space_origin(&space.address));
+        }
         let code = store::random_token();
         let hash = store::hash_token(&code);
         let expires = Timestamp::now().as_microseconds()

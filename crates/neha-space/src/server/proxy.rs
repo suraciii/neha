@@ -27,7 +27,7 @@ pub(super) fn same_authority(origin: &str, host: &str, scheme: &str) -> bool {
 }
 
 /// Returns the host and non-default port of an authority, lowercased.
-fn canonical_authority(value: &str, scheme: &str) -> Option<String> {
+pub(crate) fn canonical_authority(value: &str, scheme: &str) -> Option<String> {
     let (host, port) = split_authority(value)?;
     let default = if scheme == "https" { 443 } else { 80 };
     let port = match port {
@@ -101,7 +101,7 @@ pub(super) fn normalize_public_url(
     Ok(Some(url.origin().ascii_serialization()))
 }
 
-pub(super) fn loopback_host(value: &str) -> bool {
+pub(crate) fn loopback_host(value: &str) -> bool {
     let Some((host, port)) = split_authority(value) else {
         return false;
     };
@@ -179,7 +179,7 @@ pub(super) fn path_identity(path: &Path) -> Vec<u8> {
 /// A cookie is scoped to a host but not a port. A dedicated `*.localhost`
 /// hostname keeps the browser session off shared loopback aliases and other
 /// local services.
-pub(super) fn browser_host(home: &Path) -> String {
+pub(crate) fn browser_host(home: &Path) -> String {
     let digest = Sha256::digest(path_identity(home));
     let suffix: String = digest
         .iter()
@@ -220,7 +220,9 @@ pub(super) fn local_ticket_only(
 ) -> Result<(), ApiError> {
     let host = headers.get(HOST).and_then(|value| value.to_str().ok());
     let local_authority = host.is_some_and(|host| {
-        loopback_host(host) || (server.public_url.is_none() && is_browser_authority(server, host))
+        loopback_host(host)
+            || ((server.public_url.is_none() || server.browser_scheme() == "http")
+                && is_browser_authority(server, host))
     });
     let direct = peer.ip().is_loopback() && local_authority && !has_forwarding_marker(headers);
     if direct {

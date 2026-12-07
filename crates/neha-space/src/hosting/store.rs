@@ -704,6 +704,12 @@ pub trait HostBackend: Send + Sync {
     /// Returns every live Session of one Account, oldest first.
     fn sessions_for(&self, account: Id) -> BoxFuture<'_, Result<Vec<HostSession>, HostError>>;
     fn session_active(&self, session: Id) -> BoxFuture<'_, Result<bool, HostError>>;
+    /// Returns the live Account a Host Session admits to one active Space.
+    fn host_session_account(
+        &self,
+        space_id: Id,
+        host_session_id: Id,
+    ) -> BoxFuture<'_, Result<Option<Id>, HostError>>;
     fn space_session_account(
         &self,
         space_id: Id,
@@ -870,6 +876,8 @@ pub trait HostBackend: Send + Sync {
     ) -> BoxFuture<'a, Result<Option<HostSpace>, HostError>>;
     fn addresses(&self) -> BoxFuture<'_, Result<Vec<String>, HostError>>;
     fn all_spaces(&self) -> BoxFuture<'_, Result<Vec<HostSpace>, HostError>>;
+    /// Returns every Space row, including deleted rows, for layout validation.
+    fn all_space_rows(&self) -> BoxFuture<'_, Result<Vec<HostSpace>, HostError>>;
     fn spaces_by_status<'a>(
         &'a self,
         status: &'a str,

@@ -71,6 +71,14 @@ fn public_authority(value: &str) -> Option<String> {
     })
 }
 
+/// Returns the stable loopback hostname a Local deployment derives from its
+/// canonical home path.
+#[must_use]
+pub fn local_domain(root: &Path) -> String {
+    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    crate::server::local_browser_host(&root)
+}
+
 /// Returns whether an HTTP origin names this loopback listener safely.
 fn local_http_host(host: &str) -> bool {
     let host = host.to_ascii_lowercase();
@@ -81,6 +89,23 @@ fn local_http_host(host: &str) -> bool {
         || host
             .parse::<std::net::IpAddr>()
             .is_ok_and(|address| address.is_loopback())
+}
+
+/// Returns whether a Host authority names the SingleOrigin listener's origin.
+fn single_origin_host(host: &str, origin: &reqwest::Url) -> bool {
+    let Some((scheme, _)) = origin.as_str().split_once("://") else {
+        return false;
+    };
+    let Some(origin_host) = origin.host_str() else {
+        return false;
+    };
+    let authority = match origin.port() {
+        Some(port) => format!("{origin_host}:{port}"),
+        None => origin_host.to_owned(),
+    };
+    crate::server::canonical_authority(&authority, scheme)
+        .zip(crate::server::canonical_authority(host, scheme))
+        .is_some_and(|(expected, actual)| expected == actual)
 }
 
 /// The fixed refusal a deployment that cannot host local processes gives.
@@ -195,6 +220,8 @@ pub struct RunningHosting {
     hosting: Arc<Hosting>,
     task: JoinHandle<()>,
     maintenance: JoinHandle<()>,
+    /// The one-time setup URL, before the first Account exists.
+    setup_url: Option<String>,
     #[cfg(feature = "postgres")]
     cluster_task: Option<JoinHandle<()>>,
 }
@@ -228,6 +255,7 @@ pub struct Hosting {
     password_work: Arc<tokio::sync::Semaphore>,
     account_changes: tokio::sync::Mutex<()>,
     directory_sync: tokio::sync::Mutex<()>,
+    default_space_lock: tokio::sync::Mutex<()>,
     mail_http: reqwest::Client,
     shared_transport: Arc<SharedTransport>,
     workers_disabled: bool,
@@ -239,6 +267,8 @@ pub struct Hosting {
     cluster_pool: Option<sqlx::PgPool>,
     #[cfg(feature = "test-support")]
     cluster_test_pool: Option<(sqlx::PgPool, sqlx::PgPool)>,
+    #[cfg(feature = "test-support")]
+    default_reservation_pause: std::sync::Mutex<Option<OpenPause>>,
 }
 
 type OpeningCell = Arc<tokio::sync::OnceCell<Result<Arc<SpaceRuntime>, String>>>;
@@ -363,6 +393,18 @@ async fn pause_open(id: Id) {
 }
 
 impl RunningHosting {
+    /// Returns the one-time setup URL for an uninitialized SingleOrigin deployment.
+    #[must_use]
+    pub fn setup_url(&self) -> Option<&str> {
+        self.setup_url.as_deref()
+    }
+
+    /// Returns the File store configuration shared by this deployment's Spaces.
+    #[must_use]
+    pub fn storage(&self) -> &Storage {
+        &self.hosting.storage
+    }
+
     /// Returns the base domain the deployment serves.
     #[must_use]
     pub fn domain(&self) -> &str {
@@ -502,6 +544,7 @@ impl Hosting {
             password_work: Arc::new(tokio::sync::Semaphore::new(4)),
             account_changes: tokio::sync::Mutex::new(()),
             directory_sync: tokio::sync::Mutex::new(()),
+            default_space_lock: tokio::sync::Mutex::new(()),
             mail_http,
             shared_transport,
             workers_disabled: false,
@@ -513,6 +556,8 @@ impl Hosting {
             cluster_pool: None,
             #[cfg(feature = "test-support")]
             cluster_test_pool: None,
+            #[cfg(feature = "test-support")]
+            default_reservation_pause: std::sync::Mutex::new(None),
         })
     }
 
@@ -642,6 +687,11 @@ impl Hosting {
             max_spaces,
         )
         .map_err(|error| HostingError::Message(error.to_string()))?;
+        let max_spaces = if config.multi_space {
+            max_spaces
+        } else {
+            Some(1)
+        };
         let storage = config.storage.clone();
         crate::config::validate_startup_config_with_resources(
             deployment,
@@ -758,6 +808,7 @@ impl Hosting {
             password_work: Arc::new(tokio::sync::Semaphore::new(4)),
             account_changes: tokio::sync::Mutex::new(()),
             directory_sync: tokio::sync::Mutex::new(()),
+            default_space_lock: tokio::sync::Mutex::new(()),
             mail_http,
             shared_transport,
             workers_disabled,
@@ -769,6 +820,8 @@ impl Hosting {
             cluster_pool,
             #[cfg(feature = "test-support")]
             cluster_test_pool: None,
+            #[cfg(feature = "test-support")]
+            default_reservation_pause: std::sync::Mutex::new(None),
         });
         hosting.serve(listener, addr).await
     }
@@ -804,11 +857,17 @@ impl Hosting {
         listener: TcpListener,
         addr: SocketAddr,
     ) -> Result<RunningHosting, HostingError> {
-        if self.role != Role::Space {
-            self.prepare_operator_token().await?;
-        }
+        self.validate_single_origin_layout(false).await?;
+        let setup_url = if self.role != Role::Space {
+            self.prepare_operator_token().await?
+        } else {
+            None
+        };
         if self.role != Role::Host {
+            self.recover_single_origin_space().await?;
             self.reconcile_spaces().await?;
+            let initialized = self.store.has_accounts().await?;
+            self.validate_single_origin_layout(initialized).await?;
         }
         if let Err(error) = self.maintenance_round().await {
             tracing::warn!(
@@ -873,6 +932,7 @@ impl Hosting {
             hosting: Arc::clone(&self),
             task,
             maintenance,
+            setup_url,
             #[cfg(feature = "postgres")]
             cluster_task,
         })
@@ -954,6 +1014,7 @@ impl Hosting {
             password_work: Arc::new(tokio::sync::Semaphore::new(4)),
             account_changes: tokio::sync::Mutex::new(()),
             directory_sync: tokio::sync::Mutex::new(()),
+            default_space_lock: tokio::sync::Mutex::new(()),
             mail_http,
             shared_transport,
             workers_disabled,
@@ -963,6 +1024,8 @@ impl Hosting {
             cluster_pool: Some(pool.clone()),
             #[cfg(feature = "test-support")]
             cluster_test_pool: Some((pool, control)),
+            #[cfg(feature = "test-support")]
+            default_reservation_pause: std::sync::Mutex::new(None),
         });
         hosting.serve(listener, addr).await
     }
@@ -1177,6 +1240,9 @@ impl Hosting {
     /// Returns the Space's origin from its address.
     #[must_use]
     pub fn space_origin(&self, address: &str) -> String {
+        if matches!(self.policy.address_mode, AddressMode::SingleOrigin { .. }) {
+            return self.config.origin.clone();
+        }
         let host = format!("{address}.{}", self.config.domain);
         let Ok(mut url) = reqwest::Url::parse(&self.config.origin) else {
             return format!("https://{host}");
@@ -1190,7 +1256,13 @@ impl Hosting {
 
     /// Returns whether the deployment has no account yet.
     pub async fn initialized(&self) -> Result<bool, HostError> {
-        self.store.has_accounts().await
+        if !self.store.has_accounts().await? {
+            return Ok(false);
+        }
+        if matches!(self.policy.address_mode, AddressMode::SingleOrigin { .. }) {
+            return Ok(self.default_space_id().await?.is_some());
+        }
+        Ok(true)
     }
 
     /// Returns the account and session a browser cookie names.
@@ -1568,12 +1640,29 @@ impl Hosting {
             .with_state(Arc::clone(self))
     }
 
+    /// The explicit readiness answer before the default Space exists.
+    fn setup_required_response() -> Response {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [(
+                axum::http::header::CONTENT_TYPE,
+                "text/plain; charset=utf-8",
+            )],
+            "setup required",
+        )
+            .into_response()
+    }
+
     async fn dispatch(
         State(hosting): State<Arc<Hosting>>,
         ConnectInfo(peer): ConnectInfo<SocketAddr>,
         request: Request<Body>,
     ) -> Response {
-        if request.uri().path().starts_with("/internal/") {
+        let path = request.uri().path();
+        if hosting.single_origin() && (path == "/internal" || path.starts_with("/internal/")) {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        if path.starts_with("/internal/") {
             if hosting.role == Role::Host {
                 return StatusCode::NOT_FOUND.into_response();
             }
@@ -1631,17 +1720,89 @@ impl Hosting {
             .headers()
             .get(HOST)
             .and_then(|value| value.to_str().ok())
-            .map(|host| {
-                host.split(':')
-                    .next()
-                    .unwrap_or(host)
-                    .trim_end_matches('.')
-                    .to_ascii_lowercase()
-            })
+            .map(|host| host.trim_end_matches('.').to_ascii_lowercase())
         else {
             return StatusCode::BAD_REQUEST.into_response();
         };
-        if host == hosting.config.domain {
+        let host_name = host.split(':').next().unwrap_or(&host);
+        if let AddressMode::SingleOrigin { default_address } = &hosting.policy.address_mode {
+            let Ok(origin) = reqwest::Url::parse(&hosting.config.origin) else {
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            };
+            if !single_origin_host(&host, &origin) {
+                let local_redirect = !hosting.policy.security.require_email
+                    && origin.scheme() == "http"
+                    && origin.host_str() == Some(local_domain(&hosting.config.root).as_str())
+                    && crate::server::loopback_host(&host);
+                if local_redirect {
+                    let path = request
+                        .uri()
+                        .path_and_query()
+                        .map_or_else(|| "/".to_owned(), |value| value.as_str().to_owned());
+                    let location =
+                        format!("{}{}", hosting.config.origin.trim_end_matches('/'), path);
+                    return (
+                        StatusCode::TEMPORARY_REDIRECT,
+                        [(axum::http::header::LOCATION, location)],
+                    )
+                        .into_response();
+                }
+                return StatusCode::NOT_FOUND.into_response();
+            }
+            let path = request.uri().path();
+            let host_plane = path.starts_with("/api/host/") || path == "/healthz";
+            if host_plane {
+                if hosting.role == Role::Space {
+                    return StatusCode::NOT_FOUND.into_response();
+                }
+                return match hosting.router().oneshot(request).await {
+                    Ok(response) => response,
+                    Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+                };
+            }
+            let is_api = path == "/api" || path.starts_with("/api/");
+            let default = match hosting.store.space_by_address(default_address).await {
+                Ok(Some(space)) => space,
+                Ok(None) => {
+                    if matches!(path, "/readyz" | "/metrics") {
+                        return Self::setup_required_response();
+                    }
+                    if path == "/api" || path.starts_with("/api/") {
+                        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                    }
+                    return match hosting.router().oneshot(request).await {
+                        Ok(response) => response,
+                        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+                    };
+                }
+                Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            };
+            let active = default.deleted_at.is_none() && default.status == "active";
+            if !active && matches!(path, "/readyz" | "/metrics") {
+                return Self::setup_required_response();
+            }
+            if !active && is_api {
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+            if !active {
+                return match hosting.router().oneshot(request).await {
+                    Ok(response) => response,
+                    Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+                };
+            }
+            if hosting.role == Role::Host {
+                return StatusCode::MISDIRECTED_REQUEST.into_response();
+            }
+            let runtime = match hosting.space(default_address).await {
+                Ok(runtime) => runtime,
+                Err(status) => return status.into_response(),
+            };
+            return match runtime.router().oneshot(request).await {
+                Ok(response) => response,
+                Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+            };
+        }
+        if host_name == hosting.config.domain {
             if hosting.role == Role::Space {
                 return StatusCode::NOT_FOUND.into_response();
             }
@@ -1651,7 +1812,7 @@ impl Hosting {
             };
         }
         let suffix = format!(".{}", hosting.config.domain);
-        let Some(address) = host.strip_suffix(&suffix) else {
+        let Some(address) = host_name.strip_suffix(&suffix) else {
             return StatusCode::NOT_FOUND.into_response();
         };
         if hosting.role == Role::Host {
@@ -1754,9 +1915,9 @@ impl Hosting {
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes())
     }
 
-    async fn prepare_operator_token(&self) -> Result<(), HostingError> {
+    async fn prepare_operator_token(&self) -> Result<Option<String>, HostingError> {
         if self.store.has_accounts().await? {
-            return Ok(());
+            return Ok(None);
         }
         let token = match std::env::var("NEHA_OPERATOR_TOKEN") {
             Ok(token) if !token.trim().is_empty() => token.trim().to_owned(),
@@ -1766,6 +1927,9 @@ impl Hosting {
         let expires = Timestamp::now().as_microseconds()
             + i64::try_from(OPERATOR_TOKEN_TTL.as_micros()).unwrap_or(86_400_000_000);
         self.store.create_operator_token(&hash, expires).await?;
+        if matches!(self.policy.address_mode, AddressMode::SingleOrigin { .. }) {
+            return Ok(Some(format!("{}/setup#{token}", self.config.origin)));
+        }
         let path = self.config.root.join("host").join(OPERATOR_TOKEN_FILE);
         let _ = std::fs::remove_file(&path);
         key::write_private(&path, token.as_bytes())?;
@@ -1775,12 +1939,139 @@ impl Hosting {
             path.display()
         );
 
+        Ok(None)
+    }
+
+    /// Returns whether this deployment serves one default Space on its root origin.
+    fn single_origin(&self) -> bool {
+        matches!(self.policy.address_mode, AddressMode::SingleOrigin { .. })
+    }
+
+    /// Refuses lifecycle mutations that would violate the one-default-Space
+    /// layout. Bootstrap uses the internal creator instead.
+    fn reject_single_origin_mutation(&self) -> Result<(), HostingError> {
+        if self.single_origin() {
+            return Err(HostingError::Message(
+                "a single-Space deployment hosts its default Space only".to_owned(),
+            ));
+        }
         Ok(())
+    }
+
+    /// Pauses this instance's next default-Space reservation after its row commits.
+    #[cfg(feature = "test-support")]
+    #[allow(dead_code)]
+    fn pause_default_reservation_for_test(&self) -> OpenPause {
+        let pause = (
+            Arc::new(tokio::sync::Notify::new()),
+            Arc::new(tokio::sync::Notify::new()),
+        );
+        *self
+            .default_reservation_pause
+            .lock()
+            .expect("default reservation pause lock") = Some(pause.clone());
+        pause
+    }
+
+    #[cfg(feature = "test-support")]
+    async fn pause_default_reservation(&self) {
+        let pause = self
+            .default_reservation_pause
+            .lock()
+            .ok()
+            .and_then(|mut pause| pause.take());
+        if let Some((reached, release)) = pause {
+            reached.notify_one();
+            tokio::time::timeout(Duration::from_secs(10), release.notified())
+                .await
+                .expect("the default-Space reservation pause was not released");
+        }
+    }
+
+    /// Creates or finishes the default Space for an Operator Account.
+    async fn ensure_default_space(
+        self: &Arc<Self>,
+        owner: &HostAccount,
+    ) -> Result<HostSpace, HostingError> {
+        let _default = self.default_space_lock.lock().await;
+        let AddressMode::SingleOrigin { default_address } = &self.policy.address_mode else {
+            return Err(HostingError::Message(
+                "this deployment has no default Space".to_owned(),
+            ));
+        };
+        if let Some(space) = self.store.space_by_address(default_address).await? {
+            if space.status == "creating" {
+                let runtime = self.open_space(&space).await?;
+                if let Err(error) = self.store.activate_space(space.id).await {
+                    Self::abort_runtime(&runtime).await;
+                    return Err(error.into());
+                }
+                self.spaces.lock().await.insert(space.id, runtime);
+                return self
+                    .store
+                    .space(space.id)
+                    .await?
+                    .ok_or(HostingError::NotFound("no such Space"));
+            }
+            return Ok(space);
+        }
+        let name = if owner.display_name.trim().is_empty() {
+            "Neha".to_owned()
+        } else {
+            owner.display_name.trim().to_owned()
+        };
+        self.create_space_inner(owner, &name, Some(default_address), true)
+            .await
+    }
+
+    /// Repairs a crash between Operator creation and default-Space activation.
+    async fn recover_single_origin_space(self: &Arc<Self>) -> Result<(), HostingError> {
+        if !self.single_origin() || !self.store.has_accounts().await? {
+            return Ok(());
+        }
+        let owner = self
+            .store
+            .all_accounts()
+            .await?
+            .into_iter()
+            .find(|account| account.is_operator)
+            .ok_or_else(|| {
+                HostingError::Message("the deployment has no Operator Account".to_owned())
+            })?;
+        self.ensure_default_space(&owner).await?;
+        Ok(())
+    }
+
+    /// Refuses a SingleOrigin Host directory that does not describe its one
+    /// default Space, while allowing the empty and reserved bootstrap states.
+    async fn validate_single_origin_layout(&self, initialized: bool) -> Result<(), HostingError> {
+        if !self.single_origin() {
+            return Ok(());
+        }
+        let rows = self.store.all_space_rows().await?;
+        if rows.is_empty() && !initialized {
+            return Ok(());
+        }
+        let valid = rows.len() == 1
+            && rows[0].address == crate::config::DEFAULT_SPACE_ADDRESS
+            && rows[0].deleted_at.is_none()
+            && (rows[0].status == "active" || (!initialized && rows[0].status == "creating"));
+        if valid {
+            return Ok(());
+        }
+        let found = rows
+            .iter()
+            .map(|space| format!("{} ({})", space.address, space.status))
+            .collect::<Vec<_>>()
+            .join(", ");
+        Err(HostingError::Message(format!(
+            "invalid single-Space layout: expected exactly one active default Space; found {found}"
+        )))
     }
 
     /// Creates the first Operator account and signs it in.
     pub async fn setup_operator(
-        &self,
+        self: &Arc<Self>,
         token: &str,
         email: Option<&str>,
         username: Option<&str>,
@@ -1800,13 +2091,14 @@ impl Hosting {
             .await
             .map_err(|_| HostingError::Message("the deployment is shutting down".to_owned()))?;
         let hash = crate::identity::hash_password(password)?;
+        let quota = if self.single_origin() { 1 } else { 3 };
         let account = if self.policy.security.require_email {
             let email = email.ok_or_else(|| {
                 HostError::Invalid("enter an email address, such as you@example.com".to_owned())
             })?;
             HostStore::validate_signup(email, display_name)?;
             self.store
-                .claim_operator(&token_hash, email, display_name, &hash, 3)
+                .claim_operator(&token_hash, email, display_name, &hash, quota)
                 .await?
         } else {
             let username = username.ok_or_else(|| {
@@ -1819,10 +2111,13 @@ impl Hosting {
             };
             HostStore::validate_local_signup(username, display_name)?;
             self.store
-                .claim_local_operator(&token_hash, username, display_name, &hash, 3)
+                .claim_local_operator(&token_hash, username, display_name, &hash, quota)
                 .await?
         };
         let _ = std::fs::remove_file(self.config.root.join("host").join(OPERATOR_TOKEN_FILE));
+        if self.single_origin() {
+            self.ensure_default_space(&account).await?;
+        }
         let token = self.issue_host_session(account.id, "browser", "").await?;
         Ok((account, token))
     }
@@ -2621,8 +2916,13 @@ impl Hosting {
         } else {
             ""
         };
+        let same_site = if matches!(self.policy.address_mode, AddressMode::SingleOrigin { .. }) {
+            "Strict"
+        } else {
+            "Lax"
+        };
         format!(
-            "{}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=34560000{secure}",
+            "{}={token}; Path=/; HttpOnly; SameSite={same_site}; Max-Age=34560000{secure}",
             self.session_cookie_name()
         )
     }
@@ -2635,14 +2935,30 @@ impl Hosting {
         } else {
             ""
         };
+        let same_site = if matches!(self.policy.address_mode, AddressMode::SingleOrigin { .. }) {
+            "Strict"
+        } else {
+            "Lax"
+        };
         format!(
-            "{}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0{secure}",
+            "{}=; Path=/; HttpOnly; SameSite={same_site}; Max-Age=0{secure}",
             self.session_cookie_name()
         )
     }
 }
 
 impl DelegatedAuth for Hosting {
+    fn session_cookie_name(&self, space_id: &str) -> String {
+        if self.single_origin() {
+            return self.session_cookie_name();
+        }
+        if self.public_origin().starts_with("https://") {
+            format!("__Host-neha_space_{space_id}")
+        } else {
+            format!("neha_space_{space_id}")
+        }
+    }
+
     fn resolve_token<'a>(
         &'a self,
         space_id: &'a str,
@@ -2652,6 +2968,45 @@ impl DelegatedAuth for Hosting {
             let Ok(space) = space_id.parse::<Id>() else {
                 return Ok(None);
             };
+            if self.single_origin() {
+                let Some((account, session)) = self
+                    .store
+                    .authenticate(&store::hash_token(token))
+                    .await
+                    .map_err(|error| error.to_string())?
+                else {
+                    return Ok(None);
+                };
+                let Some(space) = self
+                    .store
+                    .space(space)
+                    .await
+                    .map_err(|error| error.to_string())?
+                else {
+                    return Ok(None);
+                };
+                if space.status != "active"
+                    || space.deleted_at.is_some()
+                    || self
+                        .store
+                        .space_membership(space.id, account.id)
+                        .await
+                        .map_err(|error| error.to_string())?
+                        .is_none()
+                {
+                    return Ok(None);
+                }
+                return Ok(Some(DelegatedIdentity {
+                    host_account_id: account.id,
+                    subject: self.subject(space.id, account.id),
+                    display_name: account.display_name,
+                    host_session_id: session.id,
+                    kind: session.kind,
+                    name: session.name,
+                    created_at: session.created_at,
+                    last_seen: session.last_seen,
+                }));
+            }
             let Some(session) = self
                 .store
                 .resolve_space_session(space, token)
@@ -2694,11 +3049,24 @@ impl DelegatedAuth for Hosting {
             else {
                 return Ok(None);
             };
+            let host_session = self
+                .store
+                .sessions_for(account.id)
+                .await
+                .map_err(|error| error.to_string())?
+                .into_iter()
+                .find(|host_session| host_session.id == session.host_session_id)
+                .ok_or_else(|| "the host Session is no longer live".to_owned())?;
 
             Ok(Some(DelegatedIdentity {
+                host_account_id: account.id,
                 subject: self.subject(space.id, account.id),
                 display_name: account.display_name,
-                host_session_id: session.host_session_id,
+                host_session_id: host_session.id,
+                kind: host_session.kind,
+                name: host_session.name,
+                created_at: host_session.created_at,
+                last_seen: host_session.last_seen,
             }))
         })
     }
@@ -2765,13 +3133,26 @@ impl DelegatedAuth for Hosting {
                 )
                 .await
                 .map_err(|error| error.to_string())?;
+            let session = self
+                .store
+                .sessions_for(account.id)
+                .await
+                .map_err(|error| error.to_string())?
+                .into_iter()
+                .find(|session| session.id == handoff.host_session_id)
+                .ok_or_else(|| "the host Session is no longer live".to_owned())?;
 
             Ok(Some(DelegatedSignIn {
                 token,
                 identity: DelegatedIdentity {
+                    host_account_id: account.id,
                     subject: self.subject(space.id, account.id),
                     display_name: account.display_name.clone(),
-                    host_session_id: handoff.host_session_id,
+                    host_session_id: session.id,
+                    kind: session.kind,
+                    name: session.name,
+                    created_at: session.created_at,
+                    last_seen: session.last_seen,
                 },
             }))
         })
@@ -2789,6 +3170,62 @@ impl DelegatedAuth for Hosting {
         })
     }
 
+    fn live_sessions<'a>(
+        &'a self,
+        space_id: &'a str,
+        subject: &'a str,
+    ) -> crate::server::BoxFuture<'a, Result<Vec<Id>, String>> {
+        Box::pin(async move {
+            let Ok(space_id) = space_id.parse::<Id>() else {
+                return Ok(Vec::new());
+            };
+            for account in self
+                .store
+                .space_member_accounts(space_id)
+                .await
+                .map_err(|error| error.to_string())?
+            {
+                if self.subject(space_id, account) == subject {
+                    let sessions = self
+                        .store
+                        .sessions_for(account)
+                        .await
+                        .map_err(|error| error.to_string())?;
+                    return Ok(sessions.into_iter().map(|session| session.id).collect());
+                }
+            }
+            Ok(Vec::new())
+        })
+    }
+
+    fn all_live_sessions<'a>(
+        &'a self,
+        space_id: &'a str,
+    ) -> crate::server::BoxFuture<'a, Result<Vec<Id>, String>> {
+        Box::pin(async move {
+            let Ok(space_id) = space_id.parse::<Id>() else {
+                return Ok(Vec::new());
+            };
+            let mut sessions = Vec::new();
+            for account in self
+                .store
+                .space_member_accounts(space_id)
+                .await
+                .map_err(|error| error.to_string())?
+            {
+                sessions.extend(
+                    self.store
+                        .sessions_for(account)
+                        .await
+                        .map_err(|error| error.to_string())?
+                        .into_iter()
+                        .map(|session| session.id),
+                );
+            }
+            Ok(sessions)
+        })
+    }
+
     fn space_session_active<'a>(
         &'a self,
         space_id: &'a str,
@@ -2799,11 +3236,17 @@ impl DelegatedAuth for Hosting {
             let Ok(space_id) = space_id.parse::<Id>() else {
                 return Ok(false);
             };
-            let account = self
-                .store
-                .space_session_account(space_id, host_session_id)
-                .await
-                .map_err(|error| error.to_string())?;
+            let account = if self.single_origin() {
+                self.store
+                    .host_session_account(space_id, host_session_id)
+                    .await
+                    .map_err(|error| error.to_string())?
+            } else {
+                self.store
+                    .space_session_account(space_id, host_session_id)
+                    .await
+                    .map_err(|error| error.to_string())?
+            };
             Ok(account.is_some_and(|account| self.subject(space_id, account) == subject))
         })
     }
