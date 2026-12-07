@@ -1,24 +1,24 @@
 # Plugin
 
-[product.md](product.md) states what a Plugin is for a User. This page states the boundaries of Packages, the MCP servers and Skills they bring, and the credentials they use.
+[product.md](product.md) states what a Plugin is for a User. This specification states the boundaries of Plugins, the MCP servers and Skills they bring, and the credentials they use.
 
 ## Authority
 
-Owned by plugin. [Bot](../bot/product.md) depends on this topic for Package-provided MCP servers and Skills.
+Owned by plugin. [Bot](../bot/product.md) depends on this topic for Plugin-provided MCP servers and Skills.
 
 ## Laws
 
-1. A Package contributes MCP servers and Skills to Bots.
+1. A Plugin contributes MCP servers and Skills to Bots.
 2. Neha's built-in loop and other built-in components stay fixed.
-3. An installed Package is pinned to one content digest and to one commit when it comes from a repository.
-4. Installing or updating a Package never executes code from its source.
+3. An installed Plugin is pinned to one content digest and to one commit when it comes from a repository.
+4. Installing or updating a Plugin never executes code from its source.
 5. Code that is not built in runs in a process of its own, and that process cannot read the Space's files, except a server an Admin allowed on a Windows Space, which has no sandbox.
-6. Neha loads no dynamic library and hot-reloads no Package.
-7. Only an Admin installs, updates, removes, enables, or disables a Package.
-8. Neha records an installed Package's contributions only through the Command surface and only with the kinds the Kernel defines.
-9. A Package holds no Record of its own.
+6. Neha loads no dynamic library and hot-reloads no Plugin.
+7. Only an Admin installs, updates, removes, enables, or disables a Plugin.
+8. Neha records an installed Plugin's contributions only through the Command surface and only with the kinds the Kernel defines.
+9. A Plugin holds no Record of its own.
 10. An MCP server's credential lives in the Vault and never reaches a Bot, the Record, or a Computer. A Vault entry of kind secret is not an MCP server's credential and follows the [Vault](../vault/design.md) instead.
-11. A tool a Package brings meets the same [Approval](../bot/design.md#approvals) as a built-in tool.
+11. A tool a Plugin brings meets the same [Approval](../bot/design.md#approvals) as a built-in tool.
 12. An update reuses identities only for components whose identity matches and preserves their credentials, Bot bindings, and Approval rules.
 
 ## Seams
@@ -33,80 +33,78 @@ A seam is an internal extension point in Neha's built-in implementation: a Rust 
 | Sign-in method | Any number | [Identity](../identity/product.md) |
 | Card kind | Any number | [Message](../messaging/message/product.md) |
 
-## What a Package brings
+## What a Plugin brings
 
 | Unit | What it contains | How Neha uses it |
 | --- | --- | --- |
-| Package | An Agent Plugins directory: Skills, MCP servers, and Neha's client extension | Read on install; runs no code from the Package |
+| Plugin archive | An Agent Plugins directory: Skills, MCP servers, and Neha's client extension | Read on install; runs no code from the archive |
 | Server | A program that speaks the Model Context Protocol to the Space | Runs in a process of its own, or on another machine |
-
-A Package is the User-facing Plugin unit.
 
 A reference that starts a program on a Computer is code, and Neha treats it as such.
 
-## Package
+## Plugin archive
 
-An installed Package follows version 1.0.0 of the Agent Plugins specification. Neha reads `plugin.json`, `skills/`, `mcp.json`, and its own client extension under `ai.neha`, and ignores every other component.
+An installed Plugin follows version 1.0.0 of the Agent Plugins specification. Neha reads `plugin.json`, `skills/`, `mcp.json`, and its own client extension under `ai.neha`, and ignores every other component.
 
 Neha recognizes only that version: it validates the `$schema` of `plugin.json` and of `mcp.json` against the schemas it ships, and rejects any other version. It never fetches a schema.
 
 Neha reads a Skill as the Agent Skills specification defines it, and an MCP server with the `streamable-http` or the `stdio` transport.
 
-A Package MAY declare what this client shows under `extensions["ai.neha"]`: `icon`, `preview`, and `engines.neha`. Each image is a path inside the Package, of SVG, PNG, JPEG, or WebP bytes that agree with the extension, and at most 256 KiB.
+A Plugin MAY declare what this client shows under `extensions["ai.neha"]`: `icon`, `preview`, and `engines.neha`. Each image is a path inside the Plugin directory, of SVG, PNG, JPEG, or WebP bytes that agree with the extension, and at most 256 KiB.
 
-A declaration this client cannot use is reported in the Package's skipped parts, and the rest of the Package loads.
+A declaration this client cannot use is reported in the Plugin's skipped parts, and the rest of the Plugin loads.
 
 `engines.neha` is a SemVer range in Cargo's comparator form: a comma-separated list such as `^0.1`, `>=0.1, <1`, or `*`, where a bare version is a caret range. Neha matches it against the Space's Neha version, and a prerelease is outside a range that names no prerelease.
 
-A range this client cannot read, and the npm union and hyphen forms, are reported in the Package's skipped parts and ignored.
+A range this client cannot read, and the npm union and hyphen forms, are reported in the Plugin's skipped parts and ignored.
 
-Neha stores an installed Package's verified archive in the Space's File store under `plugins/<digest>.tar.gz`. The digest names the Package's file map, not the compressed archive bytes. Neha writes the archive before it records `neha.plugin.installed` or `neha.plugin.updated`.
+Neha stores an installed Plugin's verified archive in the Space's File store under `plugins/<digest>.tar.gz`. The digest names the Plugin's file map, not the compressed archive bytes. Neha writes the archive before it records `neha.plugin.installed` or `neha.plugin.updated`.
 
-A page of an installed Package reads that stored copy, extracts it, and checks the file-map digest before it renders the page. Upstream changes do not alter the page, and Cluster Space Pods need no local volume.
+The detail view of an installed Plugin reads that stored copy, extracts it, and checks the file-map digest before it renders. Upstream changes do not alter the view, and Cluster Space Pods need no local volume.
 
-The archive has a deterministic entry order and fixed metadata. Neha never overwrites or deletes a stored Package archive. Removing a Package removes its contributions and credentials, not its archive.
+The archive has a deterministic entry order and fixed metadata. Neha never overwrites or deletes a stored Plugin archive. Removing a Plugin removes its contributions and credentials, not its archive.
 
 Neha bounds a compressed archive read to 64 MiB and refuses a larger object before it reads the object whole.
 
-A start imports an installed Package from a legacy `<home>/plugins/<name>@<digest>/` directory when its File store object is absent. New installs create no such directory. Normal reads never import or rewrite an object; a missing object stays missing.
+A start imports an installed Plugin from a legacy `<home>/plugins/<name>@<digest>/` directory when its File store object is absent. New installs create no such directory. Normal reads never import or rewrite an object; a missing object stays missing.
 
-An install and a preview apply the same checks against the Space's current state, so a preview states what an install would bring then. A page states the report the install recorded.
+An install and a preview apply the same checks against the Space's current state, so a preview states what an install would bring then. The detail view states the report the install recorded.
 
-A page carries its images only while they fit its answer; one that would not fit leaves them out.
+The detail view carries its images only while they fit its answer; one that would not fit leaves them out.
 
-Neha enforces a size limit on a Package and rejects a Package above it with a report; the help states the limit.
+Neha enforces a size limit on a Plugin archive and rejects one above it with a report; the help states the limit.
 
-An invalid `plugin.json` rejects the Package. An invalid Skill, server entry, or unsupported transport is skipped and reported, and the rest of the Package loads.
+An invalid `plugin.json` rejects the Plugin. An invalid Skill, server entry, or unsupported transport is skipped and reported, and the rest of the Plugin loads.
 
 ## Sources
 
-A Package comes from the built-in index, a repository pinned to a commit, a directory on Linux, or an external index entry.
+A Plugin comes from the built-in Plugin index, a repository pinned to a commit, a directory on Linux, or an external Plugin index entry.
 
-The built-in official index is a read-only snapshot embedded in the Neha binary. Its identifier is `builtin://official`, and it is enabled by default.
+The built-in official Plugin index is a read-only snapshot embedded in the Neha binary. Its identifier is `builtin://official`, and it is enabled by default.
 
-An Operator MAY disable it with `[plugins] builtin_index = false`. The setting changes discovery only; installed Packages remain.
+An Operator MAY disable it with `[plugins] builtin_index = false`. The setting changes discovery only; installed Plugins remain.
 
 The built-in index contains official first-party remote Streamable HTTP MCP servers. Its initial entries are Context7, Linear, Notion, and Sentry.
 
 Built-in entries use the same validation, digest, preview, and installation path as external entries. They need no network request, and external archive rules do not apply.
 
-An external index is a directory served over HTTPS with an `index.json` at its base. An Operator names the external indexes a Space reads in `[plugins] indexes`, at most eight. The Space MUST refuse a configuration that names the same index base twice.
+An external Plugin index is a directory served over HTTPS with an `index.json` at its base. An Operator names the external indexes a Space reads in `[plugins] indexes`, at most eight. The Space MUST refuse a configuration that names the same index base twice.
 
 Plain HTTP is accepted only on a loopback address, for a Space served on this machine. A base names no user name and no password.
 
-The index document states `version` 1 and a `packages` list. Each Package states `name`, optional `version`, `description`, `category`, `keywords`, `archive`, and `sha256`; `archive` is a path under the index's base, and `sha256` is the digest of the archive bytes.
+The index document states `version` 1 and a `packages` list. Each entry states `name`, optional `version`, `description`, `category`, `keywords`, `archive`, and `sha256`; `archive` is a path under the index's base, and `sha256` is the digest of the archive bytes.
 
 The Space fetches an index with a 30 second timeout and a 5 MiB body limit, and caches it for one hour; a refresh reads it again.
 
-An entry's archive is fetched the same way, with an 8 MiB body limit, and its bytes are checked against `sha256` before extraction applies the Package limits. Neither an index nor an archive follows a redirect.
+An entry's archive is fetched the same way, with an 8 MiB body limit, and its bytes are checked against `sha256` before extraction applies the Plugin archive limits. Neither an index nor an archive follows a redirect.
 
 The archive path is plain relative segments: letters, digits, and `-_.~+@,` in each segment, never an escape, a dot segment, or an empty segment. A repository address is checked against the allowed sources before a request; an index archive is checked against the configured index.
 
-Only a member of the index's base MAY serve its archives. The install records the archive's address as the Package's source. An install names the digest and source the page showed, and a Package that changed either is refused.
+Only a member of the index's base MAY serve its archives. The install records the archive's address as the Plugin's source. An install names the digest and source the preview showed, and a Plugin that changed either is refused.
 
 ## Updates
 
-An update aligns components only when the Package source is unchanged.
+An update aligns components only when the Plugin source is unchanged.
 
 | Source | Identity required for alignment |
 | --- | --- |
@@ -139,7 +137,7 @@ A `stdio` server runs on the Space's machine in a sandbox that mounts the system
 
 Multi-Space and Cluster deployments MUST refuse both installation and launch. A containerized Standalone deployment MUST refuse both.
 
-An allowed `stdio` launch extracts the stored Package archive into a temporary directory before it starts the process. The launch's client owns that directory and removes it after the process exits. `${PLUGIN_ROOT}` names the extraction; `${PLUGIN_DATA}` continues to name the Package's persistent data directory.
+An allowed `stdio` launch extracts the stored Plugin archive into a temporary directory before it starts the process. The launch's client owns that directory and removes it after the process exits. `${PLUGIN_ROOT}` names the extraction; `${PLUGIN_DATA}` continues to name the Plugin's persistent data directory.
 
 On Windows an Admin allows an unsandboxed server with `NEHA_ALLOW_UNSANDBOXED_MCP=1`. Without it, Neha skips the server and reports why.
 
@@ -147,15 +145,15 @@ On Windows an Admin allows an unsandboxed server with `NEHA_ALLOW_UNSANDBOXED_MC
 
 The Model sees a server's tool as `mcp__<server>__<tool>`. A server's name holds letters, digits, and `-` only, so the first `__` after the prefix ends it.
 
-A server's name is unique in a Space. A Package's server takes a name from the Package's name and its key, and a name already taken skips that server with a report.
+A server's name is unique in a Space. A Plugin's server takes a name from the Plugin's name and its key, and a name already taken skips that server with a report.
 
 Neha replaces a character outside letters, digits, `_`, and `-` in a tool's name with `_`. When the replacement or the 64-character limit changes a name, Neha appends a hash of the server and the tool.
 
 Neha forms the names of all a Bot's tools together, and a name that more than one tool would receive gets the hash appended to each.
 
-The record, a Rule, and a call name a tool by its server's id and the tool's original name, never by the name the Model sees. A credential names its server and its scope, never a tool.
+The Record, an Approval rule, and a call name a tool by its server's id and the tool's original name, never by the name the Model sees. A credential names its server and its scope, never a tool.
 
-A tool's result enters the record as an action's result: text as text, an image as a File, and anything else as JSON text.
+A tool's result enters the Record as an Action's result: text as text, an image as a File, and anything else as JSON text.
 
 ## Credentials
 
@@ -171,31 +169,31 @@ A `stdio` server's call launches without the server's credential. A server crede
 
 ## Record
 
-An installed Package holds no Record. Its calls enter the Record as Actions, and each Skill it brings enters as a Skill entry.
+An installed Plugin holds no Record. Its calls enter the Record as Actions, and each Skill it brings enters as a Skill entry.
 
 | Kind | What it records |
 | --- | --- |
-| `neha.mcp.server.added`, `neha.mcp.server.updated`, `neha.mcp.server.removed` | An MCP server, its scope, and the account that connected it |
-| `neha.plugin.installed`, `neha.plugin.updated`, `neha.plugin.removed` | A Package, its version, digest, commit, and components |
+| `neha.mcp.server.added`, `neha.mcp.server.updated`, `neha.mcp.server.removed` | An MCP server, its scope, and the Account that connected it |
+| `neha.plugin.installed`, `neha.plugin.updated`, `neha.plugin.removed` | A Plugin, its version, digest, commit, and components |
 | `neha.plugin.reported` | The parts one install skipped, one line each |
-| `neha.plugin.enabled`, `neha.plugin.disabled` | Whether the Space offers a Package |
+| `neha.plugin.enabled`, `neha.plugin.disabled` | Whether the Space offers a Plugin |
 | `neha.bot.mcp.enabled`, `neha.bot.mcp.disabled` | Whether a Bot can use a server |
-| `neha.skill.added`, `neha.skill.updated`, `neha.skill.removed` | A Skill, its content, the Space or Bot it is kept for, and the Package that brought it when one did |
+| `neha.skill.added`, `neha.skill.updated`, `neha.skill.removed` | A Skill, its content, the Space or Bot it is kept for, and the Plugin that brought it when one did |
 | `neha.bot.skill.enabled`, `neha.bot.skill.disabled` | Whether a Bot can use a Skill |
 
-Each is an Authority Event, except the install's report: its lines only state what the page shows, so a reader that does not know the kind skips it and reads on. An installed Package declares no Event kind.
+Each is an Authority Event, except the install's report: its lines only state what the detail view shows, so a reader that does not know the kind skips it and reads on. An installed Plugin declares no Event kind.
 
 ## Skills
 
 A Skill's name and description enter the Bot's context when the owner enables it; its body enters when the Bot loads it.
 
-A Skill MAY carry `references/` and `assets/` beside `SKILL.md` and `scripts/`. Neha validates both as read-only Package files under the same per-file and total size limits.
+A Skill MAY carry `references/` and `assets/` beside `SKILL.md` and `scripts/`. Neha validates both as read-only Plugin files under the same per-file and total size limits.
 
 Reference and asset paths MUST stay inside the Skill directory. Symlinks and escaping paths are rejected.
 
 The Bot's `skill` tool lists reference file names and returns a reference's text by file name. It does not execute reference or asset content.
 
-A script a Skill carries runs as the `run_skill_script` action on the Computer. [Bot](../bot/design.md#instructions-and-data) states its Approval.
+A script a Skill carries runs as the `run_skill_script` Action on the Computer. [Bot](../bot/design.md#instructions-and-data) states its Approval.
 
 A Skill whose name is unchanged keeps its id, Bot bindings, and script Approval rules.
 
@@ -207,14 +205,14 @@ A Card of an unknown kind shows a placeholder and stops no reader.
 
 ## Composition
 
-A Space's enabled Packages contribute MCP servers and Skills. Package enablement changes only those contributions.
+A Space's enabled Plugins contribute MCP servers and Skills. Plugin enablement changes only those contributions.
 
 Neha's built-in loop and other built-in components remain fixed.
 
 ## Failures
 
-A Package declares its supported versions in `engines.neha`. The Space refuses to install it outside that range and reports the range.
+A Plugin declares its supported versions in `engines.neha`. The Space refuses to install it outside that range and reports the range.
 
-One Package's failure does not prevent another Package from contributing its valid components.
+One Plugin's failure does not prevent another Plugin from contributing its valid components.
 
-A server that fails to connect or to answer leaves the other servers and the Skills of its Package usable.
+A server that fails to connect or to answer leaves the other servers and the Skills of its Plugin usable.

@@ -52,11 +52,11 @@ An explicit address takes precedence over a Reply. Without an explicit address, 
 
 ## Who answers
 
-An addressed Bot answers, and every explicitly added Bot answers `@all`. Each `(Group, Bot)` subscription is `mentions`, the default, or `new_threads`.
+An addressed Bot answers, and every explicitly added Bot answers `@all`. A **Group subscription** is a Bot's setting for one Group: `mentions`, the default, or `new_threads`.
 
 `mentions` answers an address, a Reply to that Bot, or a Handoff. `new_threads` also answers an unaddressed new top-level Message.
 
-A User with `Manage` sets the subscription for one Group; the Bot has no global response mode. Chat routing is unchanged.
+A User with `Manage` sets each Bot's Group subscription for that Group. Chat routing is unchanged.
 
 Within a Thread, routing follows this order:
 
@@ -93,7 +93,7 @@ An Approval or Question appears where the request was made. Every Group reader s
 
 An Approval shows the action, its summary, and the cautions the Space records. A sensitive value never appears.
 
-An Allow given in a Group covers one action. A lasting rule is given in a Chat, never in a Group.
+An Allow given in a Group covers one action. A lasting Approval rule is given in a Chat, never in a Group.
 
 ## Leaving and end
 

@@ -64,9 +64,9 @@ owner creates a Bot Skill. Added lets the owner turn skills on or off. A custom
 Skill offers Edit Skill to the Admin or Bot owner who may change it, and editing
 keeps its Bot enablement.
 
-A Skill brought by a Package appears in that Package's details and stays
-read-only. Its row shows the skill's name, its description, the scripts it
-carries, and the Package that brought it.
+A Skill brought by a Plugin appears in that Plugin's details and stays
+read-only. Its row shows the Skill's name, its description, the scripts it
+carries, and the Plugin that brought it.
 
 The browser takes a name, a description, the instructions, and optional scripts,
 and the Space records them as one `SKILL.md`.
@@ -87,11 +87,11 @@ listed file name to the `skill` tool to read that reference's text.
 Reading a reference is read-only, executes nothing, does not read `assets/`, and
 asks for no approval.
 
-## Package reference files
+## Plugin reference files
 
-A Skill brought by a Package may carry read-only `references/` and `assets/`
+A Skill brought by a Plugin may carry read-only `references/` and `assets/`
 beside `SKILL.md` and `scripts/`. Neha records these files during installation
-and replaces them when the Package updates.
+and replaces them when the Plugin updates.
 
 ## Scripts
 
@@ -105,9 +105,9 @@ the card is answered, the old card cannot run the new script.
 Existing name-based Allow rules and script-run markers survive a Skill update. A
 same-name replacement script may therefore reuse that consent.
 
-An Ask rule for that skill and script makes every run ask. Always allow on that card answers it and removes the Ask rule it covers. [Approvals](approvals.md#lasting-rules) covers the rule commands.
+An Ask rule for that skill and script makes every run ask. Always allow on that card answers it and removes the Ask rule it covers. [Approvals](approvals.md#lasting-approval-rules) covers the Approval rule commands.
 
-A script runs under the same fence, time limit, and output limit as a shell command, and `write_file` rules do not cover it. The Computer runs the script's exact bytes: a Hosted Computer and a Local Computer without full access run a read-only copy inside the sandbox, and no other run can name or change what executes. A Linux Local Computer with full access, and a Windows Local Computer, has no immutable sandbox object, so it runs a private temporary file that is removed when the action ends; a process running with the same machine user's rights could still change that file, which is inside the rights the owner accepted for that shell. On Windows a skill script must be a `.ps1`; `.cmd`, `.bat`, and `.exe` scripts are refused rather than reparsed by another shell. PowerShell runs a fixed wrapper with `-File`, reads the script path and Base64 argument file from environment variables, and splats the decoded arguments, so values such as a trailing `-label:` stay arguments. An explicit `exit N` remains the process exit code; a script that finishes normally returns 0. A script that the Bot does not have never runs: the action fails without asking.
+A script runs under the same fence, time limit, and output limit as a shell command, and `write_file` Approval rules do not cover it. The Computer runs the script's exact bytes: a Hosted Computer and a Local Computer without full access run a read-only copy inside the sandbox, and no other run can name or change what executes. A Linux Local Computer with full access, and a Windows Local Computer, has no immutable sandbox object, so it runs a private temporary file that is removed when the action ends; a process running with the same machine user's rights could still change that file, which is inside the rights the owner accepted for that shell. On Windows a skill script must be a `.ps1`; `.cmd`, `.bat`, and `.exe` scripts are refused rather than reparsed by another shell. PowerShell runs a fixed wrapper with `-File`, reads the script path and Base64 argument file from environment variables, and splats the decoded arguments, so values such as a trailing `-label:` stay arguments. An explicit `exit N` remains the process exit code; a script that finishes normally returns 0. A script that the Bot does not have never runs: the action fails without asking.
 
 On macOS a granted Local Computer streams the recorded bytes to the interpreter over a private read-only pipe. Its temporary directory can be shared through an owner grant without exposing a writable script file. A script with a shebang uses the absolute interpreter it names. A script without one uses `/bin/sh`.
 
@@ -120,11 +120,8 @@ The body says which script to run and what to pass. The Bot names the script by 
 - A script name is one path component of letters, digits, dots, hyphens, or underscores, so a name cannot leave the staging directory.
 - The Space parses `SKILL.md` as YAML before it records anything, and it reports the frontmatter rule a rejected document broke.
 - An Admin can set the Space to treat skills as instructions only. Add `[skills] instructions_only = true` to `config.toml` in the Space home and restart the Space; then no skill's script is offered to a Bot or reaches a Computer, and a call to one fails.
-
-## Limits
-
-- A package installs the skills it carries for the Space; see
-  [Plugins](plugins.md). A skill added directly still comes from one directory
+- A Plugin installs the Skills it carries for the Space; see
+  [Plugins](plugins.md). A Skill added directly still comes from one directory
   the User names.
-- A skill cannot require a tool, and no frontmatter field other than `name` and
+- A Skill cannot require a tool, and no frontmatter field other than `name` and
   `description` changes what Neha does.

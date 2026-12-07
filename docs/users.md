@@ -9,7 +9,7 @@ Every Space has one Space Owner, any number of Admins, and every other User is a
 | Role | What the person can do |
 | --- | --- |
 | Space Owner | Everything an Admin does, plus make an Admin, change any other User's role, and transfer the Space. |
-| Admin | Invite Users, connect Providers, install Plugins, change the Space's settings, and revoke invitations. |
+| Admin | Invite Users, connect Providers, install Plugins, change the Space's settings, and revoke Space invitations. |
 | Member | Use the Space, read Settings, and own their Bots, Chats, and Computers. |
 
 The first User of a Space becomes its Space Owner.
@@ -20,26 +20,26 @@ Every signed-in User can read the Members list in Settings, or run `neha user li
 
 ## Invite someone
 
-An Admin creates an invitation in Settings → Invitations. The browser shows the link and its QR code once, when the invitation is made. Share the link or the QR code with the person you invite.
+An Admin creates a Space invitation in Settings → Invitations. The browser shows the link and its QR code once, when the Space invitation is made. Share the link or the QR code with the person you invite.
 
-Each invitation admits one new User as a Member and expires after seven days. Pending invitations stay until they are used, revoked, or expired, so you can invite several people at once.
+Each Space invitation admits one new User as a Member and expires after seven days. Pending Space invitations stay until they are used, revoked, or expired, so you can invite several people at once.
 
-To remember which link was for whom, give the invitation a label when you make it. Settings → Invitations lists each pending invitation with its label and expiry, and you revoke one there on its own.
+To remember which link was for whom, give the Space invitation a label when you make it. Settings → Invitations lists each pending Space invitation with its label and expiry, and you revoke one there on its own.
 
-You can also create the invitation from the CLI, with a label when you want one:
+You can also create the Space invitation from the CLI, with a label when you want one:
 
 ```bash
 target/debug/neha invitation create --for "Alice"
 ```
 
-The command prints the link once. List the pending invitations with their label and expiry, or revoke one before it is used:
+The command prints the link once. List the pending Space invitations with their label and expiry, or revoke one before it is used:
 
 ```bash
 target/debug/neha invitation list
 target/debug/neha invitation revoke <invitation-id>
 ```
 
-The invited person opens the link in an app or a browser, sets a display name and a password, and joins as a Member. A used or revoked invitation admits no one.
+The invited person opens the link in an app or a browser, sets a display name and a password, and joins as a Member. A used or revoked Space invitation admits no one.
 
 A Local Space's link works only from a device that can reach the machine that runs the Space.
 

@@ -56,7 +56,7 @@ Assigning a ready Task to a Bot posts a Message in the Task's Thread that addres
 | waiting | A need has not completed. |
 | ready | A Bot can be scheduled for the Task. |
 | claimed | A Run is bound to the Task. |
-| blocked | The Task waits for a person: an answer or an Approval. |
+| blocked | The Task waits for a User: an answer or an Approval. |
 | completed | The work is done. |
 | failed | The work ended in failure. |
 | canceled | No one will do the Task. |
@@ -79,7 +79,7 @@ A Bot runs a Task only when it has Group `Post`. Writing a Message is not claimi
 
 ## Blocked work
 
-A Task becomes blocked when its `active_run` waits for a person: a Question or an Approval. The same transaction moves claimed to blocked and keeps `active_run`; the Task holds no execution place and has no 30-minute expiry.
+A Task becomes blocked when its `active_run` waits for a User: a Question or an Approval. The same transaction moves claimed to blocked and keeps `active_run`; the Task holds no execution place and has no 30-minute expiry.
 
 Any User with Group `Post` or `Manage` can answer. An answer or Allow resumes the same `active_run` and moves blocked to claimed in the same transaction.
 

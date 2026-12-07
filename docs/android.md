@@ -19,7 +19,7 @@ WebView. The repository builds it with Platform 36 and Build-Tools 36.0.0.
 ## Connect
 
 On first launch, enter the Space's address. It takes the public `https://`
-address, or an invitation link; open the invitation page and set the display
+address, or a Space invitation link; open the invitation page and set the display
 name and password it asks for. For a Space on your own machine, a loopback
 `http://` address works while developing.
 

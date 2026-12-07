@@ -37,23 +37,25 @@ Every Account credential and Session belongs to the Control Plane. A Space check
 
 An Operator MAY make an Account invitation with a Space quota. It admits one Account for seven days, MAY be revoked until used, and the Control Plane stores only a hash of its secret.
 
-Redeeming it creates the Account and its first Host Session together. An existing Account MAY accept it to raise its quota; an invitation whose quota the Account already meets is not used. An Account invitation never makes its holder an Operator.
+Redeeming it creates the Account and its first Host Session together. An existing Account MAY accept an Account invitation to raise its Space quota; an Account invitation whose quota the Account already meets is not used. An Account invitation never makes its holder an Operator.
 
-When a deployment sends email, redeeming an Account invitation requires a six-digit code sent to the chosen email. The code lasts five minutes, MAY be tried five times, and is used once.
+When a Deployment sends email, an **Email code** is a six-digit code sent to prove control of an email address for an Account invitation, a Space invitation that creates an Account, or a password reset. Each Email code lasts five minutes, MAY be tried five times, and is used once.
 
-An Account MUST verify its email before it uses password reset. A signed-in Account MAY verify from its Account security page, and an email verified by an invitation is already verified.
+Redeeming an Account invitation MUST verify the chosen email with an Email code when the Deployment sends email.
 
-An Account MAY request a password-reset code for its verified email. A correct code and a new password change the password and end every Host Session. A reset request has the same answer whether or not the email belongs to an Account.
+An Account MUST verify its email before it uses password reset. A signed-in Account MAY verify from its Account security page, and an email verified during an Account invitation or Space invitation is already verified.
 
-A deployment without email delivery refuses password reset. Local Accounts use no email and receive no password-reset code.
+An Account MAY request a password-reset Email code for its verified email. A correct Email code and a new password change the password and end every Host Session. A reset request has the same answer whether or not the email belongs to an Account.
 
-The Record is the authority for a role change and an ownership transfer, and the Control Plane follows it. The new Owner gains the Space even when their Space quota is zero, and the previous Owner becomes an Admin. A crash or restart reconciles the directory from the Record.
+A Deployment without email delivery requires no Email code for Account invitations or Space invitations and refuses password reset. Local Accounts use no email and receive no password-reset Email code.
 
-An Operator MAY freeze an Account that is not an Operator. A frozen Account ends every Host Session at once, refuses sign-in, and keeps its Memberships and data.
+The Record is the authority for a role change and an ownership transfer, and the Control Plane follows it. The new Space Owner gains the Space even when their Space quota is zero, and the previous Space Owner becomes an Admin. A crash or restart reconciles the directory from the Record.
 
-Freezing also cancels the Account's queued and running Runs and skips its Standing Work until resumed. Resuming allows sign-in again; an unopened Space MAY run its most recent due occurrence once when it first opens.
+An Operator MAY disable an Account that is not an Operator. A disabled Account ends every Host Session at once, refuses sign-in, and keeps its Memberships and data.
 
-An Operator MAY freeze a Space. A frozen Space answers no request except the not-found page, keeps its data, address, and Owner's Space quota, and MAY be resumed. An Operator MUST NOT freeze itself or another Operator.
+Disabling also cancels the Account's queued and running Runs and skips its Automations until resumed. Resuming allows sign-in again; an Automation trigger missed while the Space stayed open is skipped, and an unopened Space MAY run its most recent due Firing once when it first opens.
+
+An Operator MAY disable a Space. A disabled Space answers no request except the not-found page, keeps its data, Space address, and Space Owner's Space quota, and MAY be resumed. An Operator MUST NOT disable itself or another Operator.
 
 Ending a Host Session ends every Space credential derived from it. A Space refuses a command from a Session the Control Plane no longer admits.
 
@@ -68,12 +70,12 @@ The table states each role's powers. These roles and controls are the same in ev
 | Role | What the User MAY do |
 | --- | --- |
 | Space Owner | Make an Admin, change another User's role, transfer the Space, and do everything an Admin does |
-| Admin | Invite Users, connect Providers, install Plugins, change the Space's settings, and revoke invitations |
+| Admin | Invite Users, connect Providers, install Plugins, change the Space's settings, and revoke Space invitations |
 | Member | Use the Space, read Settings, and own their own Bots, Chats, and Computers |
 
 Every signed-in User MAY read the Space's Users and their roles. Only the Space Owner changes a role, and only the Space Owner transfers the Space. The Space Owner cannot be demoted.
 
-The Record holds at most one Space Owner. A transfer makes its receiver the Space Owner and its caller an Admin in one Event, so no moment leaves two Owners or none.
+The Record holds at most one Space Owner. A transfer makes its receiver the Space Owner and its caller an Admin in one Event, so no moment leaves two Space Owners or none.
 
 In a single-Space Deployment, the Space Owner is the Operator. Transferring Space ownership also moves Operator to the new Space Owner, and a crash or restart reconciles it from the Record. A multi-Space Deployment keeps Operator separate.
 
@@ -132,19 +134,19 @@ Changing a password verifies the current password and ends the Account's other S
 
 Every Deployment offers Space invitations in the Space's Settings. The Space Owner or an Admin makes a link that admits exactly one Account as a Member; the link also appears as a QR code.
 
-An invitation expires after seven days, and a used or revoked invitation admits no one. The Control Plane shows the link only in the answer that creates it and stores only a hash of its secret.
+A Space invitation expires after seven days, and a used or revoked Space invitation admits no one. The Control Plane shows the link only in the answer that creates it and stores only a hash of its secret.
 
-The Space lists pending invitations with their expiry times, and an Admin revokes one there. A new link leaves every pending link in place.
+The Space lists pending Space invitations with their expiry times, and an Admin revokes one there. A new Space invitation leaves every pending link in place.
 
-An Admin MAY give an invitation a label of at most 64 printable characters that names who it is for. The list shows the label, and the link carries nothing of it.
+An Admin MAY give a Space invitation a label of at most 64 printable characters that names who it is for. The list shows the label, and the link carries nothing of it.
 
-A new Hosted User opens the link, provides email, a display name, and a password, and verifies email when delivery is configured. A new Local User provides a username and password; the display name defaults to the username.
+A new Hosted User opens the link, provides email, a display name, and a password, and verifies email with an Email code when delivery is configured. A new Local User provides a username and password; the display name defaults to the username.
 
-An existing Account signs in with its identifier and password, or another offered sign-in method, and accepts the invitation. A person who already belongs joins without using it.
+An existing Account signs in with its identifier and password, or another offered sign-in method, and accepts the Space invitation. A User who already belongs joins without using it.
 
 A join also gives the Member their first Bot when the Space can run one. [Bot](../bot/product.md#creating-a-bot) owns Neha and the Chat it brings.
 
-A Local Space's invitation works only from a device that can reach that machine. Every Deployment uses the same Space Settings invitation controls.
+A Space invitation for a Local Space works only from a device that can reach that machine. Every Deployment uses the same Space Settings invitation controls.
 
 Account invitations belong only to a multi-Space Deployment's Operator controls. They grant Space quota and never replace a Space invitation.
 

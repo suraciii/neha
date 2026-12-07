@@ -1,6 +1,6 @@
-# Standing Work
+# Automations
 
-Standing Work is work you give a Bot once, to run later or repeat. Create it by telling the Bot what you want in a Chat or Group; there is no manual form.
+An Automation is work you give a Bot once, to run later or repeat. Create one by telling the Bot what you want in a Chat or Group; there is no manual form.
 
 ## Choose a trigger
 
@@ -23,11 +23,11 @@ The command runs on the Bot's Computer, so it can reach what that Computer can r
 
 The default Watcher interval is 15 minutes.
 
-## Manage Standing Work
+## Manage Automations
 
-Open the Bot's details panel and choose **Standing work**. Each row shows:
+Open the Bot's details panel and choose **Automations**. Each row shows:
 
-- the Standing Work's name;
+- the Automation's name;
 - **When to run**, written in words;
 - the next run time;
 - its state;
@@ -45,62 +45,62 @@ A Firing is one due occurrence. Its history shows what happened:
 | `skipped` | No Run started; the row gives the reason |
 | `checked` | A Watcher saved its baseline or found no change; no Bot work, Message, Working or unread state, Notification, Model use, or failure followed |
 
-A Firing is `skipped` when an earlier Run is still active, the Standing Work is paused, all Standing Work is paused, the miss is older than 24 hours, or the Space's concurrency or hourly Firing limit is reached.
+A Firing is `skipped` when an earlier Run is still active, the Automation is paused, all Automations are paused, the miss is older than 24 hours, or the Space's concurrency or hourly Firing limit is reached.
 
 ## Where results go
 
-Every started Firing runs as the User who created the Standing Work. Its result returns to the Chat or Group where you created it, and its Notification goes to you.
+Every started Firing runs as the User who created the Automation. Its result returns to the Chat or Group where you created it, and its Notification goes to you.
 
 These Runs are Unattended Runs. An Approval, Question, or Credential request expires after 30 minutes by default; the Space's Operator can change that period. See [Approvals](approvals.md#if-nobody-answers).
 
 ## Missed times and failures
 
-If the Space was off or the Bot's Computer was offline, each Standing Work runs only its latest missed Firing. The Bot receives the original due time and the current time.
+If the Space was off or the Bot's Computer was offline, each Automation runs only its latest missed Firing. The Bot receives the original due time and the current time.
 
 The default catch-up window is 24 hours. An older miss does not run and does not count as a failure; it stays in the Firing history as `skipped`.
 
-After five consecutive failed Runs, the Standing Work pauses itself. The source Chat or Group tells you why, and the row shows the paused state.
+After five consecutive failed Runs, the Automation pauses itself. The source Chat or Group tells you why, and the row shows the paused state.
 
-A one-time Standing Work becomes `done` after its Run ends. It stays in the list until you delete it.
+A one-time Automation becomes `done` after its Run ends. It stays in the list until you delete it.
 
 ## Limits
 
-The default values can be changed by the Space's configuration. The repeating-interval minimum stays at 5 minutes. Standing Work uses the same per-Run limits as every other Run, with the tighter defaults below; see [Usage and Run limits](usage.md#run-limits).
+The default values can be changed by the Space's configuration. The repeating-interval minimum stays at 5 minutes. Automations use the same per-Run limits as every other Run, with the tighter defaults below; see [Usage and Run limits](usage.md#run-limits).
 
 | Control | Default |
 | --- | --- |
 | Repeating interval minimum | 5 minutes |
 | Watcher default interval | 15 minutes |
-| Active Standing Work per Bot | 50 |
-| Concurrent Standing Work Runs per Space | 3 |
+| Active Automations per Bot | 50 |
+| Concurrent Automation Runs per Space | 3 |
 | Firings per Space per hour | 60 |
-| Time per Standing Work Run | 1 hour |
-| Actions per Standing Work Run | 200 |
+| Time per Automation Run | 1 hour |
+| Actions per Automation Run | 200 |
 
-A Standing Work never starts a second Run while its earlier Run is active. The later Firing is `skipped` and stays in history.
+An Automation never starts a second Run while its earlier Run is active. The later Firing is `skipped` and stays in history.
 
 At the Space's concurrency or hourly limit, the Firing is `skipped` with the reason and starts no Run. Its next run time does not change.
 
-An Admin can pause all Standing Work in Settings. Due Firings are `skipped` with the reason while that pause applies. Resuming schedules future Firings from the resume time and does not replay missed Firings in a burst.
+An Admin can pause all Automations in Settings. Due Firings are `skipped` with the reason while that pause applies. Resuming schedules future Firings from the resume time and does not replay missed Firings in a burst.
 
 ## Use the CLI
 
-List Standing Work, optionally narrowed to one Bot:
+List Automations, optionally narrowed to one Bot (the CLI subcommand is `standing-work`):
 
 ```bash
 target/debug/neha standing-work list
 target/debug/neha standing-work list --bot "$BOT_ID"
 ```
 
-Show one Standing Work and its recent Firings, then manage it by id:
+Show one Automation and its recent Firings, then manage it by id:
 
 ```bash
-STANDING_WORK_ID="<the Standing Work's id>"
-target/debug/neha standing-work show "$STANDING_WORK_ID"
-target/debug/neha standing-work pause "$STANDING_WORK_ID"
-target/debug/neha standing-work resume "$STANDING_WORK_ID"
-target/debug/neha standing-work run "$STANDING_WORK_ID"
-target/debug/neha standing-work delete "$STANDING_WORK_ID"
+AUTOMATION_ID="<the Automation's id>"
+target/debug/neha standing-work show "$AUTOMATION_ID"
+target/debug/neha standing-work pause "$AUTOMATION_ID"
+target/debug/neha standing-work resume "$AUTOMATION_ID"
+target/debug/neha standing-work run "$AUTOMATION_ID"
+target/debug/neha standing-work delete "$AUTOMATION_ID"
 ```
 
 The CLI has no create or direct edit command. Ask the Bot in a Chat or Group.

@@ -28,7 +28,7 @@ These are token counts. For one Run, the Usage section appears only when at leas
 
 Totals cover only Runs still retained in the Space's Record. The Activity tab shows `Coverage since <time>` from the earliest retained Run for the Bot. With no retained Run, the Usage area is empty.
 
-Conversation compaction changes what the Model reads. It does not delete Runs or their Usage.
+Chat or Group compaction changes what the Model reads. It does not delete Runs or their Usage.
 
 ## Why there is no amount
 
@@ -42,15 +42,15 @@ Settings → Model links to this section and provides no controls for these Prov
 
 ## Run limits
 
-Every Run stops before its next Action when it reaches either limit. The source Conversation states which limit applied, the observed value, and the configured limit. Other Runs continue.
+Every Run stops before its next Action when it reaches either limit. The source Chat or Group states which limit applied, the observed value, and the configured limit. Other Runs continue.
 
-A Standing Work Watcher's check is the exception: it stays silent, so the reason appears on the Run and in the Standing Work history instead of a Message.
+An Automation Watcher's check is the exception: it stays silent, so the reason appears on the Run and in the Automation's Firing history instead of a Message.
 
-| Limit | Every Run default | Standing Work default |
+| Limit | Every Run default | Automation default |
 | --- | --- | --- |
 | Wall-clock time | 24 hours | 1 hour |
 | Actions | 2,000 | 200 |
 
-Standing Work uses the same controls with tighter defaults. The Operator sets all values in the [limits configuration](deploying.md#work-limits).
+Automations use the same controls with tighter defaults. The Operator sets all values in the [limits configuration](deploying.md#work-limits).
 
-An Admin can pause all Standing Work in Settings. Due Firings are skipped with the reason while paused. Resuming schedules from the resume time and does not replay missed Firings in a burst.
+An Admin can pause all Automations in Settings. Due Firings are skipped with the reason while paused. Resuming schedules from the resume time and does not replay missed Firings in a burst.

@@ -24,7 +24,7 @@ Accounts live in the Deployment's Control Plane because it is what the user owns
 
 A passkey is offered when the browser trusts the authentication origin: a domain over HTTPS, or the loopback address a Local Deployment serves. A password is always offered, because a Space on a home network at an address has neither and still has to be usable.
 
-Invitations are links because email is the one thing a Local Deployment does not configure; a Hosted Deployment identifies its Accounts by email.
+Space invitations are links because email is the one thing a Local Deployment does not configure; a Hosted Deployment identifies its Accounts by email.
 
 A device shows a code because a terminal or a headless machine cannot receive a sign-in, and a user already signed in can vouch for it. A Local Computer on another machine joins the same way; one on the Space's own machine needs no code because the User starts the pairing there.
 
@@ -35,13 +35,13 @@ Sign-in methods are Plugins because a Space that already has an identity provide
 - **Accounts live in the Deployment.** A User is known to a Deployment by an Account in its Control Plane, with a display name and a way to sign in.
 - **No outside service when alone.** A Local Deployment opens one-step setup by itself for its first User.
 - **Passkey when the origin can, password always.** A secure authentication origin offers a passkey; every Deployment offers a password.
-- **Invite by link.** An Admin makes an invitation link; the invited User sets up their own Account.
+- **Invite by link.** An Admin makes a Space invitation; the invited User sets up their own Account.
 - **Devices join by code; a same-machine Computer by ticket.** A CLI shows a code, and a signed-in User enters it; a Local Computer on the Space's own machine joins through a local ticket.
 - **Sign-in methods are Plugins.** An external provider is added to a Space as a Plugin and shows up on its sign-in page.
 
 ## What this enables
 
-- Using Neha alone, from the setup page the desktop opens by itself.
+- Using Neha alone, from the setup page the desktop app opens by itself.
 - A home server on a local network that anyone in the house can join.
 - A Space that reuses the identity provider a household or company already runs.
 - A CLI and headless machines that never ask for a password.

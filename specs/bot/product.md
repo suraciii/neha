@@ -8,15 +8,15 @@ Owned by bot. A Bot depends on [Computer](../computer/product.md) for where it l
 
 1. A Bot has exactly one owner.
 2. A Bot's memory is its own and goes where the Bot goes.
-3. A new Bot starts on its owner's Space Computer. Its owner can create it on another Computer they own instead.
+3. A new Bot starts on its owner's Default Computer. Its owner can create it on another Computer they own instead.
 
 ## Creating a Bot
 
 A Space with a Provider and a default Model offers New Bot in its roster.
 
-A User creates a Bot with a name and, when they choose, a picture; without a chosen picture it is drawn from the name. The Bot starts on its owner's Space Computer unless the owner names another Computer they own, and its Chat with the owner opens.
+A User creates a Bot with a name and, when they choose, a picture; without a chosen picture it is drawn from the name. The Bot starts on its owner's Default Computer unless the owner names another Computer they own, and its Chat with the owner opens.
 
-A Space with a default Model offers a joining User a Bot named Neha on their Space Computer, with its own Chat, unless the Space turned First Bot off; [Space settings](../space/product.md#settings) covers the switch.
+A Space with a default Model offers a joining User a Bot named Neha on their Default Computer, with its own Chat, unless the Space turned First Bot off; [Space settings](../space/product.md#settings) covers the switch.
 
 A User who receives no Bot can create one from the roster. First-run setup asks for a Provider; it never asks the User to name the first Bot.
 
@@ -24,7 +24,7 @@ The Space offers the same Bot when it first gains a default Model, and to a User
 
 A Space without a default Model has no New Bot in its roster: a Bot made there would follow that default. Its setup asks for a Provider first. A Bot with a Model of its own still runs.
 
-The owner gives the Bot its instructions in its details, and its rules in that Chat.
+The owner gives the Bot its instructions in its details, and its Guidelines in that Chat.
 
 A Bot works once its Model is connected and can call tools.
 
@@ -52,7 +52,7 @@ The Space offers these tools only for a Run that passes both conditions:
 | `space_list_computers` | Read | The owner's Computers and their online state |
 | `space_list_groups` | Read | Groups the owner MAY read, with members, roles, and Bot subscriptions |
 | `space_list_capabilities` | Read | Available Models, enabled Skills, and MCP servers |
-| `space_create_bot` | Write | Creates an owned Bot on the Space Computer, or on a Computer the owner names, with `manage_bots` off |
+| `space_create_bot` | Write | Creates an owned Bot on the Default Computer, or on a Computer the owner names, with `manage_bots` off |
 | `space_update_bot` | Write | Changes an owned Bot's name, Model, thinking level, or instructions |
 | `space_delete_bot` | Write | Deletes an owned Bot other than the Bot running the call |
 | `space_create_group` | Write | Creates a Group with initial Users and Bots |
@@ -66,7 +66,7 @@ The read tools need no Approval. They return metadata only: they never return an
 
 Every write uses the ordinary Approval gate on Hosted and Local Computers. The card names the Bot or Group and the intended change. Deny ends the Run and writes no management event.
 
-Deleting a Bot and changing its Model, thinking level, or instructions always require one Allow. The Space refuses a lasting answer for these actions. Other writes MAY offer Always allow, which covers later calls of that management tool; an Approval in a Group still cannot create a lasting rule.
+Deleting a Bot and changing its Model, thinking level, or instructions always require one Allow. The Space refuses a lasting answer for these actions. Other writes MAY offer Always allow, which covers later calls of that management tool; an Approval in a Group still cannot create a lasting Approval rule.
 
 No management tool changes `manage_bots`, sharing, file access, a Computer, enabled Skills, or MCP servers. The owner changes those settings directly. This boundary prevents a Bot from granting itself or a new Bot management authority.
 
@@ -82,7 +82,7 @@ The owner MAY choose another color and roll a new result on the details panel. O
 
 ## The Bot's details panel
 
-A Bot has a details panel that the Chat header opens. The panel has six tabs: Activity, Computer, Info, Rules & memory, Library, and Standing work. The panel shows the Bot's name, picture, Computer, Grant (shown as Access), Model, skills, MCP servers, rules, memory, current work, Standing Work, and Library, and [Client](../client/product.md#bots) owns how the panel shows them.
+A Bot has a details panel that the Chat header opens. The panel has six tabs: Activity, Computer, Info, Rules & memory, Library, and Automations. It shows the Bot's name, picture, Computer, Grant (shown as Access), Model, Skills, MCP servers, Approval rules, memory, current work, Automations, and Library; [Client](../client/product.md#bots) owns how it shows them.
 
 The owner edits the Bot's name, picture, Computer, Grant, and Model, and other Users read them. The owner views and changes the Memory entries there; another User adds, edits, and removes the entries that User MAY clear. [Client](../client/product.md#memory) owns the panel.
 
@@ -95,9 +95,9 @@ The owner also sets the Bot as their Primary Bot there; [Primary Bot](#primary-b
 | Computer | The Hosted or Local Computer it lives on | The owner, on the panel or with `neha bot move` |
 | Access | The Bot's Grant: the owner alone, every User of the Space, or named Users MAY use it | The owner |
 | Model | The Model it thinks with and its thinking level; the Space's default unless the owner chooses | The owner; an Admin sets the Space's default |
-| Memory | The entries it keeps, as `rule` and `note`, and the room each kind has left | The Bot writes its `note` entries; a User's words start a `rule`; a User MAY also save a `rule` or `note` from the panel or CLI, and the owner clears any entry |
+| Memory | The Guidelines (`rule`) and Notes (`note`) it keeps, and the room each kind has left | The Bot writes its Notes; a User's words start a Guideline; a User MAY also save a `rule` or `note` from the panel or CLI, and the owner clears any entry |
 
-The Computer tab shows what the Bot can reach on its Computer: the granted folders and full access. The Rules & memory tab shows the Ask and Allow rules and the Memory entries. [Computer](../computer/product.md#what-a-bot-can-do) owns the folders and full access, [asking before an action](#asking-before-an-action) owns the rules, and [memory](#memory) owns the entries.
+The Computer tab shows what the Bot can reach on its Computer: the granted folders and full access. The Rules & memory tab shows the Ask and Allow rules and the Memory entries. [Computer](../computer/product.md#what-a-bot-can-do) owns folders and full access, [asking before an action](#asking-before-an-action) owns Approval rules, and [memory](#memory) owns Memory entries.
 
 The owner chooses the Bot's Model and thinking level, and clears each back to the Space's default. A clear and a choice for the same field in one change are refused, so the result never depends on their order. [Model](../model/product.md) covers connecting Providers and choosing a Model.
 
@@ -131,14 +131,14 @@ The owner MAY set the Bot's instructions in its details. The instructions apply 
 
 ## Memory
 
-A Bot keeps what it learns as Memory entries of two kinds.
+A Bot keeps what it learns as Memory entries of two kinds: Guidelines and Notes.
 
 | Kind | What it is | What starts it |
 | --- | --- | --- |
-| `rule` | A lasting instruction | A User's words, never the Bot on its own |
-| `note` | What the Bot noticed, kept as data | The Bot acting for a User, with its memory tool or a client save |
+| Guideline (`rule`) | A lasting instruction | A User's words, never the Bot on its own |
+| Note (`note`) | What the Bot noticed, kept as data | The Bot acting for a User, with its memory tool or a client save |
 
-The conversation decides the scope: the owner's own Chat keeps an owner entry, a Chat entry belongs to that Chat's User, and a Group entry belongs to the Group.
+The Chat or Group decides the scope: the owner's own Chat keeps an owner entry, a Chat entry belongs to that Chat's User, and a Group entry belongs to the Group.
 
 | Scope | Applies in | Who reads it | Who clears it |
 | --- | --- | --- | --- |
@@ -146,23 +146,23 @@ The conversation decides the scope: the owner's own Chat keeps an owner entry, a
 | User | One other User's Chat | That User | That User, and the owner |
 | Group | The Group where it was learned | Every User with Group `Read` | Its author, and the owner |
 
-When a User asks a Bot to remember something, it keeps the entry at the scope of that conversation. A User can ask what the Bot remembers. The Bot answers from the entries that apply to that request, and it deletes an entry when the User who can clear it asks.
+When a User asks a Bot to remember something, it keeps the entry at the scope of that Chat or Group. A User can ask what the Bot remembers. The Bot answers from the entries that apply to that request, and it deletes an entry when the User who can clear it asks.
 
-The owner can audit every entry's scope, author, and source without reading a User entry's content. A User sees and clears the entries that are theirs, including the `note` entries the Bot wrote while acting for that User.
+The owner can audit every entry's scope, author, and source without reading a User entry's content. A User sees and clears the entries that are theirs, including the Notes (`note`) the Bot wrote while acting for that User.
 
-The Bot merges or removes its own `note` entries. In a Group, that includes a note another member's turn wrote when the acting User MAY post.
+The Bot merges or removes its own Notes (`note`). In a Group, that includes a Note another member's turn wrote when the Acting User MAY post.
 
-Each `(Bot, scope, scope_id)` holds at most 4 KiB of `rule` text and 16 KiB of `note` text, counted in UTF-8 bytes, because one request injects one scope.
+Each `(Bot, scope, scope_id)` holds at most 4 KiB of Guideline (`rule`) text and 16 KiB of Note (`note`) text, counted in UTF-8 bytes, because one request injects one scope.
 
 A write that passes a limit changes nothing, and the Bot says that its memory is full. A write that makes room clears or changes entries in the same request, and the request changes everything or nothing.
 
-A memory write needs no approval, and no Ask or Allow rule covers it.
+A memory write needs no Approval, and no Ask or Allow rule covers it.
 
-A template copy carries the Bot's instructions and `owner` rules that still apply, and no `note`, `user`, or `group` entry.
+A template copy carries the Bot's instructions and `owner` Guidelines that still apply, and no `note`, `user`, or `group` entry.
 
 Memory has no on or off switch.
 
-As a conversation grows past what the Model can hold, the Bot summarizes its older parts. Lasting Memory rules live in memory and stay.
+As a Chat or Group grows past what the Model can hold, the Bot summarizes its older parts. Guidelines live in memory and stay.
 
 ## Skills
 
@@ -182,7 +182,7 @@ A Bot on a worker-backed Hosted Computer has a screen of its own. It looks at th
 
 It types text, including text its keyboard map cannot produce, and presses one key or a chord. A screenshot is an action result the record keeps like any other.
 
-The Bot asks before its first screen action of each run. That answer permits every later screen action of the run, and an Always allow covers every screen tool for that Bot. A denial or a removed rule makes the next run ask again.
+The Bot asks before its first screen action of each run. That answer permits every later screen action of the run, and an Always allow covers every screen tool for that Bot. A denial or a removed Approval rule makes the next run ask again.
 
 A Bot can ask its Acting User to take control with `request_takeover`, naming the User's task in one sentence. The run waits for them: Take control gives the User the keyboard and mouse until I'm done, and Not now continues the run without them.
 
@@ -248,7 +248,7 @@ In a Group, a new Message in the same Thread steers the Bot's working Request fo
 
 A Message that answers an open Question follows [Questions](#questions) instead.
 
-A run that waits for a User's screen control or takeover answer is waiting, and the Chat says why. It resumes from the record when the screen is given back or the User cannot take over. An accepted Takeover request stays on its Card until the User holds the screen, and Not now withdraws it.
+A run that waits for a User's screen control or Control request answer is waiting, and the Chat says why. It resumes from the record when the screen is given back or the User declines. An accepted Control request stays on its Card until the User holds the screen, and Not now withdraws it.
 
 When work fails, the Bot says so as a Message, and the work is done.
 
@@ -264,7 +264,7 @@ A Subagent works in an isolated context: it reads no Chat history and only the d
 
 The parent Bot MAY continue a Subagent with `subagent_send`. The follow-up joins the Subagent's next turn; a working Subagent finishes its current Run first. The Subagent reads its earlier answers, so a follow-up continues the same work without handing it the Chat.
 
-It MAY read a File the Conversation holds. It cannot post a Message, File, or Page, hand work to another Bot, ask the User, take over the screen, write Memory or Standing Work, manage Bots, or use the screen tools. It writes deliverables to the shared Workspace and names their paths in its answer.
+It MAY read a File the Chat or Group holds. It cannot post a Message, File, or Page, hand work to another Bot, ask the User, request Screen control, write Memory or Automations, manage Bots, or use the screen tools. It writes deliverables to the shared Workspace and names their paths in its answer.
 
 A Subagent's answer is returned to the parent Bot, never posted to the Chat. A finished Subagent wakes the parent once.
 
@@ -272,7 +272,7 @@ When several finish before the parent's next turn, the parent reads them togethe
 
 A Bot MAY run up to 4 Subagents at once. A spawn over the limit waits in the queue. A Subagent MUST NOT spawn another.
 
-A Subagent Run has a 30-minute wall-clock limit and a 100-Action limit, whichever is stricter than the Space's global Run limits. A Conversation MAY wake its parent automatically up to 8 times between two User Messages; after that, a finished Subagent waits for the User's next Message.
+A Subagent Run has a 30-minute wall-clock limit and a 100-Action limit, whichever is stricter than the Space's global Run limits. A Chat or Group MAY wake its parent automatically up to 8 times between two User Messages; after that, a finished Subagent waits for the User's next Message.
 
 Stop on the Chat stops the main Run only. The parent Bot MAY stop one Subagent; the Subagent's Run ends and the Chat stays responsive.
 
@@ -292,7 +292,7 @@ A Bot does what it was asked without asking. It asks before an action that goes 
 
 It also asks before the first action it runs on a Local Computer, once for each Bot, Acting User, and Local Computer, and before an action a lasting Ask rule names.
 
-It also asks before a screen action of a Bot on a Hosted Computer, unless this run's consent or a lasting screen rule covers it. An Allow covers every later screen action of that run, and an Always allow covers every screen tool for that Bot.
+It also asks before a screen action of a Bot on a Hosted Computer, unless this run's consent or a lasting screen Allow rule covers it. An Allow covers every later screen action of that run, and an Always allow covers every screen tool for that Bot.
 
 It also asks before the first call of a tool an MCP server gives the Bot and the Acting User, and before the first run of a skill's script for them. An Always allow there covers that tool or that script.
 
@@ -304,15 +304,15 @@ On a Computer, an Always allow covers the same tool and either a shell command t
 
 On a server's tool, an Always allow covers every call of that tool; on a skill's script, that script alone.
 
-A file at the Workspace root makes the covered directory the Workspace root, so relative paths in the Workspace are covered and absolute ones are not. The first use of a Local Computer offers no Always allow, and no lasting rule covers it.
+A file at the Workspace root makes the covered directory the Workspace root, so relative paths in the Workspace are covered and absolute ones are not. The first use of a Local Computer offers no Always allow, and no Approval rule covers it.
 
 An Always allow that would grant a folder is refused when the Bot's Computer serves no grants, and the approval still waits for an answer.
 
-An Ask rule makes the Bot ask before a kind of action, and an Allow rule lets it proceed without asking. Which rule wins, which forms a rule cannot judge, and what an Always allow writes follow [design](design.md#approvals).
+An Ask rule makes the Bot ask before a kind of action, and an Allow rule lets it proceed without asking. Which Approval rule wins, which forms an Approval rule cannot judge, and what an Always allow writes follow [design](design.md#approvals).
 
-An Ask or Allow rule covers an action or a call the Space answers, never a memory write. A lasting rule a User adds about an action the Bot's Computer runs belongs to a Bot on a Local Computer; a Hosted Computer holds only the Allow rules its screen consent writes.
+An Ask or Allow rule covers an action or a call the Space answers, never a memory write. An Approval rule a User adds about an action the Bot's Computer runs belongs to a Bot on a Local Computer; a Hosted Computer holds only the Allow rules its screen consent writes.
 
-A rule for a call the Space answers itself — a skill's script or an MCP server's tool — belongs to a Bot on either Computer, because that call asks on both.
+An Approval rule for a call the Space answers itself — a skill's script or an MCP server's tool — belongs to a Bot on either Computer, because that call asks on both.
 
 A Run whose request waits for an answer keeps no place in the queue, so runs already queued behind it go on. A Message sent to the Chat queues a new Run without stopping the waiting Run, unless it answers an open Question.
 
@@ -322,7 +322,7 @@ A request from a run a User's Message started has no time limit. By default, a r
 
 The Bot does not run an expired action. It receives `expired` as that tool call's result, and the run continues. The Bot says that the action expired.
 
-A request also ends when the User leaves the conversation, the Computer is revoked, or the run is cancelled.
+A request also ends when the User leaves the Chat or Group, the Computer is revoked, or the run is cancelled.
 
 ## Questions
 
@@ -334,7 +334,7 @@ A Bot MAY ask a Question within a Run. The Bot writes one Message with a `questi
 | Options | Optional; two through six choices |
 | Supporting text | Optional |
 
-In a Chat, only the Acting User MAY answer. In a Group, any User with `Post` or `Manage` MAY answer. An answer becomes one User Message in that conversation.
+In a Chat, only the Acting User MAY answer. In a Group, any User with `Post` or `Manage` MAY answer. An answer becomes one User Message in that Chat or Group.
 
 | Answer | What the Message carries |
 | --- | --- |
@@ -373,7 +373,7 @@ stateDiagram-v2
 
 ## Actions that always ask
 
-These actions always need an Allow, and a lasting rule never covers them:
+These actions always need an Allow, and an Approval rule never covers them:
 
 - Changing the Bot's Ask or Allow rules, its access, meaning who MAY use it or which folders it MAY write, its Model, or its Computer.
 - Accepting a Bot connection from another owner.
@@ -402,9 +402,9 @@ Its Messages in Groups stay, showing the Bot's name as deleted. Files the Bot le
 
 Deletion stops the Bot's queued, running, and waiting Runs and ends their Approval requests. Pages authored by the Bot for its owner are deleted and their shares revoked; Pages another User owns through the shared Bot are archived read-only and keep their access. Files in its private Chats become invisible; Files in Groups stay with the Group.
 
-## Standing Work
+## Automations
 
-A Standing Work is work a User gives a Bot once, to run when a Schedule comes due or a Watcher's command output or exit code changes. The Bot creates it with its tools when the User asks in a Chat or Group.
+An Automation is work a User gives a Bot once, to run when a Schedule comes due or a Watcher's command output or exit code changes. The Bot creates it with its tools when the User asks in a Chat or Group.
 
 ### Triggers
 
@@ -412,6 +412,8 @@ A Standing Work is work a User gives a Bot once, to run when a Schedule comes du
 | --- | --- | --- |
 | Schedule | One time or a repeat: daily, weekly, monthly, or a custom interval. It saves the time zone at creation. | Starts one Unattended Run unless the Firing is skipped. |
 | Watcher | One command and an interval. | Runs the command on the Bot's Computer and compares its standard output and exit code with the Watcher fingerprint. |
+
+A Watcher fingerprint is the standard output and exit code of a Watcher's command at one check, compared with the previous check.
 
 Every repeating interval, including a Schedule's custom interval and a Watcher's interval, is at least 5 minutes. The default Watcher interval is 15 minutes. A shorter interval is refused with the minimum in the reason.
 
@@ -421,19 +423,19 @@ When the fingerprint changes, the Firing starts one normal Unattended Run unless
 
 ### Creation and management
 
-A User MAY create Standing Work for a Bot they can use. In a Group, the User MUST be able to address that Bot.
+A User MAY create an Automation for a Bot they can use. In a Group, the User MUST be able to address that Bot.
 
-The Standing work tab in the Bot's details panel lists each Standing Work the reader can read. Each row shows its name, `When to run`, next run time, state, and recent 20 Firings.
+The Automations tab in the Bot's details panel lists each Automation the reader can read. Each row shows its name, `When to run`, next run time, state, and recent 20 Firings.
 
-Only the creator and the Bot's owner MAY change, pause, resume, run, or delete a Standing Work.
+Only the creator and the Bot's owner MAY change, pause, resume, run, or delete an Automation.
 
-A User who can read the source Conversation reads the list, each name, `When to run`, next run time, state, and each Firing's time and outcome. A Firing's Run status, its error, and its output reach only the creator and the Bot's owner.
+A User who can read the source Chat or Group reads the list, each name, `When to run`, next run time, state, and each Firing's time and outcome. A Firing's Run status, its error, and its output reach only the creator and the Bot's owner.
 
 For those Users, the panel directly offers Pause or Resume, Run now, and Delete. Edit opens the User's Chat with that Bot, where the User asks the Bot to make the change; no interface provides a manual create or edit form.
 
 ### Firings
 
-A Firing is one due occurrence of a Standing Work, identified by `(Standing Work, original due time)`.
+A Firing is one due occurrence of an Automation, identified by `(Automation, original due time)`.
 
 `Run now` records a Firing with the request time as its original due time. The same no-overlap, concurrency, and hourly limits apply.
 
@@ -442,38 +444,38 @@ For a Watcher, `Run now` performs one check. No change records `checked`; a chan
 | Outcome | What the Record holds |
 | --- | --- |
 | `started` | One Unattended Run and its Run id; a Watcher change says that the check found the change |
-| `skipped` | No Run, and one reason: the previous Run is active, the Standing Work is paused, the miss exceeds 24 hours, the creator's Account is disabled, the creator can no longer use the Bot, or the Space concurrency or hourly Firing limit is reached |
+| `skipped` | No Run, and one reason: the previous Run is active, the Automation is paused, the miss exceeds 24 hours, the creator's Account is disabled, the creator can no longer use the Bot, or the Space concurrency or hourly Firing limit is reached |
 | `checked` | A Watcher baseline or matching fingerprint, with no Bot work, Message, Working or unread state, Notification, Model use, or failure |
 
 A `started` Firing keeps its Run's later result, including `failed`, in the history.
 
-Every started Firing runs as the creator in the source Conversation. The result returns to that Conversation, and [Notification](../messaging/notification/product.md#what-starts-a-notification) sends it to the creator.
+Every started Firing runs as the creator in the source Chat or Group. The result returns to that Chat or Group, and [Notification](../messaging/notification/product.md#what-starts-a-notification) sends it to the creator.
 
 ### Protection
 
 Numeric limits use the defaults below unless the Space's configuration changes them.
 
-An active Standing Work is neither `done` nor deleted.
+An active Automation is neither `done` nor deleted.
 
 | Protection | Default | Behavior |
 | --- | --- | --- |
-| No overlap | Always | A later Firing is `skipped` while the Standing Work's earlier Run is active, and the skip stays in history |
-| Failure pause | 5 consecutive failed Runs | The Standing Work pauses, and the source Conversation states why |
-| Active Standing Work per Bot | 50 | A create that would exceed the limit changes nothing |
+| No overlap | Always | A later Firing is `skipped` while the Automation's earlier Run is active, and the skip stays in history |
+| Failure pause | 5 consecutive failed Runs | The Automation pauses, and the source Chat or Group states why |
+| Active Automations per Bot | 50 | A create that would exceed the limit changes nothing |
 
-A Standing Work Run uses the same wall-clock and Action limits as every other Run. Its defaults are tighter: 1 hour and 200 Actions, and the Space's `[limits]` configuration can change them.
+An Automation Run uses the same wall-clock and Action limits as every other Run. Its defaults are tighter: 1 hour and 200 Actions, and the Space's `[limits]` configuration can change them.
 
 The Space-wide concurrency, frequency, per-Run bounds, and Admin-wide pause in [Runaway controls](../space/product.md#runaway-controls) also apply.
 
-### Missed and one-time Standing Work
+### Missed and one-time Automations
 
-When the Space was off or the Computer was offline, each Standing Work runs only its latest missed Firing. The Bot receives both the original due time and the current time.
+When the Space was off or the Computer was offline, each Automation runs only its latest missed Firing. The Bot receives both the original due time and the current time.
 
 The default catch-up window is 24 hours. An older miss is `skipped`, counts as no failure, and stays in history.
 
-A one-time Standing Work becomes `done` after its Run ends and stays until deletion.
+A one-time Automation becomes `done` after its Run ends and stays until deletion.
 
-A Standing Work Run is an [Unattended Run](../../CONTEXT.md). Its [Approval](#asking-before-an-action), [Question](#questions), and [Credential request](#credentials) follow the [unattended request expiry](#asking-before-an-action), which defaults to 30 minutes.
+An Automation Run is an [Unattended Run](../../CONTEXT.md). Its [Approval](#asking-before-an-action), [Question](#questions), and [Credential request](#credentials) follow the [unattended request expiry](#asking-before-an-action), which defaults to 30 minutes.
 
 ## Templates
 
@@ -482,9 +484,9 @@ The owner shares a Bot as a template: a link that admits any User of the Space t
 | A copy carries | A copy leaves behind |
 | --- | --- |
 | Name and picture | Its `note`, `user`, and `group` entries |
-| The Bot's instructions and `owner` rules that still apply | Its Chats |
+| The Bot's instructions and `owner` Guidelines that still apply | Its Chats |
 | The skills the Bot itself wrote | Its Computer and credentials |
-| | Its Standing Work |
+| | Its Automations |
 
 ## Gaps
 
@@ -499,7 +501,7 @@ The owner shares a Bot as a template: a link that admits any User of the Space t
 - A saved entry is used without asking each time; an entry that asks before each use is not available.
 - A Bot cannot generate a password, import one from a password manager, or keep an entry for one run only.
 - A Watcher that asks the Bot's Model to judge command output is not available.
-- Standing Work has no event triggers from webhooks, email, or Slack.
-- Standing Work accepts no cron or RRULE expression.
-- Standing Work has no visual workflow editor.
+- Automations have no event triggers from webhooks, email, or Slack.
+- Automations accept no cron or RRULE expression.
+- Automations have no visual workflow editor.
 - A Bot's picture cannot be an uploaded or a generated image.

@@ -24,7 +24,7 @@ Teammates work together. They take work in parallel, hand it off, and share what
 - **Several users, one product.** Neha serves one user or many with the same model; using it alone simplifies what is shown, and the model is the same either way.
 - **You own it.** The complete product runs on infrastructure the user running it controls, and every provider is that user's choice.
 - **It lives where you choose.** A teammate's actions run on a Hosted Computer or on a Local Computer a User controls; on the Local one, its state is the machine's own. The machine's owner gives permission.
-- **Bots grow with their tools.** A Package adds MCP tools and Skills to a Bot; Neha's built-in parts stay fixed.
+- **Bots grow with their tools.** A Plugin adds MCP tools and Skills to a Bot; Neha's built-in parts stay fixed.
 - **The CLI does everything the GUI does.** Neha is agent-native: whatever a user can do in the GUI, a user or an agent can do from the CLI.
 - **Anyone can use it.** The default experience stands on its own; plugins, configuration, and protocols stay out of sight until wanted.
 - **Work surfaces.** Whatever a teammate produces appears in the Chat or Group where the work was given, as a property of the conversation itself.

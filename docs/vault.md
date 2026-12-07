@@ -1,6 +1,6 @@
 # Vault
 
-A Bot can ask you for a credential in a Chat, such as an API key. The value goes to the Space's Vault and never enters the conversation, the record, or the Bot's context. This guide shows how a Bot asks, how you answer, how to change an entry or replace its value, and how to see, repair, or remove your Vault entries. It follows [Quick start](quickstart.md), so the Space, a Bot, and a Chat already exist.
+A Bot can ask you for a credential in a Chat, such as an API key. The value goes to the Space's Vault and never enters the Chat or Group, the Record, or the Bot's context. This guide shows how a Bot asks, how you answer, how to change an entry or replace its value, and how to see, repair, or remove your Vault entries. It follows [Quick start](quickstart.md), so the Space, a Bot, and a Chat already exist.
 
 ## What the Vault is
 
@@ -20,7 +20,7 @@ You do not save the credential in Settings first. Ask the Bot to do the work tha
 
 The Card shows the label the Bot gives the entry, what the Bot needs it for, and the entry's name. Type the value into the field; it hides what you type. Choose Save to store the value in the Vault, and the Bot continues from where it stopped. Choose Not now to decline, and the run ends; the Bot says that it stopped.
 
-The value is in the entry, not in the conversation. The Chat, the record, and every client show the request and never its value. Do not paste a credential into the Chat: the Bot reads that text and keeps it.
+The value is in the entry, not in the Chat or Group. The Chat, the record, and every client show the request and never its value. Do not paste a credential into the Chat: the Bot reads that text and keeps it.
 
 ## Where the Bot uses a secret
 

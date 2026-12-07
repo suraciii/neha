@@ -2,7 +2,7 @@
 
 An MCP server gives a Bot tools that the Space calls for it. The Space speaks
 the Streamable HTTP transport of the Model Context Protocol, and launches a
-package's `stdio` server on its own machine. A server reached over the network
+Plugin's `stdio` server on its own machine. A server reached over the network
 runs elsewhere; the Space sends the request, records the answer as the action's
 result, and keeps the credential in its own Vault.
 
@@ -26,10 +26,10 @@ the signed-in User alone: a Bot owner may add one for themselves, or connect an
 existing Space server with their own credential.
 
 `mcp add` with an address connects an HTTP server. With no address it attaches
-the Space's credential to an existing package's `stdio` server of that name,
+the Space's credential to an existing Plugin's `stdio` server of that name,
 which only an Admin may do; the command asks for the token when
 `NEHA_MCP_TOKEN` is unset, because a stdio server has no address to sign in to.
-An Admin adds a Space-wide credential to an HTTP server a package brought by
+An Admin adds a Space-wide credential to an HTTP server a Plugin brought by
 naming that server again with `--scope space` (the default) and its address.
 The credential comes from `NEHA_MCP_TOKEN`, a sign-in the command opens in the
 browser, or — for a stdio attach — the terminal prompt; it never comes from the
@@ -45,11 +45,11 @@ connected. A stdio server is connected when the Space could launch it, whether
 or not its process is running.
 `neha mcp remove <server>` disconnects one.
 
-## Package servers
+## Plugin servers
 
-A package may bring a `stdio` server: a program the Space runs on its own
+A Plugin may bring a `stdio` server: a program the Space runs on its own
 machine. The Space starts it in a bubblewrap sandbox: the system directories
-and the package are mounted read-only, the package's data directory is
+and the Plugin are mounted read-only, the Plugin's data directory is
 writable, the network is shared, and no directory of the Space's home is
 mounted. `PLUGIN_ROOT` and `PLUGIN_DATA` are set, and a `${PLUGIN_ROOT}` or
 `${PLUGIN_DATA}` placeholder in the server's arguments, environment, or working
@@ -59,8 +59,8 @@ The Space launches the server when it discovers the server's tools and when it
 calls one of them, and stops it after: it is not a daemon between calls. A
 credential attached to it — by an Admin with `neha mcp add <name>` for the
 Space, or in the Plugins view for a User — reaches the process as
-`NEHA_MCP_TOKEN`; the package's own environment is data and never holds one. A
-command the package writes as `./path` names a file the package carries, and
+`NEHA_MCP_TOKEN`; the Plugin's own environment is data and never holds one. A
+command the Plugin writes as `./path` names a file the Plugin carries, and
 the install publishes that file executable so the launch can start it.
 
 The sandbox is bubblewrap's, so a Linux machine without a working one cannot run
@@ -70,7 +70,7 @@ administrator sets `NEHA_ALLOW_UNSANDBOXED_MCP=1`, and every other platform has
 no sandbox for one; on such a machine the install skips the server with a
 report instead of registering one that can never run, and a server row that
 outlives its sandbox is listed as not connected. [Plugins](plugins.md) covers
-how a package brings one.
+how a Plugin brings one.
 
 ## Give the tools to a Bot
 
@@ -87,8 +87,8 @@ offers is not offered to the run.
 ## In the browser client
 
 The Plugins view lists the MCP servers the Space and you hold, the installed
-packages, and the Bots that use each server. Every signed-in User can browse
-packages and read their details.
+Plugins, and the Bots that use each server. Every signed-in User can browse
+Plugins and read their details.
 
 A server row shows its connection state, who connected it, and where it comes
 from: an HTTP server's address, or a stdio server's command line and working
@@ -107,21 +107,21 @@ failed. The row offers Retry when the reason is `unreachable` or `failed`.
 
 An Admin adds an HTTP server for the Space. A User adds one for themselves or
 connects a Space server with their own credential from Manual add, Added, or the
-package details.
+Plugin details.
 
 The token goes to the Space in that one command: the page clears the field,
 never shows the token again, and says whether the Space can reach the server. A
 stdio server has no address to sign in to; a token attached to it reaches the
 process as `NEHA_MCP_TOKEN`.
 
-Each server row carries a switch for each Bot the reader owns. Package details
+Each server row carries a switch for each Bot the reader owns. Plugin details
 use the same personal credential and Bot controls.
 
-The Tools section of package details lists each connected server's tools by name
+The Tools section of Plugin details lists each connected server's tools by name
 and description. Before connection, it asks the User to connect the server to
 view its tools. The list is read-only.
 
-Only an Admin installs, updates, removes, enables, or disables a package. A Bot
+Only an Admin installs, updates, removes, enables, or disables a Plugin. A Bot
 uses a server only when its owner enables it.
 
 ## Approvals
@@ -135,14 +135,14 @@ tool. An Always allow writes a lasting Allow rule for that server's tool alone.
 target/debug/neha rule add --bot <bot-id> --effect ask --tool search --server docs
 ```
 
-A server's tool rule names the server and the tool's original name, and carries
-no prefix. [Approvals](approvals.md#lasting-rules) covers the rest of the rule
+An Approval rule for a server's tool names the server and the tool's original name, and carries
+no prefix. [Approvals](approvals.md#lasting-approval-rules) covers the rest of the Approval rule
 commands.
 
 ## What reaches the record
 
 An action records the server's id and the tool's original name, never the name
-the Model sees, so a rule, a card, and an action name one tool the same way.
+the Model sees, so an Approval rule, a Card, and an Action name one tool the same way.
 Text enters the answer as text, an image as a File in the Chat, and anything
 else as JSON text. A server that fails to answer leaves its tools out of the
 run and the other servers and Skills usable. A public HTTP server can be called

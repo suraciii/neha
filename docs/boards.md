@@ -6,7 +6,7 @@ This guide follows [Chat in a Group](groups.md). The product contracts are [Boar
 
 ## Open a Board
 
-The roster offers **Boards** and **All Tasks** below the Conversations.
+The roster offers **Boards** and **All Tasks** below the Chats and Groups.
 
 - **Boards** lists Boards you own and Boards attached to Groups you can read. Board owners manage a Board's name, claimant Bots, and tag filters; Group managers attach or detach the Board used by their Group and read the Tasks they can access.
 - **All Tasks** lists every Task you can read across Boards, grouped by state.

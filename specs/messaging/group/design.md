@@ -37,7 +37,7 @@ Group commands check Group Grants. Chat commands keep Bot Access checks, and rev
 
 `neha.group.member_added` and `neha.group.member_removed` remain readable historical Events. Replay translates them into Post Grant changes; new writes use Grant Events.
 
-A replayed Bot member starts with the `mentions` subscription; the legacy global `response_mode` never becomes a Thread subscription.
+A replayed Bot member starts with the `mentions` Group subscription; the legacy global `response_mode` never becomes a Group subscription.
 
 ## Events
 
@@ -116,7 +116,7 @@ A newly authorized reader reads full history through `conversation_read`. A read
 
 The record keeps the complete Approval. Every Group reader receives the same Approval projection, and no projection carries a Vault value.
 
-`approval_list`, live frames, and catch-up use the same projection. Group `Allow` is once-only and writes no lasting rule or first-use consent.
+`approval_list`, live frames, and catch-up use the same projection. Group `Allow` is once-only and writes no lasting Approval rule or first-use consent.
 
 Any User with effective `Post` or `Manage` MAY answer. A Read-only User is refused.
 

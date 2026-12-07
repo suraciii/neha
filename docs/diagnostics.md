@@ -9,7 +9,7 @@ Files a Bot handles.
 
 `neha serve`, `neha computer run`, and the one-shot commands write one JSON
 object per line to stderr. stdout keeps the command's result and the startup
-lines the desktop and the tests read, so a diagnostic never appears there.
+lines the desktop app and the tests read, so a diagnostic never appears there.
 
 A Space usually runs under systemd or Docker, and that manager collects stderr:
 
@@ -195,7 +195,7 @@ directory and rotates it at 5 MB to `neha-desktop.old.log`:
 - Linux: `~/.config/Neha/logs`
 
 The shell logs its own events and the Space's stderr; it does not copy startup
-stdout, and it logs an invitation's origin without its secret. On a failed start it shows the
+stdout, and it logs a Space invitation's origin without its secret. On a failed start it shows the
 error, the log tail, and the log path; **Neha → Open Logs Folder** opens the
 directory. The file stays on this machine and is never uploaded; it can contain
 local paths, so review it before sharing. `neha diagnostics` is the shareable

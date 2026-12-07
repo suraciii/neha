@@ -23,7 +23,7 @@ process and are not a tenant security boundary.
 
 Hosted Spaces allow only remote HTTP MCP servers. A tenant cannot start a local
 subprocess MCP server on the Neha host. In multi-Space mode, Provider, MCP, and
-package-index addresses resolve to public addresses only; loopback, private
+Plugin-index addresses resolve to public addresses only; loopback, private
 ranges, cloud metadata, environment proxies, and redirects are refused. A
 single-Space deployment keeps its existing network behavior.
 
@@ -67,7 +67,7 @@ The first start prints the path of a one-time operator token:
 Operator setup: open https://neha.example.com/setup and use the one-time token in /srv/neha/host/operator-token
 ```
 
-Open the root domain, paste the token, and choose the deployment Owner's email,
+Open the root domain, paste the token, and choose the first Operator's email,
 display name, and password. The token admits one Account once and expires after
 a day. The file is created with mode `0600` and is removed when the Account is
 made.
@@ -258,7 +258,7 @@ same page and accepts the invitation to raise its quota; if its quota already
 meets the invitation, the invitation is not used and remains valid.
 
 The page stores only a hash of the token, and the link is shown once. An
-Operator quota invitation does not make its holder an Operator.
+Account invitation does not make its holder an Operator.
 
 ## Space invitations
 
@@ -284,8 +284,8 @@ The invited person opens the link. A new person may create an Account right
 there: when email delivery is configured, the page sends a code to the address,
 and the Account starts with no Space quota. An existing Account signs in
 instead and chooses **Join Space**. A new Account joins as soon as registration
-completes. The deployment creates the Membership, consumes the invitation,
-creates the Space's delegated Member, and hands the browser to the Space. If the Space already has a Member with that display name, the
+completes. The deployment creates the Membership, consumes the Space invitation,
+creates the Member in the Space, and hands the browser to the Space. If the Space already has a Member with that display name, the
 person chooses another name for this Space; the deployment Account keeps its
 own name. A person who already belongs to the Space joins without using
 the invitation. The link does not grant a Space quota.
@@ -350,9 +350,9 @@ A non-Owner Member may leave a joined Space from Your Spaces or with
 immediately. The root Account, its quota, and the Account's other Spaces and
 Sessions stay unchanged. The Space disappears from Your Spaces even when
 cleanup is still pending. The Owner cannot leave. Returning requires a new
-invitation.
+Space invitation.
 
-Space-side cleanup deletes the Member's Bots, Standing Work, Vault entries,
+Space-side cleanup deletes the Member's Bots, Automations, Vault entries,
 personal MCP server and credential slots, and Computers. Shared Pages move to
 the Space Owner as read-only while keeping their People, Space, or Group
 audience; private Pages are deleted. Pages another Member owns through a shared
@@ -379,7 +379,7 @@ or run `neha space member remove <address> <email>`. Removal ends that
 person's access and sessions in this Space at once and cleans up their
 personal Space resources the same way leaving does. It does not affect their
 Account or their other Spaces. The Owner cannot be removed. A removed Member
-needs a new invitation to return.
+needs a new Space invitation to return.
 
 If cleanup cannot finish immediately, the deployment answers
 `cleanup_pending`: the Member is already removed, access is gone, and cleanup
@@ -417,17 +417,17 @@ An Operator opens `/admin` for three metadata views: Invitations, Accounts, and
 Spaces. The views never show a Space's Record, Files, Vault, Bots, or Provider
 keys.
 
-An Operator may freeze an Account that is not an Operator. Freezing ends its
+An Operator may disable an Account that is not an Operator. Disabling ends its
 root Sessions immediately, cancels its queued and running Runs in every open
-Space, and refuses its next sign-in; its Memberships and data stay. Standing
-Work the frozen Account created is skipped with reason `account_disabled` while
-it stays frozen. Resuming allows sign-in again and future schedules run
+Space, and refuses its next sign-in; its Memberships and data stay. Automations
+the disabled Account created are skipped with reason `account_disabled` while
+it stays disabled. Resuming allows sign-in again and future Schedules run
 normally. A trigger missed while a Space stayed open is skipped; if the Space
-was not open during the freeze, its first open after Resume may run the most
+was not open while disabled, its first open after Resume may run the most
 recent due occurrence once.
 
-An Operator may freeze a Space. It stops answering and cannot be entered; its
-data, address, and Owner's Space quota stay. Resuming serves it again. The same
+An Operator may disable a Space. It stops answering and cannot be entered; its
+data, address, and Space Owner's Space quota stay. Resuming serves it again. The same
 page lists Account invitations and creates or revokes one.
 
 The commands are also available as `neha operator accounts`,
@@ -437,11 +437,11 @@ The commands are also available as `neha operator accounts`,
 
 ## What is not here yet
 
-- A frozen Space stays in Your Spaces marked paused and cannot be opened. It
-  still counts against its Owner's Space quota.
+- A disabled Space stays in Your Spaces and cannot be opened. It
+  still counts against its Space Owner's Space quota.
 - An Account made without email verification cannot use password reset until
   it verifies from a signed-in root session.
-- Freezing a Space guarantees it stops serving. Stopping its Workers is
+- Disabling a Space guarantees it stops serving. Stopping its Workers is
   best-effort; an unreachable Supervisor may leave a container until the next
   cleanup.
 - Self-service restore during the seven-day retention is not here yet; an

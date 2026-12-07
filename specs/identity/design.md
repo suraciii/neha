@@ -16,7 +16,7 @@ Owned by identity. Every Deployment's Control Plane owns Accounts, Host Sessions
 4. A device on another machine validates the Space's certificate against the system trust store before it connects; without a public certificate it checks a key it received from a signed-in User.
 5. The Control Plane stores only a hash of a token, never its plaintext.
 6. A browser keeps its Host Session token only in an HttpOnly cookie. Any other client sends the token in the Authorization header.
-7. An invitation admits one Account, and the Control Plane stores only a hash of its secret.
+7. An Account invitation or Space invitation admits one Account, and the Control Plane stores only a hash of its secret.
 
 ## Passkey
 
@@ -143,21 +143,21 @@ The Record enforces one Space Owner on replay. A role change and transfer serial
 
 ## Invitations
 
-Every invitation lives in the Control Plane. A Space exposes its Members and Invitations operations under `/api/space/*` and delegates them to the Control Plane, scoped to that Space.
+Every Account invitation and Space invitation lives in the Control Plane. A Space exposes its Members and Invitations operations under `/api/space/*` and delegates them to the Control Plane, scoped to that Space.
 
-A Space invitation admits one Account as a Member. Any number of invitations MAY wait at once, each admits once, and the Control Plane returns its secret only in the live answer that creates it.
+A Space invitation admits one Account as a Member. Any number of Space invitations MAY wait at once, each admits once, and the Control Plane returns its secret only in the live answer that creates it.
 
-The stored answer names the invitation and label and omits the secret. A retry after a crash recovers the invitation but not its link.
+The stored answer names the Space invitation and label and omits the secret. A retry after a crash recovers the Space invitation but not its link.
 
-A create or revoke records its redacted answer in the same Control Plane transaction as the invitation change. A repeated create makes nothing new, and a new identifier adds an invitation while leaving every pending one in place.
+A create or revoke records its redacted answer in the same Control Plane transaction as the Space invitation change. A repeated create makes nothing new, and a new identifier adds a Space invitation while leaving every pending one in place.
 
-Each invitation expires seven days after creation, and a used or revoked invitation admits no one. An Admin revokes a pending one alone; the others stay.
+Each Space invitation expires seven days after creation, and a used or revoked Space invitation admits no one. An Admin revokes a pending one alone; the others stay.
 
-Every create and revoke also appends `neha.invitation.changed` to the Space Record, so an Admin's open clients read pending invitations again. The Event names no invitation and carries no secret.
+Every create and revoke also appends `neha.invitation.changed` to the Space Record, so an Admin's open clients read pending Space invitations again. The Event names no Space invitation and carries no secret.
 
-The Control Plane commits the invitation first and the Space appends its change Event after. A lost append changes no invitation, and the next successful change or start converges the view.
+The Control Plane commits the Space invitation first and the Space appends its change Event after. A lost append changes no Space invitation, and the next successful change or start converges the view.
 
-A join claims the Control Plane invitation, creates or finds the Account, and creates its Membership in one Control Plane transaction. The Space then records the join. A start reconciles the two: it completes a claimed invitation whose Record entry is missing and releases a claim whose Membership never committed.
+A join claims the Control Plane Space invitation, creates or finds the Account, and creates its Membership in one Control Plane transaction. The Space then records the join. A start reconciles the two: it completes a claimed Space invitation whose Record entry is missing and releases a claim whose Membership never committed.
 
 Only a multi-Space Deployment offers Account invitations. An Account invitation changes Space quota and never creates a Space Membership by itself.
 
@@ -197,9 +197,9 @@ In a Cluster Deployment, Control Plane requests load-balance across multiple sta
 
 | State | Authority |
 | --- | --- |
-| Sign-in and email-code rate limits | PostgreSQL |
+| Sign-in and Email-code rate limits | PostgreSQL |
 | Space handoff codes | PostgreSQL |
-| Email verification and password-reset codes | PostgreSQL |
+| Email verification and password-reset Email codes | PostgreSQL |
 | WebAuthn challenges | PostgreSQL |
 | Authenticator second-step challenges | PostgreSQL |
 

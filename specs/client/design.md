@@ -1,6 +1,6 @@
 # Client
 
-[product.md](product.md) states what the client shows. This page states the boundaries the Space and the client keep. [design-system.md](design-system.md) states the UI/UX design that implements that behavior.
+[product.md](product.md) states what the client shows. This document states the boundaries the Space and the client keep. [design-system.md](design-system.md) states the UI/UX design that implements that behavior.
 
 ## Authority
 
@@ -138,8 +138,8 @@ navigation is a same-deployment Space `/__auth` URL with exactly one nonempty
 
 A Space page MUST NOT navigate outside its Space's origin. The exceptions are
 the narrow loopback-to-canonical-`*.localhost` redirect, the deployment root's
-`/login` page that names that Space, the root's Your Spaces page, and an
-invitation page the User pasted after the check below.
+`/login` view that names that Space, the root's Your Spaces view, and an
+invitation route the User pasted after the check below.
 
 The shell opens that root page in the root view rather than in the Space view.
 
@@ -180,9 +180,9 @@ Every signed-in User reads `space_settings` for Space settings and the Space's d
 
 ## Navigating between a Space and its Deployment
 
-A Space page learns its root from `/api/host/config`; it reads no other Space's name or list. A Subdomain Space page MAY leave its origin for that root in exactly three cases: **Your Spaces**, the root's `/login` page that names this Space, and a checked invitation page.
+A Space page learns its root from `/api/host/config`; it reads no other Space's name or list. A Subdomain Space page MAY leave its origin for that root in exactly three cases: **Your Spaces**, the root's `/login` view that names this Space, and a checked invitation route.
 
-One rule checks pasted invitations, and the Space menu and Your Spaces both
+One rule checks pasted invitation links, and the Space menu and Your Spaces both
 call it. It accepts only an `http(s)` URL on the deployment root, with the path
 `/space-invite` or `/invite` and a nonempty fragment token, and completes a
 relative path with the root.
@@ -208,7 +208,7 @@ The client does not insert Page HTML with `innerHTML` or `srcdoc`. A failed or u
 
 ## Library
 
-The Library tab reads one Bot's Pages and delivered Files through `page_library`. The Space applies Page access and source Conversation access before it answers, so the client never filters an unreadable item out of a response.
+The Library tab reads one Bot's Pages and delivered Files through `page_library`. The Space applies Page access and source Chat or Group access before it answers, so the client never filters an unreadable item out of a response.
 
 A Page row opens the Page viewer at the current version. A File row links to the File's authorized download route and keeps no bytes in the client's state.
 

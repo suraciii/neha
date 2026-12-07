@@ -1,10 +1,10 @@
 # Plugins
 
-A plugin package adds MCP tools and Skills to Bots. It is a directory that
+A Plugin adds MCP tools and Skills to Bots. It is a directory that
 follows version 1.0.0 of the Agent Plugins specification: a `plugin.json`
 manifest, skills under `skills/`, and MCP servers in `mcp.json`.
 
-Installing one is reading it. Nothing in a package runs while it is installed,
+Installing one is reading it. Nothing in a Plugin runs while it is installed,
 and removing it leaves the record's history as it was.
 
 ## Built-in official index
@@ -26,11 +26,11 @@ Space:
 builtin_index = false
 ```
 
-This setting leaves already installed packages unchanged.
+This setting leaves already installed Plugins unchanged.
 
 ## Allow a source
 
-A Space installs an external package only from a source allowed in
+A Space installs an external Plugin only from a source allowed in
 `<home>/config.toml`:
 
 ```toml
@@ -38,13 +38,13 @@ A Space installs an external package only from a source allowed in
 sources = [
   "https://github.com/acme/",
   "https://codeload.github.com/acme/",
-  "/srv/neha-packages/",
+  "/srv/neha-plugins/",
 ]
 ```
 
 Each entry names a repository URL or a directory the Space may install from,
 and covers that source and what is below it: `https://github.com/acme/` allows
-any repository under that URL, and `/srv/neha-packages/` allows any package
+any repository under that URL, and `/srv/neha-plugins/` allows any Plugin
 directory under that path. A GitHub archive redirects to `codeload.github.com`,
 so a GitHub source needs both entries; every redirect is checked against the
 list.
@@ -54,7 +54,7 @@ A directory source is a plain path: `file://` is not a repository scheme, and a
 then read through its opened handle, so a swapped symlink cannot lead outside
 an allowed directory. Directory sources are supported on Linux only; on any
 other platform, macOS among them, the Space refuses one with an error, and a
-package must come from a repository there.
+Plugin must come from a repository there.
 
 With no `[plugins]` section, no external source is allowed. The built-in index
 remains available. The Space restarts with the new list.
@@ -70,33 +70,33 @@ target/debug/neha plugin install ./reports-plugin
 A repository source is `<url>@<commit>`: the commit is required, and names the
 immutable object id of the commit to read, 40 or 64 lowercase hexadecimal
 characters. A branch or tag is not a commit, and is refused. The Space
-downloads `{url}/archive/{commit}.tar.gz`. The commit and the package's digest
+downloads `{url}/archive/{commit}.tar.gz`. The commit and the Plugin's digest
 are what the record keeps. A directory source is read where it is and gets no
-commit: use it for a package you built yourself, not for one to distribute.
+commit: use it for a Plugin you built yourself, not for one to distribute.
 
-The install first prints what the package would bring now: its name, version,
+The install first prints what the Plugin would bring now: its name, version,
 digest, source, servers, skills, and every part it would skip and why. It then
-installs the package and prints its id. A source that changes between the report
+installs the Plugin and prints its id. A source that changes between the report
 and the install is refused, and an install that brings a different set than the
 report showed prints that difference. An invalid `plugin.json` rejects the
-whole package. An invalid skill, an invalid server entry, an unsupported
-transport, or a name already taken is skipped and the rest of the package
+whole Plugin. An invalid skill, an invalid server entry, an unsupported
+transport, or a name already taken is skipped and the rest of the Plugin
 loads.
 
-A package can declare the Neha versions it supports. The Space refuses to
-install a package outside that range and prints the range.
+A Plugin can declare the Neha versions it supports. The Space refuses to
+install a Plugin outside that range and prints the range.
 
 `neha plugin show <source>` prints the same report without installing anything;
 only an Admin may read a source. `neha plugin show <plugin-id>` prints the page
-of an installed package.
+of an installed Plugin.
 
-The Space keeps a package under `<home>/plugins/<name>@<digest>/`. The limits
+The Space keeps a Plugin under `<home>/plugins/<name>@<digest>/`. The limits
 are 200 files, 256 KiB per file, 1024 entries in all (files and directories),
-and 4 MiB for the package; a package above any of them is refused with a
+and 4 MiB for the Plugin; a Plugin above any of them is refused with a
 report.
 
-Installing a package with an existing name updates it in place. The update
-aligns components only when the package source is unchanged: the same built-in
+Installing a Plugin with an existing name updates it in place. The update
+aligns components only when the Plugin source is unchanged: the same built-in
 directory, external index base, repository source, or directory source.
 
 | Component | Identity required to keep its id |
@@ -114,15 +114,15 @@ replacement components. Reconnect the server, enable it for Bots again, and
 approve its tools again. Components removed by the new version lose their
 Bot bindings, Approval rules, and any stored credentials.
 
-## What a package brings
+## What a Plugin brings
 
 Each server in `mcp.json` joins the Space's servers under the name
 `<plugin-name>-<key>`: a `streamable-http` server with the fixed headers the
-package configures, and a `stdio` server as the launch configuration the Space
-keeps. A package carries no credential: an HTTP server that configures a header
+Plugin configures, and a `stdio` server as the launch configuration the Space
+keeps. A Plugin carries no credential: an HTTP server that configures a header
 that could carry one (`Authorization`, `Cookie`, `Set-Cookie`, or a name
 holding `auth`, `token`, `key`, `secret`, `password`, or `credential`) is
-skipped with a report, and the rest of the package loads. A header the Space
+skipped with a report, and the rest of the Plugin loads. A header the Space
 generates (`Accept`, `Content-Type`, `MCP-Session-Id`, the protocol version,
 `Host`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Accept-Encoding`,
 `User-Agent`, and every other `Proxy-*` header) is dropped with a report so
@@ -137,46 +137,46 @@ An Admin attaches a Space-wide token with
 `NEHA_MCP_TOKEN=… target/debug/neha mcp add <server-name> <server-url>`, or
 signs in from the Plugins view in the browser. A User can connect their own
 credential there. Once attached, the token reaches the server with the
-configured headers and never comes from the package.
+configured headers and never comes from the Plugin.
 
 A `stdio` server is a program on the Space's machine, and the install keeps its
-launch configuration as the package wrote it: the command, its arguments, the
+launch configuration as the Plugin wrote it: the command, its arguments, the
 environment, and the working directory, with `${PLUGIN_ROOT}` and
 `${PLUGIN_DATA}` left for the launch to expand. An entry the record cannot hold
 is skipped with a report. A server whose `env` names a variable the Space
 reserves (`PLUGIN_ROOT`, `PLUGIN_DATA`, `NEHA_MCP_TOKEN`, `NEHA_HOME`, or
 `NEHA_ALLOW_UNSANDBOXED_MCP`) is skipped with a report. The install creates
-the package's data directory, `<home>/plugin-data/<plugin-name>/`, which
+the Plugin's data directory, `<home>/plugin-data/<plugin-name>/`, which
 outlives an update. The Space creates a missing working directory
-the package roots under the data directory when it starts the server; a
-package-rooted one must already exist. The Space starts the program when it
+the Plugin roots under the data directory when it starts the server; a
+Plugin-rooted one must already exist. The Space starts the program when it
 discovers its tools or calls one, and stops it after: it is not a daemon between
-calls. It runs in a bubblewrap sandbox: the system directories and the package
-are mounted read-only, the package's data directory is writable, the network is
+calls. It runs in a bubblewrap sandbox: the system directories and the Plugin
+are mounted read-only, the Plugin's data directory is writable, the network is
 shared, and no directory of the Space's home is mounted.
 `PLUGIN_ROOT` and `PLUGIN_DATA` are set, and a credential attached in the
 Plugins view or with `neha mcp add <name>` reaches the process as
-`NEHA_MCP_TOKEN`; the package's environment never holds one. A `./` command
-that names a package file is published executable. A call needs no credential: the process decides
+`NEHA_MCP_TOKEN`; the Plugin's environment never holds one. A `./` command
+that names a Plugin file is published executable. A call needs no credential: the process decides
 whether it wants one. A Linux machine without bubblewrap cannot run one;
 on Windows one runs unsandboxed only with `NEHA_ALLOW_UNSANDBOXED_MCP=1`, and
 any other platform has no sandbox for it, so the install skips the server with
 a report instead of registering one that can never run.
 
-Each skill in `skills/` is added for the Space. Its name, its description,
+Each Skill in `skills/` is added for the Space. Its name, its description,
 its body, and its scripts are recorded; its scripts run only as a Bot's
-action, after the same approvals a skill you add yourself gets.
+action, after the same approvals a Skill you add yourself gets.
 
-A Bot uses a package's servers and skills only when its owner enables them:
+A Bot uses a Plugin's servers and Skills only when its owner enables them:
 
 ```bash
 target/debug/neha bot mcp enable <bot-id> <server-id>
 target/debug/neha bot skill enable <bot-id> <skill-id>
 ```
 
-## What a package shows
+## What a Plugin shows
 
-A package can declare what the client shows under `extensions["ai.neha"]` in
+A Plugin can declare what the client shows under `extensions["ai.neha"]` in
 `plugin.json`:
 
 ```json
@@ -191,23 +191,23 @@ A package can declare what the client shows under `extensions["ai.neha"]` in
 }
 ```
 
-`icon` and `preview` name files inside the package. Each is an SVG, PNG, JPEG,
+`icon` and `preview` name files inside the Plugin. Each is an SVG, PNG, JPEG,
 or WebP image whose bytes agree with the extension, and is at most 256 KiB. The
 icon and the preview image are optional. A declaration the Space cannot use is
-reported as a skipped part and the rest of the package loads.
+reported as a skipped part and the rest of the Plugin loads.
 
 `homepage`, when the manifest declares one, is shown as a link only when it is
 at most 2048 bytes and an HTTP or HTTPS address; a longer one is reported and
-left out rather than clipped into an address the package never declared.
+left out rather than clipped into an address the Plugin never declared.
 
 `engines.neha` is a SemVer range in Cargo's comparator form: a comma-separated
 list such as `^0.1`, `>=0.1, <1`, or `*`, and a bare version is a caret range.
 The npm `||` and hyphen forms are not accepted; a range the Space cannot read is
 ignored and reported. The Space compares the range with its own version and
-refuses to install a package outside it, so `^0.1.0` does not accept
+refuses to install a Plugin outside it, so `^0.1.0` does not accept
 `0.1.0-alpha.1`.
 
-`neha plugin show <plugin-id>` prints an installed package's page: its name,
+`neha plugin show <plugin-id>` prints an installed Plugin's page: its name,
 description, version, author, homepage, source, commit, digest, the Neha
 versions it supports, and what it brought and skipped. A target with a path
 shape is always a source, so `neha plugin show ./reports` reads a directory even
@@ -215,8 +215,8 @@ when its name looks like an identifier.
 
 ## Publish an index
 
-An operator may let Users browse packages without naming an install source. A
-package index is a directory served over HTTPS with an `index.json` at its base:
+An Operator may let Users browse Plugins without naming an install source. A
+Plugin index is a directory served over HTTPS with an `index.json` at its base:
 
 ```json
 {
@@ -235,39 +235,39 @@ package index is a directory served over HTTPS with an `index.json` at its base:
 }
 ```
 
-An operator names the indexes a Space reads in config.toml:
+An Operator names the indexes a Space reads in `config.toml`:
 
 ```toml
 [plugins]
-indexes = ["https://packages.example.com/neha"]
+indexes = ["https://plugins.example.com/neha"]
 ```
 
 The Space reads the index with a 30 second timeout and a 5 MiB body limit, and
 keeps it for one hour. An `archive` is a path under the index's base of plain
 relative segments, and the Space verifies its bytes against `sha256` before it
-reads the package. An index is served over HTTPS; a Space on this machine may
+reads the Plugin. An index is served over HTTPS; a Space on this machine may
 read a loopback index over plain HTTP. At most eight indexes are read, and each
 base is named once.
 
 ## In the browser client
 
-The Plugins page opens on Discover by default. Discover lists the built-in
+The Plugins view opens on Discover by default. Discover lists the built-in
 official index before configured external indexes and provides search and
 category filters. Built-in category names follow the interface language.
 
-Every signed-in User can browse Discover and read installed package details. An
+Every signed-in User can browse Discover and read installed Plugin details. An
 Admin sees Add or Update; another User sees “Added by an Admin.”
 
-Added lists installed packages and any custom MCP servers or Skills. A package
+Added lists installed Plugins and any custom MCP servers or Skills. A Plugin
 row shows its connection state and how many Bots use it.
 
-Package details list the Tools of each connected MCP server by name and
+Plugin details list the Tools of each connected MCP server by name and
 description. A long description shows two lines and expands in place. Before
-connection, the page asks the User to connect the server to view its tools.
-The page head's Back returns to the list; the list tabs stay on the list.
+connection, the view asks the User to connect the server to view its tools.
+The view head's Back returns to the list; the list tabs stay on the list.
 
 The Skills section shows each Skill's body, reference and asset file names, and
-script contents as read-only content. Package Skills stay read-only.
+script contents as read-only content. Plugin Skills stay read-only.
 
 In Added, a custom Skill offers Edit Skill to an Admin for a Space Skill or to
 the Bot's owner for a Bot Skill. Editing keeps the Skill's identity and Bot
@@ -278,9 +278,9 @@ server or Space Skill; a Bot's owner adds a personal server or Bot Skill.
 
 Only an Admin sees installation from a repository or URL. Members can connect
 their own credentials and enable components for Bots they own from Added or
-package details.
+Plugin details.
 
-Adding a package continues to connection when needed, then to Bot enablement. A
+Adding a Plugin continues to connection when needed, then to Bot enablement. A
 public server skips sign-in.
 
 ## Manage
@@ -292,23 +292,23 @@ target/debug/neha plugin disable <plugin-id>
 target/debug/neha plugin remove <plugin-id>
 ```
 
-`plugin list` prints each package, its digest, its commit, whether the Space
-offers it, and the servers and skills it brought. A disabled package's servers
-and skills are offered to no run; the record keeps them until the package is
-removed. `plugin remove` removes the package, its servers, its skills, and the
+`plugin list` prints each Plugin, its digest, its commit, whether the Space
+offers it, and the servers and Skills it brought. A disabled Plugin's servers
+and Skills are offered to no run; the record keeps them until the Plugin is
+removed. `plugin remove` removes the Plugin, its servers, its Skills, and the
 credentials stored for those servers, and leaves the record's history as it
 was.
 
-Any signed-in User can list and show installed packages. Only an Admin changes
-a package's installation or enabled state.
+Any signed-in User can list and show installed Plugins. Only an Admin changes
+a Plugin's installation or enabled state.
 
 The main `neha` CLI is for operating a Space. Its Plugin commands install,
-show, list, enable, disable, and remove Packages; it has no Plugin developer
+show, list, enable, disable, and remove Plugins; it has no Plugin developer
 scaffolding.
 
-A removal can succeed while its cleanup did not finish: the package has left
+A removal can succeed while its cleanup did not finish: the Plugin has left
 the record, but its directory or an MCP server's stored credential may remain.
 The command reports it with a `Cleanup incomplete: …` line. Running
 `neha plugin remove <plugin-id>` again finishes that cleanup even though the
-package is already gone: the Space finds the removal its record holds for that
-package, completes what it started, and reports `Cleanup finished.`
+Plugin is already gone: the Space finds the removal its record holds for that
+Plugin, completes what it started, and reports `Cleanup finished.`

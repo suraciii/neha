@@ -16,9 +16,9 @@ Owned by bot. A Bot's work depends on [Computer](../computer/product.md) for whe
 6. A Question or an Approval of one run does not affect a pending card of another run. Each card keeps its own decision.
 7. The Space alone expires an unattended Run's Approval, Question, or Credential request. The expiry is an Event in the Record, and replay gives the same result.
 8. The Space derives an unattended Run from the author of its initiating Message or other start Event, never from who is present.
-9. The Record alone holds Standing Work scheduling state. Each Firing is keyed by `(Standing Work, original due time)`, and replay returns its recorded outcome.
+9. The Record alone holds Automation scheduling state. Each Firing is keyed by `(Automation, original due time)`, and replay returns its recorded outcome.
 10. A Watcher check runs one command on the Bot's Computer and compares its recorded fingerprint. An unchanged fingerprint starts no Bot work, Model request, Message, or Working state.
-11. A Standing Work starts no second Run while its earlier Run is active. The later Firing is recorded as skipped.
+11. An Automation starts no second Run while its earlier Run is active. The later Firing is recorded as skipped.
 
 ## Where work runs
 
@@ -36,7 +36,7 @@ The built-in loop offers `task_create`, `task_list`, `task_release`, and `task_f
 
 A Bot authors Pages with its CLI too: `neha page save` reads the run token, records the Page and its Card, and needs no loop tool.
 
-A run token answers for one run, its Conversation, its Group Thread when present, and the User it acts for. Each attempt of the run holds one, and a run token lapses an hour after the last request it authenticated, so an attempt that keeps reaching the Space keeps its run credential.
+A run token answers for one run, its Chat or Group, its Group Thread when present, and the User it acts for. Each attempt of the run holds one, and a run token lapses an hour after the last request it authenticated, so an attempt that keeps reaching the Space keeps its run credential.
 
 Every Bot runs Neha's built-in loop. Board dispatch admits only Bots on that loop.
 
@@ -94,7 +94,7 @@ The Event is a Presentation Event: a reader that does not know it skips it. A Bo
 
 The built-in loop offers a `plan` tool that takes `{ entries: [{ title, state }] }`. A `plan` call is a Record operation, not an Action: it runs no Computer action, asks no approval, and no Ask or Allow rule covers it.
 
-Each entry names only `title` and `state`, and the states are the three a Plan entry defines. A `plan` call with another state or field is refused and records no Plan.
+Each entry names only `title` and `state`, using `pending`, `doing`, or `done`. A `plan` call with another state or field is refused and records no Plan.
 
 The refusal is the tool result the Model reads, and a replay returns it.
 
@@ -112,11 +112,11 @@ A run stops between two actions when it waits for an Approval, a Question, or a 
 
 A run resumes after the User submits a Credential request, replaying recorded answers and never running an action twice.
 
-A run that yields to a User's control records `neha.run.waiting` with reason `control`. A Takeover request records it with reason `takeover`, the sentence the User reads, and a request identity. Neither records a start for the action the run stood before, so the resumed step meets that action as new work.
+A run that yields to a User's control records `neha.run.waiting` with reason `control`. A Control request records it with reason `takeover`, the sentence the User reads, and a request identity. Neither records a start for the action the run stood before, so the resumed step meets that action as new work.
 
 The end of a wait is recorded as `neha.run.resumed` with reason `control`, `takeover_accepted`, or `takeover_declined`, and the sentence its first request reads. A run whose wait has a resume after it is not waiting: a later approval or a later wait replays as the run's own Event.
 
-A resumed run reads one sentence in its first request: the User has finished using the screen and it takes a fresh screenshot, or the User cannot take over and it continues another way. The sentence is read once, and a later request keeps only the rebuilt prompt.
+A resumed run reads one sentence in its first request: the User has finished using the screen and it takes a fresh screenshot, or the User declined to take control and it continues another way. The sentence is read once, and a later request keeps only the rebuilt prompt.
 
 A run that resumes after a User held its screen does not run the Computer calls its reply made before the control change, a skill's script included. The step completes with those calls recorded as not run, and the Model reads that result. The run's first input action then waits for a fresh screenshot.
 
@@ -146,7 +146,7 @@ The wait lasts the whole step: a restart after the picture and before the step's
 
 The built-in loop offers `request_takeover` with one required `reason` of at most 1000 bytes. Its call is served by the Space and recorded as an answered action, in one append with the wait it makes; the run stands aside after it, and a replay returns the recorded answer instead of asking the User twice.
 
-An answer names the request it answers. An accepted request stays answerable and visible until a claim for that User takes the screen; the claim records a wait for control, and a release resumes the run. Not now answers the request, before or after an acceptance, and continues the run without the User.
+An answer names the request it answers. An accepted request stays answerable and visible until a claim for that User takes the screen; the claim records a wait for control, and a release resumes the run. Declining answers the request, before or after an acceptance, and continues the run without the User.
 
 The record keeps each change of a screen's control as `neha.computer.control`, and the Chat shows who holds it.
 Resetting a Hosted Computer runs only when its Bot has no queued, running, or waiting run.
@@ -173,14 +173,14 @@ The Space refuses a second pending Question for the same Run.
 
 A User's Message never stops a Run. Its in-flight mode decides what it does:
 
-- `steer`, the default, joins the Bot's one working Run for the same Conversation and Acting User.
+- `steer`, the default, joins the Bot's one working Run for the same Chat or Group and Acting User.
 - The Run records a `neha.run.steered` Event for the Message and reads it at its next step.
 - A Message that arrives while the Run waits queues instead, because only the working Run is a steer target.
 - `queue` starts a new Run behind the Bot's active Runs.
 
 The mode is the User's recorded preference; a send MAY name `steer` or `queue` for itself alone. A Running Run whose approval was allowed while another Run works is not the working Run, so the pump's working-Run marker names the target.
 
-A Message that finds no unique working Run, names a Working Directory, or comes from another Conversation or Acting User queues. A stop command records the stopped end.
+A Message that finds no unique working Run, names a Working Directory, or comes from another Chat or Group or Acting User queues. A stop command records the stopped end.
 
 A Message that answers the Bot's open Question settles it instead: the Run resumes with the answer, and no new Run starts for that Bot.
 
@@ -196,23 +196,23 @@ A run that only waits in the queue has no work to stop, so a Message sent to the
 
 ## Steers
 
-A steer is a User Message bound to one Run by `neha.run.steered`. The Run MUST exist, still work, act for the Message's author, and work in the Message's Conversation; any other Event is refused by the projection.
+A steer is a User Message bound to one Run by `neha.run.steered`. The Run MUST exist, still work, act for the Message's author, and work in the Message's Chat or Group; any other Event is refused by the projection.
 
 A step's `neha.run.reply` names the steered Messages its request read in `consumed_steers`. A request interrupted before its reply is recorded consumes nothing, so a restart reads every unconsumed steer again; a request whose reply is recorded keeps the input it read, and a later steer waits for the next step.
 
 A successful answer MAY end a Run only when it has no unconsumed steer. Live completion and startup recovery both check that one guard under the Bot's gate: a steer that raced the final answer keeps the Run working and is read at the next step instead of being lost.
 
-A Run that fails or stops, including one stopped at its Action or wall-clock limit, ends without reading any steer it still holds. The Messages stay in the Conversation, and a later Message queues a new Run.
+A Run that fails or stops, including one stopped at its Action or wall-clock limit, ends without reading any steer it still holds. The Messages stay in the Chat or Group, and a later Message queues a new Run.
 
 ## Approvals
 
-Before an action, the loop asks whether to proceed. A File action asks like any other. The first use of a Local Computer is never covered by a lasting rule.
+Before an action, the loop asks whether to proceed. A File action asks like any other. The first use of a Local Computer is never covered by an Approval rule.
 
 The Space allows by default. It waits when the action is the first one on a Local Computer for the Bot and Acting User on that machine, or when a lasting Ask rule matches without a more specific Allow rule.
 
-It also waits before a screen action of a Bot on a Hosted Computer unless this run's consent or a lasting screen rule covers it. The consent covers every later screen action of that run, and a lasting answer writes an Allow rule for every screen tool.
+It also waits before a screen action of a Bot on a Hosted Computer unless this run's consent or a lasting screen Allow rule covers it. The consent covers every later screen action of that run, and a lasting answer writes an Allow rule for every screen tool.
 
-The Space also waits before the first call of a tool an MCP server gives the Bot and the Acting User, and before the first run of a skill's script for them. An Always allow there writes a rule for that tool or that script alone.
+The Space also waits before the first call of a tool an MCP server gives the Bot and the Acting User, and before the first run of a skill's script for them. An Always allow there writes an Allow rule for that tool or that script alone.
 
 Space management writes use `ApprovalReason::SpaceManagement`. Read calls bypass the Approval gate after the same authority check. A write records its ordinary Action and Approval before any command handler runs.
 
@@ -224,7 +224,7 @@ A restart that lost `ActionFinished` records the committed result as the Action'
 
 The tools construct a `CommandContext` through the shared `CommandPlane` and call the same Bot and Group handlers as the command surface. They do not duplicate ownership checks, event validation, or lock ordering.
 
-A management Approval has no lasting scope for deletion or a Model, thinking, or instructions change. The command handler and projection both refuse `lasting=true` for those cards. Other writes MAY derive a tool-only Allow rule; `rule_add` refuses management tool names so a manual rule cannot stand in for a one-shot answer.
+A management Approval has no lasting scope for deletion or a Model, thinking, or instructions change. The command handler and projection both refuse `lasting=true` for those cards. Other writes MAY derive a tool-only Allow rule; `rule_add` refuses management tool names so a manual Approval rule cannot stand in for a one-shot answer.
 
 In a Group, only the Acting User or the Bot's owner MAY answer a management Approval. The projection enforces the same audience. Other Group writers retain the ordinary Approval rules for non-management actions.
 
@@ -248,37 +248,37 @@ A card whose folder no grant can store — a `..` climb, a relative form, or a N
 
 An Ask or Allow rule names one tool. On a Computer it names `shell`, `read_file`, `write_file`, or `list_files`, with a command prefix for a shell and a path prefix for a file tool. A command prefix matches a command when its text, after leading whitespace, starts with the prefix.
 
-A rule for a screen tool names that tool and carries no prefix. A lasting screen consent writes an Allow rule for every screen tool, and only such a rule covers a screen action.
+An Approval rule for a screen tool names that tool and carries no prefix. A lasting screen consent writes an Allow rule for every screen tool, and only such a rule covers a screen action.
 
-A rule that merely shares a screen tool's name, such as a server's tool rule, covers no screen action.
+An Approval rule that merely shares a screen tool's name, such as a server's tool rule, covers no screen action.
 
-A rule for `run_skill_script` names a skill and a script, and a rule for a server's tool names the server and the tool; neither carries a prefix.
+An Approval rule for `run_skill_script` names a skill and a script, and one for a server's tool names the server and the tool; neither carries a prefix.
 
-`RuleAdd` trims and normalizes a path prefix once and stores it; matching does not trim the stored prefix again. A raw action path is trimmed once, then compared after collapsing repeated `/` and removing `.` components, while keeping the absolute or relative form; `./logs/x`, `logs//x`, and `logs/./x` match a `logs` rule.
+`RuleAdd` trims and normalizes a path prefix once and stores it; matching does not trim the stored prefix again. A raw action path is trimmed once, then compared after collapsing repeated `/` and removing `.` components, while keeping the absolute or relative form; `./logs/x`, `logs//x`, and `logs/./x` match a `logs` Approval rule.
 
-`.` is the Workspace root: it matches `./a.txt` but no absolute path. A `..` component is never removed and still follows the fail-closed rule. A path made only of whitespace is ambiguous when the tool has a rule.
+`.` is the Workspace root: it matches `./a.txt` but no absolute path. A `..` component is never removed and still follows the fail-closed rule. A path made only of whitespace is ambiguous when the tool has an Approval rule.
 
 A directory name that ends with a space is a scope of its own: `logs` and `logs ` differ.
 
-When an Ask rule and an Allow rule both match, the longer prefix wins, and a rule without a prefix is the shortest. A tie goes to the Ask rule.
+When an Ask rule and an Allow rule both match, the longer prefix wins, and an Approval rule without a prefix is the shortest. A tie goes to the Ask rule.
 
-A shell command with `;`, `&`, `|`, `$`, a backtick, a parenthesis, `<`, `>`, or a line break is a form a prefix cannot judge. A file path with a `..` component, or an absolute/relative form unlike a rule prefix, is another.
+A shell command with `;`, `&`, `|`, `$`, a backtick, a parenthesis, `<`, `>`, or a line break is a form a prefix cannot judge. A file path with a `..` component, or an absolute/relative form unlike an Approval rule's prefix, is another.
 
-A form a prefix cannot judge asks when the Bot and User have any rule for that tool. With no rule for that tool, the action runs. Such an approval names no rule: its `rule` field is empty, its `ambiguous` field is true, and its Always allow removes no rule.
+A form a prefix cannot judge asks when the Bot and User have any Approval rule for that tool. With no Approval rule for that tool, the action runs. Such an Approval names no rule: its `rule` field is empty, its `ambiguous` field is true, and its Always allow removes no Ask rule.
 
 On a Computer, an Always allow writes an Allow rule from the action itself: the command's first word when the action has a command, or the path's parent directory when it has a path. A relative path at the Workspace root writes `.`.
 
-On a Computer, only an action with neither a command nor a path writes a tool-only Allow rule. `run_skill_script` writes a rule for its skill and script, never one for the whole tool or a directory.
+On a Computer, only an action with neither a command nor a path writes a tool-only Allow rule. `run_skill_script` writes an Allow rule for its skill and script, never one for the whole tool or a directory.
 
-When an action on a Computer cannot make a lasting rule, its approval offers no Always allow: a path with a `..` or all-whitespace component, a shell command with no first word, or a file action with no usable path.
+When an action on a Computer cannot make an Allow rule, its approval offers no Always allow: a path with a `..` or all-whitespace component, a shell command with no first word, or a file action with no usable path.
 
-An ambiguous form with a derivable scope still offers Always allow, and that answer removes no rule. The Space refuses a lasting answer when no rule can be derived.
+An ambiguous form with a derivable scope still offers Always allow, and that answer removes no Ask rule. The Space refuses a lasting answer when no Allow rule can be derived.
 
 The new Allow rule covers the Ask rule when the Ask rule's command prefix starts with the Allow rule's prefix, or when the Ask rule's path equals the Allow rule's path or sits below it. A tool-only Ask rule is not covered by a prefixed Allow rule.
 
 An Allow rule for a server's tool covers a tool-only Ask rule for the same server and tool. An Allow rule for a skill's script covers an Ask rule for the same skill and script.
 
-Neha removes the Ask rule the approval named when the new Allow rule covers it. An approval with an empty `rule` removes none, and an uncovered named rule stays.
+Neha removes the Ask rule the approval named when the new Allow rule covers it. An approval with an empty `rule` removes none, and an uncovered named Ask rule stays.
 
 The approval records the Computer when the action runs on one, otherwise the MCP server, and the call's index. An Allow resumes the run from the record: the step's reply and finished actions replay, the waiting action keeps its recorded id, and no action runs twice. The resumed step binds the answer to that call by index.
 
@@ -308,7 +308,7 @@ A skill's script runs as the `run_skill_script` action, whose approval names the
 
 A Bot's memory is a set of entries in the record. An entry has an id, its Bot, its kind, its scope, its author, its source, its text, its creation, and whether it is superseded. Its source names the Message, run, or command that wrote it.
 
-An entry has kind `rule` or `note`. A `rule` is a lasting instruction, and only a User's words start one. A `note` is data the Bot noticed and wrote for itself; the Bot extracts no `note` in the background.
+An entry is a Guideline (kind `rule`) or a Note (kind `note`). A Guideline is a lasting instruction, and only a User's words start one. A Note is data the Bot noticed and wrote for itself; the Bot extracts no Note in the background.
 
 A `rule` entry's author is the User whose words gave it, and a `note` entry's author is the Bot. An entry applies only in its scope: an `owner` entry in the owner's own Chat, a `user` entry in the Chat where it was written, and a `group` entry in the Group where it was written.
 
@@ -356,7 +356,7 @@ A Group request injects the Bot's instructions, Group memory, skills, and File a
 
 The prompt states the Bot's identity, its instructions, then the skills and the File, Page, memory-tool, and token instructions, then the memory entries, and then the current Plan.
 
-The memory entries are the `rule` entries and the `note` entries under a label that marks them as data; each names its id and date. A Chat receives only entries scoped to that Chat.
+The memory entries are the Guidelines (`rule`) and the Notes (`note`) under a label that marks them as data; each names its id and date. A Chat receives only entries scoped to that Chat.
 
 A Group Run replays only its Thread's Root and Replies. Other Threads and private Chat history do not enter its Model context.
 
@@ -428,7 +428,7 @@ On a Computer, a Bot does what that Computer's owner granted. In a Chat, the Use
 
 An approval covers one action of one run, and Neha checks it again when the action runs. It ends when that User leaves the conversation, when the Computer is revoked, or when the run is cancelled. An unattended Approval also ends at its recorded expiry.
 
-A lasting rule from a User does not cover an action the Computer's owner requires asking for.
+An Approval rule from a User does not cover an action the Computer's owner requires asking for.
 
 ## Subagents
 
@@ -452,15 +452,15 @@ Unlike a Memory answer, it names the exact answer a parent tool call returned, i
 
 The parent's `Recorder::deliveries` returns every finished child Run that no main Run has read, taken from the projection. `neha.run.reply.consumed_deliveries` records the child Run identifiers the request read.
 
-When no main Run is working the Conversation, one `subagent_delivery` Run is queued; a second finished child joins it instead of queueing another. The delivery is a projection, not a separate event.
+When no main Run is working the Chat or Group, one `subagent_delivery` Run is queued; a second finished child joins it instead of queueing another. The delivery is a projection, not a separate event.
 
-The parent Run offers `subagent_spawn`, `subagent_list`, and `subagent_stop`; a Board Task Run offers none. A Subagent Run keeps the ordinary work tools but loses `ask_user`, `thread_reply`, `request_takeover`, the screen and app tools, `remember`, `forget`, `request_credential`, `forget_credential`, the Standing Work tools, and the Space management tools. It keeps `list_memories`, `list_vault`, `plan`, `skill`, and `run_skill_script`.
+The parent Run offers `subagent_spawn`, `subagent_list`, and `subagent_stop`; a Board Task Run offers none. A Subagent Run keeps the ordinary work tools but loses `ask_user`, `thread_reply`, `request_takeover`, the screen and app tools, `remember`, `forget`, `request_credential`, `forget_credential`, the Automation tools, and the Space management tools. It keeps `list_memories`, `list_vault`, `plan`, `skill`, and `run_skill_script`.
 
 A Subagent's `BotToken` carries its identifier. The token MAY `GET /api/bot/files/{id}`; `POST /api/bot/messages`, `POST /api/bot/files`, `POST /api/bot/pages`, and `POST /api/bot/pages/{page}` answer `403`. The parent therefore remains the only writer to the Chat's Messages, Files, and Pages.
 
 `[limits].max_concurrent_subagents`, `max_subagent_deliveries`, `subagent_wall_clock`, and `subagent_max_actions` bound the lanes. `max_subagent_depth` is accepted only as 1: a Subagent never nests another.
 
-A Subagent Run uses the stricter of the global and Subagent limits. A finished Subagent's Push is suppressed; the parent's later reply is the Notification.
+A Subagent Run uses the stricter of the global and Subagent limits. A finished Subagent's Notification is suppressed; the parent's later reply sends the Notification.
 
 ## Runs
 
