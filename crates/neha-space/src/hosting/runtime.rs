@@ -844,6 +844,13 @@ impl Hosting {
             }
         }
         let home = Home::resolve(space_path)?;
+        let ticket_path = if self.single_origin()
+            && self.proxy.deployment() == crate::config::DeploymentMode::Local
+        {
+            crate::ticket::path(&home)
+        } else {
+            None
+        };
         let storage = self.storage.for_space(space.id);
         let public_url = self.space_origin(&space.address);
         let public_host = public_authority(&public_url)
@@ -851,7 +858,7 @@ impl Hosting {
         let worker_config = self.config.worker_config.clone().map(|config| {
             config
                 .with_space(space.id.to_string())
-                .with_public_host(public_host)
+                .with_public_host(public_host.clone())
         });
         #[cfg(feature = "postgres")]
         let cluster_node = self.cluster_node.clone();
@@ -863,7 +870,7 @@ impl Hosting {
                 home,
                 storage,
                 self.config.ui.clone(),
-                Some(public_url),
+                Some(public_url.clone()),
                 worker_config,
                 self.proxy.for_delegated_space(),
                 space.id.to_string(),
@@ -881,7 +888,7 @@ impl Hosting {
                 home,
                 storage,
                 self.config.ui.clone(),
-                Some(public_url),
+                Some(public_url.clone()),
                 worker_config,
                 self.proxy.for_delegated_space(),
                 space.id.to_string(),
@@ -898,7 +905,7 @@ impl Hosting {
             home,
             storage,
             self.config.ui.clone(),
-            Some(public_url),
+            Some(public_url.clone()),
             worker_config,
             self.proxy.for_delegated_space(),
             space.id.to_string(),
@@ -910,6 +917,25 @@ impl Hosting {
         )
         .await?;
         let server = Arc::new(server);
+        if self.proxy.deployment() == crate::config::DeploymentMode::Local {
+            server.links.set_public_host(Some(public_host));
+        }
+        let bot_url = if self.proxy.deployment() == crate::config::DeploymentMode::Local {
+            let mut url = reqwest::Url::parse(&public_url)
+                .map_err(|error| HostingError::Message(format!("the Space origin: {error}")))?;
+            url.set_host(Some("127.0.0.1"))
+                .map_err(|_| HostingError::Message("the Space origin has no host".to_owned()))?;
+            url.origin().ascii_serialization()
+        } else {
+            public_url.clone()
+        };
+        server
+            .runtime
+            .lock()
+            .map_err(|_| {
+                HostingError::Message("the Space runtime state is unavailable".to_owned())
+            })?
+            .url = Some(bot_url);
         let mut tasks = Vec::new();
         let opened = async {
             let owner = self
@@ -923,6 +949,11 @@ impl Hosting {
             // The Record may be ahead of the host cache after an ownership
             // transfer committed while this Space was closed.
             self.sync_directory(space.id, &server).await?;
+            if ticket_path.is_some() {
+                server
+                    .issue_local_ticket(ticket_path.clone(), &public_url)
+                    .await?;
+            }
             self.refresh_invitations_on_open(space.id, &server).await;
             server.catalog.clone().spawn_background();
             // Take the cursor before recovery: a Run this recovery fails must be

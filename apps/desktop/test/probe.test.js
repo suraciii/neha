@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const http = require("node:http");
 const test = require("node:test");
 
-const { probe, send, target } = require("../src/probe");
+const { probe, request, send, target } = require("../src/probe");
 
 test("a localhost Space is reached at loopback with its original Host", async () => {
   let seen;
@@ -53,6 +53,29 @@ test("a POST reaches loopback with the original Host and body", async () => {
     assert.equal(answer.status, 200);
     assert.equal(seen, `work.localhost:${port}`);
     assert.equal(body, "{}");
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("a JSON request returns the bounded answer with the original Host", async () => {
+  let authorization;
+  const server = http.createServer((request, response) => {
+    authorization = request.headers.authorization;
+    assert.equal(request.headers.host, `neha-abc.localhost:${server.address().port}`);
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end('{"ticket":"secret"}');
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const answer = await request(`http://neha-abc.localhost:${server.address().port}`, {
+      method: "POST",
+      path: "/api/computer/ticket",
+      headers: { authorization: "Bearer host-token" },
+      body: "",
+    });
+    assert.deepEqual(answer, { status: 200, body: '{"ticket":"secret"}' });
+    assert.equal(authorization, "Bearer host-token");
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }

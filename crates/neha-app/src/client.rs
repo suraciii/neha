@@ -1,7 +1,7 @@
 //! The CLI's connection to one Space.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
@@ -15,7 +15,6 @@ use neha::surface::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest as _, Sha256};
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -75,12 +74,12 @@ impl SignedIn {
     }
 }
 
-/// What the CLI remembers between runs.
+/// A selected Space connection derived from the saved Host credential.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Credential {
     /// The Space's base URL.
     pub url: String,
-    /// The device token.
+    /// The Host Session token admitted by the Space.
     pub token: String,
     /// The account.
     pub account: SignedIn,
@@ -115,311 +114,128 @@ pub fn has_target() -> bool {
 }
 
 impl Credential {
-    /// Loads the saved credential.
+    /// Loads the selected Space connection derived from the saved Host Session.
     pub fn load() -> Result<Self> {
-        // One resolver for the CLI and the daemon's hidden roots: a relative
-        // `XDG_CONFIG_HOME` must not put the session under the working
-        // directory, where a Bot can read it. A legacy copy is moved or
-        // removed first; if that cleanup fails, signing in is refused.
-        crate::computer::migrate_legacy_credential()?;
-        saved_spaces()?;
-        let path = crate::computer::credential_path()?;
-
-        if let Some(target) = target() {
-            return Self::load_space(&target);
-        }
-        if let Some(id) = current_space_id()? {
-            let path = spaces_directory()?.join(format!("{id}.json"));
-            if path.exists() {
-                return Self::load_from(&path);
-            }
-        }
-        if host_path()?.exists() {
-            bail!("no Space selected; run `neha space use <address>`");
-        }
-        Self::load_from(&path)
+        let host = crate::host::HostCredential::load()?;
+        let selected = match target() {
+            Some(target) => target,
+            None => host
+                .space_id
+                .clone()
+                .context("no Space selected; run `neha space use <address>`")?,
+        };
+        Self::from_host(&host, &selected)
     }
 
-    /// Loads the single Space credential, ignoring a deployment target.
+    /// Loads the selected Space connection, ignoring a command-scoped target.
     pub fn load_untargeted() -> Result<Self> {
-        crate::computer::migrate_legacy_credential()?;
-        Self::load_from(&crate::computer::credential_path()?)
+        let host = crate::host::HostCredential::load()?;
+        let selected = host
+            .space_id
+            .clone()
+            .context("no Space selected; run `neha space use <address>`")?;
+        Self::from_host(&host, &selected)
     }
 
-    /// Loads a credential from one resolved path.
-    pub(crate) fn load_from(path: &Path) -> Result<Self> {
-        let bytes = fs::read(path).with_context(|| {
-            format!(
-                "not signed in: {} is missing; run `neha join <invite link>`",
-                path.display()
-            )
-        })?;
-        serde_json::from_slice(&bytes).context("the saved credential is corrupt")
-    }
-
-    /// Saves the credential for later commands.
-    pub fn save(&self) -> Result<()> {
-        // Saving a new session also clears any old cwd-relative copy, so the
-        // CLI never leaves a readable session behind.
-        crate::computer::migrate_legacy_credential()?;
-        // Import the previous standalone sign-in before this one replaces the
-        // legacy file. A refused save must leave both copies untouched.
-        self.save_space()?;
-        write_private(
-            &crate::computer::credential_path()?,
-            &serde_json::to_vec(self)?,
-        )
-    }
-
-    /// Saves this Space credential and selects it.
-    pub fn save_space(&self) -> Result<()> {
-        let id = self.saved_space_key()?;
-        // A pre-upgrade standalone credential may exist only in the legacy
-        // file. Preserve it before this sign-in becomes the selected Space.
-        saved_spaces()?;
-        self.write_saved_space(&id)?;
-        write_private(&current_space_path()?, id.as_bytes())
-    }
-
-    /// Writes one saved entry after checking that its key still names this origin.
-    fn write_saved_space(&self, id: &str) -> Result<()> {
-        let directory = spaces_directory()?;
-        fs::create_dir_all(&directory)
-            .with_context(|| format!("cannot create {}", directory.display()))?;
-        let path = directory.join(format!("{id}.json"));
-        match fs::read(&path) {
-            Ok(bytes) => {
-                let existing = serde_json::from_slice::<Credential>(&bytes).with_context(|| {
-                    format!("the saved credential at {} is corrupt", path.display())
-                })?;
-                if canonical_origin(&existing.url) != canonical_origin(&self.url) {
-                    bail!(
-                        "refusing to overwrite saved Space {} as {}; it names a different origin",
-                        existing.url,
-                        existing
-                            .account
-                            .display_name
-                            .replace(['\n', '\r', '\t'], " ")
-                    );
-                }
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(error).with_context(|| format!("cannot read {}", path.display()));
-            }
-        }
-        write_private(&path, &serde_json::to_vec(self)?)
-    }
-
-    /// The stable filename key for this credential's saved Space.
-    fn saved_space_key(&self) -> Result<String> {
-        if let Some(id) = &self.space_id {
-            if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
-                bail!("the Space identifier is not usable");
-            }
-            return Ok(id.clone());
-        }
-        space_url_key(&self.url)
-    }
-
-    /// Loads one saved Space by id, address, URL, or host.
-    pub fn load_space(target: &str) -> Result<Self> {
-        let directory = spaces_directory()?;
-        if valid_saved_space_key(target) {
-            let exact = directory.join(format!("{target}.json"));
-            if exact.exists() {
-                return Self::load_from(&exact);
-            }
-        }
-        for (_key, credential) in saved_spaces()? {
-            let same = credential.space_id.as_deref() == Some(target)
-                || credential.address.as_deref() == Some(target)
-                || canonical_origin(&credential.url) == canonical_origin(target)
-                || reqwest::Url::parse(&credential.url)
-                    .ok()
-                    .and_then(|url| url.host_str().map(str::to_owned))
-                    .is_some_and(|host| host == target);
-            if same {
-                return Ok(credential);
-            }
-        }
-        bail!("no saved Space named {target}; run `neha space list`")
-    }
-
-    /// Removes this saved credential and, when it is the selected one, the pointer.
-    pub fn forget(&self) -> Result<()> {
-        let id = self.saved_space_key()?;
-        let mut removed = std::collections::HashSet::from([id.clone()]);
-        remove_saved_space_key(&id)?;
-        if self.space_id.is_none() {
-            // Standalone keys from the first saved-Space release have no
-            // origin digest. Remove that copy too, but never a newer sign-in
-            // to the same origin with a different token.
-            for (key, credential) in saved_spaces()? {
-                if credential.space_id.is_none()
-                    && credential.token == self.token
-                    && canonical_origin(&credential.url) == canonical_origin(&self.url)
-                {
-                    remove_saved_space_key(&key)?;
-                    removed.insert(key);
-                }
-            }
-        }
-        if current_space_id()?.is_some_and(|current| removed.contains(&current)) {
-            clear_selection()?;
-        }
-        if self.space_id.is_none() {
-            self.forget_matching_legacy()?;
-        }
-        Ok(())
-    }
-
-    /// Removes the legacy copy only when it is this same standalone sign-in.
-    fn forget_matching_legacy(&self) -> Result<()> {
-        let path = crate::computer::credential_path()?;
-        let bytes = match fs::read(&path) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => {
-                return Err(error).with_context(|| format!("cannot read {}", path.display()));
-            }
-        };
-        let Ok(legacy) = serde_json::from_slice::<Credential>(&bytes) else {
-            return Ok(());
-        };
-        if legacy.space_id.is_none()
-            && legacy.token == self.token
-            && canonical_origin(&legacy.url) == canonical_origin(&self.url)
-        {
-            forget_credential()
+    /// Builds one Space connection from the Deployment's authoritative Session.
+    fn from_host(host: &crate::host::HostCredential, selected: &str) -> Result<Self> {
+        let space = if host.space_id.as_deref() == Some(selected) {
+            host.spaces.iter().find(|space| space.id == selected)
         } else {
-            Ok(())
+            host.space(selected)
         }
-    }
-}
-
-fn state_directory() -> Result<PathBuf> {
-    let path = crate::computer::credential_path()?;
-    let name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .context("the session path has no file name")?;
-    Ok(path.with_file_name(format!("{name}.deployment")))
-}
-
-fn spaces_directory() -> Result<PathBuf> {
-    Ok(state_directory()?.join("spaces"))
-}
-
-pub(crate) fn host_path() -> Result<PathBuf> {
-    Ok(state_directory()?.join("host.json"))
-}
-
-fn current_space_path() -> Result<PathBuf> {
-    Ok(state_directory()?.join("current-space"))
-}
-
-/// Returns the saved-Space key the last sign-in or `space use` selected.
-pub fn current_space_id() -> Result<Option<String>> {
-    let path = current_space_path()?;
-    match fs::read_to_string(&path) {
-        Ok(value) => {
-            let value = value.trim();
-            if !valid_saved_space_key(value) {
-                return Ok(None);
-            }
-            Ok(Some(value.to_owned()))
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error).with_context(|| format!("cannot read {}", path.display())),
-    }
-}
-
-/// Reads every saved Space, ordered by its stable filename key.
-pub(crate) fn saved_spaces() -> Result<Vec<(String, Credential)>> {
-    import_legacy_space()?;
-    read_saved_spaces()
-}
-
-/// Reads the saved entries without importing the legacy fallback.
-fn read_saved_spaces() -> Result<Vec<(String, Credential)>> {
-    let directory = spaces_directory()?;
-    let entries = match fs::read_dir(&directory) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => {
-            return Err(error).with_context(|| format!("cannot read {}", directory.display()));
-        }
-    };
-    let mut saved = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|value| value.to_str()) != Some("json") {
-            continue;
-        }
-        let Some(key) = path.file_stem().and_then(|value| value.to_str()) else {
-            continue;
+        .with_context(|| format!("no saved Space named {selected}; run `neha space list`"))?;
+        let role = match space.role.as_deref() {
+            Some("owner") => neha::role::Role::Owner,
+            Some("admin") => neha::role::Role::Admin,
+            _ => neha::role::Role::Member,
         };
-        let Ok(credential) = Credential::load_from(&path) else {
-            continue;
+        Ok(Self {
+            url: space.url.clone(),
+            token: host.token.clone(),
+            account: SignedIn {
+                id: space
+                    .local_user_id
+                    .as_deref()
+                    .unwrap_or(host.account.id.as_str())
+                    .parse()
+                    .context("the saved Account identifier is invalid")?,
+                display_name: host.account.display_name.clone(),
+                is_admin: matches!(role, neha::role::Role::Owner | neha::role::Role::Admin),
+                role: Some(role),
+            },
+            space_id: Some(space.id.clone()),
+            address: Some(space.address.clone()),
+        })
+    }
+
+    /// Saves this Space selection in the unified Deployment credential.
+    pub fn save(&self) -> Result<()> {
+        self.save_space()
+    }
+
+    /// Saves Space metadata and selects it without duplicating the Host token.
+    pub fn save_space(&self) -> Result<()> {
+        let mut host = crate::host::HostCredential::load()?;
+        let id = self
+            .space_id
+            .clone()
+            .context("this Space connection has no Space identifier")?;
+        let saved = crate::host::SavedSpace {
+            id: id.clone(),
+            address: self.address.clone().unwrap_or_default(),
+            name: self.account.display_name.clone(),
+            url: self.url.clone(),
+            role: self.account.role.map(|role| role.as_str().to_owned()),
+            local_user_id: Some(self.account.id.to_string()),
         };
-        saved.push((key.to_owned(), credential));
+        if let Some(existing) = host.spaces.iter_mut().find(|space| space.id == id) {
+            *existing = saved;
+        } else {
+            host.spaces.push(saved);
+        }
+        host.space_id = Some(id);
+        host.save()
     }
-    saved.sort_by(|left, right| left.0.cmp(&right.0));
-    Ok(saved)
-}
 
-/// Imports a standalone legacy credential without replacing a saved sign-in.
-fn import_legacy_space() -> Result<()> {
-    let path = crate::computer::credential_path()?;
-    let bytes = match fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error).with_context(|| format!("cannot read {}", path.display())),
-    };
-    let Ok(legacy) = serde_json::from_slice::<Credential>(&bytes) else {
-        return Ok(());
-    };
-    if legacy.space_id.is_some() {
-        return Ok(());
+    /// Loads one saved Space by id, address, name, or origin.
+    pub fn load_space(target: &str) -> Result<Self> {
+        let host = crate::host::HostCredential::load()?;
+        Self::from_host(&host, target)
     }
-    if read_saved_spaces()?
-        .iter()
-        .any(|(_, saved)| canonical_origin(&saved.url) == canonical_origin(&legacy.url))
-    {
-        return Ok(());
-    }
-    let key = legacy.saved_space_key()?;
-    legacy.write_saved_space(&key)?;
-    if current_space_id()?.is_none() {
-        write_private(&current_space_path()?, key.as_bytes())?;
-    }
-    Ok(())
-}
 
-/// Returns whether a value can name one saved-Space file.
-fn valid_saved_space_key(value: &str) -> bool {
-    !value.is_empty()
-        && value
-            .chars()
-            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
-}
-
-/// Removes one saved entry, accepting an already absent file.
-fn remove_saved_space_key(key: &str) -> Result<()> {
-    let path = spaces_directory()?.join(format!("{key}.json"));
-    match fs::remove_file(&path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error).with_context(|| format!("cannot remove {}", path.display())),
+    /// Removes this Space entry and clears it when it was selected.
+    pub fn forget(&self) -> Result<()> {
+        let mut host = crate::host::HostCredential::load()?;
+        let id = self
+            .space_id
+            .clone()
+            .context("this Space connection has no Space identifier")?;
+        host.spaces.retain(|space| space.id != id);
+        if host.space_id.as_deref() == Some(id.as_str()) {
+            host.space_id = None;
+        }
+        host.save()
     }
 }
 
-/// Turns a failed selected-Space request into advice to switch saved Spaces.
-///
-/// This is the CLI boundary's one enrichment point: commands, whoami, and file
-/// transfers keep their original error, while an unreachable selected Space also
-/// names its URL and Account and the local commands that recover it.
+/// Returns the canonical origin used to compare two saved Space URLs.
+fn canonical_origin(url: &str) -> String {
+    reqwest::Url::parse(url.trim()).map_or_else(
+        |_| url.trim_end_matches('/').to_owned(),
+        |url| url.origin().ascii_serialization(),
+    )
+}
+
+/// The context only authenticated User requests add to an unreachable error.
+fn space_unreachable(credential: &Credential) -> String {
+    format!(
+        "{SPACE_UNREACHABLE} at {}",
+        canonical_origin(&credential.url)
+    )
+}
+
+/// Adds selected-Space recovery advice to an unreachable authenticated request.
 pub(crate) fn selected_space_failure(error: anyhow::Error) -> anyhow::Error {
     let message = format!("{error:#}");
     if !message.contains(SPACE_UNREACHABLE) {
@@ -428,8 +244,6 @@ pub(crate) fn selected_space_failure(error: anyhow::Error) -> anyhow::Error {
     let Ok(credential) = Credential::load() else {
         return error;
     };
-    // Only authenticated User requests carry this origin-qualified context.
-    // Sign-in, pairing, and Bot requests keep the shared constant alone.
     if !message.contains(&space_unreachable(&credential)) {
         return error;
     }
@@ -450,61 +264,6 @@ pub(crate) fn selected_space_failure(error: anyhow::Error) -> anyhow::Error {
          Run `neha space list` to list saved Spaces, then `neha space use <address or url>` to switch back",
         credential.url, account
     ))
-}
-
-/// Makes a readable, origin-digested key outside the deployment-id namespace.
-fn space_url_key(url: &str) -> Result<String> {
-    let parsed = reqwest::Url::parse(url.trim()).context("the saved Space URL is not absolute")?;
-    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
-        bail!("the saved Space URL must be an absolute http(s) URL");
-    }
-    let origin = parsed.origin().ascii_serialization();
-    let host = parsed
-        .host_str()
-        .context("the saved Space URL has no host")?;
-    let authority = format!(
-        "{host}-{}",
-        parsed.port_or_known_default().unwrap_or_default()
-    );
-    let mut key = String::new();
-    let mut separator = false;
-    for character in authority.chars() {
-        if character.is_ascii_alphanumeric() {
-            if separator && !key.is_empty() {
-                key.push('-');
-            }
-            separator = false;
-            key.push(character.to_ascii_lowercase());
-        } else {
-            separator = true;
-        }
-    }
-    if key.is_empty() {
-        key.push_str("space");
-    }
-    let digest: String = Sha256::digest(origin.as_bytes())
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    // Deployment Space identifiers stay raw and contain only ASCII
-    // alphanumerics and hyphens, so the underscore owns this namespace.
-    Ok(format!("standalone_{key}_{}", &digest[..16]))
-}
-
-/// Returns the canonical origin used to compare two saved Space URLs.
-fn canonical_origin(url: &str) -> String {
-    reqwest::Url::parse(url.trim()).map_or_else(
-        |_| url.trim_end_matches('/').to_owned(),
-        |url| url.origin().ascii_serialization(),
-    )
-}
-
-/// The context only authenticated User requests add to an unreachable error.
-fn space_unreachable(credential: &Credential) -> String {
-    format!(
-        "{SPACE_UNREACHABLE} at {}",
-        canonical_origin(&credential.url)
-    )
 }
 
 /// Writes a secret file only this machine user can read, atomically.
@@ -552,261 +311,6 @@ pub(crate) fn restrict(path: &Path, mode: u32) -> Result<()> {
 #[cfg(not(unix))]
 pub(crate) fn restrict(_path: &Path, _mode: u32) -> Result<()> {
     Ok(())
-}
-
-/// Splits an invitation link into its Space URL and its secret.
-pub fn split_invite(link: &str) -> Result<(String, String)> {
-    let (base, secret) = link
-        .split_once('#')
-        .context("the invitation link has no secret; copy the whole link")?;
-    let (scheme, rest) = base
-        .split_once("://")
-        .context("the invitation link must start with http://")?;
-    if scheme != "http" && scheme != "https" {
-        bail!("the invitation link must start with http://");
-    }
-    let authority = rest
-        .split('/')
-        .next()
-        .context("the invitation link has no host")?;
-    if secret.is_empty() {
-        bail!("the invitation link has an empty secret");
-    }
-
-    Ok((format!("{scheme}://{authority}"), secret.to_owned()))
-}
-
-/// Joins a Space and returns its credential.
-pub async fn join(link: &str, display_name: &str, password: &str) -> Result<Credential> {
-    let (url, secret) = split_invite(link)?;
-    let session = session(reqwest::Client::new().post(format!("{url}/api/join")).json(
-        &serde_json::json!({
-            "secret": secret,
-            "display_name": display_name,
-            "password": password,
-            "kind": "cli",
-            "name": crate::computer::cli_session_name(),
-        }),
-    ))
-    .await?;
-
-    Ok(Credential {
-        url,
-        token: session.0,
-        account: session.1,
-        space_id: None,
-        address: None,
-    })
-}
-
-/// Signs in to a Space and returns its credential.
-/// What a password sign-in reached.
-pub enum SignIn {
-    /// The Space signed this client in.
-    SignedIn(Credential),
-    /// The account has an Authenticator: a code from it completes the
-    /// sign-in through [`login_with_code`].
-    CodeRequired(PendingSignIn),
-}
-
-/// A sign-in whose password checked out and whose code is still owed.
-pub struct PendingSignIn {
-    /// The Space.
-    pub url: String,
-    /// The account being signed in.
-    pub display_name: String,
-    /// The challenge the Space issued for the password; it lives five
-    /// minutes and accepts five wrong codes.
-    pub challenge: String,
-}
-
-pub async fn login(url: &str, display_name: &str, password: &str) -> Result<SignIn> {
-    let url = url.trim_end_matches('/').to_owned();
-    let body = json_answer(
-        reqwest::Client::new()
-            .post(format!("{url}/api/login"))
-            .json(&serde_json::json!({
-                "display_name": display_name,
-                "password": password,
-                "kind": "cli",
-                "name": crate::computer::cli_session_name(),
-            })),
-    )
-    .await?;
-    if body["mfa_required"].as_bool() == Some(true) {
-        let challenge = body["challenge"]
-            .as_str()
-            .context("the Space asked for a code but named no challenge")?
-            .to_owned();
-        return Ok(SignIn::CodeRequired(PendingSignIn {
-            url,
-            display_name: display_name.to_owned(),
-            challenge,
-        }));
-    }
-    let (token, account) = session_from(body)?;
-
-    Ok(SignIn::SignedIn(Credential {
-        url,
-        token,
-        account,
-        space_id: None,
-        address: None,
-    }))
-}
-
-/// Completes a sign-in with the code an Authenticator shows.
-pub async fn login_with_code(pending: &PendingSignIn, code: &str) -> Result<Credential> {
-    let body = json_answer(
-        reqwest::Client::new()
-            .post(format!("{}/api/login", pending.url))
-            .json(&serde_json::json!({
-                "display_name": pending.display_name,
-                "challenge": pending.challenge,
-                "totp": code,
-            })),
-    )
-    .await?;
-    let (token, account) = session_from(body)?;
-
-    Ok(Credential {
-        url: pending.url.clone(),
-        token,
-        account,
-        space_id: None,
-        address: None,
-    })
-}
-
-/// What a sign-out found at the Space.
-pub enum LogoutOutcome {
-    /// The Space ended the session now.
-    SignedOut,
-    /// The Space no longer knows the session; the client signs out anyway.
-    AlreadySignedOut,
-}
-
-/// Signs this client out, or every client of the account out.
-pub async fn logout(credential: &Credential, all: bool) -> Result<LogoutOutcome> {
-    let response = reqwest::Client::new()
-        .post(format!(
-            "{}/api/logout",
-            credential.url.trim_end_matches('/')
-        ))
-        .bearer_auth(&credential.token)
-        .json(&serde_json::json!({ "all": all }))
-        .send()
-        .await
-        .context(space_unreachable(credential))?;
-    if response.status() == reqwest::StatusCode::UNAUTHORIZED {
-        return Ok(LogoutOutcome::AlreadySignedOut);
-    }
-    accepted(response).await?;
-
-    Ok(LogoutOutcome::SignedOut)
-}
-
-/// Clears the selected Space without forgetting any saved Space.
-pub fn clear_selection() -> Result<()> {
-    match fs::remove_file(current_space_path()?) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error).context("cannot clear the selected Space"),
-    }
-}
-
-/// Removes whatever `load` would have selected, without needing it to parse.
-pub fn forget_current() -> Result<()> {
-    if let Some(id) = current_space_id()? {
-        let path = spaces_directory()?.join(format!("{id}.json"));
-        match fs::remove_file(&path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(error).with_context(|| format!("cannot remove {}", path.display()));
-            }
-        }
-        match fs::remove_file(current_space_path()?) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error).context("cannot clear the selected Space"),
-        }
-        return Ok(());
-    }
-    forget_credential()
-}
-
-/// Removes deployment-derived Space credentials, keeping standalone pairings.
-pub fn forget_deployment_spaces() -> Result<()> {
-    let current = current_space_id()?;
-    let mut clear_current = false;
-    for (key, credential) in saved_spaces()? {
-        if credential.space_id.is_none() {
-            continue;
-        }
-        remove_saved_space_key(&key)?;
-        clear_current |= current.as_deref() == Some(key.as_str());
-    }
-    if clear_current {
-        clear_selection()?;
-    }
-    Ok(())
-}
-
-/// Forgets every saved Space credential after the deployment session ends.
-pub fn forget_all_spaces() -> Result<()> {
-    let directory = spaces_directory()?;
-    match fs::remove_dir_all(&directory) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => {
-            return Err(error).with_context(|| format!("cannot remove {}", directory.display()));
-        }
-    }
-    clear_selection()?;
-    // Older paths still read the standalone single file after the saved set
-    // is gone. A full sign-out must not leave that credential able to return.
-    forget_credential()
-}
-
-/// Removes the saved credential after a sign-out.
-pub fn forget_credential() -> Result<()> {
-    crate::computer::migrate_legacy_credential()?;
-    let path = crate::computer::credential_path()?;
-    match fs::remove_file(&path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error).with_context(|| format!("cannot remove {}", path.display())),
-    }
-}
-
-async fn session(request: reqwest::RequestBuilder) -> Result<(String, SignedIn)> {
-    let body = json_answer(request).await?;
-    session_from(body)
-}
-
-/// Sends a sign-in request and reads the JSON the Space answered.
-async fn json_answer(request: reqwest::RequestBuilder) -> Result<Value> {
-    let response = request.send().await.context(SPACE_UNREACHABLE)?;
-    let body: Value = accepted(response)
-        .await?
-        .json()
-        .await
-        .context("the Space did not answer with JSON")?;
-
-    Ok(body)
-}
-
-/// Reads the token and account of an accepted sign-in.
-fn session_from(body: Value) -> Result<(String, SignedIn)> {
-    let token = body["token"]
-        .as_str()
-        .context("the Space's answer has no token")?
-        .to_owned();
-    let account: SignedIn = serde_json::from_value(body["account"].clone())
-        .context("the Space's account does not fit")?;
-
-    Ok((token, account))
 }
 
 /// Returns the account the Space currently signs this credential in as.
@@ -965,6 +469,8 @@ pub struct BotSession {
     chat: Option<Id>,
     /// The public Host an internal Space origin needs.
     host: Option<String>,
+    /// Bot credentials never travel through an environment proxy.
+    client: reqwest::Client,
 }
 
 /// What a Bot's shell posted to its Chat.
@@ -1012,11 +518,16 @@ impl BotSession {
             .map(|host| host.trim().to_owned())
             .filter(|host| !host.is_empty());
 
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .context("cannot create the Bot's Space client")?;
         Ok(Some(Self {
             url,
             token,
             chat,
             host,
+            client,
         }))
     }
 
@@ -1035,7 +546,7 @@ impl BotSession {
     /// Builds one Bot request, naming the public Host when the deployment
     /// gives an internal origin.
     fn request(&self, method: reqwest::Method, url: String) -> reqwest::RequestBuilder {
-        let mut request = reqwest::Client::new().request(method, url);
+        let mut request = self.client.request(method, url);
         if let Some(host) = &self.host {
             request = request.header(reqwest::header::HOST, host);
         }
@@ -1535,6 +1046,7 @@ pub mod test_support {
     use std::path::Path;
     use std::time::Duration;
 
+    use anyhow::Context as _;
     use neha::id::Id;
     use serde_json::Value;
 
@@ -1587,7 +1099,15 @@ pub mod test_support {
 
     /// Loads the credential saved at one path.
     pub fn load_credential_from(path: &Path) -> anyhow::Result<Credential> {
-        Credential::load_from(path)
+        let bytes = std::fs::read(path)?;
+        if let Ok(host) = serde_json::from_slice::<crate::host::HostCredential>(&bytes) {
+            let selected = host
+                .space_id
+                .clone()
+                .context("the credential has no selected Space")?;
+            return Credential::from_host(&host, &selected);
+        }
+        serde_json::from_slice(&bytes).context("the saved credential does not fit")
     }
 
     /// Writes a secret this machine user alone may read.
@@ -1598,35 +1118,7 @@ pub mod test_support {
 
 #[cfg(test)]
 mod tests {
-    use super::{BotSession, space_url_key};
-
-    #[test]
-    fn a_saved_space_key_is_a_stable_readable_origin_slug() {
-        assert_eq!(
-            space_url_key("https://neha.surac.cloud").unwrap(),
-            space_url_key("https://NEHA.SURAC.CLOUD:443/").unwrap()
-        );
-        let key = space_url_key("http://127.0.0.1:38933/").unwrap();
-        assert!(key.starts_with("standalone_127-0-0-1-38933_"), "{key}");
-        assert_eq!(
-            space_url_key("https://neha.surac.cloud/").unwrap(),
-            space_url_key("https://neha.surac.cloud").unwrap()
-        );
-        assert_ne!(
-            space_url_key("https://a-b.example").unwrap(),
-            space_url_key("https://a.b.example").unwrap()
-        );
-        assert_ne!(
-            space_url_key("http://neha.example").unwrap(),
-            space_url_key("https://neha.example").unwrap()
-        );
-        assert_ne!(
-            space_url_key("https://neha.example:444").unwrap(),
-            space_url_key("https://neha.example").unwrap()
-        );
-        // A raw deployment Space identifier cannot contain the underscore.
-        assert!(space_url_key("https://neha.example").unwrap().contains('_'));
-    }
+    use super::BotSession;
 
     #[test]
     fn a_bot_request_names_the_public_host_when_the_deployment_gives_one() {
@@ -1635,6 +1127,7 @@ mod tests {
             token: "bot-token".to_owned(),
             chat: None,
             host: Some("neha.example.com".to_owned()),
+            client: reqwest::Client::new(),
         };
         let request = session
             .request(
@@ -1663,6 +1156,7 @@ mod tests {
             token: "bot-token".to_owned(),
             chat: None,
             host: None,
+            client: reqwest::Client::new(),
         };
         let request = session
             .request(

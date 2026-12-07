@@ -4,8 +4,8 @@ use std::fmt;
 use std::fs;
 use std::path::PathBuf;
 
-use anyhow::{Context as _, Result};
-use reqwest::header::{COOKIE, ORIGIN, REFERER, SET_COOKIE};
+use anyhow::{Context as _, Result, bail};
+use reqwest::header::{ORIGIN, SET_COOKIE};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -15,12 +15,72 @@ use crate::computer;
 /// What the CLI remembers about a deployment sign-in.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct HostCredential {
+    /// The saved credential shape version.
+    #[serde(default = "default_credential_version")]
+    pub version: u32,
+    /// The credential kind. Older Hosted saves decode as a Host credential.
+    #[serde(default)]
+    pub kind: HostCredentialKind,
     /// The root origin.
     pub url: String,
     /// The deployment session token.
     pub token: String,
     /// The account that signed in.
     pub account: HostAccount,
+    /// The selected Space, when one has been opened.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space_id: Option<String>,
+    /// Reachable Spaces and their origins. Tokens are never duplicated here:
+    /// every entry is admitted by this credential's Host Session.
+    #[serde(default)]
+    pub spaces: Vec<SavedSpace>,
+}
+
+/// The authoritative credential kind stored by the CLI.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostCredentialKind {
+    /// One Control Plane Session shared by the Deployment's Spaces.
+    #[default]
+    Host,
+}
+
+fn default_credential_version() -> u32 {
+    1
+}
+
+/// One reachable Space saved beside its Deployment Session.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SavedSpace {
+    /// The immutable Space identifier.
+    pub id: String,
+    /// The immutable routing address.
+    pub address: String,
+    /// The readable name.
+    pub name: String,
+    /// The Space origin derived from the Deployment's Address mode.
+    pub url: String,
+    /// The Account's current role, when the directory reported it.
+    #[serde(default)]
+    pub role: Option<String>,
+    /// The Space-local User id observed when this Space was opened.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_user_id: Option<String>,
+}
+
+/// The Deployment capabilities the CLI reads before signing in or joining.
+#[derive(Clone, Debug, Deserialize)]
+pub struct HostConfig {
+    /// `single_origin` or `subdomain`.
+    pub address_mode: String,
+    /// Whether Accounts sign in with email rather than username.
+    pub require_email: bool,
+    /// The default Space in a single-Space Deployment.
+    pub default_space_id: Option<String>,
+    /// The public root origin.
+    pub root_origin: String,
+    /// The bare domain used by Subdomain routing.
+    pub domain: String,
 }
 
 /// One Account at the deployment root.
@@ -41,6 +101,7 @@ pub struct HostAccount {
     /// Whether the account runs the deployment.
     pub is_operator: bool,
     /// How many Spaces the account may create.
+    #[serde(default)]
     pub space_quota: u32,
 }
 
@@ -116,32 +177,9 @@ pub struct HostSpace {
     /// The signed-in Account's role, when this deployment reports it.
     #[serde(default)]
     pub role: Option<String>,
-}
-
-/// One active Member of a Space, as its Owner may read them.
-#[derive(Clone, Debug, Deserialize)]
-pub struct HostSpaceMember {
-    /// The Member's deployment Account.
-    pub account_id: String,
-    /// The email the Member signs in with, when present.
-    pub email: Option<String>,
-    /// The Local username the Member signs in with.
+    /// The Space origin, when the directory supplies it directly.
     #[serde(default)]
-    pub username: Option<String>,
-    /// The name the Member shows.
-    pub display_name: String,
-    /// The Member's role in this Space.
-    pub role: String,
-}
-
-impl HostSpaceMember {
-    /// Returns the email or username this Member signs in with.
-    pub fn identifier(&self) -> &str {
-        self.email
-            .as_deref()
-            .or(self.username.as_deref())
-            .unwrap_or_default()
-    }
+    pub url: Option<String>,
 }
 
 /// Counts of what one Member's departure disposes, without names.
@@ -161,25 +199,6 @@ pub struct DepartureImpact {
     pub groups_needing_successor: usize,
 }
 
-/// One Space invitation's Owner-facing metadata, without its token.
-#[derive(Clone, Debug, Deserialize)]
-pub struct HostSpaceInvitation {
-    /// The immutable invitation identifier.
-    pub id: String,
-    /// The Space Owner who made it.
-    pub created_by: String,
-    /// When it was created, in microseconds since the Unix epoch.
-    pub created_at: i64,
-    /// When it stops being valid, in microseconds since the Unix epoch.
-    pub expires_at: i64,
-    /// When an Account consumed it.
-    pub used_at: Option<i64>,
-    /// When the Space Owner revoked it.
-    pub revoked_at: Option<i64>,
-    /// `pending`, `used`, `expired`, or `revoked`.
-    pub status: String,
-}
-
 /// The public facts a Space invitation reveals before it is accepted.
 #[derive(Clone, Debug, Deserialize)]
 pub struct SpaceInvitationInfo {
@@ -191,6 +210,50 @@ pub struct SpaceInvitationInfo {
     pub inviter: String,
     /// The role the invitation grants.
     pub role: String,
+}
+
+/// One Member projected through the selected Space's Settings directory.
+#[derive(Clone, Debug, Deserialize)]
+pub struct SpaceMember {
+    /// The User id used by this Space's Record and commands.
+    pub local_user_id: String,
+    /// The Hosted sign-in email, when present.
+    pub email: Option<String>,
+    /// The Local sign-in username, when present.
+    #[serde(default)]
+    pub username: Option<String>,
+    /// The Membership's display name.
+    pub display_name: String,
+    /// `owner`, `admin`, or `member`.
+    pub role: String,
+    /// Whether this Membership is the Space Owner.
+    #[serde(default)]
+    pub is_owner: bool,
+}
+
+impl SpaceMember {
+    /// Returns the email or username this Member signs in with.
+    pub fn identifier(&self) -> &str {
+        self.email
+            .as_deref()
+            .or(self.username.as_deref())
+            .unwrap_or_default()
+    }
+}
+
+/// One Space invitation's secret-free Settings metadata.
+#[derive(Clone, Debug, Deserialize)]
+pub struct SpaceInvitation {
+    /// The immutable invitation identifier.
+    pub id: String,
+    /// When it was created, in Unix microseconds.
+    pub created_at: i64,
+    /// When it stops being valid, in Unix microseconds.
+    pub expires_at: i64,
+    /// `pending`, `used`, `expired`, or `revoked`.
+    pub status: String,
+    /// The optional recipient note.
+    pub label: Option<String>,
 }
 
 /// One Space in the Operator's deployment directory.
@@ -216,60 +279,455 @@ impl HostCredential {
     pub fn load() -> Result<Self> {
         computer::migrate_legacy_credential()?;
         let path = credential_path()?;
-        let bytes = fs::read(&path).with_context(|| {
-            format!(
-                "not signed in to a deployment: {} is missing; run `neha login --email <email> --server <root>`",
-                path.display()
+        Self::load_from(&path)
+    }
+
+    /// Loads one primary credential and its adjacent legacy Hosted sidecar.
+    fn load_from(path: &std::path::Path) -> Result<Self> {
+        let bytes = match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Self::migrate_legacy_host_from(path);
+            }
+            Err(error) => {
+                return Err(error).with_context(|| {
+                    format!(
+                        "cannot read the saved deployment credential at {}",
+                        path.display()
+                    )
+                });
+            }
+        };
+        match serde_json::from_slice::<Self>(&bytes) {
+            Ok(mut credential) => {
+                if credential.version == 0 {
+                    credential.version = default_credential_version();
+                }
+                if credential.version != default_credential_version() {
+                    bail!(
+                        "the saved credential uses unsupported version {}; upgrade the CLI or sign in again",
+                        credential.version
+                    );
+                }
+                if credential.spaces.is_empty() {
+                    migrate_owned_spaces(path, &mut credential)?;
+                }
+                Ok(credential)
+            }
+            Err(error) => {
+                let value: Value = serde_json::from_slice(&bytes)
+                    .context("the saved deployment credential is corrupt")?;
+                if value["account"].get("is_admin").is_some() {
+                    if legacy_state_for(path)?.join("host.json").exists() {
+                        return Self::migrate_legacy_host_from(path);
+                    }
+                    bail!(
+                        "the saved credential belongs to the retired local Space sign-in; run `neha login --url <root>` to sign in through the Control Plane"
+                    );
+                }
+                Err(error).context("the saved deployment credential is corrupt")
+            }
+        }
+    }
+
+    /// Moves an older Hosted save beside one primary credential into the
+    /// unified shape, replacing a retired Local primary when both exist.
+    fn migrate_legacy_host_from(path: &std::path::Path) -> Result<Self> {
+        let state = legacy_state_for(path)?;
+        let legacy = state.join("host.json");
+        if !legacy.exists() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!(
+                    "not signed in to a deployment: {} is missing; run `neha login --url <root>`",
+                    path.display()
+                ),
             )
-        })?;
-        serde_json::from_slice(&bytes).context("the saved deployment credential is corrupt")
+            .into());
+        }
+        let bytes = fs::read(&legacy).context("the saved deployment credential is corrupt")?;
+        let mut credential: Self =
+            serde_json::from_slice(&bytes).context("the saved deployment credential is corrupt")?;
+        credential.version = default_credential_version();
+        credential.kind = HostCredentialKind::Host;
+        migrate_saved_spaces(&mut credential, &state)?;
+        credential.save_to(path)?;
+        if state.exists() {
+            fs::remove_dir_all(&state).with_context(|| {
+                format!("cannot remove old credential state at {}", state.display())
+            })?;
+        }
+        Ok(credential)
+    }
+
+    /// Returns the selected Space entry.
+    pub fn selected_space(&self) -> Option<&SavedSpace> {
+        self.space_id
+            .as_deref()
+            .and_then(|id| self.spaces.iter().find(|space| space.id == id))
+    }
+
+    /// Finds one saved Space by id, address, name, or origin.
+    pub fn space(&self, target: &str) -> Option<&SavedSpace> {
+        let target = target.trim();
+        if let Some(space) = self.spaces.iter().find(|space| {
+            space.id == target
+                || space.address == target
+                || space.url.trim_end_matches('/') == target.trim_end_matches('/')
+        }) {
+            return Some(space);
+        }
+        let mut named = self.spaces.iter().filter(|space| space.name == target);
+        let space = named.next()?;
+        named.next().is_none().then_some(space)
+    }
+
+    /// Selects one already saved Space without another sign-in.
+    pub fn select_saved_space(&mut self, target: &str) -> Result<()> {
+        let space = self
+            .space(target)
+            .with_context(|| format!("no saved Space named {target}; run `neha space list`"))?;
+        self.space_id = Some(space.id.clone());
+        self.save()
     }
 
     /// Saves this deployment sign-in.
     pub fn save(&self) -> Result<()> {
         computer::migrate_legacy_credential()?;
-        client::write_private(&credential_path()?, &serde_json::to_vec(self)?)
+        self.save_to(&credential_path()?)
     }
 
-    /// Removes the saved deployment sign-in.
+    /// Writes this sign-in to one explicit credential path.
+    fn save_to(&self, path: &std::path::Path) -> Result<()> {
+        client::write_private(path, &serde_json::to_vec(self)?)
+    }
+
+    /// Removes the saved deployment sign-in and every derived Space entry.
     pub fn forget() -> Result<()> {
         let path = credential_path()?;
         match fs::remove_file(&path) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(error).with_context(|| format!("cannot remove {}", path.display())),
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(error).with_context(|| format!("cannot remove {}", path.display()));
+            }
+        }
+        let state = legacy_state_path()?;
+        match fs::remove_dir_all(&state) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(error).with_context(|| format!("cannot remove {}", state.display()));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn legacy_state_path() -> Result<PathBuf> {
+    let path = credential_path()?;
+    legacy_state_for(&path)
+}
+
+/// Returns the legacy sidecar directory adjacent to one primary credential.
+fn legacy_state_for(path: &std::path::Path) -> Result<PathBuf> {
+    let name = path
+        .file_name()
+        .context("the credential path has no file name")?;
+    Ok(path.with_file_name(format!("{}.deployment", name.to_string_lossy())))
+}
+
+/// Imports old per-Space metadata without importing any Space token.
+fn migrate_saved_spaces(credential: &mut HostCredential, state: &std::path::Path) -> Result<()> {
+    let directory = state.join("spaces");
+    let entries = match fs::read_dir(&directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error).context("cannot read the saved Spaces"),
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|value| value.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(bytes) = fs::read(&path) else {
+            continue;
+        };
+        let Ok(saved) = serde_json::from_value::<client::Credential>(
+            serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null),
+        ) else {
+            continue;
+        };
+        let Some(id) = saved.space_id.clone() else {
+            continue;
+        };
+        if credential.spaces.iter().any(|space| space.id == id) {
+            continue;
+        }
+        credential.spaces.push(SavedSpace {
+            address: saved.address.unwrap_or_default(),
+            name: saved.account.display_name,
+            url: saved.url,
+            role: saved.account.role.map(|role| role.as_str().to_owned()),
+            local_user_id: Some(saved.account.id.to_string()),
+            id,
+        });
+    }
+    if credential.space_id.is_none() {
+        let current = state.join("current-space");
+        if let Ok(key) = fs::read_to_string(current) {
+            let key = key.trim();
+            if let Some(space) = credential
+                .spaces
+                .iter()
+                .find(|space| space.id == key || space.url.trim_end_matches('/') == key)
+            {
+                credential.space_id = Some(space.id.clone());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Imports legacy Space metadata only when the adjacent Hosted sidecar names
+/// the same deployment Session as the primary credential.
+fn migrate_owned_spaces(path: &std::path::Path, credential: &mut HostCredential) -> Result<()> {
+    let state = legacy_state_for(path)?;
+    let Ok(bytes) = fs::read(state.join("host.json")) else {
+        return Ok(());
+    };
+    let Ok(sidecar) = serde_json::from_slice::<HostCredential>(&bytes) else {
+        return Ok(());
+    };
+    if sidecar.url != credential.url || sidecar.token != credential.token {
+        return Ok(());
+    }
+    migrate_saved_spaces(credential, &state)
+}
+
+fn credential_path() -> Result<PathBuf> {
+    crate::computer::credential_path()
+}
+
+/// Reads the Deployment's capability and default-Space facts.
+pub async fn config(url: &str) -> Result<HostConfig> {
+    let url = crate::computer::normalized_any_space_url(url)?;
+    let response = client()
+        .get(format!("{url}/api/host/config"))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")
+}
+
+impl HostConfig {
+    /// Returns the origin a Space uses under this Deployment's Address mode.
+    pub fn space_url(&self, address: &str) -> Result<String> {
+        let root = reqwest::Url::parse(&self.root_origin)
+            .context("the deployment root origin is not a URL")?;
+        match self.address_mode.as_str() {
+            "single_origin" => Ok(root.origin().ascii_serialization()),
+            "subdomain" => {
+                let mut url = root.clone();
+                url.set_host(Some(&format!("{address}.{}", self.domain)))?;
+                Ok(url.origin().ascii_serialization())
+            }
+            other => bail!("the deployment reported an unknown Address mode {other}"),
         }
     }
 }
 
-fn credential_path() -> Result<PathBuf> {
-    crate::client::host_path()
+/// Replaces the saved Space directory with a fresh Control Plane answer.
+pub fn populate_spaces(
+    credential: &mut HostCredential,
+    config: &HostConfig,
+    spaces: &[HostSpace],
+) -> Result<()> {
+    let previous = credential.spaces.clone();
+    credential.spaces = spaces
+        .iter()
+        .map(|space| {
+            Ok(SavedSpace {
+                id: space.id.clone(),
+                address: space.address.clone(),
+                name: space.name.clone(),
+                url: match &space.url {
+                    Some(url) => url.clone(),
+                    None => config.space_url(&space.address)?,
+                },
+                role: space.role.clone(),
+                local_user_id: previous
+                    .iter()
+                    .find(|saved| saved.id == space.id)
+                    .and_then(|saved| saved.local_user_id.clone()),
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    if let Some(selected) = credential.space_id.as_deref()
+        && !credential.spaces.iter().any(|space| space.id == selected)
+    {
+        credential.space_id = None;
+    }
+    Ok(())
+}
+
+/// Replaces the saved directory when every Space already supplied its origin.
+pub fn populate_known_spaces(credential: &mut HostCredential, spaces: &[HostSpace]) {
+    let previous = credential.spaces.clone();
+    credential.spaces = spaces
+        .iter()
+        .filter_map(|space| {
+            space.url.as_ref().map(|url| SavedSpace {
+                id: space.id.clone(),
+                address: space.address.clone(),
+                name: space.name.clone(),
+                url: url.clone(),
+                role: space.role.clone(),
+                local_user_id: previous
+                    .iter()
+                    .find(|saved| saved.id == space.id)
+                    .and_then(|saved| saved.local_user_id.clone()),
+            })
+        })
+        .collect();
+    if let Some(selected) = credential.space_id.as_deref()
+        && !credential.spaces.iter().any(|space| space.id == selected)
+    {
+        credential.space_id = None;
+    }
+}
+
+/// The result of a password sign-in before an Authenticator code.
+pub enum LoginOutcome {
+    /// The Deployment issued an ordinary Host Session.
+    SignedIn(HostCredential),
+    /// The password checked out; this challenge still needs a current code.
+    Authenticator {
+        /// The one-use, five-minute challenge identifier.
+        challenge: String,
+    },
 }
 
 /// Signs in to the deployment root.
-pub async fn login(url: &str, email: &str, password: &str) -> Result<HostCredential> {
+pub async fn login(url: &str, identifier: &str, password: &str) -> Result<LoginOutcome> {
     let url = crate::computer::normalized_any_space_url(url)?;
     let origin = origin(&url)?;
     let response = client()
         .post(format!("{url}/api/host/login"))
         .header(ORIGIN, &origin)
-        .json(&serde_json::json!({"email": email, "password": password}))
+        .json(&serde_json::json!({
+            "identifier": identifier,
+            "password": password,
+            "client": {
+                "kind": "cli",
+                "name": crate::computer::cli_session_name(),
+            },
+        }))
         .send()
         .await
         .map_err(reqwest::Error::without_url)
         .context("the deployment could not be reached")?;
     let response = accepted(response).await?;
-    let cookie = response_cookie(&response, cookie_name(&url))
-        .context("the deployment did not set a sign-in cookie")?;
-    let account: HostAccount = response
+    let cookie = response_cookie(&response, cookie_name(&url));
+    let body: Value = response
         .json()
         .await
         .context("the deployment did not answer with JSON")?;
-    Ok(HostCredential {
-        url,
-        token: cookie,
+    if body["totp_required"].as_bool() == Some(true) {
+        return Ok(LoginOutcome::Authenticator {
+            challenge: body["challenge"]
+                .as_str()
+                .context("the deployment asked for an Authenticator code but named no challenge")?
+                .to_owned(),
+        });
+    }
+    Ok(LoginOutcome::SignedIn(credential_from_parts(
+        url.clone(),
+        cookie.context("the deployment did not set a sign-in cookie")?,
+        serde_json::from_value(body).context("the deployment returned an invalid Account")?,
+    )))
+}
+
+/// Completes a password sign-in with a current Authenticator code.
+pub async fn login_totp(url: &str, challenge: &str, code: &str) -> Result<HostCredential> {
+    let url = crate::computer::normalized_any_space_url(url)?;
+    let response = client()
+        .post(format!("{url}/api/host/login/totp"))
+        .header(ORIGIN, origin(&url)?)
+        .json(&serde_json::json!({"challenge": challenge, "code": code}))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    let response = accepted(response).await?;
+    let cookie = response_cookie(&response, cookie_name(&url));
+    let account: HostAccount = response
+        .json()
+        .await
+        .context("the deployment did not return the Account")?;
+    Ok(credential_from_parts(
+        url.clone(),
+        cookie.context("the deployment did not set a sign-in cookie")?,
         account,
-    })
+    ))
+}
+
+/// Creates the first Account and default Space from a setup link.
+pub async fn setup(
+    url: &str,
+    token: &str,
+    identifier: &str,
+    display_name: &str,
+    password: &str,
+    require_email: bool,
+) -> Result<HostCredential> {
+    let url = crate::computer::normalized_any_space_url(url)?;
+    let mut body = serde_json::json!({
+        "token": token,
+        "password": password,
+        "display_name": display_name,
+    });
+    if require_email {
+        body["email"] = serde_json::json!(identifier);
+    } else {
+        body["username"] = serde_json::json!(identifier);
+    }
+    let response = client()
+        .post(format!("{url}/api/host/setup"))
+        .header(ORIGIN, origin(&url)?)
+        .json(&body)
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    let response = accepted(response).await?;
+    let cookie = response_cookie(&response, cookie_name(&url));
+    let account: HostAccount = response
+        .json()
+        .await
+        .context("the deployment did not return the Account")?;
+    Ok(credential_from_parts(
+        url.clone(),
+        cookie.context("the deployment did not set a sign-in cookie")?,
+        account,
+    ))
+}
+
+fn credential_from_parts(url: String, token: String, account: HostAccount) -> HostCredential {
+    HostCredential {
+        version: default_credential_version(),
+        kind: HostCredentialKind::Host,
+        url,
+        token,
+        account,
+        space_id: None,
+        spaces: Vec::new(),
+    }
 }
 
 /// Requests a one-time password-reset code for a deployment Account.
@@ -314,7 +772,7 @@ pub async fn request_email_verification(credential: &HostCredential) -> Result<(
     let response = client()
         .post(format!("{}/api/host/email/verify/request", credential.url))
         .header(ORIGIN, origin)
-        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .bearer_auth(&credential.token)
         .json(&serde_json::json!({}))
         .send()
         .await
@@ -330,7 +788,7 @@ pub async fn verify_email(credential: &HostCredential, code: &str) -> Result<Hos
     let response = client()
         .post(format!("{}/api/host/email/verify", credential.url))
         .header(ORIGIN, origin)
-        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .bearer_auth(&credential.token)
         .json(&serde_json::json!({"code": code}))
         .send()
         .await
@@ -343,19 +801,24 @@ pub async fn verify_email(credential: &HostCredential, code: &str) -> Result<Hos
         .context("the deployment did not return the Account")
 }
 
-/// Ends the deployment session.
-pub async fn logout(credential: &HostCredential) -> Result<()> {
+/// Ends the current deployment session, or every session of the Account.
+pub async fn logout(credential: &HostCredential, all: bool) -> Result<()> {
     let origin = origin(&credential.url)?;
     let response = client()
         .post(format!("{}/api/host/logout", credential.url))
         .header(ORIGIN, origin)
-        .header(COOKIE, cookie_header(&credential.url, &credential.token))
-        .json(&serde_json::json!({}))
+        .bearer_auth(&credential.token)
+        .json(&serde_json::json!({"all": all}))
         .send()
         .await
         .map_err(reqwest::Error::without_url)
         .context("the deployment could not be reached")?;
     if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+        if all {
+            bail!(
+                "the deployment session is no longer valid; run `neha login --url <root>` before signing out everywhere"
+            );
+        }
         return Ok(());
     }
     accepted(response).await?;
@@ -366,7 +829,7 @@ pub async fn logout(credential: &HostCredential) -> Result<()> {
 pub async fn spaces(credential: &HostCredential) -> Result<Vec<HostSpace>> {
     let response = client()
         .get(format!("{}/api/host/spaces", credential.url))
-        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .bearer_auth(&credential.token)
         .send()
         .await
         .map_err(reqwest::Error::without_url)
@@ -386,11 +849,152 @@ pub async fn spaces(credential: &HostCredential) -> Result<Vec<HostSpace>> {
         .collect()
 }
 
+/// Returns the Account and live Operator flag for the saved Host Session.
+pub async fn me(credential: &HostCredential) -> Result<HostAccount> {
+    let response = client()
+        .get(format!("{}/api/host/me", credential.url))
+        .bearer_auth(&credential.token)
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+        bail!(client::SESSION_ENDED);
+    }
+    accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not return the Account")
+}
+
+/// Lists the Account's live Host Sessions.
+pub async fn sessions(credential: &HostCredential) -> Result<Value> {
+    let response = client()
+        .get(format!("{}/api/host/sessions", credential.url))
+        .bearer_auth(&credential.token)
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")
+}
+
+/// Revokes one Session belonging to the signed-in Account.
+pub async fn revoke_session(credential: &HostCredential, id: &str) -> Result<()> {
+    let response = client()
+        .delete(format!("{}/api/host/sessions/{id}", credential.url))
+        .bearer_auth(&credential.token)
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response).await?;
+    Ok(())
+}
+
+/// Starts Authenticator enrollment and returns its one-time seed.
+pub async fn start_authenticator(credential: &HostCredential) -> Result<Value> {
+    let response = client()
+        .post(format!("{}/api/host/authenticator/start", credential.url))
+        .bearer_auth(&credential.token)
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")
+}
+
+/// Confirms a waiting Authenticator with a current code.
+pub async fn confirm_authenticator(credential: &HostCredential, code: &str) -> Result<()> {
+    let response = client()
+        .post(format!("{}/api/host/authenticator/confirm", credential.url))
+        .bearer_auth(&credential.token)
+        .json(&serde_json::json!({"code": code}))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response).await?;
+    Ok(())
+}
+
+/// Removes the signed-in Account's Authenticator with a current code.
+pub async fn remove_authenticator(credential: &HostCredential, code: &str) -> Result<()> {
+    let response = client()
+        .post(format!("{}/api/host/authenticator/remove", credential.url))
+        .bearer_auth(&credential.token)
+        .json(&serde_json::json!({"code": code}))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response).await?;
+    Ok(())
+}
+
+/// Resets another Account's Authenticator under Operator authority.
+pub async fn reset_authenticator(credential: &HostCredential, account_id: &str) -> Result<()> {
+    let response = client()
+        .post(format!(
+            "{}/api/host/admin/accounts/{account_id}/reset-authenticator",
+            credential.url
+        ))
+        .bearer_auth(&credential.token)
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response).await?;
+    Ok(())
+}
+
+/// Changes the signed-in Account's password and keeps this Session.
+pub async fn change_password(credential: &HostCredential, current: &str, new: &str) -> Result<()> {
+    let response = client()
+        .post(format!("{}/api/host/password/change", credential.url))
+        .bearer_auth(&credential.token)
+        .json(&serde_json::json!({"current": current, "new": new}))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response).await?;
+    Ok(())
+}
+
+/// Approves a terminal device code for the signed-in Account.
+pub async fn approve_device(credential: &HostCredential, code: &str) -> Result<Value> {
+    let response = client()
+        .post(format!("{}/api/host/devices/approve", credential.url))
+        .bearer_auth(&credential.token)
+        .json(&serde_json::json!({"code": code}))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")
+}
+
 /// Lists every deployment Account for an Operator.
 pub async fn admin_accounts(credential: &HostCredential) -> Result<Vec<HostAdminAccount>> {
     let response = client()
         .get(format!("{}/api/host/admin/accounts", credential.url))
-        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .bearer_auth(&credential.token)
         .send()
         .await
         .map_err(reqwest::Error::without_url)
@@ -420,7 +1024,7 @@ pub async fn set_account_disabled(
     let response = client()
         .patch(format!("{}/api/host/admin/accounts/{id}", credential.url))
         .header(ORIGIN, origin)
-        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .bearer_auth(&credential.token)
         .json(&serde_json::json!({"disabled": disabled}))
         .send()
         .await
@@ -437,7 +1041,7 @@ pub async fn set_account_disabled(
 pub async fn admin_spaces(credential: &HostCredential) -> Result<Vec<HostAdminSpace>> {
     let response = client()
         .get(format!("{}/api/host/admin/spaces", credential.url))
-        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .bearer_auth(&credential.token)
         .send()
         .await
         .map_err(reqwest::Error::without_url)
@@ -467,7 +1071,7 @@ pub async fn set_space_disabled(
     let response = client()
         .patch(format!("{}/api/host/admin/spaces/{id}", credential.url))
         .header(ORIGIN, origin)
-        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .bearer_auth(&credential.token)
         .json(&serde_json::json!({"disabled": disabled}))
         .send()
         .await
@@ -489,7 +1093,7 @@ pub async fn restore_deleted_space(credential: &HostCredential, id: &str) -> Res
             credential.url
         ))
         .header(ORIGIN, origin)
-        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .bearer_auth(&credential.token)
         .json(&serde_json::json!({}))
         .send()
         .await
@@ -508,7 +1112,7 @@ pub async fn release_sealed_address(credential: &HostCredential, address: &str) 
             credential.url
         ))
         .header(ORIGIN, origin)
-        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .bearer_auth(&credential.token)
         .json(&serde_json::json!({"address": address}))
         .send()
         .await
@@ -524,7 +1128,7 @@ pub async fn invite(credential: &HostCredential, quota: u32) -> Result<(String, 
     let response = client()
         .post(format!("{}/api/host/invitations", credential.url))
         .header(ORIGIN, origin)
-        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .bearer_auth(&credential.token)
         .json(&serde_json::json!({"quota": quota}))
         .send()
         .await
@@ -548,7 +1152,7 @@ pub async fn invite(credential: &HostCredential, quota: u32) -> Result<(String, 
 pub async fn invitations(credential: &HostCredential) -> Result<Vec<HostInvitation>> {
     let response = client()
         .get(format!("{}/api/host/invitations", credential.url))
-        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .bearer_auth(&credential.token)
         .send()
         .await
         .map_err(reqwest::Error::without_url)
@@ -574,7 +1178,7 @@ pub async fn revoke(credential: &HostCredential, id: &str) -> Result<()> {
     let response = client()
         .delete(format!("{}/api/host/invitations/{id}", credential.url))
         .header(ORIGIN, origin)
-        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .bearer_auth(&credential.token)
         .send()
         .await
         .map_err(reqwest::Error::without_url)
@@ -589,7 +1193,7 @@ pub async fn accept(credential: &HostCredential, token: &str) -> Result<(HostAcc
     let response = client()
         .post(format!("{}/api/host/invitations/accept", credential.url))
         .header(ORIGIN, origin)
-        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .bearer_auth(&credential.token)
         .json(&serde_json::json!({"token": token}))
         .send()
         .await
@@ -614,6 +1218,85 @@ pub async fn accept(credential: &HostCredential, token: &str) -> Result<(HostAcc
     Ok((account, consumed))
 }
 
+/// Reads the quota an Account invitation grants without consuming it.
+pub async fn lookup_invitation(url: &str, token: &str) -> Result<u32> {
+    let response = client()
+        .post(format!("{url}/api/host/invitations/lookup"))
+        .json(&serde_json::json!({"token": token}))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    let body: Value = accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")?;
+    body["quota"]
+        .as_u64()
+        .and_then(|quota| u32::try_from(quota).ok())
+        .context("the invitation did not name its Space quota")
+}
+
+/// Requests the email code required to redeem an Account invitation.
+pub async fn verify_invitation(url: &str, token: &str, email: &str) -> Result<bool> {
+    let response = client()
+        .post(format!("{url}/api/host/invitations/verify"))
+        .header(ORIGIN, origin(url)?)
+        .json(&serde_json::json!({"token": token, "email": email}))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    let body: Value = accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")?;
+    body["verification_required"]
+        .as_bool()
+        .context("the deployment did not say whether email verification is required")
+}
+
+/// Creates an Account from an Account invitation and signs it in.
+pub async fn redeem_invitation(
+    url: &str,
+    token: &str,
+    email: &str,
+    display_name: &str,
+    password: &str,
+    code: Option<&str>,
+) -> Result<HostCredential> {
+    let mut body = serde_json::json!({
+        "token": token,
+        "email": email,
+        "display_name": display_name,
+        "password": password,
+    });
+    if let Some(code) = code {
+        body["code"] = serde_json::json!(code);
+    }
+    let response = client()
+        .post(format!("{url}/api/host/invitations/redeem"))
+        .header(ORIGIN, origin(url)?)
+        .json(&body)
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    let response = accepted(response).await?;
+    let cookie = response_cookie(&response, cookie_name(url));
+    let account: HostAccount = response
+        .json()
+        .await
+        .context("the deployment did not return the Account")?;
+    Ok(credential_from_parts(
+        url.to_owned(),
+        cookie.context("the deployment did not set a sign-in cookie")?,
+        account,
+    ))
+}
+
 /// Creates one Space.
 pub async fn create(
     credential: &HostCredential,
@@ -624,7 +1307,7 @@ pub async fn create(
     let response = client()
         .post(format!("{}/api/host/spaces", credential.url))
         .header(ORIGIN, origin)
-        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .bearer_auth(&credential.token)
         .json(&serde_json::json!({
             "name": name,
             "address": address,
@@ -647,7 +1330,7 @@ pub async fn rename(credential: &HostCredential, id: &str, name: &str) -> Result
     let response = client()
         .patch(format!("{}/api/host/spaces/{id}", credential.url))
         .header(ORIGIN, origin)
-        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .bearer_auth(&credential.token)
         .json(&serde_json::json!({"name": name}))
         .send()
         .await
@@ -663,7 +1346,7 @@ pub async fn delete_space(credential: &HostCredential, id: &str, name: &str) -> 
     let response = client()
         .post(format!("{}/api/host/spaces/{id}/delete", credential.url))
         .header(ORIGIN, origin)
-        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .bearer_auth(&credential.token)
         .json(&serde_json::json!({"name": name}))
         .send()
         .await
@@ -679,23 +1362,10 @@ pub async fn leave_impact(credential: &HostCredential, id: &str) -> Result<Depar
     impact(credential, &format!("/api/host/spaces/{id}/leave-impact")).await
 }
 
-/// Reads what removing one Member would dispose, for the Space Owner.
-pub async fn remove_impact(
-    credential: &HostCredential,
-    id: &str,
-    account_id: &str,
-) -> Result<DepartureImpact> {
-    impact(
-        credential,
-        &format!("/api/host/spaces/{id}/members/{account_id}/remove-impact"),
-    )
-    .await
-}
-
 async fn impact(credential: &HostCredential, path: &str) -> Result<DepartureImpact> {
     let response = client()
         .get(format!("{}{path}", credential.url))
-        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .bearer_auth(&credential.token)
         .send()
         .await
         .map_err(reqwest::Error::without_url)
@@ -712,7 +1382,7 @@ pub async fn leave_space(credential: &HostCredential, id: &str) -> Result<bool> 
     let response = client()
         .post(format!("{}/api/host/spaces/{id}/leave", credential.url))
         .header(ORIGIN, origin)
-        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .bearer_auth(&credential.token)
         .send()
         .await
         .map_err(reqwest::Error::without_url)
@@ -738,7 +1408,6 @@ pub async fn leave_space(credential: &HostCredential, id: &str) -> Result<bool> 
 
 #[cfg(test)]
 mod tests {
-    use axum::http::{HeaderMap, StatusCode};
     use serde_json::json;
 
     use super::*;
@@ -759,6 +1428,201 @@ mod tests {
     }
 
     #[test]
+    fn legacy_hosted_credential_decodes_as_the_unified_shape() {
+        let credential: HostCredential = serde_json::from_value(json!({
+            "url": "https://neha.example",
+            "token": "host-token",
+            "account": {
+                "id": "account-1",
+                "email": "owner@example.com",
+                "email_verified": true,
+                "display_name": "Owner",
+                "is_operator": true,
+                "space_quota": 3,
+            },
+        }))
+        .unwrap();
+        assert_eq!(credential.version, 1);
+        assert_eq!(credential.kind, HostCredentialKind::Host);
+        assert_eq!(credential.space_id, None);
+        assert!(credential.spaces.is_empty());
+    }
+
+    fn hosted_sidecar(directory: &std::path::Path) -> std::path::PathBuf {
+        let state = directory.join("credential.json.deployment");
+        std::fs::create_dir_all(state.join("spaces")).unwrap();
+        std::fs::write(
+            state.join("host.json"),
+            json!({
+                "url": "https://hosted.example",
+                "token": "hosted-token",
+                "account": {
+                    "id": "host-account",
+                    "email": "owner@example.com",
+                    "email_verified": true,
+                    "display_name": "Owner",
+                    "is_operator": true,
+                    "space_quota": 3,
+                },
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            state.join("spaces").join("space.json"),
+            json!({
+                "url": "https://old.hosted.example",
+                "token": "old-space-token",
+                "account": {
+                    "id": "01890a5d-ac96-774b-bcce-b302099a8057",
+                    "display_name": "Owner",
+                    "is_admin": true,
+                    "role": "owner",
+                },
+                "space_id": "space-1",
+                "address": "old",
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(state.join("current-space"), "space-1").unwrap();
+        state
+    }
+
+    #[test]
+    fn a_hosted_sidecar_migrates_without_a_primary() {
+        let directory = tempfile::tempdir().unwrap();
+        let primary = directory.path().join("credential.json");
+        let state = hosted_sidecar(directory.path());
+        let credential = HostCredential::load_from(&primary).unwrap();
+        assert_eq!(credential.token, "hosted-token");
+        assert_eq!(credential.space_id.as_deref(), Some("space-1"));
+        assert_eq!(
+            credential.spaces[0].local_user_id.as_deref(),
+            Some("01890a5d-ac96-774b-bcce-b302099a8057")
+        );
+        assert!(primary.is_file());
+        assert!(!state.exists());
+    }
+
+    #[test]
+    fn a_hosted_sidecar_replaces_a_retired_local_primary() {
+        let directory = tempfile::tempdir().unwrap();
+        let primary = directory.path().join("credential.json");
+        let state = hosted_sidecar(directory.path());
+        std::fs::write(
+            &primary,
+            json!({
+                "url": "http://127.0.0.1:7337",
+                "token": "retired-local-token",
+                "account": {
+                    "id": "local-account",
+                    "display_name": "Owner",
+                    "is_admin": true,
+                },
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let credential = HostCredential::load_from(&primary).unwrap();
+        assert_eq!(credential.token, "hosted-token");
+        assert_eq!(credential.spaces.len(), 1);
+        assert!(!state.exists());
+    }
+
+    #[test]
+    fn a_versioned_primary_imports_only_its_own_hosted_sidecar() {
+        let directory = tempfile::tempdir().unwrap();
+        let primary = directory.path().join("credential.json");
+        let state = hosted_sidecar(directory.path());
+        std::fs::write(
+            &primary,
+            json!({
+                "version": 1,
+                "kind": "host",
+                "url": "https://hosted.example",
+                "token": "hosted-token",
+                "account": {
+                    "id": "host-account",
+                    "email": "owner@example.com",
+                    "email_verified": true,
+                    "display_name": "Owner",
+                    "is_operator": true,
+                    "space_quota": 3,
+                },
+                "spaces": [],
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let credential = HostCredential::load_from(&primary).unwrap();
+        assert_eq!(credential.spaces.len(), 1);
+        assert_eq!(credential.space_id.as_deref(), Some("space-1"));
+        assert!(
+            state.exists(),
+            "loading a valid primary does not consume the sidecar"
+        );
+    }
+
+    #[test]
+    fn a_retired_local_primary_without_a_sidecar_still_requires_login() {
+        let directory = tempfile::tempdir().unwrap();
+        let primary = directory.path().join("credential.json");
+        std::fs::write(
+            &primary,
+            json!({
+                "url": "http://127.0.0.1:7337",
+                "token": "retired-local-token",
+                "account": {
+                    "id": "local-account",
+                    "display_name": "Owner",
+                    "is_admin": true,
+                },
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let error = HostCredential::load_from(&primary).unwrap_err().to_string();
+        assert!(error.contains("retired local Space sign-in"), "{error}");
+        assert!(error.contains("neha login --url"), "{error}");
+    }
+
+    #[test]
+    fn a_new_empty_deployment_never_imports_another_deployments_spaces() {
+        let directory = tempfile::tempdir().unwrap();
+        let primary = directory.path().join("credential.json");
+        let state = hosted_sidecar(directory.path());
+        std::fs::write(
+            &primary,
+            json!({
+                "version": 1,
+                "kind": "host",
+                "url": "https://second.example",
+                "token": "second-token",
+                "account": {
+                    "id": "second-account",
+                    "email": "owner@example.com",
+                    "email_verified": true,
+                    "display_name": "Owner",
+                    "is_operator": true,
+                    "space_quota": 3,
+                },
+                "spaces": [],
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let credential = HostCredential::load_from(&primary).unwrap();
+        assert_eq!(credential.token, "second-token");
+        assert!(credential.spaces.is_empty());
+        assert_eq!(credential.space_id, None);
+        assert!(
+            state.exists(),
+            "valid new credentials do not consume another deployment's sidecar"
+        );
+    }
+
+    #[test]
     fn local_account_with_null_email_uses_its_username() {
         let account: HostAccount = serde_json::from_value(json!({
             "id": "account-2",
@@ -772,6 +1636,44 @@ mod tests {
         .unwrap();
         assert_eq!(account.identifier(), "alice");
         assert_eq!(account.email, None);
+    }
+
+    #[tokio::test]
+    async fn account_wide_logout_does_not_hide_an_expired_session() {
+        let app = axum::Router::new().route(
+            "/api/host/logout",
+            axum::routing::post(|| async {
+                (
+                    reqwest::StatusCode::UNAUTHORIZED,
+                    axum::Json(json!({"code": "unauthorized", "message": "expired"})),
+                )
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let credential = HostCredential {
+            version: 1,
+            kind: HostCredentialKind::Host,
+            url,
+            token: "expired".to_owned(),
+            account: HostAccount {
+                id: "account".to_owned(),
+                email: None,
+                username: Some("owner".to_owned()),
+                email_verified: false,
+                display_name: "Owner".to_owned(),
+                is_operator: true,
+                space_quota: 1,
+            },
+            space_id: None,
+            spaces: Vec::new(),
+        };
+        let error = logout(&credential, true).await.unwrap_err().to_string();
+        assert!(error.contains("no longer valid"), "{error}");
+        assert!(error.contains("neha login --url"), "{error}");
+        assert!(logout(&credential, false).await.is_ok());
+        server.abort();
     }
 
     #[tokio::test]
@@ -796,6 +1698,8 @@ mod tests {
             let _ = axum::serve(listener, app).await;
         });
         let credential = HostCredential {
+            version: 1,
+            kind: HostCredentialKind::Host,
             url: format!("http://{address}"),
             token: "root-token".to_owned(),
             account: HostAccount {
@@ -807,6 +1711,8 @@ mod tests {
                 is_operator: false,
                 space_quota: 1,
             },
+            space_id: None,
+            spaces: Vec::new(),
         };
         assert!(
             leave_space(&credential, "space-1")
@@ -815,125 +1721,124 @@ mod tests {
         );
         server.abort();
     }
-
-    #[tokio::test]
-    async fn space_invitation_client_lists_metadata_and_revokes_with_origin() {
-        let app = axum::Router::new()
-            .route(
-                "/api/host/spaces/space-1/space-invitations",
-                axum::routing::get(|headers: HeaderMap| async move {
-                    assert_eq!(headers.get(COOKIE).unwrap(), "neha_host=root-token");
-                    axum::Json(json!({
-                        "invitations": [{
-                            "id": "invitation-1",
-                            "created_by": "owner-1",
-                            "created_at": 1,
-                            "expires_at": 2,
-                            "used_at": null,
-                            "revoked_at": null,
-                            "status": "pending",
-                        }]
-                    }))
-                }),
-            )
-            .route(
-                "/api/host/spaces/space-1/space-invitations/invitation-1/revoke",
-                axum::routing::post(|headers: HeaderMap| async move {
-                    assert_eq!(headers.get(COOKIE).unwrap(), "neha_host=root-token");
-                    let host = headers
-                        .get(axum::http::header::HOST)
-                        .unwrap()
-                        .to_str()
-                        .unwrap();
-                    assert_eq!(
-                        headers.get(ORIGIN).unwrap().to_str().unwrap(),
-                        format!("http://{host}")
-                    );
-                    StatusCode::NO_CONTENT
-                }),
-            );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("a listener");
-        let url = format!("http://{}", listener.local_addr().expect("an address"));
-        let server = tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
-        let credential = HostCredential {
-            url: url.clone(),
-            token: "root-token".to_owned(),
-            account: HostAccount {
-                id: "owner-1".to_owned(),
-                email: Some("owner@example.com".to_owned()),
-                username: None,
-                email_verified: true,
-                display_name: "Owner".to_owned(),
-                is_operator: false,
-                space_quota: 1,
-            },
-        };
-
-        let invitations = space_invitations(&credential, "space-1")
-            .await
-            .expect("the invitation list");
-        assert_eq!(invitations.len(), 1);
-        assert_eq!(invitations[0].id, "invitation-1");
-        assert_eq!(invitations[0].status, "pending");
-        revoke_space_invitation(&credential, "space-1", "invitation-1")
-            .await
-            .expect("the revoke");
-        server.abort();
-    }
 }
 
-/// Lists the active Members of a Space its Owner owns.
-pub async fn space_members(credential: &HostCredential, id: &str) -> Result<Vec<HostSpaceMember>> {
+/// Lists the selected Space's Members through its Settings directory.
+pub async fn space_members(credential: &Credential) -> Result<Vec<SpaceMember>> {
     let response = client()
-        .get(format!("{}/api/host/spaces/{id}/members", credential.url))
-        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .get(format!("{}/api/space/members", credential.url))
+        .bearer_auth(&credential.token)
         .send()
         .await
         .map_err(reqwest::Error::without_url)
-        .context("the deployment could not be reached")?;
-    let body: Value = accepted(response)
+        .context(client::SPACE_UNREACHABLE)?;
+    accepted_space_session(response)
         .await?
         .json()
         .await
-        .context("the deployment did not answer with JSON")?;
-    let members = body["members"]
-        .as_array()
-        .context("no Members in the answer")?;
-    members
-        .iter()
-        .cloned()
-        .map(|member| serde_json::from_value(member).context("a Member does not fit"))
-        .collect()
+        .context("the Space did not answer with JSON")
 }
 
-/// Removes one active Member from a Space its Owner owns. A pending cleanup
-/// still means the removal committed and the Member lost access.
-pub async fn remove_space_member(
-    credential: &HostCredential,
-    id: &str,
-    account_id: &str,
-) -> Result<bool> {
-    let origin = origin(&credential.url)?;
+/// Creates one Space invitation and returns its link once.
+pub async fn create_space_invitation(
+    credential: &Credential,
+    label: Option<&str>,
+) -> Result<(Option<String>, SpaceInvitation)> {
     let response = client()
-        .post(format!(
-            "{}/api/host/spaces/{id}/members/{account_id}/remove",
-            credential.url
-        ))
-        .header(ORIGIN, origin)
-        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .post(format!("{}/api/space/invitations", credential.url))
+        .bearer_auth(&credential.token)
+        .json(&serde_json::json!({"label": label}))
         .send()
         .await
         .map_err(reqwest::Error::without_url)
-        .context("the deployment could not be reached")?;
+        .context(client::SPACE_UNREACHABLE)?;
+    let body: Value = accepted_space_session(response)
+        .await?
+        .json()
+        .await
+        .context("the Space did not answer with JSON")?;
+    let url = body["url"].as_str().map(str::to_owned);
+    let invitation = serde_json::from_value(body["invitation"].clone())
+        .context("the invitation does not fit")?;
+    Ok((url, invitation))
+}
+
+/// Lists the selected Space's invitation metadata.
+pub async fn space_invitations(credential: &Credential) -> Result<Vec<SpaceInvitation>> {
+    let response = client()
+        .get(format!("{}/api/space/invitations", credential.url))
+        .bearer_auth(&credential.token)
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context(client::SPACE_UNREACHABLE)?;
+    accepted_space_session(response)
+        .await?
+        .json()
+        .await
+        .context("the Space did not answer with JSON")
+}
+
+/// Revokes one pending invitation in the selected Space.
+pub async fn revoke_space_invitation_by_id(
+    credential: &Credential,
+    invitation_id: &str,
+) -> Result<()> {
+    let response = client()
+        .post(format!(
+            "{}/api/space/invitations/{invitation_id}/revoke",
+            credential.url
+        ))
+        .bearer_auth(&credential.token)
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context(client::SPACE_UNREACHABLE)?;
+    accepted_space_session(response).await?;
+    Ok(())
+}
+
+/// Previews one Member's removal in the selected Space.
+pub async fn space_remove_impact(
+    credential: &Credential,
+    local_user_id: &str,
+) -> Result<DepartureImpact> {
+    let response = client()
+        .get(format!(
+            "{}/api/space/members/{local_user_id}/remove-impact",
+            credential.url
+        ))
+        .bearer_auth(&credential.token)
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context(client::SPACE_UNREACHABLE)?;
+    accepted_space_session(response)
+        .await?
+        .json()
+        .await
+        .context("the Space did not answer with JSON")
+}
+
+/// Removes one Member from the selected Space.
+pub async fn space_remove_member(credential: &Credential, local_user_id: &str) -> Result<bool> {
+    let response = client()
+        .post(format!(
+            "{}/api/space/members/{local_user_id}/remove",
+            credential.url
+        ))
+        .bearer_auth(&credential.token)
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context(client::SPACE_UNREACHABLE)?;
     if response.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE {
         let body: Value = response
             .json()
             .await
-            .context("the deployment did not answer with JSON")?;
+            .context("the Space did not answer with JSON")?;
         if body["code"].as_str() == Some("cleanup_pending") {
             return Ok(true);
         }
@@ -941,128 +1846,27 @@ pub async fn remove_space_member(
             "the Member could not be removed: {}",
             body["message"]
                 .as_str()
-                .unwrap_or("the deployment refused the removal")
+                .unwrap_or("the Space refused the removal")
         );
     }
-    accepted(response).await?;
+    accepted_space_session(response).await?;
     Ok(false)
-}
-
-/// Removes one saved Space credential and clears it when it was selected.
-pub fn forget_space_credential(id: &str) -> Result<()> {
-    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
-        anyhow::bail!("the Space identifier is not usable");
-    }
-    let state = client::host_path()?
-        .parent()
-        .context("the deployment state path has no parent")?
-        .to_path_buf();
-    if client::current_space_id()?.as_deref() == Some(id) {
-        return client::forget_current();
-    }
-    let path = state.join("spaces").join(format!("{id}.json"));
-    match fs::remove_file(&path) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => {
-            return Err(error).with_context(|| format!("cannot remove {}", path.display()));
-        }
-    }
-    Ok(())
-}
-
-/// Creates a one-time invitation to an existing deployment Account.
-pub async fn create_space_invitation(credential: &HostCredential, id: &str) -> Result<String> {
-    let origin = origin(&credential.url)?;
-    let response = client()
-        .post(format!(
-            "{}/api/host/spaces/{id}/invitations",
-            credential.url
-        ))
-        .header(ORIGIN, origin)
-        .header(COOKIE, cookie_header(&credential.url, &credential.token))
-        .json(&serde_json::json!({}))
-        .send()
-        .await
-        .map_err(reqwest::Error::without_url)
-        .context("the deployment could not be reached")?;
-    let body: Value = accepted(response)
-        .await?
-        .json()
-        .await
-        .context("the deployment did not answer with JSON")?;
-    body["url"]
-        .as_str()
-        .context("the deployment did not answer with an invitation link")
-        .map(str::to_owned)
-}
-
-/// Lists a Space's invitation metadata for its Owner.
-pub async fn space_invitations(
-    credential: &HostCredential,
-    id: &str,
-) -> Result<Vec<HostSpaceInvitation>> {
-    let response = client()
-        .get(format!(
-            "{}/api/host/spaces/{id}/space-invitations",
-            credential.url
-        ))
-        .header(COOKIE, cookie_header(&credential.url, &credential.token))
-        .send()
-        .await
-        .map_err(reqwest::Error::without_url)
-        .context("the deployment could not be reached")?;
-    let body: Value = accepted(response)
-        .await?
-        .json()
-        .await
-        .context("the deployment did not answer with JSON")?;
-    let invitations = body["invitations"]
-        .as_array()
-        .context("no invitations in the answer")?;
-    invitations
-        .iter()
-        .cloned()
-        .map(|invitation| serde_json::from_value(invitation).context("an invitation does not fit"))
-        .collect()
-}
-
-/// Revokes one unused Space invitation for its Owner.
-pub async fn revoke_space_invitation(
-    credential: &HostCredential,
-    id: &str,
-    invitation_id: &str,
-) -> Result<()> {
-    let origin = origin(&credential.url)?;
-    let response = client()
-        .post(format!(
-            "{}/api/host/spaces/{id}/space-invitations/{invitation_id}/revoke",
-            credential.url
-        ))
-        .header(ORIGIN, origin)
-        .header(COOKIE, cookie_header(&credential.url, &credential.token))
-        .send()
-        .await
-        .map_err(reqwest::Error::without_url)
-        .context("the deployment could not be reached")?;
-    accepted(response).await?;
-    Ok(())
 }
 
 /// Looks up the public facts behind a Space invitation token.
 pub async fn lookup_space_invitation(
-    credential: &HostCredential,
+    url: &str,
     token: &str,
+    credential: Option<&HostCredential>,
 ) -> Result<SpaceInvitationInfo> {
-    let response = client()
-        .post(format!(
-            "{}/api/host/space-invitations/lookup",
-            credential.url.trim_end_matches('/')
-        ))
-        .header(
-            reqwest::header::COOKIE,
-            cookie_header(&credential.url, &credential.token),
-        )
+    let mut request = client().post(format!(
+        "{}/api/host/space-invitations/lookup",
+        url.trim_end_matches('/')
+    ));
+    if let Some(credential) = credential {
+        request = request.bearer_auth(&credential.token);
+    }
+    let response = request
         .json(&serde_json::json!({"token": token}))
         .send()
         .await
@@ -1097,29 +1901,45 @@ pub async fn verify_space_invitation(url: &str, token: &str, email: &str) -> Res
         .context("the deployment did not say whether email verification is required")
 }
 
-/// Creates and signs in a new Account from a Space invitation. The handoff URL
-/// stays with the deployment: the CLI saves the root Session and sends the
-/// person to Your Spaces to open the Space in a browser.
+/// The Account facts a Space invitation registration submits.
+pub struct SpaceRegistration<'a> {
+    /// The invitation's one-time secret.
+    pub token: &'a str,
+    /// The Hosted sign-in email, when the Deployment requires one.
+    pub email: Option<&'a str>,
+    /// The Local sign-in username, when the Deployment uses one.
+    pub username: Option<&'a str>,
+    /// The new Account's display name.
+    pub display_name: &'a str,
+    /// The new Account's password.
+    pub password: &'a str,
+    /// The emailed verification code, when required.
+    pub code: Option<&'a str>,
+    /// The display name in the invited Space.
+    pub local_name: Option<&'a str>,
+}
+
+/// Creates and signs in a new Account from a Space invitation.
 pub async fn register_space_invitation(
     url: &str,
-    token: &str,
-    email: &str,
-    display_name: &str,
-    password: &str,
-    code: Option<&str>,
-    local_name: Option<&str>,
-) -> Result<(HostAccount, Option<HostCredential>, bool)> {
+    registration: &SpaceRegistration<'_>,
+) -> Result<(HostAccount, Option<HostCredential>, bool, Option<String>)> {
     let origin = origin(url)?;
     let mut body = serde_json::json!({
-        "token": token,
-        "email": email,
-        "display_name": display_name,
-        "password": password,
+        "token": registration.token,
+        "display_name": registration.display_name,
+        "password": registration.password,
     });
-    if let Some(code) = code {
+    if let Some(email) = registration.email {
+        body["email"] = serde_json::json!(email);
+    }
+    if let Some(username) = registration.username {
+        body["username"] = serde_json::json!(username);
+    }
+    if let Some(code) = registration.code {
         body["code"] = serde_json::json!(code);
     }
-    if let Some(local_name) = local_name {
+    if let Some(local_name) = registration.local_name {
         body["local_name"] = serde_json::json!(local_name);
     }
     let response = client()
@@ -1157,12 +1977,10 @@ pub async fn register_space_invitation(
             .context("the deployment did not return the Account")?,
     )
     .context("the deployment returned an invalid Account")?;
-    let credential = token.map(|token| HostCredential {
-        url: url.to_owned(),
-        token,
-        account: account.clone(),
-    });
-    Ok((account, credential, name_taken))
+    let credential =
+        token.map(|token| credential_from_parts(url.to_owned(), token, account.clone()));
+    let url = body["url"].as_str().map(str::to_owned);
+    Ok((account, credential, name_taken, url))
 }
 
 /// Accepts a Space invitation and returns the one-time Space handoff URL.
@@ -1182,7 +2000,7 @@ pub async fn accept_space_invitation(
             credential.url
         ))
         .header(ORIGIN, origin)
-        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .bearer_auth(&credential.token)
         .json(&body)
         .send()
         .await
@@ -1211,7 +2029,7 @@ pub async fn space_credential(
             credential.url, space.id
         ))
         .header(ORIGIN, origin)
-        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .bearer_auth(&credential.token)
         .json(&serde_json::json!({}))
         .send()
         .await
@@ -1226,24 +2044,22 @@ pub async fn space_credential(
         .as_str()
         .context("the deployment did not answer with a handoff")?;
     let handoff_url = reqwest::Url::parse(handoff).context("the handoff is not a URL")?;
-    // Validate the origin before the request carries the one-time code.
+    // Validate the origin before using it. Native clients keep the Host Session
+    // token; the browser's one-use /__auth exchange is not a CLI auth path.
     let space_url =
         crate::computer::normalized_any_space_url(&handoff_url.origin().ascii_serialization())?;
-    let response = client()
-        .get(handoff_url)
-        .header(
-            REFERER,
-            format!("{}/", credential.url.trim_end_matches('/')),
-        )
-        .send()
-        .await
-        .map_err(reqwest::Error::without_url)
-        .context(client::SPACE_UNREACHABLE)?;
-    let cookie = space_cookie(&response, &space.id)
-        .context("the Space did not accept the handoff; sign in again")?;
+    space_from_handoff(credential, space, &space_url).await
+}
+
+/// Opens a Space at an origin the Control Plane already admitted.
+pub async fn space_from_handoff(
+    credential: &HostCredential,
+    space: &HostSpace,
+    space_url: &str,
+) -> Result<Credential> {
     let credential = Credential {
-        url: space_url,
-        token: cookie,
+        url: space_url.to_owned(),
+        token: credential.token.clone(),
         account: SignedIn {
             id: space
                 .id
@@ -1283,10 +2099,6 @@ fn cookie_name(url: &str) -> &'static str {
     }
 }
 
-fn cookie_header(url: &str, token: &str) -> String {
-    format!("{}={token}", cookie_name(url))
-}
-
 fn response_cookie(response: &reqwest::Response, name: &str) -> Option<String> {
     response
         .headers()
@@ -1296,21 +2108,6 @@ fn response_cookie(response: &reqwest::Response, name: &str) -> Option<String> {
         .find_map(|cookie| {
             let (cookie_name, value) = cookie.split_once('=')?;
             (cookie_name == name).then(|| value.split(';').next().unwrap_or("").to_owned())
-        })
-}
-
-fn space_cookie(response: &reqwest::Response, space_id: &str) -> Option<String> {
-    let hosted = format!("__Host-neha_space_{space_id}");
-    let plain = format!("neha_space_{space_id}");
-    response
-        .headers()
-        .get_all(SET_COOKIE)
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .find_map(|cookie| {
-            let (name, value) = cookie.split_once('=')?;
-            (name == hosted || name == plain)
-                .then(|| value.split(';').next().unwrap_or("").to_owned())
         })
 }
 
@@ -1324,14 +2121,9 @@ pub(crate) struct HostRefusal {
 }
 
 impl HostRefusal {
-    /// Whether the requested Space or invitation does not exist for this Owner.
-    pub(crate) fn is_not_found(&self) -> bool {
-        self.status == reqwest::StatusCode::NOT_FOUND
-    }
-
-    /// Whether the invitation was already used or revoked.
-    pub(crate) fn is_space_invitation_not_pending(&self) -> bool {
-        self.status == reqwest::StatusCode::CONFLICT && self.code == "invitation_not_pending"
+    /// Whether the deployment rejected the saved Session itself.
+    pub(crate) fn is_unauthorized(&self) -> bool {
+        self.status == reqwest::StatusCode::UNAUTHORIZED
     }
 
     /// Whether an Account already uses the requested email.
@@ -1339,9 +2131,10 @@ impl HostRefusal {
         self.status == reqwest::StatusCode::CONFLICT && self.code == "account_exists"
     }
 
-    /// Whether the Account must retry with a different Space display name.
-    pub(crate) fn is_space_name_taken(&self) -> bool {
-        self.status == reqwest::StatusCode::CONFLICT && self.code == "name_taken"
+    /// Whether a Local Account already uses the requested username.
+    pub(crate) fn is_username_taken(&self) -> bool {
+        self.status == reqwest::StatusCode::FORBIDDEN
+            && self.message.contains("username is already registered")
     }
 }
 
@@ -1374,4 +2167,12 @@ async fn accepted(response: reqwest::Response) -> Result<reqwest::Response> {
         message: message.to_owned(),
     }
     .into())
+}
+
+/// Maps an expired Space Session to the same recovery as a command socket.
+async fn accepted_space_session(response: reqwest::Response) -> Result<reqwest::Response> {
+    if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+        bail!(client::SESSION_ENDED);
+    }
+    accepted(response).await
 }

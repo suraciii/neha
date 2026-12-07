@@ -25,12 +25,12 @@ NEHA_HOME=/srv/neha/home target/debug/neha serve \
   --ui ui/dist
 ```
 
-The command prints the loopback address, the public origin, and the Space invitation link on the domain:
+The command prints the loopback address, the public origin, and a one-time setup link on the domain:
 
 ```text
 Neha is listening on http://127.0.0.1:7337
-Public: https://neha.example.com
-Invite: https://neha.example.com/invite#<secret>
+Setup: https://neha.example.com/setup#<secret>
+Open in a browser: https://neha.example.com
 ```
 
 Keep the process running. A full origin does the same through the environment:
@@ -84,7 +84,7 @@ Set `NEHA_DEPLOYMENT_MODE=cluster` for the Cluster listener policy. That mode re
 
 Set `NEHA_GATEWAY_SECRET` to authenticate an internal Gateway. The Gateway sends `X-Neha-Gateway-Signature: t=<unix-seconds>,v=<hex-hmac-sha256>`. The HMAC-SHA256 input is `<method> <path-and-query>\n<t>\n<host>`, and the Space accepts timestamps within 30 seconds. With this setting, only a correctly signed request from a configured proxy range can supply `X-Forwarded-For` or reach `/internal/*`. Worker Computer channels never use forwarded addresses.
 
-A Cluster deployment also requires a PostgreSQL `NEHA_DATABASE_URL`, an S3 File store (`NEHA_STORAGE_*`, `host/config.toml`, or `config.toml`), and a KEK. Set `NEHA_KEK` to 32-byte base64url or hex, or set `NEHA_KEK_FILE` to a raw 32-byte owner-only file. A missing or invalid KEK refuses the start before the listener opens. A Standalone deployment can use the same envelope; a Local deployment keeps using `NEHA_MASTER_KEY` or `secrets/master.key`. See [Seal the Space master key](storage.md#seal-the-space-master-key).
+A Cluster deployment also requires a PostgreSQL `NEHA_DATABASE_URL`, an S3 File store (`NEHA_STORAGE_*`, `host/config.toml`, or `config.toml`), and a KEK. Set `NEHA_KEK` to 32-byte base64url or hex, or set `NEHA_KEK_FILE` to a raw 32-byte owner-only file. A missing or invalid KEK refuses the start before the listener opens. A Standalone deployment can use the same envelope. Without a KEK, each Space keeps its own `secrets/master.key`; `NEHA_MASTER_KEY` is not read. See [Seal the Space master key](storage.md#seal-the-space-master-key).
 
 A Kubernetes deployment supplies `NEHA_KEK` through a Secret `envRef`. Do not point `NEHA_KEK_FILE` at a projected Secret volume, because its file paths are symlinks.
 
@@ -98,7 +98,7 @@ The answer is `ok`.
 
 ## Join and install
 
-Open the Space invitation link on the phone. The first User joins as the Space Owner.
+Open the setup link on the phone. The first User supplies an email, display name, and password, and becomes the Space Owner and Operator while setup creates the default Space.
 
 Then install the client from the same URL:
 
@@ -117,7 +117,7 @@ An installed client opens in its own window. It keeps its shell when the Space c
 The CLI signs in to the same origin, and its commands use `wss://`:
 
 ```bash
-neha login --name Ada --server https://neha.example.com
+neha login --url https://neha.example.com --name ada@example.com
 ```
 
 Notifications are available in an installed browser client on the public HTTPS origin. On iPhone and iPad, install the client first: Web Push works only in a Home Screen app. The Space needs outbound HTTPS to reach the browser vendor's push service; it connects directly and does not use HTTP proxy environment variables. [Notifications](notifications.md) covers enabling, muting, desktop activity, and what the push service can see.
@@ -130,16 +130,20 @@ Notifications are available in an installed browser client on the public HTTPS o
 
 ## Operate
 
-- **Address.** One Space serves one public origin. `--domain` takes the host only, such as `neha.example.com` or `neha.example.com:8443`; `NEHA_PUBLIC_URL` takes the full `https://` origin. A scheme or path passed to `--domain` is refused.
+- **Address.** The default is one unified single-Space Deployment on one public origin. `--domain` takes the host only, such as `neha.example.com` or `neha.example.com:8443`; `NEHA_PUBLIC_URL` takes the full `https://` origin. A scheme or path passed to `--domain` is refused. Use `--multi-space` only when the Deployment needs Space subdomains.
 - **Health.** `GET /healthz` answers `ok` on the public origin.
 - **Upgrade.** Replace the binary and the built client, then restart the Space. [Upgrade a Space](upgrading.md) covers the backup, the schema migration, and the version check. Open clients load the new build on their next open.
-- **Backup.** Back up the Space's home directory and keep the Vault's master key or deployment KEK with it; [Storage](storage.md) covers the File store. A KEK-enabled Standalone or Cluster restore needs the same KEK. The same home holds sealed notification keys and device subscriptions, so a backup restores notifications too.
+- **Backup.** Back up `host/` and every `spaces/<space_id>/` together, and keep each Space's master key or the deployment KEK with them; [Storage](storage.md) covers the File store. A KEK-enabled Standalone or Cluster restore needs the same KEK. The same homes hold sealed notification keys and device subscriptions, so a backup restores notifications too.
 - **Notifications.** The Space reaches each browser's push service directly over outbound HTTPS; it does not use HTTP proxy environment variables. A phone must install the browser client from the public origin; on iOS and iPadOS, Web Push works only from the Home Screen. See [Notifications](notifications.md).
 - **Logs.** The Space writes JSON diagnostics to stderr; read them from the service manager, for example `journalctl -u neha -o cat | jq .`. [Diagnostics](diagnostics.md) covers `NEHA_LOG`, the fields, and the report a failed start leaves.
 
+## Old flat data
+
+A root that still contains a previous-release Space home — including `db/neha.sqlite3`, `db.sqlite`, `home.json`, `attachments/`, `pages/`, `space.json`, `identity.db`, or its `db/` directory — is refused before startup. Archive it and point `NEHA_HOME` at an empty directory; Neha does not migrate the old flat layout. The desktop app archives its old alpha home automatically.
+
 ## Work limits
 
-`$NEHA_HOME/config.toml` configures work limits in its `[limits]` section. All keys are optional, and an absent file or section uses the defaults.
+`$NEHA_HOME/spaces/<space_id>/config.toml` configures one Space's work limits in its `[limits]` section. All keys are optional, and an absent file or section uses the defaults.
 
 ```toml
 [limits]

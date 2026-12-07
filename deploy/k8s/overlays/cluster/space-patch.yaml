@@ -31,6 +31,8 @@ spec:
           env:
             - name: NEHA_DEPLOYMENT_MODE
               value: cluster
+            - name: NEHA_MULTI_SPACE
+              value: "1"
             - name: NEHA_DATABASE_URL
               valueFrom:
                 secretKeyRef:

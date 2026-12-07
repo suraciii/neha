@@ -8,7 +8,7 @@ spec:
     spec:
       containers:
         - name: host
-          args: ["--role", "host", "--single-origin"]
+          args: ["--role", "host"]
           env:
             - name: NEHA_MULTI_SPACE
               value: "0"

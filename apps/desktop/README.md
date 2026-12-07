@@ -42,9 +42,10 @@ The first launch shows **Your Spaces**:
 - **Add a Space** takes an `https://` address (loopback `http://` is allowed for
   development) or an invitation link, checks it, and loads that Space page: a
   normal sign-in, or the invitation page when the address is an invitation link.
-- **This computer** starts a private bundled Space and opens its normal
-  first-run invitation; the User creates the Space Owner account and signs in
-  there. The entry disappears once this computer has a Local Space.
+- **This computer** starts the bundled `neha serve` with the unified default
+  and opens its one-time `Setup:` link; the User creates the Space Owner account
+  with a username and password and signs in there. The entry disappears once
+  this computer has a Local Space.
 
 The list is saved in `desktop-space.json` under the app's user data. Opening it
 also asks each deployment root the Account is signed in to for the Spaces it can
@@ -147,9 +148,10 @@ source or channel switcher.
 
 Before restarting, Neha stops the Local Computer and the bundled Local Space and
 waits for them to exit. If they do not stop within 15 seconds, the update is
-cancelled. When `db/neha.sqlite3` exists, Neha copies it and any existing `-wal`
-and `-shm` files to `<userData>/space-db-backup/`; `blobs/` is never copied. A
-failed backup cancels the update and leaves Neha running. The dismissed version
+cancelled. Before an update, Neha copies the unified `host/host.db` and every
+`spaces/<space_id>/db/neha.sqlite3`, including existing `-wal` and `-shm` files,
+to `<userData>/space-db-backup/`; File bytes are never copied. A failed backup
+cancels the update and leaves Neha running. The dismissed version
 is stored separately in `<userData>/desktop-update.json`.
 
 An installer that reports an error, or does not exit Neha within the watchdog
@@ -177,12 +179,13 @@ packaging injects the workspace version.
 
 ## Older alpha data
 
-Older desktop alphas created an Admin with a generated password and signed in
-automatically. That account has no password its owner knows, so this build
-archives `<userData>/space`, `computer`, and `workspace` as
-`*.pre-login-<timestamp>`, removes `account.json`, and starts the new flow from
-the chooser. The backup stays on disk; the old account is not automatically
-signed in.
+Older desktop alphas used the flat single-Space layout. When the bundled
+Space home contains a previous-release layout — including `db/neha.sqlite3`,
+`db.sqlite`, `home.json`, `attachments/`, `pages/`, `space.json`, `identity.db`,
+or its `db/` directory — the shell renames the whole home to
+`neha.home.alpha-<timestamp>` beside it and logs the archive path. It never
+migrates or deletes that data. The old automatic `account.json` is also archived,
+and the next local Space starts from the chooser with the unified setup flow.
 
 ## Package for Windows
 
@@ -231,7 +234,8 @@ first, then uploads the release files to the draft release `v<version>` with
 pnpm test
 ```
 
-The unit tests cover startup-line parsing, Space-address validation, the saved
+The unit tests cover `Setup:`/startup-line parsing, old flat-home archiving,
+unified update backups, Space-address validation, the saved
 Space list and its first shape, the title a Space page and the shell share, the
 launcher's consent and remote choices, and the update state machine: build
 filtering, forward-only SemVer, check deduplication, dismissal, shutdown,

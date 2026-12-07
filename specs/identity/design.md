@@ -129,7 +129,11 @@ Local is the only Deployment class that uses usernames; every Hosted Deployment 
 
 Every Space keeps the same Record, roles, and Settings, and the Control Plane owns Account authority in every topology.
 
-A Subdomain Space accepts a one-use handoff only at `/__auth` from its configured root origin. The code belongs to one Account, one Space, and one Host Session; a SingleOrigin Space shares the Host Session cookie directly.
+A Subdomain Space accepts a browser's one-use handoff only at `/__auth` from its configured root origin. The code belongs to one Account, one Space, and one Host Session.
+
+A native client MAY instead send the same Host Session as a Bearer token to both planes. A SingleOrigin Space shares the Host Session cookie directly.
+
+A Subdomain browser credential is bound to its derived Space Session row: Space-only sign-out ends that row and every open browser connection even while the Host Session and the Account's other Spaces stay signed in.
 
 ## Signing in on the Space's own machine
 

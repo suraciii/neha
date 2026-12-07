@@ -60,7 +60,12 @@ function loadMain(t, options = {}) {
       on: (name, handler) => handlers.set(name, handler),
       once: () => {},
       removeListener: () => {},
-      whenReady: () => ({ then: () => ({ catch: () => {} }) }),
+      whenReady: () => ({
+        then: (callback) => {
+          options.onReady?.(callback);
+          return { catch: () => {} };
+        },
+      }),
       getPath: () => home,
       setPath: () => {},
       quit: () => {
@@ -97,6 +102,7 @@ function loadMain(t, options = {}) {
     require(name) {
       if (name === "electron") return electron;
       if (name === "./logs") return logs;
+      if (options.modules?.[name]) return options.modules[name];
       if (name.startsWith("./")) return require(`../src/${name.slice(2)}`);
       return require(name);
     },
@@ -123,6 +129,111 @@ function loadMain(t, options = {}) {
   vm.runInContext(fs.readFileSync(path.join(__dirname, "../src/main.js"), "utf8"), context);
   return { context, handlers, dialogs, home, electron, quitCalls: () => quitCalls };
 }
+
+test("the Local Computer watcher uses the unified Host cookie", (t) => {
+  const main = loadMain(t);
+  assert.equal(
+    vm.runInContext(
+      `sessionCookieName("http://neha-abc.localhost:7337")`,
+      main.context,
+    ),
+    "neha_host",
+  );
+  assert.throws(() =>
+    vm.runInContext(`sessionCookieName("https://neha.example")`, main.context),
+    /not a local Space origin/,
+  );
+});
+
+test("a flat-home upgrade archives the paired Computer with the old Space", (t) => {
+  const main = loadMain(t);
+  const space = path.join(main.home, "space");
+  const computer = path.join(main.home, "computer");
+  const workspace = path.join(main.home, "workspace");
+  fs.mkdirSync(path.join(space, "db"), { recursive: true });
+  fs.writeFileSync(path.join(space, "db", "neha.sqlite3"), "old record");
+  fs.mkdirSync(computer, { recursive: true });
+  fs.writeFileSync(
+    path.join(computer, "computer.json"),
+    JSON.stringify({ space_url: "http://neha-old.localhost", token: "old-token" }),
+  );
+  fs.mkdirSync(workspace, { recursive: true });
+  fs.writeFileSync(path.join(workspace, "proof.txt"), "old workspace");
+
+  vm.runInContext("archiveLegacySpaceHome()", main.context);
+
+  for (const name of ["space", "computer", "workspace"]) {
+    assert.equal(fs.existsSync(path.join(main.home, name)), false);
+  }
+  const names = fs.readdirSync(main.home);
+  const archivedSpace = names.find((name) => name.startsWith("neha.home.alpha-"));
+  const archivedComputer = names.find((name) => name.startsWith("computer.alpha-"));
+  const archivedWorkspace = names.find((name) => name.startsWith("workspace.alpha-"));
+  assert.ok(archivedSpace && archivedComputer && archivedWorkspace);
+  assert.equal(
+    fs.readFileSync(path.join(main.home, archivedSpace, "db", "neha.sqlite3"), "utf8"),
+    "old record",
+  );
+  assert.equal(
+    fs.readFileSync(path.join(main.home, archivedComputer, "computer.json"), "utf8"),
+    JSON.stringify({ space_url: "http://neha-old.localhost", token: "old-token" }),
+  );
+  assert.equal(
+    fs.readFileSync(path.join(main.home, archivedWorkspace, "proof.txt"), "utf8"),
+    "old workspace",
+  );
+});
+
+test("an archive rename failure still reaches the Space chooser", async (t) => {
+  let ready;
+  const main = loadMain(t, {
+    onReady: (callback) => { ready = callback; },
+    modules: {
+      "./updater": {
+        createDesktopUpdater: () => ({
+          subscribe() {},
+          start() {},
+          stop() {},
+        }),
+      },
+    },
+  });
+  const space = path.join(main.home, "space");
+  fs.mkdirSync(path.join(space, "db"), { recursive: true });
+  fs.writeFileSync(path.join(space, "db", "neha.sqlite3"), "old record");
+  fs.mkdirSync(path.join(main.home, "computer"), { recursive: true });
+  fs.writeFileSync(path.join(main.home, "computer", "computer.json"), "{}");
+  t.mock.method(fs, "renameSync", () => {
+    throw Object.assign(new Error("permission denied"), { code: "EACCES" });
+  });
+  let chooser = false;
+  vm.runInContext(`
+    installUiProtocol = () => {};
+    installTray = () => {};
+    createWindow = () => {};
+    registerIpc = () => {};
+    installMenu = () => {};
+    openSavedSpace = async () => { throw new Error("offline"); };
+    showLauncher = async () => { __chooser = true; };
+  `, main.context);
+  main.context.__chooser = false;
+  await ready();
+  chooser = main.context.__chooser;
+  assert.equal(chooser, true);
+  assert.ok(main.dialogs.some((dialog) =>
+    dialog.type === "warning" &&
+    dialog.message.includes(space) &&
+    dialog.message.includes("permission denied"),
+  ));
+  assert.equal(
+    fs.readFileSync(path.join(space, "db", "neha.sqlite3"), "utf8"),
+    "old record",
+  );
+  assert.equal(
+    fs.readFileSync(path.join(main.home, "computer", "computer.json"), "utf8"),
+    "{}",
+  );
+});
 
 function fakeChild(clock, closeDelay) {
   const child = new EventEmitter();

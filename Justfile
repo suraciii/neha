@@ -141,6 +141,7 @@ checks: check-python-cache check-python check-specs fmt check-postgres-build cli
 # Check the container deployment's Supervisor request construction.
 test-deploy:
     cd deploy/supervisor && python3 -m unittest -v test_supervisor.py
+    python3 -m unittest discover -s deploy/tests -v
     python3 deploy/k8s/tests/audit.py
     bash deploy/k8s/tests/smoke-safety.sh
     bash -n deploy/k8s/chaos.sh

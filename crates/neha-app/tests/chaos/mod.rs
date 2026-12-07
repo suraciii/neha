@@ -30,7 +30,9 @@ use tempfile::TempDir;
 use uuid::Uuid;
 
 use self::servers::{ModelServer, SupervisorServer};
-use self::support::{CommandClient, Process, cli, cli_stdout, process_log, selected_credential};
+use self::support::{
+    CommandClient, Process, cli, cli_stdout, evidence_tail, process_log, selected_credential,
+};
 
 const BINARY: &str = env!("CARGO_BIN_EXE_neha");
 const PASSWORD: &str = "correct horse battery staple";
@@ -381,9 +383,9 @@ impl Cluster {
             PASSWORD,
             &[
                 "login",
-                "--email",
+                "--name",
                 "owner@example.com",
-                "--server",
+                "--url",
                 &gateway_url,
             ],
             &cli_env,
@@ -510,7 +512,12 @@ impl Cluster {
                 process_log(root.path(), "space", index + 10),
             )?);
         }
-        client.command(CommandCall::PreferenceList).await?;
+        if let Err(error) = client.command(CommandCall::PreferenceList).await {
+            anyhow::bail!(
+                "the restarted Space refused a command: {error:#}\n{}",
+                evidence_tail(root.path())
+            );
+        }
 
         Ok(Self {
             root,

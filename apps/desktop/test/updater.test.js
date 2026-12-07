@@ -357,6 +357,29 @@ test("install waits for cleanup, backs up only the three database files, then qu
   assert.equal(fake.calls.at(-1)[0], "quitAndInstall");
 });
 
+test("update backup follows the unified host and Space database layout", async (t) => {
+  const h = harness(t, { cleanup: async () => {} });
+  const host = path.join(h.spaceHome, "host", "host.db");
+  const space = path.join(h.spaceHome, "spaces", "space-1", "db", "neha.sqlite3");
+  fs.mkdirSync(path.dirname(host), { recursive: true });
+  fs.mkdirSync(path.dirname(space), { recursive: true });
+  fs.writeFileSync(host, "host database");
+  fs.writeFileSync(space, "space database");
+  fs.writeFileSync(path.join(h.spaceHome, "spaces", "space-1", "db", "unrelated.bin"), "never copy");
+  const { updater, fake } = h.make("0.2.1");
+  await updater.check({ manual: true });
+  const answer = await updater.install();
+  assert.equal(answer.ok, true);
+  const backup = path.join(h.userData, "space-db-backup");
+  assert.equal(fs.readFileSync(path.join(backup, "host", "host.db"), "utf8"), "host database");
+  assert.equal(
+    fs.readFileSync(path.join(backup, "spaces", "space-1", "neha.sqlite3"), "utf8"),
+    "space database",
+  );
+  assert.equal(fs.existsSync(path.join(backup, "spaces", "space-1", "unrelated.bin")), false);
+  assert.equal(fake.calls.at(-1)[0], "quitAndInstall");
+});
+
 test("running local services require confirmation and name a remote session", async (t) => {
   const h = harness(t, {
     localState: () => ({ spaceRunning: true, computerRunning: true, remoteSession: true }),

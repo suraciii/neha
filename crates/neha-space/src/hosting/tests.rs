@@ -51,7 +51,6 @@ fn each_deployment_policy_states_its_own_sign_in_and_egress_rules() {
             require_email: false,
             allow_stdio_mcp: true,
             allow_private_endpoints: true,
-            allow_process_master_key: true,
         }
     );
 
@@ -93,7 +92,6 @@ fn each_deployment_policy_states_its_own_sign_in_and_egress_rules() {
     assert!(hosted_multi.security.require_email);
     assert!(!hosted_multi.security.allow_stdio_mcp);
     assert!(!hosted_multi.security.allow_private_endpoints);
-    assert!(!hosted_multi.security.allow_process_master_key);
     assert_eq!(hosted_multi.max_spaces, Some(5));
 
     let no_domain = DeploymentPolicy::resolve(DeploymentMode::Standalone, true, None, false, None);
@@ -1160,6 +1158,7 @@ async fn execute_test_command(
         name: String::new(),
         created_at: 0,
         last_seen: 0,
+        credential_source: None,
     };
     crate::commands::execute(
         &server.command_context(),

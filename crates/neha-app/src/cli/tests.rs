@@ -8,7 +8,7 @@ use clap::Parser as _;
 
 use super::{
     Cli, Top, bot::computer_kind_label, bot::parse_bot_computer, computer::ComputerCommand,
-    computer::ControlCommand, pairing_hint, parse_thinking,
+    computer::ControlCommand, parse_thinking,
 };
 
 use super::{
@@ -33,6 +33,67 @@ use super::standing_work::{
     StandingWorkCommand, standing_local_time, standing_skip_reason_text, standing_when_to_run,
 };
 use super::{CleanupStyle, bot::BotMcpCommand, bot::BotSkillCommand, cleanup_notice};
+
+#[test]
+fn unified_login_and_join_parse_the_control_plane_flags() {
+    let command = Cli::try_parse_from([
+        "neha",
+        "login",
+        "--url",
+        "https://neha.example",
+        "--name",
+        "ada@example.com",
+        "--password",
+        "--code",
+        "123456",
+    ])
+    .unwrap()
+    .command;
+    assert!(matches!(
+        command,
+        Top::Login {
+            url: Some(url),
+            name: Some(name),
+            password: true,
+            code: Some(code),
+            ..
+        } if url == "https://neha.example" && name == "ada@example.com" && code == "123456"
+    ));
+    assert!(
+        Cli::try_parse_from([
+            "neha",
+            "login",
+            "--server",
+            "https://neha.example",
+            "--device-code",
+        ])
+        .is_ok()
+    );
+    assert!(matches!(
+        Cli::try_parse_from(["neha", "join", "https://neha.example/setup#token"])
+            .unwrap()
+            .command,
+        Top::Join { name: None, .. }
+    ));
+    assert!(matches!(
+        Cli::try_parse_from([
+            "neha",
+            "join",
+            "https://neha.example/setup#token",
+            "--email",
+            "ada@example.com",
+            "--name",
+            "Ada",
+        ])
+        .unwrap()
+        .command,
+        Top::Join {
+            email: Some(email),
+            name: Some(name),
+            ..
+        } if email == "ada@example.com" && name == "Ada"
+    ));
+}
 
 use super::bot::{BotCommand, BotPrimaryCommand, confirm_bot_delete, confirm_full_access};
 
@@ -443,17 +504,6 @@ fn a_provider_protocol_and_thinking_level_parse() {
     };
     assert!(clear_instructions);
     assert_eq!(instructions, None);
-}
-
-#[test]
-fn the_pairing_hint_waits_for_a_ticket() {
-    assert_eq!(
-        pairing_hint(Some(std::path::Path::new(
-            "/home/ada/.config/neha/local-computer.ticket"
-        ))),
-        Some("Pair this PC: neha computer pair")
-    );
-    assert_eq!(pairing_hint(None), None);
 }
 
 #[test]

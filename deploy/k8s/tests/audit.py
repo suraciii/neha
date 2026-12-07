@@ -216,7 +216,9 @@ def ingress_allows(
     return False
 
 
-def audit(cluster: list[dict[str, Any]], jobs: list[dict[str, Any]]) -> None:
+def audit(
+    cluster: list[dict[str, Any]], jobs: list[dict[str, Any]], multi_space: str
+) -> None:
     deployments = {
         document["metadata"]["name"]: document
         for document in cluster
@@ -231,7 +233,10 @@ def audit(cluster: list[dict[str, Any]], jobs: list[dict[str, Any]]) -> None:
     host_container = pod_template(host)["spec"]["containers"][0]
 
     space_env = env(space_container)
+    host_env = env(host_container)
     supervisor_env = env(supervisor_container)
+    assert value(space_env["NEHA_MULTI_SPACE"]) == multi_space
+    assert value(host_env["NEHA_MULTI_SPACE"]) == multi_space
     space_image = space_env.get("NEHA_WORKER_IMAGE", {}).get("value")
     supervisor_image = supervisor_env.get("NEHA_WORKER_IMAGE", {}).get("value")
     assert space_image and space_image == supervisor_image, (
@@ -348,7 +353,7 @@ def audit_single_origin(cluster: list[dict[str, Any]]) -> None:
     for name, role in (("neha-host", "host"), ("neha-space", "space")):
         deployment = one(cluster, "Deployment", name, SYSTEM)
         container = pod_template(deployment)["spec"]["containers"][0]
-        assert container["args"] == ["--role", role, "--single-origin"]
+        assert container["args"] == ["--role", role]
         settings = env(container)
         assert value(settings["NEHA_MULTI_SPACE"]) == "0"
         assert "NEHA_MASTER_KEY" not in settings
@@ -407,8 +412,8 @@ def main() -> None:
             cluster_single = load(rendered / "cluster-single.yaml")
             expand = load(rendered / "cluster-expand.yaml")
             contract = load(rendered / "cluster-contract.yaml")
-    audit(cluster, [*expand, *contract])
-    audit(cluster_single, [*expand, *contract])
+    audit(cluster, [*expand, *contract], "1")
+    audit(cluster_single, [*expand, *contract], "0")
     audit_single_origin(cluster_single)
 
 

@@ -509,24 +509,50 @@ pub fn write_cluster_config(home: &Path, endpoint: &str) -> Result<()> {
 
 /// Reads the selected multi-Space credential saved by the real CLI.
 pub fn selected_credential(credential: &Path) -> Result<Value> {
-    let name = credential
-        .file_name()
-        .context("credential file name")?
-        .to_string_lossy();
-    let directory = credential
-        .parent()
-        .context("credential parent")?
-        .join(format!("{name}.deployment/spaces"));
-    let mut paths = std::fs::read_dir(directory)?
-        .map(|entry| entry.map(|entry| entry.path()))
-        .collect::<std::io::Result<Vec<_>>>()?;
-    paths.sort();
-    let path = paths.first().context("no saved Space credential")?;
-    let bytes = std::fs::read(path)?;
-    Ok(serde_json::from_slice(&bytes)?)
+    let host: serde_json::Value = serde_json::from_slice(&std::fs::read(credential)?)?;
+    let selected = host["space_id"].as_str().context("saved Space id")?;
+    let mut space = host["spaces"]
+        .as_array()
+        .context("saved Spaces")?
+        .iter()
+        .find(|space| space["id"].as_str() == Some(selected))
+        .context("no selected Space credential")?
+        .clone();
+    space["token"] = host["token"].clone();
+    space["account"] = host["account"].clone();
+    space["space_id"] = host["space_id"].clone();
+    if let Some(local) = space["local_user_id"].as_str() {
+        space["account"]["id"] = serde_json::json!(local);
+    }
+    Ok(space)
 }
 
 /// Returns a `PathBuf` for a per-process log.
 pub fn process_log(root: &Path, role: &str, index: usize) -> PathBuf {
     root.join(format!("{role}-{index}.log"))
+}
+
+/// Returns a bounded tail of each process log for a failed Cluster fixture.
+pub fn evidence_tail(root: &Path) -> String {
+    let mut evidence = String::new();
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return evidence;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|value| value.to_str()) != Some("log") {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let lines: Vec<_> = text.lines().collect();
+        let start = lines.len().saturating_sub(20);
+        evidence.push_str(&format!(
+            "\n{}:\n{}\n",
+            path.display(),
+            lines[start..].join("\n")
+        ));
+    }
+    evidence
 }

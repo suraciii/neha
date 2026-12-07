@@ -4638,6 +4638,7 @@ mod read_details {
                 name: String::new(),
                 created_at: 0,
                 last_seen: 0,
+                credential_source: None,
             };
             super::super::super::execute(
                 &self.space.context(),

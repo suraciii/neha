@@ -4,7 +4,7 @@ This guide shows where a Space keeps the bytes of its Files and installed Plugin
 
 ## Local storage
 
-A Space keeps File bytes in `blobs` in its home (`NEHA_HOME`) by default. No configuration is needed.
+A Space keeps File bytes in `blobs` in its home (`$NEHA_HOME/spaces/<space_id>/`) by default. No configuration is needed.
 
 A Space keeps one copy of each content, however many Files carry it. The bytes are named by their content, so the name does not depend on the store.
 
@@ -19,7 +19,7 @@ backend = "local"
 
 ## Use an S3-compatible bucket
 
-Add a `[storage]` table to `config.toml` in the Space home (`$NEHA_HOME/config.toml`). The Space reads the file at start, so restart the Space after a change.
+Add a `[storage]` table to `host/config.toml` (`$NEHA_HOME/host/config.toml`). The Deployment reads the file at start, so restart it after a change. A Cluster Deployment can also keep the table in its root `config.toml`.
 
 | Key | Needed | Meaning |
 | --- | --- | --- |
@@ -139,7 +139,9 @@ Do not put an access key or a secret key in `config.toml`. The Space reads no cr
 
 ### Seal the Space master key
 
-A Local Space keeps its master key in `NEHA_MASTER_KEY` or `secrets/master.key`. `NEHA_MASTER_KEY` is single-Space only. A Standalone Space can instead seal that per-Space key in the database under a deployment key-encryption key (KEK). A Cluster Space requires this envelope.
+Every Space keeps its own master key. Without a KEK it lives in that Space's `secrets/master.key` with mode 0600; `NEHA_MASTER_KEY` is not read. A Standalone Space can instead seal that per-Space key in the database under a deployment key-encryption key (KEK). A Cluster Space requires this envelope.
+
+If an older Space used `NEHA_MASTER_KEY`, write the same raw 32-byte key to that Space's `secrets/master.key` with mode 0600 before starting the unified runtime. The environment variable is ignored rather than migrated automatically.
 
 Set one of these variables before the Space starts:
 
@@ -166,7 +168,7 @@ openssl rand -out /etc/neha/kek.key 32
 export NEHA_KEK_FILE=/etc/neha/kek.key
 ```
 
-The first KEK start seals an existing `NEHA_MASTER_KEY` or `secrets/master.key` without changing it. The file stays in place for a revert. A new Space generates its own master key. Later starts read the sealed row from `space_master_keys`; a different KEK or Space identity makes the start fail.
+The first KEK start seals an existing `secrets/master.key` without changing it. The file stays in place for a revert. A new Space generates its own master key. Later starts read the sealed row from `space_master_keys`; a different KEK or Space identity makes the start fail.
 
 Back up the KEK separately from the database. A database restore needs the same KEK to open its Vault and auxiliary secrets.
 
@@ -315,13 +317,13 @@ The command never generates a replacement master key and never writes plaintext 
 
 | Source | Target | Result |
 | --- | --- | --- |
-| File key or `NEHA_MASTER_KEY` | KEK | Seal the unchanged master key under the target KEK. |
+| File key | KEK | Seal the unchanged master key under the target KEK. |
 | KEK envelope | Same KEK | Copy the sealed row after opening it to verify the key. |
 | KEK envelope | Different KEK | Open with the source KEK and seal the same master key with the same AAD under the target KEK. |
 | KEK envelope | No KEK | Open with the source KEK and write the unchanged key to `secrets/master.key` with mode 0600. |
-| File key or `NEHA_MASTER_KEY` | No KEK | Keep the file key, or write the environment key to `secrets/master.key` with mode 0600. |
+| File key | No KEK | Keep the per-Space `secrets/master.key` with mode 0600. |
 
-A multi-Space migration rejects a shared `NEHA_MASTER_KEY`; each Space must keep its own key. Back up the target KEK separately from PostgreSQL.
+Each Space keeps its own key; no Deployment-wide master key exists. Back up the target KEK separately from PostgreSQL.
 
 Migration tightens an existing `secrets/master.key` to mode 0600. A dry run leaves its permissions unchanged.
 
@@ -363,7 +365,7 @@ Never delete an object from the prefix. The Space reads each recorded File and e
 
 To restore, put the Space home and the objects back, then start the Space with the same `config.toml`.
 
-The master key must be the one the old Space used. Without a KEK, a Space reads `NEHA_MASTER_KEY` when it is set, and otherwise the `secrets/master.key` file in its home. When the old Space ran with `NEHA_MASTER_KEY`, set the same value before the restore starts; otherwise the key file comes back with the home. With a KEK, set the same `NEHA_KEK` or mount the same `NEHA_KEK_FILE`; the restored `space_master_keys` row supplies the per-Space master key.
+The master key must be the one the old Space used. Without a KEK, the Space reads its own `secrets/master.key` file, which comes back with its home. With a KEK, set the same `NEHA_KEK` or mount the same `NEHA_KEK_FILE`; the restored `space_master_keys` row supplies the per-Space master key. `NEHA_MASTER_KEY` is not read.
 
 The database contains Vault and auxiliary-secret ciphertext, not plaintext. A database copy without the matching master key cannot decrypt those values, even though its entries and metadata still replay.
 

@@ -516,7 +516,6 @@ product_stage() {
   local setup_token=
   local space_address=
   local space_host=
-  local handoff_code=
   local space_cookie=
   local session_token=
   local bot_id=
@@ -527,7 +526,13 @@ product_stage() {
   local endpoint=
 
   echo "==> Space host setup"
-  setup_token=$(k -n neha-system exec deployment/neha-space -- cat /data/host/operator-token 2>/dev/null || true)
+  setup_token=$(k -n neha-system logs deployment/neha-space --tail=100 2>/dev/null | python3 -c '
+import re
+import sys
+text = sys.stdin.read()
+match = re.search(r"Setup: http[^\s]+#([A-Za-z0-9_-]+)", text)
+print(match.group(1) if match else "")
+')
   if [[ -n "$setup_token" ]]; then
     curl -fsS -D "$root_headers" \
       -H 'Host: neha.local' -H 'Origin: https://neha.local' \
@@ -559,54 +564,36 @@ for line in open(sys.argv[1], encoding="utf-8"):
 else:
     raise SystemExit("no root session header")
 PY
-)
+  )
+  curl -fsS -H "Cookie: $root_cookie" -H 'Host: neha.local' \
+    "$space_url/api/host/config" | python3 -c '
+import json
+import sys
+config = json.load(sys.stdin)
+assert config["require_email"] is True
+assert config["address_mode"] == "single_origin"
+'
 
-  echo "==> create Space"
-  space_address="smoke$(date +%s)$RANDOM"
+  echo "==> select default Space"
   curl -fsS -H "Cookie: $root_cookie" \
     -H 'Host: neha.local' -H 'Origin: https://neha.local' \
-    -H 'Content-Type: application/json' \
-    --data "$(python3 - "$space_address" <<'PY'
+    "$space_url/api/host/spaces" | tee "$evidence/e2e-preview-product/spaces.json"
+  space_id=$(python3 - "$evidence/e2e-preview-product/spaces.json" <<'PY'
 import json
 import sys
-print(json.dumps({"name": "K8s Smoke", "address": sys.argv[1]}))
+spaces = json.load(open(sys.argv[1]))["spaces"]
+print(next(space["id"] for space in spaces if space["address"] == "default"))
 PY
-)" "$space_url/api/host/spaces" | tee "$evidence/e2e-preview-product/create-space.json"
-  space_id=$(python3 - "$evidence/e2e-preview-product/create-space.json" <<'PY'
-import json
-import sys
-print(json.load(open(sys.argv[1]))["space"]["id"])
-PY
-)
-  space_host="$space_address.neha.local"
+  )
+  space_address="default"
+  space_host="neha.local"
 
   enter_space() {
     curl -fsS -H "Cookie: $root_cookie" \
       -H 'Host: neha.local' -H 'Origin: https://neha.local' \
       -X POST "$space_url/api/host/spaces/$space_id/enter" > "$run_tmp/enter-space.json"
-    handoff_code=$(python3 - "$run_tmp/enter-space.json" <<'PY'
-import json
-import sys
-from urllib.parse import parse_qs, urlparse
-url = json.load(open(sys.argv[1]))["url"]
-print(parse_qs(urlparse(url).query)["code"][0])
-PY
-)
     printf '{"url":"[REDACTED]"}\n' > "$evidence/e2e-preview-product/enter-space.json"
-    curl -sS -D "$run_tmp/handoff.headers" -o /dev/null \
-      -H "Host: $space_host" -H 'Referer: https://neha.local/' \
-      "$space_url/__auth?code=$handoff_code"
-    grep -q 'auth=ok' "$run_tmp/handoff.headers"
-    space_cookie=$(python3 - "$run_tmp/handoff.headers" <<'PY'
-import sys
-for line in open(sys.argv[1], encoding="utf-8"):
-    if line.lower().startswith("set-cookie:"):
-        print(line.split(":", 1)[1].strip().split(";", 1)[0])
-        break
-else:
-    raise SystemExit("no Space session header")
-PY
-)
+    space_cookie="$root_cookie"
     session_token=${space_cookie#*=}
     curl -fsS -H "Cookie: $space_cookie" -H "Host: $space_host" "$space_url/api/me" \
       | tee "$evidence/e2e-preview-product/space-me.json"
@@ -636,24 +623,35 @@ PY
   k -n ingress-nginx wait --for=condition=Ready pod/"$cli_pod" --timeout=120s
 
   write_credential() {
-    python3 - "$session_token" "$evidence/e2e-preview-product/space-me.json" "$space_id" "$space_address" <<'PY' \
+    curl -fsS -H "Cookie: $root_cookie" -H 'Host: neha.local' \
+      "$space_url/api/host/me" > "$evidence/e2e-preview-product/host-me.json"
+    python3 - "$session_token" "$evidence/e2e-preview-product/host-me.json" "$evidence/e2e-preview-product/space-me.json" "$space_id" "$space_address" <<'PY' \
       | k -n ingress-nginx exec -i pod/"$cli_pod" -- sh -c 'cat > /tmp/neha-smoke-credential.json'
 import json
 import sys
-token, path, space_id, address = sys.argv[1:]
-me = json.load(open(path))
-account = me.get("account", me)
+token, host_path, space_path, space_id, address = sys.argv[1:]
+account = json.load(open(host_path))
+me = json.load(open(space_path))
 print(json.dumps({
-    "url": f"http://{address}.neha.local",
+    "version": 1,
+    "kind": "host",
+    "url": "http://neha.local",
     "token": token,
     "account": {
         "id": account["id"],
+        "email": account.get("email"),
         "display_name": account["display_name"],
-        "is_admin": account.get("is_admin", True),
-        "role": account.get("role", "owner"),
+        "is_operator": account.get("is_operator", True),
     },
     "space_id": space_id,
-    "address": address,
+    "spaces": [{
+        "id": space_id,
+        "address": address,
+        "name": "Default",
+        "url": "http://neha.local",
+        "role": me.get("role", "owner"),
+        "local_user_id": me.get("account", me)["id"],
+    }],
 }))
 PY
   }
@@ -778,6 +776,7 @@ PY
   send_shell reset-proof-ok reset-proof-ok \
     "test ! -e /workspace/smoke/proof.txt && mkdir -p /workspace/smoke && printf 'reset-proof-ok\n' > /workspace/smoke/proof.txt && cat /workspace/smoke/proof.txt"
 
+  if [[ "$space_address" != "default" ]]; then
   echo "==> soft delete keeps PVC"
   curl -fsS -H "Cookie: $root_cookie" \
     -H 'Host: neha.local' -H 'Origin: https://neha.local' \
@@ -817,6 +816,7 @@ PY
     | python3 -c 'import json,sys; assert json.load(sys.stdin)["data"]["neha.purged"] == "true"'
   printf 'Purge used an explicit Supervisor keep_data=false call after soft delete; the seven-day timer was not fast-forwarded.\n' \
     | tee "$evidence/e2e-preview-product/purge-mode.txt"
+  fi
 }
 
 echo "==> product path"

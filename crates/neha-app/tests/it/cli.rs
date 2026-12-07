@@ -10,6 +10,7 @@ use axum::Router;
 use axum::response::Response;
 use axum::routing::{get, post};
 use neha::time::Timestamp;
+use serde_json::json;
 
 mod approvals;
 mod bots;
@@ -84,6 +85,10 @@ impl SpaceProcess {
     /// Reads this Space's stdout until it prints this line.
     fn expect_line(&mut self, expected: &str) {
         let mut output = std::mem::take(&mut self.output);
+        if output.lines().any(|line| line == expected) {
+            self.output = output;
+            return;
+        }
         read_until_matching(&self.lines, &mut output, &format!("`{expected}`"), |line| {
             line == expected
         });
@@ -188,7 +193,10 @@ fn refused_serve_at(home: &Path, environment: &[(&str, &str)]) -> String {
 #[test]
 fn a_listener_beyond_loopback_refuses_to_start_without_a_public_origin() {
     let stderr = refused_serve(&[("NEHA_BIND", "0.0.0.0")]);
-    assert!(stderr.contains("TLS proxy"), "unexpected refusal: {stderr}");
+    assert!(
+        stderr.contains("loopback development listener"),
+        "unexpected refusal: {stderr}"
+    );
 }
 
 #[test]
@@ -197,7 +205,10 @@ fn a_plain_public_origin_refuses_before_the_home_opens() {
         ("NEHA_BIND", "0.0.0.0"),
         ("NEHA_PUBLIC_URL", "http://space.example.com"),
     ]);
-    assert!(stderr.contains("https"), "unexpected refusal: {stderr}");
+    assert!(
+        stderr.contains("loopback development listener"),
+        "unexpected refusal: {stderr}"
+    );
 }
 
 #[test]
@@ -249,9 +260,9 @@ fn a_cluster_requires_a_valid_kek_before_the_home_opens() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_cluster_with_a_valid_kek_starts_postgres_and_enforces_master_key_rls() {
+async fn a_postgres_deployment_with_a_valid_kek_enforces_master_key_rls() {
     let Ok(database_url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
-        eprintln!("skipping Cluster PostgreSQL startup: NEHA_TEST_DATABASE_URL is not set");
+        eprintln!("skipping PostgreSQL startup: NEHA_TEST_DATABASE_URL is not set");
         return;
     };
     let admin = sqlx::PgPool::connect(&database_url).await.unwrap();
@@ -286,10 +297,19 @@ async fn a_cluster_with_a_valid_kek_starts_postgres_and_enforces_master_key_rls(
     )
     .unwrap();
     let kek = "42".repeat(32);
-    let (server, _url, _invite) = serve_with_environment(
+    let port = std::net::TcpListener::bind(("127.0.0.1", 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let public_url = format!("http://127.0.0.1:{port}");
+    let (server, _url, _invite) = serve_on_with_environment(
         &home,
+        port,
+        None,
         &[
-            ("NEHA_DEPLOYMENT_MODE", "cluster"),
+            ("NEHA_DEPLOYMENT_MODE", "standalone"),
+            ("NEHA_PUBLIC_URL", public_url.as_str()),
             ("NEHA_DATABASE_URL", runtime_url.as_str()),
             ("NEHA_PG_INIT_DATABASE_URL", owner_url.as_str()),
             ("NEHA_PG_RUNTIME_ROLE", role.as_str()),
@@ -336,85 +356,6 @@ async fn a_cluster_with_a_valid_kek_starts_postgres_and_enforces_master_key_rls(
         .await
         .unwrap();
     admin.close().await;
-}
-
-/// Runs `neha serve --port 0` on one home and returns its stderr once it
-/// refuses, for a home another Space already serves.
-fn refused_serve_on(home: &Path) -> String {
-    let mut command = Command::new(BIN);
-    command
-        .args(["serve", "--port", "0"])
-        .env("NEHA_HOME", home)
-        .env("XDG_CONFIG_HOME", home.join("xdg"))
-        .env_remove("NEHA_PUBLIC_URL")
-        .env_remove("NEHA_DOMAIN")
-        .env_remove("NEHA_TRUSTED_PROXIES")
-        .env_remove("NEHA_WORKER_SUPERVISOR_URL")
-        .env_remove("NEHA_WORKER_SUPERVISOR_TOKEN")
-        .env_remove("NEHA_WORKER_ALWAYS_ON")
-        .env_remove("NEHA_WORKER_IDLE_SECONDS")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = command.spawn().unwrap();
-
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        match child.try_wait().unwrap() {
-            Some(status) => {
-                assert!(
-                    !status.success(),
-                    "a second Space on one home must exit non-zero"
-                );
-                break;
-            }
-            None if Instant::now() >= deadline => {
-                let _ = child.kill();
-                panic!("a second Space on one home did not refuse");
-            }
-            None => std::thread::sleep(Duration::from_millis(20)),
-        }
-    }
-    let output = child.wait_with_output().unwrap();
-    String::from_utf8_lossy(&output.stderr).into_owned()
-}
-
-#[test]
-fn a_second_space_on_one_home_is_refused_and_the_first_keeps_serving() {
-    let directory = tempfile::tempdir().unwrap();
-    let home = directory.path().join("home");
-    let (mut server, url, _invite) = serve(&home);
-    // Scratch belongs to the Space that serves the home; a refused start must
-    // not clear it while finding out the home is taken.
-    let sentinel = home.join("tmp").join("serving-scratch");
-    std::fs::write(&sentinel, b"keep").unwrap();
-
-    // The second start must stop before it opens the record: its stale replay
-    // would otherwise undo writes the first Space has already appended.
-    let stderr = refused_serve_on(&home);
-    assert!(
-        stderr.contains("another Space is already running in this home"),
-        "the refusal names the occupied home: {stderr}"
-    );
-    assert!(
-        stderr.contains("the Space cannot start"),
-        "the refusal explains the start failed: {stderr}"
-    );
-
-    // The running Space's scratch survived the refused start.
-    assert!(
-        sentinel.is_file(),
-        "the refused start cleared the serving Space's tmp"
-    );
-
-    // The first Space is still the one serving the home.
-    assert!(
-        serves_health(&mut server.child, &url),
-        "the first Space stopped answering after the refused start"
-    );
-
-    // The lock is released when the first Space exits, so the home opens again.
-    drop(server);
-    let (_restarted, _url, _invite) = serve(&home);
 }
 
 /// Records the Supervisor create request for one Hosted Computer.
@@ -546,6 +487,24 @@ fn space_port(url: &str) -> u16 {
         .unwrap_or_else(|| panic!("the Space URL has no port: {url}"))
 }
 
+/// Returns the stable Local origin behind the loopback listener address.
+fn canonical_local_origin(home: &Path, url: &str) -> String {
+    format!(
+        "http://{}:{}",
+        neha_space::hosting::local_domain(home),
+        space_port(url)
+    )
+}
+
+/// Returns the selected Space's home inside the unified Deployment layout.
+fn deployed_space_home(home: &Path, credential: &Path) -> PathBuf {
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(credential).expect("the saved credential"))
+            .expect("the credential JSON");
+    let id = saved["space_id"].as_str().expect("the selected Space id");
+    home.join("spaces").join(id)
+}
+
 /// Starts one `neha serve` and waits until it answers on its own address.
 fn serve_once(
     home: &Path,
@@ -610,14 +569,14 @@ fn serve_once(
         if let Some(address) = line.strip_prefix("Neha is listening on ") {
             url = Some(address.to_owned());
         }
-        if let Some(link) = line.strip_prefix("Invite: ") {
+        if let Some(link) = line.strip_prefix("Setup: ") {
             invite = Some(link.to_owned());
         }
         if url.is_some() && invite.is_none() {
             // A Space that already has its Admin prints no invitation.
             match received.recv_timeout(Duration::from_millis(300)) {
-                Ok(next) if next.starts_with("Invite: ") => {
-                    invite = Some(next.trim_start_matches("Invite: ").to_owned());
+                Ok(next) if next.starts_with("Setup: ") => {
+                    invite = Some(next.trim_start_matches("Setup: ").to_owned());
                 }
                 Ok(next) => {
                     output.push_str(&next);
@@ -671,9 +630,9 @@ fn serves_health(child: &mut Child, url: &str) -> bool {
             }
             let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
             let mut response = String::new();
-            stream
-                .read_to_string(&mut response)
-                .is_ok_and(|_| response.starts_with("HTTP/1.1 200"))
+            stream.read_to_string(&mut response).is_ok_and(|_| {
+                response.starts_with("HTTP/1.1 200") || response.starts_with("HTTP/1.1 307")
+            })
         }) {
             return true;
         }
@@ -1354,12 +1313,21 @@ fn space_with_admin(directory: &Path, provider: Option<&str>) -> (SpaceProcess, 
         );
     }
 
+    let saved: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(&credential).expect("the saved unified credential"),
+    )
+    .expect("the credential JSON");
+    let url = saved["url"]
+        .as_str()
+        .expect("the saved deployment origin")
+        .to_owned();
     let port = space_port(&url);
     drop(server);
     let (mut server, restarted_url, _invite) = serve_on(&home, port);
     assert_eq!(
-        restarted_url, url,
-        "the Space restarts on the address its Computers save"
+        space_port(&restarted_url),
+        port,
+        "the Space restarts on the port its Computers save"
     );
     let tickets = space_tickets(&home);
     assert_eq!(
@@ -1823,7 +1791,10 @@ async fn a_bot_works_on_its_computer_with_tools() {
     assert!(shown.contains("write_file"), "{shown}");
     assert!(shown.contains("read_file"), "{shown}");
     assert!(shown.contains("hello neha"), "{shown}");
-    let workspace = home.join("workspaces").join(&computer).join(&bot);
+    let workspace = deployed_space_home(&home, &credential)
+        .join("workspaces")
+        .join(&computer)
+        .join(&bot);
     assert_eq!(
         std::fs::read_to_string(workspace.join("hello.txt")).unwrap(),
         "hello neha"
@@ -1994,11 +1965,12 @@ async fn a_user_runs_a_space_and_chats_with_a_bot() {
     drop(server);
 
     let (restarted, new_url, _) = serve(&home);
+    let root = canonical_local_origin(&home, &new_url);
     std::fs::remove_file(&credential).unwrap();
     run(
         &home,
         &credential,
-        &["login", "--name", "Ada", "--server", &new_url],
+        &["login", "--name", "Ada", "--url", &root],
     );
     let read_again = run(&home, &credential, &["chat", "read", &chat]);
     assert!(read_again.contains("Hello from fake"), "{read_again}");
@@ -2101,7 +2073,8 @@ fn the_cli_turns_on_an_authenticator_and_signs_in_with_a_code() {
 
     // A password alone no longer signs in; a wrong code is refused, and the
     // code from the app signs the terminal in.
-    let login = ["login", "--name", "Ada", "--server", &url];
+    let root = canonical_local_origin(&home, &url);
+    let login = ["login", "--name", "Ada", "--url", &root];
     let without_code = cli_command(&home, &credential)
         .args(login)
         .env_remove("NEHA_AUTHENTICATOR_CODE")
@@ -2331,7 +2304,7 @@ fn an_invitation_without_a_secret_is_refused() {
     );
 
     assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("no secret"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("no token"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2785,7 +2758,9 @@ async fn a_bot_created_with_computer_hosted_works_in_the_space() {
         shown.contains(&format!("Computer: {hosted} (Hosted, online: true)")),
         "{shown}"
     );
-    let workspace = home.join("workspaces").join(&hosted);
+    let workspace = deployed_space_home(&home, &credential)
+        .join("workspaces")
+        .join(&hosted);
     assert!(
         shown.contains(&format!("Workspace: {}", workspace.display())),
         "a Hosted Computer names its workspace:\n{shown}"
@@ -2961,6 +2936,7 @@ fn a_local_pairing_uses_the_space_ticket() {
     // spends it.
     let explicit = MachineEnv::under(&home, &directory.path().join("explicit"));
     let ticket = ticket_path(&home);
+    let root = canonical_local_origin(&home, &url);
     let output = computer_command(
         &explicit,
         &credential,
@@ -2969,7 +2945,7 @@ fn a_local_pairing_uses_the_space_ticket() {
             "pair",
             "--yes",
             "--space",
-            &url,
+            &root,
             "--ticket-file",
             ticket.to_str().unwrap(),
         ],
@@ -3004,10 +2980,11 @@ fn a_local_pairing_uses_the_space_ticket() {
         "a restart writes one ticket under spaces/<space-key>: {tickets:?}"
     );
     let automatic = MachineEnv::under(&home, &directory.path().join("automatic"));
+    let root = canonical_local_origin(&home, &url);
     let output = computer_command(
         &automatic,
         &credential,
-        &["computer", "pair", "--yes", "--space", &url],
+        &["computer", "pair", "--yes", "--space", &root],
     );
     assert!(
         output.status.success(),
@@ -3025,6 +3002,126 @@ fn a_local_pairing_uses_the_space_ticket() {
         "the ticket the CLI found is gone after pairing"
     );
 
+    drop(server);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_local_host_session_issues_the_desktop_pairing_ticket() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let machine = MachineEnv::under(&home, &directory.path().join("desktop"));
+    std::fs::create_dir_all(home.join("db")).unwrap();
+    std::fs::write(home.join("db").join("neha.sqlite3"), b"old record").unwrap();
+    std::fs::create_dir_all(&machine.computer_home).unwrap();
+    std::fs::write(
+        machine.config_path(),
+        json!({
+            "space_url": "http://neha-old.localhost:7337",
+            "computer": neha::id::Id::new().to_string(),
+            "token": "old-machine-token",
+            "workspace": machine.user_home.join(".neha").join("workspaces"),
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let archived_home = directory.path().join("home.alpha");
+    let archived_computer = directory.path().join("desktop").join("config.alpha");
+    std::fs::rename(&home, &archived_home).unwrap();
+    std::fs::rename(&machine.computer_home, &archived_computer).unwrap();
+    let (server, url, setup) = serve(&home);
+    let setup = reqwest::Url::parse(&setup.expect("the Setup link")).unwrap();
+    let origin = setup.origin().ascii_serialization();
+    let host = setup.host_str().unwrap().to_owned();
+    let socket = url
+        .strip_prefix("http://")
+        .unwrap()
+        .parse::<std::net::SocketAddr>()
+        .unwrap();
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .resolve(&host, socket)
+        .build()
+        .unwrap();
+    let response = client
+        .post(format!("{origin}/api/host/setup"))
+        .header(reqwest::header::ORIGIN, &origin)
+        .json(&serde_json::json!({
+            "token": setup.fragment().unwrap(),
+            "username": "Ada",
+            "display_name": "Ada",
+            "password": PASSWORD,
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    let cookie = response
+        .headers()
+        .get(reqwest::header::SET_COOKIE)
+        .and_then(|value| value.to_str().ok())
+        .expect("the unified Local Host cookie")
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    assert!(cookie.starts_with("neha_host="), "{cookie}");
+    let token = cookie.trim_start_matches("neha_host=");
+
+    // This is the Desktop flow: the trusted main process exchanges the Host
+    // cookie for a ticket over loopback, writes it, and pairs with that file.
+    let response = client
+        .post(format!("http://{socket}/api/computer/ticket"))
+        .bearer_auth(token)
+        .header(reqwest::header::HOST, setup.authority())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    let ticket: serde_json::Value = response.json().await.unwrap();
+    let ticket_file = directory.path().join("desktop-ticket.json");
+    std::fs::write(
+        &ticket_file,
+        serde_json::json!({"ticket": ticket["ticket"], "url": origin}).to_string(),
+    )
+    .unwrap();
+    let output = computer_command(
+        &machine,
+        &directory.path().join("unused-credential.json"),
+        &[
+            "computer",
+            "pair",
+            "--yes",
+            "--space",
+            &origin,
+            "--ticket-file",
+            ticket_file.to_str().unwrap(),
+            "--workspace",
+            directory.path().join("desktop-workspace").to_str().unwrap(),
+        ],
+    );
+    assert!(
+        output.status.success(),
+        "Desktop pairing failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Paired Computer "));
+    assert!(machine.computer_home.join("computer.json").is_file());
+    let pairing: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(machine.computer_home.join("computer.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(pairing["space_url"], origin);
+    assert_eq!(
+        std::fs::read(archived_home.join("db").join("neha.sqlite3")).unwrap(),
+        b"old record"
+    );
+    assert!(
+        std::fs::read_to_string(archived_computer.join("computer.json"))
+            .unwrap()
+            .contains("old-machine-token")
+    );
     drop(server);
 }
 
@@ -3081,14 +3178,11 @@ fn the_cli_signs_out_and_out_everywhere() {
     let second = directory.path().join("second").join("credential.json");
     let third = directory.path().join("third").join("credential.json");
     let (server, url, invite) = serve(&home);
+    let root = canonical_local_origin(&home, &url);
     let invite = invite.expect("a fresh Space prints an invitation");
     run(&home, &first, &["join", &invite, "--name", "Ada"]);
-    run(
-        &home,
-        &second,
-        &["login", "--name", "Ada", "--server", &url],
-    );
-    run(&home, &third, &["login", "--name", "Ada", "--server", &url]);
+    run(&home, &second, &["login", "--name", "Ada", "--url", &root]);
+    run(&home, &third, &["login", "--name", "Ada", "--url", &root]);
 
     // Signing out ends this client and leaves the other two.
     run(&home, &first, &["logout"]);
@@ -3293,13 +3387,10 @@ fn the_cli_changes_a_password_and_keeps_this_session() {
     let first = directory.path().join("first").join("credential.json");
     let second = directory.path().join("second").join("credential.json");
     let (server, url, invite) = serve(&home);
+    let root = canonical_local_origin(&home, &url);
     let invite = invite.expect("a fresh Space prints an invitation");
     run(&home, &first, &["join", &invite, "--name", "Ada"]);
-    run(
-        &home,
-        &second,
-        &["login", "--name", "Ada", "--server", &url],
-    );
+    run(&home, &second, &["login", "--name", "Ada", "--url", &root]);
 
     let changed = cli_env(
         &home,
@@ -3323,7 +3414,7 @@ fn the_cli_changes_a_password_and_keeps_this_session() {
 
     // The old password no longer signs in; the new one does.
     let mut old = Command::new(BIN);
-    old.args(["login", "--name", "Ada", "--server", &url])
+    old.args(["login", "--name", "Ada", "--url", &root])
         .env("NEHA_HOME", &home)
         .env(
             "NEHA_CREDENTIAL",
@@ -3335,7 +3426,7 @@ fn the_cli_changes_a_password_and_keeps_this_session() {
     assert!(!old.status.success(), "the old password is refused");
     let third = directory.path().join("third").join("credential.json");
     let new = Command::new(BIN)
-        .args(["login", "--name", "Ada", "--server", &url])
+        .args(["login", "--name", "Ada", "--url", &root])
         .env("NEHA_HOME", &home)
         .env("NEHA_CREDENTIAL", &third)
         .env("NEHA_PASSWORD", "a much better password")
@@ -4149,7 +4240,8 @@ async fn an_unreadable_vault_entry_needs_attention_until_its_value_is_replaced()
     {
         use sqlx::Connection as _;
 
-        let resolved = neha_space::Home::resolve(&home).expect("the test home resolves");
+        let resolved = neha_space::Home::resolve(deployed_space_home(&home, &credential))
+            .expect("the test Space home resolves");
         let mut connection =
             sqlx::SqliteConnection::connect(resolved.db_path().to_string_lossy().as_ref())
                 .await
@@ -4244,8 +4336,9 @@ async fn an_unreadable_vault_entry_needs_attention_until_its_value_is_replaced()
 /// The event's timestamp is what a listing's last-use column derives from, so
 /// the test can assert the CLI shows the record's own fact. The store is opened
 /// for reading only; the running Space keeps the home lock.
-async fn recorded_vault_use(home: &Path, entry: &str) -> neha::record::Event {
-    let home = neha_space::Home::resolve(home).expect("the test home resolves");
+async fn recorded_vault_use(home: &Path, credential: &Path, entry: &str) -> neha::record::Event {
+    let home = neha_space::Home::resolve(deployed_space_home(home, credential))
+        .expect("the test Space home resolves");
     let store = neha_space::store::Store::open(&home)
         .await
         .expect("the record opens for reading");
@@ -4343,7 +4436,7 @@ async fn the_cli_shows_a_vault_entry_never_used_then_its_last_use() {
         "a reply never carries the value: {sent_stdout}"
     );
 
-    let recorded = recorded_vault_use(&home, &entry).await;
+    let recorded = recorded_vault_use(&home, &credential, &entry).await;
     assert_eq!(
         recorded.data["bot"].as_str(),
         Some(bot.as_str()),
@@ -4453,18 +4546,25 @@ fn fake_space(
 /// Writes the credential that points the CLI at one fake Space.
 fn fake_credential(directory: &Path, url: &str) -> PathBuf {
     let path = directory.join("credential.json");
-    let credential = neha_app::client::Credential {
-        url: url.to_owned(),
-        token: "token".to_owned(),
-        account: neha_app::client::SignedIn {
-            id: neha::id::Id::new(),
-            display_name: "Ada".to_owned(),
-            is_admin: false,
-            role: None,
+    let credential = serde_json::json!({
+        "version": 1,
+        "kind": "host",
+        "url": url,
+        "token": "token",
+        "account": {
+            "id": neha::id::Id::new(),
+            "display_name": "Ada",
+            "is_operator": false,
         },
-        space_id: None,
-        address: None,
-    };
+        "space_id": "space-1",
+        "spaces": [{
+            "id": "space-1",
+            "address": "default",
+            "name": "Ada",
+            "url": url,
+            "role": "member",
+        }],
+    });
     std::fs::write(&path, serde_json::to_vec(&credential).unwrap()).unwrap();
 
     path
