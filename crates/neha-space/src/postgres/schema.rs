@@ -163,13 +163,13 @@ const V37_SCHEMA: &[&str] = &[
 ];
 
 /// Additive columns applied to an already expanded schema 37 database.
-const V37_RUN_COLUMN_SCHEMA: [&str; 6] = [
-    "ALTER TABLE proj_runs ADD COLUMN IF NOT EXISTS subagent TEXT",
-    "ALTER TABLE proj_runs ADD COLUMN IF NOT EXISTS subagent_title TEXT",
-    "ALTER TABLE proj_runs ADD COLUMN IF NOT EXISTS subagent_parent TEXT",
-    "ALTER TABLE proj_runs ADD COLUMN IF NOT EXISTS input TEXT",
-    "ALTER TABLE proj_runs ADD COLUMN IF NOT EXISTS result TEXT",
-    "ALTER TABLE proj_runs ADD COLUMN IF NOT EXISTS delivered INTEGER NOT NULL DEFAULT 0",
+const V37_RUN_COLUMN_SCHEMA: [(&str, &str); 6] = [
+    ("subagent", "TEXT"),
+    ("subagent_title", "TEXT"),
+    ("subagent_parent", "TEXT"),
+    ("input", "TEXT"),
+    ("result", "TEXT"),
+    ("delivered", "INTEGER NOT NULL DEFAULT 0"),
 ];
 
 const V37_ENTITY_INDEX: &str = "CREATE INDEX IF NOT EXISTS space_entities_entity_c ON space_entities(space_id, kind, entity_id COLLATE \"C\")";
@@ -290,8 +290,12 @@ pub(super) async fn ensure_v37_schema(connection: &mut PgConnection) -> Result<(
     for statement in V37_SCHEMA {
         sqlx::query(*statement).execute(&mut *connection).await?;
     }
-    for statement in V37_RUN_COLUMN_SCHEMA {
-        sqlx::query(statement).execute(&mut *connection).await?;
+    for (column, definition) in V37_RUN_COLUMN_SCHEMA {
+        let statement =
+            format!("ALTER TABLE proj_runs ADD COLUMN IF NOT EXISTS {column} {definition}");
+        sqlx::query(sqlx::AssertSqlSafe(statement.as_str()))
+            .execute(&mut *connection)
+            .await?;
     }
     ensure_v37_entity_index(connection).await?;
     Ok(())
@@ -561,6 +565,19 @@ pub(crate) async fn v37_tables_present(connection: &mut PgConnection) -> Result<
              WHERE table_schema = current_schema() AND table_name = $1)",
         )
         .bind(table)
+        .fetch_one(&mut *connection)
+        .await?;
+        if !exists {
+            return Ok(false);
+        }
+    }
+    for (column, _) in V37_RUN_COLUMN_SCHEMA {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM information_schema.columns \
+             WHERE table_schema = current_schema() AND table_name = 'proj_runs' \
+             AND column_name = $1)",
+        )
+        .bind(column)
         .fetch_one(&mut *connection)
         .await?;
         if !exists {
@@ -899,7 +916,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn postgres_v36_with_expanded_v37_objects_gains_the_run_columns() {
+    async fn postgres_v36_with_expanded_v37_objects_requires_expand_for_run_columns() {
         let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
             return;
         };
@@ -927,6 +944,40 @@ mod tests {
             .await
             .unwrap();
         }
+        drop(connection);
+        let error = super::initialize(&admin).await.unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                super::SchemaError::Database(sqlx::Error::Configuration(message))
+                    if message.to_string().contains("migrate-schema --expand")
+            ),
+            "{error}"
+        );
+        let mut connection = admin.acquire().await.unwrap();
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM information_schema.columns \
+             WHERE table_schema = current_schema() AND table_name = 'proj_runs' \
+             AND column_name = ANY($1)",
+        )
+        .bind(vec![
+            "subagent",
+            "subagent_title",
+            "subagent_parent",
+            "input",
+            "result",
+            "delivered",
+        ])
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+        assert_eq!(count, 0, "startup must not add missing expanded columns");
+
+        // The explicit owner-side expand remains the repair path. It must not
+        // consult the startup presence gate that just refused this database.
+        crate::postgres::migrate_schema::expand(&mut connection)
+            .await
+            .unwrap();
         drop(connection);
         super::initialize(&admin).await.unwrap();
         let mut connection = admin.acquire().await.unwrap();
@@ -1010,6 +1061,30 @@ mod tests {
         assert_eq!(default.as_deref(), Some("0"));
         transaction.commit().await.unwrap();
         drop(connection);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn postgres_runtime_refuses_missing_subagent_columns_with_expand_hint() {
+        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+            return;
+        };
+        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+        sqlx::query("ALTER TABLE proj_runs DROP COLUMN subagent")
+            .execute(&admin)
+            .await
+            .unwrap();
+
+        let error = crate::postgres::verify_schema_versions(&pool)
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("migrate-schema --expand"),
+            "{error}"
+        );
         pool.close().await;
     }
 }

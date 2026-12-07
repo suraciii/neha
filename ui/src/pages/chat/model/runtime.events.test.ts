@@ -1,0 +1,220 @@
+import { createRoot, createStore } from "solid-js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type {
+  Account,
+  Approval,
+  Commands,
+  Group,
+  GroupApproval,
+  RecordEvent,
+  SubscriptionHandlers,
+} from "@/shared/api";
+import { createChatRuntime } from "./runtime";
+import { emptyChatState } from "./store";
+
+const account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" } as Account;
+const disposers: (() => void)[] = [];
+
+afterEach(() => {
+  for (const dispose of disposers.splice(0)) dispose();
+  vi.restoreAllMocks();
+});
+
+function runtime(
+  options: { state?: Partial<ReturnType<typeof emptyChatState>>; groups?: Group[] } = {},
+) {
+  const command = vi.fn(async (name: string) => {
+    if (name === "notification_list") return { mutes: [] };
+    if (name === "presence_report") return {};
+    if (name === "group_list") return (options.groups ?? []).map((group) => ({ ...group }));
+    if (name === "chat_list" || name === "approval_list") return [];
+    if (name === "conversation_read" || name === "chat_read" || name === "file_list") {
+      return [];
+    }
+    throw new Error(`unexpected command ${name}`);
+  });
+  let handlers!: SubscriptionHandlers;
+  const commands = {
+    command,
+    subscribe: vi.fn(async (value: SubscriptionHandlers) => {
+      handlers = value;
+    }),
+    supportsStandingWork: () => true,
+  } as unknown as Commands;
+  const readComputers = vi.fn(async () => []);
+  const [chatState, setChatState] = createStore({
+    ...emptyChatState(),
+    ...options.state,
+  });
+  let value!: ReturnType<typeof createChatRuntime>;
+  const dispose = createRoot((end) => {
+    value = createChatRuntime({
+      account: () => account,
+      adoptVaultEntries: vi.fn(),
+      chatState,
+      commands,
+      errorText: () => null,
+      isMobile: () => false,
+      providers: () => [],
+      readComputers,
+      remember: vi.fn(),
+      screenOf: () => ({ chat: null }),
+      setChatState,
+      setLibraryEvents: vi.fn(),
+      setPeopleEvents: vi.fn(),
+      setProviderEvents: vi.fn(),
+      setComputerEvents: vi.fn(),
+      setTaskEvents: vi.fn(),
+      setView: vi.fn(),
+      settingsOpen: () => false,
+      searchOpen: () => false,
+      updateChat: vi.fn(),
+      updateSettings: vi.fn(),
+      updateShell: vi.fn(),
+      view: () => "chats",
+    });
+    return () => {
+      value.dispose();
+      end();
+    };
+  });
+  disposers.push(dispose);
+  return { value, command, readComputers, chatState, handlers: () => handlers };
+}
+
+function event(kind: RecordEvent["kind"], data: Record<string, unknown>, seq = "2"): RecordEvent {
+  return {
+    seq,
+    kind,
+    version: 1,
+    at: "2026-01-01T00:00:00.000Z",
+    author: { kind: "bot", id: "b1" },
+    data,
+  };
+}
+
+describe("the runtime's resumed subscription", () => {
+  it("refreshes Computer state and notification mutes after a tail resume", async () => {
+    const { value, command, readComputers, handlers } = runtime();
+    await value.startFollowing();
+    expect(command).toHaveBeenCalledWith("notification_list");
+    command.mockClear();
+    readComputers.mockClear();
+
+    handlers().onSnapshot?.([], "321", true);
+    await vi.waitFor(() => {
+      expect(readComputers).toHaveBeenCalledTimes(1);
+      expect(command).toHaveBeenCalledWith("notification_list");
+    });
+    await Promise.resolve();
+    expect(readComputers).toHaveBeenCalledTimes(1);
+    expect(command.mock.calls.filter(([name]) => name === "notification_list")).toHaveLength(1);
+  });
+
+  it("does not repeat the resume refresh for the opening tail snapshot", async () => {
+    const { value, command, readComputers, handlers } = runtime();
+    await value.startFollowing();
+    command.mockClear();
+    readComputers.mockClear();
+
+    handlers().onSnapshot?.([], "0", false);
+    await Promise.resolve();
+    expect(readComputers).not.toHaveBeenCalled();
+    expect(command).not.toHaveBeenCalledWith("notification_list");
+  });
+});
+
+describe("the runtime's Group approval expiry", () => {
+  it("expires the audience Card and clears the Group waiting state", async () => {
+    const group: Group = {
+      id: "g1",
+      owner: "u1",
+      name: "Project",
+      created: "2026-01-01T00:00:00.000Z",
+      members: [],
+      status: "waiting",
+      active_runs: [],
+    };
+    const card: GroupApproval = {
+      approval: "a1",
+      conversation: "g1",
+      bot: "b1",
+      tool: "shell",
+      cautions: [],
+      waiting_on: "u2",
+      decided: null,
+      can_answer: false,
+    };
+    const { value, command, chatState, handlers } = runtime({
+      state: {
+        groups: [group],
+        activeGroup: group,
+        groupApprovals: { g1: [card] },
+      },
+      groups: [{ ...group, status: "idle" }],
+    });
+    await value.startFollowing();
+    command.mockClear();
+    expect(handlers().onEvent).toBeTypeOf("function");
+
+    handlers().onEvent?.(
+      event("neha.approval.expired", {
+        approval: "a1",
+        conversation: "g1",
+        expired: true,
+        can_answer: false,
+      }),
+    );
+    await Promise.resolve();
+
+    expect(chatState.groupApprovals.g1?.[0]?.expired).toBe(true);
+    expect(chatState.groups[0]?.status).not.toBe("waiting");
+    expect(chatState.activeGroup?.status).not.toBe("waiting");
+    await vi.waitFor(() => expect(command).toHaveBeenCalledWith("group_list"));
+  });
+
+  it("keeps a private Chat expiry out of Group state", async () => {
+    const group: Group = {
+      id: "g1",
+      owner: "u1",
+      name: "Project",
+      created: "2026-01-01T00:00:00.000Z",
+      members: [],
+      status: "waiting",
+      active_runs: [],
+    };
+    const approval = {
+      approval: "a1",
+      run: "r1",
+      chat: "c1",
+      decided: null,
+      expired: false,
+    } as Approval;
+    const { value, command, chatState, handlers } = runtime({
+      state: {
+        groups: [group],
+        activeGroup: group,
+        approvals: [approval],
+        pending: { a1: approval },
+      },
+      groups: [group],
+    });
+    await value.startFollowing();
+    command.mockClear();
+    expect(handlers().onEvent).toBeTypeOf("function");
+
+    handlers().onEvent?.(
+      event("neha.approval.expired", {
+        approval: "a1",
+        run: "r1",
+        chat: "c1",
+      }),
+    );
+    await Promise.resolve();
+
+    expect(chatState.approvals[0]?.expired).toBe(true);
+    expect(chatState.groups[0]?.status).toBe("waiting");
+    expect(chatState.activeGroup?.status).toBe("waiting");
+    expect(command).not.toHaveBeenCalledWith("group_list");
+  });
+});

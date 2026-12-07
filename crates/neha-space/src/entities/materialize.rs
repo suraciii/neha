@@ -9,8 +9,8 @@ use serde_json::Value;
 use thiserror::Error;
 
 use crate::state::{
-    ApprovalView, Change, OrderDelta, QuestionView, RunView, State, StateDelta, VaultRequestView,
-    VecDelta,
+    ApprovalView, Change, OrderDelta, QuestionView, RunView, State, StateCollections, StateDelta,
+    VaultRequestView, VecDelta,
 };
 
 use super::dto::*;
@@ -522,6 +522,7 @@ fn collect_vec_entities(
         &delta.rules,
         EntityKindName::Rule,
         |rule| rule.rule,
+        |rule| rule.seq,
         |rule, ordinal| {
             let mut dto = RuleDto::from(rule);
             dto.ordinal = ordinal;
@@ -535,6 +536,7 @@ fn collect_vec_entities(
         &delta.skills,
         EntityKindName::Skill,
         |skill| skill.id,
+        |skill| skill.seq,
         |skill, ordinal| {
             let mut dto = SkillDto::from(skill);
             dto.ordinal = ordinal;
@@ -548,6 +550,7 @@ fn collect_vec_entities(
         &delta.mcps,
         EntityKindName::McpServer,
         |server| server.server,
+        |server| server.seq,
         |server, ordinal| {
             let mut dto = McpServerDto::from(server);
             dto.ordinal = ordinal;
@@ -561,6 +564,7 @@ fn collect_vec_entities(
         &delta.plugins,
         EntityKindName::Plugin,
         |plugin| plugin.plugin,
+        |plugin| plugin.seq,
         |plugin, ordinal| {
             let mut dto = PluginDto::from(plugin);
             dto.ordinal = ordinal;
@@ -574,6 +578,7 @@ fn collect_vec_entities(
         &delta.memories,
         EntityKindName::Memory,
         |memory| memory.memory,
+        |memory| memory.seq,
         |memory, ordinal| {
             let mut dto = MemoryDto::from(memory);
             dto.ordinal = ordinal;
@@ -587,6 +592,7 @@ fn collect_vec_entities(
         &delta.vault,
         EntityKindName::VaultEntry,
         |entry| entry.entry,
+        |entry| entry.seq,
         |entry, ordinal| {
             let mut dto = VaultEntryDto::from(entry);
             dto.ordinal = ordinal;
@@ -600,6 +606,7 @@ fn collect_vec_entities(
         &delta.standing_admissions,
         EntityKindName::StandingAdmission,
         |(run, _)| *run,
+        |_| Seq::ZERO,
         |(run, admitted_at), _| {
             EntityPayload::StandingAdmission(StandingAdmissionDto {
                 run: *run,
@@ -611,11 +618,13 @@ fn collect_vec_entities(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn collect_vec<T>(
     base: &[T],
     delta: &VecDelta<T>,
     kind: EntityKindName,
     id: fn(&T) -> Id,
+    value_seq: fn(&T) -> Seq,
     payload: impl Fn(&T, u32) -> EntityPayload,
     keep: impl Fn(&T) -> bool,
     output: &mut MutationBuilder,
@@ -653,16 +662,6 @@ fn collect_vec<T>(
         })
         .collect::<BTreeMap<_, _>>();
     let suffix_start = removed.first().copied();
-    let mut structural_seq = delta
-        .base
-        .iter()
-        .filter_map(|change| match change.change {
-            Change::Delete { seq } => Some(seq),
-            Change::Upsert(_) => None,
-        })
-        .fold(None, |last, seq| {
-            Some(last.map_or(seq, |old: Seq| old.max(seq)))
-        });
     for append in &delta.appended {
         let append_id = id(&append.touch.value);
         if base
@@ -675,10 +674,6 @@ fn collect_vec<T>(
                 entity_id: append_id.to_string(),
                 message: "an appended entity duplicates a surviving base id".to_owned(),
             });
-        }
-        if append.replaces_base.is_some() {
-            structural_seq =
-                Some(structural_seq.map_or(append.touch.seq, |old| old.max(append.touch.seq)));
         }
     }
     for change in &delta.base {
@@ -704,7 +699,6 @@ fn collect_vec<T>(
         }
     }
     if let Some(start) = suffix_start {
-        let seq = structural_seq.expect("a suffix exists only after a structural touch");
         for (index, value) in base.iter().enumerate().skip(start) {
             if removed.contains(&index) {
                 continue;
@@ -712,7 +706,9 @@ fn collect_vec<T>(
             let (value, touched_seq) = replacements
                 .get(&index)
                 .map_or((value, None), |touch| (&touch.value, Some(touch.seq)));
-            let seq = touched_seq.map_or(seq, |touched| seq.max(touched));
+            // `updated_seq` describes the value's last logical touch. An
+            // ordinal-only rewrite must not make it depend on commit batching.
+            let seq = touched_seq.unwrap_or_else(|| value_seq(value));
             emit_vec_value(
                 kind,
                 &id(value),
@@ -728,11 +724,15 @@ fn collect_vec<T>(
     let base_len = base.len() - removed.len();
     for (position, append) in delta.appended.iter().enumerate() {
         let value = &append.touch.value;
+        let ordinal =
+            u32::try_from(base_len + position).map_err(|_| EntityMaterializeError::Ordinal {
+                ordinal: base_len + position,
+            })?;
         emit_vec_value(
             kind,
             &id(value),
             value,
-            ordinal(base_len + position, &removed)?,
+            ordinal,
             append.touch.seq,
             keep(value),
             &payload,
@@ -1151,14 +1151,65 @@ fn collect_runs(
     state: &State,
     output: &mut MutationBuilder,
 ) -> Result<(), EntityMaterializeError> {
-    for (id, change) in &delta.runs.changes {
-        let (run, seq, active) = match change {
-            Change::Upsert(touch) => (&touch.value, touch.seq, is_active(&touch.value)),
-            Change::Delete { seq } => {
-                let Some(run) = state.runs.get(id) else {
+    let touched = delta
+        .runs
+        .changes
+        .iter()
+        .map(|(id, change)| {
+            let seq = match change {
+                Change::Upsert(touch) => touch.seq,
+                Change::Delete { seq } => *seq,
+            };
+            (*id, seq)
+        })
+        .chain(delta.run_observations.changes.iter().map(|(id, change)| {
+            let seq = match change {
+                Change::Upsert(touch) => touch.seq,
+                Change::Delete { seq } => *seq,
+            };
+            (*id, seq)
+        }))
+        .chain(delta.run_decisions.changes.iter().map(|(id, change)| {
+            let seq = match change {
+                Change::Upsert(touch) => touch.seq,
+                Change::Delete { seq } => *seq,
+            };
+            (*id, seq)
+        }))
+        .chain(
+            delta
+                .observation_required
+                .changes
+                .iter()
+                .map(|(id, _, seq)| (*id, *seq)),
+        )
+        .fold(BTreeMap::<Id, Seq>::new(), |mut touched, (id, seq)| {
+            touched
+                .entry(id)
+                .and_modify(|old| *old = (*old).max(seq))
+                .or_insert(seq);
+            touched
+        });
+    for (id, seq) in touched {
+        let change = delta
+            .runs
+            .changes
+            .iter()
+            .find(|(known, _)| *known == id)
+            .map(|(_, change)| change);
+        let (run, active, run_changed) = match change {
+            Some(Change::Upsert(touch)) => (&touch.value, is_active(&touch.value), true),
+            Some(Change::Delete { .. }) => {
+                let Some(run) = state.runs.get(&id) else {
                     continue;
                 };
-                (run, *seq, false)
+                (run, false, true)
+            }
+            None => {
+                let Some(run) = state.runs.get(&id) else {
+                    continue;
+                };
+                (run, is_active(run), false)
             }
         };
         if !active {
@@ -1168,28 +1219,69 @@ fn collect_runs(
                 .iter()
                 .map(|action| action.id)
                 .collect::<BTreeSet<_>>();
-            if let Some(previous) = state.runs.get(id) {
+            if let Some(previous) = state.runs.get(&id) {
                 action_ids.extend(previous.actions.iter().map(|action| action.id));
             }
-            output.delete_run_children(*id, action_ids.into_iter().collect(), seq)?;
+            output.delete_run_children(id, action_ids.into_iter().collect(), seq)?;
             continue;
         }
         let mut dto = ActiveRunDto::from(run);
-        dto.resume_note =
-            changed_value(state.resume_notes.get(id), &delta.resume_notes.changes, id);
-        dto.handoff = set_contains(&state.handoff_runs, &delta.handoff_runs.changes, id);
-        dto.handoff_since = changed_value(
-            state.handoff_since.get(id),
-            &delta.handoff_since.changes,
-            id,
+        dto.resume_note = changed_value(
+            state.resume_notes.get(&id),
+            &delta.resume_notes.changes,
+            &id,
         );
-        dto.handoff_observed =
-            set_contains(&state.handoff_observed, &delta.handoff_observed.changes, id);
+        dto.handoff = set_contains(&state.handoff_runs, &delta.handoff_runs.changes, &id);
+        dto.handoff_since = changed_value(
+            state.handoff_since.get(&id),
+            &delta.handoff_since.changes,
+            &id,
+        );
+        dto.handoff_observed = set_contains(
+            &state.handoff_observed,
+            &delta.handoff_observed.changes,
+            &id,
+        );
+        dto.run_observation = match delta
+            .run_observations
+            .changes
+            .iter()
+            .find(|(known, _)| *known == id)
+            .map(|(_, change)| change)
+        {
+            Some(Change::Upsert(touch)) => Some(touch.value),
+            Some(Change::Delete { .. }) => None,
+            None => state.run_observation(&id).copied(),
+        };
+        dto.run_decision = match delta
+            .run_decisions
+            .changes
+            .iter()
+            .find(|(known, _)| *known == id)
+            .map(|(_, change)| change)
+        {
+            Some(Change::Upsert(touch)) => Some(touch.value),
+            Some(Change::Delete { .. }) => None,
+            None => state.run_decision_binding(id),
+        };
+        dto.observation_required = match delta
+            .observation_required
+            .changes
+            .iter()
+            .find(|(known, _, _)| *known == id)
+            .map(|(_, required, _)| *required)
+        {
+            Some(required) => required,
+            None => state.observation_required(id),
+        };
         output.upsert(
             &EntityPayload::ActiveRun(Box::new(dto)),
             id.to_string(),
             seq,
         )?;
+        if !run_changed {
+            continue;
+        }
         for step in &run.steps {
             let id = tuple_json(&[
                 serde_json::to_value(run.id).expect("id serializes"),
@@ -1199,7 +1291,7 @@ fn collect_runs(
             payload.run = run.id;
             output.upsert(&EntityPayload::RunStep(payload), id, seq)?;
         }
-        if let Some(previous) = state.runs.get(id) {
+        if let Some(previous) = state.runs.get(&id) {
             for step in &previous.steps {
                 if !run.steps.iter().any(|current| current.index == step.index) {
                     output.delete(
@@ -1228,7 +1320,7 @@ fn collect_runs(
                 seq,
             )?;
         }
-        if let Some(previous) = state.runs.get(id) {
+        if let Some(previous) = state.runs.get(&id) {
             for action in &previous.actions {
                 if !run.actions.iter().any(|current| current.id == action.id) {
                     output.delete(EntityKindName::RunAction, action.id.to_string(), seq);
@@ -1249,6 +1341,7 @@ fn collect_pending_and_run_references(
         &delta.approvals,
         EntityKindName::Approval,
         |approval| approval.approval,
+        |approval| approval.seq,
         |approval, ordinal| {
             let mut dto = ApprovalDto::from(approval);
             dto.ordinal = ordinal;

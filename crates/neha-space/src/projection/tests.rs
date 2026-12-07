@@ -960,11 +960,6 @@ impl ProjectionBase for CountingBase<'_> {
         self.state.screenshot_generations.get(id)
     }
 
-    fn approvals_len(&self) -> usize {
-        self.reads.set(self.reads.get() + 1);
-        self.state.approvals.len()
-    }
-
     fn compaction(&self, key: &(Id, Option<Id>, Id)) -> Option<&crate::state::CompactionView> {
         self.reads.set(self.reads.get() + 1);
         self.state.compactions.get(key)
@@ -1005,13 +1000,13 @@ fn projection_planner_uses_constant_point_reads_with_large_base_history() {
     assert!(mutations.is_empty());
     assert_eq!(
         counted.reads.get(),
-        1,
-        "only the approval length was needed"
+        0,
+        "an untouched batch needs no base reads"
     );
 }
 
 #[test]
-fn approval_ordinals_follow_base_delete_and_append_replacement() {
+fn approval_cards_have_no_vec_ordinal_after_delete_and_append_replacement() {
     let run = Id::new();
     let first = Id::new();
     let replaced = Id::new();
@@ -1048,17 +1043,18 @@ fn approval_ordinals_follow_base_delete_and_append_replacement() {
         replaces_base: Some(1),
     }];
     let mutations = ProjectionPlanner::mutations(&base, &delta, &[]).unwrap();
-    let mut ordinals = BTreeMap::new();
+    let mut cards = BTreeMap::new();
     for mutation in mutations {
         if let ProjectionMutation::ApprovalUpsert(row) = mutation {
             let card: serde_json::Value = serde_json::from_str(&row.card_json).unwrap();
-            ordinals.insert(row.approval_id, card["ordinal"].as_u64().unwrap());
+            assert!(card.get("ordinal").is_none());
+            cards.insert(row.approval_id, card);
         }
     }
-    assert_eq!(ordinals.len(), 2);
-    assert_eq!(ordinals.get(&last.to_string()), Some(&0));
-    assert_eq!(ordinals.get(&replaced.to_string()), Some(&1));
-    assert!(!ordinals.contains_key(&first.to_string()));
+    assert_eq!(cards.len(), 2);
+    assert!(cards.contains_key(&last.to_string()));
+    assert!(cards.contains_key(&replaced.to_string()));
+    assert!(!cards.contains_key(&first.to_string()));
 }
 
 struct GroupIds {
@@ -2055,7 +2051,7 @@ fn run_row_with_origin(
 
 #[cfg(feature = "postgres")]
 #[tokio::test]
-async fn postgres_thread_status_filters_subagents_and_keeps_delivery_runs() {
+async fn postgres_thread_status_uses_subagent_identity_and_keeps_delivery_runs() {
     let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
         return;
     };
@@ -2105,7 +2101,7 @@ async fn postgres_thread_status_filters_subagents_and_keeps_delivery_runs() {
                 Id::new(),
                 group,
                 thread,
-                "waiting",
+                "running",
                 2,
                 "subagent",
             ))),
@@ -2126,7 +2122,10 @@ async fn postgres_thread_status_filters_subagents_and_keeps_delivery_runs() {
     .fetch_one(&mut *transaction)
     .await
     .unwrap();
-    assert_eq!(status, "failed");
+    assert_eq!(
+        status, "working",
+        "legacy origin without a Subagent identity stays visible"
+    );
 
     write_postgres_projections(
         &mut transaction,

@@ -446,11 +446,43 @@ describe("record subscription", () => {
       expect(subscriptions[1]).not.toHaveProperty("cursor");
       expect(onCursorExpired).toHaveBeenCalledTimes(1);
       expect(handlers.onError).not.toHaveBeenCalled();
-      expect(handlers.onSnapshot).toHaveBeenLastCalledWith([], "5", false);
+      expect(handlers.onSnapshot).toHaveBeenLastCalledWith([], "5", true);
       expect(socket.readyState).toBe(FakeSocket.OPEN);
 
       await vi.advanceTimersByTimeAsync(1_000);
       expect(FakeSocket.instances).toHaveLength(1);
+      await commands.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the resume refresh pending when cursor expiry is followed by a reconnect", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubGlobal("WebSocket", FakeSocket);
+      const onSnapshot = vi.fn();
+      const onCursorExpired = vi.fn();
+      const commands = new Commands();
+
+      await commands.subscribe({ onSnapshot, onCursorExpired }, { cursor: "2" });
+      await Promise.resolve();
+      const first = FakeSocket.instances[0]!;
+      first.message({ type: "error", code: "cursor_expired", message: "too far behind" });
+      // Close before the queued tail Snapshot lands. The reconnect must still
+      // treat its own tail Snapshot as resumed so the runtime refreshes once.
+      first.close();
+      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.advanceTimersByTimeAsync(0);
+
+      const second = FakeSocket.instances[1];
+      expect(second).toBeDefined();
+      expect(second!.sent.find((frame) => frame.type === "subscribe")).toMatchObject({
+        tail: true,
+      });
+      expect(onCursorExpired).toHaveBeenCalledTimes(1);
+      expect(onSnapshot).toHaveBeenCalledTimes(2);
+      expect(onSnapshot).toHaveBeenLastCalledWith([], "5", true);
       await commands.close();
     } finally {
       vi.useRealTimers();

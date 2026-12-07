@@ -1174,7 +1174,7 @@ async fn a_version_thirty_seven_source_copies_v37_rows_and_skips_fts() {
     .unwrap();
     sqlx::query(
         "INSERT INTO meta (key, value) VALUES \
-         ('projection_seq', '1'), ('hot_state_manifest_version', '1'), \
+         ('projection_seq', '1'), ('hot_state_manifest_version', '2'), \
          ('max_authority_kind_version', '36') \
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
     )

@@ -1027,7 +1027,7 @@ impl PostgresStore {
             )));
         }
         let (mut transaction, _) = self.begin_write().await?;
-        if last == Seq::ZERO {
+        if applied_seq == Seq::ZERO {
             let settings = crate::entities::EntityMaterializer::initial_settings(&state)
                 .map_err(|error| StoreError::Corrupt(error.to_string()))?;
             crate::entities::write_postgres_entities(&mut transaction, self.space_id, &[settings])
@@ -1876,7 +1876,7 @@ pub(crate) async fn rebuild_projections_in_transaction(
             "projection replay ended at {cursor:?}, expected last_seq {last:?}"
         )));
     }
-    if last == Seq::ZERO {
+    if applied_seq == Seq::ZERO {
         let settings = crate::entities::EntityMaterializer::initial_settings(&state)
             .map_err(|error| StoreError::Corrupt(error.to_string()))?;
         crate::entities::write_postgres_entities(transaction, space_id, &[settings]).await?;

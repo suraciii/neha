@@ -510,7 +510,7 @@ Expand MUST add only backward-compatible objects. It MUST leave each physical sc
 
 For Space schema 37, expand MUST create `space_entities` and the 13 core projection tables. It MUST leave `neha_schema.version = 36` and `min_reader_version = 36`. It MUST preserve `space_snapshots`.
 
-A schema 37 binary MUST refuse a version 36 database that lacks the schema 37 objects, and the refusal MUST name `migrate-schema --expand`.
+A schema 37 binary MUST refuse a version 36 database that lacks the schema 37 objects or their required projection columns, and the refusal MUST name `migrate-schema --expand`.
 
 Space schema 37 `--contract` MUST refuse in every supported gate state. The refusal MUST say `v37 contract is deferred until Phase 1B snapshot retirement`. It MUST NOT change either physical version or either minimum reader version.
 
@@ -539,4 +539,4 @@ A real N-1 binary started after a future contract MUST be refused as too new. Ex
 
 - Version negotiation is not implemented: a Space refuses any caller that names another protocol version, so an updated client and an older Space cannot talk at all. Serving an older caller needs a negotiation path.
 - `host_config` is not implemented. Hosting reads its pairwise subject key from `host/host.key` or the `NEHA_HOST_KEY` Secret.
-- Schema 37 creates the entity and projection tables, but their writers and readers are not implemented yet. PostgreSQL still uses transitional versioned `space_snapshots`, and schema 37 contract remains deferred until Phase 1B.
+- Schema 37 entity and projection writers and their watermarks are implemented. Their read paths still use the in-memory State and PostgreSQL still uses transitional versioned `space_snapshots`; reader migration and schema 37 contract remain deferred until Phase 1B.

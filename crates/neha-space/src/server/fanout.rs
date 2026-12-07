@@ -68,6 +68,19 @@ pub(crate) enum LiveItem {
 }
 
 impl SubscriptionQueue {
+    /// Takes the overflow signal left by a publisher. The caller rebuilds from
+    /// the record before consuming anything that was already buffered.
+    pub(crate) fn take_overflow(&mut self) -> bool {
+        if !self
+            .overflow
+            .swap(false, std::sync::atomic::Ordering::AcqRel)
+        {
+            return false;
+        }
+        while self.receiver.try_recv().is_ok() {}
+        true
+    }
+
     /// Whether this queue still belongs to the connection's current subscription.
     pub(crate) fn is_current(&self) -> bool {
         self.active.load(Ordering::Acquire)
@@ -902,6 +915,30 @@ mod tests {
         assert_eq!(router.connection_count(), 0);
         assert!(!slow.is_current());
         assert!(!fast.is_current());
+    }
+
+    #[test]
+    fn overflow_recovery_discards_the_old_buffered_batch() {
+        let router = FanoutRouter::default();
+        let state = Mutex::new(State::default());
+        let (internal, _) = broadcast::channel(8);
+        let account = Id::new();
+        let id = ConnectionId::new();
+        router.register(id, account, Id::new(), Arc::new(HashSet::new()));
+        let mut queue = router.subscribe(id, Arc::new(HashSet::new())).unwrap();
+        for seq in 1..=CONNECTION_QUEUE_CAPACITY + 64 {
+            publish(
+                &internal,
+                &state,
+                &router,
+                &[event(seq as i64, EventKind::SpaceUpdated, account)],
+            );
+        }
+        assert!(queue.take_overflow());
+        assert!(
+            queue.receiver.try_recv().is_err(),
+            "record recovery must not be followed by stale buffered events"
+        );
     }
 
     #[test]

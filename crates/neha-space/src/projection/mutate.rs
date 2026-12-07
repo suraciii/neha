@@ -10,7 +10,7 @@ use neha::record::{
 use neha::seq::Seq;
 use thiserror::Error;
 
-use crate::entities::{AccessDto, ActionDto, ApprovalDto, StepDto};
+use crate::entities::{AccessDto, ActionDto, ApprovalCardDto, StepDto};
 use crate::state::{
     ActionView, ApprovalView, Change, CompactionView, FileView, GroupChange, MessageView,
     PageVersionView, QuestionView, RunView, State, StateDelta, TaskView, ThreadView,
@@ -28,8 +28,6 @@ pub(crate) enum ProjectionMaterializeError {
     Json(String),
     #[error("projection integer {value} does not fit BIGINT")]
     Integer { value: u64 },
-    #[error("projection ordinal {ordinal} does not fit u32")]
-    Ordinal { ordinal: usize },
     #[error("event {kind:?} at sequence {seq} could not be projected: {message}")]
     Event {
         kind: neha::record::EventKind,
@@ -46,7 +44,6 @@ pub(crate) struct ProjectionPlanner;
 pub(crate) trait ProjectionBase {
     fn run(&self, id: &Id) -> Option<&RunView>;
     fn screenshot_generation(&self, id: &Id) -> Option<&u64>;
-    fn approvals_len(&self) -> usize;
     fn compaction(&self, key: &(Id, Option<Id>, Id)) -> Option<&CompactionView>;
     fn group_threads(&self, group: &Id) -> Option<&HashMap<Id, ThreadView>>;
     fn is_group(&self, group: &Id) -> bool;
@@ -59,10 +56,6 @@ impl ProjectionBase for State {
 
     fn screenshot_generation(&self, id: &Id) -> Option<&u64> {
         self.screenshot_generations.get(id)
-    }
-
-    fn approvals_len(&self) -> usize {
-        self.approvals.len()
     }
 
     fn compaction(&self, key: &(Id, Option<Id>, Id)) -> Option<&CompactionView> {
@@ -90,7 +83,7 @@ impl ProjectionPlanner {
         collect_files(delta, &mut output)?;
         collect_pages(delta, events, &mut output)?;
         collect_runs(base, delta, &mut event_rows, &mut output)?;
-        collect_approvals_and_questions(base, delta, &mut output)?;
+        collect_approvals_and_questions(delta, &mut output)?;
         collect_compactions(base, delta, &mut event_rows, &mut output)?;
         collect_tasks(delta, &mut output)?;
         collect_threads(base, delta, &mut output)?;
@@ -263,10 +256,6 @@ fn bigint(value: u64) -> Result<i64, ProjectionMaterializeError> {
     i64::try_from(value).map_err(|_| ProjectionMaterializeError::Integer { value })
 }
 
-fn ordinal(value: usize) -> Result<u32, ProjectionMaterializeError> {
-    u32::try_from(value).map_err(|_| ProjectionMaterializeError::Ordinal { ordinal: value })
-}
-
 fn changed_value<K: Eq + std::hash::Hash, V: Clone>(
     base: Option<&V>,
     changes: &[(K, Change<V>)],
@@ -278,7 +267,8 @@ fn changed_value<K: Eq + std::hash::Hash, V: Clone>(
         .map(|(_, change)| change)
     {
         Some(Change::Upsert(touch)) => Some(touch.value.clone()),
-        Some(Change::Delete { .. }) | None => base.cloned(),
+        Some(Change::Delete { .. }) => None,
+        None => base.cloned(),
     }
 }
 
@@ -521,10 +511,7 @@ fn collect_runs(
     Ok(())
 }
 
-fn approval_row(
-    approval: &ApprovalView,
-    ordinal: u32,
-) -> Result<ApprovalRow, ProjectionMaterializeError> {
+fn approval_row(approval: &ApprovalView) -> Result<ApprovalRow, ProjectionMaterializeError> {
     Ok(ApprovalRow {
         approval_id: approval.approval.to_string(),
         run_id: approval.run.to_string(),
@@ -539,10 +526,7 @@ fn approval_row(
         expires_at: approval.expires_at.map(|at| at.as_microseconds()),
         seq: approval.seq.as_i64(),
         handoff: i64::from(approval.handoff),
-        card_json: text(&ApprovalDto {
-            ordinal,
-            ..ApprovalDto::from(approval)
-        })?,
+        card_json: text(&ApprovalCardDto::from(approval))?,
     })
 }
 
@@ -567,36 +551,19 @@ fn question_row(question: &QuestionView) -> Result<QuestionRow, ProjectionMateri
 }
 
 fn collect_approvals_and_questions(
-    base: &dyn ProjectionBase,
     delta: &StateDelta,
     output: &mut MutationSet,
 ) -> Result<(), ProjectionMaterializeError> {
-    let removed = delta
-        .approvals
-        .base
-        .iter()
-        .filter_map(|change| matches!(change.change, Change::Delete { .. }).then_some(change.index))
-        .chain(
-            delta
-                .approvals
-                .appended
-                .iter()
-                .filter_map(|append| append.replaces_base),
-        )
-        .collect::<BTreeSet<_>>();
-    let base_len = base.approvals_len() - removed.len();
     for change in &delta.approvals.base {
         match &change.change {
             Change::Upsert(touch) => {
-                let ordinal = ordinal(change.index - removed.range(..change.index).count())?;
-                output.upsert(&approval_row(&touch.value, ordinal)?, false)?;
+                output.upsert(&approval_row(&touch.value)?, false)?;
             }
             Change::Delete { .. } => output.delete(ProjectionMutation::ApprovalDelete(change.id)),
         }
     }
-    for (position, append) in delta.approvals.appended.iter().enumerate() {
-        let ordinal = ordinal(base_len + position)?;
-        output.upsert(&approval_row(&append.touch.value, ordinal)?, false)?;
+    for append in &delta.approvals.appended {
+        output.upsert(&approval_row(&append.touch.value)?, false)?;
     }
     for (id, change) in &delta.questions.changes {
         match change {
