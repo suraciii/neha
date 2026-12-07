@@ -12,7 +12,7 @@ use std::sync::{OnceLock, Weak};
 
 use futures_util::future::BoxFuture;
 use neha::id::Id;
-use neha::record::{Event, EventDraft, PageAccess};
+use neha::record::{Event, EventDraft, EventKind, PageAccess};
 use neha::seq::Seq;
 use neha::surface::ThinkingLevel;
 use thiserror::Error;
@@ -25,14 +25,17 @@ use crate::ownership::OwnershipGuard;
 use crate::postgres::lease::SpaceLease;
 use crate::projection::ProjectionMetadata;
 use crate::schema::SchemaError;
-use crate::state::State;
+use crate::state::{BotUsage, FileView, MessageView, PageView, RunView, State};
 
 #[cfg(feature = "postgres")]
 pub(crate) mod postgres;
 pub(crate) mod projected;
+pub(crate) mod read;
 pub(crate) mod sqlite;
 
 pub use projected::ProjectedStore;
+pub use read::PageLibraryRows;
+pub use read::ThreadSnapshot;
 
 /// A projection of the record, rebuilt by replaying events in order.
 pub trait Projection: Send {
@@ -580,6 +583,18 @@ pub(crate) trait ReadBackend: Send + Sync {
     /// Reads only the projection rows needed to route one record page.
     fn routing_for<'a>(&'a self, ids: &'a RoutingIds)
     -> BoxFuture<'a, Result<Routing, StoreError>>;
+
+    /// Reads one typed projection snapshot from the SQL read pool.
+    fn projection_read(
+        &self,
+        _request: read::ReadRequest,
+    ) -> BoxFuture<'_, Result<read::ReadResponse, StoreError>> {
+        Box::pin(async {
+            Err(StoreError::Corrupt(
+                "this record reader does not support projection reads".to_owned(),
+            ))
+        })
+    }
 }
 
 pub(crate) trait RecordBackend: ReadBackend + Send + Sync {
@@ -771,6 +786,133 @@ impl StoreReader {
     /// Reads only the projection rows needed to route one record page.
     pub async fn routing_for(&self, ids: &RoutingIds) -> Result<Routing, StoreError> {
         self.backend.routing_for(ids).await
+    }
+
+    /// Reads a Conversation's Messages after a cursor, oldest first.
+    ///
+    /// `None` preserves the command contract's unbounded history read. The
+    /// optional bound is for internal callers that explicitly want a page.
+    pub async fn messages_after(
+        &self,
+        chat: Id,
+        thread: Option<Id>,
+        after: Seq,
+        limit: Option<usize>,
+    ) -> Result<Vec<MessageView>, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::Messages {
+                chat,
+                thread,
+                after,
+                limit,
+            })
+            .await?
+            .messages()
+    }
+
+    /// Reads every Thread of a Group, most recently active first.
+    pub async fn threads_for_group(&self, group: Id) -> Result<Vec<ThreadSnapshot>, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::Threads { group })
+            .await?
+            .threads()
+    }
+
+    /// Reads a Conversation's Files after a cursor, oldest first.
+    pub async fn files_after(&self, chat: Id, after: Seq) -> Result<Vec<FileView>, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::Files { chat, after })
+            .await?
+            .files()
+    }
+
+    /// Reads one terminal Run from its projection row.
+    ///
+    /// Active Runs must come from Hot state: the projection cannot represent
+    /// their queue position or other process-local execution state.
+    pub async fn run_by_id(&self, run: Id) -> Result<Option<RunView>, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::Run { run })
+            .await?
+            .run()
+    }
+
+    /// Aggregates every Bot's usage from projected Runs.
+    pub async fn bot_usages(
+        &self,
+        now: neha::time::Timestamp,
+    ) -> Result<HashMap<Id, BotUsage>, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::BotUsages { bot: None, now })
+            .await?
+            .bot_usages()
+    }
+
+    /// Aggregates one Bot's usage from projected Runs.
+    pub async fn bot_usage(
+        &self,
+        bot: Id,
+        now: neha::time::Timestamp,
+    ) -> Result<BotUsage, StoreError> {
+        Ok(self
+            .backend
+            .projection_read(read::ReadRequest::BotUsages {
+                bot: Some(bot),
+                now,
+            })
+            .await?
+            .bot_usages()?
+            .remove(&bot)
+            .unwrap_or_default())
+    }
+
+    /// Reads one File's immutable projection row.
+    pub async fn file_by_id(&self, file: Id) -> Result<Option<FileView>, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::File { file })
+            .await?
+            .file()
+    }
+
+    /// Reads one terminal Run action's picture digest.
+    pub async fn action_image(&self, run: Id, action: Id) -> Result<Option<String>, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::ActionImage { run, action })
+            .await?
+            .action_image()
+    }
+
+    /// Reads one Page's current projection row.
+    pub async fn page_by_id(&self, page: Id) -> Result<Option<PageView>, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::Page { page })
+            .await?
+            .page()
+    }
+
+    /// Reads a Bot's Pages and delivered Files in their established order.
+    pub async fn page_library(&self, bot: Id) -> Result<PageLibraryRows, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::PageLibrary { bot })
+            .await?
+            .page_library()
+    }
+
+    /// Reads only the named record-event kinds, in sequence order.
+    pub async fn plugin_events(
+        &self,
+        kinds: &[EventKind],
+        after: Seq,
+        limit: Option<usize>,
+    ) -> Result<Vec<Event>, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::PluginEvents {
+                kinds: kinds.to_vec(),
+                after,
+                limit,
+            })
+            .await?
+            .plugin_events()
     }
 
     /// Wraps a backend for in-module contract tests.

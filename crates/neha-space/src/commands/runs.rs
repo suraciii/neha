@@ -77,7 +77,7 @@ use serde_json::{Value, json};
 use crate::identity::Account;
 use crate::runs::known_usage;
 use crate::server::ApiError;
-use crate::state::RunStatus;
+use crate::state::{RunStatus, RunView};
 
 use super::{
     CommandContext, Outcome, append, existing, existing_outcome, json_error, read, store_error,
@@ -133,35 +133,12 @@ pub(super) async fn run_stop(
     if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
         return existing_outcome(context.store, command_id, record).await;
     }
-    let target = {
-        let state = context
-            .state
-            .read()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        let target = state
-            .runs
-            .get(&run)
-            .cloned()
-            .ok_or_else(|| ApiError::not_found("no such run"))?;
-        may_stop_run(&state, &target, account.id)?;
-        target
-    };
+    let (target, _) = stop_target(context, account, run).await?;
     // The status read and the end it writes are one step under the Bot's gate:
     // a second stop sees the first end, and the run's own writer cannot land
     // an event after it.
     let _gate = context.runs.gate(target.bot).await;
-    let status = {
-        let state = context
-            .state
-            .read()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        may_stop_run(&state, &target, account.id)?;
-        state
-            .runs
-            .get(&run)
-            .map(|view| view.status)
-            .ok_or_else(|| ApiError::not_found("no such run"))?
-    };
+    let (target, status) = stop_target(context, account, run).await?;
     let result = json!({"run": run, "status": RunStatus::Cancelled});
     match status {
         // A retried or repeated stop answers the same way: the run is stopped.
@@ -213,6 +190,64 @@ pub(super) async fn run_stop(
             })
         }
     }
+}
+
+fn run_is_active(run: &RunView) -> bool {
+    matches!(
+        run.status,
+        RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
+    )
+}
+
+/// Reads the stop target and its authoritative status under the caller's
+/// current gate. Active execution state stays Hot; a terminal status always
+/// comes from the projection snapshot.
+async fn stop_target(
+    context: &CommandContext<'_>,
+    account: &Account,
+    run: Id,
+) -> Result<(RunView, RunStatus), ApiError> {
+    let hot = context
+        .state
+        .read()
+        .map_err(|_| ApiError::internal("state lock"))?
+        .runs
+        .get(&run)
+        .cloned();
+    if let Some(target) = hot.filter(run_is_active) {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        may_stop_run(&state, &target, account.id)?;
+        let status = target.status;
+        return Ok((target, status));
+    }
+
+    let projected = context
+        .store
+        .reader()
+        .run_by_id(run)
+        .await
+        .map_err(store_error)?
+        .ok_or_else(|| ApiError::not_found("no such run"))?;
+    let state = context
+        .state
+        .read()
+        .map_err(|_| ApiError::internal("state lock"))?;
+    // A terminal SQL row may have been read while Hot still held the preceding
+    // active state. Prefer that execution state rather than inventing a queue
+    // position or stopping work the projection has not caught up with yet.
+    if let Some(target) = state.runs.get(&run).filter(|target| run_is_active(target)) {
+        may_stop_run(&state, target, account.id)?;
+        return Ok((target.clone(), target.status));
+    }
+    if !state.runs.contains_key(&run) {
+        return Err(ApiError::not_found("no such run"));
+    }
+    may_stop_run(&state, &projected, account.id)?;
+    let status = projected.status;
+    Ok((projected, status))
 }
 
 /// The events that end a Run the acting User stops, and the result confirming
@@ -398,28 +433,66 @@ fn bounded_run(run: &crate::state::RunView) -> Result<Value, ApiError> {
 }
 
 /// Reads one Run the account acts for, with its queue position when queued.
-pub(super) fn run_show(
+pub(super) async fn run_show(
     context: &CommandContext<'_>,
     account: &Account,
     run: Id,
 ) -> Result<Outcome, ApiError> {
-    read(context.state, |state| {
-        let run = state
-            .runs
-            .get(&run)
-            .filter(|run| run.acting == account.id)
-            .ok_or_else(|| ApiError::not_found("no such run"))?;
-        let mut value = bounded_run(run)?;
-        if run.status == RunStatus::Queued {
-            let ahead = state
-                .active_runs(run.bot)
-                .into_iter()
-                .filter(|other| other.seq < run.seq)
-                .count();
-            value["position"] = json!(ahead + 1);
+    {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        if let Some(active) = state.runs.get(&run).filter(|run| run_is_active(run)) {
+            return Ok(run_outcome(show_run_value(&state, active, account.id)?));
         }
-        Ok(value)
+    }
+
+    let projected = context
+        .store
+        .reader()
+        .run_by_id(run)
+        .await
+        .map_err(store_error)?
+        .ok_or_else(|| ApiError::not_found("no such run"))?;
+    read(context.state, |state| {
+        if let Some(active) = state.runs.get(&run).filter(|run| run_is_active(run)) {
+            return show_run_value(state, active, account.id);
+        }
+        if !state.runs.contains_key(&run) {
+            return Err(ApiError::not_found("no such run"));
+        }
+        show_run_value(state, &projected, account.id)
     })
+}
+
+fn run_outcome(result: Value) -> Outcome {
+    Outcome {
+        committed: None,
+        result,
+        queued: Vec::new(),
+        events: Vec::new(),
+    }
+}
+
+fn show_run_value(
+    state: &crate::state::State,
+    run: &RunView,
+    account: Id,
+) -> Result<Value, ApiError> {
+    if run.acting != account {
+        return Err(ApiError::not_found("no such run"));
+    }
+    let mut value = bounded_run(run)?;
+    if run.status == RunStatus::Queued {
+        let ahead = state
+            .active_runs(run.bot)
+            .into_iter()
+            .filter(|other| other.seq < run.seq)
+            .count();
+        value["position"] = json!(ahead + 1);
+    }
+    Ok(value)
 }
 
 #[cfg(test)]
@@ -435,11 +508,6 @@ mod tests {
 
     #[tokio::test]
     async fn run_show_keeps_a_finished_runs_history() {
-        use neha::record::{Event, KIND_VERSION};
-        use neha::time::Timestamp;
-
-        use crate::store::Projection as _;
-
         let space = super::super::fixtures::TestSpace::open().await;
         let mut run = super::super::fixtures::run_view(None);
         let reply = Id::new();
@@ -489,23 +557,29 @@ mod tests {
             state
                 .memory_answers
                 .insert((run.id, 1, "memory-call".to_owned()), "answer".to_owned());
-            state
-                .apply(&Event {
-                    seq: Seq::from_i64(3).unwrap(),
-                    kind: EventKind::RunFinished,
-                    version: KIND_VERSION,
-                    at: Timestamp::from_microseconds(0).unwrap(),
-                    author: Author::Bot(run.bot),
-                    acting: Some(run.acting),
-                    command: Some(Id::new()),
-                    data: json!({
-                        "run": run.id,
-                        "status": "succeeded",
-                        "reply": reply,
-                        "usage": usage,
-                    }),
-                })
-                .unwrap();
+        }
+        space
+            .record(
+                Id::new(),
+                "finished-run",
+                vec![
+                    EventDraft::new(
+                        EventKind::RunFinished,
+                        Author::Bot(run.bot),
+                        json!({
+                            "run": run.id,
+                            "status": "succeeded",
+                            "reply": reply,
+                            "usage": usage,
+                        }),
+                    )
+                    .acting(run.acting),
+                ],
+                json!({}),
+            )
+            .await;
+        {
+            let state = space.state.read().unwrap();
             assert!(!state.replies.contains_key(&run.id));
             assert!(!state.run_steers.contains_key(&run.id));
             assert!(state.vault_answers.is_empty());
@@ -516,7 +590,10 @@ mod tests {
             id: run.acting,
             ..super::super::fixtures::account(false)
         };
-        let shown = run_show(&space.context(), &account, run.id).unwrap().result;
+        let shown = run_show(&space.context(), &account, run.id)
+            .await
+            .unwrap()
+            .result;
         assert_eq!(shown["status"], json!("succeeded"));
         assert_eq!(shown["reply"], json!(reply));
         assert_eq!(shown["usage"], json!(usage));

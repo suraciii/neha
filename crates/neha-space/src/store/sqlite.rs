@@ -23,12 +23,18 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::commit::CommitPlan;
 use crate::home::Home;
-use crate::projection::{ProjectionMetadata, StoredEntityRow};
+use crate::projection::{
+    FileRow, MessageRow, PageRow, ProjectionMetadata, RunRow, StoredEntityRow, ThreadRow,
+};
 use crate::schema;
 use crate::state::{State, WakeupState};
 
 #[cfg(feature = "test-support")]
 use super::legacy_marker_fails_for_test;
+use super::read::{
+    FILE_COLUMNS, MESSAGE_COLUMNS, PAGE_COLUMNS, RUN_COLUMNS, ReadRequest, ReadResponse,
+    RunUsageRow, THREAD_COLUMNS, bot_usages, ordered_events, read_limit,
+};
 use super::{
     AppendPlanner, AppendRequest, AppendResult, ApprovalRouting, CommandRecord, EventPage,
     PageRouting, PlannedAppend, Projection, RawEvent, RawEventPage, ReadBackend, ReasoningRow,
@@ -160,6 +166,13 @@ impl ReadBackend for SqliteReader {
     ) -> BoxFuture<'a, Result<Routing, StoreError>> {
         Box::pin(read_routing(&self.pool, ids))
     }
+
+    fn projection_read(
+        &self,
+        request: ReadRequest,
+    ) -> BoxFuture<'_, Result<ReadResponse, StoreError>> {
+        Box::pin(read_projection(&self.pool, request))
+    }
 }
 
 impl ReadBackend for SqliteStore {
@@ -176,6 +189,13 @@ impl ReadBackend for SqliteStore {
         ids: &'a RoutingIds,
     ) -> BoxFuture<'a, Result<Routing, StoreError>> {
         Box::pin(read_routing(&self.reader, ids))
+    }
+
+    fn projection_read(
+        &self,
+        request: ReadRequest,
+    ) -> BoxFuture<'_, Result<ReadResponse, StoreError>> {
+        Box::pin(read_projection(&self.reader, request))
     }
 }
 
@@ -2161,6 +2181,196 @@ async fn read_routing(pool: &SqlitePool, ids: &RoutingIds) -> Result<Routing, St
 
     transaction.commit().await?;
     Ok(routing)
+}
+
+async fn read_projection(
+    pool: &SqlitePool,
+    request: ReadRequest,
+) -> Result<ReadResponse, StoreError> {
+    let mut transaction = pool.begin().await?;
+    let response = match request {
+        ReadRequest::Messages {
+            chat,
+            thread,
+            after,
+            limit,
+        } => {
+            let mut sql = format!("SELECT {MESSAGE_COLUMNS} FROM proj_messages WHERE chat_id = ?");
+            if thread.is_some() {
+                sql.push_str(" AND thread_id = ?");
+            }
+            sql.push_str(" AND seq > ? ORDER BY seq ASC");
+            if read_limit(limit)?.is_some() {
+                sql.push_str(" LIMIT ?");
+            }
+            let mut query =
+                sqlx::query_as::<sqlx::Sqlite, MessageRow>(sqlx::AssertSqlSafe(sql.as_str()))
+                    .bind(chat.to_string());
+            if let Some(thread) = thread {
+                query = query.bind(thread.to_string());
+            }
+            query = query.bind(after.as_i64());
+            if let Some(limit) = read_limit(limit)? {
+                query = query.bind(limit);
+            }
+            let rows = query.fetch_all(&mut *transaction).await?;
+            ReadResponse::Messages(
+                rows.into_iter()
+                    .map(|row| row.into_view())
+                    .collect::<Result<_, _>>()?,
+            )
+        }
+        ReadRequest::Threads { group } => {
+            let rows = sqlx::query_as::<sqlx::Sqlite, ThreadRow>(sqlx::AssertSqlSafe(format!(
+                "SELECT {THREAD_COLUMNS} FROM proj_threads \
+                 WHERE group_id = ? ORDER BY last_activity_seq DESC, thread_id DESC"
+            )))
+            .bind(group.to_string())
+            .fetch_all(&mut *transaction)
+            .await?;
+            ReadResponse::Threads(
+                rows.into_iter()
+                    .map(|row| row.into_snapshot())
+                    .collect::<Result<_, _>>()?,
+            )
+        }
+        ReadRequest::Files { chat, after } => {
+            let rows = sqlx::query_as::<sqlx::Sqlite, FileRow>(sqlx::AssertSqlSafe(format!(
+                "SELECT {FILE_COLUMNS} FROM proj_files \
+                 WHERE chat_id = ? AND seq > ? ORDER BY seq ASC"
+            )))
+            .bind(chat.to_string())
+            .bind(after.as_i64())
+            .fetch_all(&mut *transaction)
+            .await?;
+            ReadResponse::Files(
+                rows.into_iter()
+                    .map(|row| row.into_view())
+                    .collect::<Result<_, _>>()?,
+            )
+        }
+        ReadRequest::Run { run } => {
+            let row = sqlx::query_as::<sqlx::Sqlite, RunRow>(sqlx::AssertSqlSafe(format!(
+                "SELECT {RUN_COLUMNS} FROM proj_runs \
+                 WHERE run_id = ? AND status IN ('succeeded', 'failed', 'cancelled')"
+            )))
+            .bind(run.to_string())
+            .fetch_optional(&mut *transaction)
+            .await?;
+            ReadResponse::Run(Box::new(row.map(|row| row.into_view()).transpose()?))
+        }
+        ReadRequest::BotUsages { bot, now } => {
+            let mut sql = "SELECT bot_id, started_at, usage_uncached_input AS uncached_input, \
+                           usage_cache_read AS cache_read, usage_cache_write AS cache_write, \
+                           usage_output AS output, usage_reasoning AS reasoning \
+                           FROM proj_runs WHERE started_at IS NOT NULL"
+                .to_owned();
+            if bot.is_some() {
+                sql.push_str(" AND bot_id = ?");
+            }
+            sql.push_str(" ORDER BY bot_id, started_at");
+            let mut query =
+                sqlx::query_as::<sqlx::Sqlite, RunUsageRow>(sqlx::AssertSqlSafe(sql.as_str()));
+            if let Some(bot) = bot {
+                query = query.bind(bot.to_string());
+            }
+            let rows = query.fetch_all(&mut *transaction).await?;
+            ReadResponse::BotUsages(bot_usages(rows, now)?)
+        }
+        ReadRequest::File { file } => {
+            let row = sqlx::query_as::<sqlx::Sqlite, FileRow>(sqlx::AssertSqlSafe(format!(
+                "SELECT {FILE_COLUMNS} FROM proj_files WHERE file_id = ?"
+            )))
+            .bind(file.to_string())
+            .fetch_optional(&mut *transaction)
+            .await?;
+            ReadResponse::File(row.map(|row| row.into_view()).transpose()?)
+        }
+        ReadRequest::ActionImage { run, action } => {
+            let image = sqlx::query_scalar::<_, Option<String>>(
+                "SELECT a.image_sha256 FROM proj_run_actions a \
+                 JOIN proj_runs r ON r.run_id = a.run_id \
+                 WHERE a.run_id = ? AND a.action_id = ? \
+                 AND r.status IN ('succeeded', 'failed', 'cancelled')",
+            )
+            .bind(run.to_string())
+            .bind(action.to_string())
+            .fetch_optional(&mut *transaction)
+            .await?
+            .flatten();
+            ReadResponse::ActionImage(image)
+        }
+        ReadRequest::Page { page } => {
+            let row = sqlx::query_as::<sqlx::Sqlite, PageRow>(sqlx::AssertSqlSafe(format!(
+                "SELECT {PAGE_COLUMNS} FROM proj_pages WHERE page_id = ?"
+            )))
+            .bind(page.to_string())
+            .fetch_optional(&mut *transaction)
+            .await?;
+            ReadResponse::Page(row.map(|row| row.into_view()).transpose()?)
+        }
+        ReadRequest::PageLibrary { bot } => {
+            let pages = sqlx::query_as::<sqlx::Sqlite, PageRow>(sqlx::AssertSqlSafe(format!(
+                "SELECT {PAGE_COLUMNS} FROM proj_pages \
+                 WHERE bot_id = ? ORDER BY updated DESC, page_id ASC"
+            )))
+            .bind(bot.to_string())
+            .fetch_all(&mut *transaction)
+            .await?;
+            let files = sqlx::query_as::<sqlx::Sqlite, FileRow>(sqlx::AssertSqlSafe(format!(
+                "SELECT {FILE_COLUMNS} FROM proj_files \
+                 WHERE author = ? ORDER BY seq ASC"
+            )))
+            .bind(
+                serde_json::to_string(&Author::Bot(bot))
+                    .map_err(|_| corrupt("the Bot File author could not be encoded"))?,
+            )
+            .fetch_all(&mut *transaction)
+            .await?;
+            ReadResponse::PageLibrary(super::PageLibraryRows {
+                bot,
+                pages: pages
+                    .into_iter()
+                    .map(|row| row.into_view())
+                    .collect::<Result<_, _>>()?,
+                files: files
+                    .into_iter()
+                    .map(|row| row.into_view())
+                    .collect::<Result<_, _>>()?,
+            })
+        }
+        ReadRequest::PluginEvents {
+            kinds,
+            after,
+            limit,
+        } => {
+            if kinds.is_empty() {
+                ReadResponse::PluginEvents(Vec::new())
+            } else {
+                let placeholders = std::iter::repeat_n("?", kinds.len())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let sql = format!(
+                    "{EVENTS} WHERE kind IN ({placeholders}) AND seq > ? ORDER BY kind, seq"
+                );
+                let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()));
+                for kind in kinds {
+                    query = query.bind(kind.as_str());
+                }
+                query = query.bind(after.as_i64());
+                let rows = query.fetch_all(&mut *transaction).await?;
+                let mut events = Vec::with_capacity(rows.len());
+                for row in &rows {
+                    if let Some(event) = decode_event(row)? {
+                        events.push(event);
+                    }
+                }
+                ReadResponse::PluginEvents(ordered_events(events, limit))
+            }
+        }
+    };
+    transaction.commit().await?;
+    Ok(response)
 }
 
 /// Reads one event page without opening a writer or migrating the database.

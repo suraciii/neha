@@ -1,0 +1,757 @@
+//! Backend-neutral projection reads and their row-to-domain decoding.
+//!
+//! SQL backends return the authoritative projection rows. Commands apply the
+//! current Hot ACL after this snapshot read and recheck resource presence before
+//! answering, so a deletion that won the race fails closed.
+
+use std::collections::HashMap;
+
+use neha::id::Id;
+use neha::record::{Event, EventKind};
+use neha::seq::Seq;
+use neha::surface::{PageSummary, PageView};
+use neha::time::Timestamp;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+use sqlx::Row;
+
+use crate::model::Usage;
+use crate::projection::{FileRow, MessageRow, PageRow, RunRow, ThreadRow};
+use crate::state::{BotUsage, ChatStatus, FileView, MessageView, RunView, ThreadView};
+
+use super::StoreError;
+
+/// A Bot's projected Library rows before the caller's Hot ACL is applied.
+#[derive(Clone, Debug)]
+pub struct PageLibraryRows {
+    /// The Bot whose Library was read.
+    pub bot: Id,
+    /// The Pages, ordered by update time then identifier.
+    pub pages: Vec<PageView>,
+    /// The Files the Bot delivered, in record order.
+    pub files: Vec<FileView>,
+}
+
+/// One Thread row and the Run status projected beside it.
+#[derive(Clone, Debug)]
+pub struct ThreadSnapshot {
+    /// The Thread's client-facing fields.
+    pub thread: ThreadView,
+    /// The status derived from the Thread's projected Runs.
+    pub status: ChatStatus,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum ReadRequest {
+    Messages {
+        chat: Id,
+        thread: Option<Id>,
+        after: Seq,
+        limit: Option<usize>,
+    },
+    Threads {
+        group: Id,
+    },
+    Files {
+        chat: Id,
+        after: Seq,
+    },
+    Run {
+        run: Id,
+    },
+    BotUsages {
+        bot: Option<Id>,
+        now: Timestamp,
+    },
+    File {
+        file: Id,
+    },
+    ActionImage {
+        run: Id,
+        action: Id,
+    },
+    Page {
+        page: Id,
+    },
+    PageLibrary {
+        bot: Id,
+    },
+    PluginEvents {
+        kinds: Vec<EventKind>,
+        after: Seq,
+        limit: Option<usize>,
+    },
+}
+
+#[derive(Debug)]
+pub(crate) enum ReadResponse {
+    Messages(Vec<MessageView>),
+    Threads(Vec<ThreadSnapshot>),
+    Files(Vec<FileView>),
+    Run(Box<Option<RunView>>),
+    BotUsages(HashMap<Id, BotUsage>),
+    File(Option<FileView>),
+    ActionImage(Option<String>),
+    Page(Option<PageView>),
+    PageLibrary(PageLibraryRows),
+    PluginEvents(Vec<Event>),
+}
+
+impl ReadResponse {
+    fn wrong_response(expected: &str) -> StoreError {
+        StoreError::Corrupt(format!(
+            "the projection reader returned the wrong row kind for {expected}"
+        ))
+    }
+
+    pub(crate) fn messages(self) -> Result<Vec<MessageView>, StoreError> {
+        match self {
+            Self::Messages(rows) => Ok(rows),
+            _ => Err(Self::wrong_response("messages")),
+        }
+    }
+
+    pub(crate) fn threads(self) -> Result<Vec<ThreadSnapshot>, StoreError> {
+        match self {
+            Self::Threads(rows) => Ok(rows),
+            _ => Err(Self::wrong_response("threads")),
+        }
+    }
+
+    pub(crate) fn files(self) -> Result<Vec<FileView>, StoreError> {
+        match self {
+            Self::Files(rows) => Ok(rows),
+            _ => Err(Self::wrong_response("files")),
+        }
+    }
+
+    pub(crate) fn run(self) -> Result<Option<RunView>, StoreError> {
+        match self {
+            Self::Run(run) => Ok(*run),
+            _ => Err(Self::wrong_response("run")),
+        }
+    }
+
+    pub(crate) fn bot_usages(self) -> Result<HashMap<Id, BotUsage>, StoreError> {
+        match self {
+            Self::BotUsages(usages) => Ok(usages),
+            _ => Err(Self::wrong_response("bot usages")),
+        }
+    }
+
+    pub(crate) fn file(self) -> Result<Option<FileView>, StoreError> {
+        match self {
+            Self::File(file) => Ok(file),
+            _ => Err(Self::wrong_response("file")),
+        }
+    }
+
+    pub(crate) fn action_image(self) -> Result<Option<String>, StoreError> {
+        match self {
+            Self::ActionImage(image) => Ok(image),
+            _ => Err(Self::wrong_response("action image")),
+        }
+    }
+
+    pub(crate) fn page(self) -> Result<Option<PageView>, StoreError> {
+        match self {
+            Self::Page(page) => Ok(page),
+            _ => Err(Self::wrong_response("page")),
+        }
+    }
+
+    pub(crate) fn page_library(self) -> Result<PageLibraryRows, StoreError> {
+        match self {
+            Self::PageLibrary(library) => Ok(library),
+            _ => Err(Self::wrong_response("page library")),
+        }
+    }
+
+    pub(crate) fn plugin_events(self) -> Result<Vec<Event>, StoreError> {
+        match self {
+            Self::PluginEvents(events) => Ok(events),
+            _ => Err(Self::wrong_response("plugin events")),
+        }
+    }
+}
+
+pub(crate) const MESSAGE_COLUMNS: &str = "message_id, chat_id, thread_id, run_id, author, acting_id, text, text_folded, file_id, card_json, at, seq, reply_to_id, handoff_json, runs_json, mentions_json, all_bots, compacted, compacted_summary";
+pub(crate) const THREAD_COLUMNS: &str = "thread_id, group_id, author, preview, card_kind, file_id, created, created_seq, reply_count, latest_json, participants_json, last_activity, last_activity_seq, last_run_status";
+pub(crate) const FILE_COLUMNS: &str =
+    "file_id, chat_id, name, name_folded, media_type, sha256, size, author, acting_id, at, seq";
+pub(crate) const RUN_COLUMNS: &str = "run_id, chat_id, thread_id, bot_id, acting_id, command_id, message_id, origin, quiet, standing_work_id, standing_scheduled_at, status, started_at, started_seq, seq, usage_seq, reply_id, error, approval_id, vault_request_id, question_id, cwd, cwd_writable, computer_id, access_json, usage_uncached_input, usage_cache_read, usage_cache_write, usage_output, usage_reasoning, steps_json, actions_json, plan_json, waiting_json, subagent, subagent_title, subagent_parent, input, result, delivered";
+pub(crate) const PAGE_COLUMNS: &str = "page_id, chat_id, owner_id, bot_id, title, access, read_only, current_version, media_type, size, sha256, created, updated, seq";
+
+// PostgreSQL stores the portable boolean/count columns as INTEGER. Decode them
+// through BIGINT so both backends can share the authoritative projection rows.
+#[cfg(feature = "postgres")]
+pub(crate) const PG_MESSAGE_COLUMNS: &str = "message_id, chat_id, thread_id, run_id, author, acting_id, text, text_folded, file_id, card_json, at, seq, reply_to_id, handoff_json, runs_json, mentions_json, all_bots::BIGINT AS all_bots, compacted::BIGINT AS compacted, compacted_summary";
+#[cfg(feature = "postgres")]
+pub(crate) const PG_THREAD_COLUMNS: &str = "thread_id, group_id, author, preview, card_kind, file_id, created, created_seq, reply_count::BIGINT AS reply_count, latest_json, participants_json, last_activity, last_activity_seq, last_run_status";
+#[cfg(feature = "postgres")]
+pub(crate) const PG_RUN_COLUMNS: &str = "run_id, chat_id, thread_id, bot_id, acting_id, command_id, message_id, origin, quiet::BIGINT AS quiet, standing_work_id, standing_scheduled_at, status, started_at, started_seq, seq, usage_seq, reply_id, error, approval_id, vault_request_id, question_id, cwd, cwd_writable::BIGINT AS cwd_writable, computer_id, access_json, usage_uncached_input, usage_cache_read, usage_cache_write, usage_output, usage_reasoning, steps_json, actions_json, plan_json, waiting_json, subagent, subagent_title, subagent_parent, input, result, delivered::BIGINT AS delivered";
+#[cfg(feature = "postgres")]
+pub(crate) const PG_PAGE_COLUMNS: &str = "page_id, chat_id, owner_id, bot_id, title, access, read_only::BIGINT AS read_only, current_version::BIGINT AS current_version, media_type, size, sha256, created, updated, seq";
+
+pub(crate) fn read_limit(limit: Option<usize>) -> Result<Option<i64>, StoreError> {
+    limit
+        .map(|limit| {
+            i64::try_from(limit)
+                .map_err(|_| StoreError::Corrupt("read limit is too large".to_owned()))
+        })
+        .transpose()
+}
+
+/// Orders an indexed kind scan without forcing PostgreSQL to walk the record's
+/// sequence-primary-key index. The optional bound is applied after decoding.
+pub(crate) fn ordered_events(mut events: Vec<Event>, limit: Option<usize>) -> Vec<Event> {
+    events.sort_by_key(|event| event.seq);
+    if let Some(limit) = limit {
+        events.truncate(limit);
+    }
+    events
+}
+
+#[derive(Debug)]
+pub(crate) struct RunUsageRow {
+    pub(crate) bot_id: String,
+    pub(crate) started_at: i64,
+    pub(crate) uncached_input: i64,
+    pub(crate) cache_read: i64,
+    pub(crate) cache_write: i64,
+    pub(crate) output: i64,
+    pub(crate) reasoning: i64,
+}
+
+macro_rules! impl_projection_row {
+    ($row:ty, $row_type:ty, $($field:ident),+ $(,)?) => {
+        impl<'r> sqlx::FromRow<'r, $row_type> for $row {
+            fn from_row(row: &'r $row_type) -> Result<Self, sqlx::Error> {
+                Ok(Self {
+                    $($field: row.try_get(stringify!($field))?,)+
+                })
+            }
+        }
+    };
+}
+
+impl_projection_row!(
+    MessageRow,
+    sqlx::sqlite::SqliteRow,
+    message_id,
+    chat_id,
+    thread_id,
+    run_id,
+    author,
+    acting_id,
+    text,
+    text_folded,
+    file_id,
+    card_json,
+    at,
+    seq,
+    reply_to_id,
+    handoff_json,
+    runs_json,
+    mentions_json,
+    all_bots,
+    compacted,
+    compacted_summary
+);
+#[cfg(feature = "postgres")]
+impl_projection_row!(
+    MessageRow,
+    sqlx::postgres::PgRow,
+    message_id,
+    chat_id,
+    thread_id,
+    run_id,
+    author,
+    acting_id,
+    text,
+    text_folded,
+    file_id,
+    card_json,
+    at,
+    seq,
+    reply_to_id,
+    handoff_json,
+    runs_json,
+    mentions_json,
+    all_bots,
+    compacted,
+    compacted_summary
+);
+impl_projection_row!(
+    ThreadRow,
+    sqlx::sqlite::SqliteRow,
+    thread_id,
+    group_id,
+    author,
+    preview,
+    card_kind,
+    file_id,
+    created,
+    created_seq,
+    reply_count,
+    latest_json,
+    participants_json,
+    last_activity,
+    last_activity_seq,
+    last_run_status
+);
+#[cfg(feature = "postgres")]
+impl_projection_row!(
+    ThreadRow,
+    sqlx::postgres::PgRow,
+    thread_id,
+    group_id,
+    author,
+    preview,
+    card_kind,
+    file_id,
+    created,
+    created_seq,
+    reply_count,
+    latest_json,
+    participants_json,
+    last_activity,
+    last_activity_seq,
+    last_run_status
+);
+impl_projection_row!(
+    FileRow,
+    sqlx::sqlite::SqliteRow,
+    file_id,
+    chat_id,
+    name,
+    name_folded,
+    media_type,
+    sha256,
+    size,
+    author,
+    acting_id,
+    at,
+    seq
+);
+#[cfg(feature = "postgres")]
+impl_projection_row!(
+    FileRow,
+    sqlx::postgres::PgRow,
+    file_id,
+    chat_id,
+    name,
+    name_folded,
+    media_type,
+    sha256,
+    size,
+    author,
+    acting_id,
+    at,
+    seq
+);
+impl_projection_row!(
+    RunRow,
+    sqlx::sqlite::SqliteRow,
+    run_id,
+    chat_id,
+    thread_id,
+    bot_id,
+    acting_id,
+    command_id,
+    message_id,
+    origin,
+    quiet,
+    standing_work_id,
+    standing_scheduled_at,
+    status,
+    started_at,
+    started_seq,
+    seq,
+    usage_seq,
+    reply_id,
+    error,
+    approval_id,
+    vault_request_id,
+    question_id,
+    cwd,
+    cwd_writable,
+    computer_id,
+    access_json,
+    usage_uncached_input,
+    usage_cache_read,
+    usage_cache_write,
+    usage_output,
+    usage_reasoning,
+    steps_json,
+    actions_json,
+    plan_json,
+    waiting_json,
+    subagent,
+    subagent_title,
+    subagent_parent,
+    input,
+    result,
+    delivered
+);
+#[cfg(feature = "postgres")]
+impl_projection_row!(
+    RunRow,
+    sqlx::postgres::PgRow,
+    run_id,
+    chat_id,
+    thread_id,
+    bot_id,
+    acting_id,
+    command_id,
+    message_id,
+    origin,
+    quiet,
+    standing_work_id,
+    standing_scheduled_at,
+    status,
+    started_at,
+    started_seq,
+    seq,
+    usage_seq,
+    reply_id,
+    error,
+    approval_id,
+    vault_request_id,
+    question_id,
+    cwd,
+    cwd_writable,
+    computer_id,
+    access_json,
+    usage_uncached_input,
+    usage_cache_read,
+    usage_cache_write,
+    usage_output,
+    usage_reasoning,
+    steps_json,
+    actions_json,
+    plan_json,
+    waiting_json,
+    subagent,
+    subagent_title,
+    subagent_parent,
+    input,
+    result,
+    delivered
+);
+impl_projection_row!(
+    PageRow,
+    sqlx::sqlite::SqliteRow,
+    page_id,
+    chat_id,
+    owner_id,
+    bot_id,
+    title,
+    access,
+    read_only,
+    current_version,
+    media_type,
+    size,
+    sha256,
+    created,
+    updated,
+    seq
+);
+#[cfg(feature = "postgres")]
+impl_projection_row!(
+    PageRow,
+    sqlx::postgres::PgRow,
+    page_id,
+    chat_id,
+    owner_id,
+    bot_id,
+    title,
+    access,
+    read_only,
+    current_version,
+    media_type,
+    size,
+    sha256,
+    created,
+    updated,
+    seq
+);
+impl_projection_row!(
+    RunUsageRow,
+    sqlx::sqlite::SqliteRow,
+    bot_id,
+    started_at,
+    uncached_input,
+    cache_read,
+    cache_write,
+    output,
+    reasoning
+);
+#[cfg(feature = "postgres")]
+impl_projection_row!(
+    RunUsageRow,
+    sqlx::postgres::PgRow,
+    bot_id,
+    started_at,
+    uncached_input,
+    cache_read,
+    cache_write,
+    output,
+    reasoning
+);
+
+fn corrupt(reason: impl Into<String>) -> StoreError {
+    StoreError::Corrupt(reason.into())
+}
+
+fn id(text: String) -> Result<Id, StoreError> {
+    text.parse().map_err(|_| corrupt("id is not a UUID"))
+}
+
+fn optional_id(text: Option<String>) -> Result<Option<Id>, StoreError> {
+    text.map(id).transpose()
+}
+
+fn timestamp(value: i64) -> Result<Timestamp, StoreError> {
+    Timestamp::from_microseconds(value).ok_or_else(|| corrupt("timestamp is out of range"))
+}
+
+fn optional_timestamp(value: Option<i64>) -> Result<Option<Timestamp>, StoreError> {
+    value.map(timestamp).transpose()
+}
+
+fn seq(value: i64) -> Result<Seq, StoreError> {
+    Seq::from_i64(value).ok_or_else(|| corrupt("sequence is out of range"))
+}
+
+fn optional_seq(value: Option<i64>) -> Result<Option<Seq>, StoreError> {
+    value.map(seq).transpose()
+}
+
+fn boolean(value: i64) -> Result<bool, StoreError> {
+    match value {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(corrupt("projection boolean is not zero or one")),
+    }
+}
+
+fn count(value: i64) -> Result<u32, StoreError> {
+    u32::try_from(value).map_err(|_| corrupt("projection count is out of range"))
+}
+
+fn bytes(value: i64) -> Result<u64, StoreError> {
+    u64::try_from(value).map_err(|_| corrupt("projection byte count is negative"))
+}
+
+fn json<T: DeserializeOwned>(text: &str) -> Result<T, StoreError> {
+    serde_json::from_str(text)
+        .map_err(|error| corrupt(format!("projection JSON is invalid: {error}")))
+}
+
+fn scalar<T: DeserializeOwned>(text: String) -> Result<T, StoreError> {
+    serde_json::from_value(Value::String(text))
+        .map_err(|error| corrupt(format!("projection scalar is invalid: {error}")))
+}
+
+fn optional_json<T: DeserializeOwned>(text: Option<String>) -> Result<Option<T>, StoreError> {
+    text.map(|text| json(&text)).transpose()
+}
+
+impl MessageRow {
+    pub(crate) fn into_view(self) -> Result<MessageView, StoreError> {
+        Ok(MessageView {
+            id: id(self.message_id)?,
+            chat: id(self.chat_id)?,
+            author: json(&self.author)?,
+            acting: optional_id(self.acting_id)?,
+            text: self.text,
+            file: optional_id(self.file_id)?,
+            card: optional_json(self.card_json)?,
+            at: timestamp(self.at)?,
+            seq: seq(self.seq)?,
+            run: optional_id(self.run_id)?,
+            runs: json(&self.runs_json)?,
+            mentions: json(&self.mentions_json)?,
+            all_bots: boolean(self.all_bots)?,
+            thread_id: optional_id(self.thread_id)?,
+            reply_to: optional_id(self.reply_to_id)?,
+            handoff: optional_json(self.handoff_json)?,
+            compacted: Some(boolean(self.compacted)?),
+            compacted_summary: self.compacted_summary,
+            run_summary: None,
+        })
+    }
+}
+
+impl ThreadRow {
+    pub(crate) fn into_snapshot(self) -> Result<ThreadSnapshot, StoreError> {
+        let status = scalar(self.last_run_status)?;
+        Ok(ThreadSnapshot {
+            status,
+            thread: ThreadView {
+                id: id(self.thread_id)?,
+                chat: id(self.group_id)?,
+                author: json(&self.author)?,
+                preview: self.preview,
+                card: self.card_kind,
+                file: optional_id(self.file_id)?,
+                created: timestamp(self.created)?,
+                created_seq: seq(self.created_seq)?,
+                reply_count: count(self.reply_count)?,
+                latest: optional_json(self.latest_json)?,
+                participants: json(&self.participants_json)?,
+                last_activity: timestamp(self.last_activity)?,
+                last_activity_seq: seq(self.last_activity_seq)?,
+            },
+        })
+    }
+}
+
+impl FileRow {
+    pub(crate) fn into_view(self) -> Result<FileView, StoreError> {
+        Ok(FileView {
+            id: id(self.file_id)?,
+            chat: id(self.chat_id)?,
+            name: self.name,
+            media_type: self.media_type,
+            size: bytes(self.size)?,
+            sha256: self.sha256,
+            author: json(&self.author)?,
+            acting: optional_id(self.acting_id)?,
+            at: timestamp(self.at)?,
+            seq: seq(self.seq)?,
+        })
+    }
+}
+
+impl RunRow {
+    pub(crate) fn into_view(self) -> Result<RunView, StoreError> {
+        let usage = Usage {
+            uncached_input: bytes(self.usage_uncached_input)?,
+            cache_read: bytes(self.usage_cache_read)?,
+            cache_write: bytes(self.usage_cache_write)?,
+            output: bytes(self.usage_output)?,
+            reasoning: bytes(self.usage_reasoning)?,
+        };
+        Ok(RunView {
+            id: id(self.run_id)?,
+            chat: id(self.chat_id)?,
+            bot: id(self.bot_id)?,
+            acting: id(self.acting_id)?,
+            command: id(self.command_id)?,
+            settles_command: false,
+            allow_silent: false,
+            origin: scalar(self.origin)?,
+            standing_work: optional_id(self.standing_work_id)?,
+            quiet: boolean(self.quiet)?,
+            standing_command: None,
+            standing_interval: None,
+            standing_generation: None,
+            standing_scheduled_at: optional_timestamp(self.standing_scheduled_at)?,
+            standing_manual: false,
+            standing_instruction: None,
+            session_time_zone: None,
+            budget_deadline: None,
+            message: id(self.message_id)?,
+            subagent: optional_id(self.subagent)?,
+            subagent_title: self.subagent_title,
+            subagent_parent: optional_id(self.subagent_parent)?,
+            input: self.input,
+            result: self.result,
+            delivered: boolean(self.delivered)?,
+            seq: seq(self.seq)?,
+            started: optional_seq(self.started_seq)?,
+            started_at: optional_timestamp(self.started_at)?,
+            // Schema 37's Run row has no end-time column. #593's paginated
+            // inspection reads Hot state; RunShow skips this wire-hidden field.
+            finished_at: None,
+            status: scalar(self.status)?,
+            reply: optional_id(self.reply_id)?,
+            usage: Some(usage),
+            usage_seq: seq(self.usage_seq)?,
+            error: self.error,
+            approval: optional_id(self.approval_id)?,
+            vault_request: optional_id(self.vault_request_id)?,
+            question: optional_id(self.question_id)?,
+            cwd: self.cwd,
+            cwd_writable: boolean(self.cwd_writable)?,
+            once_grant: None,
+            computer: optional_id(self.computer_id)?,
+            access: optional_json(self.access_json)?,
+            steps: json(&self.steps_json)?,
+            actions: json(&self.actions_json)?,
+            plan: json(&self.plan_json)?,
+            waiting: optional_json(self.waiting_json)?,
+        })
+    }
+}
+
+impl PageRow {
+    pub(crate) fn into_view(self) -> Result<PageView, StoreError> {
+        Ok(PageView {
+            id: id(self.page_id)?,
+            chat: id(self.chat_id)?,
+            owner: id(self.owner_id)?,
+            bot: id(self.bot_id)?,
+            title: self.title,
+            access: json(&self.access)?,
+            read_only: boolean(self.read_only)?,
+            current_version: count(self.current_version)?,
+            media_type: self.media_type,
+            size: bytes(self.size)?,
+            sha256: self.sha256,
+            created: timestamp(self.created)?,
+            updated: timestamp(self.updated)?,
+            seq: seq(self.seq)?,
+        })
+    }
+}
+
+pub(crate) fn page_summary(page: PageView, account: Id) -> PageSummary {
+    PageSummary {
+        id: page.id,
+        chat: page.chat,
+        title: page.title,
+        current_version: page.current_version,
+        owner: page.owner,
+        bot: page.bot,
+        access: page.access,
+        shared: page.owner != account,
+        updated: page.updated,
+    }
+}
+
+pub(crate) fn bot_usages(
+    rows: Vec<RunUsageRow>,
+    now: Timestamp,
+) -> Result<HashMap<Id, BotUsage>, StoreError> {
+    const DAY_MICROS: i64 = 24 * 60 * 60 * 1_000_000;
+    let seven_days = now.as_microseconds().saturating_sub(7 * DAY_MICROS);
+    let thirty_days = now.as_microseconds().saturating_sub(30 * DAY_MICROS);
+    let mut usages: HashMap<Id, BotUsage> = HashMap::new();
+    for row in rows {
+        let bot = id(row.bot_id)?;
+        let started = timestamp(row.started_at)?;
+        let usage = Usage {
+            uncached_input: bytes(row.uncached_input)?,
+            cache_read: bytes(row.cache_read)?,
+            cache_write: bytes(row.cache_write)?,
+            output: bytes(row.output)?,
+            reasoning: bytes(row.reasoning)?,
+        };
+        let aggregate = usages.entry(bot).or_default();
+        aggregate.since = Some(aggregate.since.map_or(started, |since| since.min(started)));
+        // `Usage` addition saturates. Folding rows in Rust avoids SQLite's
+        // integer-overflow error and PostgreSQL NUMERIC-to-BIGINT overflow.
+        aggregate.total += usage;
+        let started = started.as_microseconds();
+        if started <= now.as_microseconds() && started >= thirty_days {
+            aggregate.last_30_days += usage;
+            if started >= seven_days {
+                aggregate.last_7_days += usage;
+            }
+        }
+    }
+    Ok(usages)
+}

@@ -102,6 +102,50 @@ async fn drop_v37_tables(connection: &mut SqliteConnection) {
 }
 
 #[tokio::test]
+async fn a_current_legacy_restore_without_event_kind_skips_the_kind_index() {
+    let mut connection = connection().await;
+    for statement in [
+        "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+        "CREATE TABLE events (seq INTEGER PRIMARY KEY, data TEXT NOT NULL)",
+        "INSERT INTO events VALUES (1, 'keep')",
+        "PRAGMA user_version = 37",
+    ] {
+        sqlx::query(statement)
+            .execute(&mut connection)
+            .await
+            .unwrap();
+    }
+
+    migrate(&mut connection).await.unwrap();
+    migrate(&mut connection).await.unwrap();
+
+    let indexes: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master \
+         WHERE type = 'index' AND name = 'events_kind_seq'",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(indexes, 0, "legacy restore has no events.kind to index");
+}
+
+#[tokio::test]
+async fn the_event_kind_index_is_created_idempotently() {
+    let mut connection = connection().await;
+    migrate(&mut connection).await.unwrap();
+    migrate(&mut connection).await.unwrap();
+
+    let indexes: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master \
+         WHERE type = 'index' AND name = 'events_kind_seq'",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(indexes, 1);
+}
+
+#[tokio::test]
 async fn upgrades_a_version_thirty_six_database_with_v37_v38_tables_and_fts() {
     let mut connection = connection().await;
     migrate(&mut connection).await.unwrap();

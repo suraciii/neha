@@ -702,8 +702,8 @@ pub async fn execute(
         CommandCall::BotDelete { bot } => {
             bot_delete(context, account, command_id, fingerprint, bot).await
         }
-        CommandCall::BotList => bot_list(context, account),
-        CommandCall::BotShow { bot } => bot_show(context, account, bot),
+        CommandCall::BotList => bot_list(context, account).await,
+        CommandCall::BotShow { bot } => bot_show(context, account, bot).await,
         CommandCall::ChatList => chat_list(context, account),
         CommandCall::ConversationList => conversation_list(context, account),
         CommandCall::GroupCreate(arguments) => {
@@ -746,7 +746,9 @@ pub async fn execute(
             )
             .await
         }
-        CommandCall::GroupThreadsList { group } => group_threads_list(context, account, group),
+        CommandCall::GroupThreadsList { group } => {
+            group_threads_list(context, account, group).await
+        }
         CommandCall::GroupMemberAdd { group, member } => {
             group_member_add(context, account, command_id, fingerprint, group, member).await
         }
@@ -878,9 +880,9 @@ pub async fn execute(
         CommandCall::ChatOpen { bot } => {
             chat_open(context, account, command_id, fingerprint, bot).await
         }
-        CommandCall::FileList { chat } => file_list(context, account, chat),
-        CommandCall::PageShow { page } => page_show(context, account, page),
-        CommandCall::PageLibrary { bot } => page_library(context, account, bot),
+        CommandCall::FileList { chat } => file_list(context, account, chat).await,
+        CommandCall::PageShow { page } => page_show(context, account, page).await,
+        CommandCall::PageLibrary { bot } => page_library(context, account, bot).await,
         CommandCall::PageRename { page, title } => {
             page_rename(context, account, command_id, fingerprint, page, title).await
         }
@@ -890,12 +892,12 @@ pub async fn execute(
         CommandCall::PageDelete { page } => {
             page_delete(context, account, command_id, fingerprint, page).await
         }
-        CommandCall::ChatRead { chat, from } => chat_read(context, account, chat, from),
+        CommandCall::ChatRead { chat, from } => chat_read(context, account, chat, from).await,
         CommandCall::ConversationRead {
             conversation,
             from,
             thread,
-        } => conversation_read(context, account, conversation, from, thread),
+        } => conversation_read(context, account, conversation, from, thread).await,
         CommandCall::Search(arguments) => read(context.state, |state| {
             serde_json::to_value(search(state, account.id, &arguments)?).map_err(json_error)
         }),
@@ -913,7 +915,7 @@ pub async fn execute(
         CommandCall::RunStop { run } => {
             run_stop(context, account, command_id, fingerprint, run).await
         }
-        CommandCall::RunShow { run } => run_show(context, account, run),
+        CommandCall::RunShow { run } => run_show(context, account, run).await,
         CommandCall::RunList(arguments) => run_list(context, account, arguments),
         CommandCall::RunTrace(arguments) => run_trace(context, account, arguments),
         CommandCall::RunItemDetail(arguments) => run_item_detail(context, account, arguments),

@@ -19,6 +19,7 @@ use serde_json::Value;
 
 use crate::blobs::{BlobStream, Blobs};
 use crate::commands;
+use crate::state::{RunStatus, RunView};
 
 use super::{ApiError, Authed, SpaceServer, bearer, publish};
 
@@ -119,16 +120,27 @@ pub(super) async fn file_download(
     PathParams(id): PathParams<String>,
     query: Query<DownloadQuery>,
 ) -> Result<Response, ApiError> {
-    let file = {
+    let id = id
+        .parse()
+        .map_err(|_| ApiError::not_found("no such File"))?;
+    let file = server
+        .store
+        .reader()
+        .file_by_id(id)
+        .await
+        .map_err(|_| ApiError::internal("the File could not be read"))?
+        .ok_or_else(|| ApiError::not_found("no such File"))?;
+    {
         let state = server
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        id.parse()
-            .ok()
-            .and_then(|id| state.owned_file(id, account.id).cloned())
-    }
-    .ok_or_else(|| ApiError::not_found("no such File"))?;
+        if state.owned_chat(file.chat, account.id).is_none()
+            && state.reads_group(file.chat, account.id).is_none()
+        {
+            return Err(ApiError::not_found("no such File"));
+        }
+    };
     let inline = query
         .0
         .inline
@@ -176,26 +188,76 @@ pub(super) async fn run_action_image(
     headers: HeaderMap,
     PathParams((run, action)): PathParams<(String, String)>,
 ) -> Result<Response, ApiError> {
-    let digest = {
-        let state = server
-            .state
-            .read()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        run.parse()
-            .ok()
-            .and_then(|run| state.runs.get(&run))
-            .filter(|run| run.acting == account.id)
-            .and_then(|run| {
-                let action = action.parse::<Id>().ok()?;
-                run.actions
-                    .iter()
-                    .find(|view| view.id == action)?
-                    .image
-                    .clone()
-            })
+    let run = run
+        .parse()
+        .map_err(|_| ApiError::not_found("no such picture"))?;
+    let action = action
+        .parse()
+        .map_err(|_| ApiError::not_found("no such picture"))?;
+    let mut hot = server
+        .state
+        .read()
+        .map_err(|_| ApiError::internal("state lock"))?
+        .runs
+        .get(&run)
+        .cloned();
+    let digest = loop {
+        let queried = !hot.as_ref().is_some_and(is_active_run);
+        let projected = if queried {
+            Some(
+                server
+                    .store
+                    .reader()
+                    .action_image(run, action)
+                    .await
+                    .map_err(|_| ApiError::internal("the picture could not be read"))?,
+            )
+        } else {
+            None
+        };
+        let mut needs_sql = false;
+        let digest = {
+            let state = server
+                .state
+                .read()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            let current = state
+                .runs
+                .get(&run)
+                .filter(|run| run.acting == account.id)
+                .ok_or_else(|| ApiError::not_found("no such picture"))?;
+            if is_active_run(current) {
+                picture_for_action(current, action)
+            } else if queried {
+                projected.flatten()
+            } else {
+                needs_sql = true;
+                None
+            }
+        };
+        if !needs_sql {
+            break digest;
+        }
+        // The active Hot read raced a terminal commit. Drop the lock, read the
+        // terminal projection, then recheck the Run's presence and acting ACL.
+        hot = None;
     }
     .ok_or_else(|| ApiError::not_found("no such picture"))?;
     blob_response(&server.blobs, &headers, &digest, "image/jpeg", None).await
+}
+
+fn is_active_run(run: &RunView) -> bool {
+    matches!(
+        run.status,
+        RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
+    )
+}
+
+fn picture_for_action(run: &RunView, action: Id) -> Option<String> {
+    run.actions
+        .iter()
+        .find(|view| view.id == action)
+        .and_then(|view| view.image.clone())
 }
 
 /// Returns the binding of the request's Bot run token.
@@ -547,15 +609,25 @@ pub(super) async fn page_content(
     let page = page
         .parse::<Id>()
         .map_err(|_| ApiError::not_found("no such Page"))?;
+    let page = server
+        .store
+        .reader()
+        .page_by_id(page)
+        .await
+        .map_err(|_| ApiError::internal("the Page could not be read"))?
+        .ok_or_else(|| ApiError::not_found("no such Page"))?;
     let current = {
         let state = server
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        state
-            .reads_page(page, account.id)
-            .map(|view| (view.sha256.clone(), view.media_type.clone()))
-            .ok_or_else(|| ApiError::not_found("no such Page"))?
+        let current = state
+            .page(page.id)
+            .ok_or_else(|| ApiError::not_found("no such Page"))?;
+        if !state.page_readable(current, account.id) {
+            return Err(ApiError::not_found("no such Page"));
+        }
+        (page.sha256, page.media_type)
     };
     let bytes = server.blobs.get(&current.0).await?;
     let mut response = bytes.into_response();

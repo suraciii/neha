@@ -26,13 +26,21 @@ use crate::postgres::lease::SpaceLease;
 use crate::postgres::snapshot;
 use crate::postgres::{
     SPACE_TABLES, STATE_FORMAT_VERSION, space_query, space_query_scalar, space_raw_query,
-    space_raw_query_scalar, space_semaphore, verify_runtime_role, verify_schema_versions,
+    space_raw_query_as, space_raw_query_scalar, space_semaphore, verify_runtime_role,
+    verify_schema_versions,
 };
-use crate::projection::{MARKER_KEYS, ProjectionMetadata, StoredEntityRow};
+use crate::projection::{
+    FileRow, MARKER_KEYS, MessageRow, PageRow, ProjectionMetadata, RunRow, StoredEntityRow,
+    ThreadRow,
+};
 #[cfg(test)]
 use crate::state::wakeup::event_affects_wakeup;
 use crate::state::{State, WakeupState};
 
+use super::read::{
+    FILE_COLUMNS, PG_MESSAGE_COLUMNS, PG_PAGE_COLUMNS, PG_RUN_COLUMNS, PG_THREAD_COLUMNS,
+    ReadRequest, ReadResponse, RunUsageRow, bot_usages, ordered_events, read_limit,
+};
 use super::{
     AppendPlanner, AppendRequest, AppendResult, ApprovalRouting, CommandRecord, EventPage,
     PageRouting, PlannedAppend, Projection, RawEvent, RawEventPage, ReadBackend, ReasoningRow,
@@ -92,6 +100,13 @@ impl ReadBackend for PostgresReader {
     ) -> BoxFuture<'a, Result<Routing, StoreError>> {
         Box::pin(read_routing(&self.pool, self.space_id, ids))
     }
+
+    fn projection_read(
+        &self,
+        request: ReadRequest,
+    ) -> BoxFuture<'_, Result<ReadResponse, StoreError>> {
+        Box::pin(read_projection_snapshot(&self.pool, self.space_id, request))
+    }
 }
 
 impl ReadBackend for PostgresStore {
@@ -108,6 +123,13 @@ impl ReadBackend for PostgresStore {
         ids: &'a RoutingIds,
     ) -> BoxFuture<'a, Result<Routing, StoreError>> {
         Box::pin(read_routing(&self.pool, self.space_id, ids))
+    }
+
+    fn projection_read(
+        &self,
+        request: ReadRequest,
+    ) -> BoxFuture<'_, Result<ReadResponse, StoreError>> {
+        Box::pin(read_projection_snapshot(&self.pool, self.space_id, request))
     }
 }
 
@@ -2062,6 +2084,247 @@ async fn read_routing(
 
     transaction.commit().await?;
     Ok(routing)
+}
+
+async fn read_projection_snapshot(
+    pool: &PgPool,
+    space_id: Id,
+    request: ReadRequest,
+) -> Result<ReadResponse, StoreError> {
+    let _permit = space_semaphore(space_id)
+        .clone()
+        .acquire_owned()
+        .await
+        .unwrap();
+    let mut connection = pool.acquire().await?;
+    let mut transaction = connection.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *transaction)
+        .await?;
+    let response = match request {
+        ReadRequest::Messages {
+            chat,
+            thread,
+            after,
+            limit,
+        } => {
+            let mut sql = format!(
+                "SELECT {PG_MESSAGE_COLUMNS} FROM proj_messages \
+                 WHERE space_id = $1 AND chat_id = $2"
+            );
+            let mut parameter = 3;
+            if thread.is_some() {
+                sql.push_str(&format!(" AND thread_id = ${parameter}"));
+                parameter += 1;
+            }
+            sql.push_str(&format!(" AND seq > ${parameter} ORDER BY seq ASC"));
+            parameter += 1;
+            if read_limit(limit)?.is_some() {
+                sql.push_str(&format!(" LIMIT ${parameter}"));
+            }
+            let mut query = space_raw_query_as::<MessageRow>(space_id, &sql)
+                .bind(*space_id.as_uuid())
+                .bind(chat.to_string());
+            if let Some(thread) = thread {
+                query = query.bind(thread.to_string());
+            }
+            query = query.bind(after.as_i64());
+            if let Some(limit) = read_limit(limit)? {
+                query = query.bind(limit);
+            }
+            let rows = query.fetch_all(&mut *transaction).await?;
+            ReadResponse::Messages(
+                rows.into_iter()
+                    .map(|row| row.into_view())
+                    .collect::<Result<_, _>>()?,
+            )
+        }
+        ReadRequest::Threads { group } => {
+            let rows = space_raw_query_as::<ThreadRow>(
+                space_id,
+                &format!(
+                    "SELECT {PG_THREAD_COLUMNS} FROM proj_threads \
+                     WHERE space_id = $1 AND group_id = $2 \
+                     ORDER BY last_activity_seq DESC, thread_id DESC"
+                ),
+            )
+            .bind(*space_id.as_uuid())
+            .bind(group.to_string())
+            .fetch_all(&mut *transaction)
+            .await?;
+            ReadResponse::Threads(
+                rows.into_iter()
+                    .map(|row| row.into_snapshot())
+                    .collect::<Result<_, _>>()?,
+            )
+        }
+        ReadRequest::Files { chat, after } => {
+            let rows = space_raw_query_as::<FileRow>(
+                space_id,
+                &format!(
+                    "SELECT {FILE_COLUMNS} FROM proj_files \
+                     WHERE space_id = $1 AND chat_id = $2 AND seq > $3 ORDER BY seq ASC"
+                ),
+            )
+            .bind(*space_id.as_uuid())
+            .bind(chat.to_string())
+            .bind(after.as_i64())
+            .fetch_all(&mut *transaction)
+            .await?;
+            ReadResponse::Files(
+                rows.into_iter()
+                    .map(|row| row.into_view())
+                    .collect::<Result<_, _>>()?,
+            )
+        }
+        ReadRequest::Run { run } => {
+            let row = space_raw_query_as::<RunRow>(
+                space_id,
+                &format!(
+                    "SELECT {PG_RUN_COLUMNS} FROM proj_runs \
+                     WHERE space_id = $1 AND run_id = $2 \
+                     AND status IN ('succeeded', 'failed', 'cancelled')"
+                ),
+            )
+            .bind(*space_id.as_uuid())
+            .bind(run.to_string())
+            .fetch_optional(&mut *transaction)
+            .await?;
+            ReadResponse::Run(Box::new(row.map(|row| row.into_view()).transpose()?))
+        }
+        ReadRequest::BotUsages { bot, now } => {
+            let mut sql = "SELECT bot_id, started_at, usage_uncached_input AS uncached_input, \
+                           usage_cache_read AS cache_read, usage_cache_write AS cache_write, \
+                           usage_output AS output, usage_reasoning AS reasoning \
+                           FROM proj_runs WHERE space_id = $1 AND started_at IS NOT NULL"
+                .to_owned();
+            if bot.is_some() {
+                sql.push_str(" AND bot_id = $2");
+            }
+            sql.push_str(" ORDER BY bot_id, started_at");
+            let mut query =
+                space_raw_query_as::<RunUsageRow>(space_id, &sql).bind(*space_id.as_uuid());
+            if let Some(bot) = bot {
+                query = query.bind(bot.to_string());
+            }
+            let rows = query.fetch_all(&mut *transaction).await?;
+            ReadResponse::BotUsages(bot_usages(rows, now)?)
+        }
+        ReadRequest::File { file } => {
+            let row = space_raw_query_as::<FileRow>(
+                space_id,
+                &format!(
+                    "SELECT {FILE_COLUMNS} FROM proj_files WHERE space_id = $1 AND file_id = $2"
+                ),
+            )
+            .bind(*space_id.as_uuid())
+            .bind(file.to_string())
+            .fetch_optional(&mut *transaction)
+            .await?;
+            ReadResponse::File(row.map(|row| row.into_view()).transpose()?)
+        }
+        ReadRequest::ActionImage { run, action } => {
+            let image = space_raw_query_scalar::<Option<String>>(
+                space_id,
+                "SELECT a.image_sha256 FROM proj_run_actions a \
+                 JOIN proj_runs r ON r.space_id = a.space_id AND r.run_id = a.run_id \
+                 WHERE a.space_id = $1 AND a.run_id = $2 AND a.action_id = $3 \
+                 AND r.status IN ('succeeded', 'failed', 'cancelled')",
+            )
+            .bind(*space_id.as_uuid())
+            .bind(run.to_string())
+            .bind(action.to_string())
+            .fetch_optional(&mut *transaction)
+            .await?
+            .flatten();
+            ReadResponse::ActionImage(image)
+        }
+        ReadRequest::Page { page } => {
+            let row = space_raw_query_as::<PageRow>(
+                space_id,
+                &format!(
+                    "SELECT {PG_PAGE_COLUMNS} FROM proj_pages WHERE space_id = $1 AND page_id = $2"
+                ),
+            )
+            .bind(*space_id.as_uuid())
+            .bind(page.to_string())
+            .fetch_optional(&mut *transaction)
+            .await?;
+            ReadResponse::Page(row.map(|row| row.into_view()).transpose()?)
+        }
+        ReadRequest::PageLibrary { bot } => {
+            let pages = space_raw_query_as::<PageRow>(
+                space_id,
+                &format!(
+                    "SELECT {PG_PAGE_COLUMNS} FROM proj_pages \
+                     WHERE space_id = $1 AND bot_id = $2 ORDER BY updated DESC, page_id ASC"
+                ),
+            )
+            .bind(*space_id.as_uuid())
+            .bind(bot.to_string())
+            .fetch_all(&mut *transaction)
+            .await?;
+            let files = space_raw_query_as::<FileRow>(
+                space_id,
+                &format!(
+                    "SELECT {FILE_COLUMNS} FROM proj_files \
+                     WHERE space_id = $1 AND author = $2 ORDER BY seq ASC"
+                ),
+            )
+            .bind(*space_id.as_uuid())
+            .bind(
+                serde_json::to_string(&Author::Bot(bot))
+                    .map_err(|_| corrupt("the Bot File author could not be encoded"))?,
+            )
+            .fetch_all(&mut *transaction)
+            .await?;
+            ReadResponse::PageLibrary(super::PageLibraryRows {
+                bot,
+                pages: pages
+                    .into_iter()
+                    .map(|row| row.into_view())
+                    .collect::<Result<_, _>>()?,
+                files: files
+                    .into_iter()
+                    .map(|row| row.into_view())
+                    .collect::<Result<_, _>>()?,
+            })
+        }
+        ReadRequest::PluginEvents {
+            kinds,
+            after,
+            limit,
+        } => {
+            if kinds.is_empty() {
+                ReadResponse::PluginEvents(Vec::new())
+            } else {
+                let placeholders = (2..=kinds.len() + 1)
+                    .map(|parameter| format!("${parameter}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let after_parameter = kinds.len() + 2;
+                let sql = format!(
+                    "{EVENTS} WHERE space_id = $1 AND kind IN ({placeholders}) \
+                     AND seq > ${after_parameter} ORDER BY kind, seq"
+                );
+                let mut query = space_raw_query(space_id, &sql).bind(*space_id.as_uuid());
+                for kind in kinds {
+                    query = query.bind(kind.as_str());
+                }
+                query = query.bind(after.as_i64());
+                let rows = query.fetch_all(&mut *transaction).await?;
+                let mut events = Vec::with_capacity(rows.len());
+                for row in &rows {
+                    if let Some(event) = decode_event(row)? {
+                        events.push(event);
+                    }
+                }
+                ReadResponse::PluginEvents(ordered_events(events, limit))
+            }
+        }
+    };
+    transaction.commit().await?;
+    Ok(response)
 }
 
 async fn read_raw_events(
