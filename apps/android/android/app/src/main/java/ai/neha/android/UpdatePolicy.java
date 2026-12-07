@@ -1,0 +1,80 @@
+package ai.neha.android;
+
+import java.io.File;
+
+/** The small, deterministic rules shared by update checks and cache maintenance. */
+final class UpdatePolicy {
+
+    static final long CHECK_COOLDOWN_MS = 12L * 60L * 60L * 1000L;
+
+    private UpdatePolicy() {
+    }
+
+    static boolean shouldCheckSilently(long nowMs, long lastCheckMs) {
+        if (lastCheckMs <= 0 || lastCheckMs > nowMs) return true;
+        return nowMs - lastCheckMs >= CHECK_COOLDOWN_MS;
+    }
+
+    static long silentCheckDelayMs(long nowMs, long lastCheckMs) {
+        if (shouldCheckSilently(nowMs, lastCheckMs)) return 0;
+        return CHECK_COOLDOWN_MS - (nowMs - lastCheckMs);
+    }
+
+    static boolean isDismissed(int versionCode, int dismissedVersionCode) {
+        return versionCode == dismissedVersionCode;
+    }
+
+    static String apkName(String version) {
+        return "Neha-" + version + "-release.apk";
+    }
+
+    static String partName(String version) {
+        return apkName(version) + ".part";
+    }
+
+    static boolean isPartName(String name) {
+        return name != null && name.endsWith(".part");
+    }
+
+    static boolean isApkName(String name) {
+        return UpdateManifest.isApkName(name);
+    }
+
+    static int versionCodeOf(String name) {
+        if (name == null) return -1;
+        String candidate = name;
+        if (candidate.endsWith(".part")) candidate = candidate.substring(0, candidate.length() - ".part".length());
+        String version = UpdateManifest.versionInApkName(candidate);
+        if (version == null) return -1;
+        try {
+            return UpdateManifest.versionCodeOf(version);
+        } catch (IllegalArgumentException invalidOrTooLarge) {
+            return -1;
+        }
+    }
+
+    static boolean shouldClean(String name, int currentVersionCode) {
+        if (isPartName(name)) return true;
+        int cachedCode = versionCodeOf(name);
+        return cachedCode >= 0 && cachedCode <= currentVersionCode;
+    }
+
+    static void clean(File directory, int currentVersionCode) {
+        File[] files = directory.listFiles();
+        if (files == null) return;
+        for (File file : files) {
+            if (file.isFile() && shouldClean(file.getName(), currentVersionCode)) file.delete();
+        }
+    }
+
+    /** Keeps only the selected verified APK; partial and superseded downloads go away. */
+    static void prune(File directory, String keepApkName) {
+        File[] files = directory.listFiles();
+        if (files == null) return;
+        for (File file : files) {
+            String name = file.getName();
+            if (!file.isFile()) continue;
+            if (isPartName(name) || (isApkName(name) && !name.equals(keepApkName))) file.delete();
+        }
+    }
+}

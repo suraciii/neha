@@ -180,6 +180,102 @@ public class NehaSpacePlugin extends Plugin {
         activity.showChooser();
     }
 
+    @PluginMethod
+    public void updateState(PluginCall call) {
+        onBundledPage(
+            call,
+            () -> {
+                AppUpdater updater = updater(call);
+                if (updater != null) call.resolve(updateState(updater));
+            }
+        );
+    }
+
+    @PluginMethod
+    public void checkUpdate(PluginCall call) {
+        onBundledPage(
+            call,
+            () -> {
+                AppUpdater updater = updater(call);
+                if (updater == null) return;
+                call.setKeepAlive(true);
+                updater.check(true, () -> call.resolve(updateState(updater)));
+            }
+        );
+    }
+
+    @PluginMethod
+    public void startUpdate(PluginCall call) {
+        onBundledPage(
+            call,
+            () -> {
+                AppUpdater updater = updater(call);
+                if (updater == null) return;
+                call.resolve();
+                updater.startUpdate();
+            }
+        );
+    }
+
+    @PluginMethod
+    public void openReleases(PluginCall call) {
+        onBundledPage(
+            call,
+            () -> {
+                AppUpdater updater = updater(call);
+                if (updater == null) return;
+                call.resolve();
+                updater.openReleases();
+            }
+        );
+    }
+
+    private void onBundledPage(PluginCall call, Runnable action) {
+        MainActivity activity = shell();
+        if (activity == null) {
+            call.reject("The Android shell is not available.");
+            return;
+        }
+        activity.runOnUiThread(
+            () -> {
+                if (!isBundledPage()) {
+                    call.reject("Updates are available only in the Neha app.");
+                    return;
+                }
+                action.run();
+            }
+        );
+    }
+
+    private AppUpdater updater(PluginCall call) {
+        MainActivity activity = shell();
+        AppUpdater updater = activity == null ? null : activity.appUpdater();
+        if (updater == null) call.reject("The Android updater is not available.");
+        return updater;
+    }
+
+    private boolean isBundledPage() {
+        String shown = getBridge().getWebView().getUrl();
+        String local = getBridge().getLocalUrl();
+        if (shown == null || local == null || !SpaceAddress.sameOrigin(shown, local)) return false;
+        String path = Uri.parse(shown).getPath();
+        return "/index.html".equals(path) || "/error.html".equals(path);
+    }
+
+    private JSObject updateState(AppUpdater updater) {
+        String version = updater.availableVersion();
+        JSObject result = new JSObject();
+        result.put("currentVersion", updater.currentVersion());
+        result.put("channel", updater.channel());
+        result.put("status", updater.stateName());
+        result.put("supported", updater.isSupported());
+        result.put("availableVersion", version == null ? JSONObject.NULL : version);
+        result.put("availableVersionCode", updater.availableVersionCode());
+        result.put("size", updater.availableSize());
+        result.put("cached", updater.isCached());
+        return result;
+    }
+
     /**
      * The bundled pages are the only pages this WebView may show. A link on
      * them that leaves the app belongs to the system, never to the shell's

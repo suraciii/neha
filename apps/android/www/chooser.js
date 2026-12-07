@@ -12,12 +12,38 @@
   const empty = document.getElementById("empty");
   const spacesSection = document.getElementById("spaces-section");
   const spaces = document.getElementById("spaces");
+  const updateFooter = document.getElementById("update-footer");
+  const updateVersion = document.getElementById("update-version");
+  const updateAction = document.getElementById("update-action");
   const rows = new Map();
 
   let savedSpaces = [];
   let activeOrigin = null;
   let confirmation = null;
   let spaceLimit = 20;
+  let update = null;
+  let updateBusy = false;
+  const chinese = (navigator.languages && navigator.languages[0]) || navigator.language || "en";
+  const isChinese = chinese.toLowerCase().startsWith("zh");
+  const updateCopy = isChinese
+    ? {
+        check: "检查更新",
+        checking: "正在检查更新…",
+        downloading: "正在下载…",
+        installing: "正在安装…",
+        install: (version) => `安装 v${version}`,
+        available: (version, size) => `更新到 v${version}（${size}）`,
+        failed: "无法检查更新",
+      }
+    : {
+        check: "Check for updates",
+        checking: "Checking for updates…",
+        downloading: "Downloading…",
+        installing: "Installing…",
+        install: (version) => `Install v${version}`,
+        available: (version, size) => `Update to v${version} (${size})`,
+        failed: "Could not check for updates",
+      };
 
   const nativePlugin = () =>
     (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.NehaSpace) || null;
@@ -37,6 +63,10 @@
         return bridge.switchSpace(options);
       },
       forget: (options) => bridge.forget(options),
+      updateState: () => bridge.updateState(),
+      checkUpdate: () => bridge.checkUpdate(),
+      startUpdate: () => bridge.startUpdate(),
+      openReleases: () => bridge.openReleases(),
     };
   }
 
@@ -202,6 +232,77 @@
     applyState(await bridge.state());
   }
 
+  function formattedSize(bytes) {
+    if (!Number.isFinite(bytes) || bytes <= 0) return "";
+    const megabytes = bytes / (1024 * 1024);
+    return `${new Intl.NumberFormat(isChinese ? "zh-CN" : "en-US", {
+      maximumFractionDigits: 1,
+    }).format(megabytes)} MB`;
+  }
+
+  function renderUpdate() {
+    if (!update) {
+      updateFooter.hidden = true;
+      return;
+    }
+    updateFooter.hidden = false;
+    updateVersion.textContent = `Neha v${update.currentVersion}`;
+    let label = updateCopy.check;
+    let disabled = updateBusy;
+    if (update.status === "checking") {
+      label = updateCopy.checking;
+      disabled = true;
+    } else if (update.status === "downloading" || update.status === "verifying") {
+      label = updateCopy.downloading;
+      disabled = true;
+    } else if (update.status === "installing" || update.status === "permission_required") {
+      label = updateCopy.installing;
+      disabled = true;
+    } else if (update.cached && update.availableVersion) {
+      label = updateCopy.install(update.availableVersion);
+    } else if (update.availableVersion) {
+      label = updateCopy.available(update.availableVersion, formattedSize(update.size));
+    }
+    updateAction.textContent = label;
+    updateAction.disabled = disabled;
+  }
+
+  async function refreshUpdate() {
+    const bridge = plugin();
+    if (!bridge || updateBusy) return;
+    try {
+      update = await bridge.updateState();
+      renderUpdate();
+    } catch {
+      update = null;
+      renderUpdate();
+    }
+  }
+
+  updateAction.addEventListener("click", async () => {
+    if (updateBusy) return;
+    const bridge = plugin();
+    if (!bridge) return;
+    if (update && (update.cached || update.availableVersion)) {
+      try {
+        await bridge.startUpdate();
+      } catch {
+        showError(updateCopy.failed);
+      }
+      return;
+    }
+    updateBusy = true;
+    renderUpdate();
+    try {
+      update = await bridge.checkUpdate();
+    } catch {
+      showError(updateCopy.failed);
+    } finally {
+      updateBusy = false;
+      renderUpdate();
+    }
+  });
+
   async function switchTo(space) {
     clearError();
     const bridge = plugin();
@@ -327,6 +428,7 @@
       empty.hidden = true;
       showError("Saved Spaces could not be loaded. You can still add a Space.");
     }
+    void refreshUpdate();
     document.body.classList.remove("booting");
   }
 
@@ -385,6 +487,10 @@
     if (event.key !== "Escape") return;
     if (window.nehaChooserBack()) event.preventDefault();
   });
+
+  window.setInterval(() => {
+    if (!document.hidden) void refreshUpdate();
+  }, 5000);
 
   void start();
 })();

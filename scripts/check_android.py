@@ -2,7 +2,7 @@
 """Check the Android shell without Gradle, an Android SDK, or installed packages.
 
 This is the fast pull-request check. It syntax-checks the bundled JavaScript,
-parses the shell configuration, and compiles the two plain-Java classes against
+parses the shell configuration, and compiles the plain-Java classes against
 Java 8. The nightly Android job remains responsible for JUnit and APK builds.
 """
 
@@ -16,7 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 ANDROID = ROOT / "apps" / "android"
 JAVA_DIR = ANDROID / "android" / "app" / "src" / "main" / "java" / "ai" / "neha" / "android"
-JAVA_SOURCES = ("SpaceAddress.java", "SpaceList.java")
+JAVA_SOURCES = ("SpaceAddress.java", "SpaceList.java", "UpdateManifest.java", "UpdatePolicy.java")
 JSON_CONFIGS = ("capacitor.config.json", "package.json")
 
 

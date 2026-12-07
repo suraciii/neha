@@ -6,12 +6,12 @@ record stay the Space's. The app holds no copy of the record.
 
 ## Install
 
-The app is an APK, not a Play Store listing. Install the signed APK a
-maintainer gives you, or download the `neha-android-apk` artifact from the
-latest successful **Nightly installer** workflow run in the repository's
-Actions. Android asks you to allow installs from that source the first time.
-The artifact is a signed release when the repository holds the signing secrets,
-and a debug preview otherwise.
+The app is an APK, not a Play Store listing. Install the signed APK from the
+latest stable release in the repository's [GitHub Releases](https://github.com/suraciii/neha/releases), or download the
+`neha-android-apk` artifact from the latest successful **Nightly installer**
+workflow run in Actions. Android asks you to allow installs from that source
+the first time. A nightly artifact is a signed release when the repository
+holds the signing secrets, and a debug preview otherwise.
 
 The app needs Android 7.0 (API 24) or later with a current Android System
 WebView. The repository builds it with Platform 36 and Build-Tools 36.0.0.
@@ -44,8 +44,27 @@ form or a Remove confirmation returns to the list first.
 - Safe areas, the on-screen keyboard, and the phone Back action behave as they
   do in the installed browser client: Back closes an open Chat or library
   first.
-- The pages come from the Space, so updating the Space updates the app. A new
-  APK is only needed when the shell itself changes.
+- The pages come from the Space. A Space update and a Neha shell update are
+  separate; reloading a Space does not install a new APK.
+
+## Updates
+
+A stable release checks for a Neha shell update five seconds after launch and
+then at most once every 12 hours. The check reads the official GitHub release
+manifest; it does not download an APK. When a newer compatible version exists,
+a one-line banner above the Space names `Neha vX.Y.Z` and offers Update and Not
+now. Not now hides that version's banner. The Spaces screen also has a quiet
+Update control.
+
+Update downloads the APK into the app's private cache and verifies its size and
+SHA-256 digest. Android then asks you to allow installs from Neha when required
+and shows its own installation confirmation. Cancelling Android's confirmation
+keeps the verified APK, so Install does not download it again. Saved Spaces and
+the sign-in cookie remain in the app.
+
+Development and nightly builds do not update themselves. A manual check opens
+the official Releases page instead. Release notes and the downloadable APK are
+on that page.
 
 ## Notifications
 
