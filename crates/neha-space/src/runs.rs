@@ -357,7 +357,14 @@ impl RunQueue {
                     held: true,
                 };
             };
-            let _ = receiver.changed().await;
+            if state.is_some() {
+                // A cancellation can end the owner without running the
+                // recorder's cleanup (a Group member removal cancels the Run).
+                // Recheck the owner periodically instead of sleeping forever.
+                let _ = tokio::time::timeout(Duration::from_secs(1), receiver.changed()).await;
+            } else {
+                let _ = receiver.changed().await;
+            }
         }
     }
 
@@ -2584,5 +2591,43 @@ mod tests {
             .await;
         drop(first);
         drop(second);
+    }
+    #[tokio::test]
+    async fn a_waiting_lane_recovers_when_its_owner_is_cancelled_without_release() {
+        use std::sync::Arc;
+
+        let queue = Arc::new(super::RunQueue::new());
+        let state = Arc::new(super::Mutex::new(crate::state::State::default()));
+        let owner_a = neha::id::Id::new();
+        let owner_b = neha::id::Id::new();
+        let key = (
+            neha::id::Id::new(),
+            neha::id::Id::new(),
+            neha::id::Id::new(),
+        );
+        state
+            .lock()
+            .unwrap()
+            .runs
+            .insert(owner_a, delivery_view(owner_a, None, RunStatus::Running));
+        let first = queue.claim_first_use_with_state(key, owner_a, &state).await;
+        let waiter = {
+            let queue = Arc::clone(&queue);
+            let state = Arc::clone(&state);
+            tokio::spawn(async move {
+                queue
+                    .claim_first_use_with_state(key, owner_b, &state)
+                    .await
+                    .keep();
+            })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(!waiter.is_finished(), "the waiter subscribes behind A");
+        state.lock().unwrap().runs.get_mut(&owner_a).unwrap().status = RunStatus::Cancelled;
+        tokio::time::timeout(std::time::Duration::from_secs(3), waiter)
+            .await
+            .expect("a cancelled owner wakes the waiting lane")
+            .expect("the waiter does not panic");
+        drop(first);
     }
 }
