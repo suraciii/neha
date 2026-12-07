@@ -4,6 +4,8 @@
 //! and the skills and built-in tools a Run offers. The execution loop keeps the
 //! request lifecycle and calls these builders without depending on commands.
 
+use std::sync::RwLockReadGuard;
+
 use neha::id::Id;
 use neha::memory::MemoryKind;
 use neha::record::{Author, PlanState};
@@ -14,10 +16,12 @@ use neha_loop::model::Message as LoopMessage;
 use crate::memory::memory_applies;
 use crate::server::ApiError;
 use crate::state::State;
+use crate::store::ProjectedStore;
+use crate::store::read::{HistoryRequest, HistorySnapshot};
 
 use super::lifecycle::PendingRun;
 use super::recorder::{
-    KEPT_TEXT_PERCENT, PromptParts, PromptPartsSystem, bot_replied_since, summary_message,
+    KEPT_TEXT_PERCENT, PromptParts, PromptPartsSystem, snapshot_bot_replied_since, summary_message,
 };
 
 /// The memory sections of one request's system prompt.
@@ -434,13 +438,46 @@ fn handoff_prompt(state: crate::state::StateRef<'_>, chat: Id, source: Id) -> St
 }
 
 /// Returns what the Model reads for one Chat Message.
+#[cfg(test)]
 pub(crate) fn model_message(
     state: &State,
     message: &crate::state::MessageView,
     bot: Id,
     _acting: Option<Id>,
 ) -> LoopMessage {
-    if state.groups.contains_key(&message.chat) {
+    model_message_with_text(
+        state,
+        message,
+        bot,
+        state.model_text(message),
+        state.groups.contains_key(&message.chat),
+    )
+}
+
+/// Returns what the Model reads for one Message and its snapshot File rows.
+pub(crate) fn model_message_from_snapshot(
+    snapshot: &HistorySnapshot,
+    state: &State,
+    message: &crate::state::MessageView,
+    bot: Id,
+) -> LoopMessage {
+    model_message_with_text(
+        state,
+        message,
+        bot,
+        snapshot.model_text(message),
+        snapshot.group,
+    )
+}
+
+fn model_message_with_text(
+    state: &State,
+    message: &crate::state::MessageView,
+    bot: Id,
+    text: String,
+    group: bool,
+) -> LoopMessage {
+    if group {
         return match message.author {
             Author::User(id) => LoopMessage::user(format!(
                 "[User: {}]\n{}",
@@ -448,54 +485,86 @@ pub(crate) fn model_message(
                     .users
                     .get(&id)
                     .map_or_else(|| id.to_string(), |user| user.display_name.clone()),
-                state.model_text(message)
+                text
             )),
-            Author::Bot(id) if id == bot => LoopMessage::assistant(state.model_text(message)),
+            Author::Bot(id) if id == bot => LoopMessage::assistant(text),
             Author::Bot(id) => LoopMessage::user(format!(
                 "[Bot: {}]\n{}",
                 state
                     .bots
                     .get(&id)
                     .map_or_else(|| id.to_string(), |bot| bot.name.clone()),
-                state.model_text(message)
+                text
             )),
         };
     }
     match message.author {
-        Author::User(_) => LoopMessage::user(state.model_text(message)),
-        Author::Bot(_) => LoopMessage::assistant(state.model_text(message)),
+        Author::User(_) => LoopMessage::user(text),
+        Author::Bot(_) => LoopMessage::assistant(text),
     }
 }
 
 /// The Chat Messages a request replays, and the summary that stands in for
 /// the span the Chat's last compaction covers.
-pub(crate) fn history_parts(
-    state: &State,
-    chat: Id,
-    bot: Id,
+fn history_parts(
+    snapshot: &HistorySnapshot,
     thread: Option<Id>,
-    cutoff: Seq,
 ) -> (
     Option<&crate::state::CompactionView>,
     Vec<&crate::state::MessageView>,
 ) {
-    let group = state.groups.contains_key(&chat);
-    let summary = (if group {
-        thread.and_then(|thread| state.thread_compaction(chat, thread, bot))
-    } else {
-        state.compaction(chat)
-    })
-    .filter(|view| view.bot == bot && view.up_to_seq < cutoff);
+    let summary = snapshot.compactions.iter().find(|view| {
+        view.bot == snapshot.bot && view.thread == thread && view.up_to_seq < snapshot.cutoff
+    });
     let after = summary.map_or(Seq::ZERO, |view| view.up_to_seq);
-    let messages = state
+    let messages = snapshot
         .messages
         .iter()
-        .filter(|message| message.chat == chat && message.seq > after && message.seq <= cutoff)
-        .filter(|message| !group || message.thread_id == thread)
+        .filter(|message| {
+            message.chat == snapshot.chat && message.seq > after && message.seq <= snapshot.cutoff
+        })
+        .filter(|message| !snapshot.group || message.thread_id == thread)
         .filter(|message| crate::state::speaks_to_the_model(message))
         .collect();
 
     (summary, messages)
+}
+
+#[cfg(test)]
+fn snapshot_for_test(
+    state: &State,
+    chat: Id,
+    bot: Id,
+    acting: Id,
+    cutoff: Seq,
+    run_message: Option<Id>,
+) -> HistorySnapshot {
+    let group = state.groups.contains_key(&chat);
+    let thread = run_message.and_then(|run_message| {
+        state
+            .messages
+            .iter()
+            .find(|message| message.id == run_message)
+            .and_then(|message| message.thread_id)
+    });
+    HistorySnapshot::from_state(
+        HistoryRequest {
+            run: Id::new(),
+            chat,
+            thread,
+            group,
+            bot,
+            acting,
+            after: Seq::ZERO,
+            cutoff,
+            run_seq: cutoff,
+            subagent: None,
+            message_ids: Vec::new(),
+            run_ids: Vec::new(),
+            include_subagent_catalog: false,
+        },
+        state,
+    )
 }
 
 /// Builds the Messages one request starts with.
@@ -513,6 +582,7 @@ pub(crate) fn history_messages(
     history_messages_for_run(state, chat, bot, acting, cutoff, None)
 }
 
+#[cfg(test)]
 pub(crate) fn history_messages_for_run(
     state: &State,
     chat: Id,
@@ -521,30 +591,41 @@ pub(crate) fn history_messages_for_run(
     cutoff: Seq,
     run_message: Option<Id>,
 ) -> Vec<LoopMessage> {
-    let thread = run_message.and_then(|run_message| {
-        state
-            .messages
-            .iter()
-            .find(|message| message.id == run_message)
-            .and_then(|message| message.thread_id)
-    });
-    let (summary, messages) = history_parts(state, chat, bot, thread, cutoff);
+    let snapshot = snapshot_for_test(state, chat, bot, acting, cutoff, run_message);
+    history_messages_from_snapshot(&snapshot, state, run_message)
+}
+
+/// Builds history only from the rows in one projected snapshot.
+pub(crate) fn history_messages_from_snapshot(
+    snapshot: &HistorySnapshot,
+    state: &State,
+    run_message: Option<Id>,
+) -> Vec<LoopMessage> {
+    let thread = run_message
+        .and_then(|run_message| snapshot.message(run_message))
+        .and_then(|message| message.thread_id);
+    let (summary, messages) = history_parts(snapshot, thread);
     let mut history = Vec::with_capacity(messages.len() + 1);
     if let Some(summary) = summary {
         history.push(summary_message(&summary.summary));
     }
     for message in messages {
         let current_handoff = run_message == Some(message.id)
-            && message.acting == Some(acting)
+            && message.acting == Some(snapshot.acting)
             && message
                 .handoff
                 .as_ref()
                 .and_then(|handoff| handoff.path.last())
-                == Some(&bot);
+                == Some(&snapshot.bot);
         if current_handoff {
-            history.push(LoopMessage::user(state.model_text(message)));
+            history.push(LoopMessage::user(snapshot.model_text(message)));
         } else {
-            history.push(model_message(state, message, bot, Some(acting)));
+            history.push(model_message_from_snapshot(
+                snapshot,
+                state,
+                message,
+                snapshot.bot,
+            ));
         }
     }
 
@@ -567,23 +648,17 @@ pub(crate) struct CompactionSpan {
 /// on a Message boundary. A Chat whose Bot has not replied since the previous
 /// summary is not compacted again, and a Chat with no span to cut keeps its
 /// history whole.
-pub(crate) fn compaction_span(
+pub(crate) fn compaction_span_from_snapshot(
+    snapshot: &HistorySnapshot,
     state: &State,
-    chat: Id,
-    bot: Id,
-    cutoff: Seq,
     run_message: Option<Id>,
 ) -> Option<CompactionSpan> {
-    let thread = run_message.and_then(|run_message| {
-        state
-            .messages
-            .iter()
-            .find(|message| message.id == run_message)
-            .and_then(|message| message.thread_id)
-    });
-    let (summary, messages) = history_parts(state, chat, bot, thread, cutoff);
+    let thread = run_message
+        .and_then(|run_message| snapshot.message(run_message))
+        .and_then(|message| message.thread_id);
+    let (summary, messages) = history_parts(snapshot, thread);
     if let Some(prior) = summary
-        && !bot_replied_since(state, chat, thread, prior.seq, cutoff)
+        && !snapshot_bot_replied_since(snapshot, snapshot.chat, thread, prior.seq, snapshot.cutoff)
     {
         return None;
     }
@@ -595,7 +670,7 @@ pub(crate) fn compaction_span(
     projected.extend(
         messages
             .iter()
-            .map(|message| model_message(state, message, bot, None)),
+            .map(|message| model_message_from_snapshot(snapshot, state, message, snapshot.bot)),
     );
 
     let keep = neha_loop::chars_of(&projected) * KEPT_TEXT_PERCENT / 100;
@@ -622,15 +697,31 @@ pub(crate) fn compaction_span(
     })
 }
 
+#[cfg(test)]
+pub(crate) fn compaction_span(
+    state: &State,
+    chat: Id,
+    bot: Id,
+    cutoff: Seq,
+    run_message: Option<Id>,
+) -> Option<CompactionSpan> {
+    let snapshot = snapshot_for_test(state, chat, bot, bot, cutoff, run_message);
+    compaction_span_from_snapshot(&snapshot, state, run_message)
+}
+
 /// Builds the private history a Subagent Run reads.
 ///
 /// The child has no Chat history. Its earlier Runs carry the turns it already
 /// worked, in record order; the current Run's input is the last User turn.
 /// Failed or stopped earlier Runs keep a placeholder assistant turn so their
 /// input is not lost.
+/// Builds the private history of a Subagent from one projected snapshot.
 #[must_use]
-pub(crate) fn subagent_history(state: &State, current: &crate::state::RunView) -> Vec<LoopMessage> {
-    let mut prior: Vec<&crate::state::RunView> = state
+pub(crate) fn subagent_history_from_snapshot(
+    snapshot: &HistorySnapshot,
+    current: &crate::state::RunView,
+) -> Vec<LoopMessage> {
+    let mut prior: Vec<&crate::state::RunView> = snapshot
         .runs
         .values()
         .filter(|run| {
@@ -666,37 +757,94 @@ pub(crate) fn subagent_history(state: &State, current: &crate::state::RunView) -
     history
 }
 
+/// Loads one history snapshot and returns the unchanged Hot Run under the same
+/// read guard. No State lock is held while SQL is in flight.
+pub(crate) async fn load_history_snapshot<'a>(
+    store: &ProjectedStore,
+    state: crate::state::StateRef<'a>,
+    run_id: Id,
+) -> Result<(HistorySnapshot, RwLockReadGuard<'a, State>), ApiError> {
+    for _ in 0..4 {
+        let (request, expected_run, expected_replies) = {
+            let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+            let expected_run = state
+                .runs
+                .get(&run_id)
+                .cloned()
+                .ok_or_else(|| ApiError::internal("the Run is gone"))?;
+            let request = HistoryRequest::for_run(&expected_run, &state);
+            let expected_replies = state.run_replies(run_id).to_vec();
+            (request, expected_run, expected_replies)
+        };
+        let snapshot = store
+            .record()
+            .reader()
+            .history_snapshot(request)
+            .await
+            .map_err(|error| ApiError::internal(format!("history snapshot: {error}")))?;
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+        if state.runs.get(&run_id) == Some(&expected_run)
+            && state.run_replies(run_id) == expected_replies.as_slice()
+        {
+            return Ok((snapshot, state));
+        }
+    }
+    Err(ApiError::internal(
+        "the Run changed while its history was read",
+    ))
+}
+
+/// Builds one request's history without reading State history or SQL.
+pub(crate) fn build_history_from_snapshot(
+    snapshot: &HistorySnapshot,
+    state: &State,
+    pending: &PendingRun,
+) -> Vec<LoopMessage> {
+    // A Subagent has no Chat history of its own: its earlier Runs carry the
+    // continuation, and the new input is the last User turn.
+    if pending.subagent.is_some() {
+        if let Some(current) = snapshot.run(pending.run) {
+            return subagent_history_from_snapshot(snapshot, current);
+        }
+        return pending
+            .input
+            .clone()
+            .map(LoopMessage::user)
+            .into_iter()
+            .collect();
+    }
+
+    history_messages_from_snapshot(snapshot, state, Some(pending.message))
+}
+
+#[cfg(test)]
 pub(crate) fn build_history(
     state: crate::state::StateRef<'_>,
     pending: &PendingRun,
 ) -> Result<Vec<LoopMessage>, ApiError> {
     let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
-    // A Subagent has no Chat history of its own: its earlier Runs carry the
-    // continuation, and the new input is the last User turn.
-    if pending.subagent.is_some() {
-        if let Some(current) = state.runs.get(&pending.run) {
-            return Ok(subagent_history(&state, current));
-        }
-        return Ok(pending
-            .input
-            .clone()
-            .map(LoopMessage::user)
-            .into_iter()
-            .collect());
-    }
-    let cutoff = state
-        .runs
-        .get(&pending.run)
-        .and_then(|run| run.started)
-        .unwrap_or(Seq::ZERO);
-
-    Ok(history_messages_for_run(
+    let request = state.runs.get(&pending.run).map_or_else(
+        || HistoryRequest {
+            run: pending.run,
+            chat: pending.chat.id(),
+            thread: None,
+            group: state.groups.contains_key(&pending.chat.id()),
+            bot: pending.bot.id,
+            acting: pending.acting,
+            after: Seq::ZERO,
+            cutoff: Seq::ZERO,
+            run_seq: Seq::ZERO,
+            subagent: pending.subagent,
+            message_ids: Vec::new(),
+            run_ids: Vec::new(),
+            include_subagent_catalog: false,
+        },
+        |run| HistoryRequest::for_run(run, &state),
+    );
+    Ok(build_history_from_snapshot(
+        &HistorySnapshot::from_state(request, &state),
         &state,
-        pending.chat.id(),
-        pending.bot.id,
-        pending.acting,
-        cutoff,
-        Some(pending.message),
+        pending,
     ))
 }
 

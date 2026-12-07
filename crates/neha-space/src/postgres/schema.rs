@@ -179,6 +179,8 @@ const V38_SCHEMA: &[&str] = &[
 const V38_RUN_SEQ_INDEX: &str =
     "CREATE INDEX IF NOT EXISTS proj_runs_seq_desc ON proj_runs(space_id, seq DESC)";
 
+const V38_SUBAGENT_HISTORY_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_runs_subagent_history ON proj_runs(space_id, subagent, chat_id, bot_id, acting_id, seq DESC)";
+
 const V37_EVENT_INDEX: &str =
     "CREATE INDEX IF NOT EXISTS events_kind_seq ON events(space_id, kind, seq)";
 
@@ -448,6 +450,18 @@ pub(super) async fn ensure_v38_schema(connection: &mut PgConnection) -> Result<(
     .await?;
     if has_seq {
         sqlx::query(V38_RUN_SEQ_INDEX)
+            .execute(&mut *connection)
+            .await?;
+    }
+    let history_columns: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM information_schema.columns \
+         WHERE table_schema = current_schema() AND table_name = 'proj_runs' \
+           AND column_name IN ('subagent', 'chat_id', 'bot_id', 'acting_id', 'seq')",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if history_columns == 5 {
+        sqlx::query(V38_SUBAGENT_HISTORY_INDEX)
             .execute(&mut *connection)
             .await?;
     }

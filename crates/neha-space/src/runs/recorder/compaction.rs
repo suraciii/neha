@@ -9,7 +9,8 @@ use serde_json::Value;
 
 use crate::model::{ModelClient, SpaceModel};
 use crate::runs::PendingRun;
-use crate::state::State;
+use crate::state::{MessageView, State};
+use crate::store::read::HistorySnapshot;
 
 /// The instruction the silent turn before a compaction reads.
 const FLUSH_PROMPT: &str = "Write down the important facts from this conversation \
@@ -268,8 +269,43 @@ pub(crate) fn bot_replied_since(
     compaction_seq: Seq,
     cutoff: Seq,
 ) -> bool {
-    let group = state.groups.contains_key(&chat);
-    state.messages.iter().any(|message| {
+    bot_replied_since_messages(
+        state.messages.iter(),
+        state.groups.contains_key(&chat),
+        chat,
+        thread,
+        compaction_seq,
+        cutoff,
+    )
+}
+
+/// Returns whether the snapshot holds a Bot reply after the prior summary.
+pub(crate) fn snapshot_bot_replied_since(
+    snapshot: &HistorySnapshot,
+    chat: Id,
+    thread: Option<Id>,
+    compaction_seq: Seq,
+    cutoff: Seq,
+) -> bool {
+    bot_replied_since_messages(
+        snapshot.messages.iter(),
+        snapshot.group,
+        chat,
+        thread,
+        compaction_seq,
+        cutoff,
+    )
+}
+
+fn bot_replied_since_messages<'a>(
+    messages: impl Iterator<Item = &'a MessageView>,
+    group: bool,
+    chat: Id,
+    thread: Option<Id>,
+    compaction_seq: Seq,
+    cutoff: Seq,
+) -> bool {
+    messages.into_iter().any(|message| {
         message.chat == chat
             && matches!(message.author, Author::Bot(_))
             && (!group || message.thread_id == thread)

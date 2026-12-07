@@ -9,11 +9,11 @@
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 
+use futures_util::future::BoxFuture;
 use neha::id::Id;
 use neha::record::{
     ActionStatus as RecordedActionStatus, Author, Event, EventDraft, EventKind, McpTransport,
 };
-use neha::seq::Seq;
 use neha::surface::ProviderProtocol;
 use neha_computer::{Action, ActionResult, ByteError, ComputerRuntime, LocalRuntime, Picture};
 use neha_loop::model::Message as LoopMessage;
@@ -40,7 +40,8 @@ use crate::store::{AppendRequest, ProjectedStore, Store};
 use super::RunQueue;
 use super::lifecycle::{ContinuePlan, PendingRun, RecoveryPlan, known_usage, run_is_active};
 use super::prompt::{
-    compaction_span, history_messages_for_run, run_tools_and_skills, system_prompt_with_skills,
+    compaction_span_from_snapshot, history_messages_from_snapshot, load_history_snapshot,
+    run_tools_and_skills, system_prompt_with_skills,
 };
 use super::recorder::{
     Compactor, ExposedMcpTool, McpCatalog, ReasoningRedactor, RunLog, RunRecorder,
@@ -85,13 +86,14 @@ pub(crate) trait RunMcpCapabilities: Send + Sync {
 /// The recovery replanning a run needs after verifying an unknown action.
 pub(crate) trait RunRecoveryPlanner: Send + Sync {
     /// Rebuilds the recovery plan from the record and the run's tool catalog.
-    fn prepare_recovery(
-        &self,
-        state: crate::state::StateRef<'_>,
-        run: &RunView,
-        mcp: &McpCatalog,
-        pictures: &HashMap<String, Picture>,
-    ) -> Result<RecoveryPlan, String>;
+    fn prepare_recovery<'a>(
+        &'a self,
+        store: &'a ProjectedStore,
+        state: crate::state::StateRef<'a>,
+        run: &'a RunView,
+        mcp: &'a McpCatalog,
+        pictures: &'a HashMap<String, Picture>,
+    ) -> BoxFuture<'a, Result<RecoveryPlan, String>>;
 }
 
 /// The action capabilities the execution loop needs from its Computer adapter.
@@ -156,13 +158,16 @@ pub enum Finished {
 /// replaces the oldest span, and the request reads the summary and the text
 /// after the cut. A conversation with no span to cut, or one whose summary
 /// failed, keeps its whole history: the run goes on either way.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn compact_history(
+    store: &ProjectedStore,
     state: crate::state::StateRef<'_>,
     log: &RunLog<'_>,
     compactor: &Compactor<'_>,
     pending: &PendingRun,
     offered: &OfferedTools,
     history: Vec<LoopMessage>,
+    snapshot: &crate::store::read::HistorySnapshot,
 ) -> Vec<LoopMessage> {
     if pending.subagent.is_some() || pending.model.context_limit == 0 {
         return history;
@@ -182,27 +187,11 @@ pub(crate) async fn compact_history(
     if neha_loop::estimate_tokens(&projection, &offered.tools) < threshold {
         return history;
     }
-    let cutoff = {
-        let Ok(state) = state.read() else {
-            return history;
-        };
-        state
-            .runs
-            .get(&pending.run)
-            .and_then(|run| run.started)
-            .unwrap_or(Seq::ZERO)
-    };
     let plan = {
         let Ok(state) = state.read() else {
             return history;
         };
-        compaction_span(
-            &state,
-            pending.chat.id(),
-            pending.bot.id,
-            cutoff,
-            Some(pending.message),
-        )
+        compaction_span_from_snapshot(snapshot, &state, Some(pending.message))
     };
     let Some(plan) = plan else {
         return history;
@@ -229,18 +218,10 @@ pub(crate) async fn compact_history(
         );
         return history;
     }
-    let Ok(state) = state.read() else {
+    let Ok((snapshot, state)) = load_history_snapshot(store, state, pending.run).await else {
         return history;
     };
-
-    history_messages_for_run(
-        &state,
-        pending.chat.id(),
-        pending.bot.id,
-        pending.acting,
-        cutoff,
-        Some(pending.message),
-    )
+    history_messages_from_snapshot(&snapshot, &state, Some(pending.message))
 }
 
 /// Finishes a recovered run whose final answer is already in the record.
@@ -931,7 +912,7 @@ struct SteeredContinuation {
 /// the step after it and replays the history before that boundary. A Run that
 /// stopped after the answer was recorded returns `Ok(None)`.
 async fn steered_continuation(
-    store: &Store,
+    store: &ProjectedStore,
     state: crate::state::StateRef<'_>,
     blobs: &Blobs,
     pending: &PendingRun,
@@ -952,7 +933,8 @@ async fn steered_continuation(
     }
     let pictures = replay_pictures(blobs, &current).await;
     let plan = planner
-        .prepare_recovery(state, &current, mcp, &pictures)
+        .prepare_recovery(store, state, &current, mcp, &pictures)
+        .await
         .map_err(ApiError::internal)?;
     let RecoveryPlan::Continue(plan) = plan else {
         return Err(ApiError::internal(
@@ -972,7 +954,7 @@ async fn steered_continuation(
         ));
     }
     let mut resume = resume;
-    load_resume_continuation(store, pending.run, &mut resume).await?;
+    load_resume_continuation(&store.record(), pending.run, &mut resume).await?;
     Ok(Some(SteeredContinuation {
         history,
         resume,
@@ -1628,7 +1610,10 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
                             .cloned()
                             .ok_or_else(|| ApiError::internal("the run is gone"))?;
                         let pictures = replay_pictures(blobs, &current).await;
-                        match planner.prepare_recovery(state, &current, &offered.mcp, &pictures) {
+                        match planner
+                            .prepare_recovery(store, state, &current, &offered.mcp, &pictures)
+                            .await
+                        {
                             Ok(RecoveryPlan::Continue(plan)) if plan.unknown.is_none() => {
                                 let ContinuePlan {
                                     next_step,

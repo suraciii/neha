@@ -423,6 +423,12 @@ async fn opening_a_version_thirty_seven_database_adds_subagent_run_columns() {
     .execute(&mut connection)
     .await
     .unwrap();
+    // Simulating the pre-expansion table removes the additive index first;
+    // SQLite cannot drop its indexed Subagent column while that index exists.
+    sqlx::query("DROP INDEX IF EXISTS proj_runs_subagent_history")
+        .execute(&mut connection)
+        .await
+        .unwrap();
     for column in [
         "delivered",
         "result",
@@ -452,6 +458,14 @@ async fn opening_a_version_thirty_seven_database_adds_subagent_run_columns() {
     assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
     assert_eq!(min_reader_version(&mut connection).await, SCHEMA_VERSION);
     assert_search_indexes(&mut connection).await;
+    let history_index: Option<String> = sqlx::query_scalar(
+        "SELECT sql FROM sqlite_master \
+         WHERE type = 'index' AND name = 'proj_runs_subagent_history'",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert!(history_index.is_some());
     for column in [
         "subagent",
         "subagent_title",

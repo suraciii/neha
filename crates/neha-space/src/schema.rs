@@ -526,6 +526,9 @@ pub(crate) const VERSION_THIRTY_EIGHT_STATEMENTS: &[&str] = &[
 pub(crate) const V38_RUN_SEQ_INDEX: &str =
     "CREATE INDEX IF NOT EXISTS proj_runs_seq_desc ON proj_runs(seq DESC)";
 
+/// Supports one Subagent's earlier turns without scanning a Chat's Runs.
+pub(crate) const V38_SUBAGENT_HISTORY_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_runs_subagent_history ON proj_runs(subagent, chat_id, bot_id, acting_id, seq DESC)";
+
 /// Additive columns applied to an already expanded schema 37 database.
 const V37_RUN_COLUMN_STATEMENTS: [&str; 6] = [
     "ALTER TABLE proj_runs ADD COLUMN subagent TEXT",
@@ -755,6 +758,14 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
     }
     if columns.iter().any(|column| column == "seq") {
         sqlx::query(V38_RUN_SEQ_INDEX)
+            .execute(&mut *connection)
+            .await?;
+    }
+    if ["chat_id", "bot_id", "acting_id", "seq"]
+        .iter()
+        .all(|column| columns.iter().any(|known| known == column))
+    {
+        sqlx::query(V38_SUBAGENT_HISTORY_INDEX)
             .execute(&mut *connection)
             .await?;
     }

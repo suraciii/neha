@@ -16,13 +16,15 @@ use serde_json::json;
 use crate::runs::{ContinuePlan, RecoveryPlan};
 use crate::server::ApiError;
 use crate::state::{State, StateCollections as _};
+use crate::store::ProjectedStore;
+use crate::store::read::HistorySnapshot;
 
 /// The read-only MCP catalog query a recovery replay needs.
 ///
 /// The caller owns the catalog and supplies this query so recovery planning
 /// does not depend on the command surface. Recovery keeps the recorded-name
 /// precedence and deterministic fallback in [`recorded_model_name`].
-pub(crate) trait RecordedToolNames {
+pub(crate) trait RecordedToolNames: Send + Sync {
     /// Returns the Model-facing name for one server tool, when the catalog
     /// still offers it.
     fn model_name(&self, server: Id, tool: &str) -> Option<&str>;
@@ -30,9 +32,10 @@ pub(crate) trait RecordedToolNames {
 
 /// The caller-built, read-only inputs one recovery plan replays.
 pub(crate) struct RecoveryInput<'a> {
-    /// The Chat history projected from the same State snapshot the planner
-    /// reads replies and actions from.
+    /// The Chat history projected from the same SQL snapshot as recovery's
+    /// steer Messages and Subagent results.
     pub(crate) history: Vec<neha_loop::Message>,
+    pub(crate) snapshot: HistorySnapshot,
     /// The catalog query used to name recorded server calls.
     pub(crate) mcp: &'a dyn RecordedToolNames,
 }
@@ -83,6 +86,7 @@ fn is_subagent_call(call: &neha::record::RecordedCall) -> bool {
 /// and a stop is idempotent.
 fn replayed_subagent_answer(
     state: &State,
+    snapshot: &HistorySnapshot,
     run: Id,
     step: u32,
     call: &neha::record::RecordedCall,
@@ -98,13 +102,13 @@ fn replayed_subagent_answer(
         Ok(_) => return Err(format!("step {step} is not a Subagent call")),
         Err(refusal) => return Ok(refusal),
     };
-    let Some(parent) = state.runs.get(&run) else {
+    let Some(parent) = snapshot.run(run) else {
         return Err(format!("step {step} belongs to a Run the record lost"));
     };
     Ok(match request {
         neha_loop::tools::SubagentCall::Spawn { .. } => {
             let child = super::recorder::subagent_run_id(run, step, &call.call);
-            match state.runs.get(&child) {
+            match snapshot.run(child) {
                 Some(view) => json!({
                     "subagent": view.subagent,
                     "status": view.status,
@@ -113,17 +117,19 @@ fn replayed_subagent_answer(
                 None => "The Subagent was not recorded.".to_owned(),
             }
         }
-        neha_loop::tools::SubagentCall::List { subagent } => super::recorder::subagent_list_answer(
-            state,
-            parent.bot,
-            parent.chat,
-            parent.acting,
-            run,
-            subagent,
-        ),
+        neha_loop::tools::SubagentCall::List { subagent } => {
+            super::recorder::snapshot_subagent_list_answer(
+                snapshot,
+                parent.bot,
+                parent.chat,
+                parent.acting,
+                run,
+                subagent,
+            )
+        }
         neha_loop::tools::SubagentCall::Stop { subagent } => {
-            match super::recorder::subagent_latest_run(
-                state,
+            match super::recorder::snapshot_subagent_latest_run(
+                snapshot,
                 parent.bot,
                 parent.chat,
                 parent.acting,
@@ -144,7 +150,7 @@ fn replayed_subagent_answer(
         }
         neha_loop::tools::SubagentCall::Send { subagent, .. } => {
             let child = super::recorder::subagent_run_id(run, step, &call.call);
-            match state.runs.get(&child) {
+            match snapshot.run(child) {
                 Some(view) => json!({
                     "subagent": subagent,
                     "status": view.status,
@@ -163,6 +169,7 @@ fn replayed_subagent_answer(
 /// Whether one in-flight Subagent call already has its effect in the record.
 fn subagent_call_finished(
     state: &State,
+    snapshot: &HistorySnapshot,
     run: Id,
     step: u32,
     call: &neha::record::RecordedCall,
@@ -181,33 +188,35 @@ fn subagent_call_finished(
     else {
         return true;
     };
-    let Some(parent) = state.runs.get(&run) else {
+    let Some(parent) = snapshot.run(run) else {
         return true;
     };
     match request {
-        neha_loop::tools::SubagentCall::Spawn { .. } => state
-            .runs
-            .contains_key(&super::recorder::subagent_run_id(run, step, &call.call)),
+        neha_loop::tools::SubagentCall::Spawn { .. } => snapshot
+            .run(super::recorder::subagent_run_id(run, step, &call.call))
+            .is_some(),
         neha_loop::tools::SubagentCall::List { .. } => true,
-        neha_loop::tools::SubagentCall::Stop { subagent } => super::recorder::subagent_latest_run(
-            state,
-            parent.bot,
-            parent.chat,
-            parent.acting,
-            run,
-            subagent,
-        )
-        .is_some_and(|view| {
-            matches!(
-                view.status,
-                neha::record::RunStatus::Succeeded
-                    | neha::record::RunStatus::Failed
-                    | neha::record::RunStatus::Cancelled
+        neha_loop::tools::SubagentCall::Stop { subagent } => {
+            super::recorder::snapshot_subagent_latest_run(
+                snapshot,
+                parent.bot,
+                parent.chat,
+                parent.acting,
+                run,
+                subagent,
             )
-        }),
-        neha_loop::tools::SubagentCall::Send { .. } => state
-            .runs
-            .contains_key(&super::recorder::subagent_run_id(run, step, &call.call)),
+            .is_some_and(|view| {
+                matches!(
+                    view.status,
+                    neha::record::RunStatus::Succeeded
+                        | neha::record::RunStatus::Failed
+                        | neha::record::RunStatus::Cancelled
+                )
+            })
+        }
+        neha_loop::tools::SubagentCall::Send { .. } => snapshot
+            .run(super::recorder::subagent_run_id(run, step, &call.call))
+            .is_some(),
     }
 }
 
@@ -312,6 +321,7 @@ pub(crate) fn a_write_can_be_verified(action: &crate::state::ActionView) -> bool
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn append_replay(
     state: &State,
+    snapshot: &HistorySnapshot,
     run: Id,
     history: &mut Vec<neha_loop::Message>,
     step: u32,
@@ -321,8 +331,8 @@ pub(crate) fn append_replay(
     mcp: &dyn RecordedToolNames,
     pictures: &HashMap<String, Picture>,
 ) -> Result<(), String> {
-    append_steers(state, run, history, step, &reply.consumed_steers)?;
-    append_deliveries(state, step, history, &reply.consumed_deliveries)?;
+    append_steers(state, snapshot, run, history, step, &reply.consumed_steers)?;
+    append_deliveries(snapshot, step, history, &reply.consumed_deliveries)?;
     history.push(neha_loop::Message::assistant_with_calls(
         reply.content.clone(),
         reply
@@ -337,6 +347,7 @@ pub(crate) fn append_replay(
     ));
     append_results(
         state,
+        snapshot,
         run,
         history,
         step,
@@ -355,6 +366,7 @@ pub(crate) fn append_replay(
 /// history.
 fn append_steers(
     state: &State,
+    snapshot: &HistorySnapshot,
     run: Id,
     history: &mut Vec<neha_loop::Message>,
     step: u32,
@@ -374,27 +386,24 @@ fn append_steers(
                 "step {step} consumed a Message that never steered its Run"
             ));
         }
-        let view = state
-            .messages
-            .iter()
-            .find(|view| view.id == *message)
+        let view = snapshot
+            .message(*message)
             .ok_or_else(|| format!("step {step} consumed a Message the record lost"))?;
-        history.push(neha_loop::Message::user(state.model_text(view)));
+        history.push(neha_loop::Message::user(snapshot.model_text(view)));
     }
     Ok(())
 }
 
 /// Appends the finished Subagent results one reply consumed.
 fn append_deliveries(
-    state: &State,
+    snapshot: &HistorySnapshot,
     step: u32,
     history: &mut Vec<neha_loop::Message>,
     consumed: &[Id],
 ) -> Result<(), String> {
     for child in consumed {
-        let view = state
-            .runs
-            .get(child)
+        let view = snapshot
+            .run(*child)
             .ok_or_else(|| format!("step {step} consumed a Subagent the record lost"))?;
         history.push(neha_loop::Message::user(super::prompt::delivery_text(view)));
     }
@@ -409,6 +418,7 @@ fn append_deliveries(
 #[allow(clippy::too_many_arguments)]
 fn append_results(
     state: &State,
+    snapshot: &HistorySnapshot,
     run: Id,
     history: &mut Vec<neha_loop::Message>,
     step: u32,
@@ -507,7 +517,7 @@ fn append_results(
         if is_subagent_call(call) {
             history.push(neha_loop::Message::tool_result(
                 call_id(&call.call, step, index),
-                replayed_subagent_answer(state, run, step, call)?,
+                replayed_subagent_answer(state, snapshot, run, step, call)?,
             ));
             continue;
         }
@@ -625,6 +635,7 @@ pub(crate) fn prepare_resume(
 ) -> Result<(Vec<neha_loop::Message>, Resume, neha::usage::Usage), ApiError> {
     let RecoveryInput {
         history: mut messages,
+        snapshot,
         mcp,
     } = input;
     if run
@@ -651,6 +662,7 @@ pub(crate) fn prepare_resume(
             }
             append_replay(
                 state,
+                &snapshot,
                 run.id,
                 &mut messages,
                 recorded.step,
@@ -773,7 +785,7 @@ pub(crate) fn prepare_resume(
                     continue;
                 }
             } else if is_subagent_call(call) {
-                if subagent_call_finished(state, run.id, recorded.step, call) {
+                if subagent_call_finished(state, &snapshot, run.id, recorded.step, call) {
                     after_wait = true;
                     continue;
                 }
@@ -877,16 +889,23 @@ pub(crate) fn prepare_resume(
     // The steered Messages this reply read come before its assistant turn.
     append_steers(
         state,
+        &snapshot,
         run.id,
         &mut messages,
         reply.step,
         &reply.consumed_steers,
     )
     .map_err(ApiError::internal)?;
-    append_deliveries(state, reply.step, &mut messages, &reply.consumed_deliveries)
-        .map_err(ApiError::internal)?;
+    append_deliveries(
+        &snapshot,
+        reply.step,
+        &mut messages,
+        &reply.consumed_deliveries,
+    )
+    .map_err(ApiError::internal)?;
     append_results(
         state,
+        &snapshot,
         run.id,
         &mut messages,
         reply.step,
@@ -938,7 +957,11 @@ pub(crate) fn prepare_recovery(
     input: RecoveryInput<'_>,
     pictures: &HashMap<String, Picture>,
 ) -> Result<RecoveryPlan, String> {
-    let RecoveryInput { mut history, mcp } = input;
+    let RecoveryInput {
+        mut history,
+        snapshot,
+        mcp,
+    } = input;
     // A step is recorded only when it completed, one at a time from one.
     for (position, step) in run.steps.iter().enumerate() {
         if step.index != position as u32 + 1 {
@@ -977,6 +1000,7 @@ pub(crate) fn prepare_recovery(
             .collect();
         append_replay(
             state,
+            &snapshot,
             run.id,
             &mut history,
             step.index,
@@ -1057,12 +1081,18 @@ pub(crate) fn prepare_recovery(
         if !state.unconsumed_steers(run.id).is_empty() {
             append_steers(
                 state,
+                &snapshot,
                 run.id,
                 &mut history,
                 next_step,
                 &reply.consumed_steers,
             )?;
-            append_deliveries(state, next_step, &mut history, &reply.consumed_deliveries)?;
+            append_deliveries(
+                &snapshot,
+                next_step,
+                &mut history,
+                &reply.consumed_deliveries,
+            )?;
             let resume = Resume {
                 step: next_step,
                 content: reply.content.clone(),
@@ -1192,7 +1222,7 @@ pub(crate) fn prepare_recovery(
             break;
         }
         if is_subagent_call(call) {
-            if subagent_call_finished(state, run.id, next_step, call) {
+            if subagent_call_finished(state, &snapshot, run.id, next_step, call) {
                 from = index + 1;
                 continue;
             }
@@ -1267,14 +1297,21 @@ pub(crate) fn prepare_recovery(
     // gave back: a Computer result or a recorded memory answer.
     append_steers(
         state,
+        &snapshot,
         run.id,
         &mut history,
         next_step,
         &reply.consumed_steers,
     )?;
-    append_deliveries(state, next_step, &mut history, &reply.consumed_deliveries)?;
+    append_deliveries(
+        &snapshot,
+        next_step,
+        &mut history,
+        &reply.consumed_deliveries,
+    )?;
     append_results(
         state,
+        &snapshot,
         run.id,
         &mut history,
         next_step,
@@ -1321,4 +1358,33 @@ pub(crate) fn prepare_recovery(
         base_usage,
         unknown: None,
     })))
+}
+
+/// Loads one history snapshot and plans an interrupted Run from it.
+pub(crate) async fn prepare_recovery_snapshot(
+    store: &ProjectedStore,
+    state: crate::state::StateRef<'_>,
+    run: &crate::state::RunView,
+    mcp: &dyn RecordedToolNames,
+    pictures: &HashMap<String, Picture>,
+) -> Result<RecoveryPlan, String> {
+    let (snapshot, state) = super::prompt::load_history_snapshot(store, state, run.id)
+        .await
+        .map_err(|error| error.to_string())?;
+    let run = state
+        .runs
+        .get(&run.id)
+        .cloned()
+        .ok_or_else(|| "the Run is gone".to_owned())?;
+    let history = if run.subagent.is_some() {
+        super::prompt::subagent_history_from_snapshot(&snapshot, &run)
+    } else {
+        super::prompt::history_messages_from_snapshot(&snapshot, &state, Some(run.message))
+    };
+    let input = RecoveryInput {
+        history,
+        snapshot,
+        mcp,
+    };
+    prepare_recovery(&state, &run, input, pictures)
 }

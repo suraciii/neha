@@ -5,8 +5,14 @@
 //! answering, so a deletion that won the race fails closed.
 
 use std::collections::HashMap;
+#[cfg(any(test, feature = "test-support"))]
+use std::sync::{Arc, LazyLock, Mutex};
 
+#[cfg(any(test, feature = "test-support"))]
+use futures_util::future::BoxFuture;
 use neha::id::Id;
+#[cfg(test)]
+use neha::record::EventDraft;
 use neha::record::{Author, Event, EventKind, RunOrigin, RunStatus};
 use neha::seq::Seq;
 use neha::surface::{PageSummary, PageView};
@@ -17,8 +23,10 @@ use sqlx::Row;
 
 use crate::entities::{ENTITY_DTO_VERSION, EntityKindName};
 use crate::model::Usage;
-use crate::projection::{FileRow, MessageRow, PageRow, RunRow, ThreadRow};
-use crate::state::{BotUsage, ChatStatus, FileView, MessageView, RunView, ThreadView};
+use crate::projection::{CompactionRow, FileRow, MessageRow, PageRow, RunRow, ThreadRow};
+use crate::state::{
+    BotUsage, ChatStatus, CompactionView, FileView, MessageView, RunView, State, ThreadView,
+};
 
 use super::StoreError;
 
@@ -40,6 +48,235 @@ pub struct ThreadSnapshot {
     pub thread: ThreadView,
     /// The status derived from the Thread's projected Runs.
     pub status: ChatStatus,
+}
+
+/// The Conversation scope and cursors one prompt or recovery history read uses.
+#[derive(Clone, Debug)]
+pub(crate) struct HistoryRequest {
+    pub(crate) run: Id,
+    pub(crate) chat: Id,
+    pub(crate) thread: Option<Id>,
+    pub(crate) group: bool,
+    pub(crate) bot: Id,
+    pub(crate) acting: Id,
+    pub(crate) after: Seq,
+    pub(crate) cutoff: Seq,
+    pub(crate) run_seq: Seq,
+    pub(crate) subagent: Option<Id>,
+    /// Consumed steer Messages may be newer than the Run's start cursor.
+    pub(crate) message_ids: Vec<Id>,
+    /// Consumed deliveries name child Runs outside the current Run's row.
+    pub(crate) run_ids: Vec<Id>,
+    /// Recovery may replay a Subagent list or stop over the whole Thread.
+    pub(crate) include_subagent_catalog: bool,
+}
+
+impl HistoryRequest {
+    /// Captures the read scope from the active Run and its recorded replies.
+    pub(crate) fn for_run(run: &RunView, state: &State) -> Self {
+        let group = state.groups.contains_key(&run.chat);
+        let thread = state
+            .messages
+            .iter()
+            .find(|message| message.id == run.message)
+            .and_then(|message| message.thread_id);
+        let replies = state.run_replies(run.id);
+        Self {
+            run: run.id,
+            chat: run.chat,
+            thread,
+            group,
+            bot: run.bot,
+            acting: run.acting,
+            after: Seq::ZERO,
+            cutoff: run.started.unwrap_or(run.seq),
+            run_seq: run.seq,
+            subagent: run.subagent,
+            message_ids: replies
+                .iter()
+                .flat_map(|reply| reply.consumed_steers.iter().copied())
+                .collect(),
+            run_ids: replies
+                .iter()
+                .flat_map(|reply| reply.consumed_deliveries.iter().copied())
+                .collect(),
+            include_subagent_catalog: run.subagent.is_none()
+                && replies.iter().any(|reply| {
+                    reply.calls.iter().any(|call| {
+                        call.server.is_none() && neha_loop::tools::is_subagent(&call.tool)
+                    })
+                }),
+        }
+    }
+}
+
+/// Every projected row one prompt or recovery plan reads, from one transaction.
+#[derive(Clone, Debug)]
+pub(crate) struct HistorySnapshot {
+    pub(crate) chat: Id,
+    pub(crate) group: bool,
+    pub(crate) bot: Id,
+    pub(crate) acting: Id,
+    pub(crate) cutoff: Seq,
+    pub(crate) messages: Vec<MessageView>,
+    pub(crate) files: HashMap<Id, FileView>,
+    pub(crate) compactions: Vec<CompactionView>,
+    pub(crate) runs: HashMap<Id, RunView>,
+}
+
+impl HistorySnapshot {
+    pub(crate) fn run(&self, run: Id) -> Option<&RunView> {
+        self.runs.get(&run)
+    }
+
+    pub(crate) fn message(&self, message: Id) -> Option<&MessageView> {
+        self.messages.iter().find(|view| view.id == message)
+    }
+
+    /// Renders one Message with the File row from this same snapshot.
+    pub(crate) fn model_text(&self, message: &MessageView) -> String {
+        let Some(file) = message.file.and_then(|file| self.files.get(&file)) else {
+            return message.text.clone();
+        };
+        let line = format!(
+            "[File id={} name={:?} type={} size={}]",
+            file.id, file.name, file.media_type, file.size
+        );
+        if message.text.trim().is_empty() {
+            line
+        } else {
+            format!("{}\n\n{line}", message.text)
+        }
+    }
+
+    /// Builds the same bundle from Hot state for synchronous unit-test fixtures.
+    #[cfg(test)]
+    pub(crate) fn from_state(request: HistoryRequest, state: &State) -> Self {
+        let message_matches = |message: &MessageView| {
+            message.chat == request.chat
+                && (!request.group || message.thread_id == request.thread)
+                && (message.seq > request.after && message.seq <= request.cutoff
+                    || request.message_ids.contains(&message.id))
+        };
+        let mut messages: Vec<_> = state
+            .messages
+            .iter()
+            .filter(|message| message_matches(message))
+            .cloned()
+            .collect();
+        messages.sort_by_key(|message| message.seq);
+        let files = messages
+            .iter()
+            .filter_map(|message| message.file)
+            .filter_map(|file| state.files.iter().find(|view| view.id == file))
+            .map(|file| (file.id, file.clone()))
+            .collect();
+        let compactions = state
+            .compactions
+            .values()
+            .filter(|view| {
+                view.chat == request.chat
+                    && view.bot == request.bot
+                    && view.thread == request.thread
+                    && view.up_to_seq < request.cutoff
+            })
+            .cloned()
+            .collect();
+        let mut runs = HashMap::new();
+        if let Some(run) = state.runs.get(&request.run) {
+            runs.insert(run.id, run.clone());
+        }
+        for id in &request.run_ids {
+            if let Some(run) = state.runs.get(id) {
+                runs.insert(run.id, run.clone());
+            }
+        }
+        for run in state.runs.values() {
+            let prior = request.subagent.is_some()
+                && run.subagent == request.subagent
+                && run.chat == request.chat
+                && run.bot == request.bot
+                && run.acting == request.acting
+                && run.seq < request.run_seq;
+            let catalog = request.include_subagent_catalog
+                && run.subagent.is_some()
+                && run.chat == request.chat
+                && run.bot == request.bot
+                && run.acting == request.acting
+                && state
+                    .messages
+                    .iter()
+                    .find(|message| message.id == run.message)
+                    .and_then(|message| message.thread_id)
+                    == request.thread;
+            if prior || catalog {
+                runs.insert(run.id, run.clone());
+            }
+        }
+        Self {
+            chat: request.chat,
+            group: request.group,
+            bot: request.bot,
+            acting: request.acting,
+            cutoff: request.cutoff,
+            messages,
+            files,
+            compactions,
+            runs,
+        }
+    }
+}
+
+impl super::StoreReader {
+    /// Reads every projected row one prompt or recovery history needs in a
+    /// single repeatable-read transaction.
+    pub(crate) async fn history_snapshot(
+        &self,
+        request: HistoryRequest,
+    ) -> Result<HistorySnapshot, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::HistorySnapshot(request))
+            .await?
+            .history_snapshot()
+    }
+}
+
+/// A test-only pause after the Message query of one history snapshot.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) trait HistorySnapshotHook: Send + Sync {
+    fn after_messages(&self) -> BoxFuture<'static, ()>;
+}
+
+#[cfg(any(test, feature = "test-support"))]
+static HISTORY_SNAPSHOT_HOOKS: LazyLock<Mutex<HashMap<Id, Arc<dyn HistorySnapshotHook>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+#[cfg(test)]
+pub(crate) fn set_history_snapshot_hook_for_test(run: Id, hook: Arc<dyn HistorySnapshotHook>) {
+    HISTORY_SNAPSHOT_HOOKS
+        .lock()
+        .expect("history snapshot hooks")
+        .insert(run, hook);
+}
+
+#[cfg(test)]
+pub(crate) fn clear_history_snapshot_hook_for_test(run: Id) {
+    HISTORY_SNAPSHOT_HOOKS
+        .lock()
+        .expect("history snapshot hooks")
+        .remove(&run);
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) async fn run_history_snapshot_hook(run: Id) {
+    let hook = HISTORY_SNAPSHOT_HOOKS
+        .lock()
+        .expect("history snapshot hooks")
+        .get(&run)
+        .cloned();
+    if let Some(hook) = hook {
+        hook.after_messages().await;
+    }
 }
 
 /// One File search candidate and the first Message that carried it.
@@ -194,6 +431,7 @@ pub(crate) enum ReadRequest {
     },
     SearchMessages(MessageSearch),
     SearchFiles(FileSearch),
+    HistorySnapshot(HistoryRequest),
     PushNotifications(PushNotificationRequest),
     RunStatusCounts,
     Metrics,
@@ -213,6 +451,7 @@ pub(crate) enum ReadResponse {
     PluginEvents(Vec<Event>),
     SearchMessages(Vec<MessageView>),
     SearchFiles(Vec<FileSearchMatch>),
+    HistorySnapshot(HistorySnapshot),
     PushNotifications(PushNotifications),
     RunStatusCounts(RunStatusCounts),
     Metrics(ProjectionMetrics),
@@ -306,6 +545,13 @@ impl ReadResponse {
         match self {
             Self::SearchFiles(rows) => Ok(rows),
             _ => Err(Self::wrong_response("File search")),
+        }
+    }
+
+    pub(crate) fn history_snapshot(self) -> Result<HistorySnapshot, StoreError> {
+        match self {
+            Self::HistorySnapshot(snapshot) => Ok(snapshot),
+            _ => Err(Self::wrong_response("history snapshot")),
         }
     }
 
@@ -515,6 +761,29 @@ impl_projection_row!(
     author,
     acting_id,
     at,
+    seq
+);
+impl_projection_row!(
+    CompactionRow,
+    sqlx::sqlite::SqliteRow,
+    chat_id,
+    thread_id,
+    thread_key,
+    bot_id,
+    up_to_seq,
+    summary,
+    seq
+);
+#[cfg(feature = "postgres")]
+impl_projection_row!(
+    CompactionRow,
+    sqlx::postgres::PgRow,
+    chat_id,
+    thread_id,
+    thread_key,
+    bot_id,
+    up_to_seq,
+    summary,
     seq
 );
 #[cfg(feature = "postgres")]
@@ -908,6 +1177,19 @@ impl FileRow {
     }
 }
 
+impl CompactionRow {
+    pub(crate) fn into_view(self) -> Result<CompactionView, StoreError> {
+        Ok(CompactionView {
+            chat: id(self.chat_id)?,
+            thread: optional_id(self.thread_id)?,
+            bot: id(self.bot_id)?,
+            up_to_seq: seq(self.up_to_seq)?,
+            summary: self.summary,
+            seq: seq(self.seq)?,
+        })
+    }
+}
+
 impl RunRow {
     pub(crate) fn into_view(self) -> Result<RunView, StoreError> {
         let usage = Usage {
@@ -1037,6 +1319,191 @@ pub(crate) fn bot_usages(
         }
     }
     Ok(usages)
+}
+
+#[cfg(test)]
+#[derive(Clone)]
+pub(crate) struct HistoryFixture {
+    pub(crate) user: Id,
+    pub(crate) computer: Id,
+    pub(crate) bot: Id,
+    pub(crate) chat: Id,
+    pub(crate) message: Id,
+    pub(crate) run: Id,
+    pub(crate) command: Id,
+    pub(crate) initial_message_seq: Seq,
+    pub(crate) file: Id,
+    pub(crate) update_message: Id,
+    pub(crate) child: Id,
+    pub(crate) subagent: Id,
+}
+
+#[cfg(test)]
+pub(crate) fn history_fixture_events() -> (Vec<EventDraft>, HistoryFixture) {
+    let fixture = HistoryFixture {
+        user: Id::new(),
+        computer: Id::new(),
+        bot: Id::new(),
+        chat: Id::new(),
+        message: Id::new(),
+        run: Id::new(),
+        command: Id::new(),
+        initial_message_seq: Seq::from_i64(5).unwrap(),
+        file: Id::new(),
+        update_message: Id::new(),
+        child: Id::new(),
+        subagent: Id::new(),
+    };
+    let draft = |kind, author, acting: Option<Id>, data| {
+        let draft = EventDraft::new(kind, author, data);
+        match acting {
+            Some(acting) => draft.acting(acting),
+            None => draft,
+        }
+    };
+    let events = vec![
+        draft(
+            EventKind::UserJoined,
+            Author::User(fixture.user),
+            None,
+            serde_json::json!({"display_name": "Ada", "is_admin": true}),
+        ),
+        draft(
+            EventKind::ComputerCreated,
+            Author::User(fixture.user),
+            None,
+            serde_json::json!({
+                "computer": fixture.computer,
+                "owner": fixture.user,
+                "kind": "hosted",
+                "workspace": "/tmp/workspace",
+            }),
+        ),
+        draft(
+            EventKind::BotCreated,
+            Author::User(fixture.user),
+            None,
+            serde_json::json!({
+                "bot": fixture.bot,
+                "owner": fixture.user,
+                "name": "Scout",
+                "computer": fixture.computer,
+                "chat": fixture.chat,
+            }),
+        ),
+        draft(
+            EventKind::ChatCreated,
+            Author::User(fixture.user),
+            None,
+            serde_json::json!({"chat": fixture.chat, "owner": fixture.user, "bot": fixture.bot}),
+        ),
+        draft(
+            EventKind::MessageAdded,
+            Author::User(fixture.user),
+            None,
+            serde_json::json!({
+                "message": fixture.message,
+                "chat": fixture.chat,
+                "text": "before",
+            }),
+        ),
+        draft(
+            EventKind::RunQueued,
+            Author::Bot(fixture.bot),
+            Some(fixture.user),
+            serde_json::json!({
+                "run": fixture.run,
+                "chat": fixture.chat,
+                "bot": fixture.bot,
+                "command": fixture.command,
+                "message": fixture.message,
+            }),
+        ),
+        draft(
+            EventKind::RunStarted,
+            Author::Bot(fixture.bot),
+            Some(fixture.user),
+            serde_json::json!({
+                "run": fixture.run,
+                "chat": fixture.chat,
+                "bot": fixture.bot,
+                "command": fixture.command,
+                "message": fixture.message,
+            }),
+        ),
+    ];
+    (events, fixture)
+}
+
+#[cfg(test)]
+pub(crate) fn history_update_events(
+    fixture: &HistoryFixture,
+) -> (Vec<EventDraft>, Vec<EventDraft>) {
+    let draft = |kind, author, acting: Option<Id>, data| {
+        let draft = EventDraft::new(kind, author, data);
+        match acting {
+            Some(acting) => draft.acting(acting),
+            None => draft,
+        }
+    };
+    let content = vec![
+        draft(
+            EventKind::FileAdded,
+            Author::User(fixture.user),
+            None,
+            serde_json::json!({
+                "file": fixture.file,
+                "chat": fixture.chat,
+                "name": "after.txt",
+                "media_type": "text/plain",
+                "sha256": "a".repeat(64),
+                "size": 5,
+            }),
+        ),
+        draft(
+            EventKind::MessageAdded,
+            Author::User(fixture.user),
+            None,
+            serde_json::json!({
+                "message": fixture.update_message,
+                "chat": fixture.chat,
+                "text": "after",
+                "file": fixture.file,
+            }),
+        ),
+    ];
+    let subagent = vec![
+        draft(
+            EventKind::ChatCompacted,
+            Author::Bot(fixture.bot),
+            Some(fixture.user),
+            serde_json::json!({
+                "chat": fixture.chat,
+                "bot": fixture.bot,
+                "up_to_seq": fixture.initial_message_seq,
+                "summary": "after summary",
+            }),
+        ),
+        draft(
+            EventKind::RunQueued,
+            Author::Bot(fixture.bot),
+            Some(fixture.user),
+            serde_json::json!({
+                "run": fixture.child,
+                "chat": fixture.chat,
+                "bot": fixture.bot,
+                "command": fixture.child,
+                "message": fixture.message,
+                "settles_command": false,
+                "origin": "subagent",
+                "subagent": fixture.subagent,
+                "subagent_title": "Research",
+                "subagent_parent": fixture.run,
+                "input": "Find X",
+            }),
+        ),
+    ];
+    (content, subagent)
 }
 
 #[cfg(test)]

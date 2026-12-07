@@ -43,11 +43,14 @@ pub(crate) use lifecycle::{pinned_access, resumed_access};
 #[cfg(test)]
 pub(crate) use prompt::delivery_text;
 pub(crate) use prompt::prompt_for;
-pub(crate) use prompt::{build_history, history_messages_for_run, subagent_history};
 #[cfg(test)]
 pub(crate) use prompt::{
-    compaction_span, history_messages, memory_prompt, memory_prompt_for, model_message,
-    system_prompt,
+    build_history, compaction_span, history_messages, history_messages_for_run, memory_prompt,
+    memory_prompt_for, model_message, system_prompt,
+};
+pub(crate) use prompt::{
+    build_history_from_snapshot, history_messages_from_snapshot, load_history_snapshot,
+    subagent_history_from_snapshot,
 };
 #[cfg(test)]
 pub(crate) use recorder::ExposedMcpTool;
@@ -63,13 +66,14 @@ pub(crate) use recorder::{
     MAX_TOOL_NAME_BYTES, mcp_call_identity_matches, plan_credential_request,
 };
 #[cfg(test)]
+pub(crate) use recovery::prepare_recovery as plan_recovery;
+#[cfg(test)]
 pub(crate) use recovery::{
     REPLAYED_MEMORY_RESULT, a_write_can_be_verified, allows_silent, append_replay, is_memory_call,
     is_plan_call, recorded_model_name,
 };
 pub(crate) use recovery::{
-    RecordedToolNames, RecoveryInput, prepare_recovery as plan_recovery,
-    prepare_resume as plan_resume,
+    RecordedToolNames, RecoveryInput, prepare_recovery_snapshot, prepare_resume as plan_resume,
 };
 pub use runtime::Finished;
 pub(crate) use runtime::{
