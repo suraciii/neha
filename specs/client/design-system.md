@@ -41,7 +41,7 @@ The client draws one palette of neutral roles in two themes. The light theme's g
 
 The exact role values live in [styles.css](../../ui/src/app/styles.css).
 
-The chrome carries no hue: every surface, line, and text role is a neutral grey in both themes. Only a Bot's picture and the danger and success marks spend real saturation; the accent and the attention state are the ink itself, so a focus ring, a selected row, and a waiting mark stay neutral.
+The chrome carries no hue: every surface, line, and text role is a neutral gray in both themes. Only a Bot's picture and the danger and success marks spend real saturation. The Chat header attention pill uses solid ink fill with inverse ink text and no border in both themes, while focus rings and selected rows stay neutral.
 
 The roles the two themes share:
 
@@ -71,13 +71,13 @@ Body text and placeholders keep at least 4.5:1 contrast in both themes, and the 
 
 A QR code uses fixed black modules on a white ground and quiet zone in both themes. These optical colors do not follow theme tokens or invert in Dark.
 
-A Bot's picture is decorative and exact. Its eleven colours are the desktop app's measured palette, so the bright steps can sit below a 3:1 graphic floor on the light ground. The picture is always named beside itself; the name and state keep the text floors.
+A Bot's picture is decorative and exact. Its eleven colors follow the measured palette, with the dark-theme black die softened to stay distinct from solid ink controls. A corner status dot draws a 2px surface cutout ring so light die colors never obscure it, while the die body carries no halo.
 
 A selected row's fill is a text surface, so the picture on that fill is not measured.
 
 #### Typography
 
-Inter carries the interface; Noto Sans SC carries Chinese. Geist Mono is limited to code, commands, URLs, and machine data.
+Inter carries the interface; Noto Sans SC carries Chinese, with letter spacing set to `0` on non-monospace Chinese text. Geist Mono is limited to code, commands, URLs, and machine data.
 
 The product's type family is Chirp, X's proprietary brand sans, bundled in the Android app as light, regular, medium, bold, and heavy. Neha ships Inter, the closest open OFL grotesk, as a deliberate substitute, because Chirp's license does not allow bundling it. Neha keeps its own scale and weights; only the letterforms stand in for the product's.
 
@@ -95,11 +95,44 @@ Spacing uses a 4px scale, and its shared steps are the `--sp-*` tokens in [style
 
 #### Elevation
 
-Elevation uses a border or a shadow, not both. The client has no default card shadow; a popover and the dialog use the two soft neutral shadows.
+Elevation uses a border or a shadow, not both. The client has no default card shadow; a popover and the dialog use the two soft neutral shadows without borders.
+
+Stacking keeps four ordered tiers so no two overlay classes collide:
+
+| Tier | Surfaces |
+| --- | --- |
+| Sticky | Page headers and sticky filter bars |
+| Overlay | Main-area surfaces (Page viewer, Run details) and full-screen Screen |
+| Dialog | Modal dialogs, sheets, and their scrims |
+| Portal | Top-level portaled popovers, menus, and pickers |
 
 #### Shapes
 
-Cards and panels use 12–14px corners, fields use 10px, and controls use 8–10px. A Chat bubble is rounder at 18px, because it is a turn's own surface. Pills are limited to the composer, small controls, avatars, dots, and counts.
+Cards and panels use 12–14px corners, fields use 10px, and controls use 8–10px. A Chat bubble is rounder at 18px (24px on a phone), and phone sheets use 20px top corners. Pills are limited to the composer, small controls, avatars, dots, and counts.
+
+#### Control scale
+
+Controls MUST use one height scale across every surface (4px-grid steps plus 34px for Tab pills) rather than per-page overrides:
+
+| Step | Desktop controls | Phone (`<=900px`) |
+| --- | --- | --- |
+| 24px | Badge and State pill (owner labels, tags, counts, and standalone statuses) | 24px |
+| 28px | Chat header bar pills (state, Subagent, Stop, and Attention) | 40px |
+| 32px | Compact buttons, standard square icon buttons, Filter chips, filter-bar selects, and Segmented tracks | 40px (44px for phone Back and Close circles) |
+| 34px | Tab pills | 40px |
+| 40px | Standard buttons, single-line form fields and selects, and search-adjacent icon buttons | 40px |
+| 44px | Full-width authentication submits | 44px navigation and attachment circles (50px phone sign-in submit) |
+| 52px / 56px | Chat and Thread header (52px); management, details, and dialog header (56px) | 56px; phone Chat header uses floating controls with no bar |
+
+- Text buttons use four variants: primary (ink), quiet (bordered), danger, and ghost (borderless row action with a 40px minimum hit width). Links styled as buttons MUST NOT show an underline.
+- Icon buttons use two desktop sizes: 32px squares (8px corner) for every 56px page Back, dialog Close, row edit, and help control, and 40px for search-adjacent actions such as catalog Refresh. On a phone, non-navigation icon actions keep 40px targets while Back, Close, and attachment circles use 44px (with the documented 40px exceptions at 560px and narrower).
+- Multi-line textareas grow from an 88px minimum height and MUST NOT inherit the 40px single-line field height. Native `<select>` controls MUST inherit the interface font.
+
+#### Dialogs and popovers
+
+- Modal dialogs use three widths: compact (440px), medium (520px for forms such as New Bot, New Group, Task, and Share), and wide (1000x720, Settings only); Search keeps its dedicated search dialog shell. Compact and medium dialogs size to their content height within the viewport and MUST NOT stretch to Settings height.
+- Every dialog footer and inline confirmation MUST place Cancel on the left and the primary or destructive action on the right.
+- Every popover renders in a top-level portal above overlays and dialogs with popover shadow and no border. It MUST flip vertically when space below is tight, clamp inside the viewport with a 12px margin, follow scroll and resize, and close on Escape.
 
 #### Motion
 
@@ -107,11 +140,11 @@ Motion explains a change; it never decorates. Hover and press feedback takes 140
 
 ### Layout
 
-One roster and one main area frame every signed-in surface. The Bot details panel is a surface of the main area, so the roster stays beside it.
+One roster and one main area frame every signed-in surface. Bot details, Page viewer, and Run details open inside the main area on wide viewports so the roster stays visible beside them.
 
 The Settings dialog covers the client, because it is the one surface a User MUST answer or close. It is a full-screen sheet on a narrow viewport.
 
-At 1280 CSS pixels and wider, the Chat adds the Computer panel beside the conversation. A Computer with a screen gets a preview frame and caption. A Computer without one gets a compact status row above its details.
+At 1280 CSS pixels and wider, the Chat adds the Computer panel beside the conversation. A Computer with a screen gets a clickable 16:10 preview frame that opens the Screen and collapses while the Screen is open. A Computer without a screen gets a compact status row above its details.
 
 The panel keeps the shell's surface, border, and type, and it scrolls on its own; below the breakpoint it is absent and the conversation keeps the main area.
 
@@ -127,31 +160,36 @@ On a viewport 900 CSS pixels or narrower, the composition is the reference's iOS
 
 A phone's header controls sit at the 40px touch floor; the wider phone band keeps 44px.
 
-Sheets rise with rounded top corners, and every surface keeps its content out of the device's safe areas. The phone composition keeps the same DOM and behavior as the wide one, so each control stays reachable at every width.
+Sheets rise with rounded top corners, every surface keeps its content out of the device's safe areas, and each control stays reachable at every width. Narrow surfaces inside wide viewports, such as a Thread sidebar or modal dialog body, adapt inline cards and forms with CSS container queries rather than viewport width alone.
+
+Standalone entry pages (sign-in, first-Account Host setup, Host entry and password reset, Desktop launcher, and terminal approval) share one single-line top bar. The bar places the Brand mark on the left and a non-wrapping language switch on the right, and entry forms stay within a 440px centered column.
+
+First-run Provider setup remains inside the signed-in shell's 720px reading column with a top-row language switch and no Brand mark.
 
 ### Components
 
 | Component | Anatomy | States | Source |
 | --- | --- | --- | --- |
-| Auth card | Card, title row with the locale switch beside the title, fields, error | Join, sign in, working, error | [AuthView.tsx](../../ui/src/pages/auth/ui/AuthView.tsx) |
-| Setup | One Provider step with a help control; no Bot panel and no progress | Working, error, Member read-only | [SetupPage.tsx](../../ui/src/pages/setup/ui/SetupPage.tsx), [HelpPopover.tsx](../../ui/src/shared/ui/HelpPopover/HelpPopover.tsx) |
+| Auth card | Standalone single-line bar with Brand and language switch; centered card (440px max), fields, error | Join, sign in, working, error | [AuthView.tsx](../../ui/src/pages/auth/ui/AuthView.tsx) |
+| Setup | In-shell Provider step (720px reading column) with a top-row language switch and portaled help control; no Brand mark, Bot panel, or progress | Working, error, Member read-only | [SetupPage.tsx](../../ui/src/pages/setup/ui/SetupPage.tsx), [HelpPopover.tsx](../../ui/src/shared/ui/HelpPopover/HelpPopover.tsx) |
 | Provider connection | One card with Built-in catalog and Custom endpoint choices; vendor and key, or address, protocol, key, and Model; quiet Advanced and one Connect action; setup keeps its field help in the Setup help control | Chosen way, working, error | [ProviderConnectForm.tsx](../../ui/src/shared/ui/ProviderConnectForm/ProviderConnectForm.tsx), [SetupPage.tsx](../../ui/src/pages/setup/ui/SetupPage.tsx) |
-| Default Model picker | Default Model trigger, search field, Provider groups, and Model rows with the current choice marked | Closed, filtering, empty, selected, unavailable | [ModelSection.tsx](../../ui/src/pages/settings/ui/ModelSection.tsx) |
+| Default Model picker | Default Model trigger, portaled popover with search field, Provider groups, and Model rows with the current choice marked | Closed, filtering, empty, selected, unavailable | [ModelSection.tsx](../../ui/src/pages/settings/ui/ModelSection.tsx) |
+| Bot Model picker | Bot Model trigger, portaled popover with search field, Model rows, and inline Thinking selector; choosing a Model keeps the popover open so Thinking can change in the same step | Closed, filtering, empty, selected | [BotModelPicker.tsx](../../ui/src/pages/chat/ui/BotModelPicker.tsx) |
 | Roster | The Space chip (the desktop app's picker trigger, or the Hosted Space's quiet menu), the New menu behind the plus, Search entry, Chat rows followed by a quiet Groups heading and Group rows, Boards and All Tasks entries, Plugins row, account menu | Empty, selected, waiting, working, unread; Hosted menu closed, open, joining | [Roster.tsx](../../ui/src/app/shell/Roster.tsx), [HostedSpaceChip.tsx](../../ui/src/app/shell/HostedSpaceChip.tsx) |
-| Roster row | Bot picture, name, the time or the quiet **…** control that hover or keyboard focus reveals in its place, and one line: the Chat's state or the latest Message's preview; a long press opens the row's menu; a row that is no longer available offers neither the … nor a menu | Idle, selected, waiting, working, unread, no longer available | [Roster.tsx](../../ui/src/app/shell/Roster.tsx) |
+| Roster row | Bot picture, name, time, and the quiet **…** control (revealed on hover or keyboard focus in place of the time on desktop, kept visible on a phone), plus one line for Chat state or latest Message preview; long press opens the row's menu; an unavailable row offers neither **…** nor a menu | Idle, selected, waiting, working, unread, no longer available | [Roster.tsx](../../ui/src/app/shell/Roster.tsx) |
 | Bot row menu | Details, Mute or Unmute, Set as Primary Bot, a hairline, then Delete in the danger ink | Closed, open | [Roster.tsx](../../ui/src/app/shell/Roster.tsx) |
 | Plugins view | One full-width 56px head whose inner column takes the wide measure and names the surface on screen (Plugins, the Plugin, Manual add, or the install step); quiet Discover/Added tab pills and quiet Manual add on the list; Discover is a two-column directory of light bordered cards with a shared 40px icon slot and a two-line description; Added is a hairline list whose rows share that slot; a Member sees one quiet read-only note at the top | Discover, added, manual add, update available, sign-in required, connection failed, Member read-only, Admin managing | [LibraryPage.tsx](../../ui/src/pages/library/ui/LibraryPage.tsx), [PluginBrowseView.tsx](../../ui/src/pages/library/ui/PluginBrowseView.tsx), [PackageDetailView.tsx](../../ui/src/pages/library/ui/PackageDetailView.tsx), [AddedView.tsx](../../ui/src/pages/library/ui/AddedView.tsx) |
 | Search entry | Magnifier, placeholder, field-shaped pill | Closed, open | [Roster.tsx](../../ui/src/app/shell/Roster.tsx) |
 | Account menu | Name, role, Settings, Sign out | Closed, open | [Roster.tsx](../../ui/src/app/shell/Roster.tsx) |
 | Bot details panel | Compact head with Back, Bot picture and name; five shared quiet tab pills and a sixth for Automations when supported; two-column label-value rows with hairlines | Activity, Computer, Info, Rules & memory, Library, Automations; working, failed, loading | [BotPanel.tsx](../../ui/src/pages/chat/ui/BotPanel.tsx) |
-| Details row | Fixed or max-content label column with an optional explanation, then an end-aligned value or control column | Read-only, editable, destructive | [BotPanel.tsx](../../ui/src/pages/chat/ui/BotPanel.tsx) |
+| Details row | Fixed or max-content label column with an optional explanation, then an end-aligned value or control column (including checkbox rows) | Read-only, editable, destructive | [BotPanel.tsx](../../ui/src/pages/chat/ui/BotPanel.tsx), [CheckRow.tsx](../../ui/src/shared/ui/CheckRow/CheckRow.tsx) |
 | Badge | One pill label at the 24px step: an owner, a count, or a tag | Default, warning | [styles.css](../../ui/src/app/styles.css) |
 | State pill | A 24px pill with a dot: connected spends `--success`, attention its soft fill with its own edge, failed `--danger`, and idle the quiet ink | Done, attention, failed, idle | [styles.css](../../ui/src/app/styles.css) |
 | Filter chip | A pill toggle at the 32px step (40px on a phone): resting surface, hairline edge, label | Resting, hover, chosen (`--accent-soft` fill, `--line-strong` edge, ink, medium), pressed | [styles.css](../../ui/src/app/styles.css) |
 | Tab pill | A page's own view switch: an 8px-corner transparent pill at the 34px step (40px on a phone), `--ink-3` at rest | Resting, hover, chosen (`--accent-soft` fill, ink); a count inside flips to `--raised` when chosen | [styles.css](../../ui/src/app/styles.css) |
 | Settings dialog | Small semibold title, quiet flat section list with icons under Personal and then Space, chosen section, Close | List, section, working, error; full-screen sheet | [SettingsDialog.tsx](../../ui/src/pages/settings/ui/SettingsDialog.tsx) |
 | Inline confirmation | Consequence text with Cancel on the left and Confirm on the right; danger ink for destructive actions, neutral ink for Move, Reset, Resume, Restore, and Hosted Computer Stop | Idle, armed, working, refused; arming focuses Cancel, Escape cancels and returns focus to the trigger or its persistent fallback, and controls keep a 40px minimum target | [InlineConfirm.tsx](../../ui/src/shared/ui/InlineConfirm/InlineConfirm.tsx) |
-| Action menu | A quiet ellipsis trigger and a portalled menu of row actions; Delete stays last in danger ink | Closed, open, disabled; arrow keys, Home, End, and Escape work, and close returns focus to the trigger | [ActionMenu.tsx](../../ui/src/shared/ui/ActionMenu/ActionMenu.tsx) |
+| Action menu | A quiet ellipsis trigger and a portaled menu of row actions; Delete stays last in danger ink | Closed, open, disabled; arrow keys, Home, End, and Escape work, and close returns focus to the trigger | [ActionMenu.tsx](../../ui/src/shared/ui/ActionMenu/ActionMenu.tsx) |
 | CommandSnippet | Selectable command, Copy control, copy result | Ready, copied, copy failed; 40px minimum target | [CommandSnippet.tsx](../../ui/src/pages/settings/ui/CommandSnippet.tsx) |
 | Settings row action | Visible action label inside a hairline row | Ready, working, disabled; 40px minimum target | [ModelSection.tsx](../../ui/src/pages/settings/ui/ModelSection.tsx), [ComputersSection.tsx](../../ui/src/pages/settings/ui/settings/ComputersSection.tsx) |
 | Desktop update footer | Quiet page foot with the installed version, one status line, and the available actions | Idle, checking, downloading, ready, dismissed, failed, unsupported | [SpacesMenu.tsx](../../ui/src/pages/spaces/ui/SpacesMenu.tsx), [DesktopLauncher.tsx](../../ui/src/pages/desktop-launcher/ui/DesktopLauncher.tsx) |
@@ -160,13 +198,13 @@ Sheets rise with rounded top corners, and every surface keeps its content out of
 | Native update dialog | One app-owned dialog for download progress, install permission, and failure recovery | Downloading, permission required, failed, ready to install | [MainActivity.java](../../apps/android/android/app/src/main/java/ai/neha/android/MainActivity.java) |
 | Account section | Identity line, Passkeys, Authenticator, Sessions, terminal sign-in, and password forms | Ready, loading, empty, failed; full-screen sheet | [AccountSection.tsx](../../ui/src/pages/settings/ui/settings/AccountSection.tsx) |
 | Passkeys | Quiet heading, optional-name Add form, hairline rows with name or generic label, addition time, current-session badge, active-session count, inline rename and removal | Loading, empty, failed, working, renaming | [AccountPasskeys.tsx](../../ui/src/pages/settings/ui/AccountPasskeys.tsx) |
-| Terminal sign-in approval | One centred column without a card: wordmark, state heading naming the terminal that asks, one line of guidance, the code as the largest text, one consequence line, ink Allow with quiet Decline; success shows a check and one line | Entry, ready, approving, declining, approved, declined, invalid, unavailable, unknown; signed-out with one reason line over the sign-in form | [TerminalApprovalPage.tsx](../../ui/src/pages/device/ui/TerminalApprovalPage.tsx) |
+| Terminal sign-in approval | Standalone single-line bar; one centered 440px column without a card: state heading naming the terminal that asks, one line of guidance, the code as the largest text, one consequence line, quiet Decline on the left and ink Allow on the right; success shows a check and one line | Entry, ready, approving, declining, approved, declined, invalid, unavailable, unknown; signed-out with one reason line over the sign-in form | [TerminalApprovalPage.tsx](../../ui/src/pages/device/ui/TerminalApprovalPage.tsx) |
 | Terminal sign-in (Settings) | Quiet heading, CommandSnippet, quiet action opening `/device` | Ready | [TerminalLoginSection.tsx](../../ui/src/pages/settings/ui/settings/TerminalLoginSection.tsx) |
 | Authenticator setup | QR code, selectable secret, Copy control, one-time note, six-digit confirmation | Ready, working, failed | [AccountAuthenticator.tsx](../../ui/src/pages/settings/ui/AccountAuthenticator.tsx) |
 | Preferences section | Language, Appearance, Sending, and Run details in one section; each choice keeps the standard row and control pattern | Ready, working, error | [PreferencesSection.tsx](../../ui/src/pages/settings/ui/settings/PreferencesSection.tsx) |
 | Appearance section | Each theme occupies one row with an icon, its name, and a radio button at the far edge. Only System carries a one-line explanation | System, Light, Dark | [SettingsDialog.tsx](../../ui/src/pages/settings/ui/SettingsDialog.tsx) |
-| Chat header | One quiet line: Bot picture and name, state marks, Stop, the screen toggle as an icon control | Working, waiting, failed, screen open | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |
-| Attention pill | Button, waiting label, compact icon | Waiting | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |
+| Chat header | One quiet 52px line: Bot picture and name, 28px bar pills (state, Subagent, Stop, Attention), and a 32px icon screen toggle | Working, waiting, failed, screen open | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |
+| Attention pill | Solid ink button with inverse ink text and no border, waiting label, compact icon; stays solid ink when collapsed to a phone circle | Waiting | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |
 | Chat empty | Bot picture, heading, prompt chips | No Messages | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |
 | Bot picture | Neha's own d20: a front-facing d20 icon with a central triangular face and a faceted surround, an engraved cream numeral, and one of eleven die colours. The create dialog and the Info tab roll a result from 1 through 20 and offer Roll again; a persisted result wins, and a new create with no picture gets one from the Space. Only a historical picture without a result derives one from the name. Identity surfaces are still; the create preview moves. A corner dot marks a wait, an unread answer, or a block | Idle, working, waiting, blocked, thinking, done, unread | [BotAvatar.tsx](../../ui/src/shared/ui/BotAvatar/BotAvatar.tsx) |
 | Group row | Group name, member pictures, latest Message, Viewer state | Idle, selected, working, waiting for you, waiting for another, unread | [Groups.tsx](../../ui/src/app/shell/Groups.tsx) |
@@ -180,7 +218,7 @@ Sheets rise with rounded top corners, and every surface keeps its content out of
 | Computer panel | Compact head, screen frame, centred caption, quiet section labels, hairline rows, current work | Loading, idle, working, waiting, failed | [ComputerPanel.tsx](../../ui/src/pages/chat/ui/ComputerPanel.tsx) |
 | Search | Query field, Bot or Group narrowing, File and time narrowings, quiet kind headings, hairline result rows | Loading, empty, no match, failed; full-screen sheet on a narrow viewport | [SearchDialog.tsx](../../ui/src/pages/search/ui/SearchDialog.tsx) |
 | Boards | One 960px list measure for empty, loading, Board, and All Tasks states; a Board list beside its detail on wide screens and a labelled selector on a phone | Loading, empty, populated, attaching, deleting, failed | [BoardsPage.tsx](../../ui/src/pages/boards/ui/BoardsPage.tsx) |
-| Spaces home | Open and Invite actions with Members, Invitations, Rename, and Delete in an ellipsis menu; a non-Owner keeps Leave apart, and a disabled Space keeps its disabled state; one **Join a Space** card reads a Space or Account invitation link, and **Make a Space** shows its form only while the quota has room | Active, disabled, Owner, Admin, Member, busy; quota room, quota full, no quota; join ready, refused | [SpacesHome.tsx](../../ui/src/pages/hosting/ui/SpacesHome.tsx) |
+| Spaces home | Open with Rename and Delete in an ellipsis menu; a non-Owner keeps Leave apart, and a disabled Space keeps its disabled state; one **Join a Space** card reads a Space or Account invitation link, and **Make a Space** shows its form only while the quota has room | Active, disabled, Owner, Admin, Member, busy; quota room, quota full, no quota; join ready, refused | [SpacesHome.tsx](../../ui/src/pages/hosting/ui/SpacesHome.tsx) |
 | Admin | Shared tab pills over metadata-only tables; Disable, Resume, and Restore use inline confirmation | Invitations, Accounts, Spaces, busy, refused | [AdminView.tsx](../../ui/src/pages/hosting/ui/AdminView.tsx) |
 | Approval | Card shell, Bot picture, 14px semibold heading, tool, summary, directory, cautions, reason, scope, ink Allow once, quiet Always allow where a lasting Approval rule applies, danger-outlined Deny, place | Waiting, approved, denied, expired | [ApprovalCard.tsx](../../ui/src/pages/chat/ui/ApprovalCard.tsx) |
 | Group Approval | The standard Approval Card; Post and Manage readers receive Allow once and Deny, while Read-only readers see details without answer controls | Waiting for you, waiting for another, approved, denied, expired | [ApprovalCard.tsx](../../ui/src/pages/chat/ui/ApprovalCard.tsx) |
@@ -225,9 +263,9 @@ The client draws a small set of control shapes and no further variant:
 | State pill | The Badge shape with one dot: connected spends `--success`, attention its soft fill and `--attention-line` edge, failed `--danger` over `--danger-soft`, and idle the quiet ink | A status that stands alone |
 | Filter chip | A pill at the 32px step, raised at rest, `--line-strong` on hover, and `--accent-soft` with ink and medium weight when chosen; a phone keeps 40px and a 14px inline padding | A narrowing that can be on or off |
 | Tab pill | An 8px-corner pill at the 34px step, transparent with `--ink-3` at rest, `--accent-soft` with ink when chosen, and 40px on a phone | A page's own navigation between views |
-| Segmented control | A sunken track with a raised chosen item, one line of 13px medium labels | A compact switch between the views of one stream |
+| Segmented control | A 32px sunken track (40px on a phone) with a raised chosen item and one line of 13px medium labels; phone items share equal width across the track | A compact switch between the views of one stream |
 
-A chip that makes a choice carries `aria-pressed`; a tab that switches a view carries `aria-selected` where its role asks for it.
+Surfaces MUST NOT define private badge, tag, or status-pill heights outside these five primitives. A chip that makes a choice carries `aria-pressed`; a tab that switches a view carries `aria-selected` where its role asks for it.
 
 #### Default Model picker
 
@@ -280,7 +318,7 @@ names the Space on screen. In the desktop app it opens **Spaces**; in a
 browser, an installed window, or the Android app it opens a quiet menu of its
 own.
 
-The Neha mark belongs to the sign-in view.
+The Neha mark belongs to standalone entry pages.
 
 | Part | What it shows |
 | --- | --- |
@@ -297,7 +335,7 @@ Space's name over its host and the User's role, a hairline, then **Your
 Spaces**, **Join a Space**, and **Space settings**.
 
 **Join a Space** folds one 40px field (44px on a phone) out under itself, with
-**Continue** before **Cancel**; its error is a quiet danger line under the
+**Cancel** before **Continue**; its error is a quiet danger line under the
 field. The menu holds Escape: the first press leaves the field, the second
 closes the menu and gives the chip its focus back. No row is a heavy form.
 
@@ -314,11 +352,11 @@ The reference's conversation values the client applies:
 | Bubble | 18px corner; 10px 14px padding; at most 79% of the reading column, 84% from 561 to 900px, and 86% at 560px and narrower; no tail and no per-Message border |
 | Reading column | 720px at most, centred with growing side gutters. On a wide viewport the header, stream, and composer share its edges |
 | Turn spacing | 4px between consecutive turns by one author, about 16px where the author changes; a day or time label opens its span above them |
-| Turn actions | One quiet bar floating over the empty end of a Group turn's author line, the start for a User and the end for a Bot: Reply, and Create task and Promote task on an unclaimed root; it turns opacity only, so a pointer never moves a Message; a phone keeps it static under the author line with 40px targets |
-| Chat header | One quiet line: 26px Bot picture, name at the body step, then the state marks, Stop, and a 32px icon-only screen toggle at the right; no rule separates it from the stream |
+| Turn actions | One quiet bar floating over the empty end of a Group turn's author line without covering short bubbles: Reply, and Create task and Promote task on an unclaimed root; it turns opacity only, so a pointer never moves a Message; a phone places it cleanly below the Message bubble with 40px targets |
+| Chat header | One quiet 52px line: 26px Bot picture, name at the body step, 28px bar pills (state, Subagent, Stop, and solid-ink Attention), and a 32px icon-only screen toggle at the right; no rule separates it from the stream |
 | Time group | Centred, 13px, in the quiet time role (`--ink-time`, `#767676` light / `#9a9a9a` dark); a five-minute lull or the day's first span opens one, and the day's label carries that span's time |
 | Composer | Full-round pill, 50px tall, 1px `--control-line`; 36px ink send circle; at a 560px viewport and narrower the `+` sits inside the same 48px pill, with a 40px hit area around a 38px visible send circle and 16px text, and its placeholder asks the Bot (`Ask {name}`); a Group puts its `@` mention control inside the pill too |
-| In-chat card | Raised surface, 1px `--line`, 14px corner; 14px semibold titles on the Approval and Credential cards, 14px medium on the activity title. A Question Card takes the Bot bubble's measure (86% at a 560px viewport and narrower, 84% from 561 to 900px, 79% wide); Approval and Credential cards take the reading column |
+| In-chat card | Raised surface, 1px `--line`, 14px corner; 14px semibold titles on the Approval and Credential cards, 14px medium on the activity title. A Question Card takes the Bot bubble's measure, omits its heading when Question text is empty, and pads multi-line option buttons at least 8px 12px; Approval and Credential cards take the reading column |
 | Task card | The in-chat card shell at the reading column's width; its label column starts at 64px and grows to the label's text |
 | File card | 10px corner; preview, name, size, and download stay inside the Message bubble, with no answers |
 
@@ -326,11 +364,12 @@ The reference's conversation values the client applies:
 
 A Bot Message MAY render the supported GFM subset. A User Message and a Question Card keep literal text.
 
-Headings map from the Message's depth to `h2`–`h6` and take the title, large, body, and small steps; body text keeps 14px at 1.5. Lists, quotes, links, and rules use the existing ink and line roles.
+Headings map from the Message's depth to `h2`–`h6` using title (17px), large (16px), body (14px), and functional (13px) steps; Chinese Markdown headings reset letter spacing to `0`. Body text keeps 14px at 1.5 line height, and lists, quotes, links, and rules use the existing ink and line roles.
 
-Code and tables stay inside the bubble measure above and scroll locally. Code is 13px mono on `--raised` with a 1px `--line`, a 10px corner, a language label, and a 40px Copy control. A table is 13px with `--line` hairlines and a 10px corner.
-
-Raw HTML and an image's alt text stay text. Links inherit the ink and carry the `--line-strong` underline. The first version adds no syntax colors.
+- Task list checkboxes align horizontally beside their item text on one row, with nested lists indented under the text column. Multi-paragraph list items preserve spacing between paragraphs and drop trailing margin on the last paragraph.
+- Code stays inside the bubble width and scrolls locally at 13px mono on `--raised` with a 1px `--line`, a 10px corner, a language label, and a 40px Copy control. Code focus rings draw inset inside the clipped frame, and Copy shows visible feedback on both success and failure.
+- Tables scroll locally at 13px with `--line` hairlines and a 10px corner. GFM column alignments (`left`, `center`, `right`) MUST take precedence over default alignment; header cells stay single-line while data cells wrap prose inside bounded widths.
+- Raw HTML and image alt text render as literal text, links inherit the ink with a `--line-strong` underline, and Markdown adds no syntax colors.
 
 The reference's panel, dialog, and card values the client applies:
 
@@ -338,26 +377,26 @@ The reference's panel, dialog, and card values the client applies:
 | --- | --- |
 | Computer panel | 320px beside the Chat; white surface; 1px `--line` column border; 10px inner rhythm |
 | Panel head | One 32px line: 13px medium tertiary title and a 13px medium Bot name beside its picture |
-| Screen frame | A 16:10 box for a Computer with a screen. The compact status row uses the same sunken ground |
+| Screen frame | A clickable 16:10 box for a Computer with a screen that opens the Screen and collapses while the Screen is open. The compact status row uses the same sunken ground |
 | Screen card | The inline card on the reading column: the picture fills a frame of at most 60vh or 520px, and a 36px foot holds the gesture hint, Fit, zoom out, zoom in, and Full screen |
 | Screen room | One full-viewport surface over the Chat: a safe-area head with a 44px Back circle, then the picture between the head and a safe-area foot with 44px Fit and zoom controls |
 | Screen caption | Centred under the frame, 13px `--ink-4` |
 | Panel section label | 13px medium `--ink-4` |
 | Panel row | 8px vertical padding; hairline rules; 13px label in `--ink-4` and 13px value in `--ink-2` |
-| Details head | 56px line: 32px Back, 42px picture, 16px semibold name, 13px sub line |
+| Details head | 56px line: 32px Back, 42px picture, single-line truncating 16px semibold name, 13px sub line, and non-shrinking right actions |
 | Plugins head | 56px full-width line with a hairline rule; the inner column takes the 960px list measure or the 720px reading measure; Back is a 32px square at rest and a 44px circle on a phone |
 | Details tabs | Quiet pills: 8px corner, 6px 12px padding, 14px medium; the chosen pill is `--accent-soft` |
 | Details section title | 16px semibold |
 | Details row | 12px vertical padding; hairline rules; 14px medium label and 14px value, with an optional 13px `--ink-4` note |
-| Dialog | White sheet, 14px corner, the soft shadow alone; a 56px head with a 16px semibold title |
-| Page viewer dialogs | The standard dialog at 480px (Share) or 420px (Delete), auto height; one head, a body of hairline rows, and a foot with Cancel before the action |
+| Dialog | White sheet, 14px corner, the soft shadow alone; a 56px head with a 16px semibold title and 32px Close; 440px compact, 520px medium (auto height), or 1000x720 wide (Settings only); Cancel left, primary right |
+| Page viewer dialogs | The standard dialog at medium (520px) for Share or compact (440px) for Delete, auto height; one head, a body of hairline rows, and a foot with Cancel before the action |
 | Group members sheet | One quiet Threads action above hairline member rows; a role label is the standard Badge at the 24px step |
 | Settings list | Personal groups Preferences, Notifications, Vault, Personal Computers, and Account above Space, which groups General, Models, Space Computers, Members, and Invitations. Each group is one flat list with no nested subgroup. The wide sheet places its list in a 224px column and marks the selected row with `--accent-soft` |
 | Settings section title | 16px semibold |
 | Settings pane | Form content stays within the 720px reading measure; Account blocks separate with hairlines |
 | Search row | A hairline rule between rows; 10px 8px padding; 14px medium title, 13px secondary snippet, 13px `--ink-4` meta |
 | Search select | 32px tall on desktop, aligned with the FilterChip; a phone keeps 16px text and a 40px target |
-| New Bot dialog | Wide viewport: a centred raised dialog at most 480px wide, 14px corner, the soft shadow alone, while the roster stays in place. Phone: the same dialog rises from the bottom with 20px top corners, the floating title pill and close circle; its fields scroll and the actions stay pinned. Both hold the large front d20 preview, Roll again, the name field, the shared eleven die colours, the Computer choice, Cancel, and the ink primary action |
+| New Bot dialog | Wide viewport: a centered raised medium dialog (520px), 14px corner, the soft shadow alone, while the roster stays in place. Phone: the same dialog rises from the bottom with 20px top corners, the floating title pill and close circle; its fields scroll and the actions stay pinned. Both hold the large front d20 preview, Roll again, the name field, the shared eleven die colors, the Computer choice, Cancel, and the ink primary action |
 | Account menu | Raised popover, 8px corner, the soft shadow alone, 13px rows |
 | App Card | Raised, 1px `--line`, 14px corner |
 
@@ -366,7 +405,7 @@ The reference's roster values the client applies:
 | Part | Value |
 | --- | --- |
 | Roster row | 48px tall, 6px 10px padding, 10px corner, 10px between the picture and the text; a soft filled pill when selected; no rules between rows; 44px minimum touch height at 900px and narrower (45–47px measured) |
-| Roster picture | Neha's d20, with its cream numeral: 32px in a row, 26px in a Chat header, 42px in the Bot details panel |
+| Roster picture | Neha's d20 with its cream numeral (32px in a row, 26px in a Chat header, 42px in Bot details); a Group row uses a fixed 32px composite tile (2x2 mosaic or 2px cutout-separated pair) aligned to the same axis |
 | Roster type | A 14px medium name over one 13px line: the state at medium, or the preview in tertiary grey; the time in quaternary grey |
 | Search entry | A field-shaped pill, 34px tall (44px at 900px and narrower), 8px corner, `--sunken` fill, magnifier and placeholder in quaternary grey |
 | Roster top | One row with the account avatar at the left and the plus that opens the New menu at the right; the menu is the account menu's popover, aligned to the plus. The Space chip sits between them: the desktop app's picker trigger, or the Hosted Space's quiet menu. Search follows directly below |
@@ -376,13 +415,13 @@ The reference's phone composition values the client applies at 900px and narrowe
 
 | Part | Value |
 | --- | --- |
-| Phone Chat header | No bar: transparent ground and no rule; a white Back circle and a white name pill at the same step, whose button covers the whole pill as one target. A 560px viewport and narrower takes 40px and a 28px picture; the 561–900px band takes 44px and a 32px picture. The name keeps the 16px medium step and truncates inside the pill |
-| Phone header controls | The waiting pill, the working mark, Stop, and a Bot's screen toggle when its Computer declares one as 40px white pills with a hairline edge; a 560px viewport and narrower keeps their glyph alone, with the control's accessible name carrying the words |
+| Phone Chat header | No bar: transparent ground and no rule; a white Back circle and a white name pill at the same step, whose button covers the whole pill as one target. A 560px viewport and narrower takes 40px, a 28px picture, and a 112px minimum name-pill width; the 561–900px band takes 44px and a 32px picture. The name keeps the 16px medium step and truncates inside the pill |
+| Phone header controls | Working, Stop, and a Bot's screen toggle as 40px white pills with a hairline edge; the Attention control keeps solid ink fill and inverse icon; at 560px and narrower Subagent collapses to a 40px icon-with-count control, and header controls show glyphs alone with accessible names |
 | Phone composer | At a 560px viewport and narrower, one 48px white pill (50px with its edge) carries the 1px `--control-line` border. A 40px `+` hit area and a 40px hit area around a 38px ink send circle sit inside it, with no second field edge. The 561–900px band keeps the 44px `+` circle beside the 44px pill field and the 40px ink send circle. Both use 16px text; the placeholder asks the Bot (`Ask {name}`) |
 | Phone bubble | 24px corner; 12px 16px padding; 84% of the reading column from 561 to 900px and 86% at a 560px viewport and narrower; 4–5px between same-author turns and about 16–19px where the author changes |
 | Phone inline card | 16px corner on the raised white shell the wide card carries; the Control request Card keeps the Approval Card's shell and its two 40px actions |
 | Phone screen | The Bot's screen as one full-viewport room above the Chat: a 56px head with a 44px Back circle, the Bot's name, its state, and the 40px control action, then the picture between the head and a foot with the gesture hint and 44px Fit, zoom out, and zoom in controls; the safe areas stay clear |
-| Phone roster | White ground without the sidebar fill or a column rule; 44px search pill; 56px rows with 8px 12px padding, a 12px corner, and 12px between picture and text |
+| Phone roster | White ground without the sidebar fill or a column rule; 44px search pill; 56px rows with 8px 12px padding, a 12px corner, 12px between picture and text, and a visible **…** control on every available row |
 | Phone sign-in | Centred mark and one-line tagline on the white ground, with the Bot pictures as hidden decoration on two anchored bands above the mark and below the form, clear of the ink action; one ink pill action at 50px; 48px pill fields |
 | Phone sheet | Rounded 20px top corners over the scrim, a floating 44px title pill, and a 44px close circle; the Bot details pane takes the same sheet and floating header. The Settings title names the full section, including Personal Computers or Space Computers |
 | Safe areas | Every phone surface carries the top and bottom insets; the roster clears the notch and the home indicator, and the composer sits above them |
@@ -393,10 +432,10 @@ These patterns state composition; behavior is in [product.md](product.md).
 
 - First run: a quiet shell and one raised Provider panel; help sits behind its focusable help control, not in always-visible field copy.
 - Empty: a Chat with no Messages groups the Bot's picture and starting prompts above the composer. The roster and no-selection states use text alone.
-- Waiting: the roster row names the wait, the followed Run uses one header attention pill, and the stream shows one waiting Approval Card at a time; each Control request has one raised Card in the stream. The pill names what waits: an Approval, a Control request, or the User's Screen.
+- Waiting: the roster row names the wait, the followed Run uses one header attention pill, and the stream shows one waiting Approval Card at a time; each Control request has one raised Card in the stream. The pill names what waits: an Approval, a Question, a Credential request, a Control request, or the User's Screen.
 - Failure: one inline recovery line; no modal.
 - Narrow Chat: one surface at a time, floating Back and name circles over the ground, and the composer at the foot.
-- Group: a turn's quiet actions float at the empty end of its author line, so sweeping the pointer never moves a Message. The header keeps Mute and Leave or Delete in one overflow beside the view switch; with an open Thread it wraps only the controls that no longer fit, and the Group's name keeps its readable basis.
+- Group: on desktop, a turn's quiet actions float at the empty end of its author line without covering short bubbles; on a phone, they sit cleanly below the Message bubble. The header keeps Mute and Leave or Delete in one overflow beside the view switch, and the Group's name keeps its readable basis.
 - In Search, the query field and Close share the top row. Filters wrap beneath them and stay in place while matches scroll.
 - Management: the Bot details header and tabs stay in place while the selected section scrolls. The Settings dialog holds the keyboard until it closes.
 - Boards: choosing an attached Group only fills the selector; a separate Attach action submits it. Delete uses the standard inline confirmation.
@@ -440,7 +479,6 @@ These patterns state composition; behavior is in [product.md](product.md).
 - Don't show internal implementation copy: no cookie names, storage details, or protocol diagnostics; a File's size is user data.
 - Don't use monospace outside code, commands, URLs, and machine data.
 - Don't combine a border and a shadow on one surface.
-- Don't nest a card inside a card.
 - Settings metadata editors and access explanations use hairline-separated blocks, not raised cards inside the dialog.
 - Don't label the one-action Approval `Allow` in the browser. The browser uses `Allow once`; the canonical answer remains Allow.
 
@@ -455,7 +493,10 @@ These patterns state composition; behavior is in [product.md](product.md).
 | Radius | Chat bubbles 18px, and 24px on a phone; the composer is a full-round pill; raised cards and panels 12–14px, and 16px for phone inline cards; fields and File cards 10px; controls 8–10px; pills for small controls. | `--r-*` in [styles.css](../../ui/src/app/styles.css) |
 | Measure | One 720px reading column for prose, forms, and details; one 960px measure for a list or a master-detail view; a 24px page gutter, 14px on a phone. | `--measure-read`, `--measure-wide`, `--gutter-page` in [styles.css](../../ui/src/app/styles.css) |
 | Elevation | Border or shadow, not both; no default card shadow. | `--line`, `--line-strong`, `--control-line` in [styles.css](../../ui/src/app/styles.css) |
-| Picture | Neha's own d20 engine, not generic dice art: a front-facing d20 icon with a central triangular face and a faceted surround, a cream numeral, and eleven die colours. The create dialog rolls 1 through 20 and persists the result; a new create with no picture gets one from the Space, and only a historical picture without a result derives one from the name. Identity surfaces use the still die; the create preview runs the live layer with body motion and reduced-motion support. A corner dot (5px sm, 6px md, 7px lg) marks a wait, an unread answer, or a block; no ring or halo is drawn around the body. | `--bav-c-*`, `--die-ink`, `--die-number` in [styles.css](../../ui/src/app/styles.css); [BotAvatar/diceArt.ts](../../ui/src/shared/ui/BotAvatar/diceArt.ts); [BotAvatar/DiceAvatar.tsx](../../ui/src/shared/ui/BotAvatar/DiceAvatar.tsx) |
+| Control heights | Fixed 4px-grid steps (24, 28, 32, 40, 44, 52, 56px) plus 34px for Tab pills; standard buttons and fields share 40px. | `--h-*` in [styles.css](../../ui/src/app/styles.css) |
+| Stacking | Four ordered z-index tiers: sticky < overlay < modal dialog < portal popover. | `--z-*` in [styles.css](../../ui/src/app/styles.css) |
+| Container adaptation | Narrow containers inside wide viewports adapt inline cards and forms via CSS container queries. | `@container` rules in client stylesheets |
+| Picture | Neha's own d20 engine, not generic dice art: a front-facing d20 icon with a central triangular face and a faceted surround, a cream numeral, and eleven die colors (dark-theme black die softened). The create dialog rolls 1 through 20 and persists the result; a new create with no picture gets one from the Space, and only a historical picture without a result derives one from the name. Identity surfaces use the still die; the create preview runs the live layer with body motion and reduced-motion support. A corner dot (5px sm, 6px md, 7px lg) with a 2px surface cutout ring marks a wait, an unread answer, or a block; no ring or halo is drawn around the body. | `--bav-c-*`, `--die-ink`, `--die-number` in [styles.css](../../ui/src/app/styles.css); [BotAvatar/diceArt.ts](../../ui/src/shared/ui/BotAvatar/diceArt.ts); [BotAvatar/DiceAvatar.tsx](../../ui/src/shared/ui/BotAvatar/DiceAvatar.tsx) |
 | Motion | One easing token; 140ms for hover and press feedback. | `--ease-soft` in [styles.css](../../ui/src/app/styles.css) |
 | Touch | 40px primary and row-action controls; 44px navigation and attachment circles on a phone, including the screen room's Back circle and its Fit and zoom controls, except the Chat header's 40px Back circle and the compact composer's 40px `+` at 560px and narrower; 40px hit areas around the 28px die-colour swatches; 36px compact language switch. | [styles.css](../../ui/src/app/styles.css) |
 | Link | A link inherits the ink and carries its underline in `--line-strong`; the browser's blue and a visited hue never appear. | the `a` rule in [styles.css](../../ui/src/app/styles.css) |
