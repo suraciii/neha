@@ -1036,6 +1036,10 @@ pub struct MessageView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub compacted_summary: Option<String>,
+    /// The Run details this Bot reply carries, when the caller acts for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub run_summary: Option<neha::surface::RunSummary>,
 }
 
 /// The current compaction boundary of one Chat.
@@ -1259,6 +1263,9 @@ pub struct RunView {
     /// The event time of the start, when it started.
     #[serde(skip)]
     pub started_at: Option<Timestamp>,
+    /// The event time of the end, when it ended. Not part of the wire view.
+    #[serde(skip)]
+    pub finished_at: Option<Timestamp>,
     /// Its status.
     pub status: RunStatus,
     /// The Bot's reply Message, when it succeeded.

@@ -4183,3 +4183,999 @@ async fn stopping_a_waiting_subagent_releases_its_first_use_claim() {
         "stopping the Waiting child releases its first-use claim"
     );
 }
+
+mod read_details {
+    use super::*;
+    use crate::state::{
+        ActionView, ChatStatus, ChatView, GroupView, McpServerView, MessageView, RunView, StepView,
+        UserView,
+    };
+    use neha::surface::{
+        CommandCall, RunItemDetail, RunItemTarget, RunList, RunTrace, TraceDirection,
+    };
+
+    struct Details {
+        space: TestSpace,
+        owner: Account,
+        bot: Id,
+        chat: Id,
+        run: RunView,
+    }
+
+    impl Details {
+        async fn open() -> Self {
+            let space = TestSpace::open().await;
+            let owner = account(true);
+            let bot = Id::new();
+            let chat = Id::new();
+            let mut run = run_view(None);
+            run.bot = bot;
+            run.chat = chat;
+            run.acting = owner.id;
+            {
+                let mut state = space.state.write().unwrap();
+                state.users.insert(
+                    owner.id,
+                    UserView {
+                        id: owner.id,
+                        display_name: owner.display_name.clone(),
+                        role: owner.role,
+                        authenticator: false,
+                    },
+                );
+                state.bots.insert(
+                    bot,
+                    BotView {
+                        id: bot,
+                        owner: owner.id,
+                        ..bot_view()
+                    },
+                );
+                state.chats.insert(
+                    chat,
+                    ChatView {
+                        id: chat,
+                        owner: owner.id,
+                        bot,
+                        status: ChatStatus::Idle,
+                        active_run: None,
+                        plan: None,
+                        waiting: None,
+                        background: None,
+                    },
+                );
+                state.runs.insert(run.id, run.clone());
+            }
+            Self {
+                space,
+                owner,
+                bot,
+                chat,
+                run,
+            }
+        }
+
+        fn outsider(&self) -> Account {
+            let outsider = account(false);
+            self.space.state.write().unwrap().users.insert(
+                outsider.id,
+                UserView {
+                    id: outsider.id,
+                    display_name: outsider.display_name.clone(),
+                    role: outsider.role,
+                    authenticator: false,
+                },
+            );
+            outsider
+        }
+
+        async fn call(&self, caller: &Account, command: CommandCall) -> Result<Value, ApiError> {
+            let session = crate::identity::Session {
+                id: Id::new(),
+                kind: "cli".to_owned(),
+                name: String::new(),
+                created_at: 0,
+                last_seen: 0,
+            };
+            super::super::super::execute(
+                &self.space.context(),
+                caller,
+                &session,
+                Id::new(),
+                command,
+            )
+            .await
+            .map(|outcome| outcome.result)
+        }
+
+        fn trace(&self, run: Id) -> RunTrace {
+            RunTrace {
+                run,
+                step_cursor: None,
+                action_cursor: None,
+                direction: None,
+                limit: None,
+                include_internal: false,
+            }
+        }
+
+        fn replace_run(&self, run: &RunView) {
+            self.space
+                .state
+                .write()
+                .unwrap()
+                .runs
+                .insert(run.id, run.clone());
+        }
+    }
+
+    fn action(step: u32, tool: &str, arguments: Value, output: &str) -> ActionView {
+        ActionView {
+            id: Id::new(),
+            step,
+            tool: tool.to_owned(),
+            arguments,
+            server: None,
+            skill: None,
+            script: None,
+            script_sha256: None,
+            finished: true,
+            status: neha::record::ActionStatus::Succeeded,
+            output: output.to_owned(),
+            shell: None,
+            truncated: false,
+            omitted_bytes: 0,
+            error: None,
+            image: None,
+        }
+    }
+
+    fn exited(mut action: ActionView, code: i32) -> ActionView {
+        action.shell = Some(Box::new(neha::record::ShellOutput {
+            exit_code: Some(code),
+            stdout_sha256: crate::blobs::digest(action.output.as_bytes()),
+            stdout: action.output.clone(),
+            stdout_truncated: false,
+            stdout_complete: true,
+        }));
+        action
+    }
+
+    #[tokio::test]
+    async fn acl_hides_other_users_runs_in_lists_and_details() {
+        let details = Details::open().await;
+        let outsider = details.outsider();
+        let run = details.run.id;
+        assert_eq!(
+            refused(
+                details
+                    .call(
+                        &outsider,
+                        CommandCall::RunList(RunList {
+                            chat: Some(details.chat),
+                            ..RunList::default()
+                        }),
+                    )
+                    .await
+            )
+            .code(),
+            ErrorCode::NotFound
+        );
+        assert_eq!(
+            refused(
+                details
+                    .call(&outsider, CommandCall::RunTrace(details.trace(run)))
+                    .await
+            )
+            .code(),
+            ErrorCode::NotFound
+        );
+        assert_eq!(
+            refused(
+                details
+                    .call(
+                        &outsider,
+                        CommandCall::RunItemDetail(RunItemDetail {
+                            run,
+                            target: RunItemTarget::Step { step: 1 },
+                        }),
+                    )
+                    .await
+            )
+            .code(),
+            ErrorCode::NotFound
+        );
+
+        let group = Id::new();
+        details.space.state.write().unwrap().groups.insert(
+            group,
+            GroupView {
+                id: group,
+                owner: outsider.id,
+                name: "Team".to_owned(),
+                created: Timestamp::UNIX_EPOCH,
+                members: Vec::new(),
+                everyone: Some(neha::record::GroupRole::Read),
+                status: ChatStatus::Idle,
+                active_runs: Vec::new(),
+                deleted_bots: Vec::new(),
+                board_id: None,
+                background: None,
+            },
+        );
+        let mut group_run = details.run.clone();
+        group_run.chat = group;
+        details.replace_run(&group_run);
+        let listed = details
+            .call(
+                &outsider,
+                CommandCall::RunList(RunList {
+                    chat: Some(group),
+                    ..RunList::default()
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            listed["runs"],
+            json!([]),
+            "a Group spectator learns no Run identifiers"
+        );
+        assert_eq!(
+            refused(
+                details
+                    .call(
+                        &outsider,
+                        CommandCall::RunList(RunList {
+                            bot: Some(details.bot),
+                            ..RunList::default()
+                        }),
+                    )
+                    .await
+            )
+            .code(),
+            ErrorCode::NotFound
+        );
+        assert_eq!(
+            refused(
+                details
+                    .call(&outsider, CommandCall::RunTrace(details.trace(run)))
+                    .await
+            )
+            .code(),
+            ErrorCode::NotFound
+        );
+        assert_eq!(
+            refused(
+                details
+                    .call(
+                        &outsider,
+                        CommandCall::RunItemDetail(RunItemDetail {
+                            run,
+                            target: RunItemTarget::Action { action: Id::new() },
+                        }),
+                    )
+                    .await
+            )
+            .code(),
+            ErrorCode::NotFound
+        );
+    }
+
+    #[tokio::test]
+    async fn a_large_trace_stays_in_one_frame_and_details_return_the_full_output() {
+        let details = Details::open().await;
+        let mut run = details.run.clone();
+        run.cwd = Some("/tmp/work".to_owned());
+        let output = "x".repeat(32 * 1024);
+        let mut last = None;
+        for step in 1..=60 {
+            let call = action(step, "shell", json!({"command": "true"}), &output);
+            last = Some(call.id);
+            run.actions.push(call);
+            run.steps.push(StepView {
+                index: step,
+                usage: None,
+                tool_calls: 1,
+                skipped: Vec::new(),
+            });
+        }
+        details.replace_run(&run);
+
+        let mut first_page = details.trace(run.id);
+        first_page.limit = Some(30);
+        let first = details
+            .call(&details.owner, CommandCall::RunTrace(first_page))
+            .await
+            .unwrap();
+        assert!(serde_json::to_vec(&first).unwrap().len() < neha::surface::MAX_FRAME_BYTES);
+        assert_eq!(first["steps"].as_array().unwrap().len(), 30);
+        assert_eq!(first["steps"][0]["step"], json!(1));
+        assert_eq!(first["steps"][29]["step"], json!(30));
+        assert_eq!(first["cwd"], json!("/tmp/work"));
+        assert_eq!(first["has_earlier"], json!(false));
+        assert_eq!(first["has_later"], json!(true));
+        assert_eq!(
+            first["steps"][0]["actions"][0]["output"]["inlined"],
+            json!(false)
+        );
+        assert_eq!(
+            first["steps"][0]["actions"][0]["output"]["bytes"],
+            json!(32 * 1024)
+        );
+
+        let mut next = details.trace(run.id);
+        next.step_cursor = Some(31);
+        next.limit = Some(30);
+        let second = details
+            .call(&details.owner, CommandCall::RunTrace(next))
+            .await
+            .unwrap();
+        assert_eq!(second["steps"][0]["step"], json!(31));
+        assert_eq!(second["steps"][29]["step"], json!(60));
+        assert_eq!(second["has_earlier"], json!(true));
+        assert_eq!(second["has_later"], json!(false));
+
+        let detail = details
+            .call(
+                &details.owner,
+                CommandCall::RunItemDetail(RunItemDetail {
+                    run: run.id,
+                    target: RunItemTarget::Action {
+                        action: last.unwrap(),
+                    },
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(detail["action"]["output"], json!(output));
+    }
+
+    #[tokio::test]
+    async fn a_failed_runs_backward_page_starts_at_its_tail() {
+        let details = Details::open().await;
+        let mut run = details.run.clone();
+        for step in 1..=45 {
+            run.actions
+                .push(action(step, "shell", json!({"command": "true"}), "ok"));
+        }
+        details.replace_run(&run);
+        details
+            .space
+            .state
+            .write()
+            .unwrap()
+            .apply(&Event {
+                seq: Seq::from_i64(3).unwrap(),
+                kind: EventKind::RunFinished,
+                version: neha::record::KIND_VERSION,
+                at: Timestamp::from_microseconds(2_500_000).unwrap(),
+                author: Author::Bot(details.bot),
+                acting: Some(details.owner.id),
+                command: Some(Id::new()),
+                data: json!({
+                    "run": run.id,
+                    "status": "failed",
+                    "reply": null,
+                    "usage": null,
+                    "error": "boom",
+                }),
+            })
+            .unwrap();
+        let mut request = details.trace(run.id);
+        request.direction = Some(TraceDirection::Backward);
+        request.limit = Some(20);
+        let page = details
+            .call(&details.owner, CommandCall::RunTrace(request))
+            .await
+            .unwrap();
+        assert_eq!(page["steps"][0]["step"], json!(26));
+        assert_eq!(page["steps"][19]["step"], json!(45));
+        assert_eq!(page["has_earlier"], json!(true));
+        assert_eq!(page["has_later"], json!(false));
+        assert_eq!(page["run"]["finished_at"].is_string(), json!(true));
+    }
+
+    #[tokio::test]
+    async fn summaries_are_deterministic_single_lines() {
+        let details = Details::open().await;
+        let mut run = details.run.clone();
+        run.actions.push(exited(
+            action(
+                1,
+                "shell",
+                json!({"command": "  printf first\nsecond"}),
+                "failed",
+            ),
+            7,
+        ));
+        run.actions.push(action(
+            1,
+            "write_file",
+            json!({"path": "notes.txt", "content": "hé"}),
+            "",
+        ));
+        let server = Id::new();
+        let mut remote = action(1, "search", json!({"query": "needle"}), "ok");
+        remote.server = Some(server);
+        run.actions.push(remote);
+        details
+            .space
+            .state
+            .write()
+            .unwrap()
+            .mcps
+            .push(McpServerView {
+                server,
+                name: "Docs".to_owned(),
+                url: Some("https://example.com/mcp".to_owned()),
+                command: None,
+                args: Vec::new(),
+                env: Default::default(),
+                cwd: None,
+                data_cwd: false,
+                scope: neha::record::McpScope::Space,
+                user: None,
+                by: details.owner.id,
+                plugin: None,
+                headers: Default::default(),
+                seq: Seq::ZERO,
+            });
+        details.replace_run(&run);
+        let trace = details
+            .call(&details.owner, CommandCall::RunTrace(details.trace(run.id)))
+            .await
+            .unwrap();
+        let summaries = trace["steps"][0]["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|action| action["summary"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            summaries,
+            vec![
+                "printf first · exit 7",
+                "notes.txt · 3 bytes",
+                "Docs / search · needle"
+            ]
+        );
+        assert!(
+            summaries
+                .iter()
+                .all(|summary| !summary.contains(['\n', '\r']))
+        );
+    }
+
+    #[tokio::test]
+    async fn internal_tools_are_hidden_unless_the_raw_trace_asks_for_them() {
+        let details = Details::open().await;
+        let mut run = details.run.clone();
+        run.actions
+            .push(action(1, "task_create", json!({"title": "task"}), ""));
+        run.actions
+            .push(action(1, "thread_reply", json!({"text": "note"}), ""));
+        run.actions
+            .push(action(1, "shell", json!({"command": "true"}), "ok"));
+        let mut skill = action(1, "run_skill_script", json!({}), "ok");
+        skill.skill = Some(Id::new());
+        skill.script = Some("check.py".to_owned());
+        run.actions.push(skill);
+        let mut remote = action(1, "search", json!({}), "ok");
+        remote.server = Some(Id::new());
+        run.actions.push(remote);
+        details.replace_run(&run);
+
+        let external = details
+            .call(&details.owner, CommandCall::RunTrace(details.trace(run.id)))
+            .await
+            .unwrap();
+        let tools = external["steps"][0]["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|action| action["tool"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(tools, vec!["shell", "run_skill_script", "search"]);
+        assert_eq!(external["run"]["action_count"], json!(3));
+
+        let mut raw = details.trace(run.id);
+        raw.include_internal = true;
+        let raw = details
+            .call(&details.owner, CommandCall::RunTrace(raw))
+            .await
+            .unwrap();
+        assert_eq!(raw["steps"][0]["actions"].as_array().unwrap().len(), 5);
+    }
+
+    #[tokio::test]
+    async fn a_backward_tail_page_covers_an_oversized_last_step() {
+        let details = Details::open().await;
+        let mut run = details.run.clone();
+        for step in 1..=2 {
+            for _ in 0..250 {
+                run.actions
+                    .push(action(step, "shell", json!({"command": "true"}), "ok"));
+            }
+            run.steps.push(StepView {
+                index: step,
+                usage: None,
+                tool_calls: 250,
+                skipped: Vec::new(),
+            });
+        }
+        details.replace_run(&run);
+
+        let mut tail = details.trace(run.id);
+        tail.direction = Some(TraceDirection::Backward);
+        let page = details
+            .call(&details.owner, CommandCall::RunTrace(tail))
+            .await
+            .unwrap();
+        let steps = page["steps"].as_array().unwrap();
+        assert_eq!(steps.len(), 1, "the tail starts at the last Step: {page}");
+        assert_eq!(steps[0]["step"], json!(2));
+        let actions = steps[0]["actions"].as_array().unwrap();
+        assert_eq!(actions.len(), 200);
+        assert_eq!(steps[0]["omitted_actions"], json!(50));
+        assert_eq!(page["next_action_cursor"], json!(50));
+        assert_eq!(page["has_earlier"], json!(true));
+        assert_eq!(page["has_later"], json!(false));
+
+        let mut earlier = details.trace(run.id);
+        earlier.direction = Some(TraceDirection::Backward);
+        earlier.step_cursor = Some(2);
+        earlier.action_cursor = Some(50);
+        let page = details
+            .call(&details.owner, CommandCall::RunTrace(earlier))
+            .await
+            .unwrap();
+        let steps = page["steps"].as_array().unwrap();
+        assert_eq!(
+            steps
+                .iter()
+                .map(|step| step["step"].clone())
+                .collect::<Vec<_>>(),
+            vec![json!(1), json!(2)]
+        );
+        assert_eq!(page["has_earlier"], json!(true));
+        assert_eq!(
+            page["has_later"],
+            json!(true),
+            "the newest 200 calls of Step 2 are still newer than this page: {page}"
+        );
+        assert_eq!(steps[1]["actions"].as_array().unwrap().len(), 50);
+    }
+
+    #[tokio::test]
+    async fn a_control_character_payload_fits_the_frame_and_pages_to_the_end() {
+        let details = Details::open().await;
+        let mut run = details.run.clone();
+        for _ in 0..250 {
+            let mut call = action(1, "shell", json!({"command": "\u{0}"}), "ok");
+            call.status = neha::record::ActionStatus::Failed;
+            call.error = Some("\u{0}".repeat(512));
+            call.output = "\u{0}".repeat(2048);
+            run.actions.push(call);
+        }
+        run.steps.push(StepView {
+            index: 1,
+            usage: None,
+            tool_calls: 250,
+            skipped: Vec::new(),
+        });
+        details.replace_run(&run);
+
+        let mut cursor = None;
+        let mut action_cursor = None;
+        let mut seen = 0;
+        loop {
+            let mut request = details.trace(run.id);
+            request.step_cursor = cursor;
+            request.action_cursor = action_cursor;
+            let page = details
+                .call(&details.owner, CommandCall::RunTrace(request))
+                .await
+                .expect("every continuation page fits one frame");
+            assert!(
+                serde_json::to_vec(&page).unwrap().len() < neha::surface::MAX_FRAME_BYTES,
+                "a page with control characters stays inside one frame"
+            );
+            let steps = page["steps"].as_array().unwrap();
+            seen += steps
+                .iter()
+                .flat_map(|step| step["actions"].as_array().unwrap())
+                .count();
+            match page["next_action_cursor"].as_u64() {
+                Some(next) => {
+                    cursor = Some(1);
+                    action_cursor = Some(u32::try_from(next).unwrap());
+                }
+                None => break,
+            }
+        }
+        assert_eq!(seen, 250, "every call is reachable across pages");
+    }
+
+    #[tokio::test]
+    async fn a_group_spectator_gets_no_run_entry_for_another_users_reply() {
+        let details = Details::open().await;
+        let outsider = details.outsider();
+        let group = Id::new();
+        let message = Id::new();
+        let mut run = details.run.clone();
+        run.chat = group;
+        run.actions
+            .push(action(1, "shell", json!({"command": "true"}), "ok"));
+        details.replace_run(&run);
+        {
+            let mut state = details.space.state.write().unwrap();
+            state.groups.insert(
+                group,
+                GroupView {
+                    id: group,
+                    owner: outsider.id,
+                    name: "Team".to_owned(),
+                    created: Timestamp::UNIX_EPOCH,
+                    members: Vec::new(),
+                    everyone: Some(neha::record::GroupRole::Read),
+                    status: ChatStatus::Idle,
+                    active_runs: Vec::new(),
+                    deleted_bots: Vec::new(),
+                    board_id: None,
+                    background: None,
+                },
+            );
+            state.messages.push(MessageView {
+                id: message,
+                chat: group,
+                author: Author::Bot(details.bot),
+                acting: Some(details.owner.id),
+                text: "done".to_owned(),
+                file: None,
+                card: None,
+                at: Timestamp::UNIX_EPOCH,
+                seq: Seq::from_i64(2).unwrap(),
+                run: Some(run.id),
+                runs: Vec::new(),
+                mentions: Vec::new(),
+                all_bots: false,
+                thread_id: None,
+                reply_to: None,
+                handoff: None,
+                compacted: None,
+                compacted_summary: None,
+                run_summary: None,
+            });
+        }
+
+        let owner_read = details
+            .call(
+                &details.owner,
+                CommandCall::ConversationRead {
+                    conversation: group,
+                    from: None,
+                    thread: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(owner_read[0]["run_summary"]["has_details"], json!(true));
+        let spectator_read = details
+            .call(
+                &outsider,
+                CommandCall::ConversationRead {
+                    conversation: group,
+                    from: None,
+                    thread: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            spectator_read[0].get("run_summary"),
+            None,
+            "a group reader never reads another User's Run entry: {spectator_read}"
+        );
+    }
+
+    #[tokio::test]
+    async fn run_list_sorts_pages_and_omits_subagents() {
+        let details = Details::open().await;
+        details
+            .space
+            .state
+            .write()
+            .unwrap()
+            .runs
+            .remove(&details.run.id);
+        for (index, micros) in [(1, 10_000_000), (2, 20_000_000), (3, 30_000_000)] {
+            let mut run = run_view(None);
+            run.id = Id::new();
+            run.bot = details.bot;
+            run.chat = details.chat;
+            run.acting = details.owner.id;
+            run.seq = Seq::from_i64(index).unwrap();
+            run.started = Some(run.seq);
+            run.started_at = Some(Timestamp::from_microseconds(micros).unwrap());
+            run.usage = Some(neha::usage::Usage {
+                uncached_input: 1,
+                cache_read: 2,
+                cache_write: 3,
+                output: 4,
+                reasoning: 5,
+            });
+            details
+                .space
+                .state
+                .write()
+                .unwrap()
+                .runs
+                .insert(run.id, run);
+        }
+        let mut child = details.run.clone();
+        child.id = Id::new();
+        child.subagent = Some(Id::new());
+        child.subagent_parent = Some(details.run.id);
+        child.started_at = Some(Timestamp::from_microseconds(40_000_000).unwrap());
+        details
+            .space
+            .state
+            .write()
+            .unwrap()
+            .runs
+            .insert(child.id, child);
+
+        let first = details
+            .call(
+                &details.owner,
+                CommandCall::RunList(RunList {
+                    limit: Some(2),
+                    ..RunList::default()
+                }),
+            )
+            .await
+            .unwrap();
+        let runs = first["runs"].as_array().unwrap();
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0]["started_at"], json!("1970-01-01T00:00:30Z"));
+        assert_eq!(runs[0]["total_tokens"], json!(10));
+        let cursor = neha::seq::Seq::from_i64(2).unwrap();
+        assert_eq!(first["next_cursor"], json!(cursor));
+        let second = details
+            .call(
+                &details.owner,
+                CommandCall::RunList(RunList {
+                    before_seq: serde_json::from_value(first["next_cursor"].clone()).unwrap(),
+                    limit: Some(2),
+                    ..RunList::default()
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(second["runs"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            second["runs"][0]["started_at"],
+            json!("1970-01-01T00:00:10Z")
+        );
+        assert!(second.get("next_cursor").is_none());
+        for limit in [0, 51] {
+            assert_eq!(
+                refused(
+                    details
+                        .call(
+                            &details.owner,
+                            CommandCall::RunList(RunList {
+                                limit: Some(limit),
+                                ..RunList::default()
+                            }),
+                        )
+                        .await
+                )
+                .code(),
+                ErrorCode::InvalidArgument
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn bot_replies_carry_only_the_details_their_run_has() {
+        let details = Details::open().await;
+        let reply = Id::new();
+        let mut message = MessageView {
+            id: reply,
+            chat: details.chat,
+            author: Author::Bot(details.bot),
+            acting: Some(details.owner.id),
+            text: "hello".to_owned(),
+            file: None,
+            card: None,
+            at: Timestamp::UNIX_EPOCH,
+            seq: Seq::from_i64(2).unwrap(),
+            run: Some(details.run.id),
+            runs: Vec::new(),
+            mentions: Vec::new(),
+            all_bots: false,
+            thread_id: None,
+            reply_to: None,
+            handoff: None,
+            compacted: None,
+            compacted_summary: None,
+            run_summary: None,
+        };
+        details
+            .space
+            .state
+            .write()
+            .unwrap()
+            .messages
+            .push(message.clone());
+        let read = details
+            .call(
+                &details.owner,
+                CommandCall::ChatRead {
+                    chat: details.chat,
+                    from: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(read[0]["run_summary"]["has_details"], json!(false));
+        assert_eq!(read[0]["run_summary"]["has_reasoning"], json!(false));
+
+        let mut run = details.run.clone();
+        run.actions
+            .push(action(1, "shell", json!({"command": "true"}), "ok"));
+        run.usage = Some(neha::usage::Usage {
+            reasoning: 1,
+            ..neha::usage::Usage::default()
+        });
+        details.replace_run(&run);
+        message.id = Id::new();
+        message.seq = Seq::from_i64(3).unwrap();
+        message.author = Author::User(details.owner.id);
+        details.space.state.write().unwrap().messages.push(message);
+        let read = details
+            .call(
+                &details.owner,
+                CommandCall::ConversationRead {
+                    conversation: details.chat,
+                    from: None,
+                    thread: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(read[0]["run_summary"]["action_count"], json!(1));
+        assert_eq!(read[0]["run_summary"]["has_reasoning"], json!(true));
+        assert_eq!(read[0]["run_summary"]["has_details"], json!(true));
+        assert!(
+            read[1].get("run_summary").is_none(),
+            "the User's own Message has no Run entry"
+        );
+    }
+
+    #[tokio::test]
+    async fn run_list_pages_started_and_queued_runs_by_one_cursor() {
+        let details = Details::open().await;
+        details
+            .space
+            .state
+            .write()
+            .unwrap()
+            .runs
+            .remove(&details.run.id);
+        let mut queued = run_view(None);
+        queued.bot = details.bot;
+        queued.chat = details.chat;
+        queued.acting = details.owner.id;
+        queued.seq = Seq::from_i64(40).unwrap();
+        queued.started = None;
+        queued.started_at = None;
+        queued.status = RunStatus::Queued;
+        let mut newest = queued.clone();
+        newest.id = Id::new();
+        newest.seq = Seq::from_i64(30).unwrap();
+        newest.started = Some(newest.seq);
+        newest.started_at = Some(Timestamp::from_microseconds(30_000_000).unwrap());
+        newest.status = RunStatus::Succeeded;
+        let mut older = newest.clone();
+        older.id = Id::new();
+        older.seq = Seq::from_i64(20).unwrap();
+        older.started = Some(older.seq);
+        older.started_at = Some(Timestamp::from_microseconds(20_000_000).unwrap());
+        for run in [queued.clone(), newest.clone(), older.clone()] {
+            details
+                .space
+                .state
+                .write()
+                .unwrap()
+                .runs
+                .insert(run.id, run);
+        }
+
+        let first = details
+            .call(
+                &details.owner,
+                CommandCall::RunList(RunList {
+                    limit: Some(1),
+                    ..RunList::default()
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(first["runs"][0]["run"], json!(queued.id));
+        let cursor = first["next_cursor"].clone();
+        let second = details
+            .call(
+                &details.owner,
+                CommandCall::RunList(RunList {
+                    before_seq: serde_json::from_value(cursor).unwrap(),
+                    limit: Some(2),
+                    ..RunList::default()
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            second["runs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|run| run["run"].clone())
+                .collect::<Vec<_>>(),
+            vec![json!(newest.id), json!(older.id)],
+            "a page boundary never skips a Run: {second}"
+        );
+        assert!(second.get("next_cursor").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_step_with_more_calls_than_one_page_continues_with_action_cursor() {
+        let details = Details::open().await;
+        let mut run = details.run.clone();
+        for _ in 0..250 {
+            let mut call = action(1, "shell", json!({"command": "true"}), "ok");
+            call.status = neha::record::ActionStatus::Failed;
+            call.error = Some("e".repeat(4096));
+            run.actions.push(call);
+        }
+        run.steps.push(StepView {
+            index: 1,
+            usage: None,
+            tool_calls: 250,
+            skipped: Vec::new(),
+        });
+        details.replace_run(&run);
+
+        let first = details
+            .call(&details.owner, CommandCall::RunTrace(details.trace(run.id)))
+            .await
+            .unwrap();
+        assert!(serde_json::to_vec(&first).unwrap().len() < neha::surface::MAX_FRAME_BYTES);
+        assert_eq!(first["steps"][0]["actions"].as_array().unwrap().len(), 200);
+        assert_eq!(first["steps"][0]["omitted_actions"], json!(50));
+        assert_eq!(first["next_action_cursor"], json!(200));
+        assert_eq!(first["has_later"], json!(true));
+        assert!(
+            first["steps"][0]["actions"][0]["error"]
+                .as_str()
+                .unwrap()
+                .len()
+                <= 513,
+            "a trace error stays bounded"
+        );
+
+        let mut next = details.trace(run.id);
+        next.step_cursor = Some(1);
+        next.action_cursor = Some(200);
+        let second = details
+            .call(&details.owner, CommandCall::RunTrace(next))
+            .await
+            .unwrap();
+        assert_eq!(second["steps"][0]["actions"].as_array().unwrap().len(), 50);
+        assert_eq!(second["steps"][0]["omitted_actions"], json!(200));
+        assert!(second.get("next_action_cursor").is_none());
+        assert_eq!(second["has_later"], json!(false));
+    }
+}

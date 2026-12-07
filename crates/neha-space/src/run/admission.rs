@@ -163,6 +163,7 @@ mod tests {
                 seq: Seq::from_i64(seq).unwrap(),
                 started: None,
                 started_at: None,
+                finished_at: None,
                 status,
                 reply: None,
                 usage: None,

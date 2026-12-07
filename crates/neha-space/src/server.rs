@@ -775,6 +775,7 @@ pub mod test_support {
             seq: neha::seq::Seq::from_i64(1).unwrap(),
             started: None,
             started_at: None,
+            finished_at: None,
             status: crate::state::RunStatus::Running,
             reply: None,
             usage: None,

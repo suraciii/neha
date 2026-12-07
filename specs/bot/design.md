@@ -474,6 +474,12 @@ Runs of different Bots run in parallel.
 
 A Handoff from one Bot to another carries the authority of the User the first Bot acted for, and never more.
 
+- Run list, trace, and item-detail reads MUST be limited to the Acting User. That User MUST still read the Conversation; otherwise the Space MUST return `NotFound`.
+- A trace MUST paginate by Step and merge each call with its result into one record. Default GUI and CLI views MUST show only Computer, MCP, and Skill tools; raw views MAY read internal records.
+- Run lists MUST carry metadata only, and trace pages MUST stay below the 1 MiB Command frame limit. Trace pages MUST inline small fields within the 2 KiB per-field and 128 KiB per-page limits; larger fields MUST load by item on demand.
+- A page that cannot hold every call of a Step MUST continue the same Step from its next call.
+- A trace's one-line summary MUST use deterministic rules. Summary generation MUST NOT call a Model or create Token usage.
+
 ## Gaps
 
 - The Model does not ask for an approval on its own; only a built-in trigger or a lasting Ask rule asks.

@@ -739,6 +739,7 @@ pub(super) fn run_view(access: Option<AccessView>) -> crate::state::RunView {
         seq: Seq::from_i64(1).unwrap(),
         started: Some(Seq::from_i64(2).unwrap()),
         started_at: Some(neha::time::Timestamp::UNIX_EPOCH),
+        finished_at: None,
         status: crate::state::RunStatus::Running,
         reply: None,
         usage: None,

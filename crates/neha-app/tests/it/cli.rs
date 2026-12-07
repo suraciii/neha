@@ -5010,3 +5010,187 @@ async fn computer_control_release_prints_the_refusal() {
     );
     space.abort();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn run_inspection_list_prints_the_space_answer() {
+    use neha::surface::{CommandCall, RunList};
+
+    let run_id = neha::id::Id::new();
+    let bot = neha::id::Id::new();
+    let chat = neha::id::Id::new();
+    let (url, commands, space) = fake_space(move |command| match command {
+        CommandCall::RunList(_) => Ok(serde_json::json!({
+            "runs": [{
+                "run": run_id,
+                "chat": chat,
+                "bot": bot,
+                "message": neha::id::Id::new(),
+                "origin": "standing_work",
+                "status": "succeeded",
+                "started_at": "2026-12-07T08:09:10Z",
+                "duration_ms": 340,
+                "action_count": 2,
+                "total_tokens": 12,
+                "error": null,
+            }],
+            "next_cursor": null,
+        })),
+        other => Err((
+            neha::error::ErrorCode::InvalidArgument,
+            format!("the fake Space did not expect {other:?}"),
+        )),
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential = fake_credential(directory.path(), &url);
+    let output = run(
+        &home,
+        &credential,
+        &["run", "list", "--group", &chat.to_string(), "--limit", "2"],
+    );
+    assert!(
+        output.contains(&format!("{run_id}  succeeded  standing_work")),
+        "{output}"
+    );
+    assert!(output.contains("340ms  2 calls  12 tokens"), "{output}");
+    let commands = commands.lock().unwrap();
+    assert_eq!(
+        commands.as_slice(),
+        [CommandCall::RunList(RunList {
+            bot: None,
+            chat: Some(chat),
+            thread: None,
+            before_seq: None,
+            limit: Some(2),
+        })],
+    );
+    space.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn run_inspection_show_json_merges_pages_and_loads_details() {
+    use neha::surface::{CommandCall, RunItemDetail, RunItemTarget, TraceDirection};
+
+    let run_id = neha::id::Id::new();
+    let first_action = neha::id::Id::new();
+    let second_action = neha::id::Id::new();
+    let subagent = neha::id::Id::new();
+    let header = serde_json::json!({
+        "run": run_id,
+        "chat": neha::id::Id::new(),
+        "bot": neha::id::Id::new(),
+        "message": neha::id::Id::new(),
+        "origin": "user",
+        "status": "succeeded",
+        "duration_ms": 1_200,
+        "action_count": 2,
+        "total_tokens": 9,
+        "error": null,
+    });
+    let (url, commands, space) = fake_space(move |command| match command {
+        CommandCall::RunTrace(trace) if trace.step_cursor.is_none() => Ok(serde_json::json!({
+            "run": header,
+            "cwd": "/tmp/work",
+            "steps": [{
+                "step": 1,
+                "usage": null,
+                "reasoning": null,
+                "actions": [{
+                    "action": first_action,
+                    "tool": "shell",
+                    "status": "succeeded",
+                    "summary": "pwd",
+                    "arguments": {
+                        "text": "{\"command\":\"pwd\"}",
+                        "inlined": true,
+                        "bytes": 17,
+                    },
+                    "output": {"text": "/tmp\n", "inlined": true, "bytes": 5},
+                    "error": null,
+                }],
+            }],
+            "has_later": true,
+            "subagents": [{"run": subagent}],
+        })),
+        CommandCall::RunTrace(trace) if trace.step_cursor == Some(2) => Ok(serde_json::json!({
+            "run": header,
+            "cwd": "/tmp/work",
+            "steps": [{
+                "step": 2,
+                "usage": null,
+                "reasoning": null,
+                "actions": [{
+                    "action": second_action,
+                    "tool": "shell",
+                    "status": "succeeded",
+                    "summary": "printf done",
+                    "arguments": {"text": null, "inlined": false, "bytes": 28},
+                    "output": {"text": null, "inlined": false, "bytes": 4},
+                    "error": null,
+                }],
+            }],
+            "has_later": false,
+            "subagents": [],
+        })),
+        CommandCall::RunItemDetail(RunItemDetail {
+            run,
+            target: RunItemTarget::Action { action },
+        }) if run == run_id && action == second_action => Ok(serde_json::json!({
+            "run": run_id,
+            "action": {
+                "action": second_action,
+                "tool": "shell",
+                "arguments": {"command": "printf done"},
+                "output": "done",
+            },
+        })),
+        other => Err((
+            neha::error::ErrorCode::InvalidArgument,
+            format!("the fake Space did not expect {other:?}"),
+        )),
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential = fake_credential(directory.path(), &url);
+    let output = run(
+        &home,
+        &credential,
+        &["run", "show", &run_id.to_string(), "--raw", "--json"],
+    );
+    let answer: serde_json::Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(answer.as_object().unwrap().len(), 3, "{output}");
+    assert_eq!(answer["run"]["run"], run_id.to_string());
+    assert_eq!(answer["steps"].as_array().unwrap().len(), 2, "{output}");
+    assert_eq!(answer["subagents"][0]["run"], subagent.to_string());
+    let action = &answer["steps"][1]["actions"][0];
+    assert_eq!(action["arguments"]["text"], "{\"command\":\"printf done\"}");
+    assert_eq!(action["arguments"]["inlined"], true);
+    assert_eq!(action["output"]["text"], "done");
+    assert_eq!(action["output"]["inlined"], true);
+
+    let commands = commands.lock().unwrap();
+    let traces = commands
+        .iter()
+        .filter_map(|command| match command {
+            CommandCall::RunTrace(trace) => Some(trace),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(traces.len(), 2, "{commands:?}");
+    assert_eq!(traces[0].step_cursor, None);
+    assert_eq!(traces[1].step_cursor, Some(2));
+    for trace in traces {
+        assert_eq!(trace.run, run_id);
+        assert_eq!(trace.direction, Some(TraceDirection::Forward));
+        assert_eq!(trace.limit, Some(30));
+        assert!(trace.include_internal, "--raw includes internal actions");
+    }
+    assert!(commands.iter().any(|command| matches!(
+        command,
+        CommandCall::RunItemDetail(RunItemDetail {
+            target: RunItemTarget::Action { action },
+            ..
+        }) if *action == second_action
+    )));
+    space.abort();
+}

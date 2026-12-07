@@ -93,7 +93,7 @@ describe("commandFrame", () => {
   });
 
   it("refuses a name the Space does not know instead of guessing its shape", () => {
-    expect(() => commandFrame(id, "run_list")).toThrow(/knows no command/);
+    expect(() => commandFrame(id, "run_watch")).toThrow(/knows no command/);
   });
 
   it("classifies every unit command exactly as a frame without args", () => {

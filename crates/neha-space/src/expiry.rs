@@ -947,6 +947,7 @@ mod tests {
             seq: neha::seq::Seq::ZERO,
             started: None,
             started_at: None,
+            finished_at: None,
             status: RunStatus::Running,
             reply: None,
             usage: None,
@@ -1006,6 +1007,7 @@ mod tests {
             started_at: Some(
                 Timestamp::from_microseconds(now.as_microseconds() - 601_000_000).unwrap(),
             ),
+            finished_at: None,
             status: RunStatus::Running,
             reply: None,
             usage: None,

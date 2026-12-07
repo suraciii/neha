@@ -3431,6 +3431,7 @@ mod tests {
             handoff: None,
             compacted: None,
             compacted_summary: None,
+            run_summary: None,
         });
         let routing = fixture_routing(&fixture);
         let state = Arc::new(std::sync::RwLock::new(fixture.state.clone()));

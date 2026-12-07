@@ -68,6 +68,9 @@ struct SnapshotRun {
     subagent_parent: Option<Id>,
     started: Option<Seq>,
     started_at: Option<Timestamp>,
+    /// The event time of the end. Older snapshots have none.
+    #[serde(default)]
+    finished_at: Option<Timestamp>,
     cwd_writable: bool,
     computer: Option<Id>,
     access: Option<AccessView>,
@@ -94,6 +97,7 @@ pub fn encode(state: &State) -> Result<Vec<u8>, String> {
                 subagent_parent: run.subagent_parent,
                 started: run.started,
                 started_at: run.started_at,
+                finished_at: run.finished_at,
                 cwd_writable: run.cwd_writable,
                 computer: run.computer,
                 access: run.access.clone(),
@@ -212,6 +216,7 @@ fn apply_run(run: &mut RunView, runtime: SnapshotRun) {
     run.subagent_parent = runtime.subagent_parent;
     run.started = runtime.started;
     run.started_at = runtime.started_at;
+    run.finished_at = runtime.finished_at;
     run.cwd_writable = runtime.cwd_writable;
     run.computer = runtime.computer;
     run.access = runtime.access;
@@ -291,6 +296,70 @@ mod tests {
         };
         let bytes = serde_cbor_2::to_vec(&document).unwrap();
         assert!(decode(&bytes).is_err());
+    }
+
+    #[test]
+    fn a_snapshot_keeps_a_finished_runs_end_time() {
+        let mut state = State::default();
+        let run = neha::id::Id::new();
+        let started = neha::time::Timestamp::from_microseconds(1_000_000).unwrap();
+        let finished = neha::time::Timestamp::from_microseconds(2_500_000).unwrap();
+        state.runs.insert(
+            run,
+            crate::state::RunView {
+                id: run,
+                chat: neha::id::Id::new(),
+                bot: neha::id::Id::new(),
+                acting: neha::id::Id::new(),
+                command: neha::id::Id::new(),
+                message: neha::id::Id::new(),
+                settles_command: true,
+                allow_silent: false,
+                origin: neha::record::RunOrigin::User,
+                standing_work: None,
+                quiet: false,
+                standing_command: None,
+                standing_interval: None,
+                standing_generation: None,
+                standing_scheduled_at: None,
+                standing_manual: false,
+                standing_instruction: None,
+                session_time_zone: None,
+                budget_deadline: None,
+                subagent: None,
+                subagent_title: None,
+                subagent_parent: None,
+                input: None,
+                result: None,
+                delivered: false,
+                seq: neha::seq::Seq::from_i64(1).unwrap(),
+                started: Some(neha::seq::Seq::from_i64(2).unwrap()),
+                started_at: Some(started),
+                finished_at: Some(finished),
+                status: crate::state::RunStatus::Succeeded,
+                reply: None,
+                usage: None,
+                usage_seq: neha::seq::Seq::from_i64(3).unwrap(),
+                error: None,
+                approval: None,
+                vault_request: None,
+                question: None,
+                cwd: None,
+                cwd_writable: false,
+                once_grant: None,
+                computer: None,
+                access: None,
+                steps: Vec::new(),
+                actions: Vec::new(),
+                plan: Vec::new(),
+                waiting: None,
+            },
+        );
+        let bytes = encode(&state).unwrap();
+        let decoded = decode(&bytes).unwrap();
+        let restored = decoded.runs.get(&run).expect("the Run survives");
+        assert_eq!(restored.finished_at, Some(finished));
+        assert_eq!(restored.started_at, Some(started));
     }
 
     #[test]

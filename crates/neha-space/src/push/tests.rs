@@ -125,6 +125,7 @@ fn state() -> (State, Id, Id, Id, Id) {
             seq: Seq::ZERO,
             started: None,
             started_at: None,
+            finished_at: None,
             status: RunStatus::Succeeded,
             reply: Some(Id::new()),
             usage: None,
@@ -1283,6 +1284,7 @@ async fn group_audiences_follow_explicit_addresses_and_user_mentions() {
         handoff: None,
         compacted: Some(false),
         compacted_summary: None,
+        run_summary: None,
     });
     let (_directory, push) = push().await;
     for user in [owner, other] {

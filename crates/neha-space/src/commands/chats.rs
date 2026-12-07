@@ -27,7 +27,8 @@ use crate::store::ProjectedStore;
 
 use super::{
     CommandContext, FileUpload, Outcome, append, append_confirming, can_use_bot_or_not_found,
-    json_error, read, recorded_outcome, replay_owned, stop_end_events, store_error,
+    fill_run_summaries, json_error, read, recorded_outcome, replay_owned, stop_end_events,
+    store_error,
 };
 
 /// Creates a Group and its initial membership in one transaction.
@@ -1425,7 +1426,9 @@ pub(super) fn chat_read(
         state
             .owned_chat(chat, account.id)
             .ok_or_else(|| ApiError::not_found("no such Chat"))?;
-        serde_json::to_value(state.messages_of(chat, from)).map_err(json_error)
+        let mut messages = state.messages_of(chat, from);
+        fill_run_summaries(state, account.id, &mut messages);
+        serde_json::to_value(messages).map_err(json_error)
     })
 }
 
@@ -1456,6 +1459,8 @@ pub(super) fn conversation_read(
                     .collect()
             }
         };
+        let mut messages = messages;
+        fill_run_summaries(state, account.id, &mut messages);
         serde_json::to_value(messages).map_err(json_error)
     })
 }

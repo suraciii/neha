@@ -4558,7 +4558,10 @@ export class FakeCommands {
           | "control_release"
           | "vault_set"
           | "subagent_show"
-          | "subagent_stop";
+          | "subagent_stop"
+          | "run_list"
+          | "run_trace"
+          | "run_item_detail";
         const unsupported: UnsupportedCommandName = name;
         throw new Error(`the fake Space cannot answer ${unsupported}`);
       }

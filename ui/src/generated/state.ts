@@ -2,7 +2,7 @@
 import type { PathStyle } from "./folder";
 import type { Role } from "./identity";
 import type { ActionStatus, ApprovalReason, ApprovalScope, Author, BotAccess, CardData, Caution, ComputerSharing, GroupBotSubscription, GroupMemberRef, GroupRole, Handoff, MemoryKind, MemoryScope, MemorySourceKind, PlanEntry, QuestionDecision, QuestionInput, RuleEffect, RunOrigin, RunStatus, RunWaitReason, StandingOutcome, StandingTrigger, TakeoverAnswer, TaskState } from "./record";
-import type { BotPicture, BotResponseMode, ModelFieldSources, ModelOverrides, ModelSource, ProviderDiscoveryMode, Thinking, ThinkingLevel } from "./surface";
+import type { BotPicture, BotResponseMode, ModelFieldSources, ModelOverrides, ModelSource, ProviderDiscoveryMode, RunSummary, Thinking, ThinkingLevel } from "./surface";
 import type { Usage } from "./usage";
 
 /**
@@ -910,7 +910,11 @@ compacted?: boolean,
  * can show the summary; one that does not ignores it and still reads
  * every original Message.
  */
-compacted_summary?: string, };
+compacted_summary?: string, 
+/**
+ * The Run details this Bot reply carries, when the caller acts for it.
+ */
+run_summary?: RunSummary, };
 
 /**
  * A Model the Space offers.

@@ -122,6 +122,7 @@ fn run_view(work: Id, bot: Id, chat: Id, user: Id, status: RunStatus) -> crate::
         seq: Seq::from_i64(1).unwrap(),
         started: None,
         started_at: None,
+        finished_at: None,
         status,
         reply: None,
         usage: None,
