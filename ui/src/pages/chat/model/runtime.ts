@@ -1931,7 +1931,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       return;
     }
     // A User joined, a role moved, or an Admin changed the Space's settings or
-    // Desktop quotas: the People section reads the Users and the First Bot
+    // Hosted Computer quotas: the People section reads the Users and the First Bot
     // setting again, the Computers section reads the quotas, and the signed-in
     // account takes its own role from the same answer.
     if (

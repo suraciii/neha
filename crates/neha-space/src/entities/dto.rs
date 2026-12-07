@@ -204,7 +204,7 @@ pub(crate) struct SpaceSettingsDto {
     #[serde(default)]
     pub(crate) automation_paused: bool,
     #[serde(default)]
-    pub(crate) desktop_quotas: Option<(u32, u32)>,
+    pub(crate) hosted_computer_quotas: Option<(u32, u32)>,
     #[serde(default)]
     pub(crate) user_order: Vec<Id>,
     #[serde(default)]
@@ -272,7 +272,7 @@ impl From<&ComputerView> for ComputerDto {
             workspace: (source.kind == "local").then(|| source.workspace.clone()),
             name: source.name.clone(),
             sharing: source.sharing,
-            space: source.space,
+            space: source.default_computer,
         }
     }
 }

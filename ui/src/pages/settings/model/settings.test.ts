@@ -68,7 +68,7 @@ const computer: Computer = {
   workspace: "/workspace/work",
   name: "Work",
   sharing: "exclusive",
-  space: false,
+  default_computer: false,
   screen: false,
   app_control: false,
   permissions: [],
@@ -108,7 +108,7 @@ const inventory: AdminComputer = {
   owner: "u1",
   owner_name: "Ada",
   name: "Ada Box",
-  space: false,
+  default_computer: false,
   online: true,
   screen: false,
   asleep: false,
@@ -185,7 +185,7 @@ function answer(name: string): unknown {
       return [];
     case "computer_capabilities":
       return {
-        desktops: false,
+        hosted_computers: false,
         limit: 0,
         used: 0,
         space_limit: 0,

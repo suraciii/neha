@@ -112,10 +112,10 @@ describe("the Chat's Computer panel", () => {
 
   it("shows a Hosted Computer and hides a Workspace the Space does not name", async () => {
     desktop();
-    // The Bot works on the Space Computer, a Hosted one with its Workspace.
+    // The Bot works on the Default Computer, a Hosted one with its Workspace.
     space.bot.computer = "p5";
     const hosted = await openChat();
-    expect(fact(hosted, "Name")).toBe("Space Computer");
+    expect(fact(hosted, "Name")).toBe("Default Computer");
     expect(fact(hosted, "Kind")).toBe("Hosted Computer");
     expect(fact(hosted, "Workspace")).toBe("/hosted");
     // A Hosted Computer has a screen of its own: the frame says where it opens.
@@ -272,7 +272,7 @@ describe("the Chat's Computer panel", () => {
     const asleep = await openChat();
     expect(fact(asleep, "Status")).toBe("Asleep");
     expect(element(asleep, ".computer__screen").textContent).toContain(
-      "The Desktop is asleep. Open the screen to wake it.",
+      "The Computer is asleep. Open the screen to wake it.",
     );
     expect(asleep.container.querySelector(".computer__fact dd .state-text--online")).toBeNull();
 
@@ -282,7 +282,7 @@ describe("the Chat's Computer panel", () => {
     const starting = await openChat();
     expect(fact(starting, "Status")).toBe("Setting up");
     expect(element(starting, ".computer__screen").textContent).toContain(
-      "The Desktop is starting.",
+      "The Computer is setting up.",
     );
 
     space.hostedComputer.starting = false;

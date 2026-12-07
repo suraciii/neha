@@ -157,7 +157,7 @@ export default function SpaceComputersSection(props: {
     }
     if (!quotaForm?.isConnected) return;
     if (saved) {
-      props.onNote("settings.computers.quotas.done");
+      props.onNote("settings.computers.hostedQuotas.done");
       if (quotaUserDraft() === submittedUser && quotaSpaceDraft() === submittedSpace) {
         closeQuotas(quotaEditorOwnsFocus());
       } else if (document.activeElement === document.body) {
@@ -195,7 +195,7 @@ export default function SpaceComputersSection(props: {
     props.onNote(null);
     if (await props.onStopAdminComputer(computer)) {
       setArmedAdminStop(null);
-      props.onNote("settings.computers.admin.stop.done");
+      props.onNote("settings.computers.hostedAdmin.stop.done");
     }
   }
 
@@ -225,19 +225,19 @@ export default function SpaceComputersSection(props: {
         </div>
       </Show>
       <Show
-        when={props.capability.desktops}
-        fallback={<p class="panel__note">{t("settings.computers.desktop.unavailable")}</p>}
+        when={props.capability.hosted_computers}
+        fallback={<p class="panel__note">{t("settings.computers.hosted.unavailable")}</p>}
       >
         <fieldset
           style={{ margin: 0, padding: 0, border: 0, "min-width": 0, width: "100%" }}
-          aria-label={t("settings.computers.quotas.title")}
+          aria-label={t("settings.computers.hostedQuotas.title")}
           ref={(element) => {
             quotaForm = element;
           }}
           onKeyDown={onQuotaEditorKey}
         >
           <div class="panel__form">
-            <h3 class="panel__subtitle">{t("settings.computers.quotas.title")}</h3>
+            <h3 class="panel__subtitle">{t("settings.computers.hostedQuotas.title")}</h3>
             <Show
               when={editingQuotas()}
               fallback={
@@ -271,7 +271,7 @@ export default function SpaceComputersSection(props: {
                     min={1}
                     max={MAX_QUOTA}
                     step={1}
-                    name="desktop_quotas_per_user"
+                    name="hosted_computer_quotas_per_user"
                     value={quotaUserDraft()}
                     aria-invalid={perUserQuota() === null || relationInvalid() ? "true" : "false"}
                     aria-describedby={quotaUserDescribedBy()}
@@ -292,7 +292,7 @@ export default function SpaceComputersSection(props: {
                     min={1}
                     max={MAX_QUOTA}
                     step={1}
-                    name="desktop_quotas_per_space"
+                    name="hosted_computer_quotas_per_space"
                     value={quotaSpaceDraft()}
                     aria-invalid={perSpaceQuota() === null || relationInvalid() ? "true" : "false"}
                     aria-describedby={quotaSpaceDescribedBy()}
@@ -334,13 +334,13 @@ export default function SpaceComputersSection(props: {
         </fieldset>
 
         <div class="panel__form admin-computers">
-          <h3 class="panel__subtitle">{t("settings.computers.admin.title")}</h3>
-          <p class="panel__note">{t("settings.computers.admin.hint")}</p>
+          <h3 class="panel__subtitle">{t("settings.computers.hostedAdmin.title")}</h3>
+          <p class="panel__note">{t("settings.computers.hostedAdmin.hint")}</p>
           <Show
             when={props.adminComputers.length > 0}
             fallback={
               <Show when={props.status === "ready"}>
-                <p class="panel__note">{t("settings.computers.admin.empty")}</p>
+                <p class="panel__note">{t("settings.computers.hostedAdmin.empty")}</p>
               </Show>
             }
           >
@@ -352,9 +352,9 @@ export default function SpaceComputersSection(props: {
                       <span class="row__name">{computer.name}</span>
                       <span class="chips">
                         <span class="chip">
-                          {computer.space
-                            ? t("settings.computers.admin.space")
-                            : t("settings.computers.admin.hosted")}
+                          {computer.default_computer
+                            ? t("settings.computers.hostedAdmin.space")
+                            : t("settings.computers.hostedAdmin.hosted")}
                         </span>
                       </span>
                       <span class="row__meta">
@@ -362,7 +362,7 @@ export default function SpaceComputersSection(props: {
                       </span>
                       <span class="row__meta">
                         {computer.bots.length === 0
-                          ? t("settings.computers.admin.noBots")
+                          ? t("settings.computers.hostedAdmin.noBots")
                           : computer.bots.map((bot) => bot.name).join(", ")}
                       </span>
                     </span>
@@ -372,13 +372,13 @@ export default function SpaceComputersSection(props: {
                       >
                         <InlineConfirm
                           armed={armedAdminStop() === computer.id}
-                          label={t("settings.computers.admin.stop")}
+                          label={t("settings.computers.hostedAdmin.stop")}
                           ariaLabel={rowActionLabel(
-                            t("settings.computers.admin.stop"),
+                            t("settings.computers.hostedAdmin.stop"),
                             computer.name,
                           )}
-                          confirmLabel={t("settings.computers.admin.stopArmed")}
-                          hint={t("settings.computers.admin.stop.hint")}
+                          confirmLabel={t("settings.computers.hostedAdmin.stopArmed")}
+                          hint={t("settings.computers.hostedAdmin.stop.hint")}
                           disabled={props.busy}
                           onArm={() => setArmedAdminStop(computer.id)}
                           onCancel={() => setArmedAdminStop(null)}
@@ -392,7 +392,7 @@ export default function SpaceComputersSection(props: {
             </div>
           </Show>
           <Show when={props.capability.always_on}>
-            <p class="panel__note">{t("settings.computers.admin.alwaysOn")}</p>
+            <p class="panel__note">{t("settings.computers.hostedAdmin.alwaysOn")}</p>
           </Show>
         </div>
       </Show>

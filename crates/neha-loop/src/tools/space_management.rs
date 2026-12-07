@@ -18,7 +18,7 @@ pub const SPACE_LIST_COMPUTERS: &str = "space_list_computers";
 pub const SPACE_LIST_GROUPS: &str = "space_list_groups";
 /// Lists the Models, Skills, and MCP servers available to this Run.
 pub const SPACE_LIST_CAPABILITIES: &str = "space_list_capabilities";
-/// Creates a Bot on the owner's Space Computer.
+/// Creates a Bot on the owner's Default Computer.
 pub const SPACE_CREATE_BOT: &str = "space_create_bot";
 /// Changes a Bot's name, Model, or thinking level.
 pub const SPACE_UPDATE_BOT: &str = "space_update_bot";
@@ -103,7 +103,7 @@ pub enum SpaceManagementCall {
     ListGroups,
     /// Lists the Models, Skills, and MCP servers available to this Run.
     ListCapabilities,
-    /// Creates a Bot with management off on the owner's Space Computer.
+    /// Creates a Bot with management off on the owner's Default Computer.
     CreateBot(CreateBotArguments),
     /// Changes a Bot's name, Model, or thinking level.
     UpdateBot(UpdateBotArguments),
@@ -138,7 +138,7 @@ pub struct CreateBotArguments {
     /// Its thinking level; absent uses the Space default.
     #[serde(default)]
     pub thinking: Option<ThinkingLevel>,
-    /// The Computer to start on; absent uses the owner's Space Computer.
+    /// The Computer to start on; absent uses the owner's Default Computer.
     #[serde(default)]
     pub computer: Option<BotComputer>,
 }
@@ -280,7 +280,7 @@ pub fn space_management_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: SPACE_CREATE_BOT.to_owned(),
-            description: "Create a Bot you own on your Space Computer, or on a Computer you name. The new Bot cannot manage Bots or Groups until its owner enables that capability."
+            description: "Create a Bot you own on your Default Computer, or on a Computer you name. The new Bot cannot manage Bots or Groups until its owner enables that capability."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
@@ -289,7 +289,7 @@ pub fn space_management_specs() -> Vec<ToolSpec> {
                     "model": model(),
                     "thinking": {"type": "string", "enum": ["off", "minimal", "low", "medium", "high", "max"]},
                     "computer": {
-                        "description": "local, hosted, or the id of a Computer you own; absent uses your Space Computer.",
+                        "description": "local, hosted, or the id of a Computer you own; absent uses your Default Computer.",
                         "oneOf": [
                             {"const": "local"},
                             {"const": "hosted"},

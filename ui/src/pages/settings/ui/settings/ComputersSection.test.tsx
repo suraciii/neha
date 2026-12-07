@@ -12,7 +12,7 @@ type Props = ComponentProps<typeof ComputersSection>;
 type Command = "onRevoke" | "onReset" | "onDelete" | "onStop";
 
 const capability: DesktopCapability = {
-  desktops: true,
+  hosted_computers: true,
   limit: 3,
   used: 1,
   space_limit: 5,
@@ -48,7 +48,7 @@ function makeComputer(overrides: Partial<Computer> = {}): Computer {
     workspace: "/workspace/work",
     name: "Work",
     sharing: "exclusive",
-    space: false,
+    default_computer: false,
     screen: true,
     app_control: false,
     permissions: [],
@@ -156,16 +156,16 @@ const destructiveCases: Array<{
     name: "Desktop delete",
     trigger: "Delete",
     confirm: "Delete Work?",
-    hint: "This removes the Desktop and its files.",
+    hint: "This removes the Hosted Computer and its files.",
     command: "onDelete",
     computers: [makeComputer()],
-    done: "settings.computers.desktop.delete.done",
+    done: "settings.computers.hosted.delete.done",
   },
   {
     name: "owner Desktop Stop",
     trigger: "Stop",
     confirm: "Stop Work?",
-    hint: "Stops this Desktop only when no run is active and no one is viewing its screen. Its files and Workspace stay saved.",
+    hint: "Stops this Hosted Computer only when no Run is active and no one is watching its screen. Its files and Workspace stay saved.",
     command: "onStop",
     computers: [makeComputer()],
   },
@@ -273,7 +273,7 @@ describe("ComputersSection confirmations", () => {
     expect(row?.textContent).not.toContain("Asleep");
     expect(row?.textContent).toContain("App control · Available · Owner only");
     expect(
-      within(row as HTMLElement).queryByRole("button", { name: "Open Scout desktop" }),
+      within(row as HTMLElement).queryByRole("button", { name: "Open Scout's screen" }),
     ).toBeNull();
     expect(within(row as HTMLElement).queryByRole("button", { name: "Wake Local" })).toBeNull();
     expect(within(row as HTMLElement).queryByRole("button", { name: "Stop Local" })).toBeNull();
@@ -298,15 +298,15 @@ describe("ComputersSection confirmations", () => {
 
     expect(view.queryByRole("button", { name: "Stop Work" })).toBeNull();
     expect(view.queryByRole("button", { name: "Stop Work?" })).toBeNull();
-    expect(view.getByText("This Space keeps Desktops awake; Stop is off.")).toBeTruthy();
+    expect(view.getByText("This Space keeps Hosted Computers awake; Stop is off.")).toBeTruthy();
   });
 
   it("keeps Space quotas and managed inventory out of Personal Computers", () => {
     const view = renderSection({ computers: [makeComputer()] });
 
-    expect(view.queryByText("Desktop quotas")).toBeNull();
+    expect(view.queryByText("Hosted Computer quotas")).toBeNull();
     expect(view.queryByRole("button", { name: "Change quotas" })).toBeNull();
-    expect(view.queryByText("Managed Computers")).toBeNull();
+    expect(view.queryByText("Hosted Computers")).toBeNull();
     expect(view.queryByRole("spinbutton", { name: "Per User" })).toBeNull();
     expect(view.queryByRole("spinbutton", { name: "Per Space" })).toBeNull();
   });
@@ -319,12 +319,12 @@ describe("ComputersSection confirmations", () => {
       computersCapability: { ...capability, used: 1, limit: 3, space_used: 4, space_limit: 5 },
     });
 
-    expect(view.getByText("1 of 3 Desktops used")).toBeTruthy();
+    expect(view.getByText("1 of 3 Hosted Computers used")).toBeTruthy();
     expect(view.queryByText(/4 of 5/)).toBeNull();
-    expect(view.queryByText("This Space has reached its Desktop limit.")).toBeNull();
-    expect(view.getByRole("button", { name: "Create Desktop" }).hasAttribute("disabled")).toBe(
-      false,
-    );
+    expect(view.queryByText("This Space has reached its Hosted Computer limit.")).toBeNull();
+    expect(
+      view.getByRole("button", { name: "Create Hosted Computer" }).hasAttribute("disabled"),
+    ).toBe(false);
   });
 
   it("attributes a full personal quota to the User", () => {
@@ -335,12 +335,12 @@ describe("ComputersSection confirmations", () => {
       computersCapability: { ...capability, used: 3, limit: 3, space_used: 4, space_limit: 5 },
     });
 
-    expect(view.getByText("3 of 3 Desktops used")).toBeTruthy();
-    expect(view.getByText("You have reached your Desktop limit.")).toBeTruthy();
-    expect(view.queryByText("This Space has reached its Desktop limit.")).toBeNull();
-    expect(view.getByRole("button", { name: "Create Desktop" }).hasAttribute("disabled")).toBe(
-      true,
-    );
+    expect(view.getByText("3 of 3 Hosted Computers used")).toBeTruthy();
+    expect(view.getByText("You have reached your Hosted Computer limit.")).toBeTruthy();
+    expect(view.queryByText("This Space has reached its Hosted Computer limit.")).toBeNull();
+    expect(
+      view.getByRole("button", { name: "Create Hosted Computer" }).hasAttribute("disabled"),
+    ).toBe(true);
   });
 
   it("attributes a full Space quota without showing Space usage", async () => {
@@ -353,13 +353,13 @@ describe("ComputersSection confirmations", () => {
       computersCapability: { ...capability, used: 1, limit: 3, space_used: 5, space_limit: 5 },
     });
 
-    expect(view.getByText("1 of 3 Desktops used")).toBeTruthy();
-    expect(view.getByText("This Space has reached its Desktop limit.")).toBeTruthy();
-    expect(view.queryByText("You have reached your Desktop limit.")).toBeNull();
+    expect(view.getByText("1 of 3 Hosted Computers used")).toBeTruthy();
+    expect(view.getByText("This Space has reached its Hosted Computer limit.")).toBeTruthy();
+    expect(view.queryByText("You have reached your Hosted Computer limit.")).toBeNull();
     expect(view.queryByText(/5 of 5/)).toBeNull();
-    expect(view.getByRole("button", { name: "Create Desktop" }).hasAttribute("disabled")).toBe(
-      true,
-    );
+    expect(
+      view.getByRole("button", { name: "Create Hosted Computer" }).hasAttribute("disabled"),
+    ).toBe(true);
     const form = view.container.querySelector("form");
     if (!form) throw new Error("missing create Desktop form");
     fireEvent.submit(form);

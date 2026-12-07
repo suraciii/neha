@@ -1282,7 +1282,7 @@ async fn tool_bot(socket: &mut Socket, base: String) -> (Id, Id, Id) {
     tool_bot_on(socket, base, ProviderProtocol::ChatCompletions, false, None).await
 }
 
-/// Creates a Hosted Bot on its own Space Computer and returns it with its
+/// Creates a Hosted Bot on its own Default Computer and returns it with its
 /// Chat.
 async fn hosted_bot(socket: &mut Socket) -> (Id, Id, Id) {
     let bot = command(

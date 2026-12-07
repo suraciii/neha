@@ -39,7 +39,7 @@ function adminComputer(id: string, name: string) {
     owner: "u3",
     owner_name: "Linus",
     name,
-    space: false,
+    default_computer: false,
     online: true,
     screen: true,
     asleep: false,
@@ -304,7 +304,7 @@ describe("the Settings dialog", () => {
 
   it("does not read the Space inventory after an Admin's Personal Computer write", async () => {
     space.computersCapability = {
-      desktops: true,
+      hosted_computers: true,
       limit: 3,
       used: 0,
       space_limit: 10,
@@ -322,18 +322,20 @@ describe("the Settings dialog", () => {
       target: { value: "Personal Desktop" },
     });
     flush();
-    await waitFor(() => expect(button(view, "Create Desktop").disabled).toBe(false));
-    flush(() => fireEvent.click(button(view, "Create Desktop")));
+    await waitFor(() => expect(button(view, "Create Hosted Computer").disabled).toBe(false));
+    flush(() => fireEvent.click(button(view, "Create Hosted Computer")));
     await waitFor(() =>
       expect(space.computerCreates).toEqual([{ name: "Personal Desktop", sharing: "exclusive" }]),
     );
-    await waitFor(() => expect(element(view, ".dialog__note").textContent).toBe("Desktop created"));
+    await waitFor(() =>
+      expect(element(view, ".dialog__note").textContent).toBe("Hosted Computer created"),
+    );
     expect(space.asked).not.toContain("computer_admin_inventory");
   });
 
   it("does not fill the Space inventory from a response that lands after leaving it", async () => {
     space.computersCapability = {
-      desktops: true,
+      hosted_computers: true,
       limit: 3,
       used: 0,
       space_limit: 10,
@@ -374,7 +376,7 @@ describe("the Settings dialog", () => {
 
   it("keeps only the newest overlapping Space inventory response", async () => {
     space.computersCapability = {
-      desktops: true,
+      hosted_computers: true,
       limit: 3,
       used: 0,
       space_limit: 10,
@@ -520,7 +522,7 @@ describe("the Settings dialog", () => {
 
   it("falls back to Preferences and forgets the inventory after a role downgrade", async () => {
     space.computersCapability = {
-      desktops: true,
+      hosted_computers: true,
       limit: 3,
       used: 1,
       space_limit: 10,

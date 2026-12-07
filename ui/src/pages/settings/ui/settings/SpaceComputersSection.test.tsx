@@ -9,7 +9,7 @@ import { createSpaceComputersSectionState } from "./sectionState";
 type Props = ComponentProps<typeof SpaceComputersSection>;
 
 const capability: DesktopCapability = {
-  desktops: true,
+  hosted_computers: true,
   limit: 3,
   used: 1,
   space_limit: 5,
@@ -26,7 +26,7 @@ function makeAdminComputer(overrides: Partial<AdminComputer> = {}): AdminCompute
     owner: "u1",
     owner_name: "Ada",
     name: "Work",
-    space: false,
+    default_computer: false,
     online: true,
     screen: true,
     asleep: false,
@@ -104,7 +104,7 @@ describe("SpaceComputersSection quotas", () => {
 
     await waitFor(() => expect(onSetDesktopQuotas).toHaveBeenCalledWith(2, 4));
     expect(onNote).toHaveBeenNthCalledWith(1, null);
-    expect(onNote).toHaveBeenNthCalledWith(2, "settings.computers.quotas.done");
+    expect(onNote).toHaveBeenNthCalledWith(2, "settings.computers.hostedQuotas.done");
     await waitFor(() => expect(view.queryByRole("spinbutton", { name: "Per User" })).toBeNull());
     await waitFor(() =>
       expect(document.activeElement).toBe(view.getByRole("button", { name: "Change quotas" })),
@@ -313,7 +313,7 @@ describe("SpaceComputersSection quotas", () => {
     await waitFor(() => expect(onSetDesktopQuotas).toHaveBeenCalledWith(2, 5));
     expect(perUser.value).toBe("2");
     expect(onNote).toHaveBeenCalledWith(null);
-    expect(onNote).not.toHaveBeenCalledWith("settings.computers.quotas.done");
+    expect(onNote).not.toHaveBeenCalledWith("settings.computers.hostedQuotas.done");
     await waitFor(() =>
       expect(view.getByRole("button", { name: "Save" }).hasAttribute("disabled")).toBe(false),
     );
@@ -331,18 +331,18 @@ describe("SpaceComputersSection quotas", () => {
     expect(onSetDesktopQuotas).not.toHaveBeenCalled();
   });
 
-  it("shows no Desktop management when the Space does not run Desktops", () => {
+  it("shows no Hosted Computer management when the Space does not run Hosted Computers", () => {
     const view = renderSection({
-      capability: { ...capability, desktops: false },
+      capability: { ...capability, hosted_computers: false },
       adminComputers: [makeAdminComputer()],
     });
 
-    expect(view.queryByText("Desktop quotas")).toBeNull();
-    expect(view.queryByText("Managed Computers")).toBeNull();
+    expect(view.queryByText("Hosted Computer quotas")).toBeNull();
+    expect(view.queryByText("Hosted Computers")).toBeNull();
     expect(view.queryByRole("button", { name: "Stop Work" })).toBeNull();
     expect(
       view.getByText(
-        "This Space does not run managed Desktops. Bots run on the Space Computer or a paired Computer.",
+        "This Space does not run Hosted Computers. Bots run on their owner's Default Computer or a paired Computer.",
       ),
     ).toBeTruthy();
   });
@@ -357,7 +357,7 @@ describe("SpaceComputersSection managed inventory", () => {
           id: "space",
           name: "Built-in",
           owner_name: "Bob",
-          space: true,
+          default_computer: true,
           asleep: true,
         }),
       ],
@@ -372,7 +372,7 @@ describe("SpaceComputersSection managed inventory", () => {
     expect(within(hosted).getByText("Hosted Computer")).toBeTruthy();
     expect(within(hosted).getByText("Ada · Awake")).toBeTruthy();
     expect(within(hosted).getByText("AdaBot")).toBeTruthy();
-    expect(within(space).getByText("Space Computer")).toBeTruthy();
+    expect(within(space).getByText("Default Computer")).toBeTruthy();
     expect(within(space).getByText("Bob · Asleep")).toBeTruthy();
     expect(within(space).getByText("No Bots")).toBeTruthy();
 
@@ -383,7 +383,7 @@ describe("SpaceComputersSection managed inventory", () => {
     }
   });
 
-  it("offers Stop only for online or starting managed Computers", () => {
+  it("offers Stop only for online or starting Hosted Computers", () => {
     const view = renderSection({
       adminComputers: [
         makeAdminComputer({ id: "online", name: "Online" }),
@@ -426,7 +426,7 @@ describe("SpaceComputersSection managed inventory", () => {
     await waitFor(() => expect(document.activeElement).toBe(cancel));
     expect(
       view.getByText(
-        "This stops the Desktop and its running work. Its files and Workspace stay saved.",
+        "This stops the Hosted Computer and its running work. Its files and Workspace stay saved.",
       ),
     ).toBeTruthy();
 
@@ -436,10 +436,10 @@ describe("SpaceComputersSection managed inventory", () => {
     expect(onStopAdminComputer).not.toHaveBeenCalled();
 
     press(restoredTrigger);
-    press(view.getByRole("button", { name: "Stop this Desktop?" }));
+    press(view.getByRole("button", { name: "Stop this Hosted Computer?" }));
     await waitFor(() => expect(onStopAdminComputer).toHaveBeenCalledWith("c1"));
     expect(onNote).toHaveBeenNthCalledWith(1, null);
-    expect(onNote).toHaveBeenNthCalledWith(2, "settings.computers.admin.stop.done");
+    expect(onNote).toHaveBeenNthCalledWith(2, "settings.computers.hostedAdmin.stop.done");
     await waitFor(() =>
       expect(document.activeElement).toBe(view.getByRole("button", { name: "Stop Work" })),
     );
@@ -452,11 +452,11 @@ describe("SpaceComputersSection managed inventory", () => {
     });
 
     expect(view.queryByRole("button", { name: "Stop Work" })).toBeNull();
-    expect(view.queryByRole("button", { name: "Stop this Desktop?" })).toBeNull();
-    expect(view.getByText("This Space keeps Desktops awake; Stop is off.")).toBeTruthy();
+    expect(view.queryByRole("button", { name: "Stop this Hosted Computer?" })).toBeNull();
+    expect(view.getByText("This Space keeps Hosted Computers awake; Stop is off.")).toBeTruthy();
   });
 
-  it("keeps managed Computers beside a read error and retries the inventory", async () => {
+  it("keeps Hosted Computers beside a read error and retries the inventory", async () => {
     const onRefresh = vi.fn(async () => {});
     const view = renderSection({
       adminComputers: [makeAdminComputer()],
@@ -479,7 +479,7 @@ describe("SpaceComputersSection managed inventory", () => {
     ({ status, empty }) => {
       const view = renderSection({ status });
 
-      expect(view.queryByText("No managed Computers yet.") !== null).toBe(empty);
+      expect(view.queryByText("No Hosted Computers yet.") !== null).toBe(empty);
     },
   );
 });

@@ -48,10 +48,10 @@ pub(super) struct DesktopActivity {
 /// idle check holds it from its stop decision through the stop itself: a
 /// desktop cannot be retired under a caller that just acquired it, and a caller
 /// that arrives while one retires waits and starts a fresh desktop afterwards.
-pub(super) type DesktopState = tokio::sync::Mutex<DesktopActivity>;
+pub(super) type HostedComputerState = tokio::sync::Mutex<DesktopActivity>;
 
 /// Each Bot's desktop activity, so a desktop no one uses stops.
-pub(super) type Activities = Arc<Mutex<HashMap<String, Arc<DesktopState>>>>;
+pub(super) type Activities = Arc<Mutex<HashMap<String, Arc<HostedComputerState>>>>;
 
 /// One screen session this Computer is serving.
 pub(super) struct ScreenSession {
@@ -519,7 +519,7 @@ const SCREEN_IDLE_STOP: Duration = Duration::from_secs(60);
 /// viewer reconnects inside the grace, a screen action in flight keeps it up,
 /// and so does activity inside the idle interval: a Bot that is still working
 /// gets no fresh desktop under it.
-fn desktop_may_stop(
+fn hosted_computer_may_stop(
     activity: Option<&DesktopActivity>,
     watched: bool,
     held: bool,
@@ -540,7 +540,7 @@ fn desktop_may_stop(
 
 /// Returns one Bot's desktop state, creating it when the Bot first touches its
 /// screen.
-fn desktop_state(activities: &Activities, bot: &str) -> Arc<DesktopState> {
+fn hosted_computer_state(activities: &Activities, bot: &str) -> Arc<HostedComputerState> {
     let mut activities = activities
         .lock()
         .expect("the activity table is not poisoned");
@@ -552,14 +552,14 @@ fn desktop_state(activities: &Activities, bot: &str) -> Arc<DesktopState> {
 /// The touch takes the same state lock as the idle check's retirement, so an
 /// acquisition and a retirement cannot interleave.
 async fn touch_desktop(activities: &Activities, bot: &str) {
-    let state = desktop_state(activities, bot);
+    let state = hosted_computer_state(activities, bot);
     let mut activity = state.lock().await;
     activity.last = Some(std::time::Instant::now());
 }
 
 /// Marks one screen action as running and returns its desktop's state.
-async fn begin_screen_action(activities: &Activities, bot: &str) -> Arc<DesktopState> {
-    let state = desktop_state(activities, bot);
+async fn begin_screen_action(activities: &Activities, bot: &str) -> Arc<HostedComputerState> {
+    let state = hosted_computer_state(activities, bot);
     let mut activity = state.lock().await;
     activity.in_flight += 1;
     activity.last = Some(std::time::Instant::now());
@@ -581,7 +581,7 @@ struct IdleStop {
 /// Decrements a Bot's in-flight screen action count and ensures idle-stop
 /// scheduling still runs even when the action future is dropped mid-flight.
 struct ScreenActionGuard {
-    state: Option<Arc<DesktopState>>,
+    state: Option<Arc<HostedComputerState>>,
     idle_stop: Option<IdleStop>,
 }
 
@@ -660,7 +660,7 @@ impl Drop for ScreenActionGuard {
 }
 
 /// Marks one screen action as finished.
-async fn end_screen_action(state: &DesktopState) {
+async fn end_screen_action(state: &HostedComputerState) {
     let mut activity = state.lock().await;
     activity.in_flight = activity.in_flight.saturating_sub(1);
     activity.last = Some(std::time::Instant::now());
@@ -673,12 +673,17 @@ async fn end_screen_action(state: &DesktopState) {
 /// only after the old one is gone and starts a fresh one instead of having the
 /// running one stopped underneath it. The entry is reset before the lock is
 /// released, so the fresh desktop starts its own idle interval.
-async fn retire_desktop_if_idle<F>(state: &DesktopState, watched: bool, held: bool, stop: F) -> bool
+async fn retire_desktop_if_idle<F>(
+    state: &HostedComputerState,
+    watched: bool,
+    held: bool,
+    stop: F,
+) -> bool
 where
     F: std::future::Future<Output = ()>,
 {
     let mut activity = state.lock().await;
-    if !desktop_may_stop(Some(&activity), watched, held, std::time::Instant::now()) {
+    if !hosted_computer_may_stop(Some(&activity), watched, held, std::time::Instant::now()) {
         return false;
     }
     stop.await;
@@ -702,7 +707,7 @@ async fn schedule_idle_stop(
     bot: &str,
     stop: &watch::Receiver<bool>,
 ) {
-    let state = desktop_state(activities, bot);
+    let state = hosted_computer_state(activities, bot);
     {
         let mut activity = state.lock().await;
         if activity.reaping {
@@ -1126,7 +1131,7 @@ mod tests {
 
     use super::{
         DesktopActivity, Draining, SCREEN_IDLE_STOP, ScreenSession, Screens, close_screen,
-        desktop_may_stop, retain_screen_task, retire_desktop_if_idle,
+        hosted_computer_may_stop, retain_screen_task, retire_desktop_if_idle,
     };
 
     #[test]
@@ -1248,15 +1253,15 @@ mod tests {
             reaping: false,
         };
         assert!(
-            desktop_may_stop(None, false, false, now),
+            hosted_computer_may_stop(None, false, false, now),
             "a desktop with no activity entry is idle"
         );
         assert!(
-            !desktop_may_stop(Some(&activity(Some(now), 0)), true, false, now),
+            !hosted_computer_may_stop(Some(&activity(Some(now), 0)), true, false, now),
             "a viewer keeps the desktop up"
         );
         assert!(
-            !desktop_may_stop(
+            !hosted_computer_may_stop(
                 Some(&activity(Some(now - SCREEN_IDLE_STOP), 0)),
                 false,
                 true,
@@ -1265,15 +1270,15 @@ mod tests {
             "a screen a User holds stays up through the reconnect grace"
         );
         assert!(
-            !desktop_may_stop(Some(&activity(Some(now), 1)), false, false, now),
+            !hosted_computer_may_stop(Some(&activity(Some(now), 1)), false, false, now),
             "a screen action in flight keeps the desktop up"
         );
         assert!(
-            !desktop_may_stop(Some(&activity(Some(now), 0)), false, false, now),
+            !hosted_computer_may_stop(Some(&activity(Some(now), 0)), false, false, now),
             "recent activity keeps the desktop up"
         );
         assert!(
-            desktop_may_stop(
+            hosted_computer_may_stop(
                 Some(&activity(Some(now - SCREEN_IDLE_STOP), 0)),
                 false,
                 false,
@@ -1282,7 +1287,7 @@ mod tests {
             "no viewer, no in-flight action, and a full idle interval stops it"
         );
         assert!(
-            !desktop_may_stop(
+            !hosted_computer_may_stop(
                 Some(&activity(
                     Some(now - SCREEN_IDLE_STOP + Duration::from_millis(1)),
                     0
@@ -1349,7 +1354,7 @@ mod tests {
         );
         let activity = state.lock().await;
         assert!(
-            !desktop_may_stop(Some(&activity), false, false, std::time::Instant::now()),
+            !hosted_computer_may_stop(Some(&activity), false, false, std::time::Instant::now()),
             "the fresh desktop starts its own idle interval"
         );
     }

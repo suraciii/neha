@@ -976,7 +976,7 @@ pub fn screen_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: TYPE.to_owned(),
-            description: "Type text on the screen, as a keyboard would. The desktop's focused \
+            description: "Type text on the screen, as a keyboard would. The Screen's focused \
                           window receives it."
                 .to_owned(),
             parameters: json!({

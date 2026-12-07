@@ -35,7 +35,7 @@ fn unavailable() -> io::Error {
     io::Error::other("the screen is locked or unavailable")
 }
 
-fn check_desktop() -> io::Result<()> {
+fn check_hosted_computer() -> io::Result<()> {
     // A disconnected RDP session may still have a Default input desktop.
     // Query our session, then require the interactive desktop by name (UAC
     // and the lock screen run on a different desktop, even for an admin).
@@ -93,7 +93,7 @@ pub(super) fn capture() -> io::Result<crate::Picture> {
     // All handles below are local to this thread and dropped in reverse order.
     // The top-down, 32-bit DIB guarantees four bytes per pixel without padding.
     unsafe {
-        check_desktop()?;
+        check_hosted_computer()?;
         let _dpi = physical_pixels()?;
         let width = GetSystemMetrics(SM_CXSCREEN);
         let height = GetSystemMetrics(SM_CYSCREEN);
@@ -146,7 +146,7 @@ pub(super) fn capture() -> io::Result<crate::Picture> {
         {
             return Err(unavailable());
         }
-        check_desktop()?;
+        check_hosted_computer()?;
         let size = (width as usize)
             .checked_mul(height as usize)
             .and_then(|px| px.checked_mul(4))

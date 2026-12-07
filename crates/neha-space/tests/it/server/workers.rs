@@ -102,7 +102,7 @@ fn worker_startup_leaves_legacy_workspace_files_to_the_supervisor() {
             workspace: legacy.to_string_lossy().into_owned(),
             name: "Worker".to_owned(),
             sharing: neha::record::ComputerSharing::Exclusive,
-            space: false,
+            default_computer: false,
             screen: false,
             supports_local_viewing: false,
             supports_local_control: false,
@@ -307,7 +307,7 @@ async fn hosted_bots_share_the_computer_workspace() {
     let (_dir, running, invite) = running().await;
     let mut socket = admin_socket(&running, &invite).await;
     // Create the second Bot first so its identifier can name the file the
-    // first Bot writes. Both default to the same Space Computer.
+    // first Bot writes. Both default to the same Default Computer.
     let second = command(&mut socket, Id::new(), add_bot("Second", None)).await;
     let second_id: Id = serde_json::from_value(second["bot"]["id"].clone()).unwrap();
     let computer: Id = serde_json::from_value(second["computer"]["id"].clone()).unwrap();
@@ -669,7 +669,7 @@ async fn a_bot_defaults_to_hosted_and_takes_choices() {
     }
 
     // Pairing a machine does not change the default: an unnamed Bot
-    // joins the owner's shared Space Computer. Choosing Local stays
+    // joins the owner's shared Default Computer. Choosing Local stays
     // explicit.
     let (computer, _machine) = paired_computer(&mut socket, &running).await;
     let default = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
@@ -679,7 +679,7 @@ async fn a_bot_defaults_to_hosted_and_takes_choices() {
     let second_default = command(&mut socket, Id::new(), add_bot("Second", None)).await;
     assert_eq!(
         second_default["computer"]["id"], default["computer"]["id"],
-        "default Hosted Bots share the Space Computer"
+        "default Hosted Bots share the Default Computer"
     );
     let explicit = command(
         &mut socket,
@@ -792,7 +792,7 @@ async fn the_space_computer_stays_shared() {
     .await;
     assert!(
         matches!(refused, Err((ErrorCode::InvalidArgument, _))),
-        "the Space Computer cannot be made exclusive: {refused:?}"
+        "the Default Computer cannot be made exclusive: {refused:?}"
     );
 }
 

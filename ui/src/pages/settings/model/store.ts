@@ -11,9 +11,9 @@ import type {
   VaultEntry,
 } from "@/shared/api";
 
-/** Whether this Space runs managed Desktops, and how many it allows. */
+/** Whether this Space runs Hosted Computers, and how many it allows. */
 export interface DesktopCapability {
-  desktops: boolean;
+  hosted_computers: boolean;
   limit: number;
   used: number;
   space_limit: number;
@@ -27,7 +27,7 @@ export interface AdminComputer {
   owner: string;
   owner_name: string;
   name: string;
-  space: boolean;
+  default_computer: boolean;
   online: boolean;
   screen: boolean;
   asleep: boolean;
@@ -62,7 +62,7 @@ export interface SettingsState {
   spaceSettingsLoaded: boolean;
   // How the signed-in User's Messages behave while a Bot's Run works.
   inFlightMode: InFlightMode;
-  // Whether this Space runs managed Desktops and how many the caller may hold.
+  // Whether this Space runs Hosted Computers and how many the caller may hold.
   computersCapability: DesktopCapability;
   // Every Hosted Computer, for the Space Owner or an Admin.
   adminComputers: AdminComputer[];
@@ -99,7 +99,7 @@ export function emptySettingsState(): SettingsState {
     spaceSettingsLoaded: false,
     inFlightMode: "steer",
     computersCapability: {
-      desktops: false,
+      hosted_computers: false,
       limit: 0,
       used: 0,
       space_limit: 0,

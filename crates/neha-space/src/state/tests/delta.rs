@@ -1056,7 +1056,7 @@ fn remaining_event_kinds_have_representative_successful_delta_paths() {
     push(
         EventKind::SpaceQuotasUpdated,
         Author::User(owner),
-        serde_json::json!({"desktops_per_user": 1, "desktops_per_space": 2}),
+        serde_json::json!({"hosted_computers_per_user": 1, "hosted_computers_per_space": 2}),
     );
     push(
         EventKind::InvitationChanged,

@@ -518,8 +518,8 @@ pub struct ComputerView {
     pub name: String,
     /// Who may use it.
     pub sharing: ComputerSharing,
-    /// Whether it is its owner's Space Computer.
-    pub space: bool,
+    /// Whether it is its owner's Default Computer.
+    pub default_computer: bool,
     /// Whether this Computer has a screen backend.
     #[serde(default)]
     pub screen: bool,
@@ -538,10 +538,10 @@ pub struct ComputerView {
     /// The connected machine's latest platform permission observations.
     #[serde(default)]
     pub permissions: Vec<PlatformPermission>,
-    /// Whether a worker-backed Desktop is asleep.
+    /// Whether a worker-backed Hosted Computer is asleep.
     #[serde(default)]
     pub asleep: bool,
-    /// Whether a worker-backed Desktop is starting.
+    /// Whether a worker-backed Hosted Computer is starting.
     #[serde(default)]
     pub starting: bool,
     /// Whether its owner may grant it folders and name a run's directory.
@@ -1807,9 +1807,9 @@ pub struct State {
     pub(crate) welcome_bot_setting: Option<bool>,
     /// Whether an Admin paused all Automation.
     pub automation_paused: bool,
-    /// The Space's Desktop quotas, when an Admin set them. `None` reads the
+    /// The Space's Hosted Computer quotas, when an Admin set them. `None` reads the
     /// deployment defaults.
-    pub(crate) desktop_quotas: Option<(u32, u32)>,
+    pub(crate) hosted_computer_quotas: Option<(u32, u32)>,
     /// The Bots, by identifier.
     pub bots: HashMap<Id, BotView>,
     /// The Computers, by identifier.

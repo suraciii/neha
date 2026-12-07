@@ -280,7 +280,7 @@ describe("ApprovalCard", () => {
     const create: Approval = {
       ...byRule,
       tool: "space_create_bot",
-      summary: 'Create Bot "Researcher" on the Space Computer',
+      summary: 'Create Bot "Researcher" on the Default Computer',
       reason: "space_management",
       lasting_scope: { tool: { tool: "space_create_bot" } },
     };

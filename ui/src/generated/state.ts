@@ -648,9 +648,9 @@ name: string,
  */
 sharing: ComputerSharing, 
 /**
- * Whether it is its owner's Space Computer.
+ * Whether it is its owner's Default Computer.
  */
-space: boolean, 
+default_computer: boolean, 
 /**
  * Whether this Computer has a screen backend.
  */
@@ -676,11 +676,11 @@ app_control: boolean,
  */
 permissions: Array<PlatformPermission>, 
 /**
- * Whether a worker-backed Desktop is asleep.
+ * Whether a worker-backed Hosted Computer is asleep.
  */
 asleep: boolean, 
 /**
- * Whether a worker-backed Desktop is starting.
+ * Whether a worker-backed Hosted Computer is starting.
  */
 starting: boolean, 
 /**

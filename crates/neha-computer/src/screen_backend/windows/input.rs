@@ -4,7 +4,7 @@ use windows_sys::Win32::{
 };
 
 use super::super::{frame_point, local::verify_input_pid};
-use super::{check_desktop, physical_pixels};
+use super::{check_hosted_computer, physical_pixels};
 use crate::channel::ControlEvent;
 
 const UNKNOWN_TARGET: &str = "refused: the input target cannot be verified";
@@ -204,7 +204,7 @@ pub(in super::super) fn control_available() -> bool {
     let Ok(_dpi) = physical_pixels() else {
         return false;
     };
-    check_desktop().is_ok() && Display::current().is_ok() && Target::Key.pids().is_ok()
+    check_hosted_computer().is_ok() && Display::current().is_ok() && Target::Key.pids().is_ok()
 }
 
 pub(in super::super) fn inject(event: ControlEvent) -> Result<(), String> {
@@ -275,7 +275,7 @@ pub(in super::super) fn inject(event: ControlEvent) -> Result<(), String> {
 
     verify_route(
         || {
-            check_desktop().map_err(|e| e.to_string())?;
+            check_hosted_computer().map_err(|e| e.to_string())?;
             target.pids()
         },
         verify_input_pid,

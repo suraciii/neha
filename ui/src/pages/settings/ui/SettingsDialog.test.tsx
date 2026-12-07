@@ -60,7 +60,7 @@ const computer = {
   workspace: "/workspace/nova",
   name: "Nova's Computer",
   sharing: "exclusive",
-  space: false,
+  default_computer: false,
   screen: false,
   app_control: false,
   permissions: [],
@@ -77,7 +77,7 @@ const adminComputer: AdminComputer = {
   owner: "u2",
   owner_name: "Grace",
   name: "Grace Box",
-  space: false,
+  default_computer: false,
   online: true,
   screen: true,
   asleep: false,
@@ -125,7 +125,7 @@ function defaults(): Props {
       welcomeBot: true,
       spaceSettingsLoaded: true,
       computersCapability: {
-        desktops: true,
+        hosted_computers: true,
         limit: 2,
         used: 1,
         space_limit: 3,
@@ -601,7 +601,7 @@ describe("SettingsDialog section boundaries", () => {
 
     back(view.container);
     expect(view.getByRole("button", { name: "个人计算机" })).toBeTruthy();
-    expect(view.getByRole("button", { name: "空间计算机" })).toBeTruthy();
+    expect(view.getByRole("button", { name: "Space 计算机" })).toBeTruthy();
     flush(() => setLocale("en-US"));
     view.open("space-computers");
     expect(view.container.querySelector(".dialog__title")?.textContent).toBe("Space Computers");
@@ -657,7 +657,7 @@ describe("SettingsDialog section boundaries", () => {
     expect(() => button(view.container, "Sign out everywhere?")).toThrow();
   });
 
-  it("keeps Personal and Space Computer drafts separate and disarms both on navigation", () => {
+  it("keeps Personal and Default Computer drafts separate and disarms both on navigation", () => {
     const view = renderDialog("computers", { state: { adminComputers: [adminComputer] } });
     type(field(view.container, "computer_name"), "Personal Desktop");
     type(field(view.container, "pairing_code"), "ABCD-2345");
@@ -670,24 +670,24 @@ describe("SettingsDialog section boundaries", () => {
     expect(view.container.querySelector('[name="pairing_code"]')).toBeNull();
     fireEvent.click(button(view.container, "Change quotas"));
     flush();
-    type(field(view.container, "desktop_quotas_per_user"), "4");
-    type(field(view.container, "desktop_quotas_per_space"), "8");
+    type(field(view.container, "hosted_computer_quotas_per_user"), "4");
+    type(field(view.container, "hosted_computer_quotas_per_space"), "8");
     fireEvent.click(button(view.container, "Stop"));
     flush();
-    expect(button(view.container, "Stop this Desktop?")).toBeTruthy();
+    expect(button(view.container, "Stop this Hosted Computer?")).toBeTruthy();
 
     view.open("computers");
     expect(field(view.container, "computer_name").value).toBe("Personal Desktop");
     expect(field(view.container, "pairing_code").value).toBe("ABCD-2345");
     expect(button(view.container, "Reset Workspace")).toBeTruthy();
     expect(() => button(view.container, "Reset Nova's Computer?")).toThrow();
-    expect(view.container.querySelector('[name="desktop_quotas_per_user"]')).toBeNull();
+    expect(view.container.querySelector('[name="hosted_computer_quotas_per_user"]')).toBeNull();
 
     view.open("space-computers");
-    expect(field(view.container, "desktop_quotas_per_user").value).toBe("4");
-    expect(field(view.container, "desktop_quotas_per_space").value).toBe("8");
+    expect(field(view.container, "hosted_computer_quotas_per_user").value).toBe("4");
+    expect(field(view.container, "hosted_computer_quotas_per_space").value).toBe("8");
     expect(button(view.container, "Stop")).toBeTruthy();
-    expect(() => button(view.container, "Stop this Desktop?")).toThrow();
+    expect(() => button(view.container, "Stop this Hosted Computer?")).toThrow();
     expect(view.container.querySelector('[name="computer_name"]')).toBeNull();
   });
 
@@ -707,11 +707,11 @@ describe("SettingsDialog section boundaries", () => {
 
     fireEvent.click(button(view.container, "Change quotas"));
     flush();
-    type(field(view.container, "desktop_quotas_per_user"), "4");
-    type(field(view.container, "desktop_quotas_per_space"), "8");
+    type(field(view.container, "hosted_computer_quotas_per_user"), "4");
+    type(field(view.container, "hosted_computer_quotas_per_space"), "8");
     fireEvent.click(button(view.container, "Stop"));
     flush();
-    expect(button(view.container, "Stop this Desktop?")).toBeTruthy();
+    expect(button(view.container, "Stop this Hosted Computer?")).toBeTruthy();
 
     flush(() => setCurrentAccount({ ...account, role: "member", is_admin: false }));
     expect(view.container.querySelector(".settings-section__title")?.textContent).toBe(
@@ -721,10 +721,10 @@ describe("SettingsDialog section boundaries", () => {
 
     flush(() => setCurrentAccount(account));
     expect(view.container.querySelector(".admin-computers")).toBeTruthy();
-    expect(field(view.container, "desktop_quotas_per_user").value).toBe("4");
-    expect(field(view.container, "desktop_quotas_per_space").value).toBe("8");
+    expect(field(view.container, "hosted_computer_quotas_per_user").value).toBe("4");
+    expect(field(view.container, "hosted_computer_quotas_per_space").value).toBe("8");
     expect(button(view.container, "Stop")).toBeTruthy();
-    expect(() => button(view.container, "Stop this Desktop?")).toThrow();
+    expect(() => button(view.container, "Stop this Hosted Computer?")).toThrow();
   });
 
   it("puts the current password on its own row and the new passwords together", () => {

@@ -206,7 +206,7 @@ describe("App bots", () => {
     flush(() => fireEvent.click(pressed(view, "Create Bot")));
 
     // The Bot is asked for by its name and its rolled picture: a Bot that
-    // names no Computer starts on its owner's Space Computer.
+    // names no Computer starts on its owner's Default Computer.
     await waitFor(() => expect(frames("bot_create")).toHaveLength(1));
     expect(frames("bot_create")[0]?.args).toMatchObject({
       name: "Nova",
@@ -254,12 +254,12 @@ describe("App bots", () => {
 
   it("gives a new Bot a Local Computer the User picks", async () => {
     // A Bot may work on a Computer the User already paired, which is the one
-    // they choose instead of the Space Computer.
+    // they choose instead of the Default Computer.
     const view = await openBotsList();
     await openNewBot(view, "");
     const select = await computers();
-    // With no choice the Bot runs on the Space Computer.
-    expect(select.options[0]?.textContent).toBe("Space Computer");
+    // With no choice the Bot runs on the Default Computer.
+    expect(select.options[0]?.textContent).toBe("Default Computer");
     flush(() => fireEvent.change(select, { target: { value: space.computer.id } }));
     flush();
     type(view, "bot_name", "Nova");
@@ -283,7 +283,7 @@ describe("App bots", () => {
 
   it("offers no Computer where the User owns no Local one", async () => {
     // The form offers the Local Computers the User paired; a Space with none
-    // leaves the new Bot on its default Space Computer.
+    // leaves the new Bot on its default Default Computer.
     space.computer.kind = "hosted";
     space.otherComputer.kind = "hosted";
     const view = await openBotsList();
@@ -334,7 +334,7 @@ describe("App bots", () => {
     expect(option.disabled).toBe(true);
     // The list says why it cannot be chosen.
     expect(element(doc(), ".field__hint").textContent).toContain("offline Computer");
-    // A name that is typed still makes a Bot, on the Space Computer the form
+    // A name that is typed still makes a Bot, on the Default Computer the form
     // starts with.
     type(view, "bot_name", "Nova");
     await readyToCreate(view);

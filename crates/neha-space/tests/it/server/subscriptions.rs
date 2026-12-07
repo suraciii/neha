@@ -746,7 +746,7 @@ async fn a_long_history_streams_in_pages_without_gaps() {
             .apply(&event)
             .unwrap();
     }
-    // The first create also records the owner's Space Computer; a later
+    // The first create also records the owner's Default Computer; a later
     // create joins it and writes only the Bot and its Chat.
     let history = running
         .test_fields()

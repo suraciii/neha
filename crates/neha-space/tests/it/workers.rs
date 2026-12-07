@@ -634,7 +634,7 @@ async fn worker_owner_with(
         always_on,
         Duration::from_secs(3600),
     )
-    .with_desktop_limits(limits.0, limits.1);
+    .with_hosted_computer_limits(limits.0, limits.1);
     worker_owner_with_config(directory, config).await
 }
 
@@ -1035,7 +1035,7 @@ async fn desktops_have_a_lifecycle() {
     assert_eq!(
         capabilities,
         json!({
-            "desktops": true,
+            "hosted_computers": true,
             "limit": 3,
             "used": 0,
             "space_limit": 10,
@@ -1578,7 +1578,7 @@ async fn a_desktop_with_a_bot_is_not_deleted() {
 
     let error = try_command(&mut socket, CommandCall::ComputerDelete { computer })
         .await
-        .expect_err("a Desktop with a Bot cannot be deleted");
+        .expect_err("a Hosted Computer with a Bot cannot be deleted");
     assert_eq!(error, ErrorCode::InvalidArgument);
     let bots = command(&mut socket, CommandCall::BotList).await;
     assert_eq!(bots.as_array().unwrap().len(), 1);
@@ -1596,7 +1596,7 @@ async fn capabilities_report_a_space_that_keeps_desktops_awake() {
     assert_eq!(
         capabilities,
         json!({
-            "desktops": true,
+            "hosted_computers": true,
             "limit": 3,
             "used": 0,
             "space_limit": 10,
@@ -1609,7 +1609,7 @@ async fn capabilities_report_a_space_that_keeps_desktops_awake() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn desktop_quotas_are_a_space_setting() {
+async fn hosted_computer_quotas_are_a_space_setting() {
     let dir = tempfile::tempdir().unwrap();
     let (supervisor, _calls, _supervisor_task) = fake_supervisor().await;
     let (running, mut socket) = worker_owner(&dir, supervisor, (3, 10)).await;
@@ -1617,19 +1617,19 @@ async fn desktop_quotas_are_a_space_setting() {
     let updated = command(
         &mut socket,
         CommandCall::SpaceQuotasUpdate {
-            desktops_per_user: 1,
-            desktops_per_space: 2,
+            hosted_computers_per_user: 1,
+            hosted_computers_per_space: 2,
         },
     )
     .await;
-    assert_eq!(updated["desktops_per_user"], 1);
-    assert_eq!(updated["desktops_per_space"], 2);
+    assert_eq!(updated["hosted_computers_per_user"], 1);
+    assert_eq!(updated["hosted_computers_per_space"], 2);
 
     let capabilities = command(&mut socket, CommandCall::ComputerCapabilities).await;
     assert_eq!(
         capabilities,
         json!({
-            "desktops": true,
+            "hosted_computers": true,
             "limit": 1,
             "used": 0,
             "space_limit": 2,
@@ -1658,7 +1658,7 @@ async fn desktop_quotas_are_a_space_setting() {
         }),
     )
     .await
-    .expect_err("the per-User quota refuses another Desktop");
+    .expect_err("the per-User quota refuses another Hosted Computer");
     assert_eq!(error, ErrorCode::Quota);
     let error = try_command(
         &mut socket,
@@ -1673,14 +1673,14 @@ async fn desktop_quotas_are_a_space_setting() {
         }),
     )
     .await
-    .expect_err("a Hosted Bot's Desktop keeps the same quota");
+    .expect_err("a Hosted Bot's Hosted Computer keeps the same quota");
     assert_eq!(error, ErrorCode::Quota);
 
     running.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn only_an_admin_changes_desktop_quotas() {
+async fn only_an_admin_changes_hosted_computer_quotas() {
     let dir = tempfile::tempdir().unwrap();
     let (supervisor, _calls, _supervisor_task) = fake_supervisor().await;
     let (running, mut socket) = worker_owner(&dir, supervisor, (3, 10)).await;
@@ -1705,8 +1705,8 @@ async fn only_an_admin_changes_desktop_quotas() {
     let error = try_command(
         &mut member,
         CommandCall::SpaceQuotasUpdate {
-            desktops_per_user: 1,
-            desktops_per_space: 2,
+            hosted_computers_per_user: 1,
+            hosted_computers_per_space: 2,
         },
     )
     .await
@@ -1714,12 +1714,12 @@ async fn only_an_admin_changes_desktop_quotas() {
     assert_eq!(error, ErrorCode::Forbidden);
     member.close(None).await.unwrap();
 
-    for (desktops_per_user, desktops_per_space) in [(0, 2), (3, 2)] {
+    for (hosted_computers_per_user, hosted_computers_per_space) in [(0, 2), (3, 2)] {
         let error = try_command(
             &mut socket,
             CommandCall::SpaceQuotasUpdate {
-                desktops_per_user,
-                desktops_per_space,
+                hosted_computers_per_user,
+                hosted_computers_per_space,
             },
         )
         .await
@@ -1738,8 +1738,8 @@ async fn desktop_space_quota_counts_every_user() {
     command(
         &mut socket,
         CommandCall::SpaceQuotasUpdate {
-            desktops_per_user: 1,
-            desktops_per_space: 1,
+            hosted_computers_per_user: 1,
+            hosted_computers_per_space: 1,
         },
     )
     .await;
@@ -1761,7 +1761,7 @@ async fn desktop_space_quota_counts_every_user() {
         }),
     )
     .await
-    .expect_err("the per-Space quota counts another User's Desktop");
+    .expect_err("the per-Space quota counts another User's Hosted Computer");
     assert_eq!(error, ErrorCode::Quota);
 
     let capabilities = command(&mut socket, CommandCall::ComputerCapabilities).await;
@@ -1848,7 +1848,7 @@ async fn admin_inventory_lists_every_managed_computer() {
     .await;
     let quill: Id = serde_json::from_value(bot["bot"]["id"].clone()).unwrap();
 
-    // A Local Computer is not a managed Desktop and never enters the Admin's
+    // A Local Computer is not a Hosted Computer and never enters the Admin's
     // inventory, even when its owner administers the Space.
     let owner = running
         .test_fields()
@@ -1866,7 +1866,7 @@ async fn admin_inventory_lists_every_managed_computer() {
         workspace: "/local".to_owned(),
         name: "Laptop".to_owned(),
         sharing: neha::record::ComputerSharing::Shared,
-        space: false,
+        default_computer: false,
         screen: false,
         supports_local_viewing: false,
         supports_local_control: false,
@@ -1904,7 +1904,7 @@ async fn admin_inventory_lists_every_managed_computer() {
     let space_row = rows
         .iter()
         .find(|row| row["space"] == true)
-        .expect("the owner's Space Computer is listed");
+        .expect("the owner's Default Computer is listed");
     assert_eq!(space_row["owner_name"], "Ada");
     assert_eq!(space_row["bots"], json!([{"id": home, "name": "Ada Home"}]));
     let eve_box = row("Eve Box");
@@ -1963,7 +1963,7 @@ async fn an_admin_force_stops_another_users_desktop() {
     wait_for_call(&calls, &format!("/v1/workers/{computer}/start")).await;
     let error = try_command(&mut eve, CommandCall::ComputerStop { computer })
         .await
-        .expect_err("a watcher protects the Desktop from its owner's Stop");
+        .expect_err("a watcher protects the Hosted Computer from its owner's Stop");
     assert_eq!(error, ErrorCode::InvalidArgument);
     let stopped = command(&mut socket, CommandCall::ComputerAdminStop { computer }).await;
     assert_eq!(stopped["computer"]["asleep"], true);
@@ -1971,7 +1971,7 @@ async fn an_admin_force_stops_another_users_desktop() {
 
     let error = try_command(&mut eve, CommandCall::ComputerAdminStop { computer })
         .await
-        .expect_err("a Member cannot force-stop a Desktop");
+        .expect_err("a Member cannot force-stop a Hosted Computer");
     assert_eq!(error, ErrorCode::Forbidden);
 
     watcher.close(None).await.unwrap();
@@ -2097,7 +2097,7 @@ async fn desktops_can_be_renamed() {
         },
     )
     .await
-    .expect_err("a Desktop needs a name");
+    .expect_err("a Hosted Computer needs a name");
     assert_eq!(error, ErrorCode::InvalidArgument);
 
     let error = try_command(
@@ -2108,7 +2108,7 @@ async fn desktops_can_be_renamed() {
         },
     )
     .await
-    .expect_err("a Desktop name has a length limit");
+    .expect_err("a Hosted Computer name has a length limit");
     assert_eq!(error, ErrorCode::InvalidArgument);
     let error = try_command(
         &mut socket,
@@ -2121,7 +2121,7 @@ async fn desktops_can_be_renamed() {
     .expect_err("a Computer name has a length limit");
     assert_eq!(error, ErrorCode::InvalidArgument);
 
-    // Another User cannot rename a Desktop they do not own.
+    // Another User cannot rename a Hosted Computer they do not own.
     let invitation = command(&mut socket, CommandCall::InvitationCreate).await;
     let secret = invitation["secret"].as_str().unwrap();
     let session: Value = reqwest::Client::new()
@@ -2147,7 +2147,7 @@ async fn desktops_can_be_renamed() {
         },
     )
     .await
-    .expect_err("another User cannot rename the Desktop");
+    .expect_err("another User cannot rename the Hosted Computer");
     assert_eq!(error, ErrorCode::NotFound);
     member.close(None).await.unwrap();
 
@@ -2168,7 +2168,7 @@ async fn desktops_can_be_renamed() {
         workspace: "/local".to_owned(),
         name: "Laptop".to_owned(),
         sharing: neha::record::ComputerSharing::Shared,
-        space: false,
+        default_computer: false,
         screen: false,
         supports_local_viewing: false,
         supports_local_control: false,
@@ -2201,7 +2201,7 @@ async fn desktops_can_be_renamed() {
     .expect_err("a Local Computer is not renamed");
     assert_eq!(error, ErrorCode::InvalidArgument);
 
-    // A Space Computer has no name of its own to change.
+    // A Default Computer has no name of its own to change.
     let bot = command(
         &mut socket,
         CommandCall::BotCreate(BotCreate {
@@ -2224,7 +2224,7 @@ async fn desktops_can_be_renamed() {
         },
     )
     .await
-    .expect_err("the Space Computer cannot be renamed");
+    .expect_err("the Default Computer cannot be renamed");
     assert_eq!(error, ErrorCode::InvalidArgument);
 
     running.shutdown().await;
@@ -2252,10 +2252,10 @@ async fn desktop_quota_refuses_the_next_desktop() {
         }),
     )
     .await
-    .expect_err("the per-User Desktop quota is full");
+    .expect_err("the per-User Hosted Computer quota is full");
     assert_eq!(error, ErrorCode::Quota);
 
-    // Creating a Bot on a fresh Hosted Computer makes the same Desktop and
+    // Creating a Bot on a fresh Hosted Computer makes the same Hosted Computer and
     // must not bypass the quota.
     let error = try_command(
         &mut socket,
@@ -2270,7 +2270,7 @@ async fn desktop_quota_refuses_the_next_desktop() {
         }),
     )
     .await
-    .expect_err("a Bot cannot bypass the Desktop quota");
+    .expect_err("a Bot cannot bypass the Hosted Computer quota");
     assert_eq!(error, ErrorCode::Quota);
 
     running.shutdown().await;
@@ -2304,7 +2304,7 @@ async fn a_process_local_space_has_no_desktops() {
     assert_eq!(
         capabilities,
         json!({
-            "desktops": false,
+            "hosted_computers": false,
             "limit": 0,
             "used": 0,
             "space_limit": 0,
@@ -2325,7 +2325,7 @@ async fn a_process_local_space_has_no_desktops() {
     assert_eq!(
         capabilities,
         json!({
-            "desktops": false,
+            "hosted_computers": false,
             "limit": 0,
             "used": 0,
             "space_limit": 0,
@@ -2333,17 +2333,17 @@ async fn a_process_local_space_has_no_desktops() {
             "always_on": false,
         })
     );
-    // An Admin may record quotas, but a Space without workers has no Desktop
+    // An Admin may record quotas, but a Space without workers has no Hosted Computer
     // that could use them.
     let updated = command(
         &mut socket,
         CommandCall::SpaceQuotasUpdate {
-            desktops_per_user: 2,
-            desktops_per_space: 4,
+            hosted_computers_per_user: 2,
+            hosted_computers_per_space: 4,
         },
     )
     .await;
-    assert_eq!(updated["desktops_per_space"], 4);
+    assert_eq!(updated["hosted_computers_per_space"], 4);
     let capabilities = command(&mut socket, CommandCall::ComputerCapabilities).await;
     assert_eq!(capabilities["space_limit"], 0);
     assert_eq!(capabilities["space_used"], 0);

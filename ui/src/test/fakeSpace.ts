@@ -82,7 +82,7 @@ import { providerCommand, providerState, resetProviders } from "./fakeSpace/prov
 import { createVaultDomain, emptyVaultState, resetVault } from "./fakeSpace/vault";
 
 type DesktopCapability = {
-  desktops: boolean;
+  hosted_computers: boolean;
   limit: number;
   used: number;
   space_limit: number;
@@ -95,7 +95,7 @@ type AdminComputer = {
   owner: string;
   owner_name: string;
   name: string;
-  space: boolean;
+  default_computer: boolean;
   online: boolean;
   screen: boolean;
   asleep: boolean;
@@ -321,7 +321,7 @@ const computer: Computer & { sandboxed: boolean | null } = {
   // Its name for its owner, which is what the client shows beside its kind.
   name: "Workstation",
   sharing: "shared" as Computer["sharing"],
-  space: false,
+  default_computer: false,
   // A Local Computer declares no screen; the fake Space's Hosted Computer
   // below does, because the panel's screen and takeover tests open it.
   screen: false,
@@ -348,7 +348,7 @@ const otherComputer: Computer & { sandboxed: boolean | null } = {
   workspace: "/other",
   name: "Laptop",
   sharing: "shared" as Computer["sharing"],
-  space: false,
+  default_computer: false,
   screen: false,
   supports_local_viewing: false,
   supports_local_control: false,
@@ -370,9 +370,9 @@ const hostedComputer: Computer & { sandboxed: boolean | null } = {
   kind: "hosted",
   online: true,
   workspace: "/hosted",
-  name: "Space Computer",
+  name: "Default Computer",
   sharing: "shared" as Computer["sharing"],
-  space: true,
+  default_computer: true,
   // The screen panel's tests need a Computer the Chat offers a screen for.
   screen: true,
   supports_local_viewing: false,
@@ -1672,10 +1672,10 @@ export const space = {
   primaryBot: null as string | null,
   // Whether the Space offered its one initial Bot to this account.
   primaryBotInitialized: false,
-  // Whether this Space runs managed Desktops. The fake starts without them so
+  // Whether this Space runs Hosted Computers. The fake starts without them so
   // the many Settings tests keep their Computers section.
   computersCapability: {
-    desktops: false,
+    hosted_computers: false,
     limit: 3,
     used: 0,
     always_on: false,
@@ -1720,8 +1720,8 @@ export const space = {
   computerCreates: [] as { name: string; sharing: Computer["sharing"] }[],
   computerRenames: [] as { computer: string; name: string }[],
   spaceQuotasUpdates: [] as {
-    desktops_per_user: number;
-    desktops_per_space: number;
+    hosted_computers_per_user: number;
+    hosted_computers_per_space: number;
   }[],
   computerWakes: [] as string[],
   computerStops: [] as string[],
@@ -1780,7 +1780,7 @@ export const space = {
     space.computer.online = true;
     space.computer.name = "Workstation";
     space.computer.sharing = "shared";
-    space.computer.space = false;
+    space.computer.default_computer = false;
     space.computer.workspace = "/w";
     space.computer.id = "p1";
     space.computer.screen = false;
@@ -1795,7 +1795,7 @@ export const space = {
     space.otherComputer.online = false;
     space.otherComputer.name = "Laptop";
     space.otherComputer.sharing = "shared";
-    space.otherComputer.space = false;
+    space.otherComputer.default_computer = false;
     space.otherComputer.workspace = "/other";
     space.otherComputer.id = "p9";
     space.otherComputer.screen = false;
@@ -1814,9 +1814,9 @@ export const space = {
     space.otherComputer.sandboxed = true;
     space.hostedComputer.sandboxed = true;
     space.hostedComputer.kind = "hosted";
-    space.hostedComputer.name = "Space Computer";
+    space.hostedComputer.name = "Default Computer";
     space.hostedComputer.sharing = "shared";
-    space.hostedComputer.space = true;
+    space.hostedComputer.default_computer = true;
     space.hostedComputer.screen = true;
     space.hostedComputer.supports_local_viewing = false;
     space.hostedComputer.supports_local_control = false;
@@ -1986,7 +1986,7 @@ export const space = {
     space.primaryBotInitialized = false;
     initialBots = 0;
     space.computersCapability = {
-      desktops: false,
+      hosted_computers: false,
       limit: 3,
       used: 0,
       space_limit: 10,
@@ -2808,10 +2808,11 @@ export class FakeCommands {
         return space.computers.map((known) => ({ ...known })) as T;
       case "computer_capabilities": {
         const used = space.computers.filter(
-          (known) => known.owner === space.account.id && known.kind === "hosted" && !known.space,
+          (known) =>
+            known.owner === space.account.id && known.kind === "hosted" && !known.default_computer,
         ).length;
         const space_used = space.computers.filter(
-          (known) => known.kind === "hosted" && !known.space,
+          (known) => known.kind === "hosted" && !known.default_computer,
         ).length;
         return { ...space.computersCapability, used, space_used } as T;
       }
@@ -2819,10 +2820,10 @@ export class FakeCommands {
         if (!space.account.is_admin) {
           throw refuseCommand(
             "forbidden",
-            "only the Space Owner or an Admin lists managed Computers",
+            "only the Space Owner or an Admin lists Hosted Computers",
           );
         }
-        const computers = space.computersCapability.desktops
+        const computers = space.computersCapability.hosted_computers
           ? space.adminComputers.map((known) => ({
               ...known,
               bots: known.bots.map((bot) => ({ ...bot })),
@@ -2834,11 +2835,11 @@ export class FakeCommands {
         if (!space.account.is_admin) {
           throw refuseCommand(
             "forbidden",
-            "only the Space Owner or an Admin stops managed Computers",
+            "only the Space Owner or an Admin stops Hosted Computers",
           );
         }
-        if (!space.computersCapability.desktops) {
-          throw refuseCommand("invalid_argument", "this Space does not run managed Computers");
+        if (!space.computersCapability.hosted_computers) {
+          throw refuseCommand("invalid_argument", "this Space does not run Hosted Computers");
         }
         if (space.computersCapability.always_on) {
           throw refuseCommand("invalid_argument", "this Space keeps Desktops awake");
@@ -2856,8 +2857,8 @@ export class FakeCommands {
       }
       case "computer_wake": {
         const asked = args as { computer: string };
-        if (!space.computersCapability.desktops) {
-          throw refuseCommand("invalid_argument", "this Space does not run managed Desktops");
+        if (!space.computersCapability.hosted_computers) {
+          throw refuseCommand("invalid_argument", "this Space does not run Hosted Computers");
         }
         const known = space.computers.find((entry) => entry.id === asked.computer);
         if (!known) throw refuseCommand("not_found", "no such Computer");
@@ -2875,8 +2876,8 @@ export class FakeCommands {
       }
       case "computer_stop": {
         const asked = args as { computer: string };
-        if (!space.computersCapability.desktops) {
-          throw refuseCommand("invalid_argument", "this Space does not run managed Desktops");
+        if (!space.computersCapability.hosted_computers) {
+          throw refuseCommand("invalid_argument", "this Space does not run Hosted Computers");
         }
         const known = space.computers.find((entry) => entry.id === asked.computer);
         if (!known) throw refuseCommand("not_found", "no such Computer");
@@ -2912,15 +2913,15 @@ export class FakeCommands {
           id: `p${space.computers.length + 10}`,
           owner: "u1",
           kind: "hosted",
-          online: !space.computersCapability.desktops,
+          online: !space.computersCapability.hosted_computers,
           workspace: `/hosted/${asked.name}`,
           name: asked.name,
           sharing: asked.sharing,
-          space: false,
+          default_computer: false,
           screen: true,
           app_control: false,
           permissions: [],
-          asleep: space.computersCapability.desktops,
+          asleep: space.computersCapability.hosted_computers,
           starting: false,
           supports_grants: false,
           supports_full_access: false,
@@ -2936,7 +2937,7 @@ export class FakeCommands {
             owner: created.owner,
             owner_name: space.account.display_name,
             name: created.name,
-            space: created.space,
+            default_computer: created.default_computer,
             online: created.online,
             screen: created.screen,
             asleep: created.asleep,
@@ -2951,7 +2952,7 @@ export class FakeCommands {
           workspace: created.workspace,
           name: created.name,
           sharing: created.sharing,
-          space: created.space,
+          space: created.default_computer,
         });
         return { ...created } as T;
       }
@@ -3084,7 +3085,7 @@ export class FakeCommands {
         madeBots += 1;
         const id = `b-made-${madeBots}`;
         const chatId = `h-made-${madeBots}`;
-        // A Bot that names no Computer joins the owner's Space Computer, which
+        // A Bot that names no Computer joins the owner's Default Computer, which
         // every User receives; a named one is a Computer the User owns.
         const target =
           asked.computer === undefined
@@ -4426,21 +4427,21 @@ export class FakeCommands {
           );
         }
         const asked = args as {
-          desktops_per_user: number;
-          desktops_per_space: number;
+          hosted_computers_per_user: number;
+          hosted_computers_per_space: number;
         };
-        if (asked.desktops_per_user < 1 || asked.desktops_per_space < 1) {
-          throw refuseCommand("invalid_argument", "Desktop quotas must be at least 1");
+        if (asked.hosted_computers_per_user < 1 || asked.hosted_computers_per_space < 1) {
+          throw refuseCommand("invalid_argument", "Hosted Computer quotas must be at least 1");
         }
-        if (asked.desktops_per_user > asked.desktops_per_space) {
+        if (asked.hosted_computers_per_user > asked.hosted_computers_per_space) {
           throw refuseCommand(
             "invalid_argument",
-            "the per-User Desktop quota cannot exceed the per-Space quota",
+            "the per-User Hosted Computer quota cannot exceed the per-Space quota",
           );
         }
         space.spaceQuotasUpdates.push(asked);
-        space.computersCapability.limit = asked.desktops_per_user;
-        space.computersCapability.space_limit = asked.desktops_per_space;
+        space.computersCapability.limit = asked.hosted_computers_per_user;
+        space.computersCapability.space_limit = asked.hosted_computers_per_space;
         return { ...asked, user: account.id } as T;
       }
       case "invitation_create":

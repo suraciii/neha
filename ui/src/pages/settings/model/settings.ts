@@ -768,8 +768,8 @@ export function createSettings(deps: SettingsDeps) {
     patch({ managing: true, manageError: null });
     try {
       await commands.command("space_quotas_update", {
-        desktops_per_user: perUser,
-        desktops_per_space: perSpace,
+        hosted_computers_per_user: perUser,
+        hosted_computers_per_space: perSpace,
       });
       await refreshDesktopCapability();
       patch({ managing: false });

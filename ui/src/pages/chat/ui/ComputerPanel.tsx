@@ -158,9 +158,9 @@ export default function ComputerPanel(props: ComputerPanelProps) {
         <p class="computer__screen-text">
           {screenOffered()
             ? desktopState() === "asleep"
-              ? t("computer.panel.desktopAsleep")
+              ? t("computer.panel.asleep")
               : desktopState() === "starting"
-                ? t("computer.panel.desktopStarting")
+                ? t("computer.panel.settingUp")
                 : t("computer.panel.screen")
             : props.computer?.kind === "local"
               ? props.computer.screen === true

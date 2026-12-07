@@ -30,8 +30,8 @@ pub(super) fn apply_created<S: StateAccess>(
         ComputerSharing::Shared
     });
     let name = if data.name.is_empty() {
-        if data.space {
-            "Space Computer"
+        if data.default_computer {
+            "Default Computer"
         } else {
             "Computer"
         }
@@ -49,7 +49,7 @@ pub(super) fn apply_created<S: StateAccess>(
             workspace: data.workspace,
             name,
             sharing,
-            space: data.space,
+            default_computer: data.default_computer,
             // The record does not know how this Space runs Hosted Computers;
             // the view overlays the capability.
             screen: false,
@@ -93,8 +93,8 @@ where
     if computer.kind != "hosted" {
         return Err("only a Hosted Computer changes sharing".to_owned());
     }
-    if computer.space && data.sharing == ComputerSharing::Exclusive {
-        return Err("the Space Computer stays shared".to_owned());
+    if computer.default_computer && data.sharing == ComputerSharing::Exclusive {
+        return Err("the Default Computer stays shared".to_owned());
     }
     if data.sharing == ComputerSharing::Exclusive
         && state
@@ -112,7 +112,7 @@ where
     Ok(())
 }
 
-/// Renames a Hosted Desktop as its owner.
+/// Renames a Hosted Hosted Computer as its owner.
 pub(super) fn apply_renamed<S>(
     state: &mut S,
     event: &neha::record::Event,
@@ -123,19 +123,19 @@ where
 {
     let computer = state
         .computer(&data.computer)
-        .ok_or("a renamed Desktop must exist")?;
+        .ok_or("a renamed Hosted Computer must exist")?;
     if !matches!(event.author, Author::User(author) if author == computer.owner) {
-        return Err("a Desktop rename comes from its owner".to_owned());
+        return Err("a Hosted Computer rename comes from its owner".to_owned());
     }
     if computer.kind != "hosted" {
         return Err("only a Hosted Computer is renamed".to_owned());
     }
-    if computer.space {
-        return Err("the Space Computer cannot be renamed".to_owned());
+    if computer.default_computer {
+        return Err("the Default Computer cannot be renamed".to_owned());
     }
     let computer = state
         .computer_mut(&data.computer)
-        .ok_or("a renamed Desktop must exist")?;
+        .ok_or("a renamed Hosted Computer must exist")?;
     computer.name = data.name;
     Ok(())
 }
@@ -164,9 +164,9 @@ where
 }
 
 impl State {
-    /// Returns the Space's Desktop quotas, or the deployment defaults.
+    /// Returns the Space's Hosted Computer quotas, or the deployment defaults.
     #[must_use]
-    pub fn desktop_limits(&self, defaults: (u32, u32)) -> (u32, u32) {
-        self.desktop_quotas.unwrap_or(defaults)
+    pub fn hosted_computer_limits(&self, defaults: (u32, u32)) -> (u32, u32) {
+        self.hosted_computer_quotas.unwrap_or(defaults)
     }
 }

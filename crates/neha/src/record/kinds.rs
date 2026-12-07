@@ -77,7 +77,7 @@ event_kinds! {
         InvitationChanged => "neha.invitation.changed",
         /// An Admin changed the Space's settings.
         SpaceUpdated => "neha.space.updated",
-        /// An Admin changed the Space's Desktop quotas.
+        /// An Admin changed the Space's Hosted Computer quotas.
         SpaceQuotasUpdated => "neha.space.quotas_updated",
         /// The Admin connected a Provider.
         ProviderAdded => "neha.provider.added",
@@ -103,9 +103,9 @@ event_kinds! {
         ComputerCreated => "neha.computer.created",
         /// A Computer's owner changed its sharing.
         ComputerUpdated => "neha.computer.updated",
-        /// A Desktop's owner renamed it.
+        /// A Hosted Computer's owner renamed it.
         ComputerRenamed => "neha.computer.renamed",
-        /// A Desktop was deleted.
+        /// A Hosted Computer was deleted.
         ComputerDeleted => "neha.computer.deleted",
         /// A Chat was created.
         ChatCreated => "neha.chat.created",

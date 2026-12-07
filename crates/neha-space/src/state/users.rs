@@ -2,7 +2,7 @@
 //!
 //! The record names the User who acts, while the identity tables hold how
 //! that User signs in. This family projects the roster, role changes, Space
-//! ownership, settings, and Desktop quotas. Invitations deliberately project
+//! ownership, settings, and Hosted Computer quotas. Invitations deliberately project
 //! nothing: their pending state belongs to the identity tables, and the
 //! record event only tells Admin clients to refresh.
 
@@ -258,7 +258,7 @@ where
     Ok(())
 }
 
-/// Changes Desktop quotas as the Space Owner or an Admin.
+/// Changes Hosted Computer quotas as the Space Owner or an Admin.
 pub(super) fn apply_space_quotas_updated<S>(
     state: &mut S,
     event: &Event,
@@ -268,7 +268,7 @@ where
     S: StateAccess,
 {
     let Author::User(actor) = event.author else {
-        return Err("Desktop quotas must be authored by a User".to_owned());
+        return Err("Hosted Computer quotas must be authored by a User".to_owned());
     };
     if !state
         .user(&actor)
@@ -276,7 +276,10 @@ where
     {
         return Err("only the Space Owner or an Admin changes the Space's settings".to_owned());
     }
-    state.set_desktop_quotas(Some((data.desktops_per_user, data.desktops_per_space)));
+    state.set_hosted_computer_quotas(Some((
+        data.hosted_computers_per_user,
+        data.hosted_computers_per_space,
+    )));
     Ok(())
 }
 

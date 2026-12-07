@@ -180,15 +180,15 @@ describe("the mobile client", () => {
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
   });
 
-  it("opens a Desktop's Chat and Screen without Back returning to Settings", async () => {
+  it("opens a Hosted Computer's Chat and Screen without Back returning to Settings", async () => {
     history.replaceState(null, "");
     mobile();
-    space.hostedComputer.space = false;
+    space.hostedComputer.default_computer = false;
     space.hostedComputer.screen = true;
     space.hostedComputer.online = true;
     space.bot.computer = "p5";
     space.computersCapability = {
-      desktops: true,
+      hosted_computers: true,
       limit: 3,
       used: 0,
       space_limit: 10,
@@ -201,13 +201,15 @@ describe("the mobile client", () => {
     flush(() => fireEvent.click(settingsSection(view, "Personal Computers", "computers")));
     await waitFor(() => expect(panelText(view, "Personal Computers")).toBeTruthy());
     await waitFor(() =>
-      expect(view.container.querySelector('button[aria-label="Open Scout desktop"]')).toBeTruthy(),
+      expect(
+        view.container.querySelector('button[aria-label="Open Scout\'s screen"]'),
+      ).toBeTruthy(),
     );
     await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
     const chip = view.container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Open Scout desktop"]',
+      'button[aria-label="Open Scout\'s screen"]',
     );
-    if (chip === null) throw new Error("no Open Scout desktop button");
+    if (chip === null) throw new Error("no Open Scout's screen button");
     fireEvent.click(chip);
 
     // The Settings entry became the Chat entry, so the system Back leaves the
@@ -419,7 +421,7 @@ describe("the mobile client", () => {
     // The entry names only `nehaChat`; opening the screen must write a step
     // this client can recognize, so Back closes it and Forward opens it again.
     history.replaceState({ nehaChat: space.chat.id }, "");
-    space.hostedComputer.space = false;
+    space.hostedComputer.default_computer = false;
     space.hostedComputer.screen = true;
     space.hostedComputer.online = true;
     space.bot.computer = "p5";
@@ -474,13 +476,13 @@ describe("the mobile client", () => {
     expect(element(view, ".dialog__title").textContent).toBe("Personal Computers");
     expect(history.state?.section).toBe("computers");
     expect(view.container.querySelector('[name="pairing_code"]')).toBeTruthy();
-    expect(view.container.querySelector('[name="desktop_quotas_per_user"]')).toBeNull();
+    expect(view.container.querySelector('[name="hosted_computer_quotas_per_user"]')).toBeNull();
     expect(history.length).toBe(before);
   });
 
   it("restores the Space Computers history without adding a step", async () => {
     space.computersCapability = {
-      desktops: true,
+      hosted_computers: true,
       limit: 3,
       used: 1,
       space_limit: 10,
@@ -504,7 +506,7 @@ describe("the mobile client", () => {
     await waitFor(() => expect(view.container.querySelector(".admin-computers")).toBeTruthy());
     expect(element(view, ".dialog__title").textContent).toBe("Space Computers");
     expect(history.state?.section).toBe("space-computers");
-    expect(panelText(view, "Space Computers")).toContain("Desktop quotas");
+    expect(panelText(view, "Space Computers")).toContain("Hosted Computer quotas");
     expect(view.container.querySelector('[name="computer_name"]')).toBeNull();
     expect(space.asked).toContain("computer_admin_inventory");
     expect(history.length).toBe(before);

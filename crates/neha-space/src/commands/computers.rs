@@ -1,8 +1,8 @@
 //! The commands that pair, create, configure, and retire Computers.
 //!
 //! This family owns the Computer views clients read, the Workspace and
-//! Desktop lifecycle, pairing and device admission, and the quota that
-//! keeps a worker-backed Space within its Desktop limits. Bot creation and
+//! Hosted Computer lifecycle, pairing and device admission, and the quota that
+//! keeps a worker-backed Space within its Hosted Computer limits. Bot creation and
 //! movement call the same helpers so a Computer is never assembled under
 //! two different rule sets.
 
@@ -115,7 +115,7 @@ pub(super) async fn computer_add(
         workspace,
         name: machine,
         sharing: ComputerSharing::Shared,
-        space: false,
+        default_computer: false,
         // The connected daemon declares whether its display can be watched.
         screen: false,
         supports_local_viewing: false,
@@ -271,7 +271,7 @@ fn new_hosted(
     account: &Account,
     name: String,
     sharing: ComputerSharing,
-    space: bool,
+    default_computer: bool,
 ) -> Result<ComputerView, ApiError> {
     let computer = Id::new();
     let worker_backed = context.worker.is_some();
@@ -325,7 +325,7 @@ fn new_hosted(
         workspace: workspace.to_string_lossy().into_owned(),
         name,
         sharing,
-        space,
+        default_computer,
         // A record does not know how this Space runs Hosted Computers; the
         // view projection sets the Chat's screen capability.
         screen: false,
@@ -359,7 +359,7 @@ fn computer_created(owner: Id, view: &ComputerView) -> EventDraft {
             "workspace": view.workspace,
             "name": view.name,
             "sharing": view.sharing,
-            "space": view.space,
+            "default_computer": view.default_computer,
         }),
     )
 }
@@ -369,7 +369,7 @@ pub(super) fn fresh_hosted(
     context: &CommandContext<'_>,
     account: &Account,
 ) -> Result<(ComputerView, EventDraft), ApiError> {
-    check_desktop_quota(context, account)?;
+    check_hosted_computer_quota(context, account)?;
     let view = new_hosted(
         context,
         account,
@@ -381,34 +381,38 @@ pub(super) fn fresh_hosted(
     Ok((view, draft))
 }
 
-/// How many Desktops a worker's limits allow, and how many are taken.
-pub(super) struct DesktopUsage {
+/// How many Hosted Computers a worker's limits allow, and how many are taken.
+pub(super) struct HostedComputerUsage {
     pub(super) user_limit: u32,
     pub(super) space_limit: u32,
     pub(super) user_used: u32,
     pub(super) space_used: u32,
 }
 
-/// Counts the Desktops one User and the whole Space hold against a worker's
+/// Counts the Hosted Computers one User and the whole Space hold against a worker's
 /// limits.
 ///
-/// A Desktop is a Hosted Computer the Space provides rather than the Space
+/// A Hosted Computer is a Hosted Computer the Space provides rather than the Space
 /// Computer every User receives; one rule decides what counts against the
 /// quota for the capabilities a client reads and for the refusal that stops
 /// a creation.
-pub(super) fn desktop_usage(state: &State, defaults: (u32, u32), owner: Id) -> DesktopUsage {
-    let (user_limit, space_limit) = state.desktop_limits(defaults);
+pub(super) fn hosted_computer_usage(
+    state: &State,
+    defaults: (u32, u32),
+    owner: Id,
+) -> HostedComputerUsage {
+    let (user_limit, space_limit) = state.hosted_computer_limits(defaults);
     let mut user_used = 0;
     let mut space_used = 0;
     for computer in state.computers.values() {
-        if computer.kind == "hosted" && !computer.space {
+        if computer.kind == "hosted" && !computer.default_computer {
             space_used += 1;
             if computer.owner == owner {
                 user_used += 1;
             }
         }
     }
-    DesktopUsage {
+    HostedComputerUsage {
         user_limit,
         space_limit,
         user_used,
@@ -416,11 +420,14 @@ pub(super) fn desktop_usage(state: &State, defaults: (u32, u32), owner: Id) -> D
     }
 }
 
-/// Checks the Space's Desktop quota before a non-space Hosted Computer is made.
+/// Checks the Space's Hosted Computer quota before a non-space Hosted Computer is made.
 ///
-/// Only a worker-backed Space creates Desktops; a process-local Hosted
+/// Only a worker-backed Space creates Hosted Computers; a process-local Hosted
 /// Computer is not listed as one and its creation keeps no quota.
-fn check_desktop_quota(context: &CommandContext<'_>, account: &Account) -> Result<(), ApiError> {
+fn check_hosted_computer_quota(
+    context: &CommandContext<'_>,
+    account: &Account,
+) -> Result<(), ApiError> {
     let Some(worker) = context.worker else {
         return Ok(());
     };
@@ -429,25 +436,25 @@ fn check_desktop_quota(context: &CommandContext<'_>, account: &Account) -> Resul
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        desktop_usage(&state, worker.limits(), account.id)
+        hosted_computer_usage(&state, worker.limits(), account.id)
     };
     if usage.user_used >= usage.user_limit {
         return Err(ApiError::quota(format!(
-            "this User may have {} Desktops",
+            "this User may have {} Hosted Computers",
             usage.user_limit
         )));
     }
     if usage.space_used >= usage.space_limit {
         return Err(ApiError::quota(format!(
-            "this Space may have {} Desktops",
+            "this Space may have {} Hosted Computers",
             usage.space_limit
         )));
     }
     Ok(())
 }
 
-/// Returns a User's Space Computer, creating it on first use.
-pub(super) fn ensure_space_computer(
+/// Returns a User's Default Computer, creating it on first use.
+pub(super) fn ensure_default_computer(
     context: &CommandContext<'_>,
     account: &Account,
 ) -> Result<(ComputerView, Option<EventDraft>), ApiError> {
@@ -459,7 +466,7 @@ pub(super) fn ensure_space_computer(
         if let Some(view) = state
             .computers
             .values()
-            .find(|view| view.owner == account.id && view.space)
+            .find(|view| view.owner == account.id && view.default_computer)
         {
             let mut view = view.clone();
             if view.kind == "hosted" {
@@ -476,7 +483,7 @@ pub(super) fn ensure_space_computer(
     let view = new_hosted(
         context,
         account,
-        "Space Computer".to_owned(),
+        "Default Computer".to_owned(),
         ComputerSharing::Shared,
         true,
     )?;
@@ -556,7 +563,7 @@ pub(super) async fn computer_create(
             "a Computer name is at most 64 characters",
         ));
     }
-    check_desktop_quota(context, account)?;
+    check_hosted_computer_quota(context, account)?;
     let view = new_hosted(context, account, name, arguments.sharing, false)?;
     let workspace = std::path::PathBuf::from(&view.workspace);
     let result = json!(viewed_computer(
@@ -642,9 +649,9 @@ pub(super) async fn computer_update(
                 "only a Hosted Computer can change its sharing",
             ));
         }
-        if view.space && arguments.sharing == ComputerSharing::Exclusive {
+        if view.default_computer && arguments.sharing == ComputerSharing::Exclusive {
             return Err(ApiError::invalid_argument(
-                "the Space Computer is shared and stays shared",
+                "the Default Computer is shared and stays shared",
             ));
         }
         if view.sharing == arguments.sharing {
@@ -694,7 +701,7 @@ pub(super) async fn computer_update(
     })
 }
 
-/// Renames one of the caller's Desktops.
+/// Renames one of the caller's Hosted Computers.
 pub(super) async fn computer_rename(
     context: &CommandContext<'_>,
     account: &Account,
@@ -710,11 +717,11 @@ pub(super) async fn computer_rename(
     }
     let name = name.trim().to_owned();
     if name.is_empty() {
-        return Err(ApiError::invalid_argument("a Desktop needs a name"));
+        return Err(ApiError::invalid_argument("a Hosted Computer needs a name"));
     }
     if name.chars().count() > 64 {
         return Err(ApiError::invalid_argument(
-            "a Desktop name is at most 64 characters",
+            "a Hosted Computer name is at most 64 characters",
         ));
     }
     let current = {
@@ -735,9 +742,9 @@ pub(super) async fn computer_rename(
                 "only a Hosted Computer can be renamed",
             ));
         }
-        if view.space {
+        if view.default_computer {
             return Err(ApiError::invalid_argument(
-                "the Space Computer cannot be renamed",
+                "the Default Computer cannot be renamed",
             ));
         }
         view
@@ -1367,7 +1374,7 @@ pub(super) async fn computer_revoke(
     })
 }
 
-/// Returns one of the caller's Hosted Computers, or the refusal every Desktop
+/// Returns one of the caller's Hosted Computers, or the refusal every Hosted Computer
 /// action shares.
 fn owned_hosted_computer(
     context: &CommandContext<'_>,
@@ -1388,13 +1395,13 @@ fn owned_hosted_computer(
     }
     if view.kind != "hosted" {
         return Err(ApiError::invalid_argument(
-            "only a Hosted Computer has a Desktop",
+            "only a Hosted Computer has a Screen",
         ));
     }
     Ok(view)
 }
 
-/// Wakes a worker-backed Desktop.
+/// Wakes a worker-backed Hosted Computer.
 pub(super) async fn computer_wake(
     context: &CommandContext<'_>,
     account: &Account,
@@ -1403,11 +1410,10 @@ pub(super) async fn computer_wake(
     let view = owned_hosted_computer(context, account, computer)?;
     let worker = context
         .worker
-        .ok_or_else(|| ApiError::invalid_argument("this Space does not run managed Desktops"))?;
-    worker
-        .wake(computer)
-        .await
-        .map_err(|error| ApiError::unavailable(format!("the Desktop could not start: {error}")))?;
+        .ok_or_else(|| ApiError::invalid_argument("this Space does not run Hosted Computers"))?;
+    worker.wake(computer).await.map_err(|error| {
+        ApiError::unavailable(format!("the Hosted Computer could not start: {error}"))
+    })?;
 
     Ok(Outcome {
         committed: None,
@@ -1422,7 +1428,7 @@ pub(super) async fn computer_wake(
     })
 }
 
-/// Stops a worker-backed Desktop that has no work or watcher.
+/// Stops a worker-backed Hosted Computer that has no work or watcher.
 pub(super) async fn computer_stop(
     context: &CommandContext<'_>,
     account: &Account,
@@ -1431,10 +1437,10 @@ pub(super) async fn computer_stop(
     let view = owned_hosted_computer(context, account, computer)?;
     let worker = context
         .worker
-        .ok_or_else(|| ApiError::invalid_argument("this Space does not run managed Desktops"))?;
+        .ok_or_else(|| ApiError::invalid_argument("this Space does not run Hosted Computers"))?;
     if worker.always_on() {
         return Err(ApiError::invalid_argument(
-            "this Space keeps Desktops awake",
+            "this Space keeps Hosted Computers awake",
         ));
     }
     {
@@ -1455,7 +1461,7 @@ pub(super) async fn computer_stop(
         });
         if busy {
             return Err(ApiError::invalid_argument(
-                "a Desktop with work or a watcher cannot sleep",
+                "a Hosted Computer with work or a Watcher cannot sleep",
             ));
         }
     }
@@ -1471,13 +1477,12 @@ pub(super) async fn computer_stop(
             .any(|(known, _)| *known == computer);
     if watched {
         return Err(ApiError::invalid_argument(
-            "a Desktop with work or a watcher cannot sleep",
+            "a Hosted Computer with work or a Watcher cannot sleep",
         ));
     }
-    worker
-        .stop(computer)
-        .await
-        .map_err(|error| ApiError::unavailable(format!("the Desktop could not stop: {error}")))?;
+    worker.stop(computer).await.map_err(|error| {
+        ApiError::unavailable(format!("the Hosted Computer could not stop: {error}"))
+    })?;
 
     Ok(Outcome {
         committed: None,
@@ -1495,14 +1500,14 @@ pub(super) async fn computer_stop(
 /// Lists every Hosted Computer for a Space Owner or Admin.
 ///
 /// The answer is read-only and carries no Workspace path, Chat, or file
-/// content: it supports oversight, not operation of another User's Desktop.
+/// content: it supports oversight, not operation of another User's Hosted Computer.
 pub(super) fn computer_admin_inventory(
     context: &CommandContext<'_>,
     account: &Account,
 ) -> Result<Outcome, ApiError> {
     if !account.administers() {
         return Err(ApiError::forbidden(
-            "only the Space Owner or an Admin lists managed Computers",
+            "only the Space Owner or an Admin lists Hosted Computers",
         ));
     }
     let Some(_worker) = context.worker else {
@@ -1553,7 +1558,7 @@ pub(super) fn computer_admin_inventory(
                 "owner": computer.owner,
                 "owner_name": owner_name(computer.owner),
                 "name": computer.name,
-                "space": computer.space,
+                "default_computer": computer.default_computer,
                 "online": viewed.online,
                 "screen": viewed.screen,
                 "asleep": viewed.asleep,
@@ -1586,7 +1591,7 @@ pub(super) async fn computer_admin_stop(
 ) -> Result<Outcome, ApiError> {
     if !account.administers() {
         return Err(ApiError::forbidden(
-            "only the Space Owner or an Admin stops managed Computers",
+            "only the Space Owner or an Admin stops Hosted Computers",
         ));
     }
     let view = {
@@ -1607,16 +1612,15 @@ pub(super) async fn computer_admin_stop(
     }
     let worker = context
         .worker
-        .ok_or_else(|| ApiError::invalid_argument("this Space does not run managed Computers"))?;
+        .ok_or_else(|| ApiError::invalid_argument("this Space does not run Hosted Computers"))?;
     if worker.always_on() {
         return Err(ApiError::invalid_argument(
-            "this Space keeps Desktops awake",
+            "this Space keeps Hosted Computers awake",
         ));
     }
-    worker
-        .stop(computer)
-        .await
-        .map_err(|error| ApiError::unavailable(format!("the Desktop could not stop: {error}")))?;
+    worker.stop(computer).await.map_err(|error| {
+        ApiError::unavailable(format!("the Hosted Computer could not stop: {error}"))
+    })?;
 
     Ok(Outcome {
         committed: None,
@@ -1631,7 +1635,7 @@ pub(super) async fn computer_admin_stop(
     })
 }
 
-/// Deletes an empty Desktop and its Workspace.
+/// Deletes an empty Hosted Computer and its Workspace.
 pub(super) async fn computer_delete(
     context: &CommandContext<'_>,
     account: &Account,
@@ -1652,7 +1656,7 @@ pub(super) async fn computer_delete(
 }
 
 /// Deletes an empty Computer during a Member's trusted Space leave. The
-/// ordinary command keeps the Space Computer undeletable; once its owner
+/// ordinary command keeps the Default Computer undeletable; once its owner
 /// leaves and their Bots are gone, the leave path recycles it like any other
 /// Hosted Computer.
 pub(super) async fn computer_delete_for_member_leave(
@@ -1689,7 +1693,7 @@ async fn computer_delete_with_space(
         return Ok(outcome);
     }
     // A Bot create or move takes this lock too, so a Bot cannot join the
-    // Desktop between the emptiness check and the deletion.
+    // Hosted Computer between the emptiness check and the deletion.
     let _assignment = context.computer_assignments.lock().await;
     if let Some(outcome) =
         replay_owned_computer(context.store, command_id, &fingerprint, account).await?
@@ -1713,14 +1717,14 @@ async fn computer_delete_with_space(
                 "only a Hosted Computer can be deleted",
             ));
         }
-        if view.space && !allow_space {
+        if view.default_computer && !allow_space {
             return Err(ApiError::invalid_argument(
-                "the Space Computer cannot be deleted",
+                "the Default Computer cannot be deleted",
             ));
         }
         if bots_on(&state, computer) > 0 {
             return Err(ApiError::invalid_argument(
-                "move its Bots off the Desktop before deleting it",
+                "move its Bots off the Hosted Computer before deleting it",
             ));
         }
     };
@@ -1729,7 +1733,7 @@ async fn computer_delete_with_space(
             .delete(computer, context.runtime)
             .await
             .map_err(|error| {
-                ApiError::unavailable(format!("the Desktop could not be deleted: {error}"))
+                ApiError::unavailable(format!("the Hosted Computer could not be deleted: {error}"))
             })?;
     }
     let workspace = hosted_workspace(context, computer)?;
@@ -1762,7 +1766,7 @@ async fn computer_delete_with_space(
     if let Ok(mut runtime) = context.runtime.lock() {
         runtime.remove_hosted_workspace(computer);
     }
-    // The worker is gone and the record no longer names the Desktop, so its
+    // The worker is gone and the record no longer names the Hosted Computer, so its
     // Workspace is a leftover. A failure to remove it leaves a directory but
     // must not undo the deletion.
     if context.worker.is_none() && !remove_workspace_first {
@@ -1891,7 +1895,7 @@ pub(super) fn viewed_computer(
     computer.online = !remote || links.online(computer.id);
     (computer.screen, computer.permissions) = links.screen(computer.id, &computer.kind);
     computer.app_control = links.app_control(computer.id, &computer.kind);
-    // A worker-backed Desktop's list entry says what its runtime is doing:
+    // A worker-backed Hosted Computer's list entry says what its runtime is doing:
     // asleep until a start is asked for, starting while the channel is on its
     // way, and awake once the channel is up. A process-local Hosted Computer
     // and a Local Computer have no worker phase and keep both flags false.

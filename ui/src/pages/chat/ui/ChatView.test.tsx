@@ -54,7 +54,7 @@ const computer: Computer = {
   workspace: "/work",
   name: "Studio Laptop",
   sharing: "exclusive",
-  space: false,
+  default_computer: false,
   screen: false,
   app_control: false,
   permissions: [],

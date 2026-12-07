@@ -407,14 +407,14 @@ describe("App management", () => {
     expect(rowValue(view, "Computer", "Name")).toBe("Workstation");
     expect(rowValue(view, "Computer", "Sharing")).toBe("Shared");
 
-    // Both the other Local Computer and the Hosted Space Computer are targets:
+    // Both the other Local Computer and the Hosted Default Computer are targets:
     // a Bot may move between Hosted and Local Computers in either direction.
     const target = field<HTMLSelectElement>(view, "move_target");
     expect(target.options).toHaveLength(3);
     expect(Array.from(target.options).map((option) => option.textContent)).toEqual([
       "Choose a Computer",
       "Laptop",
-      "Space Computer",
+      "Default Computer",
     ]);
 
     choose(view, "move_target", "p9");
@@ -1942,9 +1942,9 @@ describe("App management", () => {
   });
 
   it("clears the Workspace of a Hosted Computer the User created", async () => {
-    // A created Hosted Computer, unlike the built-in Space Computer, offers
+    // A created Hosted Computer, unlike the built-in Default Computer, offers
     // the reset that clears the Workspace the Bot on screen works in.
-    space.hostedComputer.space = false;
+    space.hostedComputer.default_computer = false;
     space.bot.computer = "p5";
     const view = await openBots();
     await waitFor(() => expect(anyPanelText(view, "Computer")).toContain("/hosted"));
@@ -1955,30 +1955,30 @@ describe("App management", () => {
     await waitFor(() => expect(space.resets).toEqual(["p5"]));
   });
 
-  it("offers no Reset for the built-in Space Computer, but does for a created Hosted one", async () => {
+  it("offers no Reset for the built-in Default Computer, but does for a created Hosted one", async () => {
     space.bot.computer = "p5";
     const view = await openBots();
     await waitFor(() => expect(rowValue(view, "Computer", "Kind")).toBe("Hosted Computer"));
-    // The Space Computer names itself apart from a created Hosted Computer.
-    expect(rowValue(view, "Computer", "Space Computer")).toBe("Yes");
+    // The Default Computer names itself apart from a created Hosted Computer.
+    expect(rowValue(view, "Computer", "Default Computer")).toBe("Yes");
     expect(view.container.textContent).not.toContain("Reset Workspace");
     cleanup();
 
     // The same record marked as a created Hosted Computer does offer the Reset.
-    space.hostedComputer.space = false;
+    space.hostedComputer.default_computer = false;
     const created = await openBots();
     await waitFor(() => expect(button(created, "Reset Workspace")).toBeTruthy());
   });
 
   it("lists every Computer the browser client shows in Settings", async () => {
     space.bot.computer = "p1";
-    space.computersCapability.desktops = true;
+    space.computersCapability.hosted_computers = true;
     space.otherBot.computer = "p9";
     const view = await openSettings("Personal Computers", "computers");
 
     const rows = view.container.querySelectorAll(".rows .row");
     // The Computers the User added or created are listed, including one no Bot
-    // works on. The built-in Space Computer is not one of them.
+    // works on. The built-in Default Computer is not one of them.
     expect(rows).toHaveLength(2);
     expect(Array.from(rows).map((row) => row.querySelector(".row__name")?.textContent)).toEqual([
       "Workstation",
@@ -1993,9 +1993,9 @@ describe("App management", () => {
     expect(rows[0]?.textContent).toContain("Scout");
     expect(rows[0]?.textContent).toContain("Only its Workspace");
     expect(rows[1]?.textContent).toContain("No Bot works here");
-    // The Space Computer is explained, and the create form still stands.
+    // The Default Computer is explained, and the create form still stands.
     expect(view.container.textContent).toContain(
-      "Bots use the built-in Space Computer by default.",
+      "Bots run on their owner's Default Computer by default.",
     );
     expect(field<HTMLInputElement>(view, "computer_name")).toBeTruthy();
 
@@ -2007,7 +2007,7 @@ describe("App management", () => {
     // even when the signed-in User is an Admin.
     expect(space.asked).not.toContain("computer_admin_inventory");
     expect(view.container.querySelector(".admin-computers")).toBeNull();
-    expect(view.container.textContent).not.toContain("Desktop quotas");
+    expect(view.container.textContent).not.toContain("Hosted Computer quotas");
   });
 
   it("says when one Provider offers no Models", async () => {

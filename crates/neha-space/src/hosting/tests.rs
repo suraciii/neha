@@ -1399,7 +1399,7 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
                 Some(&space_key.to_string()),
                 space_computer,
             ));
-        std::fs::create_dir_all(&space_workspace).expect("the Space Computer Workspace");
+        std::fs::create_dir_all(&space_workspace).expect("the Default Computer Workspace");
         crate::commands::append(
             &server.store,
             &server.state,
@@ -1413,7 +1413,7 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
                     "owner": member_local.id,
                     "kind": "hosted",
                     "workspace": space_workspace,
-                    "name": "Space Computer",
+                    "name": "Default Computer",
                     "sharing": "shared",
                     "space": true,
                 }),
@@ -1422,7 +1422,7 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
             None,
         )
         .await
-        .expect("the Space Computer");
+        .expect("the Default Computer");
 
         let bot = execute_test_command(
             server,

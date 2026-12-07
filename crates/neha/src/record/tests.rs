@@ -638,6 +638,19 @@ fn a_record_written_before_the_automation_name_still_replays() {
 }
 
 #[test]
+fn a_record_written_with_the_hosted_computer_quota_names_still_replays() {
+    // The quota event keeps the names records were written with, so replay
+    // maps them to the Hosted Computer vocabulary.
+    let quotas: super::SpaceQuotasUpdated = serde_json::from_value(serde_json::json!({
+        "desktops_per_user": 3,
+        "desktops_per_space": 10,
+    }))
+    .unwrap();
+    assert_eq!(quotas.hosted_computers_per_user, 3);
+    assert_eq!(quotas.hosted_computers_per_space, 10);
+}
+
+#[test]
 fn a_queued_run_takes_the_authors_a_started_run_takes() {
     let user = Author::User(Id::new());
     let bot = Author::Bot(Id::new());
@@ -1491,7 +1504,7 @@ fn a_computer_created_before_sharing_replays_without_it() {
         panic!("a ComputerCreated event decodes to its data");
     };
     assert_eq!(created.sharing, None);
-    assert!(!created.space);
+    assert!(!created.default_computer);
     assert!(created.name.is_empty());
 }
 

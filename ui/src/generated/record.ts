@@ -1009,7 +1009,7 @@ name: string,
  */
 sharing: ComputerSharing | null, 
 /**
- * Whether it is its owner's Space Computer.
+ * Whether it is its owner's Default Computer.
  */
 space: boolean, };
 
@@ -1018,7 +1018,7 @@ space: boolean, };
  */
 export type ComputerDeleted = { 
 /**
- * The Desktop.
+ * The Hosted Computer.
  */
 computer: string, };
 
@@ -1027,7 +1027,7 @@ computer: string, };
  */
 export type ComputerRenamed = { 
 /**
- * The Desktop.
+ * The Hosted Computer.
  */
 computer: string, 
 /**
@@ -2519,11 +2519,11 @@ index?: number | null, };
  */
 export type SpaceQuotasUpdated = { 
 /**
- * How many Desktops one User may hold.
+ * How many Hosted Computers one User may hold.
  */
 desktops_per_user: number, 
 /**
- * How many Desktops the whole Space may hold.
+ * How many Hosted Computers the whole Space may hold.
  */
 desktops_per_space: number, };
 

@@ -31,7 +31,7 @@ const computer: Computer = {
   workspace: "/workspace",
   name: "Computer",
   sharing: "exclusive",
-  space: true,
+  default_computer: true,
   screen: false,
   app_control: false,
   permissions: [],

@@ -48,7 +48,7 @@ impl EntityMaterializer {
             default_thinking: state.default_thinking,
             welcome_bot_setting: state.welcome_bot_setting,
             automation_paused: state.automation_paused,
-            desktop_quotas: state.desktop_quotas,
+            hosted_computer_quotas: state.hosted_computer_quotas,
             user_order: state.user_order.clone(),
             computer_order: state.computer_order.clone(),
             group_order: state.group_order.clone(),
@@ -199,7 +199,7 @@ fn collect_settings(
     if let Some(touch) = &delta.automation_paused.value {
         seq = Some(seq.map_or(touch.seq, |current: Seq| current.max(touch.seq)));
     }
-    if let Some(touch) = &delta.desktop_quotas.value {
+    if let Some(touch) = &delta.hosted_computer_quotas.value {
         seq = Some(seq.map_or(touch.seq, |current: Seq| current.max(touch.seq)));
     }
     for order in [&delta.user_order, &delta.computer_order, &delta.group_order] {
@@ -216,7 +216,9 @@ fn collect_settings(
             default_thinking: delta.default_thinking.get(&state.default_thinking),
             welcome_bot_setting: delta.welcome_bot_setting.get(&state.welcome_bot_setting),
             automation_paused: delta.automation_paused.get(&state.automation_paused),
-            desktop_quotas: delta.desktop_quotas.get(&state.desktop_quotas),
+            hosted_computer_quotas: delta
+                .hosted_computer_quotas
+                .get(&state.hosted_computer_quotas),
             user_order: apply_order(&delta.user_order, &state.user_order),
             computer_order: apply_order(&delta.computer_order, &state.computer_order),
             group_order: apply_order(&delta.group_order, &state.group_order),

@@ -116,7 +116,7 @@ impl ScreenAddress {
 #[derive(Debug, thiserror::Error)]
 pub enum ScreenError {
     /// This machine cannot run the programs a desktop needs.
-    #[error("this Computer cannot start a desktop: {0}")]
+    #[error("this Computer cannot start a Screen: {0}")]
     Unavailable(String),
     /// The desktop did not answer in time.
     #[error("the screen did not start: {0}")]

@@ -115,11 +115,11 @@ export default function ComputerTab(props: ComputerTabProps) {
               </span>
             </Row>
           </Show>
-          <Show when={props.computer()?.space}>
-            <Row label={t("bot.computer.space")} inline>
+          <Show when={props.computer()?.default_computer}>
+            <Row label={t("bot.computer.default")} inline>
               <span class="detail-row__yes">
                 <Icon name="check" size="sm" />
-                {t("bot.computer.space.yes")}
+                {t("bot.computer.default.yes")}
               </span>
             </Row>
           </Show>
@@ -172,7 +172,7 @@ export default function ComputerTab(props: ComputerTabProps) {
                 <span class="field__hint">{t("bot.computer.move.none")}</span>
               </Show>
             </Row>
-            <Show when={hosted() && !props.computer()?.space}>
+            <Show when={hosted() && !props.computer()?.default_computer}>
               <Row label={t("bot.computer.reset")} note={t("bot.computer.reset.hint")}>
                 <InlineConfirm
                   armed={props.armedReset()}

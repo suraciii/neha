@@ -177,7 +177,7 @@ function NewBotForm(props: {
   let panel: HTMLFormElement | undefined;
   const [chosenColour, setChosenColour] = createSignal<BotColour | null>(null);
   const [roll, setRoll] = createSignal(rollD20());
-  // A new Bot works on the owner's Space Computer unless the User gives it one
+  // A new Bot works on the owner's Default Computer unless the User gives it one
   // they already paired.
   const [computer, setComputer] = createSignal("");
   const [instructions, setInstructions] = createSignal("");
@@ -350,7 +350,7 @@ function NewBotForm(props: {
             value={computer()}
             onChange={(event) => setComputer(event.currentTarget.value)}
           >
-            <option value="">{t("computer.space")}</option>
+            <option value="">{t("computer.default")}</option>
             <For each={locals()}>
               {(known) => (
                 <option value={known.id} disabled={!known.online}>

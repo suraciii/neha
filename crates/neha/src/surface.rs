@@ -358,9 +358,9 @@ pub enum CommandCall {
     ComputerCreate(ComputerCreate),
     /// Changes who may use a Computer.
     ComputerUpdate(ComputerUpdate),
-    /// Renames a Desktop.
+    /// Renames a Hosted Computer.
     ComputerRename {
-        /// The Desktop.
+        /// The Hosted Computer.
         computer: Id,
         /// Its new name.
         name: String,
@@ -375,16 +375,16 @@ pub enum CommandCall {
         /// The Local Computer to revoke.
         computer: Id,
     },
-    /// Reads whether this Space runs managed Desktops and how many it allows.
+    /// Reads whether this Space runs Hosted Computers and how many it allows.
     ComputerCapabilities,
-    /// Wakes a worker-backed Desktop.
+    /// Wakes a worker-backed Hosted Computer.
     ComputerWake {
-        /// The Desktop.
+        /// The Hosted Computer.
         computer: Id,
     },
-    /// Stops a worker-backed Desktop.
+    /// Stops a worker-backed Hosted Computer.
     ComputerStop {
-        /// The Desktop.
+        /// The Hosted Computer.
         computer: Id,
     },
     /// Lists every Hosted Computer in the Space for its Owner or an Admin.
@@ -394,9 +394,9 @@ pub enum CommandCall {
         /// The Computer.
         computer: Id,
     },
-    /// Deletes an empty worker-backed Desktop.
+    /// Deletes an empty worker-backed Hosted Computer.
     ComputerDelete {
-        /// The Desktop.
+        /// The Hosted Computer.
         computer: Id,
     },
     /// Approves a CLI's device code as the signed-in User.
@@ -1094,13 +1094,13 @@ pub enum CommandCall {
         #[serde(default)]
         automation_paused: bool,
     },
-    /// Changes the Space's Desktop quotas. Only the Space Owner or an Admin
+    /// Changes the Space's Hosted Computer quotas. Only the Space Owner or an Admin
     /// may.
     SpaceQuotasUpdate {
-        /// How many Desktops one User may hold.
-        desktops_per_user: u32,
-        /// How many Desktops the whole Space may hold.
-        desktops_per_space: u32,
+        /// How many Hosted Computers one User may hold.
+        hosted_computers_per_user: u32,
+        /// How many Hosted Computers the whole Space may hold.
+        hosted_computers_per_space: u32,
     },
     /// Changes a User's role.
     UserSetRole {
@@ -1826,7 +1826,7 @@ pub struct BotCreate {
     pub name: String,
     /// Where the Bot works.
     ///
-    /// An absent value means the owner's Space Computer.
+    /// An absent value means the owner's Default Computer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub computer: Option<BotComputer>,
     /// The Bot's thinking level; absent uses the Space's default.

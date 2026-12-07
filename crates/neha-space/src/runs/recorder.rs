@@ -2741,7 +2741,7 @@ fn space_management_summary(state: &State, acting: Id, call: &LoopCall) -> Strin
                         text_argument("name")
                     )));
                 }
-                _ => " on the Space Computer",
+                _ => " on the Default Computer",
             };
             format!("Create Bot {:?}{computer}", text_argument("name"))
         }

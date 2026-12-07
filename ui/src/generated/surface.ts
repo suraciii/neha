@@ -56,7 +56,7 @@ name: string,
 /**
  * Where the Bot works.
  *
- * An absent value means the owner's Space Computer.
+ * An absent value means the owner's Default Computer.
  */
 computer?: string | null, 
 /**
@@ -357,7 +357,7 @@ fields?: Array<ModelOverrideField>, } } | { "name": "provider_preview", "args": 
  */
 code: string, } } | { "name": "computer_list" } | { "name": "computer_create", "args": ComputerCreate } | { "name": "computer_update", "args": ComputerUpdate } | { "name": "computer_rename", "args": { 
 /**
- * The Desktop.
+ * The Hosted Computer.
  */
 computer: string, 
 /**
@@ -373,11 +373,11 @@ computer: string, } } | { "name": "computer_revoke", "args": {
  */
 computer: string, } } | { "name": "computer_capabilities" } | { "name": "computer_wake", "args": { 
 /**
- * The Desktop.
+ * The Hosted Computer.
  */
 computer: string, } } | { "name": "computer_stop", "args": { 
 /**
- * The Desktop.
+ * The Hosted Computer.
  */
 computer: string, } } | { "name": "computer_admin_inventory" } | { "name": "computer_admin_stop", "args": { 
 /**
@@ -385,7 +385,7 @@ computer: string, } } | { "name": "computer_admin_inventory" } | { "name": "comp
  */
 computer: string, } } | { "name": "computer_delete", "args": { 
 /**
- * The Desktop.
+ * The Hosted Computer.
  */
 computer: string, } } | { "name": "device_approve", "args": { 
 /**
@@ -1019,13 +1019,13 @@ welcome_bot: boolean,
  */
 automation_paused: boolean, } } | { "name": "space_quotas_update", "args": { 
 /**
- * How many Desktops one User may hold.
+ * How many Hosted Computers one User may hold.
  */
-desktops_per_user: number, 
+hosted_computers_per_user: number, 
 /**
- * How many Desktops the whole Space may hold.
+ * How many Hosted Computers the whole Space may hold.
  */
-desktops_per_space: number, } } | { "name": "user_set_role", "args": { 
+hosted_computers_per_space: number, } } | { "name": "user_set_role", "args": { 
 /**
  * The User.
  */

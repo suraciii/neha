@@ -80,14 +80,16 @@ export default function ComputersSection(
     setArmedComputerRevoke,
   } = props.state;
   // The Computers the browser client lists here: every User has one built-in
-  // Space Computer, which has no control in this list.
-  const managed = createMemo(() => props.computers.filter((computer) => !computer.space));
+  // Default Computer, which has no control in this list.
+  const managed = createMemo(() =>
+    props.computers.filter((computer) => !computer.default_computer),
+  );
   // The Bots that work on one Computer, and what each of them may write. A
   // Local Computer's access belongs to its Bots, so this is where the summary
   // lives; the Bot's own page is where it changes.
   const botsOn = (computer: Computer) => props.bots.filter((bot) => bot.computer === computer.id);
   // A Computer whose daemon serves no fence runs the Bot's shell with the
-  // machine user's own rights: the folders the Bot names are ones the daemon
+  // machine account's own rights: the folders the Bot names are ones the daemon
   // would have to honor, and this one honors none of them. So the summary says
   // what the shell really runs as instead of a fence that is not there. A
   // Computer that has not answered says nothing about its machine yet, so the
@@ -172,7 +174,7 @@ export default function ComputersSection(
     if (await props.onCreate({ name, sharing: computerSharing() })) {
       setComputerName("");
       setComputerSharing("exclusive");
-      props.onNote("settings.computers.create.done");
+      props.onNote("settings.computers.hosted.created");
     }
   }
 
@@ -204,7 +206,7 @@ export default function ComputersSection(
     }
     if (!renameForm?.isConnected) return;
     if (saved) {
-      props.onNote("settings.computers.rename.done");
+      props.onNote("settings.computers.hosted.renamed");
       if (renameDraft().trim() === name) cancelRename(renameEditorOwnsFocus());
       else if (document.activeElement === document.body) focusRenameInput();
     } else if (renameEditorOwnsFocus()) {
@@ -261,7 +263,7 @@ export default function ComputersSection(
     props.onNote(null);
     if (await props.onDelete(computer)) {
       setArmedDesktopDelete(null);
-      props.onNote("settings.computers.desktop.delete.done");
+      props.onNote("settings.computers.hosted.delete.done");
     }
   }
 
@@ -296,9 +298,9 @@ export default function ComputersSection(
             </Show>
           </div>
         </Show>
-        {/* Every User has a built-in Space Computer, so the list says
+        {/* Every User has a built-in Default Computer, so the list says
             why it is absent rather than leaving a reader to wonder. */}
-        <p class="panel__note">{t("settings.computers.space")}</p>
+        <p class="panel__note">{t("settings.computers.defaultHint")}</p>
         <Show
           when={managed().length > 0}
           fallback={
@@ -307,7 +309,7 @@ export default function ComputersSection(
                 <p class="side-empty__title">{t("settings.computers.empty.title")}</p>
                 <p class="side-empty__text">
                   {t(
-                    props.computersCapability.desktops
+                    props.computersCapability.hosted_computers
                       ? "settings.computers.empty.text"
                       : "settings.computers.empty.pair",
                   )}
@@ -369,10 +371,10 @@ export default function ComputersSection(
                                 class="chip chip--button"
                                 type="button"
                                 disabled={props.busy}
-                                aria-label={t("settings.computers.openDesktop", {
+                                aria-label={t("settings.computers.openScreen", {
                                   name: bot.name,
                                 })}
-                                title={t("settings.computers.openDesktop", {
+                                title={t("settings.computers.openScreen", {
                                   name: bot.name,
                                 })}
                                 onClick={() => props.onOpenDesktop(bot.id)}
@@ -436,7 +438,9 @@ export default function ComputersSection(
                   <div class="row__actions">
                     <Show
                       when={
-                        computer.kind === "hosted" && !computer.space && renaming() !== computer.id
+                        computer.kind === "hosted" &&
+                        !computer.default_computer &&
+                        renaming() !== computer.id
                       }
                     >
                       <button
@@ -472,9 +476,9 @@ export default function ComputersSection(
                         ...(computerOffersScreen(computer) && computer.asleep
                           ? [
                               {
-                                label: t("settings.computers.desktop.wake"),
+                                label: t("settings.computers.hosted.wake"),
                                 ariaLabel: rowActionLabel(
-                                  t("settings.computers.desktop.wake"),
+                                  t("settings.computers.hosted.wake"),
                                   computer.name,
                                 ),
                                 disabled: props.busy,
@@ -502,9 +506,9 @@ export default function ComputersSection(
                         !props.computersCapability.always_on
                           ? [
                               {
-                                label: t("settings.computers.desktop.stop"),
+                                label: t("settings.computers.hosted.stop"),
                                 ariaLabel: rowActionLabel(
-                                  t("settings.computers.desktop.stop"),
+                                  t("settings.computers.hosted.stop"),
                                   computer.name,
                                 ),
                                 disabled: props.busy,
@@ -523,13 +527,13 @@ export default function ComputersSection(
                             ]
                           : []),
                         ...(computer.kind === "hosted" &&
-                        !computer.space &&
+                        !computer.default_computer &&
                         botsOn(computer).length === 0
                           ? [
                               {
-                                label: t("settings.computers.desktop.delete"),
+                                label: t("settings.computers.hosted.delete"),
                                 ariaLabel: rowActionLabel(
-                                  t("settings.computers.desktop.delete"),
+                                  t("settings.computers.hosted.delete"),
                                   computer.name,
                                 ),
                                 disabled: props.busy,
@@ -564,11 +568,11 @@ export default function ComputersSection(
                     >
                       <InlineConfirm
                         armed={armedDesktopStop() === computer.id}
-                        label={t("settings.computers.desktop.stop")}
-                        confirmLabel={t("settings.computers.desktop.stop.confirm", {
+                        label={t("settings.computers.hosted.stop")}
+                        confirmLabel={t("settings.computers.hosted.stop.confirm", {
                           name: computer.name,
                         })}
-                        hint={t("settings.computers.desktop.stop.hint")}
+                        hint={t("settings.computers.hosted.stop.hint")}
                         hiddenTrigger
                         tone="neutral"
                         disabled={props.busy}
@@ -581,17 +585,17 @@ export default function ComputersSection(
                     <Show
                       when={
                         computer.kind === "hosted" &&
-                        !computer.space &&
+                        !computer.default_computer &&
                         botsOn(computer).length === 0
                       }
                     >
                       <InlineConfirm
                         armed={armedDesktopDelete() === computer.id}
-                        label={t("settings.computers.desktop.delete")}
-                        confirmLabel={t("settings.computers.desktop.delete.armed", {
+                        label={t("settings.computers.hosted.delete")}
+                        confirmLabel={t("settings.computers.hosted.delete.armed", {
                           name: computer.name,
                         })}
-                        hint={t("settings.computers.desktop.delete.hint")}
+                        hint={t("settings.computers.hosted.delete.hint")}
                         hiddenTrigger
                         disabled={props.busy}
                         fallback={() => menuTriggers.get(computer.id)}
@@ -625,13 +629,15 @@ export default function ComputersSection(
           <p class="panel__note">{t("bot.computer.reset.hint")}</p>
         </Show>
 
-        <Show when={props.computersCapability.desktops && props.computersCapability.always_on}>
-          <p class="panel__note">{t("settings.computers.admin.alwaysOn")}</p>
+        <Show
+          when={props.computersCapability.hosted_computers && props.computersCapability.always_on}
+        >
+          <p class="panel__note">{t("settings.computers.hostedAdmin.alwaysOn")}</p>
         </Show>
 
         <Show
-          when={props.computersCapability.desktops}
-          fallback={<p class="panel__note">{t("settings.computers.desktop.unavailable")}</p>}
+          when={props.computersCapability.hosted_computers}
+          fallback={<p class="panel__note">{t("settings.computers.hosted.unavailable")}</p>}
         >
           <form
             class="panel__form"
@@ -640,7 +646,7 @@ export default function ComputersSection(
               void createComputer();
             }}
           >
-            <h3 class="panel__subtitle">{t("settings.computers.desktop.create")}</h3>
+            <h3 class="panel__subtitle">{t("settings.computers.hosted.create")}</h3>
             <div class="field-row">
               <label class="field">
                 <span class="field__label">{t("settings.computers.create.name")}</span>
@@ -673,15 +679,15 @@ export default function ComputersSection(
                 type="submit"
                 disabled={props.busy || computerName().trim() === "" || desktopQuotaFull()}
               >
-                {props.busy ? t("common.working") : t("settings.computers.create.action")}
+                {props.busy ? t("common.working") : t("settings.computers.hosted.createAction")}
                 <Icon name="arrow-right" size="sm" />
               </button>
             </div>
             <span class="field__hint">
               {t(
                 props.computersCapability.limit === 1
-                  ? "settings.computers.desktop.quota.one"
-                  : "settings.computers.desktop.quota",
+                  ? "settings.computers.hosted.quota.one"
+                  : "settings.computers.hosted.quota",
                 {
                   used: props.computersCapability.used,
                   limit: props.computersCapability.limit,
@@ -689,7 +695,7 @@ export default function ComputersSection(
               )}
             </span>
             <Show when={props.computersCapability.used >= props.computersCapability.limit}>
-              <span class="field__hint">{t("settings.computers.desktop.userFull")}</span>
+              <span class="field__hint">{t("settings.computers.hosted.userFull")}</span>
             </Show>
             <Show
               when={
@@ -697,7 +703,7 @@ export default function ComputersSection(
                 props.computersCapability.space_used >= props.computersCapability.space_limit
               }
             >
-              <span class="field__hint">{t("settings.computers.desktop.full")}</span>
+              <span class="field__hint">{t("settings.computers.hosted.full")}</span>
             </Show>
             <span class="field__hint">{t("settings.computers.create.hint")}</span>
           </form>

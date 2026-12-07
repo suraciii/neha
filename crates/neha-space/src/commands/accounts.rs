@@ -956,14 +956,14 @@ pub(super) async fn space_update(
     })
 }
 
-/// Changes the Space's Desktop quotas; only the Space Owner or an Admin may.
+/// Changes the Space's Hosted Computer quotas; only the Space Owner or an Admin may.
 pub(super) async fn space_quotas_update(
     context: &CommandContext<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
-    desktops_per_user: u32,
-    desktops_per_space: u32,
+    hosted_computers_per_user: u32,
+    hosted_computers_per_space: u32,
 ) -> Result<Outcome, ApiError> {
     // Role changes take this lock too, so an Admin's demotion cannot land
     // between the check and the append.
@@ -976,27 +976,27 @@ pub(super) async fn space_quotas_update(
         account,
         "only the Space Owner or an Admin changes the Space's settings",
     )?;
-    if desktops_per_user == 0 || desktops_per_space == 0 {
+    if hosted_computers_per_user == 0 || hosted_computers_per_space == 0 {
         return Err(ApiError::invalid_argument(
-            "Desktop quotas must be at least 1",
+            "Hosted Computer quotas must be at least 1",
         ));
     }
-    if desktops_per_user > desktops_per_space {
+    if hosted_computers_per_user > hosted_computers_per_space {
         return Err(ApiError::invalid_argument(
-            "the per-User Desktop quota cannot exceed the per-Space quota",
+            "the per-User Hosted Computer quota cannot exceed the per-Space quota",
         ));
     }
     let draft = EventDraft::new(
         EventKind::SpaceQuotasUpdated,
         Author::User(account.id),
         json!({
-            "desktops_per_user": desktops_per_user,
-            "desktops_per_space": desktops_per_space,
+            "hosted_computers_per_user": hosted_computers_per_user,
+            "hosted_computers_per_space": hosted_computers_per_space,
         }),
     );
     let result = json!({
-        "desktops_per_user": desktops_per_user,
-        "desktops_per_space": desktops_per_space,
+        "hosted_computers_per_user": hosted_computers_per_user,
+        "hosted_computers_per_space": hosted_computers_per_space,
         "user": account.id,
     });
     let appended = append(

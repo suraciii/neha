@@ -33,7 +33,7 @@ pub(super) enum BotCommand {
         name: String,
         /// Where the Bot works: local, hosted, or a Computer id.
         ///
-        /// The owner's Space Computer when omitted; `hosted` creates a new
+        /// The owner's Default Computer when omitted; `hosted` creates a new
         /// exclusive Hosted Computer, and an id names an existing Computer.
         #[arg(long, value_name = "LOCAL|HOSTED|ID")]
         computer: Option<String>,

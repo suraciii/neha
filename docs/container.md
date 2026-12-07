@@ -68,7 +68,7 @@ Edit `.env`:
 | `NEHA_ENV` | The `deployment_environment` value on each line; `production` by default |
 | `NEHA_METRICS_TOKEN` | A 32+ character token that enables `GET /metrics`; empty keeps it closed |
 
-The Hosted Computer quotas are not passed through `.env`: an Admin sets them in Settings → Space → Space Computers, or you add `NEHA_DESKTOPS_PER_USER` and `NEHA_DESKTOPS_PER_SPACE` to the `space` service's `environment` in `compose.yml`.
+The Hosted Computer quotas are not passed through `.env`: an Admin sets them in Settings → Space → Space Computers, or you add `NEHA_HOSTED_COMPUTERS_PER_USER` and `NEHA_HOSTED_COMPUTERS_PER_SPACE` to the `space` service's `environment` in `compose.yml`. The former `NEHA_DESKTOPS_PER_USER` and `NEHA_DESKTOPS_PER_SPACE` names still work.
 
 Change `deploy/Caddyfile` if the public host is not the `NEHA_DOMAIN` value; the file uses `{$NEHA_DOMAIN:localhost}`.
 

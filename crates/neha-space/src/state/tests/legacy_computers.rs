@@ -96,7 +96,7 @@ fn an_old_hosted_computer_replays_as_exclusive_and_a_local_one_shared() {
     assert_eq!(state.computers[&hosted].sharing, ComputerSharing::Exclusive);
     assert_eq!(state.computers[&local].sharing, ComputerSharing::Shared);
     assert_eq!(state.computers[&hosted].name, "Computer");
-    assert!(!state.computers[&hosted].space);
+    assert!(!state.computers[&hosted].default_computer);
 }
 
 #[test]
@@ -173,7 +173,7 @@ fn a_space_computer_cannot_become_exclusive_on_replay() {
                 "owner": owner,
                 "kind": "hosted",
                 "workspace": "/tmp/workspace",
-                "name": "Space Computer",
+                "name": "Default Computer",
                 "sharing": "shared",
                 "space": true,
             }),
@@ -188,7 +188,7 @@ fn a_space_computer_cannot_become_exclusive_on_replay() {
             2,
         ))
         .unwrap_err();
-    assert_eq!(error, "the Space Computer stays shared");
+    assert_eq!(error, "the Default Computer stays shared");
 }
 
 #[test]

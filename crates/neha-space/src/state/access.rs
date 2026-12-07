@@ -1260,7 +1260,7 @@ define_state_access! {
     scalar default_thinking : Option<neha::surface::ThinkingLevel> { set set_default_thinking; };
     scalar welcome_bot_setting : Option<bool> { set set_welcome_bot_setting; };
     scalar automation_paused : bool { set set_automation_paused; };
-    scalar desktop_quotas : Option<(u32, u32)> { set set_desktop_quotas; };
+    scalar hosted_computer_quotas : Option<(u32, u32)> { set set_hosted_computer_quotas; };
 
 }
 

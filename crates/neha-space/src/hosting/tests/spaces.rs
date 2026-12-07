@@ -684,7 +684,7 @@ async fn a_hosted_space_creates_its_worker_with_its_own_authority() {
                 workspace: format!("workspaces/{computer}"),
                 name: "Worker".to_owned(),
                 sharing: neha::record::ComputerSharing::Exclusive,
-                space: true,
+                default_computer: true,
                 screen: false,
                 supports_local_viewing: false,
                 supports_local_control: false,

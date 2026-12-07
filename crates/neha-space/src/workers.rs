@@ -53,11 +53,11 @@ pub struct WorkerConfig {
     reset_lost_window: Duration,
     always_on: bool,
     idle: Duration,
-    desktops_per_user: u32,
-    desktops_per_space: u32,
+    hosted_computers_per_user: u32,
+    hosted_computers_per_space: u32,
 }
 
-/// How long a manual Wake holds a Desktop awake without work.
+/// How long a manual Wake holds a Hosted Computer awake without work.
 ///
 /// Ten minutes covers a User who is reading the screen or about to connect;
 /// the idle timer then takes over again.
@@ -94,11 +94,16 @@ impl WorkerConfig {
             .and_then(|value| value.parse::<u64>().ok())
             .map(Duration::from_secs)
             .unwrap_or(Duration::from_secs(600));
-        let desktops_per_user = std::env::var("NEHA_DESKTOPS_PER_USER")
+        // `NEHA_DESKTOPS_PER_*` is the name deployments set before the quota
+        // took the Hosted Computer term. Keep reading it until operators have
+        // moved to the current name.
+        let hosted_computers_per_user = std::env::var("NEHA_HOSTED_COMPUTERS_PER_USER")
+            .or_else(|_| std::env::var("NEHA_DESKTOPS_PER_USER"))
             .ok()
             .and_then(|value| value.parse::<u32>().ok())
             .unwrap_or(3);
-        let desktops_per_space = std::env::var("NEHA_DESKTOPS_PER_SPACE")
+        let hosted_computers_per_space = std::env::var("NEHA_HOSTED_COMPUTERS_PER_SPACE")
+            .or_else(|_| std::env::var("NEHA_DESKTOPS_PER_SPACE"))
             .ok()
             .and_then(|value| value.parse::<u32>().ok())
             .unwrap_or(10);
@@ -116,8 +121,8 @@ impl WorkerConfig {
             reset_lost_window: DEFAULT_RESET_LOST_WINDOW,
             always_on,
             idle,
-            desktops_per_user,
-            desktops_per_space,
+            hosted_computers_per_user,
+            hosted_computers_per_space,
         })
     }
 
@@ -139,8 +144,8 @@ impl WorkerConfig {
             reset_lost_window: DEFAULT_RESET_LOST_WINDOW,
             always_on,
             idle,
-            desktops_per_user: 3,
-            desktops_per_space: 10,
+            hosted_computers_per_user: 3,
+            hosted_computers_per_space: 10,
         }
     }
 
@@ -174,21 +179,24 @@ impl WorkerConfig {
         self
     }
 
-    /// Sets how many Desktops each User and the whole Space may hold.
+    /// Sets how many Hosted Computers each User and the whole Space may hold.
     #[must_use]
-    pub fn with_desktop_limits(mut self, per_user: u32, per_space: u32) -> Self {
-        self.desktops_per_user = per_user;
-        self.desktops_per_space = per_space;
+    pub fn with_hosted_computer_limits(mut self, per_user: u32, per_space: u32) -> Self {
+        self.hosted_computers_per_user = per_user;
+        self.hosted_computers_per_space = per_space;
         self
     }
 
-    /// Returns how many Desktops each User and the whole Space may hold.
+    /// Returns how many Hosted Computers each User and the whole Space may hold.
     #[must_use]
-    pub fn desktop_limits(&self) -> (u32, u32) {
-        (self.desktops_per_user, self.desktops_per_space)
+    pub fn hosted_computer_limits(&self) -> (u32, u32) {
+        (
+            self.hosted_computers_per_user,
+            self.hosted_computers_per_space,
+        )
     }
 
-    /// Whether this deployment keeps Desktops awake.
+    /// Whether this deployment keeps Hosted Computers awake.
     #[must_use]
     pub fn always_on(&self) -> bool {
         self.always_on
@@ -719,7 +727,7 @@ pub(crate) async fn stop_space_workers(
     Ok(())
 }
 
-/// The lifecycle of a worker-backed Desktop as this Space knows it.
+/// The lifecycle of a worker-backed Hosted Computer as this Space knows it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorkerPhase {
     /// No worker is running.
@@ -730,8 +738,8 @@ pub enum WorkerPhase {
     Awake,
 }
 
-/// The one worker runtime a Space uses: the Supervisor client, each Desktop's
-/// phase, and the manual holds that keep a Desktop awake without work.
+/// The one worker runtime a Space uses: the Supervisor client, each Hosted Computer's
+/// phase, and the manual holds that keep a Hosted Computer awake without work.
 pub struct WorkerRuntime {
     config: WorkerConfig,
     client: SupervisorClient,
@@ -773,13 +781,13 @@ impl WorkerRuntime {
         self.client.http_for_test()
     }
 
-    /// Returns how many Desktops each User and the whole Space may hold.
+    /// Returns how many Hosted Computers each User and the whole Space may hold.
     #[must_use]
     pub fn limits(&self) -> (u32, u32) {
-        self.config.desktop_limits()
+        self.config.hosted_computer_limits()
     }
 
-    /// Whether this deployment keeps Desktops awake.
+    /// Whether this deployment keeps Hosted Computers awake.
     #[must_use]
     pub fn always_on(&self) -> bool {
         self.config.always_on()
@@ -813,7 +821,7 @@ impl WorkerRuntime {
         }
     }
 
-    /// Whether a manual Wake still holds this Desktop awake.
+    /// Whether a manual Wake still holds this Hosted Computer awake.
     #[must_use]
     pub fn held(&self, computer: Id) -> bool {
         self.held_until
@@ -823,7 +831,7 @@ impl WorkerRuntime {
             .is_some_and(|until| Instant::now() < until)
     }
 
-    /// Holds this Desktop awake for ten minutes without work.
+    /// Holds this Hosted Computer awake for ten minutes without work.
     pub fn hold(&self, computer: Id) {
         if let Ok(mut held) = self.held_until.lock() {
             held.insert(computer, Instant::now() + WAKE_HOLD);
@@ -850,7 +858,7 @@ impl WorkerRuntime {
         self.client.start(computer, self.epoch()).await
     }
 
-    /// Holds a Desktop awake because a User asked, and marks it starting.
+    /// Holds a Hosted Computer awake because a User asked, and marks it starting.
     ///
     /// The manager creates the worker on its next tick and starts it; waking
     /// before the worker exists therefore waits for the manager instead of
@@ -861,7 +869,7 @@ impl WorkerRuntime {
         Ok(())
     }
 
-    /// Stops a Desktop and ends any manual hold.
+    /// Stops a Hosted Computer and ends any manual hold.
     pub async fn stop(&self, computer: Id) -> Result<(), String> {
         self.clear_hold(computer);
         self.client.stop(computer, self.epoch()).await?;
@@ -895,7 +903,7 @@ impl WorkerRuntime {
         }
     }
 
-    /// Removes a Desktop's worker. A worker the Supervisor no longer has is
+    /// Removes a Hosted Computer's worker. A worker the Supervisor no longer has is
     /// already in the state the caller asked for.
     pub(crate) async fn delete(&self, computer: Id, runtime: &SharedRuntime) -> Result<(), String> {
         let result = self.client.delete(computer, self.epoch()).await;
@@ -2673,7 +2681,7 @@ mod tests {
                 "kind": "hosted",
                 "online": false,
                 "workspace": "/old/snapshot/workspace",
-                "name": "Old Desktop",
+                "name": "Old Hosted Computer",
                 "sharing": "exclusive",
                 "space": false,
             }))

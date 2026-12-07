@@ -356,7 +356,7 @@ async fn wait_event(socket: &mut Socket, kind: EventKind) -> Value {
     }
 }
 
-/// Creates a Bot on the Space Computer and returns it and the owner's Chat.
+/// Creates a Bot on the Default Computer and returns it and the owner's Chat.
 async fn bot_of(socket: &mut Socket, name: &str) -> (Id, Id) {
     let created = command(
         socket,

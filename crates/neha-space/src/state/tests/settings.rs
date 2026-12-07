@@ -1,4 +1,4 @@
-//! Space settings and Desktop quota tests.
+//! Space settings and Hosted Computer quota tests.
 
 use super::*;
 
@@ -46,7 +46,7 @@ fn a_space_setting_takes_an_admins_word() {
 }
 
 #[test]
-fn desktop_quotas_are_a_space_setting() {
+fn hosted_computer_quotas_are_a_space_setting() {
     let owner = Id::new();
     let member = Id::new();
     let mut state = State::default();
@@ -62,16 +62,16 @@ fn desktop_quotas_are_a_space_setting() {
     }
 
     // A record that never wrote the quotas reads the deployment defaults.
-    assert_eq!(state.desktop_limits((3, 10)), (3, 10));
+    assert_eq!(state.hosted_computer_limits((3, 10)), (3, 10));
     state
         .apply(&event(
             EventKind::SpaceQuotasUpdated,
             Author::User(owner),
-            serde_json::json!({"desktops_per_user": 1, "desktops_per_space": 2}),
+            serde_json::json!({"hosted_computers_per_user": 1, "hosted_computers_per_space": 2}),
             2,
         ))
         .unwrap();
-    assert_eq!(state.desktop_limits((3, 10)), (1, 2));
+    assert_eq!(state.hosted_computer_limits((3, 10)), (1, 2));
 
     // A Member's event cannot change them, and the projection keeps the
     // values the Admin's event wrote.
@@ -80,10 +80,10 @@ fn desktop_quotas_are_a_space_setting() {
             .apply(&event(
                 EventKind::SpaceQuotasUpdated,
                 Author::User(member),
-                serde_json::json!({"desktops_per_user": 2, "desktops_per_space": 4}),
+                serde_json::json!({"hosted_computers_per_user": 2, "hosted_computers_per_space": 4}),
                 3,
             ))
             .is_err()
     );
-    assert_eq!(state.desktop_limits((3, 10)), (1, 2));
+    assert_eq!(state.hosted_computer_limits((3, 10)), (1, 2));
 }

@@ -158,10 +158,10 @@ use chats::{
 };
 pub(crate) use chats::{prepare_file, record_prepared_file};
 use computers::{
-    DesktopUsage, computer_add, computer_admin_inventory, computer_admin_stop, computer_create,
-    computer_delete, computer_rename, computer_reset, computer_revoke, computer_stop,
-    computer_update, computer_wake, desktop_usage, device_approve, device_deny, device_preview,
-    list_computers,
+    HostedComputerUsage, computer_add, computer_admin_inventory, computer_admin_stop,
+    computer_create, computer_delete, computer_rename, computer_reset, computer_revoke,
+    computer_stop, computer_update, computer_wake, device_approve, device_deny, device_preview,
+    hosted_computer_usage, list_computers,
 };
 #[cfg(test)]
 use mcp::mcp_view;
@@ -391,7 +391,7 @@ pub struct CommandContext<'a> {
     /// changes how a Hosted Computer is created and how its online state is
     /// reported, not the record.
     pub workers: bool,
-    /// The worker runtime, when this Space runs managed Desktops.
+    /// The worker runtime, when this Space runs Hosted Computers.
     pub worker: Option<&'a crate::workers::WorkerRuntime>,
     /// Serializes Provider writes: a refresh reads the record's default before
     /// its HTTP call and writes after it, so nothing else may write a Provider
@@ -648,24 +648,24 @@ pub async fn execute(
             computer_revoke(context, account, computer).await
         }
         CommandCall::ComputerCapabilities => read(context.state, |state| {
-            // A Space without workers runs no Desktop, so no quota applies and
+            // A Space without workers runs no Hosted Computer, so no quota applies and
             // nothing counts against one.
-            let DesktopUsage {
+            let HostedComputerUsage {
                 user_limit: limit,
                 space_limit,
                 user_used: used,
                 space_used,
             } = context.worker.map_or(
-                DesktopUsage {
+                HostedComputerUsage {
                     user_limit: 0,
                     space_limit: 0,
                     user_used: 0,
                     space_used: 0,
                 },
-                |worker| desktop_usage(state, worker.limits(), account.id),
+                |worker| hosted_computer_usage(state, worker.limits(), account.id),
             );
             Ok(json!({
-                "desktops": context.worker.is_some(),
+                "hosted_computers": context.worker.is_some(),
                 "limit": limit,
                 "used": used,
                 "space_limit": space_limit,
@@ -1294,16 +1294,16 @@ pub async fn execute(
             .await
         }
         CommandCall::SpaceQuotasUpdate {
-            desktops_per_user,
-            desktops_per_space,
+            hosted_computers_per_user,
+            hosted_computers_per_space,
         } => {
             space_quotas_update(
                 context,
                 account,
                 command_id,
                 fingerprint,
-                desktops_per_user,
-                desktops_per_space,
+                hosted_computers_per_user,
+                hosted_computers_per_space,
             )
             .await
         }

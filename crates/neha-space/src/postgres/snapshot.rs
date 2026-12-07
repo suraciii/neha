@@ -16,7 +16,12 @@ use crate::state::{AccessView, RunView, State};
 /// The in-process State layout version. A change invalidates old snapshots.
 ///
 /// Version 3 adds the event time to `MemoryView`.
-pub const STATE_FORMAT_VERSION: i32 = 3;
+/// The in-process layout of the Hot state a snapshot keeps.
+///
+/// The vocabulary rename to Automation, Hosted Computer, and Control request
+/// changed serialized field names; a snapshot written before it is discarded
+/// and rebuilt from the record instead of decoding into a different layout.
+pub const STATE_FORMAT_VERSION: i32 = 4;
 
 #[derive(Serialize, Deserialize)]
 struct SnapshotDocument {

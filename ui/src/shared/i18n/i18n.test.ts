@@ -70,7 +70,7 @@ describe("i18n", () => {
     expect(t("search.kind.group")).toBe("群组");
     expect(t("chat.title")).toBe("聊天");
     expect(t("bot.activity.section.run")).toBe("运行");
-    expect(t("settings.computers.create.action")).toBe("创建桌面");
+    expect(t("settings.computers.hosted.createAction")).toBe("创建托管计算机");
     expect(t("settings.account.sessions")).toBe("会话");
     expect(t("group.new.title")).toBe("新建群组");
     expect(t("group.new.create")).toBe("创建群组");
@@ -80,7 +80,7 @@ describe("i18n", () => {
     expect(t("roster.primary.error")).toBe("无法更改常用 Bot。");
     expect(t("bot.manage.label")).toBe("管理你的 Bot 与群组");
     expect(t("settings.people.firstBot")).toBe("First Bot");
-    expect(t("bot.computer.hostedNote")).toContain("沙箱");
+    expect(t("bot.computer.hostedNote")).toContain("托管计算机");
     expect(t("bot.computer.hostedNote")).toContain("Workspace");
     expect(t("integrations.bots")).toBe("Bot");
     expect(t("skills.bots")).toBe("Bot");
@@ -120,12 +120,12 @@ describe("i18n", () => {
     expect(t("settings.computers.reset.hint")).toBe(
       "This clears every Bot's directory in this Computer's Workspace. Each Bot keeps its memory and Chats.",
     );
-    expect(t("settings.computers.desktop.stop.confirm", { name: "Build" })).toBe("Stop Build?");
-    expect(t("settings.computers.desktop.stop.hint")).toBe(
-      "Stops this Desktop only when no run is active and no one is viewing its screen. Its files and Workspace stay saved.",
+    expect(t("settings.computers.hosted.stop.confirm", { name: "Build" })).toBe("Stop Build?");
+    expect(t("settings.computers.hosted.stop.hint")).toBe(
+      "Stops this Hosted Computer only when no Run is active and no one is watching its screen. Its files and Workspace stay saved.",
     );
-    expect(t("settings.computers.admin.stop.hint")).toBe(
-      "This stops the Desktop and its running work. Its files and Workspace stay saved.",
+    expect(t("settings.computers.hostedAdmin.stop.hint")).toBe(
+      "This stops the Hosted Computer and its running work. Its files and Workspace stay saved.",
     );
     expect(t("settings.vault.remove.confirm")).toBe("Remove entry?");
     expect(t("settings.vault.remove.hint")).toBe(
@@ -160,12 +160,12 @@ describe("i18n", () => {
     expect(t("settings.computers.reset.hint")).toBe(
       "这会清空这个计算机的 Workspace 中所有 Bot 的目录。每个 Bot 的记忆和聊天会保留。",
     );
-    expect(t("settings.computers.desktop.stop.confirm", { name: "Build" })).toBe("停止 Build？");
-    expect(t("settings.computers.desktop.stop.hint")).toBe(
-      "桌面没有运行中的任务且无人观看屏幕时才能停止。文件和 Workspace 会保留。",
+    expect(t("settings.computers.hosted.stop.confirm", { name: "Build" })).toBe("停止 Build？");
+    expect(t("settings.computers.hosted.stop.hint")).toBe(
+      "只有没有正在运行的 Run 且无人观看屏幕时，才能停止这台托管计算机。文件和 Workspace 会保留。",
     );
-    expect(t("settings.computers.admin.stop.hint")).toBe(
-      "这会停止桌面及其正在运行的工作。文件和 Workspace 会保留。",
+    expect(t("settings.computers.hostedAdmin.stop.hint")).toBe(
+      "这会停止托管计算机及其正在运行的工作。文件和 Workspace 会保留。",
     );
     expect(t("settings.vault.remove.confirm")).toBe("移除条目？");
     expect(t("settings.vault.remove.hint")).toBe("这会移除条目及其保存的值。Bot 将无法再使用它。");
@@ -394,18 +394,22 @@ describe("i18n", () => {
     expect(t("settings.group.space")).toBe("Space");
     expect(t("settings.section.general")).toBe("常规");
     expect(t("settings.section.computers")).toBe("个人计算机");
-    expect(t("settings.section.space-computers")).toBe("空间计算机");
+    expect(t("settings.section.space-computers")).toBe("Space 计算机");
   });
 
-  it("names whether the User or the Space reached the Desktop limit", () => {
-    expect(t("settings.computers.desktop.userFull")).toBe("You have reached your Desktop limit.");
-    expect(t("settings.computers.desktop.full")).toBe("This Space has reached its Desktop limit.");
+  it("names whether the User or the Space reached the Hosted Computer limit", () => {
+    expect(t("settings.computers.hosted.userFull")).toBe(
+      "You have reached your Hosted Computer limit.",
+    );
+    expect(t("settings.computers.hosted.full")).toBe(
+      "This Space has reached its Hosted Computer limit.",
+    );
     flush(() => setLocale("zh-CN"));
-    expect(t("settings.computers.desktop.userFull")).toBe("你的桌面数量已达上限。");
-    expect(t("settings.computers.desktop.full")).toBe("这个 Space 的桌面数量已达上限。");
+    expect(t("settings.computers.hosted.userFull")).toBe("你的托管计算机数量已达上限。");
+    expect(t("settings.computers.hosted.full")).toBe("这个 Space 的托管计算机数量已达上限。");
   });
 
-  it("states the Desktop quota bounds and the relation between them", () => {
+  it("states the Hosted Computer quota bounds and the relation between them", () => {
     expect(t("settings.computers.quotas.range")).toBe("Enter a whole number from 1 to 4294967295.");
     expect(t("settings.computers.quotas.relation")).toBe("Per User cannot exceed Per Space.");
     flush(() => setLocale("zh-CN"));

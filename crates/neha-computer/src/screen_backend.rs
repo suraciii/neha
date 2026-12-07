@@ -92,7 +92,7 @@ impl ScreenBackend for Desktops {
     }
 
     fn inject(&self, bot: &str, events: &[ControlEvent]) -> Result<(), String> {
-        let address = self.address(bot).ok_or("the desktop is not running")?;
+        let address = self.address(bot).ok_or("the Screen is not running")?;
         let driver =
             ScreenDriver::open(&format!(":{}", address.display)).map_err(|e| e.to_string())?;
         // A failed release must not prevent the remaining held keys going up.
@@ -298,7 +298,7 @@ impl ScreenBackend for LocalScreen {
                 .map(ScreenOutput::Picture)
                 .map_err(|e| e.to_string())
         } else {
-            Err("Local desktop actions require a verified application target".into())
+            Err("Local Screen actions require a verified application target".into())
         }
     }
 

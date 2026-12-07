@@ -659,7 +659,7 @@ async fn a_member_joining_a_space_with_a_model_receives_neha() {
     assert_eq!(chats[0]["owner"], json!(member));
     assert_eq!(chats[0]["bot"], bot["id"]);
 
-    // It starts on the Member's own Space Computer, not the Owner's.
+    // It starts on the Member's own Default Computer, not the Owner's.
     let computer: Id = serde_json::from_value(bot["computer"].clone()).unwrap();
     let computers = command(&mut socket, Id::new(), CommandCall::ComputerList).await;
     let computer = computers
@@ -670,7 +670,7 @@ async fn a_member_joining_a_space_with_a_model_receives_neha() {
         .expect("the Bot's Computer is listed");
     assert_eq!(computer["owner"], json!(member));
     assert_eq!(computer["kind"], "hosted");
-    assert_eq!(computer["name"], "Space Computer");
+    assert_eq!(computer["name"], "Default Computer");
     assert_eq!(computer["space"], true);
 
     socket.close(None).await.unwrap();

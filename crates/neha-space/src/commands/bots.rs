@@ -23,7 +23,7 @@ use crate::state::{BotUsage, BotView, State, primary_bot_offer_command};
 use crate::store::Store;
 
 use super::computers::{
-    bots_on, discard_hosted_workspace, ensure_space_computer, fresh_hosted, hosted_workspace,
+    bots_on, discard_hosted_workspace, ensure_default_computer, fresh_hosted, hosted_workspace,
     local_computer, viewed_computer, viewed_computer_for,
 };
 use super::{
@@ -225,7 +225,7 @@ pub(super) async fn bot_create(
     let bot = Id::new();
     let chat = Id::new();
     // A named Computer must be one the caller owns. Without a name the Bot
-    // joins its owner's Space Computer, which is created when it is absent.
+    // joins its owner's Default Computer, which is created when it is absent.
     let (computer, computer_view, created_computer, created_workspace) = match arguments.computer {
         Some(BotComputer::Local) => {
             let view = local_computer(context.state, account.id)?.ok_or_else(|| {
@@ -284,7 +284,7 @@ pub(super) async fn bot_create(
             )
         }
         None => {
-            let (view, draft) = ensure_space_computer(context, account)?;
+            let (view, draft) = ensure_default_computer(context, account)?;
             let workspace = local_workspace_rollback(context, draft.is_some(), &view.workspace);
             (
                 view.id,
@@ -394,7 +394,7 @@ pub async fn ensure_primary_bot(
     // the decisions lock, so the offer's read of no Primary Bot and its append
     // cannot land on either side of a User's own choice. The assignment lock
     // is the one every Bot create and Computer assignment takes, so a join or
-    // a connection that races another cannot make a second Space Computer or Bot.
+    // a connection that races another cannot make a second Default Computer or Bot.
     let _decisions = context.approvals.lock().await;
     let _assignment = context.computer_assignments.lock().await;
     {
@@ -427,7 +427,7 @@ pub async fn ensure_primary_bot(
     let chat = Id::new();
     let name = "Neha".to_owned();
     let picture = random_bot_picture();
-    let (computer, created_computer) = ensure_space_computer(context, account)?;
+    let (computer, created_computer) = ensure_default_computer(context, account)?;
     let computer_created = created_computer.is_some();
     let workspace =
         local_workspace_rollback(context, created_computer.is_some(), &computer.workspace);
@@ -1791,7 +1791,7 @@ mod tests {
                     "owner": owner,
                     "kind": "hosted",
                     "workspace": legacy,
-                    "name": "Space Computer",
+                    "name": "Default Computer",
                     "sharing": "shared",
                     "space": true,
                 }),
@@ -1897,7 +1897,7 @@ mod tests {
     #[tokio::test]
     async fn primary_offer_keeps_the_runtime_root_of_an_existing_legacy_computer() {
         let (space, account, computer, derived, legacy) = primary_space(true).await;
-        let computer = computer.expect("the existing Space Computer");
+        let computer = computer.expect("the existing Default Computer");
         let context = space.context();
         let outcome = ensure_primary_bot(&context, &account)
             .await
@@ -1965,7 +1965,7 @@ mod tests {
     #[tokio::test]
     async fn bot_create_heals_a_missing_runtime_root_for_an_existing_legacy_computer() {
         let (space, account, computer, derived, legacy) = primary_space(true).await;
-        let computer = computer.expect("the existing Space Computer");
+        let computer = computer.expect("the existing Default Computer");
         space
             .runtime
             .lock()

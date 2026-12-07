@@ -355,7 +355,7 @@ pub enum EventData {
     InvitationChanged(InvitationChanged),
     /// An Admin changed the Space's settings.
     SpaceUpdated(SpaceUpdated),
-    /// An Admin changed the Space's Desktop quotas.
+    /// An Admin changed the Space's Hosted Computer quotas.
     SpaceQuotasUpdated(SpaceQuotasUpdated),
     /// A Provider was connected.
     ProviderAdded(ProviderAdded),
@@ -381,9 +381,9 @@ pub enum EventData {
     ComputerCreated(ComputerCreated),
     /// A Computer's owner changed its sharing.
     ComputerUpdated(ComputerUpdated),
-    /// A Desktop's owner renamed it.
+    /// A Hosted Computer's owner renamed it.
     ComputerRenamed(ComputerRenamed),
-    /// A Desktop was deleted.
+    /// A Hosted Computer was deleted.
     ComputerDeleted(ComputerDeleted),
     /// A Chat was created.
     ChatCreated(ChatCreated),
@@ -1273,10 +1273,12 @@ pub struct SpaceUpdated {
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct SpaceQuotasUpdated {
-    /// How many Desktops one User may hold.
-    pub desktops_per_user: u32,
-    /// How many Desktops the whole Space may hold.
-    pub desktops_per_space: u32,
+    /// How many Hosted Computers one User may hold.
+    #[serde(rename = "desktops_per_user")]
+    pub hosted_computers_per_user: u32,
+    /// How many Hosted Computers the whole Space may hold.
+    #[serde(rename = "desktops_per_space")]
+    pub hosted_computers_per_space: u32,
 }
 
 /// The data of `neha.provider.added`.
@@ -1738,9 +1740,9 @@ pub struct ComputerCreated {
     /// replays as exclusive for a Hosted Computer and shared for a Local one.
     #[serde(default)]
     pub sharing: Option<ComputerSharing>,
-    /// Whether it is its owner's Space Computer.
-    #[serde(default)]
-    pub space: bool,
+    /// Whether it is its owner's Default Computer.
+    #[serde(default, rename = "space")]
+    pub default_computer: bool,
 }
 
 /// The data of `neha.computer.updated`.
@@ -1759,7 +1761,7 @@ pub struct ComputerUpdated {
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct ComputerRenamed {
-    /// The Desktop.
+    /// The Hosted Computer.
     pub computer: Id,
     /// Its name for its owner.
     pub name: String,
@@ -1770,7 +1772,7 @@ pub struct ComputerRenamed {
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct ComputerDeleted {
-    /// The Desktop.
+    /// The Hosted Computer.
     pub computer: Id,
 }
 

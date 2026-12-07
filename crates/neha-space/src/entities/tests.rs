@@ -466,7 +466,7 @@ fn dto_defaults_tuple_keys_and_ephemeral_exclusions_are_explicit() {
         workspace: "/deployment/specific".to_owned(),
         name: "hosted".to_owned(),
         sharing: ComputerSharing::Exclusive,
-        space: false,
+        default_computer: false,
         screen: true,
         supports_local_viewing: true,
         supports_local_control: true,
