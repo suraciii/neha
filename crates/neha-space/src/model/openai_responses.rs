@@ -71,21 +71,60 @@ fn rejects_reasoning_summary(error: &ModelError) -> bool {
                         continue;
                     }
                     if param == "reasoning.summary"
-                        || (param == "reasoning" && message.contains("summary"))
+                        || (param == "reasoning" && names_summary_word(&message))
                     {
                         return true;
                     }
                     continue;
                 }
                 // A proxy may name the parent and child only in prose.
-                if message.contains("reasoning") && message.contains("summary") && rejected {
+                if message.contains("reasoning")
+                    && (names_summary_field(&message) || names_summary_word(&message))
+                    && rejected
+                {
                     return true;
                 }
             }
         }
     } else {
         let body = body.to_ascii_lowercase();
-        return body.contains("reasoning") && body.contains("summary") && rejects_parameter(&body);
+        return body.contains("reasoning")
+            && (names_summary_field(&body) || names_summary_word(&body))
+            && rejects_parameter(&body);
+    }
+    false
+}
+
+/// True for the exact `reasoning.summary` field name, not a sibling such as
+/// `reasoning.summary_format`.
+fn names_summary_field(text: &str) -> bool {
+    let mut rest = text;
+    while let Some(at) = rest.find("reasoning.summary") {
+        let after = &rest[at + "reasoning.summary".len()..];
+        if !after
+            .chars()
+            .next()
+            .is_some_and(|character| character.is_ascii_alphanumeric() || character == '_')
+        {
+            return true;
+        }
+        rest = after;
+    }
+    false
+}
+
+/// True for `summary` as a whole word or quoted child field, not a longer
+/// name such as `summary_format`.
+fn names_summary_word(text: &str) -> bool {
+    for (at, _) in text.match_indices("summary") {
+        let before = text[..at].chars().next_back();
+        let after = text[at + "summary".len()..].chars().next();
+        let before_ok = !before.is_some_and(|character| character.is_ascii_alphanumeric());
+        let after_ok =
+            !after.is_some_and(|character| character.is_ascii_alphanumeric() || character == '_');
+        if before_ok && after_ok {
+            return true;
+        }
     }
     false
 }

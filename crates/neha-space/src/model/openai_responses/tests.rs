@@ -93,6 +93,86 @@ fn summary_rejection_reads_only_protocol_error_fields() {
 }
 
 #[tokio::test]
+async fn a_missing_param_error_naming_a_sibling_is_not_retried() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&attempts);
+    let app = Router::new().route(
+        "/v1/responses",
+        post(move || {
+            let seen = Arc::clone(&seen);
+            async move {
+                seen.fetch_add(1, Ordering::SeqCst);
+                (
+                    StatusCode::BAD_REQUEST,
+                    json!({"error": {"message": "Unknown parameter: reasoning.summary_format"}})
+                        .to_string(),
+                )
+                    .into_response()
+            }
+        }),
+    );
+    let (base, task) = provider(app).await;
+    let client = ModelClient::fast_retry().unwrap();
+
+    let error = client.chat(responses_request(&base)).await.unwrap_err();
+
+    assert!(matches!(error, ModelError::Request(_)), "{error:?}");
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    task.abort();
+}
+
+#[tokio::test]
+async fn a_missing_param_message_naming_the_summary_child_retries_once() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&attempts);
+    let recorded = recorder();
+    let requests = Arc::clone(&recorded);
+    let stream = sse(&[
+        json!({"type": "response.output_text.delta", "delta": "after fallback"}),
+        json!({
+            "type": "response.completed",
+            "response": {"status": "completed", "usage": {"input_tokens": 1, "output_tokens": 1}},
+        }),
+    ]);
+    let app = Router::new().route(
+        "/v1/responses",
+        post(move |body: Bytes| {
+            let seen = Arc::clone(&seen);
+            let requests = Arc::clone(&requests);
+            let stream = stream.clone();
+            async move {
+                record(&requests, &body);
+                if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        json!({"error": {"message": "Unknown field 'summary' in reasoning"}})
+                            .to_string(),
+                    )
+                        .into_response();
+                }
+                event_stream(stream).into_response()
+            }
+        }),
+    );
+    let (base, task) = provider(app).await;
+    let client = ModelClient::fast_retry().unwrap();
+
+    let reply = client.chat(responses_request(&base)).await.unwrap();
+
+    assert_eq!(reply.text, "after fallback");
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    let bodies = bodies(&recorded);
+    assert_eq!(bodies.len(), 2);
+    assert_eq!(bodies[0]["reasoning"]["summary"], "auto");
+    assert!(bodies[1]["reasoning"].get("summary").is_none());
+    task.abort();
+}
+
+#[tokio::test]
 async fn an_unrelated_responses_400_is_not_retried_without_summary() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 

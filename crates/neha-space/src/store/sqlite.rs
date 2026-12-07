@@ -883,7 +883,7 @@ impl SqliteStore {
     ) -> Result<Option<StoredReasoning>, StoreError> {
         let row = sqlx::query(
             "SELECT CASE WHEN length(CAST(text AS BLOB)) <= 65536 THEN text END AS text, \
-             CASE WHEN length(preview) <= 160 THEN preview ELSE '' END AS preview, \
+             CASE WHEN length(CAST(preview AS BLOB)) <= 640 AND instr(preview, char(0)) = 0 AND length(preview) <= 160 THEN preview ELSE '' END AS preview, \
              CASE WHEN text_bytes <= 65536 THEN text_bytes ELSE 0 END AS text_bytes, \
              omitted_bytes, redacted FROM run_reasoning \
              WHERE run = ? AND step = ?",
@@ -922,7 +922,7 @@ impl SqliteStore {
             let sql = format!(
                 "SELECT step, \
                  (text IS NOT NULL AND length(CAST(text AS BLOB)) <= 65536) AS provided, \
-                 redacted, CASE WHEN length(preview) <= 160 THEN preview ELSE '' END AS preview, \
+                 redacted, CASE WHEN length(CAST(preview AS BLOB)) <= 640 AND instr(preview, char(0)) = 0 AND length(preview) <= 160 THEN preview ELSE '' END AS preview, \
                  CASE WHEN text_bytes <= 65536 THEN text_bytes ELSE 0 END AS text_bytes, \
                  omitted_bytes FROM run_reasoning \
                  WHERE run = ? AND step IN ({placeholders})"
