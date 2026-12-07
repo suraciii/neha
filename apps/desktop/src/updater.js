@@ -438,30 +438,30 @@ function createUpdater(options) {
   }
 
   async function runInstall(task) {
-    if (installerMissing()) {
-      const message = "The downloaded installer is missing. Check for updates again.";
-      update({
-        status: STATUS.ERROR,
-        availableVersion: null,
-        progress: 0,
-        error: message,
-        reason: "installer-missing",
-        releaseUrl: RELEASES_URL,
-      });
-      log("the desktop update installer is missing:", message);
-      return { ok: false, error: message, reason: "installer-missing" };
-    }
     const quitState = getQuitState();
     const resumeChecks = firstTimer !== null ? "first" : intervalTimer !== null ? "interval" : null;
-    failedLibraryQuit = false;
-    update({
-      status: STATUS.INSTALLING,
-      error: null,
-      reason: null,
-      manual: false,
-    });
-    stop();
     try {
+      if (installerMissing()) {
+        const message = "The downloaded installer is missing. Check for updates again.";
+        update({
+          status: STATUS.ERROR,
+          availableVersion: null,
+          progress: 0,
+          error: message,
+          reason: "installer-missing",
+          releaseUrl: RELEASES_URL,
+        });
+        log("the desktop update installer is missing:", message);
+        return { ok: false, error: message, reason: "installer-missing" };
+      }
+      failedLibraryQuit = false;
+      update({
+        status: STATUS.INSTALLING,
+        error: null,
+        reason: null,
+        manual: false,
+      });
+      stop();
       await withTimeout(
         Promise.resolve().then(quiesce),
         "Neha could not stop the Local Space or Local Computer within 15 seconds. Quit Neha manually and try again.",
