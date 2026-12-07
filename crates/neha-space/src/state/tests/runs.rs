@@ -3027,3 +3027,48 @@ fn a_reply_is_written_by_its_runs_bot_and_acting_user() {
     );
     assert!(state.apply(&reply(Author::Bot(bot), owner)).is_ok());
 }
+
+#[test]
+fn a_cancelled_child_is_not_a_reconcile_candidate() {
+    let bot = Id::new();
+    let chat = Id::new();
+    let acting = Id::new();
+    let view = |run: Id, status: RunStatus| -> crate::state::RunView {
+        serde_json::from_value(serde_json::json!({
+            "id": run,
+            "chat": chat,
+            "bot": bot,
+            "acting": acting,
+            "command": run,
+            "message": Id::new(),
+            "seq": "1",
+            "status": status,
+            "reply": null,
+            "usage": null,
+            "error": null,
+            "approval": null,
+            "vault_request": null,
+            "question": null,
+            "cwd": null,
+            "cwd_writable": false,
+            "once_grant": null,
+            "steps": [],
+            "actions": [],
+            "plan": [],
+            "subagent": Id::new(),
+        }))
+        .unwrap()
+    };
+    let cancelled = Id::new();
+    let succeeded = Id::new();
+    let mut state = State::default();
+    state
+        .runs
+        .insert(cancelled, view(cancelled, RunStatus::Cancelled));
+    state
+        .runs
+        .insert(succeeded, view(succeeded, RunStatus::Succeeded));
+    let candidates = state.unconsumed_subagent_runs(bot);
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0].id, succeeded);
+}

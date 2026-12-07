@@ -591,7 +591,9 @@ pub(super) async fn group_delete(
     };
     let mut drafts = Vec::new();
     let mut confirmations = Vec::new();
+    let mut stopped_runs = Vec::new();
     for run in runs {
+        stopped_runs.push(run.id);
         let (mut ended, confirmation) = stop_end_events(context, &run)?;
         confirmations.extend(crate::commands::maybe_settle_legacy_command(
             run.settles_command,
@@ -623,6 +625,9 @@ pub(super) async fn group_delete(
     .await?;
     if appended.existing {
         return recorded_outcome(context.store, command_id).await;
+    }
+    for run in stopped_runs {
+        context.runs.release_first_use_for_run(run);
     }
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),

@@ -4152,7 +4152,16 @@ async fn stopping_a_waiting_subagent_releases_its_first_use_claim() {
         (state.runs[&child].subagent.unwrap(), child)
     };
     let key = (bot, owner, chat);
-    space.runs.claim_first_use(key, child).await;
+    space.runs.claim_first_use(key, child).await.keep();
+    assert!(
+        tokio::time::timeout(
+            std::time::Duration::from_millis(50),
+            space.runs.claim_first_use(key, Id::new()),
+        )
+        .await
+        .is_err(),
+        "the held claim blocks another lane before the stop"
+    );
     let stop = LoopCall {
         call: "stop".into(),
         tool: neha_loop::tools::SUBAGENT_STOP.into(),

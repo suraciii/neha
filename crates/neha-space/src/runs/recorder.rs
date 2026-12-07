@@ -1045,24 +1045,31 @@ impl Recorder for RunRecorder<'_> {
                 .then_some((bot.id, self.log.acting, computer))
             })
         };
-        if let Some(key) = first_use {
-            self.log.runs.claim_first_use(key, self.log.run).await;
-        }
-        let plan = {
-            let state = self
-                .log
-                .state
-                .lock()
-                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
-            approval::plan_approval(&state, &self.log, call)?
+        let mut claim = match first_use {
+            Some(key) => Some(
+                self.log
+                    .runs
+                    .claim_first_use_with_state(key, self.log.run, self.log.state)
+                    .await,
+            ),
+            None => None,
         };
-        if let Some(key) = first_use
-            && !matches!(
-                &plan,
-                ApprovalPlan::Wait(card) if card.reason == neha::record::ApprovalReason::FirstUseLocal
-            )
-        {
-            self.log.runs.release_first_use(key);
+        let plan = match self.log.state.lock() {
+            Ok(state) => match approval::plan_approval(&state, &self.log, call) {
+                Ok(plan) => plan,
+                Err(error) => return Err(error),
+            },
+            Err(_) => {
+                return Err(LoopError::Record("the Space state is locked".to_owned()));
+            }
+        };
+        let keep_claim = matches!(
+            &plan,
+            ApprovalPlan::Wait(card) if card.reason == neha::record::ApprovalReason::FirstUseLocal
+        );
+        if !keep_claim {
+            // Drop releases the claim on the Allow/Refuse/other-Wait paths.
+            claim = None;
         }
         match plan {
             ApprovalPlan::Allow(dispatched) => Ok(neha_loop::Authorization::Allow(dispatched)),
@@ -1070,14 +1077,7 @@ impl Recorder for RunRecorder<'_> {
             ApprovalPlan::Wait(card) => {
                 let index = match self.call_index(step, call) {
                     Ok(index) => index,
-                    Err(error) => {
-                        if let Some(key) = first_use
-                            && card.reason == neha::record::ApprovalReason::FirstUseLocal
-                        {
-                            self.log.runs.release_first_use(key);
-                        }
-                        return Err(error);
-                    }
+                    Err(error) => return Err(error),
                 };
                 let approval = Id::new();
                 let (skill_id, script_name, script_sha256) = card
@@ -1125,13 +1125,9 @@ impl Recorder for RunRecorder<'_> {
                 if let Some(task) = self.log.task_wait_draft(neha::record::TaskState::Blocked) {
                     drafts.insert(0, task);
                 }
-                if let Err(error) = self.log.append(drafts).await {
-                    if let Some(key) = first_use
-                        && card.reason == neha::record::ApprovalReason::FirstUseLocal
-                    {
-                        self.log.runs.release_first_use(key);
-                    }
-                    return Err(error);
+                self.log.append(drafts).await?;
+                if let Some(claim) = claim {
+                    claim.keep();
                 }
 
                 Ok(neha_loop::Authorization::Wait(card.dispatched))
