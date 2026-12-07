@@ -8,6 +8,24 @@
 import { ApiError, ProtocolError } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 
+function isInvalidArgument(reason: unknown): boolean {
+  return (
+    reason !== null &&
+    typeof reason === "object" &&
+    "code" in reason &&
+    (reason as { code?: unknown }).code === "invalid_argument"
+  );
+}
+
+/**
+ * Names a Provider write's field failure. The shared invalid sentence says a
+ * value is wrong without saying what to fix; both the first-run form and
+ * Settings use this sentence for the values their Provider forms hold.
+ */
+export function providerWriteError(reason: unknown): unknown {
+  return isInvalidArgument(reason) ? t("settings.providers.connect.invalid") : reason;
+}
+
 /** Names one failure in the User's words. */
 export function messageFor(reason: unknown): string {
   if (

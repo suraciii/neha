@@ -68,7 +68,7 @@ import {
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { compareBotIds, orderBots } from "@/shared/lib/domain";
-import { messageFor } from "@/shared/lib/errors";
+import { messageFor, providerWriteError } from "@/shared/lib/errors";
 import { clearCursor, readCursor, saveCursor } from "@/shared/lib/session";
 import { hasUsage, usageFrom } from "@/shared/lib/usage";
 import { type CustomProviderInput, customProviderArguments } from "@/shared/ui/ProviderConnectForm";
@@ -354,6 +354,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // The catalog belongs to first run, not to the shell's record: a slow or
   // failed directory read must not delay the workspace on a later reconnect.
   const [vendors, setVendors] = createSignal<CatalogVendor[]>([]);
+  // A Provider write owns this while the command and the workspace read that
+  // follows it are in flight. The shell's busy flag belongs to reads and is
+  // cleared by whichever read finishes; the form must not depend on it alone.
+  const [providerWriting, setProviderWriting] = createSignal(false);
   let vendorsRead = false;
   const botPage = createBotPage({
     commands: {
@@ -496,6 +500,14 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   let workspaceLoading = false;
   let workspaceAgain = false;
   let workspaceAgainSelect = false;
+  // Callers that ask for a read while another read is running wait for the
+  // coalesced read to finish, not for their queue slot to be accepted.
+  let workspaceWaiters: (() => void)[] = [];
+  function resolveWorkspaceWaiters(): void {
+    const waiters = workspaceWaiters;
+    workspaceWaiters = [];
+    for (const resolve of waiters) resolve();
+  }
   // The session's first-success work (restore the phone's screen, read the
   // vendors) runs once, even when the first read failed and a queued reread
   // succeeded later.
@@ -3237,7 +3249,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     if (workspaceLoading) {
       workspaceAgain = true;
       workspaceAgainSelect = workspaceAgainSelect || selectTarget;
-      return;
+      return new Promise<void>((resolve) => workspaceWaiters.push(resolve));
     }
     workspaceLoading = true;
     const generation = ++workspaceLoad;
@@ -3365,6 +3377,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
           void loadWorkspace(select);
         } else {
           updateShell({ busy: false });
+          resolveWorkspaceWaiters();
         }
       }
     }
@@ -4030,12 +4043,14 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     }
   }
 
-  async function refreshProvidersModels() {
-    const [providers, models] = await Promise.all([
-      commands.command<Provider[]>("provider_list"),
-      commands.command<Model[]>("model_list"),
-    ]);
-    updateShell({ providers, models });
+  // A Provider write can add Neha and its Chat. Read the whole workspace, not
+  // only the Provider and Model lists, so the shell leaves setup and opens the
+  // first Chat instead of treating the write as a half-finished first run.
+  async function refreshWorkspaceAfterProviderWrite(): Promise<void> {
+    // A wide window opens the Primary Chat once it exists. A phone keeps its
+    // roster, so the Provider step hands the User the Bot rather than a Chat
+    // the phone never chose.
+    await loadWorkspace(!isMobile());
   }
 
   // Reads the directory only when first run needs it. An unavailable catalog
@@ -4057,34 +4072,36 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     protocol: ProviderProtocol | null;
     thinking: ThinkingLevel | null;
   }): Promise<boolean> {
-    updateShell({ busy: true, error: null });
+    setProviderWriting(true);
+    updateShell({ error: null });
     try {
       const args: Record<string, unknown> = { vendor: input.vendor, api_key: input.apiKey };
       if (input.baseUrl) args.base_url = input.baseUrl;
       if (input.protocol) args.protocol = input.protocol;
       if (input.thinking) args.thinking = input.thinking;
       await commands.command<unknown>("provider_connect", args);
-      await refreshProvidersModels();
+      await refreshWorkspaceAfterProviderWrite();
       return true;
     } catch (reason) {
-      updateShell({ error: reason });
+      updateShell({ error: providerWriteError(reason) });
       return false;
     } finally {
-      updateShell({ busy: false });
+      setProviderWriting(false);
     }
   }
 
   async function connectProvider(input: CustomProviderInput): Promise<boolean> {
-    updateShell({ busy: true, error: null });
+    setProviderWriting(true);
+    updateShell({ error: null });
     try {
       await commands.command<unknown>("provider_add", customProviderArguments(input));
-      await refreshProvidersModels();
+      await refreshWorkspaceAfterProviderWrite();
       return true;
     } catch (reason) {
-      updateShell({ error: reason });
+      updateShell({ error: providerWriteError(reason) });
       return false;
     } finally {
-      updateShell({ busy: false });
+      setProviderWriting(false);
     }
   }
 
@@ -4115,8 +4132,15 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       });
     } catch (reason) {
       // The Space never confirmed the Bot, so the form may ask again.
-      updateShell({ busy: false, error: reason });
-      return messageFor(reason);
+      const said =
+        reason !== null &&
+        typeof reason === "object" &&
+        "code" in reason &&
+        (reason as { code?: unknown }).code === "invalid_argument"
+          ? t("bots.new.invalid")
+          : messageFor(reason);
+      updateShell({ busy: false, error: said });
+      return said;
     }
     // The answer names the Chat by identity: the Space had not projected it
     // yet, so all the page holds of it is its name, and the Bot's own answer —
@@ -4803,6 +4827,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     workspaceLoading = false;
     workspaceAgain = false;
     workspaceAgainSelect = false;
+    resolveWorkspaceWaiters();
+    setProviderWriting(false);
     notifications.reset();
     presence.stop();
     mutesLoaded = false;
@@ -4894,6 +4920,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     handleRecordEvent,
     invalidateBotReads,
     loadVendors,
+    providerWriting,
     setWorkspaceReadyHandler(handler: () => Promise<void>) {
       workspaceReadyHandler = handler;
     },

@@ -134,8 +134,8 @@ Sheets rise with rounded top corners, and every surface keeps its content out of
 | Component | Anatomy | States | Source |
 | --- | --- | --- | --- |
 | Auth card | Card, title row with the locale switch beside the title, fields, error | Join, sign in, working, error | [AuthView.tsx](../../ui/src/pages/auth/ui/AuthView.tsx) |
-| Setup | Two-step progress, provider and Bot panels | Step 1/2, working, error | [SetupPage.tsx](../../ui/src/pages/setup/ui/SetupPage.tsx) |
-| Provider connection | One card with Built-in catalog and Custom endpoint choices; vendor and key, or address, protocol, key, and Model; quiet Advanced and end-aligned actions | Chosen way, working, error | [ProviderConnectForm.tsx](../../ui/src/shared/ui/ProviderConnectForm/ProviderConnectForm.tsx), [SetupPage.tsx](../../ui/src/pages/setup/ui/SetupPage.tsx) |
+| Setup | One Provider step with a help control; no Bot panel and no progress | Working, error, Member read-only | [SetupPage.tsx](../../ui/src/pages/setup/ui/SetupPage.tsx), [HelpPopover.tsx](../../ui/src/shared/ui/HelpPopover/HelpPopover.tsx) |
+| Provider connection | One card with Built-in catalog and Custom endpoint choices; vendor and key, or address, protocol, key, and Model; quiet Advanced and one Connect action; setup keeps its field help in the Setup help control | Chosen way, working, error | [ProviderConnectForm.tsx](../../ui/src/shared/ui/ProviderConnectForm/ProviderConnectForm.tsx), [SetupPage.tsx](../../ui/src/pages/setup/ui/SetupPage.tsx) |
 | Default Model picker | Default Model trigger, search field, Provider groups, and Model rows with the current choice marked | Closed, filtering, empty, selected, unavailable | [ModelSection.tsx](../../ui/src/pages/settings/ui/ModelSection.tsx) |
 | Roster | The Space chip (the desktop app's picker trigger, or the Hosted Space's quiet menu), the New menu behind the plus, Search entry, Chat rows followed by a quiet Groups heading and Group rows, Boards and All Tasks entries, Plugins row, account menu | Empty, selected, waiting, working, unread; Hosted menu closed, open, joining | [Roster.tsx](../../ui/src/app/shell/Roster.tsx), [HostedSpaceChip.tsx](../../ui/src/app/shell/HostedSpaceChip.tsx) |
 | Roster row | Bot picture, name, the time or the quiet **…** control that hover or keyboard focus reveals in its place, and one line: the Chat's state or the latest Message's preview; a long press opens the row's menu; a row that is no longer available offers neither the … nor a menu | Idle, selected, waiting, working, unread, no longer available | [Roster.tsx](../../ui/src/app/shell/Roster.tsx) |
@@ -361,7 +361,7 @@ The reference's phone composition values the client applies at 900px and narrowe
 
 These patterns state composition; behavior is in [product.md](product.md).
 
-- First run: a quiet shell and raised setup panels.
+- First run: a quiet shell and one raised Provider panel; help sits behind its focusable help control, not in always-visible field copy.
 - Empty: a Chat with no Messages groups the Bot's picture and starting prompts above the composer. The roster and no-selection states use text alone.
 - Waiting: the roster row names the wait, the followed Run uses one header attention pill, and the stream shows one waiting Approval Card at a time; each takeover request has one raised Card in the stream. The pill names what waits: an Approval, a takeover request, or the User's screen.
 - Failure: one inline recovery line; no modal.

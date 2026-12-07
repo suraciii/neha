@@ -10,6 +10,10 @@ import type { ChatState } from "@/pages/chat";
 export interface ChatShellDeps {
   chat: Pick<ChatState, "bots" | "chats" | "groups" | "activeChat" | "activeGroup">;
   workspace: Accessor<WorkspaceRead>;
+  // A Space with a default Model can already run a Bot. The client must not
+  // ask for a Provider or a first Bot there; the roster and its empty state
+  // own the surface until a Conversation opens.
+  hasDefaultModel: Accessor<boolean>;
   view: Accessor<ShellView>;
   libraryView: Accessor<boolean>;
   boardView: Accessor<boolean>;
@@ -26,6 +30,7 @@ export interface ChatShell {
 export function createChatShell({
   chat,
   workspace,
+  hasDefaultModel,
   view,
   libraryView,
   boardView,
@@ -35,9 +40,14 @@ export function createChatShell({
   // a conversation in its own right, so a Space with only Groups is not a
   // first-run Space.
   // A Space is new only after its lists were read: an empty answer caused by a
-  // failed read is a read failure, never first-run setup.
+  // failed read is a read failure, never first-run setup. A Space with a
+  // default Model is not new even when its lists hold no Chat yet: setup is
+  // only the Provider step, and that step is already satisfied.
   const needsSetup = () =>
-    workspace() === "ready" && chat.chats.length === 0 && chat.groups.length === 0;
+    workspace() === "ready" &&
+    !hasDefaultModel() &&
+    chat.chats.length === 0 &&
+    chat.groups.length === 0;
   const showChat = () =>
     !needsSetup() &&
     (chat.activeGroup !== null || (chat.activeChat !== null && chat.bots.length > 0));

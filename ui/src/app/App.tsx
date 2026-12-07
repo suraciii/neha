@@ -251,6 +251,7 @@ export default function App() {
   const { needsSetup, showChat, showManage, chatSurface, shellClass } = createChatShell({
     chat: chatState,
     workspace: () => shellState.workspace,
+    hasDefaultModel: () => shellState.models.some((model) => model.is_default),
     view,
     libraryView,
     boardView,
@@ -413,6 +414,16 @@ export default function App() {
     dismissUpdate,
     retryWorkspace,
   } = session;
+
+  // First run needs the catalog even when the Space already has a Provider
+  // but no default Model: the session's first read only asks for it when the
+  // Provider list is empty. This effect also covers a later entry into setup.
+  createEffect(
+    () => [needsSetup(), shellState.account?.is_admin === true] as const,
+    ([setup, admin]) => {
+      if (setup && admin) void chatRuntime.loadVendors();
+    },
+  );
 
   // The update prompt waits until no other dialog holds the keyboard. Its own
   // layer must not hide it again, so the decision is latched in a signal.
@@ -914,17 +925,13 @@ export default function App() {
                           setup={
                             <SetupPage
                               account={account()}
-                              providers={shellState.providers}
-                              models={shellState.models}
                               vendors={vendors()}
-                              bots={chatState.bots}
-                              busy={shellState.busy}
+                              busy={chatRuntime.providerWriting() || shellState.busy}
                               error={errorText()}
                               readFailed={shellState.readFailed}
                               onRetryWorkspace={() => void retryWorkspace()}
                               onConnectVendor={(input) => connectVendor(input)}
                               onProvider={(input) => connectProvider(input)}
-                              onBot={(name, picture) => void createBot(name, undefined, picture)}
                             />
                           }
                           sendMessage={sendMessage}

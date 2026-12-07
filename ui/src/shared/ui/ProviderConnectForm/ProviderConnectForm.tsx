@@ -83,6 +83,9 @@ export interface ProviderConnectFormProps {
   onCancel: () => void;
   cancelInCustom?: boolean;
   submitLabel: string;
+  /** First run keeps one quiet form: explanatory hints move to its help panel. */
+  compact?: boolean;
+  showCancel?: boolean;
 }
 
 type ConnectMode = "catalog" | "custom";
@@ -397,7 +400,10 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
   }
 
   return (
-    <form class="provider-connect" onSubmit={(event) => void connect(event)}>
+    <form
+      class={`provider-connect${props.compact ? " provider-connect--compact" : ""}`}
+      onSubmit={(event) => void connect(event)}
+    >
       <Show when={connectable().length > 0}>
         <fieldset class="provider-modes" aria-label={t("setup.provider.mode")}>
           <button
@@ -419,7 +425,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
         </fieldset>
       </Show>
       <Show when={mode() === "catalog"}>
-        <p class="caption">{t("settings.providers.addHint")}</p>
+        <p class="caption provider-connect__mode-hint">{t("settings.providers.addHint")}</p>
       </Show>
 
       <Show
@@ -791,7 +797,9 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
                 />
               </label>
             </div>
-            <p class="caption">{t("settings.providers.manualOverrides.hint")}</p>
+            <p class="caption provider-connect__advanced-hint">
+              {t("settings.providers.manualOverrides.hint")}
+            </p>
           </Show>
         </Show>
       </Show>
@@ -862,7 +870,11 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
       </Show>
 
       <div class="provider-connect__actions">
-        <Show when={mode() === "catalog" || props.cancelInCustom === true}>
+        <Show
+          when={
+            props.showCancel !== false && (mode() === "catalog" || props.cancelInCustom === true)
+          }
+        >
           <button class="btn btn--quiet" type="button" onClick={cancel}>
             {t("common.cancel")}
           </button>

@@ -108,7 +108,7 @@ function waitingRun() {
     run: "r1",
     file: null,
   });
-  space.runs["r1"] = { status: "waiting", approval: "a1" };
+  space.runs.r1 = { status: "waiting", approval: "a1" };
   space.approvals.push(firstUse);
 }
 
@@ -611,7 +611,7 @@ describe("App with approvals", () => {
     });
     space.statuses["h1"] = "waiting";
     space.activeRuns["h1"] = "r1";
-    space.runs["r1"] = { status: "waiting", approval: "a1" };
+    space.runs.r1 = { status: "waiting", approval: "a1" };
     space.runs["r2"] = { status: "waiting", approval: "a2" };
     space.approvals.push(firstUse, {
       ...firstUse,

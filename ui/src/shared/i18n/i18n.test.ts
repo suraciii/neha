@@ -609,7 +609,6 @@ describe("i18n", () => {
     expect(t("auth.password.hint")).not.toContain("byte");
     flush(() => setLocale("zh-CN"));
     expect(t("auth.fine")).not.toContain("HttpOnly");
-    expect(t("setup.bot.nameHint")).not.toContain("任务板");
   });
 
   it("remembers the chosen locale", () => {

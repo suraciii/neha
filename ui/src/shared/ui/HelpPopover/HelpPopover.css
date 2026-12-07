@@ -1,0 +1,103 @@
+/* A quiet trigger for a short reference beside the control it explains. */
+.help-popover__trigger {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--ink-3);
+  cursor: pointer;
+}
+
+.help-popover__trigger:hover {
+  background: var(--ink-hover-soft);
+  color: var(--ink);
+}
+
+/* The soft shadow alone raises the note; a border would double the edge. */
+.help-popover {
+  position: fixed;
+  z-index: 120;
+  width: min(320px, calc(100vw - 16px));
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+  padding: var(--sp-4);
+  border-radius: var(--r-lg);
+  background: var(--raised);
+  box-shadow: var(--shadow-pop);
+  color: var(--ink);
+}
+
+.help-popover__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-3);
+}
+
+.help-popover__title {
+  margin: 0;
+  color: var(--ink);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.help-popover__close {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--ink-3);
+  cursor: pointer;
+}
+
+.help-popover__close:hover {
+  background: var(--ink-hover-soft);
+  color: var(--ink);
+}
+
+.help-popover__list {
+  display: grid;
+  gap: var(--sp-3);
+  margin: 0;
+  padding: 0;
+}
+
+.help-popover__entry {
+  display: grid;
+  gap: 2px;
+}
+
+.help-popover__term {
+  color: var(--ink);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.help-popover__detail {
+  margin: 0;
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
+
+@media (max-width: 900px) {
+  /* A phone's header controls keep the 40px touch floor. */
+  .help-popover__trigger,
+  .help-popover__close {
+    width: 40px;
+    height: 40px;
+  }
+}
