@@ -56,11 +56,12 @@ function errorMessage(error) {
 function buildSupport(app, env) {
   if (app.isPackaged !== true) return { supported: false, reason: "development" };
   const version = String(app.getVersion?.() ?? "0.0.0");
-  const channel = String(env.NEHA_UPDATE_CHANNEL ?? env.UPDATE_CHANNEL ?? "").toLowerCase();
-  // Nightly builds historically carried the workspace's 0.0.0 placeholder;
-  // release packaging injects the workspace version. Prereleases are tests too.
+  const channel = String(env.NEHA_DESKTOP_UPDATE_CHANNEL ?? env.UPDATE_CHANNEL ?? "").toLowerCase();
+  // Nightly builds carry 0.0.<run>-ci.g<sha7>; release packaging injects the
+  // workspace CalVer version. A prerelease, the 0.0.0 placeholder, or any
+  // channel other than the default/stable is a test build.
   if (
-    channel === "nightly" ||
+    (channel !== "" && channel !== "stable") ||
     version === "0.0.0" ||
     version.includes("-") ||
     parseVersion(version) === null
@@ -94,6 +95,13 @@ function createUpdater(options) {
   const log = options.log ?? (() => {});
   const openExternal = options.openExternal;
   const timers = options.timers;
+  // Windows scanners can lock a freshly written directory for a moment. Retry
+  // a directory rename a few times before failing the backup.
+  const renameAttempts = Number.isSafeInteger(options.backupRenameAttempts)
+    ? options.backupRenameAttempts
+    : 5;
+  const sleep = options.sleep ?? ((milliseconds) =>
+    new Promise((resolve) => setTimeout(resolve, milliseconds)));
   const support = options.support ?? buildSupport(app, env);
   const currentVersion = String(options.currentVersion ?? app.getVersion?.() ?? "0.0.0");
   const updateFile = path.join(userDataDir(), UPDATE_FILE);
@@ -250,15 +258,17 @@ function createUpdater(options) {
   }
 
   async function runCheck(task) {
-    update({
-      status: STATUS.CHECKING,
-      manual: task.manual,
-      availableVersion: null,
-      progress: 0,
-      error: null,
-      reason: null,
-      releaseUrl: RELEASES_URL,
-    });
+    if (!task.keepReady) {
+      update({
+        status: STATUS.CHECKING,
+        manual: task.manual,
+        availableVersion: null,
+        progress: 0,
+        error: null,
+        reason: null,
+        releaseUrl: RELEASES_URL,
+      });
+    }
     try {
       if (!autoUpdater?.checkForUpdates || !autoUpdater?.downloadUpdate) {
         throw new Error("The update service is unavailable.");
@@ -271,7 +281,11 @@ function createUpdater(options) {
       autoUpdater.allowPrerelease = false;
       autoUpdater.allowDowngrade = false;
       const result = await autoUpdater.checkForUpdates();
-      const info = result?.updateInfo ?? task.candidate;
+      if (result?.isUpdateAvailable === false) {
+        finishWithoutUpdate(task);
+        return { ok: true, status: state.status };
+      }
+      const info = result ? result.updateInfo : task.candidate;
       const version = String(info?.version ?? "").replace(/^v/, "");
       if (parseVersion(version) === null || !isNewerVersion(version, currentVersion)) {
         finishWithoutUpdate(task);
@@ -331,7 +345,20 @@ function createUpdater(options) {
     }
     if (activeTask !== null) {
       activeTask.manual ||= manual;
-      if (manual && !state.manual) update({ manual: true });
+      if (manual && activeTask.keepReady) {
+        activeTask.keepReady = false;
+        update({
+          status: STATUS.CHECKING,
+          manual: true,
+          availableVersion: null,
+          progress: 0,
+          error: null,
+          reason: null,
+          releaseUrl: RELEASES_URL,
+        });
+      } else if (manual && !state.manual) {
+        update({ manual: true });
+      }
       return activeTask.promise;
     }
     if (state.status === STATUS.INSTALLING) {
@@ -343,6 +370,9 @@ function createUpdater(options) {
     let rejectTask;
     const task = {
       manual,
+      // A silent check during a ready state must not take the restart offer
+      // away. A manual press still reports the check it asked for.
+      keepReady: state.status === STATUS.READY && !manual,
       candidate: null,
       previousStatus: state.status,
       previousAvailableVersion: state.availableVersion,
@@ -386,7 +416,20 @@ function createUpdater(options) {
     });
   }
 
-  function backupDatabase() {
+  async function renameSoon(from, to) {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        fs.renameSync(from, to);
+        return;
+      } catch (error) {
+        const retryable = error?.code === "EPERM" || error?.code === "EBUSY";
+        if (!retryable || attempt >= renameAttempts - 1) throw error;
+        await sleep(40 * 2 ** attempt);
+      }
+    }
+  }
+
+  async function backupDatabase() {
     const source = path.join(spaceHome(), "db", "neha.sqlite3");
     if (!fs.existsSync(source)) return;
 
@@ -405,8 +448,8 @@ function createUpdater(options) {
       // Publish a complete directory with one rename. Keep the prior backup
       // until the new directory is in place, and restore it if publication fails.
       fs.rmSync(previous, { recursive: true, force: true });
-      if (fs.existsSync(backup)) fs.renameSync(backup, previous);
-      fs.renameSync(temporary, backup);
+      if (fs.existsSync(backup)) await renameSoon(backup, previous);
+      await renameSoon(temporary, backup);
       if (fs.existsSync(previous)) {
         try { fs.rmSync(previous, { recursive: true, force: true }); } catch (error) {
           log("could not remove the previous Space database backup:", errorMessage(error));
@@ -471,7 +514,7 @@ function createUpdater(options) {
         return { ok: false, message: "Neha is quitting." };
       }
       try {
-        backupDatabase();
+        await backupDatabase();
       } catch (error) {
         error.code = "BACKUP_FAILED";
         throw error;
@@ -589,7 +632,11 @@ function createUpdater(options) {
   }
 
   onUpdater("checking-for-update", () => {
-    if (activeTask !== null) update({ status: STATUS.CHECKING, progress: 0, error: null });
+    // electron-updater emits this during checkForUpdates(). A background check
+    // over a ready update keeps its restart offer and its downloaded version.
+    if (activeTask !== null && !activeTask.keepReady) {
+      update({ status: STATUS.CHECKING, progress: 0, error: null });
+    }
   });
   onUpdater("update-available", (info) => {
     if (activeTask !== null) activeTask.candidate = info;
@@ -671,6 +718,9 @@ function createDesktopUpdater(options = {}) {
     : support.supported
       ? electron.autoUpdater ?? null
       : null;
+  // electron-updater logs through this object. It is optional so the state
+  // machine keeps running with fakes and in tests.
+  if (autoUpdater && options.logger) autoUpdater.logger = options.logger;
   const timers = options.timers ?? {
     setTimeout,
     clearTimeout,

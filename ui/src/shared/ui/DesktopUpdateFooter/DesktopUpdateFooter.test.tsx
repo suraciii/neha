@@ -220,4 +220,137 @@ describe("DesktopUpdateFooter", () => {
     expect(button(view, "Retry")).toBeTruthy();
     expect(view.container.textContent).not.toContain("Restart to update");
   });
+
+  it("localizes a structured install failure and never shows the raw OS error", async () => {
+    flush(() => setLocale("zh-CN"));
+    const shell = bridge({
+      ...idle,
+      status: "ready",
+      availableVersion: "2026.12.1",
+      progress: 100,
+    });
+    shell.api.install.mockResolvedValue({
+      ok: false,
+      reason: "backup-failed",
+      error: "EBUSY: resource busy or locked, rename 'C:\\Users\\Ada\\space-db-backup'",
+    });
+    const view = render(() => <DesktopUpdateFooter />);
+    await waitFor(() => expect(view.container.textContent).toContain("Neha v2026.12.1 已就绪"));
+
+    fireEvent.click(button(view, "重启更新"));
+    await waitFor(() =>
+      expect(view.container.querySelector('[role="alert"]')?.textContent).toBe(
+        "无法保存本地 Space 数据库。Neha 将继续运行；请清理空间后重试。",
+      ),
+    );
+    expect(view.container.textContent).not.toContain("EBUSY");
+
+    flush(() =>
+      shell.emit({
+        ...idle,
+        status: "downloading",
+        availableVersion: "2026.12.1",
+        progress: 12,
+      }),
+    );
+    expect(view.container.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it("maps a structured check failure instead of echoing its raw message", async () => {
+    const shell = bridge({ ...idle, manual: true });
+    shell.api.check.mockResolvedValue({
+      ok: false,
+      reason: "check-failed",
+      error: "getaddrinfo ENOTFOUND api.github.com",
+    });
+    const view = render(() => <DesktopUpdateFooter />);
+    await waitFor(() => expect(view.container.textContent).toContain("Neha v0.2.0"));
+
+    fireEvent.click(button(view, "Check for updates"));
+    await waitFor(() =>
+      expect(view.container.querySelector('[role="alert"]')?.textContent).toBe(
+        "Could not check for updates",
+      ),
+    );
+    expect(view.container.textContent).not.toContain("ENOTFOUND");
+  });
+
+  it("resets the armed confirmation when the state leaves ready", async () => {
+    const shell = bridge({
+      ...idle,
+      status: "ready",
+      availableVersion: "2026.12.1",
+      progress: 100,
+    });
+    shell.api.install.mockResolvedValueOnce({
+      ok: false,
+      confirmationRequired: true,
+      remoteSession: false,
+    });
+    const view = render(() => <DesktopUpdateFooter />);
+    await waitFor(() => expect(view.container.textContent).toContain("Neha v2026.12.1 is ready"));
+
+    fireEvent.click(button(view, "Restart to update"));
+    await waitFor(() =>
+      expect(view.container.querySelector(".inline-confirm__hint")).not.toBeNull(),
+    );
+
+    flush(() =>
+      shell.emit({
+        ...idle,
+        status: "downloading",
+        availableVersion: "2026.12.1",
+        progress: 50,
+      }),
+    );
+    expect(view.container.querySelector(".inline-confirm__hint")).toBeNull();
+
+    flush(() =>
+      shell.emit({
+        ...idle,
+        status: "ready",
+        availableVersion: "2026.12.1",
+        progress: 100,
+      }),
+    );
+    expect(view.container.querySelector(".inline-confirm__hint")).toBeNull();
+  });
+
+  it("keeps a pushed state over a late initial read", async () => {
+    const shell = bridge();
+    let resolveInitial: ((state: DesktopUpdateState) => void) | undefined;
+    shell.api.state.mockReturnValue(
+      new Promise<DesktopUpdateState>((resolve) => {
+        resolveInitial = resolve;
+      }),
+    );
+    const view = render(() => <DesktopUpdateFooter />);
+    flush(() =>
+      shell.emit({
+        ...idle,
+        status: "ready",
+        availableVersion: "2026.12.1",
+        progress: 100,
+      }),
+    );
+    expect(view.container.textContent).toContain("Neha v2026.12.1 is ready");
+
+    resolveInitial?.({ ...idle, status: "idle" });
+    await Promise.resolve();
+    await Promise.resolve();
+    flush();
+    expect(view.container.textContent).toContain("Neha v2026.12.1 is ready");
+  });
+
+  it("names a nightly build as a test build", async () => {
+    const shell = bridge({ ...idle, supported: false, reason: "nightly" });
+    shell.api.check.mockResolvedValue({ ok: false, supported: false, reason: "nightly" });
+    const view = render(() => <DesktopUpdateFooter />);
+    await waitFor(() => expect(view.container.textContent).toContain("Neha v0.2.0"));
+
+    fireEvent.click(button(view, "Check for updates"));
+    await waitFor(() =>
+      expect(view.container.textContent).toContain("Test builds do not update automatically"),
+    );
+  });
 });

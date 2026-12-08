@@ -166,25 +166,40 @@ test("validates that latest-mac.yml names the injected version and target ZIP", 
 
 test("marks ad-hoc local macOS previews as prereleases so the updater never treats them as Stable", () => {
   assert.equal(
-    mac.resolveMacVersion("0.1.0", { arch: "arm64", publish: "never" }, { signed: false, notarize: false }, {}),
-    "0.1.0-preview",
+    mac.resolveMacVersion("2026.12.1", { arch: "arm64", publish: "never" }, { signed: false, notarize: false }, {}),
+    "2026.12.1-preview",
   );
   assert.equal(
     mac.resolveMacVersion(
-      "0.1.0",
+      "2026.12.1",
       { arch: "arm64", publish: "never" },
       { signed: false, notarize: false },
-      { NEHA_DESKTOP_UPDATE_CHANNEL: "nightly", GITHUB_RUN_NUMBER: "42" },
+      {
+        NEHA_DESKTOP_UPDATE_CHANNEL: "nightly",
+        GITHUB_RUN_NUMBER: "42",
+        GITHUB_SHA: "fe3c569a1b2c3d4e5f6a7b8c9d0e1f2",
+      },
     ),
-    "0.1.0-nightly.42",
+    "0.0.42-ci.gfe3c569",
   );
   assert.equal(
-    mac.resolveMacVersion("0.1.0", { arch: "arm64", publish: "never" }, { signed: true, notarize: false }, {}),
-    "0.1.0",
+    mac.resolveMacVersion("2026.12.1", { arch: "arm64", publish: "never" }, { signed: true, notarize: false }, {}),
+    "2026.12.1",
   );
   assert.equal(
-    mac.resolveMacVersion("0.1.0", { arch: "arm64", version: "0.2.0", publish: "never" }, { signed: false, notarize: false }, {}),
-    "0.2.0",
+    mac.resolveMacVersion("2026.12.1", { arch: "arm64", version: "2026.12.2", publish: "never" }, { signed: false, notarize: false }, {}),
+    "2026.12.2",
+  );
+  // A nightly version already carries its prerelease; a preview suffix would
+  // make it a different, later-sorting test build.
+  assert.equal(
+    mac.resolveMacVersion(
+      "2026.12.1",
+      { arch: "arm64", publish: "never" },
+      { signed: false, notarize: false },
+      { NEHA_DESKTOP_UPDATE_CHANNEL: "nightly", GITHUB_RUN_NUMBER: "42", GITHUB_SHA: "abcdef0" },
+    ),
+    "0.0.42-ci.gabcdef0",
   );
 });
 
@@ -202,37 +217,54 @@ test("reads the workspace version rather than a package version", () => {
     "[package]",
     'version = "9.9.9"',
     "[workspace.package]",
-    'version = "0.1.0" # release',
+    'version = "2026.12.1" # release',
     "[workspace.dependencies]",
     'version = "8.8.8"',
   ].join("\n");
-  assert.equal(library.parseWorkspaceVersion(manifest), "0.1.0");
+  assert.equal(library.parseWorkspaceVersion(manifest), "2026.12.1");
 });
 
-test("rejects missing or invalid workspace versions", () => {
-  assert.throws(() => library.parseWorkspaceVersion('[package]\nversion = "1.2.3"'));
+test("rejects missing or out-of-range workspace versions", () => {
+  assert.throws(() => library.parseWorkspaceVersion('[package]\nversion = "2026.12.1"'));
   assert.throws(() => library.parseWorkspaceVersion('[workspace.package]\nedition = "2024"'));
   assert.throws(() => library.parseWorkspaceVersion('[workspace.package]\nversion = "1.2"'));
+  assert.throws(() => library.parseWorkspaceVersion('[workspace.package]\nversion = "2025.12.1"'));
+  assert.throws(() => library.parseWorkspaceVersion('[workspace.package]\nversion = "2026.13.1"'));
+  assert.throws(() => library.parseWorkspaceVersion('[workspace.package]\nversion = "2026.12.0"'));
+  assert.throws(() => library.parseWorkspaceVersion('[workspace.package]\nversion = "02026.12.1"'));
   assert.throws(() => library.resolvePackageVersion("1.2.3.4"));
+  assert.throws(() => library.resolvePackageVersion("2025.12.1"));
 });
 
-test("adds the nightly run suffix only for the nightly channel", () => {
-  assert.equal(library.resolvePackageVersion("0.1.0", {}), "0.1.0");
+test("packages CalVer for Stable and a run-scoped prerelease for Nightly", () => {
+  assert.equal(library.resolvePackageVersion("2026.12.1", {}), "2026.12.1");
   assert.equal(
-    library.resolvePackageVersion("0.1.0", {
+    library.resolvePackageVersion("2026.12.1", { NEHA_DESKTOP_UPDATE_CHANNEL: "stable" }),
+    "2026.12.1",
+  );
+  assert.equal(
+    library.resolvePackageVersion("2026.12.1", {
       NEHA_DESKTOP_UPDATE_CHANNEL: "nightly",
       GITHUB_RUN_NUMBER: "42",
+      GITHUB_SHA: "fe3c569a1b2c3d4e5f6a7b8c9d0e1f2",
     }),
-    "0.1.0-nightly.42",
+    "0.0.42-ci.gfe3c569",
   );
+  // Without CI inputs, the local nightly fallback stays a test build.
   assert.equal(
-    library.resolvePackageVersion("0.1.0", { NEHA_DESKTOP_UPDATE_CHANNEL: "nightly" }),
-    "0.1.0-nightly.local",
+    library.resolvePackageVersion("2026.12.1", { NEHA_DESKTOP_UPDATE_CHANNEL: "nightly" }),
+    "0.0.0-ci.local",
   );
-  assert.throws(() => library.resolvePackageVersion("0.1.0", {
-    NEHA_DESKTOP_UPDATE_CHANNEL: "nightly",
-    GITHUB_RUN_NUMBER: "42/bad",
-  }));
+  for (const env of [
+    { NEHA_DESKTOP_UPDATE_CHANNEL: "beta" },
+    { NEHA_DESKTOP_UPDATE_CHANNEL: "nightly", GITHUB_RUN_NUMBER: "65536", GITHUB_SHA: "fe3c569" },
+    { NEHA_DESKTOP_UPDATE_CHANNEL: "nightly", GITHUB_RUN_NUMBER: "0", GITHUB_SHA: "fe3c569" },
+    { NEHA_DESKTOP_UPDATE_CHANNEL: "nightly", GITHUB_RUN_NUMBER: "42/bad", GITHUB_SHA: "fe3c569" },
+    { NEHA_DESKTOP_UPDATE_CHANNEL: "nightly", GITHUB_RUN_NUMBER: "42", GITHUB_SHA: "not-a-sha" },
+    { NEHA_DESKTOP_UPDATE_CHANNEL: "nightly", GITHUB_RUN_NUMBER: "42" },
+  ]) {
+    assert.throws(() => library.resolvePackageVersion("2026.12.1", env), undefined, JSON.stringify(env));
+  }
 });
 
 test("disables certificate discovery unless signing credentials are complete", () => {

@@ -3,6 +3,7 @@ const { EventEmitter } = require("node:events");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { PassThrough } = require("node:stream");
 const { test } = require("node:test");
 const vm = require("node:vm");
 const { CLEANUP_TIMEOUT_MS, STATUS, createUpdater } = require("../src/updater");
@@ -93,10 +94,12 @@ function loadMain(t, options = {}) {
     logFile: () => path.join(home, "neha-desktop.log"),
     tail: () => "",
   };
+  const childProcess = options.childProcess ?? require("node:child_process");
   const context = vm.createContext({
     require(name) {
       if (name === "electron") return electron;
       if (name === "./logs") return logs;
+      if (name === "node:child_process") return childProcess;
       if (name.startsWith("./")) return require(`../src/${name.slice(2)}`);
       return require(name);
     },
@@ -137,6 +140,20 @@ function fakeChild(clock, closeDelay) {
       child.emit("close", 0, null);
     }, closeDelay);
   };
+  return child;
+}
+
+/** A spawned Local Computer with streams but no real process behind it. */
+function fakeComputerChild({ pid, exitCode = null } = {}) {
+  const child = new EventEmitter();
+  child.pid = pid;
+  child.exitCode = exitCode;
+  child.signalCode = null;
+  child.killed = false;
+  child.stdin = new PassThrough();
+  child.stdout = new PassThrough();
+  child.stderr = new PassThrough();
+  child.kill = () => { child.killed = true; };
   return child;
 }
 
@@ -595,6 +612,66 @@ test("a late NSIS library quit is blocked after failure and a retry can launch",
   assert.equal(main.quitCalls(), 2, "the successful library quit is allowed");
   resolveExit();
   assert.equal((await retry).ok, true);
+});
+
+test("a Local Computer spawn error clears its handle so quiesce converges", { timeout: 5000 }, async (t) => {
+  const child = fakeComputerChild();
+  const main = loadMain(t, { childProcess: { spawn: () => child } });
+  vm.runInContext('runLocalComputer("http://127.0.0.1:7337")', main.context);
+  assert.equal(vm.runInContext("localComputer", main.context), child);
+
+  // A failed spawn sends only "error": no pid, and no "close" follows.
+  child.emit("error", new Error("spawn ENOENT"));
+  assert.equal(vm.runInContext("localComputer", main.context), undefined);
+  assert.equal(vm.runInContext("computerStatus", main.context), "Offline");
+
+  await vm.runInContext("quiesce()", main.context);
+  assert.equal(vm.runInContext("hasLocalServices()", main.context), false);
+  assert.equal(vm.runInContext("cleanupDone", main.context), true);
+});
+
+test("quiesce waits out an exit-before-close Local Computer without starving timers", { timeout: 5000 }, async (t) => {
+  const child = fakeComputerChild({ pid: 4242, exitCode: 0 });
+  const main = loadMain(t, { childProcess: { spawn: () => child } });
+  vm.runInContext('runLocalComputer("http://127.0.0.1:7337")', main.context);
+
+  let ticks = 0;
+  main.context.__tick = () => { ticks += 1; };
+  vm.runInContext("setTimeout(__tick, 0)", main.context);
+
+  // The child exited but its "close" is still pending. The old microtask loop
+  // would spin here forever; the bounded loop yields and lets the timer run.
+  await vm.runInContext("quiesce()", main.context);
+  assert.equal(ticks, 1, "the event loop still runs a queued timer");
+  assert.equal(vm.runInContext("localComputer", main.context), undefined);
+  assert.equal(vm.runInContext("computerStatus", main.context), "Offline");
+  assert.equal(vm.runInContext("hasLocalServices()", main.context), false);
+  assert.equal(vm.runInContext("cleanupDone", main.context), true);
+});
+
+test("before-quit waits for a stopped Local Computer's pending close", { timeout: 5000 }, async (t) => {
+  const child = fakeComputerChild({ pid: 4242, exitCode: 0 });
+  const main = loadMain(t, { childProcess: { spawn: () => child } });
+  vm.runInContext('runLocalComputer("http://127.0.0.1:7337")', main.context);
+
+  let ticks = 0;
+  main.context.__tick = () => { ticks += 1; };
+  vm.runInContext("setTimeout(__tick, 0)", main.context);
+
+  let prevented = false;
+  main.handlers.get("before-quit")({ preventDefault: () => { prevented = true; } });
+  assert.equal(prevented, true);
+  assert.equal(main.quitCalls(), 0);
+
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(ticks, 1, "timers run while quiesce waits for the close");
+  assert.equal(main.quitCalls(), 0, "quit does not pass while the handle is live");
+
+  child.emit("close", 0, null);
+  for (let attempt = 0; attempt < 20 && main.quitCalls() === 0; attempt += 1) await flush();
+  assert.equal(main.quitCalls(), 1, "quit happens after the handle clears");
+  assert.equal(vm.runInContext("hasLocalServices()", main.context), false);
+  assert.equal(vm.runInContext("cleanupDone", main.context), true);
 });
 
 test("the native menu explicitly reports an up-to-date manual check", async (t) => {
