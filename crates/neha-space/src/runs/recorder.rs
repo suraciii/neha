@@ -45,8 +45,8 @@ use crate::runs::RunQueue;
 use crate::runs::history::{self, HistoryScope, answer as answer_history};
 use crate::runs::prompt_for;
 use crate::state::SharedRuntime;
-use crate::state::{RuleView, RunStatus, State, VaultRequestView};
-use crate::store::read::{HistoryRequest, HistorySnapshot, PendingDeliveryQuery};
+use crate::state::{RuleView, RunStatus, RunView, State, VaultRequestView};
+use crate::store::read::{HistorySnapshot, PendingDeliveryQuery};
 use crate::store::{
     AppendRequest, ContinuationWrite, ReasoningRow, ReasoningWrite, RunMetadataWrite, Store,
     VaultValueWrite,
@@ -57,8 +57,8 @@ mod compaction;
 mod mcp;
 use approval::ApprovalPlan;
 pub(crate) use compaction::{
-    Compactor, FlushedNote, KEPT_TEXT_PERCENT, snapshot_bot_replied_since, summary_message,
-    summary_up_to_at,
+    Compactor, FlushedNote, KEPT_TEXT_PERCENT, bot_replied_since, snapshot_bot_replied_since,
+    summary_message, summary_up_to_at,
 };
 pub(crate) use mcp::{ExposedMcpTool, McpCatalog, mcp_call_identity_matches};
 
@@ -914,17 +914,15 @@ impl Recorder for RunRecorder<'_> {
             if run.subagent.is_some() {
                 return Ok(Vec::new());
             }
-            let thread = state
-                .message(run.message, run.chat)
-                .and_then(|message| message.thread_id);
             PendingDeliveryQuery {
                 bot: run.bot,
                 chat: Some(run.chat),
                 acting: Some(run.acting),
-                thread: Some(thread),
+                // A main Run reads a stopped child's answer too.
+                cancelled: true,
             }
         };
-        let runs = self
+        let candidates = self
             .log
             .store
             .reader()
@@ -933,7 +931,12 @@ impl Recorder for RunRecorder<'_> {
             .map_err(|error| {
                 LoopError::Record(format!("the deliveries cannot be read: {error}"))
             })?;
-        Ok(runs
+        let state = self
+            .log
+            .state
+            .read()
+            .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+        Ok(deliveries_in_thread(&state, self.log.run, candidates)
             .into_iter()
             .map(|run| neha_loop::Delivery {
                 run: run.id,
@@ -1745,10 +1748,7 @@ impl Recorder for RunRecorder<'_> {
         if self.log.attempted.swap(true, Ordering::SeqCst) {
             return Ok(None);
         }
-        // One projection snapshot holds the Run's Chat history and its earlier
-        // summary, the same rows a request rebuilds from; no Hot Message
-        // collection is traversed and no State lock is held across the read.
-        let (request, thread) = {
+        let (prior, visible, bot_replied, thread) = {
             let state = self
                 .log
                 .state
@@ -1758,42 +1758,35 @@ impl Recorder for RunRecorder<'_> {
                 .runs
                 .get(&self.log.run)
                 .ok_or_else(|| LoopError::Record("the run is gone".to_owned()))?;
-            let request = HistoryRequest::for_run(run, &state);
-            let thread = request.thread;
-            (request, thread)
-        };
-        let snapshot = self
-            .log
-            .store
-            .reader()
-            .history_snapshot(request)
-            .await
-            .map_err(|error| {
-                LoopError::Record(format!("the compaction history cannot be read: {error}"))
-            })?;
-        let (chat, cutoff, group, bot) =
-            (snapshot.chat, snapshot.cutoff, snapshot.group, snapshot.bot);
-        let prior = snapshot
-            .compactions
-            .iter()
-            .find(|view| view.bot == bot && view.thread == thread && view.up_to_seq < cutoff)
-            .cloned();
-        let after = prior.as_ref().map_or(Seq::ZERO, |view| view.up_to_seq);
-        let visible: Vec<(Seq, neha::time::Timestamp)> = snapshot
-            .messages
-            .iter()
-            .filter(|message| {
-                message.chat == chat
-                    && message.seq > after
-                    && message.seq <= cutoff
-                    && (!group || message.thread_id == thread)
+            let cutoff = run.started.unwrap_or(run.seq);
+            let thread = state
+                .message(run.message, run.chat)
+                .and_then(|message| message.thread_id);
+            let prior = (if state.groups.contains_key(&run.chat) {
+                thread.and_then(|thread| state.thread_compaction(run.chat, thread, run.bot))
+            } else {
+                state.compaction(run.chat)
             })
-            .filter(|message| crate::state::speaks_to_the_model(message))
-            .map(|message| (message.seq, message.at))
-            .collect();
-        let bot_replied = prior.as_ref().is_none_or(|view| {
-            snapshot_bot_replied_since(&snapshot, chat, thread, view.seq, cutoff)
-        });
+            .filter(|view| view.bot == run.bot && view.up_to_seq < cutoff)
+            .cloned();
+            let after = prior.as_ref().map_or(Seq::ZERO, |view| view.up_to_seq);
+            let visible: Vec<(Seq, neha::time::Timestamp)> = state
+                .messages
+                .iter()
+                .filter(|message| {
+                    message.chat == run.chat
+                        && message.seq > after
+                        && message.seq <= cutoff
+                        && (!state.groups.contains_key(&run.chat) || message.thread_id == thread)
+                })
+                .filter(|message| crate::state::speaks_to_the_model(message))
+                .map(|message| (message.seq, message.at))
+                .collect();
+            let bot_replied = prior
+                .as_ref()
+                .is_none_or(|view| bot_replied_since(&state, run.chat, thread, view.seq, cutoff));
+            (prior, visible, bot_replied, thread)
+        };
         if !bot_replied {
             return Ok(None);
         }
@@ -1846,6 +1839,51 @@ impl Recorder for RunRecorder<'_> {
             messages: projection,
         }))
     }
+}
+
+/// Returns the projected deliveries whose current anchor Message still puts
+/// them in the parent Run's Thread, as Hot holds them.
+///
+/// The projection captures a Run's Thread when it is queued, but a Run queued
+/// before its anchor Message existed resolves that Thread only once the
+/// Message is recorded. Delivery therefore follows the anchor Message's
+/// current Thread, exactly like `State::unconsumed_deliveries`.
+pub(crate) fn deliveries_in_thread(
+    state: &State,
+    parent: Id,
+    candidates: Vec<RunView>,
+) -> Vec<RunView> {
+    let Some(parent) = state.runs.get(&parent) else {
+        return Vec::new();
+    };
+    if parent.subagent.is_some() {
+        return Vec::new();
+    }
+    let thread = state
+        .message(parent.message, parent.chat)
+        .and_then(|message| message.thread_id);
+    let mut deliveries: Vec<RunView> = candidates
+        .into_iter()
+        .filter_map(|candidate| state.runs.get(&candidate.id))
+        .filter(|child| {
+            child.bot == parent.bot
+                && child.chat == parent.chat
+                && child.acting == parent.acting
+                && state
+                    .message(child.message, child.chat)
+                    .and_then(|message| message.thread_id)
+                    == thread
+                && child.subagent.is_some()
+                && matches!(
+                    child.status,
+                    RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled
+                )
+                && !child.delivered
+        })
+        .cloned()
+        .collect();
+    deliveries.sort_by_key(|child| child.seq);
+    deliveries
 }
 
 impl RunRecorder<'_> {

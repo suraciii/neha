@@ -3339,32 +3339,27 @@ async fn read_projection_snapshot(
                 bot,
                 chat,
                 acting,
-                thread,
+                cancelled,
             } = deliveries;
             let mut sql = format!(
                 "SELECT {PG_RUN_COLUMNS} FROM proj_runs \
                  WHERE space_id = $1 AND bot_id = $2"
             );
-            let mut parameter = 3;
             if chat.is_some() {
-                sql.push_str(&format!(" AND chat_id = ${parameter}"));
-                parameter += 1;
+                sql.push_str(" AND chat_id = $3");
             }
             if acting.is_some() {
+                let parameter = if chat.is_some() { 4 } else { 3 };
                 sql.push_str(&format!(" AND acting_id = ${parameter}"));
-                parameter += 1;
-            }
-            match thread {
-                Some(None) => sql.push_str(" AND thread_id IS NULL"),
-                Some(Some(_)) => {
-                    sql.push_str(&format!(" AND thread_id = ${parameter}"));
-                }
-                None => {}
             }
             sql.push_str(
                 " AND subagent IS NOT NULL AND delivered = 0 \
-                 AND status IN ('succeeded', 'failed', 'cancelled') ORDER BY seq ASC",
+                 AND status IN ('succeeded', 'failed', 'cancelled')",
             );
+            if !cancelled {
+                sql.push_str(" AND status <> 'cancelled'");
+            }
+            sql.push_str(" ORDER BY seq ASC");
             let mut statement = space_raw_query_as::<RunRow>(space_id, &sql)
                 .bind(*space_id.as_uuid())
                 .bind(bot.to_string());
@@ -3373,9 +3368,6 @@ async fn read_projection_snapshot(
             }
             if let Some(acting) = acting {
                 statement = statement.bind(acting.to_string());
-            }
-            if let Some(Some(thread)) = thread {
-                statement = statement.bind(thread.to_string());
             }
             ReadResponse::PendingDeliveries(
                 statement
@@ -3434,8 +3426,7 @@ async fn read_projection_snapshot(
                 space_id,
                 "SELECT question_id FROM proj_questions \
                  WHERE space_id = $1 AND chat_id = $2 \
-                   AND decision_json IS NULL AND expired = 0 AND closed = 0 \
-                 ORDER BY seq ASC",
+                   AND decision_json IS NULL AND expired = 0 AND closed = 0",
             )
             .bind(*space_id.as_uuid())
             .bind(chat.to_string())
@@ -3459,42 +3450,6 @@ async fn read_projection_snapshot(
             .fetch_one(&mut *transaction)
             .await?;
             ReadResponse::ActiveRunCount(super::read::total(active)?)
-        }
-        ReadRequest::ThreadHandoffCount { chat, thread } => {
-            let thread_predicate = if thread.is_some() {
-                "thread_id = $3"
-            } else {
-                "thread_id IS NULL"
-            };
-            let last_sql = format!(
-                "SELECT COALESCE(MAX(seq), 0) FROM proj_messages \
-                 WHERE space_id = $1 AND chat_id = $2 AND {thread_predicate} \
-                   AND position('\"kind\":\"user\"' in author) > 0"
-            );
-            let mut last = space_raw_query_scalar::<i64>(space_id, &last_sql)
-                .bind(*space_id.as_uuid())
-                .bind(chat.to_string());
-            if let Some(thread) = thread {
-                last = last.bind(thread.to_string());
-            }
-            let last_human = last.fetch_one(&mut *transaction).await?;
-            let count_sql = if thread.is_some() {
-                "SELECT COUNT(*) FROM proj_messages \
-                 WHERE space_id = $1 AND chat_id = $2 AND thread_id = $3 \
-                   AND seq > $4 AND handoff_json IS NOT NULL"
-            } else {
-                "SELECT COUNT(*) FROM proj_messages \
-                 WHERE space_id = $1 AND chat_id = $2 AND thread_id IS NULL \
-                   AND seq > $3 AND handoff_json IS NOT NULL"
-            };
-            let mut count = space_raw_query_scalar::<i64>(space_id, count_sql)
-                .bind(*space_id.as_uuid())
-                .bind(chat.to_string());
-            if let Some(thread) = thread {
-                count = count.bind(thread.to_string());
-            }
-            let automatic = count.bind(last_human).fetch_one(&mut *transaction).await?;
-            ReadResponse::ThreadHandoffCount(super::read::total(automatic)?)
         }
         ReadRequest::RunStatusCounts => {
             let mut counts = super::read::RunStatusCounts::default();
@@ -8007,7 +7962,7 @@ mod runtime_read_tests {
     use neha::id::Id;
     use serde_json::json;
 
-    use sqlx::PgPool;
+    use sqlx::{Acquire as _, PgPool, Row as _};
 
     use super::read_projection_snapshot;
     use crate::postgres::{space_raw_query, test_pool};
@@ -8114,34 +8069,6 @@ mod runtime_read_tests {
         .unwrap();
     }
 
-    async fn insert_message(
-        pool: &PgPool,
-        space: Id,
-        chat: Id,
-        thread: Option<Id>,
-        author: serde_json::Value,
-        handoff: bool,
-        seq: i64,
-    ) {
-        space_raw_query(
-            space,
-            "INSERT INTO proj_messages (\
-                 space_id, message_id, chat_id, thread_id, author, text, text_folded, at, seq, \
-                 runs_json, mentions_json, all_bots, compacted, handoff_json\
-             ) VALUES ($1, $2, $3, $4, $5, 'text', 'text', 0, $6, '[]', '[]', 0, 0, $7)",
-        )
-        .bind(*space.as_uuid())
-        .bind(Id::new().to_string())
-        .bind(chat.to_string())
-        .bind(thread.map(|thread| thread.to_string()))
-        .bind(author.to_string())
-        .bind(seq)
-        .bind(handoff.then(|| json!({"root": Id::new(), "hop": 1}).to_string()))
-        .execute(pool)
-        .await
-        .unwrap();
-    }
-
     #[tokio::test]
     async fn runtime_projection_reads_are_space_scoped() {
         let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
@@ -8188,7 +8115,7 @@ mod runtime_read_tests {
                 bot,
                 chat: None,
                 acting: None,
-                thread: None,
+                cancelled: true,
             }),
         )
         .await
@@ -8203,7 +8130,7 @@ mod runtime_read_tests {
                 bot,
                 chat: None,
                 acting: None,
-                thread: None,
+                cancelled: true,
             }),
         )
         .await
@@ -8309,67 +8236,35 @@ mod runtime_read_tests {
                 .unwrap(),
             [pending]
         );
-
-        insert_message(
-            &pool,
+        let mut connection = pool.acquire().await.unwrap();
+        let mut transaction = connection.begin().await.unwrap();
+        // Tiny fixtures do not yield natural index plans; the forced plan
+        // proves the pending-Question index is available and used.
+        sqlx::query("SET LOCAL enable_seqscan = off")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        let plan: Vec<String> = space_raw_query(
             space,
-            chat,
-            Some(thread),
-            json!({"kind": "user", "id": Id::new()}),
-            false,
-            1,
+            "EXPLAIN (FORMAT TEXT) SELECT question_id FROM proj_questions \
+             WHERE space_id = $1 AND chat_id = $2 AND decision_json IS NULL \
+               AND expired = 0 AND closed = 0",
         )
-        .await;
-        insert_message(
-            &pool,
-            space,
-            chat,
-            Some(thread),
-            json!({"kind": "bot", "id": Id::new()}),
-            true,
-            2,
-        )
-        .await;
-        insert_message(
-            &pool,
-            other_space,
-            chat,
-            Some(thread),
-            json!({"kind": "bot", "id": Id::new()}),
-            true,
-            3,
-        )
-        .await;
-        for (space, expected) in [(space, 1_u64), (other_space, 1_u64)] {
-            assert_eq!(
-                read_projection_snapshot(
-                    &pool,
-                    space,
-                    ReadRequest::ThreadHandoffCount {
-                        chat,
-                        thread: Some(thread),
-                    },
-                )
-                .await
-                .unwrap()
-                .thread_handoff_count()
-                .unwrap(),
-                expected
-            );
-        }
-        let missing = read_projection_snapshot(
-            &pool,
-            space,
-            ReadRequest::ThreadHandoffCount {
-                chat: Id::new(),
-                thread: None,
-            },
-        )
+        .bind(*space.as_uuid())
+        .bind(chat.to_string())
+        .fetch_all(&mut *transaction)
         .await
         .unwrap()
-        .thread_handoff_count()
-        .unwrap();
-        assert_eq!(missing, 0);
+        .iter()
+        .map(|row| row.get::<String, _>("QUERY PLAN"))
+        .collect();
+        assert!(
+            plan.join("\n").contains("proj_questions_pending"),
+            "{plan:?}"
+        );
+        transaction.rollback().await.unwrap();
+        drop(connection);
+
         pool.close().await;
     }
 }

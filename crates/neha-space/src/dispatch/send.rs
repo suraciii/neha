@@ -152,18 +152,6 @@ pub(crate) async fn message_send(
             .map_err(|_| ApiError::internal("state lock"))?;
         still_pending(&state, question_candidates)
     };
-    // The send holds the Group and Bot locks, so the projection's active-Run
-    // count is this Send's queue position and no other Run can join it.
-    let mut positions = BTreeMap::new();
-    for bot in &route.bots {
-        let active = context
-            .store
-            .reader()
-            .active_run_count(*bot)
-            .await
-            .map_err(store_error)?;
-        positions.insert(*bot, admission::queue_position_after(active)?);
-    }
     let recorded = plan_send(
         &SendInput {
             context,
@@ -177,8 +165,8 @@ pub(crate) async fn message_send(
         &route,
         cwd.as_deref(),
         question_candidates,
-        &positions,
-    )?;
+    )
+    .await?;
     let result = serde_json::to_value(MessageSendResult {
         message: recorded.message,
         sender: account.id,
@@ -538,12 +526,11 @@ struct SendPlan {
 
 /// Plans what the send records: the Runs it queues or steers, the Questions
 /// it answers or lets expire, and the Message itself, in record order.
-fn plan_send(
+async fn plan_send(
     input: &SendInput<'_>,
     route: &GroupRoute,
     cwd: Option<&str>,
     question_candidates: Vec<(QuestionView, RunView)>,
-    positions: &BTreeMap<Id, u32>,
 ) -> Result<SendPlan, ApiError> {
     let SendInput {
         context,
@@ -566,6 +553,7 @@ fn plan_send(
         .collect();
 
     let mut drafts = Vec::new();
+    let mut positions = BTreeMap::new();
     let mut question_answers = Vec::new();
     let mut queue_bots = Vec::new();
     let mut steered_runs: BTreeMap<Id, Id> = BTreeMap::new();
@@ -609,6 +597,20 @@ fn plan_send(
             continue;
         }
         queue_bots.push(*bot);
+        // Only a Bot that actually records a Run needs a queue position. The
+        // send holds its admit lock, so the projection's active-Run count is
+        // the place the new Run takes and cannot move before the write.
+        let active = context
+            .store
+            .reader()
+            .active_run_count(*bot)
+            .await
+            .map_err(store_error)?;
+        let position = u32::try_from(active)
+            .ok()
+            .and_then(|active| active.checked_add(1))
+            .ok_or_else(|| ApiError::internal("too many Runs are active"))?;
+        positions.insert(*bot, position);
     }
 
     let mut question_expiries = Vec::new();
@@ -906,10 +908,7 @@ pub(crate) async fn bot_handoff_message(
         outcome.queued = vec![to];
         return Ok(outcome);
     }
-    // The Group lock and both Bot gates are held. The Hot read decides which
-    // Run and Thread hand off; the projection then counts that Thread's
-    // handoffs and the target Bot's active Runs without walking either map.
-    let (root, mut path, hop, thread) = {
+    let (message, target_run, handoff, position) = {
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
         let run = state
             .runs
@@ -950,40 +949,50 @@ pub(crate) async fn bot_handoff_message(
             .message(run.message, run.chat)
             .cloned()
             .ok_or_else(|| ApiError::internal("the source Message is gone"))?;
-        let (root, path, hop) = source.handoff.map_or_else(
+        let (root, mut path, hop) = source.handoff.map_or_else(
             || (source.id, vec![token.bot], 0),
             |handoff| (handoff.root, handoff.path, handoff.hop),
         );
-        (root, path, hop, source.thread_id)
-    };
-    let automatic = store
-        .reader()
-        .thread_handoff_count(chat, thread)
-        .await
-        .map_err(store_error)?;
-    if automatic >= u64::from(max_thread_handoffs) {
-        return Err(ApiError::invalid_argument(
-            "a Thread has too many automatic handoffs until a User writes",
-        ));
-    }
-    let hop = hop
-        .checked_add(1)
-        .filter(|hop| *hop <= neha::record::MAX_HANDOFF_HOPS)
-        .ok_or_else(|| ApiError::invalid_argument("a request has at most thirty-two handoffs"))?;
-    path.push(to);
-    let active = store
-        .reader()
-        .active_run_count(to)
-        .await
-        .map_err(store_error)?;
-    let position = admission::queue_position_after(active)?;
-    let message = Id::new();
-    let target_run = Id::new();
-    let handoff = neha::record::Handoff {
-        root,
-        hop,
-        path,
-        command,
+        let thread = source.thread_id;
+        let last_human = state
+            .messages
+            .iter()
+            .filter(|message| message.chat == chat && message.thread_id == thread)
+            .filter(|message| matches!(message.author, Author::User(_)))
+            .map(|message| message.seq)
+            .max();
+        let automatic = state
+            .messages
+            .iter()
+            .filter(|message| message.chat == chat && message.thread_id == thread)
+            .filter(|message| message.seq > last_human.unwrap_or(neha::seq::Seq::ZERO))
+            .filter(|message| message.handoff.is_some())
+            .count();
+        if automatic >= usize::try_from(max_thread_handoffs).unwrap_or(usize::MAX) {
+            return Err(ApiError::invalid_argument(
+                "a Thread has too many automatic handoffs until a User writes",
+            ));
+        }
+        let hop = hop
+            .checked_add(1)
+            .filter(|hop| *hop <= neha::record::MAX_HANDOFF_HOPS)
+            .ok_or_else(|| {
+                ApiError::invalid_argument("a request has at most thirty-two handoffs")
+            })?;
+        path.push(to);
+        let position = u32::try_from(state.active_runs(to).len())
+            .ok()
+            .and_then(|active| active.checked_add(1))
+            .ok_or_else(|| ApiError::internal("too many Runs are active"))?;
+        let message = Id::new();
+        let target_run = Id::new();
+        let handoff = neha::record::Handoff {
+            root,
+            hop,
+            path,
+            command,
+        };
+        (message, target_run, handoff, position)
     };
     let mut message_draft = MessageDraft::handoff(
         token.bot,

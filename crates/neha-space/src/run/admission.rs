@@ -19,16 +19,7 @@ use crate::state::State;
 ///
 /// Every Running and Queued Run holds a place. Waiting Runs hold none.
 pub(crate) fn queue_position(state: &State, bot: Id) -> Result<u32, ApiError> {
-    let active = u64::try_from(state.active_runs(bot).len())
-        .map_err(|_| ApiError::internal("too many runs are active"))?;
-    queue_position_after(active)
-}
-
-/// The place a new Run takes when the caller read the active count from the
-/// projection. The Bot's admit lock keeps that count stable until the Run is
-/// recorded, so the send path never walks the Hot Run map.
-pub(crate) fn queue_position_after(active: u64) -> Result<u32, ApiError> {
-    u32::try_from(active)
+    u32::try_from(state.active_runs(bot).len())
         .ok()
         .and_then(|active| active.checked_add(1))
         .ok_or_else(|| ApiError::internal("too many runs are active"))

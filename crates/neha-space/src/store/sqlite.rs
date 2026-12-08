@@ -3354,7 +3354,7 @@ async fn read_projection(
                 bot,
                 chat,
                 acting,
-                thread,
+                cancelled,
             } = deliveries;
             let mut sql = format!(
                 "SELECT {RUN_COLUMNS} FROM proj_runs INDEXED BY proj_runs_pending_delivery \
@@ -3366,15 +3366,17 @@ async fn read_projection(
             if acting.is_some() {
                 sql.push_str(" AND acting_id = ?");
             }
-            match thread {
-                Some(None) => sql.push_str(" AND thread_id IS NULL"),
-                Some(Some(_)) => sql.push_str(" AND thread_id = ?"),
-                None => {}
-            }
-            sql.push_str(
+            // The partial index carries the terminal statuses; a pump that
+            // excludes stopped children keeps the predicate usable and filters
+            // the one status out afterwards.
+            sql.push_str(&format!(
                 " AND subagent IS NOT NULL AND delivered = 0 \
-                 AND status IN ('succeeded', 'failed', 'cancelled') ORDER BY seq ASC",
-            );
+                 AND status IN ({TERMINAL_RUN_STATUSES})"
+            ));
+            if !cancelled {
+                sql.push_str(" AND status <> 'cancelled'");
+            }
+            sql.push_str(" ORDER BY seq ASC");
             let mut statement =
                 sqlx::query_as::<sqlx::Sqlite, RunRow>(sqlx::AssertSqlSafe(sql.as_str()))
                     .bind(bot.to_string());
@@ -3383,9 +3385,6 @@ async fn read_projection(
             }
             if let Some(acting) = acting {
                 statement = statement.bind(acting.to_string());
-            }
-            if let Some(Some(thread)) = thread {
-                statement = statement.bind(thread.to_string());
             }
             ReadResponse::PendingDeliveries(
                 statement
@@ -3433,9 +3432,8 @@ async fn read_projection(
         }
         ReadRequest::PendingQuestionIds { chat } => {
             let rows: Vec<String> = sqlx::query_scalar(
-                "SELECT question_id FROM proj_questions \
-                 WHERE chat_id = ? AND decision_json IS NULL AND expired = 0 AND closed = 0 \
-                 ORDER BY seq ASC",
+                "SELECT question_id FROM proj_questions INDEXED BY proj_questions_pending \
+                 WHERE chat_id = ? AND decision_json IS NULL AND expired = 0 AND closed = 0",
             )
             .bind(chat.to_string())
             .fetch_all(&mut *transaction)
@@ -3456,36 +3454,6 @@ async fn read_projection(
             .fetch_one(&mut *transaction)
             .await?;
             ReadResponse::ActiveRunCount(super::read::total(active)?)
-        }
-        ReadRequest::ThreadHandoffCount { chat, thread } => {
-            let thread_predicate = if thread.is_some() {
-                "thread_id = ?"
-            } else {
-                "thread_id IS NULL"
-            };
-            let last_sql = format!(
-                "SELECT COALESCE(MAX(seq), 0) FROM proj_messages \
-                 WHERE chat_id = ? AND {thread_predicate} \
-                   AND instr(author, '\"kind\":\"user\"') > 0"
-            );
-            let mut last = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(last_sql.as_str()))
-                .bind(chat.to_string());
-            if let Some(thread) = thread {
-                last = last.bind(thread.to_string());
-            }
-            let last_human = last.fetch_one(&mut *transaction).await?;
-            let count_sql = format!(
-                "SELECT COUNT(*) FROM proj_messages \
-                 WHERE chat_id = ? AND {thread_predicate} AND seq > ? \
-                   AND handoff_json IS NOT NULL"
-            );
-            let mut count = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(count_sql.as_str()))
-                .bind(chat.to_string());
-            if let Some(thread) = thread {
-                count = count.bind(thread.to_string());
-            }
-            let automatic = count.bind(last_human).fetch_one(&mut *transaction).await?;
-            ReadResponse::ThreadHandoffCount(super::read::total(automatic)?)
         }
         ReadRequest::PushNotifications(request) => {
             let mut notifications = super::read::PushNotifications::default();
@@ -6525,32 +6493,6 @@ mod runtime_read_tests {
         .unwrap();
     }
 
-    async fn insert_message(
-        pool: &sqlx::SqlitePool,
-        message: Id,
-        chat: Id,
-        thread: Option<Id>,
-        author: serde_json::Value,
-        handoff: bool,
-        seq: i64,
-    ) {
-        sqlx::query(
-            "INSERT INTO proj_messages (\
-                 message_id, chat_id, thread_id, author, text, text_folded, at, seq, \
-                 runs_json, mentions_json, all_bots, compacted, handoff_json\
-             ) VALUES (?, ?, ?, ?, 'text', 'text', 0, ?, '[]', '[]', 0, 0, ?)",
-        )
-        .bind(message.to_string())
-        .bind(chat.to_string())
-        .bind(thread.map(|thread| thread.to_string()))
-        .bind(author.to_string())
-        .bind(seq)
-        .bind(handoff.then(|| json!({"root": message, "hop": 1}).to_string()))
-        .execute(pool)
-        .await
-        .unwrap();
-    }
-
     #[tokio::test]
     async fn pending_deliveries_keep_only_terminal_unread_runs_of_their_scope() {
         let pool = pool().await;
@@ -6648,7 +6590,28 @@ mod runtime_read_tests {
                 bot,
                 chat: Some(chat),
                 acting: Some(acting),
-                thread: Some(Some(thread)),
+                cancelled: true,
+            }),
+        )
+        .await
+        .unwrap()
+        .pending_deliveries()
+        .unwrap();
+        // The Thread a delivery belongs to is resolved from the anchor
+        // Message on Hot, so the projection read returns every Thread.
+        assert_eq!(
+            scoped.iter().map(|run| run.id).collect::<Vec<_>>(),
+            [succeeded, failed, cancelled, other_thread_run]
+        );
+        // The queue never wakes for a stopped Subagent, so its read excludes
+        // the cancelled child and cannot let it claim its scope.
+        let waking = read_projection(
+            &pool,
+            ReadRequest::PendingDeliveries(PendingDeliveryQuery {
+                bot,
+                chat: Some(chat),
+                acting: Some(acting),
+                cancelled: false,
             }),
         )
         .await
@@ -6656,8 +6619,8 @@ mod runtime_read_tests {
         .pending_deliveries()
         .unwrap();
         assert_eq!(
-            scoped.iter().map(|run| run.id).collect::<Vec<_>>(),
-            [succeeded, failed, cancelled]
+            waking.iter().map(|run| run.id).collect::<Vec<_>>(),
+            [succeeded, failed, other_thread_run]
         );
 
         let bot_wide = read_projection(
@@ -6666,7 +6629,7 @@ mod runtime_read_tests {
                 bot,
                 chat: None,
                 acting: None,
-                thread: None,
+                cancelled: true,
             }),
         )
         .await
@@ -6685,31 +6648,13 @@ mod runtime_read_tests {
             ]
         );
 
-        let chat_level_runs = read_projection(
-            &pool,
-            ReadRequest::PendingDeliveries(PendingDeliveryQuery {
-                bot,
-                chat: Some(other_chat),
-                acting: Some(acting),
-                thread: Some(None),
-            }),
-        )
-        .await
-        .unwrap()
-        .pending_deliveries()
-        .unwrap();
-        assert_eq!(
-            chat_level_runs.iter().map(|run| run.id).collect::<Vec<_>>(),
-            [chat_level]
-        );
-
         let empty = read_projection(
             &pool,
             ReadRequest::PendingDeliveries(PendingDeliveryQuery {
                 bot: Id::new(),
                 chat: None,
                 acting: None,
-                thread: None,
+                cancelled: true,
             }),
         )
         .await
@@ -6828,7 +6773,7 @@ mod runtime_read_tests {
     }
 
     #[tokio::test]
-    async fn pending_questions_and_thread_handoffs_ignore_terminal_and_foreign_rows() {
+    async fn pending_questions_ignore_terminal_and_foreign_rows() {
         let pool = pool().await;
         let (chat, other_chat) = (Id::new(), Id::new());
         let (pending, answered, expired, closed, foreign) =
@@ -6853,116 +6798,6 @@ mod runtime_read_tests {
                 .is_empty()
         );
 
-        let thread = Id::new();
-        let user = json!({"kind": "user", "id": Id::new()});
-        let bot_author = json!({"kind": "bot", "id": Id::new()});
-        insert_message(&pool, Id::new(), chat, Some(thread), user.clone(), false, 1).await;
-        insert_message(
-            &pool,
-            Id::new(),
-            chat,
-            Some(thread),
-            bot_author.clone(),
-            true,
-            2,
-        )
-        .await;
-        insert_message(
-            &pool,
-            Id::new(),
-            chat,
-            Some(thread),
-            bot_author.clone(),
-            true,
-            3,
-        )
-        .await;
-        insert_message(&pool, Id::new(), chat, Some(thread), user, false, 4).await;
-        insert_message(
-            &pool,
-            Id::new(),
-            chat,
-            Some(thread),
-            bot_author.clone(),
-            true,
-            5,
-        )
-        .await;
-        insert_message(&pool, Id::new(), chat, Some(thread), bot_author, false, 6).await;
-        // Another Thread's handoffs do not count against this one.
-        insert_message(
-            &pool,
-            Id::new(),
-            chat,
-            Some(Id::new()),
-            json!({"kind": "bot", "id": Id::new()}),
-            true,
-            7,
-        )
-        .await;
-        let automatic = read_projection(
-            &pool,
-            ReadRequest::ThreadHandoffCount {
-                chat,
-                thread: Some(thread),
-            },
-        )
-        .await
-        .unwrap()
-        .thread_handoff_count()
-        .unwrap();
-        assert_eq!(automatic, 1);
-
-        // Without a single User Message every handoff counts.
-        let fresh = Id::new();
-        insert_message(
-            &pool,
-            Id::new(),
-            chat,
-            Some(fresh),
-            json!({"kind": "bot", "id": Id::new()}),
-            true,
-            8,
-        )
-        .await;
-        insert_message(
-            &pool,
-            Id::new(),
-            chat,
-            Some(fresh),
-            json!({"kind": "bot", "id": Id::new()}),
-            true,
-            9,
-        )
-        .await;
-        assert_eq!(
-            read_projection(
-                &pool,
-                ReadRequest::ThreadHandoffCount {
-                    chat,
-                    thread: Some(fresh),
-                },
-            )
-            .await
-            .unwrap()
-            .thread_handoff_count()
-            .unwrap(),
-            2
-        );
-        assert_eq!(
-            read_projection(
-                &pool,
-                ReadRequest::ThreadHandoffCount {
-                    chat: Id::new(),
-                    thread: None,
-                },
-            )
-            .await
-            .unwrap()
-            .thread_handoff_count()
-            .unwrap(),
-            0
-        );
         pool.close().await;
     }
 
@@ -6972,14 +6807,22 @@ mod runtime_read_tests {
         let (chat, bot, acting) = (Id::new(), Id::new(), Id::new());
         let expected = Id::new();
         insert_run(&pool, expected, &RunSeed::child(chat, None, bot, acting, 1)).await;
+        let pending = Id::new();
+        insert_question(&pool, pending, chat, false, false, false, 200000).await;
         sqlx::query(
-            "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 100000)              INSERT INTO proj_runs (                 run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, quiet,                  status, seq, usage_seq, cwd_writable, usage_uncached_input, usage_cache_read,                  usage_cache_write, usage_output, usage_reasoning, steps_json, actions_json,                  plan_json, subagent, delivered             ) SELECT 'noise-' || x, 'noise-chat', 'noise-bot', 'noise-acting',                       'noise-command', 'noise-message', 'subagent', 0, 'succeeded', x + 10, 0,                       0, 0, 0, 0, 0, 0, '[]', '[]', '[]', 'noise-subagent', 1 FROM n",
+            "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 100000) \
+             INSERT INTO proj_questions (\
+                 question_id, message_id, run_id, chat_id, bot_id, acting_id, step, call, \
+                 input_json, decision_json, expired, closed, seq\
+             ) SELECT 'decided-' || x, 'noise-message', 'noise-run', ?, 'noise-bot', \
+                      'noise-acting', 0, 'call', '{}', '{\"kind\":\"skipped\"}', 0, 0, x FROM n",
         )
+        .bind(chat.to_string())
         .execute(&pool)
         .await
         .unwrap();
         sqlx::query(
-            "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 100000)              INSERT INTO proj_messages (                 message_id, chat_id, author, text, text_folded, at, seq, runs_json,                  mentions_json, all_bots, compacted, handoff_json             ) SELECT 'noise-' || x, 'noise-chat', '{\"kind\":\"bot\",\"id\":\"noise\"}',                       'noise', 'noise', 0, x + 10, '[]', '[]', 0, 0, '{}' FROM n",
+            "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 100000)              INSERT INTO proj_runs (                 run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, quiet,                  status, seq, usage_seq, cwd_writable, usage_uncached_input, usage_cache_read,                  usage_cache_write, usage_output, usage_reasoning, steps_json, actions_json,                  plan_json, subagent, delivered             ) SELECT 'noise-' || x, 'noise-chat', 'noise-bot', 'noise-acting',                       'noise-command', 'noise-message', 'subagent', 0, 'succeeded', x + 10, 0,                       0, 0, 0, 0, 0, 0, '[]', '[]', '[]', 'noise-subagent', 1 FROM n",
         )
         .execute(&pool)
         .await
@@ -6997,7 +6840,7 @@ mod runtime_read_tests {
                 bot,
                 chat: None,
                 acting: None,
-                thread: None,
+                cancelled: true,
             }),
         )
         .await
@@ -7016,20 +6859,6 @@ mod runtime_read_tests {
                 .unwrap(),
             0
         );
-        assert_eq!(
-            read_projection(
-                &pool,
-                ReadRequest::ThreadHandoffCount {
-                    chat: Id::new(),
-                    thread: None,
-                },
-            )
-            .await
-            .unwrap()
-            .thread_handoff_count()
-            .unwrap(),
-            0
-        );
         assert!(
             read_projection(&pool, ReadRequest::CompletionTasks { run: Id::new() },)
                 .await
@@ -7038,6 +6867,15 @@ mod runtime_read_tests {
                 .unwrap()
                 .active
                 .is_none()
+        );
+        assert_eq!(
+            read_projection(&pool, ReadRequest::PendingQuestionIds { chat })
+                .await
+                .unwrap()
+                .pending_question_ids()
+                .unwrap(),
+            [pending],
+            "a Chat's decided Questions do not outnumber its one pending"
         );
         pool.close().await;
     }
@@ -7095,5 +6933,13 @@ mod runtime_read_tests {
         )
         .await;
         assert!(completion.contains("proj_tasks_active_run"), "{completion}");
+        let questions = plan(
+            &mut connection,
+            "EXPLAIN QUERY PLAN SELECT question_id FROM proj_questions \
+             INDEXED BY proj_questions_pending \
+             WHERE chat_id = 'chat' AND decision_json IS NULL AND expired = 0 AND closed = 0",
+        )
+        .await;
+        assert!(questions.contains("proj_questions_pending"), "{questions}");
     }
 }
