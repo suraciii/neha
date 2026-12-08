@@ -863,8 +863,10 @@ impl SpaceServer {
                 signins: tokio::sync::Mutex::new(HashMap::new()),
                 signin_start: tokio::sync::Mutex::new(()),
                 oauth: match shared.as_ref() {
-                    Some(shared) => crate::oauth::OAuthClient::with_http(shared.oauth_http()),
-                    None => crate::oauth::OAuthClient::new(),
+                    Some(shared) => {
+                        crate::oauth::OAuthClient::with_http(shared.oauth_http(), policy.security)
+                    }
+                    None => crate::oauth::OAuthClient::with_policy(policy.security),
                 },
                 auth_mode,
                 browser_host,

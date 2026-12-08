@@ -30,6 +30,9 @@ use reqwest::header::{ACCEPT, HeaderMap, HeaderName, HeaderValue, WWW_AUTHENTICA
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
+use crate::config::SecurityPolicy;
+use crate::net::{EgressResolver, destination_is_allowed};
+
 use super::{PROTOCOL_VERSION, header_class};
 
 /// How long one metadata request may wait for its answer.
@@ -157,6 +160,10 @@ impl std::fmt::Debug for SignInPlan {
 pub struct OAuthClient {
     /// The one connection pool every request of a sign-in shares.
     http: std::sync::Arc<reqwest::Client>,
+    /// Whether an endpoint may name a private or loopback address. A
+    /// multi-Space deployment reaches public addresses only, and a loopback
+    /// service belongs to one tenant.
+    allow_private_endpoints: bool,
     /// The public clients registered for one issuer and redirect URI.
     registrations: Mutex<RegistrationCache>,
     /// The short-lived browser bindings for pending sign-ins.
@@ -226,14 +233,29 @@ impl OAuthClient {
     /// and one sign-in step thirty.
     #[must_use]
     pub fn new() -> Self {
-        Self::with_http(std::sync::Arc::new(build_http_client()))
+        Self::with_policy(SecurityPolicy::default())
+    }
+
+    /// Builds a client under one deployment's egress policy.
+    ///
+    /// With `allow_private_endpoints` false, the pool resolves public
+    /// addresses only and every endpoint is checked for an IP literal before
+    /// it is called. A Local or single-Space Standalone deployment keeps the
+    /// loopback reach a local MCP server needs.
+    #[must_use]
+    pub(crate) fn with_policy(security: SecurityPolicy) -> Self {
+        Self::with_http(std::sync::Arc::new(build_http_client(security)), security)
     }
 
     /// Builds OAuth state around an existing connection pool.
     #[must_use]
-    pub(crate) fn with_http(http: std::sync::Arc<reqwest::Client>) -> Self {
+    pub(crate) fn with_http(
+        http: std::sync::Arc<reqwest::Client>,
+        security: SecurityPolicy,
+    ) -> Self {
         Self {
             http,
+            allow_private_endpoints: security.allow_private_endpoints,
             registrations: Mutex::new(RegistrationCache::new()),
             nonces: crate::auth_state::local(),
         }
@@ -320,7 +342,7 @@ impl OAuthClient {
         redirect_base: &str,
         headers: &BTreeMap<String, String>,
     ) -> Result<SignInPlan, OAuthError> {
-        let target = Target::parse(mcp_url)?;
+        let target = Target::parse(mcp_url, self.allow_private_endpoints)?;
         validate_redirect_base(redirect_base)?;
 
         match tokio::time::timeout(
@@ -393,13 +415,21 @@ impl OAuthClient {
             })?;
         let issuer = reqwest::Url::parse(issuer_text)
             .map_err(|_| protocol_error("the authorization server address is not valid"))?;
-        require_identifier(&issuer, "the authorization server address")?;
+        require_identifier(
+            &issuer,
+            "the authorization server address",
+            self.allow_private_endpoints,
+        )?;
 
         let metadata = self
             .authorization_server_metadata(&issuer, issuer_text)
             .await?;
-        let authorization_endpoint = endpoint(&metadata, "authorization_endpoint")?;
-        let token_endpoint = endpoint(&metadata, "token_endpoint")?;
+        let authorization_endpoint = endpoint(
+            &metadata,
+            "authorization_endpoint",
+            self.allow_private_endpoints,
+        )?;
+        let token_endpoint = endpoint(&metadata, "token_endpoint", self.allow_private_endpoints)?;
         if !advertises_s256(&metadata) {
             return Err(protocol_error(
                 "the authorization server does not advertise PKCE S256",
@@ -410,7 +440,7 @@ impl OAuthClient {
         // layers, which enforce it; a document that names another type for the
         // field is not read.
         let iss_required = authorization_response_iss_parameter_supported(&metadata)?;
-        let registration_endpoint = registration_endpoint(&metadata)?;
+        let registration_endpoint = registration_endpoint(&metadata, self.allow_private_endpoints)?;
         // Bind the redirect to the issuer before any client registration: the
         // redirect URI is issuer-specific, so a registration for another
         // issuer's callback can never receive this flow's authorization
@@ -473,7 +503,11 @@ impl OAuthClient {
         if code.is_empty() {
             return Err(protocol_error("no authorization code was given"));
         }
-        require_secure_url(&plan.token_endpoint, "the token endpoint")?;
+        require_secure_url(
+            &plan.token_endpoint,
+            "the token endpoint",
+            self.allow_private_endpoints,
+        )?;
 
         let form = [
             ("grant_type", "authorization_code"),
@@ -569,7 +603,11 @@ impl OAuthClient {
         };
         let address = reqwest::Url::parse(&address)
             .map_err(|_| protocol_error("the protected resource metadata address is not valid"))?;
-        require_secure_url(&address, "the protected resource metadata address")?;
+        require_secure_url(
+            &address,
+            "the protected resource metadata address",
+            self.allow_private_endpoints,
+        )?;
         Ok(Challenge {
             resource_metadata: Some(address),
             scope,
@@ -578,7 +616,7 @@ impl OAuthClient {
 
     /// Fetches one JSON metadata document without following a redirect.
     async fn metadata(&self, url: &reqwest::Url, what: &str) -> Result<Value, OAuthError> {
-        require_secure_url(url, what)?;
+        require_secure_url(url, what, self.allow_private_endpoints)?;
         let answer = tokio::time::timeout(METADATA_TIMEOUT, async {
             let response = self
                 .http
@@ -611,7 +649,11 @@ impl OAuthClient {
         endpoint: &reqwest::Url,
         redirect_uri: &str,
     ) -> Result<String, OAuthError> {
-        require_secure_url(endpoint, "the client registration endpoint")?;
+        require_secure_url(
+            endpoint,
+            "the client registration endpoint",
+            self.allow_private_endpoints,
+        )?;
         let request = json!({
             "redirect_uris": [redirect_uri],
             "token_endpoint_auth_method": "none",
@@ -734,14 +776,24 @@ impl Default for OAuthClient {
     }
 }
 
-/// Builds the OAuth pool without changing its address or timeout policy.
-pub(crate) fn build_http_client() -> reqwest::Client {
-    reqwest::Client::builder()
+/// Builds the OAuth pool under one deployment's egress policy.
+pub(crate) fn build_http_client(security: SecurityPolicy) -> reqwest::Client {
+    let mut builder = reqwest::Client::builder()
         // A redirect could leave the address rule behind; a server answers
         // where it was asked.
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(METADATA_TIMEOUT)
-        .timeout(STEP_TIMEOUT)
+        .timeout(STEP_TIMEOUT);
+    if !security.allow_private_endpoints {
+        // A proxy would resolve the destination outside the policy, and a
+        // public name must not resolve to a private address.
+        builder = builder
+            .no_proxy()
+            .dns_resolver(std::sync::Arc::new(EgressResolver {
+                allow_loopback: false,
+            }));
+    }
+    builder
         .build()
         .expect("the OAuth HTTP client could not be built")
 }
@@ -794,11 +846,11 @@ struct Target {
 
 impl Target {
     /// Parses the MCP server URL, refusing one outside the transport rule.
-    fn parse(mcp_url: &str) -> Result<Self, OAuthError> {
+    fn parse(mcp_url: &str, allow_private_endpoints: bool) -> Result<Self, OAuthError> {
         let text = mcp_url.trim();
         let url = reqwest::Url::parse(text)
             .map_err(|_| protocol_error("the MCP server URL is not valid"))?;
-        require_secure_url(&url, "the MCP server URL")?;
+        require_secure_url(&url, "the MCP server URL", allow_private_endpoints)?;
         let resource = canonical_identifier(text, &url);
 
         Ok(Self { url, resource })
@@ -876,8 +928,17 @@ fn secure(url: &reqwest::Url) -> bool {
 }
 
 /// Whether one fetched address meets the transport rule.
-fn require_secure_url(url: &reqwest::Url, what: &str) -> Result<(), OAuthError> {
-    if secure(url) {
+fn require_secure_url(
+    url: &reqwest::Url,
+    what: &str,
+    allow_private_endpoints: bool,
+) -> Result<(), OAuthError> {
+    // reqwest connects an IP literal without calling the DNS resolver, so the
+    // literal itself must pass the deployment's address policy.
+    if secure(url)
+        && (allow_private_endpoints
+            || destination_is_allowed(url.host_str().unwrap_or_default(), false))
+    {
         return Ok(());
     }
 
@@ -888,8 +949,12 @@ fn require_secure_url(url: &reqwest::Url, what: &str) -> Result<(), OAuthError> 
 
 /// Whether one identifier meets the transport rule and carries no query or
 /// fragment.
-fn require_identifier(url: &reqwest::Url, what: &str) -> Result<(), OAuthError> {
-    require_secure_url(url, what)?;
+fn require_identifier(
+    url: &reqwest::Url,
+    what: &str,
+    allow_private_endpoints: bool,
+) -> Result<(), OAuthError> {
+    require_secure_url(url, what, allow_private_endpoints)?;
     if url.query().is_some() || url.fragment().is_some() {
         return Err(protocol_error(format!(
             "{what} must carry no query or fragment"
@@ -913,7 +978,11 @@ fn is_loopback(url: &reqwest::Url) -> bool {
 }
 
 /// One required endpoint of the authorization server metadata.
-fn endpoint(metadata: &Value, field: &str) -> Result<reqwest::Url, OAuthError> {
+fn endpoint(
+    metadata: &Value,
+    field: &str,
+    allow_private_endpoints: bool,
+) -> Result<reqwest::Url, OAuthError> {
     let text = metadata.get(field).and_then(Value::as_str).ok_or_else(|| {
         protocol_error(format!(
             "the authorization server metadata names no `{field}`"
@@ -924,14 +993,17 @@ fn endpoint(metadata: &Value, field: &str) -> Result<reqwest::Url, OAuthError> {
             "the authorization server metadata's `{field}` is not valid"
         ))
     })?;
-    require_secure_url(&url, &format!("the `{field}`"))?;
+    require_secure_url(&url, &format!("the `{field}`"), allow_private_endpoints)?;
 
     Ok(url)
 }
 
 /// The optional client registration endpoint of the authorization server
 /// metadata.
-fn registration_endpoint(metadata: &Value) -> Result<Option<reqwest::Url>, OAuthError> {
+fn registration_endpoint(
+    metadata: &Value,
+    allow_private_endpoints: bool,
+) -> Result<Option<reqwest::Url>, OAuthError> {
     let Some(value) = metadata.get("registration_endpoint") else {
         return Ok(None);
     };
@@ -941,7 +1013,7 @@ fn registration_endpoint(metadata: &Value) -> Result<Option<reqwest::Url>, OAuth
     let url = reqwest::Url::parse(text).map_err(|_| {
         protocol_error("the authorization server metadata's `registration_endpoint` is not valid")
     })?;
-    require_secure_url(&url, "the `registration_endpoint`")?;
+    require_secure_url(&url, "the `registration_endpoint`", allow_private_endpoints)?;
 
     Ok(Some(url))
 }

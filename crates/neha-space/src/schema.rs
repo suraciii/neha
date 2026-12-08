@@ -41,6 +41,14 @@ pub const V37_TABLES: [&str; 14] = [
 #[doc(hidden)]
 pub const V38_TABLES: [&str; 2] = ["run_reasoning", "run_metadata"];
 
+/// The projection table added by the additive schema 38 expansion.
+///
+/// A File is keyed by `(chat_id, file_id)` here so a preload can restore the
+/// exact FileView one Conversation holds. The legacy `proj_files` keeps its
+/// single row per File ID for the download path.
+#[doc(hidden)]
+pub const V38_PROJECTION_TABLES: [&str; 1] = ["proj_file_scopes"];
+
 /// Returns the PostgreSQL schema version this process presents during a
 /// mixed-version rollout. Production builds always present [`SCHEMA_VERSION`].
 /// The test-only override lets the chaos suite exercise an N-1 reader without
@@ -511,10 +519,26 @@ pub(crate) const VERSION_THIRTY_SEVEN_STATEMENTS: &[&str] = &[
          tokenize = 'trigram case_sensitive 1')",
 ];
 
+/// The projection table schema 38 adds for exact per-Conversation File reads.
+///
+/// A File is keyed by `(chat_id, file_id)`, so the same File ID in two
+/// Conversations keeps two rows and a missing row means the File is absent
+/// from that Conversation rather than hidden by a single-row projection.
+const VERSION_THIRTY_EIGHT_FILE_SCOPE_STATEMENTS: [&str; 2] = [
+    "CREATE TABLE IF NOT EXISTS proj_file_scopes (\
+         chat_id TEXT NOT NULL, file_id TEXT NOT NULL, name TEXT NOT NULL, \
+         name_folded TEXT NOT NULL, media_type TEXT NOT NULL, sha256 TEXT NOT NULL, \
+         size BIGINT NOT NULL, author TEXT NOT NULL, acting_id TEXT, at BIGINT NOT NULL, \
+         seq BIGINT NOT NULL, PRIMARY KEY (chat_id, file_id))",
+    "CREATE INDEX IF NOT EXISTS proj_file_scopes_file ON proj_file_scopes(file_id)",
+];
+
 /// Version 38 stores reasoning text and the Model metadata captured for a Run.
 ///
 /// Both tables keep SQLite's standard rowid for offline logical migration.
 /// They survive projection rebuilds and are not removed when a Run finishes.
+/// The expansion also adds the `proj_file_scopes` projection so a preload can
+/// read one Conversation's Files exactly.
 pub(crate) const VERSION_THIRTY_EIGHT_STATEMENTS: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS run_reasoning (\
          run TEXT NOT NULL, step INTEGER NOT NULL, text TEXT, preview TEXT NOT NULL, \
@@ -523,6 +547,8 @@ pub(crate) const VERSION_THIRTY_EIGHT_STATEMENTS: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS run_metadata (\
          run TEXT NOT NULL, model_name TEXT NOT NULL, thinking_level TEXT, \
          PRIMARY KEY (run))",
+    VERSION_THIRTY_EIGHT_FILE_SCOPE_STATEMENTS[0],
+    VERSION_THIRTY_EIGHT_FILE_SCOPE_STATEMENTS[1],
 ];
 
 /// Supports the global recent-Run read without sorting the projection.
@@ -753,6 +779,7 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
     }
     ensure_v37_search_index(connection).await?;
     ensure_v37_search_normalization(connection).await?;
+    ensure_v38_file_scopes(connection).await?;
     ensure_v38_task_index(connection).await?;
     ensure_v38_standing_history_column(connection).await?;
     // A restored or partially-created database may predate the projection
@@ -852,6 +879,42 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
             .execute(&mut *connection)
             .await?;
     }
+    Ok(())
+}
+
+/// Creates the schema 38 File-scope projection on an already expanded database.
+///
+/// A database created before this table existed keeps a projection marker that
+/// cannot certify the missing rows. Creating the table also drops a marker that
+/// already signed the new manifest, so the next open replays from seq0 instead
+/// of trusting a marker over an incomplete projection. A version 2 marker is
+/// left alone: it is already untrusted and forcing a rebuild would only stop a
+/// still-running older writer for no benefit.
+async fn ensure_v38_file_scopes(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
+    let present: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master \
+         WHERE type = 'table' AND name = 'proj_file_scopes'",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if present != 0 {
+        return Ok(());
+    }
+    for statement in VERSION_THIRTY_EIGHT_FILE_SCOPE_STATEMENTS {
+        sqlx::query(sqlx::AssertSqlSafe(statement))
+            .execute(&mut *connection)
+            .await?;
+    }
+    // A brand-new or legacy-restored database has no marker to drop; an
+    // expanded schema 38 database whose marker already claims the new manifest
+    // must rebuild.
+    sqlx::query(
+        "DELETE FROM meta WHERE key IN \
+         ('projection_seq', 'hot_state_manifest_version', 'max_authority_kind_version') \
+         AND EXISTS (SELECT 1 FROM meta WHERE key = 'hot_state_manifest_version' AND value = '3')",
+    )
+    .execute(&mut *connection)
+    .await?;
     Ok(())
 }
 

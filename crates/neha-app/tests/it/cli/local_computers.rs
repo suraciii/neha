@@ -1094,8 +1094,9 @@ async fn a_bot_moves_to_another_local_computer() {
     drop(server);
     let (server, new_url, _) = serve_on(&home, port);
     assert_eq!(
-        new_url, url,
-        "the Space restarts on the address its Computers saved"
+        super::space_port(&new_url),
+        super::space_port(&url),
+        "the Space restarts on the port its Computers saved"
     );
     std::fs::remove_file(&credential).unwrap();
     run(
