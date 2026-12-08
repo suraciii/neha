@@ -694,15 +694,19 @@ describe("the phone sheets", () => {
   it("keeps the phone Back and Close circles above the generic icon rule", () => {
     // Both controls are IconButtons on a phone; the generic `.icon-btn`
     // rule follows the same specificity, so the circle must be declared
-    // after it or the composed control computes 40px with square corners.
-    const css = readAllSheets()
-      .find((sheet) => sheet.path === "shared/styles/primitives.css")
-      ?.root.toString();
-    if (!css) throw new Error("no primitives sheet");
-    const icon = css.indexOf(".icon-btn {", css.indexOf("@media (max-width: 900px)"));
-    const circle = css.indexOf(".page__back,\n    .dialog__close {", icon);
-    expect(icon).toBeGreaterThanOrEqual(0);
-    expect(circle).toBeGreaterThan(icon);
+    // after it in source order, or the composed control computes 40px with
+    // square corners. Compare the real AST rules under the phone query.
+    const icon = findRules(".icon-btn", { path: "shared/styles/primitives.css", media: PHONE })[0];
+    const close = findRules(".dialog__close", {
+      path: "shared/styles/primitives.css",
+      media: PHONE,
+    })[0];
+    if (!icon || !close) throw new Error("no phone icon or close rule");
+    const circle = close.nodes?.find(
+      (node) => node.type === "decl" && node.prop === "border-radius" && node.value === "50%",
+    );
+    if (!circle) throw new Error("the phone close is not the circle");
+    expect(close.source?.start?.line ?? 0).toBeGreaterThan(icon.source?.start?.line ?? 0);
   });
 
   it("draws the page Back and the dialog Close as one floating phone circle", () => {
