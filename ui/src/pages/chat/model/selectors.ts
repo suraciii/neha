@@ -124,9 +124,15 @@ export function ownGroupRun(
   group: Group,
   messages: Message[],
   accountId: Accessor<string | undefined>,
+  isSubagentRun: (run: string | null | undefined) => boolean = () => false,
 ): string | null {
   const waiting = (state.groupApprovals[group.id] ?? []).find(
-    (card) => !isAudienceApproval(card) && card.acting === accountId() && isWaitingApproval(card),
+    (card) =>
+      !isAudienceApproval(card) &&
+      card.acting === accountId() &&
+      isWaitingApproval(card) &&
+      card.subagent_title == null &&
+      !isSubagentRun(card.run),
   );
   if (waiting && !isAudienceApproval(waiting)) return waiting.run;
   const active = new Set(group.active_runs.map((summary) => summary.run));

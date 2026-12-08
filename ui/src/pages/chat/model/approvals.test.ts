@@ -187,5 +187,19 @@ describe("approvals", () => {
       decided: true,
       subagent_title: "Research",
     });
+    // Complete Acting User cards also keep the Thread placement a Group read
+    // supplies so answered Subagent cards stay in their Thread after completion.
+    const shownOwn: Approval = { ...shell, chat: "g1", decided: true };
+    const listedOwn: Approval = {
+      ...shell,
+      chat: "g1",
+      thread: "t1",
+      subagent_title: "Research",
+    };
+    expect(mergeGroupApprovals([listedOwn], [shownOwn])[0]).toMatchObject({
+      decided: true,
+      thread: "t1",
+      subagent_title: "Research",
+    });
   });
 });

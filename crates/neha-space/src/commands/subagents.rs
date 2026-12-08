@@ -41,12 +41,9 @@ pub(super) async fn list(
             grouped.entry(run.subagent).or_default().push(run);
         }
     }
-    for runs in grouped.values_mut() {
-        runs.sort_by_key(|run| run.seq);
-    }
     let mut items = Vec::new();
     for (subagent, runs) in grouped.iter().rev() {
-        let latest = runs.last().expect("a grouped Subagent has a Run");
+        let latest = select_subagent_run(runs).expect("a grouped Subagent has a Run");
         items.push(json!({
             "subagent": subagent,
             "title": latest.title,
@@ -136,7 +133,7 @@ pub(super) async fn stop(
         })
         .await
         .map_err(store_error)?;
-    let latest = if let Some(active) = batch.runs.first() {
+    let latest = if let Some(active) = select_subagent_run(&batch.runs) {
         active.clone()
     } else {
         latest_subagent(context, account, subagent).await?
@@ -229,24 +226,27 @@ pub(super) async fn stop(
     })
 }
 
+fn select_subagent_run(runs: &[SubagentRun]) -> Option<&SubagentRun> {
+    crate::state::select_subagent_run(runs, |run| run.status, |run| run.seq)
+}
+
 async fn latest_subagent(
     context: &CommandContext<'_>,
     account: &Account,
     subagent: Id,
 ) -> Result<SubagentRun, ApiError> {
+    // Query full Subagent rows (not `active_only`) so active turns keep their
+    // projected `steps` and `plan` counts while selecting by urgency priority.
     let batch = context
         .store
         .subagent_runs(SubagentQuery {
             subagent: Some(subagent),
-            limit: Some(1),
             ..SubagentQuery::default()
         })
         .await
         .map_err(store_error)?;
-    let run = batch
-        .runs
-        .into_iter()
-        .next()
+    let run = select_subagent_run(&batch.runs)
+        .cloned()
         .ok_or_else(|| ApiError::not_found("no such Subagent"))?;
     let state = context
         .state

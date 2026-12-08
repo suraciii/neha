@@ -160,6 +160,25 @@ describe("ChatHeader Subagent panel", () => {
     expect(t("approval.subagent", { title: "Research" })).toBe("来自 Subagent Research");
   });
 
+  it("shows Stop immediately when the background projection grants it", async () => {
+    const view = header({
+      background: [
+        { subagent: "s1", title: "Research", status: "running", run: "sub1", can_stop: true },
+        { subagent: "s2", title: "Review", status: "running", run: "sub2", can_stop: false },
+      ],
+    });
+    flush(() => fireEvent.click(element<HTMLButtonElement>(view.container, ".chat__background")));
+    expect(view.container.querySelector("[data-subagent='s1'] .chat__agent-stop")).not.toBeNull();
+    expect(view.container.querySelector("[data-subagent='s2'] .chat__agent-stop")).toBeNull();
+    expect(view.command).not.toHaveBeenCalledWith("subagent_show", expect.anything());
+    fireEvent.click(
+      element<HTMLButtonElement>(view.container, "[data-subagent='s1'] .chat__agent-stop"),
+    );
+    await waitFor(() =>
+      expect(view.command).toHaveBeenCalledWith("subagent_stop", { subagent: "s1" }),
+    );
+  });
+
   it("opens read-only acting details and stops one Subagent independently", async () => {
     const view = header();
     expect(view.container.querySelector(".chat__stop")).toBeNull();

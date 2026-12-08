@@ -746,7 +746,7 @@ async fn open_chat_outcome(
             .ok_or_else(|| ApiError::not_found("no such Bot"))?;
         state.chat_with(bot, account.id).map(|chat| {
             let mut chat = chat.clone();
-            chat.background = Some(state.background_for_chat(chat.id));
+            chat.background = Some(state.background_for_chat(chat.id, Some(account.id)));
             chat
         })
     };
@@ -933,7 +933,7 @@ pub(super) fn chat_list(
                     bot_name: bot.name.clone(),
                     bot_picture: bot.picture,
                     bot_usable: state.can_use_bot(chat.bot, account.id).is_some(),
-                    background: Some(state.background_for_chat(chat.id)),
+                    background: Some(state.background_for_chat(chat.id, Some(account.id))),
                 }
             })
             .collect();
@@ -952,13 +952,13 @@ pub(super) fn conversation_list(
             chat.owner == account.id && state.can_use_bot(chat.bot, account.id).is_some()
         }) {
             let mut chat = chat.clone();
-            chat.background = Some(state.background_for_chat(chat.id));
+            chat.background = Some(state.background_for_chat(chat.id, Some(account.id)));
             conversations.push(ConversationView::Chat(chat));
         }
         for id in &state.group_order {
             if let Some(group) = state.reads_group(*id, account.id) {
                 let mut group = group.clone();
-                group.background = Some(state.background_for_chat(group.id));
+                group.background = Some(state.background_for_chat(group.id, Some(account.id)));
                 conversations.push(ConversationView::Group(group));
             }
         }
@@ -978,7 +978,7 @@ pub(super) fn group_list(
             .filter_map(|id| state.reads_group(*id, account.id))
             .map(|group| {
                 let mut group = group.clone();
-                group.background = Some(state.background_for_chat(group.id));
+                group.background = Some(state.background_for_chat(group.id, Some(account.id)));
                 group
             })
             .collect::<Vec<_>>();
@@ -998,7 +998,7 @@ pub(super) fn group_show(
             .ok_or_else(|| ApiError::not_found("no such Group"))
             .map(|group| {
                 let mut group = group.clone();
-                group.background = Some(state.background_for_chat(group.id));
+                group.background = Some(state.background_for_chat(group.id, Some(account.id)));
                 group
             })
             .and_then(|group| serde_json::to_value(group).map_err(json_error))
@@ -1402,7 +1402,8 @@ pub(super) async fn group_threads_list(
             .into_iter()
             .filter(|snapshot| state.thread(group, snapshot.thread.id).is_some())
             .map(|snapshot| {
-                let background = state.background_for_thread(group, snapshot.thread.id);
+                let background =
+                    state.background_for_thread(group, snapshot.thread.id, Some(account.id));
                 crate::state::ThreadSummary {
                     thread: snapshot.thread,
                     status: snapshot.status,

@@ -864,6 +864,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       // A started event carries no title: keep the one its queued event or the
       // snapshot gave it instead of falling back to a bare "Subagent".
       const kept = title ?? existing?.title ?? runTitles.get(run) ?? t("chat.subagent.label");
+      const viewer = account()?.id;
+      const canStop =
+        existing?.can_stop ?? (viewer !== undefined && event.acting === viewer ? true : undefined);
       // A newer queued turn waits behind the Run the line already names: it
       // neither downgrades the state nor takes the line over.
       const keeps =
@@ -874,13 +877,20 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         existing !== undefined &&
         existing.title === kept &&
         existing.status === status &&
-        existing.run === named
+        existing.run === named &&
+        existing.can_stop === canStop
       ) {
         return items;
       }
       return [
         ...items.filter((item) => item.subagent !== subagent),
-        { subagent, title: kept, status, run: named },
+        {
+          subagent,
+          title: kept,
+          status,
+          run: named,
+          ...(canStop !== undefined ? { can_stop: canStop } : {}),
+        },
       ];
     });
   }
@@ -1350,6 +1360,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // Applies one record answer about the followed Run. The caller always asks
   // about that Run, so a finished answer settles the Chat.
   function applyRunView(view: RunView, sent?: PlanRead) {
+    if (isBackgroundRun(view.id) || view.subagent) {
+      if (expectedRun === view.id) expectRun(null);
+      forgetPlan(view.id);
+      return;
+    }
     if (view.quiet) {
       quietRuns.add(view.id);
       if (expectedRun === view.id) expectRun(null);
@@ -1375,6 +1390,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     sent?: PlanRead,
     adopted: UsageAdoption = usageLedger.adopt(view.id, view.usage_seq, view.usage),
   ) {
+    if (isBackgroundRun(view.id) || view.subagent) return;
     const steps = view.steps ?? [];
     const usage = adopted.usage;
     const actions = (view.actions ?? []).map((action) => ({
@@ -2446,7 +2462,12 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       }
       // Every approval that waits is its own entry, wherever it runs.
       rememberAttention(setChatState, approval);
-      if (isGroupConversation(approval.chat)) showGroupApproval(approval);
+      if (isGroupConversation(approval.chat)) {
+        showGroupApproval(approval);
+        // Refresh the Group's approval list so the Space attaches the Thread
+        // anchor (`approval.thread`) to the Acting User's complete Card.
+        if (activeId() === approval.chat) queueRefresh();
+      }
       applyApprovalEvents();
       if (activeId() !== approval.chat) return;
       if (!isGroupConversation(approval.chat)) showApproval(setChatState, approval);
@@ -3725,7 +3746,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     // which Run is the newest: a Chat that waits follows the Run that waits,
     // even when a later Run already works.
     const named = isGroup(chat)
-      ? ownGroupRun(chatState, chat, messages, () => account()?.id)
+      ? ownGroupRun(chatState, chat, messages, () => account()?.id, isBackgroundRun)
       : chat.active_run;
     // A Chat the Space names no Run for keeps the state it was given: a failed
     // Chat stays failed. The Run the page reads there is history, and it only
@@ -3802,7 +3823,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     // The followed Run owns the Conversation. A Chat that follows none takes
     // the Run the Space names for it; a Group only reads the viewer's own Runs.
     const named = isGroup(chat)
-      ? ownGroupRun(chatState, chat, messages, () => account()?.id)
+      ? ownGroupRun(chatState, chat, messages, () => account()?.id, isBackgroundRun)
       : chat.active_run;
     const run =
       followed?.run ??

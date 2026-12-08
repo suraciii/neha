@@ -173,6 +173,10 @@ computer: string,
  */
 chat: string, 
 /**
+ * The Thread that holds the waiting Run, when its request came from one.
+ */
+thread?: string, 
+/**
  * The Subagent whose Run asks, when its Run is a Subagent.
  */
 subagent_title?: string, 
@@ -1492,7 +1496,11 @@ run: string,
 /**
  * When that Run started, when it has.
  */
-started_at?: string, };
+started_at?: string, 
+/**
+ * Whether the caller may stop this Subagent.
+ */
+can_stop?: boolean, };
 
 /**
  * One Task's projected state.

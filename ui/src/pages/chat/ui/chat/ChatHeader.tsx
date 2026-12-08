@@ -144,7 +144,12 @@ function SubagentRow(props: {
           <span class="chat__agent-title">{title()}</span>{" "}
           <span class="chat__agent-status">· {subagentStatus(props.item.status)}</span>
         </button>
-        <Show when={detail()?.can_stop === true && activeSubagent(props.item.status)}>
+        <Show
+          when={
+            (detail()?.can_stop ?? props.item.can_stop) === true &&
+            activeSubagent(props.item.status)
+          }
+        >
           <button
             class="chat__agent-stop"
             type="button"

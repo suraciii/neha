@@ -1764,6 +1764,7 @@ fn the_durable_wakeup_includes_a_waiting_requests_expiry() {
         bot,
         computer: Id::new(),
         chat,
+        thread: None,
         acting: user,
         action: Id::new(),
         index: 0,
