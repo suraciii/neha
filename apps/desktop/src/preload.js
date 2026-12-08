@@ -68,6 +68,11 @@ if (pageKind === "trusted" && window.location.protocol === "neha:") {
       ipcRenderer.on("desktop:local-computer-code", listener);
       return () => ipcRenderer.removeListener("desktop:local-computer-code", listener);
     },
+    onLocalComputerState: (callback) => {
+      const listener = (_event, payload) => callback(payload);
+      ipcRenderer.on("desktop:local-computer-state", listener);
+      return () => ipcRenderer.removeListener("desktop:local-computer-state", listener);
+    },
     hostedRoot: () => ipcRenderer.invoke("desktop:hosted-root"),
     openYourSpaces: () => ipcRenderer.invoke("desktop:open-your-spaces"),
     onSpaceAttention: (callback) => {

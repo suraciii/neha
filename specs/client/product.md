@@ -164,6 +164,10 @@ Only that main-process confirmation pairs this machine; a Space page MUST NOT
 pair it silently. The signed-in Space approves the one-use code the shell
 receives.
 
+The shell reports a Local Computer connected only after the pairing table, the
+saved Space's Local Computer flag, and the daemon all succeed. A failed
+transaction MUST roll the new pairing back and leave a retryable state.
+
 **This computer** MAY start the bundled Local Space's Local Computer only when
 the User selects the explicit Local Computer checkbox in the launcher. That
 daemon starts only after the local Space has a signed-in session. Chat remains

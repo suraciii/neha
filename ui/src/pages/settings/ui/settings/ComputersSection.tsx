@@ -183,28 +183,54 @@ export default function ComputersSection(
     },
   );
 
+  // The shell, not the server's `computer_add`, owns the terminal state: only
+  // after the pairing table, the saved Space, and the daemon all succeed does
+  // the shell report Connected. A failed transaction stays retryable.
+  createEffect(
+    () => localPairing()?.onLocalComputerState,
+    (subscribe) => {
+      if (!subscribe) return;
+      return subscribe((state) => {
+        if (state.phase === "connected") {
+          setConnected(true);
+          setConnectFailed(false);
+          setConnecting(false);
+          props.onNote("settings.computers.connect.done");
+        } else {
+          setConnected(false);
+          setConnectFailed(true);
+          setConnecting(false);
+        }
+      });
+    },
+  );
+
   async function connectThisComputer() {
     const bridge = localPairing();
     if (!bridge?.pairLocalComputer || connecting() || connected()) return;
     props.onNote(null);
     setConnectFailed(false);
+    setConnected(false);
     setConnecting(true);
     try {
       const result = await bridge.pairLocalComputer();
-      if (result.cancelled) return;
-      if (!result.ok || typeof result.code !== "string" || result.code === "") {
-        setConnectFailed(true);
+      if (result.cancelled) {
+        setConnecting(false);
         return;
       }
-      if (await props.onAdd(result.code)) {
-        setConnected(true);
-        props.onNote("settings.computers.connect.done");
-      } else {
+      if (!result.ok || typeof result.code !== "string" || result.code === "") {
         setConnectFailed(true);
+        setConnecting(false);
+        return;
+      }
+      // Approving the code is not Connected: the shell still has to write the
+      // pairing, mark the Space, and start the daemon, then report success.
+      if (!(await props.onAdd(result.code)) && !connected()) {
+        setConnectFailed(true);
+        setConnecting(false);
       }
     } catch {
       setConnectFailed(true);
-    } finally {
       setConnecting(false);
     }
   }

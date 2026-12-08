@@ -6,20 +6,42 @@ const path = require("node:path");
 const { test } = require("node:test");
 const vm = require("node:vm");
 
+const childProcess = require("node:child_process");
+const { createHash } = require("node:crypto");
 const { fakeComputerChild, flush, loadMain } = require("./support/main-harness");
-const { readPairings, upsertPairing } = require("../src/local-computer");
+const { readPairings } = require("../src/local-computer");
+
+const FAKE_CLI = path.join(__dirname, "support", "fake-neha.js");
+const IDS = {
+  "p-acme": "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
+  "p-studio": "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a6c",
+  "p-local": "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a7d",
+};
+const computerId = (name) => IDS[name] ?? "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a8e";
 
 const ACME = "https://acme.example.com";
 const STUDIO = "https://studio.example.com";
 
 function pair(home, key, name, workspace) {
-  upsertPairing(path.join(home, "computer", "computer.json"), {
+  const file = path.join(home, "computer", "computer.json");
+  let spaces = [];
+  try {
+    spaces = readPairings(file).spaces;
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+  const record = {
     space_key: key,
     space_url: key,
-    computer: name,
+    computer: computerId(name),
     token: `token-${name}`,
     workspace,
-  });
+  };
+  const index = spaces.findIndex((space) => space.space_key === key);
+  if (index >= 0) spaces[index] = record;
+  else spaces.push(record);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ version: 2, spaces }, null, 2), { mode: 0o600 });
 }
 
 function seedSpace(main, key) {
@@ -49,20 +71,50 @@ function seedSpace(main, key) {
   return { entry, webContents, sent, closes: () => closes };
 }
 
-function fakeSpawn() {
+function fakeSpawn({ failFirstRun = false } = {}) {
   const calls = [];
+  const pairingCalls = [];
   const children = [];
+  let runs = 0;
   return {
     calls,
+    pairingCalls,
     children,
     spawn(binary, args, options) {
-      const child = fakeComputerChild({ pid: 4000 + children.length });
+      if (args[0] === "computer" && (args[1] === "pairings" || args[1] === "unpair")) {
+        pairingCalls.push({ binary, args: [...args], options });
+        return childProcess.spawn(binary, args, options);
+      }
+      const fail = failFirstRun && runs === 0;
+      runs += 1;
+      const child = fakeComputerChild({ pid: 4000 + children.length, spawn: !fail });
+      if (fail) setImmediate(() => child.emit("error", new Error("spawn ENOENT")));
       const call = { binary, args: [...args], options, child };
       calls.push(call);
       children.push(child);
       return child;
     },
   };
+}
+
+function installVerifiedDriver(home) {
+  const directory = path.join(home, "computer", "agent-desktop", "1.4.0");
+  fs.mkdirSync(directory, { recursive: true });
+  const files = ["agent-desktop", "agent-desktop-linux-clipboard-owner"];
+  const sums = [];
+  for (const name of files) {
+    const file = path.join(directory, name);
+    fs.writeFileSync(file, name);
+    fs.chmodSync(file, 0o700);
+    sums.push(`${createHash("sha256").update(name).digest("hex")}  ${name}`);
+  }
+  fs.writeFileSync(path.join(directory, "SHA256SUMS"), `${sums.join("\n")}\n`);
+}
+
+function loadControllerMain(t, options = {}) {
+  const main = loadMain(t, options);
+  vm.runInContext(`binaryPath = () => ${JSON.stringify(FAKE_CLI)};`, main.context);
+  return main;
 }
 
 function closeAll(t, spawned) {
@@ -89,12 +141,19 @@ async function publish(child, event, fields = {}) {
   await flush();
 }
 
-async function until(check, message, attempts = 200) {
-  for (let attempt = 0; attempt < attempts; attempt += 1) {
-    if (check()) return;
+async function until(check, message, timeoutMs = 4000) {
+  const deadline = Date.now() + timeoutMs;
+  let last = null;
+  while (Date.now() < deadline) {
+    try {
+      if (check()) return;
+    } catch (error) {
+      last = error;
+    }
     await flush();
+    await new Promise((resolve) => setTimeout(resolve, 5));
   }
-  assert.fail(message);
+  assert.fail(`${message}${last === null ? "" : `: ${last.message}`}`);
 }
 
 function controllerState(main, key, property) {
@@ -116,7 +175,7 @@ function registerIpc(main) {
 test("two Spaces run independent daemons and Stop touches only its own", async (t) => {
   const spawned = fakeSpawn();
   closeAll(t, spawned);
-  const main = loadMain(t, { childProcess: { spawn: spawned.spawn } });
+  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
   seedSpace(main, ACME);
   seedSpace(main, STUDIO);
   pair(main.home, ACME, "p-acme", path.join(main.home, "workspaces", "acme"));
@@ -164,7 +223,7 @@ test("two Spaces run independent daemons and Stop touches only its own", async (
 test("the native consent dialog gates pairing and no renderer URL is accepted", async (t) => {
   const spawned = fakeSpawn();
   const fetches = [];
-  const main = loadMain(t, {
+  const main = loadControllerMain(t, {
     childProcess: { spawn: spawned.spawn },
     dialogResponse: 0,
     fetch: async (url, options) => {
@@ -205,7 +264,7 @@ test("the sender chooses the Space, and the code is approved for that one only",
   closeAll(t, spawned);
   const fetches = [];
   const driverCalls = [];
-  const main = loadMain(t, {
+  const main = loadControllerMain(t, {
     childProcess: { spawn: spawned.spawn },
     dialogResponse: 1,
     fetch: async (url, options) => {
@@ -221,7 +280,7 @@ test("the sender chooses the Space, and the code is approved for that one only",
       }
       return new Response(JSON.stringify({
         state: "approved",
-        computer: url.includes("acme") ? "p-acme" : "p-studio",
+        computer: url.includes("acme") ? computerId("p-acme") : computerId("p-studio"),
       }), { status: 200 });
     },
   });
@@ -262,7 +321,7 @@ test("the sender chooses the Space, and the code is approved for that one only",
   const saved = readPairings(computerFile);
   assert.deepEqual(
     saved.spaces.map((entry) => [entry.space_key, entry.computer]).sort(),
-    [[ACME, "p-acme"], [STUDIO, "p-studio"]],
+    [[ACME, computerId("p-acme")], [STUDIO, computerId("p-studio")]],
   );
   for (const entry of saved.spaces) {
     assert.equal(entry.token.length, 43);
@@ -295,7 +354,7 @@ test("the sender chooses the Space, and the code is approved for that one only",
 test("removing a Space stops its daemon and forgets only its pairing", async (t) => {
   const spawned = fakeSpawn();
   closeAll(t, spawned);
-  const main = loadMain(t, { childProcess: { spawn: spawned.spawn } });
+  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
   const acme = seedSpace(main, ACME);
   seedSpace(main, STUDIO);
   pair(main.home, ACME, "p-acme", path.join(main.home, "workspaces", "acme"));
@@ -321,7 +380,7 @@ test("removing a Space stops its daemon and forgets only its pairing", async (t)
 test("the menu, tray summary, and updater read every controller", async (t) => {
   const spawned = fakeSpawn();
   closeAll(t, spawned);
-  const main = loadMain(t, { childProcess: { spawn: spawned.spawn } });
+  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
   seedSpace(main, ACME);
   seedSpace(main, STUDIO);
   pair(main.home, ACME, "p-acme", path.join(main.home, "workspaces", "acme"));
@@ -354,7 +413,7 @@ test("the menu, tray summary, and updater read every controller", async (t) => {
 test("a Local Space pairing follows the new port without pairing again", async (t) => {
   const spawned = fakeSpawn();
   closeAll(t, spawned);
-  const main = loadMain(t, { childProcess: { spawn: spawned.spawn } });
+  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
   const origin = "http://neha-0123456789abcdef.localhost:7444";
   const workspace = path.join(main.home, "workspace");
   pair(main.home, "http://neha-0123456789abcdef.localhost", "p-local", workspace);
@@ -372,7 +431,7 @@ test("a Local Space pairing follows the new port without pairing again", async (
   );
   const saved = readPairings(file).spaces[0];
   assert.equal(saved.space_url, origin);
-  assert.equal(saved.computer, "p-local");
+  assert.equal(saved.computer, computerId("p-local"));
   assert.equal(saved.token, before.token);
   assert.deepEqual(spawned.calls[0].args, [
     "computer", "run", "--space", "http://neha-0123456789abcdef.localhost", "--workspace", workspace,
@@ -383,7 +442,7 @@ test("a Local Space pairing follows the new port without pairing again", async (
 test("an old loopback pairing starts this Local Space without pairing twice", async (t) => {
   const spawned = fakeSpawn();
   closeAll(t, spawned);
-  const main = loadMain(t, { childProcess: { spawn: spawned.spawn } });
+  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
   const origin = "http://neha-0123456789abcdef.localhost:7444";
   pair(main.home, "http://127.0.0.1:7337", "p-local", path.join(main.home, "workspace"));
   vm.runInContext(
@@ -398,7 +457,7 @@ test("an old loopback pairing starts this Local Space without pairing twice", as
   const saved = readPairings(path.join(main.home, "computer", "computer.json")).spaces[0];
   assert.equal(saved.space_key, "http://neha-0123456789abcdef.localhost");
   assert.equal(saved.space_url, origin);
-  assert.equal(saved.computer, "p-local");
+  assert.equal(saved.computer, computerId("p-local"));
   assert.equal(spawned.calls.length, 1);
   assert.equal(spawned.calls[0].args[1], "run");
 });
@@ -408,7 +467,7 @@ test("a pairing for another Space is not treated as this Local Space's", async (
   closeAll(t, spawned);
   const spawn = spawned.spawn;
   let call = 0;
-  const main = loadMain(t, {
+  const main = loadControllerMain(t, {
     childProcess: {
       spawn: (binary, args, options) => {
         const child = spawn(binary, args, options);
@@ -435,11 +494,10 @@ test("a pairing for another Space is not treated as this Local Space's", async (
     `startLocalComputer(computerController("local"), ${JSON.stringify(origin)}, { value: "cookie" }, __signal)`,
     main.context,
   );
-  assert.equal(spawned.calls.length, 2);
+  assert.equal(spawned.calls.length, 1, "the other Space's record is not this Local Space's");
   assert.equal(spawned.calls[0].args[1], "pair");
   assert.equal(spawned.calls[0].args[4], origin);
-  assert.equal(spawned.calls[1].args[1], "run");
-  assert.equal(spawned.calls[1].args[3], "http://neha-0123456789abcdef.localhost");
+  assert.equal(controllerState(main, "local", "daemon"), undefined);
   assert.equal(
     vm.runInContext("__ticketUrl", main.context),
     "http://127.0.0.1:7337",
@@ -450,7 +508,7 @@ test("a pairing for another Space is not treated as this Local Space's", async (
 test("the native menu sends its one-use code to the active Space page", async (t) => {
   const spawned = fakeSpawn();
   closeAll(t, spawned);
-  const main = loadMain(t, {
+  const main = loadControllerMain(t, {
     childProcess: { spawn: spawned.spawn },
     dialogResponse: 1,
     fetch: async (url) => {
@@ -464,7 +522,7 @@ test("the native menu sends its one-use code to the active Space page", async (t
       }
       return new Response(JSON.stringify({
         state: "approved",
-        computer: "p-acme",
+        computer: computerId("p-acme"),
       }), { status: 200 });
     },
   });
@@ -480,4 +538,146 @@ test("the native menu sends its one-use code to the active Space page", async (t
   assert.equal(payload.code, "WXYZ6789");
   assert.equal(main.dialogs.length, 1);
   assert.match(main.dialogs[0].detail, /acme\.example\.com/);
+});
+
+test("a driver-install restart starts a new daemon after the old one closes", async (t) => {
+  const spawned = fakeSpawn();
+  closeAll(t, spawned);
+  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
+  seedSpace(main, ACME);
+  pair(main.home, ACME, "p-acme", path.join(main.home, "workspaces", "acme"));
+  run(main, ACME);
+  await publish(spawned.children[0], "computer.connected");
+
+  vm.runInContext(`restartControllerDaemon(computerController(${JSON.stringify(ACME)}))`, main.context);
+  assert.equal(controllerState(main, ACME, "restartRequested"), true);
+  spawned.children[0].emit("close", 0, null);
+  await until(() => spawned.calls.length === 2, "the daemon restarts after the old one closes");
+  assert.equal(controllerState(main, ACME, "daemon"), spawned.children[1]);
+
+  vm.runInContext(`stopLocalComputerFromMenu(${JSON.stringify(ACME)})`, main.context);
+  spawned.children[1].emit("close", 0, null);
+  await flush();
+  const stoppedCalls = spawned.calls.length;
+  vm.runInContext(`restartControllerDaemon(computerController(${JSON.stringify(ACME)}))`, main.context);
+  await flush();
+  assert.equal(spawned.calls.length, stoppedCalls, "an explicit Stop blocks a driver restart");
+});
+
+test("a dialog answered after Remove cannot spawn or write a pairing", async (t) => {
+  const spawned = fakeSpawn();
+  closeAll(t, spawned);
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const main = loadControllerMain(t, {
+    childProcess: { spawn: spawned.spawn },
+    dialogResponse: async () => {
+      await gate;
+      return 1;
+    },
+  });
+  const acme = seedSpace(main, ACME);
+  vm.runInContext(
+    `
+      installDriver = () => {};
+      showSpace = async () => {};
+      showLauncher = async () => {};
+    `,
+    main.context,
+  );
+  registerIpc(main);
+
+  const connecting = main.ipc.get("desktop:local-computer-connect")({
+    sender: acme.webContents,
+  });
+  await until(() => main.dialogs.length === 1, "the consent dialog opened");
+  const removing = vm.runInContext(`removeSpace(${JSON.stringify(ACME)})`, main.context);
+  const removed = await removing;
+  assert.equal(removed.ok, true);
+  assert.equal(controllerState(main, ACME, undefined), undefined);
+  release();
+  const result = await connecting;
+  assert.equal(result.cancelled, true);
+  assert.equal(fs.existsSync(path.join(main.home, "computer", "computer.json")), false);
+  assert.equal(spawned.calls.length, 0);
+});
+
+test("a failed daemon start rolls the pairing and saved flag back", async (t) => {
+  const spawned = fakeSpawn({ failFirstRun: true });
+  closeAll(t, spawned);
+  const main = loadControllerMain(t, {
+    childProcess: { spawn: spawned.spawn },
+    dialogResponse: 1,
+    fetch: async (url) => {
+      if (url.endsWith("/api/computers/pair")) {
+        return new Response(JSON.stringify({
+          device: Buffer.alloc(16, 3).toString("base64url"),
+          code: "ABCD2345",
+          expires_in: 60,
+          interval: 1,
+        }), { status: 200 });
+      }
+      return new Response(JSON.stringify({
+        state: "approved",
+        computer: computerId("p-acme"),
+      }), { status: 200 });
+    },
+  });
+  const acme = seedSpace(main, ACME);
+  vm.runInContext("installDriver = () => {};", main.context);
+  registerIpc(main);
+
+  const result = await main.ipc.get("desktop:local-computer-connect")({ sender: acme.webContents });
+  assert.equal(result.ok, true);
+  await until(
+    () => acme.sent.some(([event, payload]) =>
+      event === "desktop:local-computer-state" && payload.phase === "failed"),
+    "the shell reports the failed transaction",
+  );
+  assert.deepEqual(
+    readPairings(path.join(main.home, "computer", "computer.json")).spaces,
+    [],
+  );
+  assert.equal(controllerState(main, ACME, "daemon"), undefined);
+  assert.equal(vm.runInContext("model.remotes[0].localComputer === true", main.context), false);
+});
+
+test("Remove reports a table that cannot be read instead of claiming success", async (t) => {
+  const spawned = fakeSpawn();
+  closeAll(t, spawned);
+  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
+  seedSpace(main, ACME);
+  pair(main.home, ACME, "p-acme", path.join(main.home, "workspaces", "acme"));
+  run(main, ACME);
+  vm.runInContext("showSpace = async () => {}; showLauncher = async () => {};", main.context);
+  const file = path.join(main.home, "computer", "computer.json");
+  fs.writeFileSync(file, "{ not json");
+
+  const removing = vm.runInContext(`removeSpace(${JSON.stringify(ACME)})`, main.context);
+  await flush();
+  spawned.children[0].emit("close", 0, null);
+  const result = await removing;
+  assert.equal(result.ok, false);
+  assert.match(result.message, /could not be cleaned up/);
+  assert.equal(fs.readFileSync(file, "utf8"), "{ not json");
+  assert.equal(vm.runInContext("model.remotes.some((entry) => entry.url.startsWith('https://acme'))", main.context), true);
+});
+
+test("a completed driver install restarts the running daemon", { skip: process.platform !== "linux" }, async (t) => {
+  const spawned = fakeSpawn();
+  closeAll(t, spawned);
+  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
+  seedSpace(main, ACME);
+  pair(main.home, ACME, "p-acme", path.join(main.home, "workspaces", "acme"));
+  installVerifiedDriver(main.home);
+  run(main, ACME);
+  vm.runInContext(`computerController(${JSON.stringify(ACME)}).driverState = "unavailable";`, main.context);
+  vm.runInContext(`installDriver(computerController(${JSON.stringify(ACME)}))`, main.context);
+  await until(
+    () => controllerState(main, ACME, "restartRequested") === true,
+    "the driver install requests a restart",
+  );
+  spawned.children[0].emit("close", 0, null);
+  await until(() => spawned.calls.length === 2, "the installed driver restarts the daemon");
+  assert.equal(controllerState(main, ACME, "driverState"), "installed");
 });

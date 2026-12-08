@@ -52,6 +52,7 @@ test("a Space page can open its root but never receives the Space list", async (
   assert.deepEqual(await exposed.nehaDesktop.pairLocalComputer(), { ok: true });
   assert.deepEqual(calls[2], ["desktop:local-computer-connect"]);
   assert.equal(typeof exposed.nehaDesktop.onLocalComputerCode, "function");
+  assert.equal(typeof exposed.nehaDesktop.onLocalComputerState, "function");
   const codes = [];
   const stop = exposed.nehaDesktop.onLocalComputerCode((payload) => codes.push(payload));
   listeners.get("desktop:local-computer-code")({}, { code: "ABCD2345" });

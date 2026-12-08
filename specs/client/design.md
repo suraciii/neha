@@ -135,7 +135,7 @@ A multi-Space Deployment root loads in a separate remote view. The root view is 
 
 Only a trusted page reads or changes the saved Space list. A Space page loads
 over its own origin with the same sandbox and no Node integration. It gets
-exactly these eight methods and never the list:
+exactly these nine methods and never the list:
 
 | Method | What the Space page gets |
 | --- | --- |
@@ -144,6 +144,7 @@ exactly these eight methods and never the list:
 | `localComputerId(candidateId?)` | Resolves the Computer id only when a saved pairing names this same Space and, when given, the candidate |
 | `pairLocalComputer()` | Asks the main process to pair this machine with the Space this page shows, after a native confirmation. Resolves with the one-use code, never the pairing token or polling secret; `cancelled` means the User declined |
 | `onLocalComputerCode(callback)` | Calls back with the one-use code of a pairing started from the native menu, and returns a function that ends the subscription |
+| `onLocalComputerState(callback)` | Calls back with the shell's terminal pairing state; `connected` follows a successful pairing-table write, saved-Space update, and daemon start, and `failed` is retryable |
 | `onSpaceAttention(callback)` | Calls back with the number of Bots waiting in the other Spaces, and returns a function that ends the subscription |
 | `hostedRoot()` | Resolves the normalized deployment-root origin for this Space, or `null` when no same-deployment root can be derived |
 | `openYourSpaces()` | In a multi-Space Deployment, opens that root in the root view and resolves `{ok:true}` or `{ok:false,message?}`; in SingleOrigin, resolves `{ok:false}` |
@@ -172,15 +173,25 @@ memory, and sends them only in the pairing request body to
 The renderer receives only the one-use code, which the signed-in Space approves
 through the command surface. The main process polls
 `<space>/api/computers/pair/<device>` until the Space approves the machine or
-the code expires.
+the code expires. The Space page learns the shell's terminal state from
+`onLocalComputerState`; Connected follows a successful table write, saved-Space
+update, and daemon start, and Failed is retryable.
 
-Pairings live in `<userData>/computer/computer.json`, version 2. Every write is
-atomic: a same-directory `0600` temporary file, flushed, and renamed into place.
+Pairings live in `<userData>/computer/computer.json`, version 2. The CLI is the
+only writer: `neha computer pairings --json` validates and prints the table
+without tokens, while `pairings apply` and `unpair` re-read and write under
+`<config>/computer.json.lock` with a same-directory `0600` temporary file,
+flush, and rename. The shell never writes the table itself.
+
+A missing token, a non-origin URL, a mismatched key, an overlapping or
+symlinked Workspace, or a record with invalid types refuses the whole table
+rather than one row.
 
 A Local Space's key is `http://neha-<hash>.localhost` with the changing port
 removed; every other Space keeps its whole origin. Before starting a Local
-Space's daemon, the shell atomically refreshes that record's `space_url` to the
-origin the new start serves.
+Space's daemon, the shell asks the CLI to refresh that record's `space_url` to
+the origin the new start serves; a missing record is a failed start, never a
+silent skip.
 
 The Local Space keeps `<userData>/workspace`. A Hosted Space gets
 `<userData>/workspaces/<slug>`, a sibling root, never a directory below the

@@ -8,7 +8,7 @@ use clap::Parser as _;
 
 use super::{
     Cli, Top, bot::computer_kind_label, bot::parse_bot_computer, computer::ComputerCommand,
-    computer::ControlCommand, pairing_hint, parse_thinking,
+    computer::ControlCommand, computer::PairingsCommand, pairing_hint, parse_thinking,
 };
 
 use super::{
@@ -635,7 +635,43 @@ fn the_pairing_code_and_space_flags_parse() {
             .unwrap()
             .command,
         Top::Computer {
-            command: ComputerCommand::Pairings
+            command: ComputerCommand::Pairings {
+                json: false,
+                command: None,
+            }
+        }
+    ));
+    assert!(matches!(
+        Cli::try_parse_from(["neha", "computer", "pairings", "--json"])
+            .unwrap()
+            .command,
+        Top::Computer {
+            command: ComputerCommand::Pairings {
+                json: true,
+                command: None,
+            }
+        }
+    ));
+    assert!(matches!(
+        Cli::try_parse_from([
+            "neha",
+            "computer",
+            "pairings",
+            "apply",
+            "--operation",
+            "refresh",
+            "--space",
+            "https://neha.example.com",
+            "--space-url",
+            "https://neha.example.com",
+        ])
+        .unwrap()
+        .command,
+        Top::Computer {
+            command: ComputerCommand::Pairings {
+                json: false,
+                command: Some(PairingsCommand::Apply { .. }),
+            }
         }
     ));
 }

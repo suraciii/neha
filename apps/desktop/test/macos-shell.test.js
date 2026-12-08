@@ -141,8 +141,8 @@ test("the Local Computer menu names the active Space and every other running one
       canStop: true,
     },
     computerStops: [
-      { key: "https://acme.example.com", label: "Stop for Acme", click: () => stopped.push("acme") },
-      { key: "https://studio.example.com", label: "Stop for Studio", click: () => stopped.push("studio") },
+      { key: "https://acme.example.com", label: "Acme", click: () => stopped.push("acme") },
+      { key: "https://studio.example.com", label: "Studio", click: () => stopped.push("studio") },
     ],
     canStopAllComputers: true,
     onStopLocalComputer: () => stopped.push("active"),

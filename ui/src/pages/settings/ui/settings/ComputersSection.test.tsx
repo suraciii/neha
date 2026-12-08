@@ -127,7 +127,9 @@ function deferred<T>() {
 }
 
 function desktopBridge(overrides: Record<string, unknown> = {}) {
+  const states: Array<(state: { phase: "connected" | "failed"; message?: string }) => void> = [];
   return {
+    states,
     openSpaces: () => {},
     getSpaceLabel: async () => "Acme",
     hostedRoot: async () => null,
@@ -135,6 +137,10 @@ function desktopBridge(overrides: Record<string, unknown> = {}) {
     onSpaceAttention: () => () => {},
     pairLocalComputer: async () => ({ ok: true, code: "ABCD2345" }),
     onLocalComputerCode: () => () => {},
+    onLocalComputerState: (callback: (state: { phase: "connected" | "failed" }) => void) => {
+      states.push(callback);
+      return () => {};
+    },
     ...overrides,
   };
 }
@@ -606,20 +612,48 @@ describe("ComputersSection confirmations", () => {
     await waitFor(() => expect(view.getByRole("status").textContent).toBe("Command copied"));
   });
 
-  it("connects this computer from the desktop shell and approves its code", async () => {
+  it("reports Connected only after the shell finishes the transaction", async () => {
     const onAdd = vi.fn(async () => true);
     const onNote = vi.fn();
+    const bridge = desktopBridge();
     Object.defineProperty(window, "nehaDesktop", {
       configurable: true,
-      value: desktopBridge(),
+      value: bridge,
     });
     const view = renderSection({ onAdd, onNote });
 
     press(view.getByRole("button", { name: /Connect this computer/ }));
     await waitFor(() => expect(onAdd).toHaveBeenCalledWith("ABCD2345"));
+    expect(view.getByRole("button", { name: /Connecting/ })).toBeTruthy();
+    expect(view.queryByRole("button", { name: /Connected/ })).toBeNull();
+
+    const notifyConnected = bridge.states[0];
+    if (!notifyConnected) throw new Error("the section did not subscribe to shell state");
+    notifyConnected({ phase: "connected" });
     await waitFor(() => expect(onNote).toHaveBeenCalledWith("settings.computers.connect.done"));
     expect(view.getByRole<HTMLButtonElement>("button", { name: /Connected/ }).disabled).toBe(true);
     expect(view.getByRole("status").textContent).toBe("This computer is connected");
+  });
+
+  it("keeps a failed shell transaction retryable after the server approval", async () => {
+    const onAdd = vi.fn(async () => true);
+    const bridge = desktopBridge();
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: bridge,
+    });
+    const view = renderSection({ onAdd });
+
+    press(view.getByRole("button", { name: /Connect this computer/ }));
+    await waitFor(() => expect(onAdd).toHaveBeenCalledWith("ABCD2345"));
+    const notifyFailed = bridge.states[0];
+    if (!notifyFailed) throw new Error("the section did not subscribe to shell state");
+    notifyFailed({ phase: "failed" });
+    await waitFor(() => expect(view.queryByRole("alert")).not.toBeNull());
+    expect(view.queryByRole("button", { name: /Connected/ })).toBeNull();
+    expect(
+      view.getByRole<HTMLButtonElement>("button", { name: /Connect this computer/ }).disabled,
+    ).toBe(false);
   });
 
   it("keeps the command fallback when no desktop shell is present", () => {

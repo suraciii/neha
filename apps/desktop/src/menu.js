@@ -57,7 +57,14 @@ function buildMenuTemplate({
     computerItems.push({ label: `Stop for ${active.label}`, enabled: true, click: onStopLocalComputer });
   }
   if (otherStops.length > 0) {
-    computerItems.push({ type: "separator" }, ...otherStops);
+    computerItems.push(
+      { type: "separator" },
+      ...otherStops.map((stop) => ({
+        label: `Stop for ${stop.label}`,
+        enabled: stop.enabled !== false,
+        click: stop.click,
+      })),
+    );
   }
   if (canStopAllComputers) {
     computerItems.push({

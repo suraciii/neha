@@ -8,19 +8,22 @@ const childProcess = require("node:child_process");
 const vm = require("node:vm");
 
 const {
+  applyPairing,
   localComputerId,
-  migrateLocalPairing,
+  migratePairing,
+  migrationCandidate,
   pathsOverlap,
   pollRemotePairing,
   randomSecret,
   readPairings,
-  refreshPairingSpaceUrl,
+  refreshPairing,
   removePairing,
   startRemotePairing,
   stopComputerDaemon,
-  upsertPairing,
   workspaceSlug,
 } = require("../src/local-computer");
+
+const FAKE_CLI = path.join(__dirname, "support", "fake-neha.js");
 
 function fixture(t, body) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "neha-local-computer-"));
@@ -33,17 +36,17 @@ function fixture(t, body) {
 test("returns only the paired Computer id for the matching Local Space", (t) => {
   const file = fixture(t, {
     space_url: "http://127.0.0.1:7337",
-    computer: "p1",
+    computer: "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
     token: "never expose this",
     workspace: "/work",
   });
-  assert.equal(localComputerId(file, "http://127.0.0.1:7337"), "p1");
+  assert.equal(localComputerId(file, "http://127.0.0.1:7337"), "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b");
 });
 
 test("does not hand a Local Space another pairing's Computer id", (t) => {
   const file = fixture(t, {
     space_url: "http://127.0.0.1:7337",
-    computer: "p1",
+    computer: "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
     token: "never expose this",
   });
   assert.equal(localComputerId(file, "http://127.0.0.1:7444"), null);
@@ -56,25 +59,25 @@ test("reads the version 2 pairing table and matches a local Space across ports",
       {
         space_key: "https://other.example.com",
         space_url: "https://other.example.com",
-        computer: "p-remote",
+        computer: "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5c",
         token: "never expose this",
         workspace: "/work/other",
       },
       {
         space_key: "http://neha-0123456789abcdef.localhost",
         space_url: "http://neha-0123456789abcdef.localhost:7337",
-        computer: "p-local",
+        computer: "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5d",
         token: "never expose this",
         workspace: "/work/local",
       },
     ],
   });
 
-  assert.equal(localComputerId(file, "http://neha-0123456789abcdef.localhost:7337"), "p-local");
+  assert.equal(localComputerId(file, "http://neha-0123456789abcdef.localhost:7337"), "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5d");
   // A restarted Local Space on another random port still names the same key.
-  assert.equal(localComputerId(file, "http://neha-0123456789abcdef.localhost:7444"), "p-local");
-  assert.equal(localComputerId(file, "http://neha-0123456789abcdef.localhost"), "p-local");
-  assert.equal(localComputerId(file, "https://other.example.com"), "p-remote");
+  assert.equal(localComputerId(file, "http://neha-0123456789abcdef.localhost:7444"), "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5d");
+  assert.equal(localComputerId(file, "http://neha-0123456789abcdef.localhost"), "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5d");
+  assert.equal(localComputerId(file, "https://other.example.com"), "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5c");
   assert.equal(localComputerId(file, "https://missing.example.com"), null);
 });
 
@@ -85,14 +88,14 @@ test("a hand-made local hostname keeps its port in the version 2 table", (t) => 
       {
         space_key: "http://neha-dev.localhost:7000",
         space_url: "http://neha-dev.localhost:7000",
-        computer: "p-dev",
+        computer: "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5e",
         token: "never expose this",
         workspace: "/work/dev",
       },
     ],
   });
 
-  assert.equal(localComputerId(file, "http://neha-dev.localhost:7000"), "p-dev");
+  assert.equal(localComputerId(file, "http://neha-dev.localhost:7000"), "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5e");
   assert.equal(localComputerId(file, "http://neha-dev.localhost:7001"), null);
 });
 
@@ -103,7 +106,7 @@ test("skips a version 2 entry whose key and URL disagree", (t) => {
       {
         space_key: "https://a.example.com",
         space_url: "https://b.example.com",
-        computer: "p-other",
+        computer: "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a60",
         token: "never expose this",
         workspace: "/work/other",
       },
@@ -127,7 +130,7 @@ test("skips a version 2 entry whose URL is not a pure origin", (t) => {
         {
           space_key: "https://a.example.com",
           space_url,
-          computer: "p-other",
+          computer: "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a60",
           token: "never expose this",
           workspace: "/work/other",
         },
@@ -142,13 +145,13 @@ test("skips a version 2 entry whose URL is not a pure origin", (t) => {
       {
         space_key: "https://a.example.com",
         space_url: "https://a.example.com/",
-        computer: "p-other",
+        computer: "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a60",
         token: "never expose this",
         workspace: "/work/other",
       },
     ],
   });
-  assert.equal(localComputerId(file, "https://a.example.com"), "p-other");
+  assert.equal(localComputerId(file, "https://a.example.com"), "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a60");
 });
 
 test("matches a version 2 local Space across port and letter case", (t) => {
@@ -158,22 +161,22 @@ test("matches a version 2 local Space across port and letter case", (t) => {
       {
         space_key: "http://neha-0123456789abcdef.localhost",
         space_url: "HTTP://NEHA-0123456789ABCDEF.LOCALHOST:7337",
-        computer: "p-local",
+        computer: "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5d",
         token: "never expose this",
         workspace: "/work/local",
       },
     ],
   });
 
-  assert.equal(localComputerId(file, "http://neha-0123456789abcdef.localhost:7444"), "p-local");
-  assert.equal(localComputerId(file, "http://neha-0123456789abcdef.localhost:7444/"), "p-local");
+  assert.equal(localComputerId(file, "http://neha-0123456789abcdef.localhost:7444"), "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5d");
+  assert.equal(localComputerId(file, "http://neha-0123456789abcdef.localhost:7444/"), "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5d");
   assert.equal(localComputerId(file, "http://neha-0123456789abcdef.localhost/path"), null);
 });
 
 test("matches the CLI's origin rules for version, scheme, and empty query", (t) => {
   const v2 = (space_url, space_key = "https://a.example.com") => ({
     version: 2,
-    spaces: [{ space_key, space_url, computer: "fixture-id", token: "never expose this", workspace: "/w" }],
+    spaces: [{ space_key, space_url, computer: "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a62", token: "never expose this", workspace: "/w" }],
   });
 
   // Ranked as the Rust reader ranks them: an unknown version is refused
@@ -197,9 +200,9 @@ test("matches the CLI's origin rules for version, scheme, and empty query", (t) 
   }
   // Uppercase host and a trailing slash are the same origin as the CLI's key.
   const upper = fixture(t, v2("HTTPS://A.EXAMPLE.COM", "https://a.example.com"));
-  assert.equal(localComputerId(upper, "https://a.example.com"), "fixture-id");
+  assert.equal(localComputerId(upper, "https://a.example.com"), "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a62");
   const slash = fixture(t, v2("https://a.example.com/"));
-  assert.equal(localComputerId(slash, "https://a.example.com"), "fixture-id");
+  assert.equal(localComputerId(slash, "https://a.example.com"), "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a62");
 });
 
 test("returns null for a missing or unreadable pairing", (t) => {
@@ -208,161 +211,182 @@ test("returns null for a missing or unreadable pairing", (t) => {
   assert.equal(localComputerId(file, "http://127.0.0.1:7337"), null);
 });
 
-test("a version 2 pairing matches a Local Space across its changing port", (t) => {
-  const file = fixture(t, {
-    version: 2,
-    spaces: [
-      {
-        space_key: "http://neha-0123456789abcdef.localhost",
-        space_url: "http://neha-0123456789abcdef.localhost:7337",
-        computer: "p1",
-        token: "never expose this",
-        workspace: "/work/one",
-      },
-      {
-        space_key: "https://acme.example.com",
-        space_url: "https://acme.example.com",
-        computer: "p2",
-        token: "never expose this either",
-        workspace: "/work/two",
-      },
-    ],
-  });
-  assert.equal(localComputerId(file, "http://neha-0123456789abcdef.localhost:7444"), "p1");
-  assert.equal(localComputerId(file, "https://acme.example.com"), "p2");
-  assert.equal(localComputerId(file, "http://neha-fedcba9876543210.localhost:7444"), null);
-  assert.equal(localComputerId(file, "https://other.example.com"), null);
-});
-
-test("a version 1 pairing keeps working and upgrades without moving its Workspace", (t) => {
+test("a version 1 pairing reads across a port change and keeps its Workspace", (t) => {
   const file = fixture(t, {
     space_url: "http://neha-0123456789abcdef.localhost:7337",
-    computer: "p1",
+    computer: "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
     token: "secret",
     workspace: "/old/workspace",
   });
-  assert.equal(localComputerId(file, "http://neha-0123456789abcdef.localhost:7666"), "p1");
-  upsertPairing(file, {
-    space_key: "https://acme.example.com",
-    space_url: "https://acme.example.com",
-    computer: "p2",
-    token: "secret2",
-    workspace: "/new/workspace",
-  });
+  assert.equal(
+    localComputerId(file, "http://neha-0123456789abcdef.localhost:7666"),
+    "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
+  );
   const saved = readPairings(file);
   assert.equal(saved.version, 2);
-  assert.equal(saved.spaces.length, 2);
-  assert.equal(saved.spaces.find((entry) => entry.computer === "p1").workspace, "/old/workspace");
+  assert.equal(saved.spaces[0].space_key, "http://neha-0123456789abcdef.localhost");
+  assert.equal(saved.spaces[0].workspace, "/old/workspace");
 });
 
-test("refreshing a Local Space pairing changes only its URL and keeps other Spaces", (t) => {
+test("the CLI writes one target record and keeps its sibling", async (t) => {
+  const file = fixture(t, {
+    version: 2,
+    spaces: [{
+      space_key: "https://acme.example.com",
+      space_url: "https://acme.example.com",
+      computer: "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
+      token: "one",
+      workspace: "/work/one",
+    }],
+  });
+  await applyPairing(FAKE_CLI, path.dirname(file), {
+    space_key: "https://studio.example.com",
+    space_url: "https://studio.example.com",
+    computer: "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a61",
+    token: "two",
+    workspace: "/work/two",
+  });
+  const saved = readPairings(file);
+  assert.deepEqual(saved.spaces.map((space) => space.space_key), [
+    "https://acme.example.com",
+    "https://studio.example.com",
+  ]);
+  if (process.platform !== "win32") {
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  }
+  assert.equal(await removePairing(FAKE_CLI, path.dirname(file), "https://studio.example.com"), true);
+  assert.deepEqual(readPairings(file).spaces.map((space) => space.space_key), [
+    "https://acme.example.com",
+  ]);
+});
+
+test("a corrupt or missing-token table is refused instead of rewritten", async (t) => {
+  const corrupt = fixture(t, "{ not json");
+  await assert.rejects(applyPairing(FAKE_CLI, path.dirname(corrupt), {
+    space_key: "https://acme.example.com",
+    space_url: "https://acme.example.com",
+    computer: "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
+    token: "secret",
+    workspace: "/work",
+  }));
+  assert.equal(fs.readFileSync(corrupt, "utf8"), "{ not json");
+
+  const missing = fixture(t, {
+    version: 2,
+    spaces: [{
+      space_key: "https://acme.example.com",
+      space_url: "https://acme.example.com",
+      computer: "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
+      workspace: "/work",
+    }],
+  });
+  assert.throws(() => readPairings(missing), /unusable pairing/);
+  assert.equal(localComputerId(missing, "https://acme.example.com"), null);
+});
+
+test("refreshing a Local Space pairing updates only that record", async (t) => {
   const file = fixture(t, {
     version: 2,
     spaces: [
       {
         space_key: "http://neha-0123456789abcdef.localhost",
         space_url: "http://neha-0123456789abcdef.localhost:7337",
-        computer: "p1",
+        computer: "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
         token: "one",
         workspace: "/work/one",
       },
       {
         space_key: "https://acme.example.com",
         space_url: "https://acme.example.com",
-        computer: "p2",
+        computer: "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a61",
         token: "two",
         workspace: "/work/two",
       },
     ],
   });
-  const refreshed = refreshPairingSpaceUrl(file, "http://neha-0123456789abcdef.localhost:7555");
-  assert.equal(refreshed.space_url, "http://neha-0123456789abcdef.localhost:7555");
-  assert.equal(refreshed.computer, "p1");
-  assert.equal(refreshed.token, "one");
+  await refreshPairing(
+    FAKE_CLI,
+    path.dirname(file),
+    "http://neha-0123456789abcdef.localhost",
+    "http://neha-0123456789abcdef.localhost:7555",
+  );
   const saved = readPairings(file);
   assert.equal(saved.spaces[0].space_url, "http://neha-0123456789abcdef.localhost:7555");
+  assert.equal(saved.spaces[0].token, "one");
   assert.equal(saved.spaces[1].space_url, "https://acme.example.com");
-  assert.equal(saved.spaces[1].computer, "p2");
+  assert.equal(saved.spaces[1].token, "two");
 });
 
-test("an old loopback Local Space pairing moves to the stable address once", (t) => {
+test("an old loopback pairing is a candidate once and migrates through the CLI", async (t) => {
   const file = fixture(t, {
     version: 2,
     spaces: [
       {
         space_url: "http://127.0.0.1:7337",
-        computer: "p-local",
+        computer: "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5d",
         token: "secret",
         workspace: "/work/local",
       },
       {
         space_key: "https://acme.example.com",
         space_url: "https://acme.example.com",
-        computer: "p-acme",
+        computer: "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5f",
         token: "other",
         workspace: "/work/acme",
       },
     ],
   });
-  const migrated = migrateLocalPairing(
+  const migration = migrationCandidate(
     file,
     "http://neha-0123456789abcdef.localhost:7444",
     "/work/local",
   );
-  assert.equal(migrated.space_key, "http://neha-0123456789abcdef.localhost");
-  assert.equal(migrated.space_url, "http://neha-0123456789abcdef.localhost:7444");
-  assert.equal(migrated.computer, "p-local");
-  assert.equal(migrated.token, "secret");
+  assert.equal(migration.fromKey, "http://127.0.0.1:7337");
+  assert.equal(
+    await migratePairing(FAKE_CLI, path.dirname(file), migration),
+    true,
+  );
   const saved = readPairings(file);
+  assert.equal(saved.spaces[0].space_key, "http://neha-0123456789abcdef.localhost");
   assert.equal(saved.spaces[0].space_url, "http://neha-0123456789abcdef.localhost:7444");
-  assert.equal(saved.spaces[1].computer, "p-acme");
+  assert.equal(saved.spaces[0].token, "secret");
+  assert.equal(saved.spaces[1].computer, "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5f");
   assert.equal(
-    migrateLocalPairing(file, "http://neha-0123456789abcdef.localhost:7555", "/work/local"),
+    migrationCandidate(file, "http://neha-0123456789abcdef.localhost:7555", "/work/local"),
     null,
-    "a second start keeps the already migrated record",
   );
 });
 
-test("an old pairing for another Workspace is not moved", (t) => {
-  const file = fixture(t, {
-    space_url: "http://127.0.0.1:7337",
-    computer: "p-local",
-    token: "secret",
-    workspace: "/work/other",
-  });
-  assert.equal(
-    migrateLocalPairing(file, "http://neha-0123456789abcdef.localhost:7444", "/work/local"),
-    null,
-  );
-  assert.equal(readPairings(file).spaces[0].space_url, "http://127.0.0.1:7337");
-});
-
-test("a pairing write is private and leaves a corrupt table untouched", (t) => {
-  const file = fixture(t, "{ not json");
-  assert.throws(() => upsertPairing(file, {
+test("bad types, parent paths, and symlinked Workspaces are refused", (t) => {
+  const valid = {
     space_key: "https://acme.example.com",
     space_url: "https://acme.example.com",
-    computer: "p2",
+    computer: "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
     token: "secret",
     workspace: "/work",
-  }));
-  assert.equal(fs.readFileSync(file, "utf8"), "{ not json");
-  assert.equal(fs.readdirSync(path.dirname(file)).some((name) => name.endsWith(".tmp")), false);
-
-  fs.rmSync(file);
-  upsertPairing(file, {
-    space_key: "https://acme.example.com",
-    space_url: "https://acme.example.com",
-    computer: "p2",
-    token: "secret",
-    workspace: "/work",
-  });
-  if (process.platform !== "win32") {
-    assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  };
+  for (const changes of [
+    { token: "" },
+    { token: 7 },
+    { computer: "p1" },
+    { computer: 7 },
+    { workspace: "work" },
+    { workspace: "/work/../etc" },
+  ]) {
+    const file = fixture(t, { version: 2, spaces: [{ ...valid, ...changes }] });
+    assert.throws(() => readPairings(file), /unusable pairing/, JSON.stringify(changes));
+    assert.equal(localComputerId(file, "https://acme.example.com"), null);
   }
-  assert.equal(removePairing(file, "https://acme.example.com"), true);
-  assert.deepEqual(readPairings(file).spaces, []);
-  assert.equal(removePairing(file, "https://acme.example.com"), false);
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "neha-symlink-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const file = path.join(home, "computer.json");
+  fs.mkdirSync(path.join(home, "config-target"));
+  fs.symlinkSync(home, path.join(home, "linked"));
+  fs.writeFileSync(file, JSON.stringify({
+    version: 2,
+    spaces: [{ ...valid, workspace: path.join(home, "linked") }],
+  }));
+  assert.throws(() => readPairings(file), /overlaps/);
 });
 
 test("Workspace roots stay disjoint by path segment", () => {
@@ -386,7 +410,7 @@ test("the pairing protocol sends secrets in the body and never in a header", asy
         interval: 2,
       }), { status: 200 });
     }
-    return new Response(JSON.stringify({ state: "approved", computer: "p1" }), { status: 200 });
+    return new Response(JSON.stringify({ state: "approved", computer: "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b" }), { status: 200 });
   };
   const token = randomSecret();
   const pollSecret = randomSecret();
@@ -409,7 +433,7 @@ test("the pairing protocol sends secrets in the body and never in a header", asy
 
   const approved = await pollRemotePairing("https://acme.example.com", started.device, pollSecret, { fetchImpl });
   assert.equal(approved.state, "approved");
-  assert.equal(approved.computer, "p1");
+  assert.equal(approved.computer, "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b");
   assert.equal(requests[1].options.headers.authorization, undefined);
   assert.equal(JSON.parse(requests[1].options.body).secret, pollSecret);
 });

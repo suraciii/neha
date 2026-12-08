@@ -51,9 +51,10 @@ function loadMain(t, options = {}) {
       showMessageBox: async (windowOrOptions, maybeOptions) => {
         const options = maybeOptions ?? windowOrOptions;
         dialogs.push(options);
+        const response =
+          typeof dialogResponse === "function" ? await dialogResponse(options) : dialogResponse;
         return {
-          response:
-            typeof dialogResponse === "function" ? dialogResponse(options) : dialogResponse,
+          response,
         };
       },
     },
@@ -67,8 +68,12 @@ function loadMain(t, options = {}) {
     session: { defaultSession: {} },
     shell: { openExternal: async () => {}, openPath: async () => {} },
   };
+  const logLines = [];
   const logs = {
-    configure: () => ({ info() {}, scope: () => ({ error() {} }) }),
+    configure: () => ({
+      info: (...args) => logLines.push(args.map(String).join(" ")),
+      scope: () => ({ error: (...args) => logLines.push(args.map(String).join(" ")) }),
+    }),
     redactText: String,
     redactUrl: String,
     logFile: () => path.join(home, "neha-desktop.log"),
@@ -111,6 +116,7 @@ function loadMain(t, options = {}) {
     ipc,
     dialogs,
     errors,
+    logLines,
     home,
     menu: () => menu,
     setDialogResponse(value) {
@@ -125,7 +131,7 @@ function loadMain(t, options = {}) {
 }
 
 /** A spawned Local Computer with streams but no real process behind it. */
-function fakeComputerChild({ pid, exitCode = null } = {}) {
+function fakeComputerChild({ pid, exitCode = null, spawn = true } = {}) {
   const child = new EventEmitter();
   child.pid = pid;
   child.exitCode = exitCode;
@@ -135,6 +141,9 @@ function fakeComputerChild({ pid, exitCode = null } = {}) {
   child.stdout = new PassThrough();
   child.stderr = new PassThrough();
   child.kill = () => { child.killed = true; };
+  // A real child emits `spawn` after a successful launch; the shell waits for
+  // that event before it calls a pairing transaction connected.
+  if (spawn) setImmediate(() => child.emit("spawn"));
   return child;
 }
 

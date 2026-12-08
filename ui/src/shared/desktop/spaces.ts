@@ -87,6 +87,9 @@ export interface SpacePageBridge {
   pairLocalComputer?(): Promise<LocalComputerPairResult>;
   // A pairing started from the native menu delivers its one-use code here.
   onLocalComputerCode?(callback: (payload: { code: string }) => void): () => void;
+  // The shell's terminal pairing state. Connected means the pairing table, the
+  // saved Space, and the daemon all succeeded; failed is retryable.
+  onLocalComputerState?(callback: (payload: LocalComputerState) => void): () => void;
   // The clean deployment root the shell derives from this Space, or null when
   // this Space has no Your Spaces page.
   hostedRoot(): Promise<string | null>;
@@ -102,6 +105,11 @@ export interface LocalComputerPairResult {
   code?: string;
   expiresIn?: number;
   cancelled?: boolean;
+  message?: string;
+}
+
+export interface LocalComputerState {
+  phase: "connected" | "failed";
   message?: string;
 }
 

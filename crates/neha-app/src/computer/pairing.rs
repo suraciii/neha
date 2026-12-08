@@ -800,6 +800,155 @@ pub(super) fn space_key_for(space_url: &str) -> Result<String> {
     Ok(space_key_of(&normalized))
 }
 
+/// One edit the desktop shell asks the CLI to apply under the pairing lock.
+pub(super) enum PairingUpdate {
+    /// Create or replace one Space's record.
+    Upsert {
+        space_key: String,
+        space_url: String,
+        computer: String,
+        token: String,
+        workspace: PathBuf,
+    },
+    /// Point one saved record at the origin a restarted Local Space serves.
+    Refresh {
+        space_key: String,
+        space_url: String,
+    },
+    /// Move one old loopback Local Space record onto its stable key.
+    Migrate {
+        space_key: String,
+        space_url: String,
+        from_key: String,
+        workspace: PathBuf,
+    },
+}
+
+/// Applies one desktop pairing edit under the machine's pairing lock.
+///
+/// The shell keeps the pairing token and Computer id in memory while a Space
+/// approves the code; this command is the only writer, so a concurrent CLI
+/// `computer pair` and a desktop edit cannot overwrite each other's records.
+pub(super) fn apply_pairing_update(update: PairingUpdate) -> Result<bool> {
+    apply_pairing_update_at(&config_path()?, &config_directory()?, update)
+}
+
+/// Applies one update at a known table and configuration directory for tests.
+fn apply_pairing_update_at(
+    path: &Path,
+    config_directory: &Path,
+    update: PairingUpdate,
+) -> Result<bool> {
+    match update {
+        PairingUpdate::Upsert {
+            space_key,
+            space_url,
+            computer,
+            token,
+            workspace,
+        } => {
+            let computer = computer
+                .parse::<Id>()
+                .context("the pairing has no usable Computer identifier")?;
+            if token.trim().is_empty() {
+                bail!("the pairing has no token");
+            }
+            if !workspace.is_absolute()
+                || workspace
+                    .components()
+                    .any(|part| matches!(part, std::path::Component::ParentDir))
+            {
+                bail!("the pairing Workspace must be an absolute path without ..");
+            }
+            let expected_key = space_key.clone();
+            let config = Config {
+                space_key,
+                space_url,
+                computer: computer.to_string(),
+                token,
+                workspace,
+            }
+            .normalized()?;
+            if config.space_key != expected_key {
+                bail!("the Space key does not match the Space URL");
+            }
+            Pairings::update_at(path, |saved| {
+                save_pairing_into(saved, &config, config_directory)
+            })?;
+
+            Ok(true)
+        }
+        PairingUpdate::Refresh {
+            space_key,
+            space_url,
+        } => {
+            let url = normalized_any_space_url(&space_url)?;
+            let key = space_key_for(&url)?;
+            if key != space_key {
+                bail!("the Space key does not match the Space URL");
+            }
+            Pairings::update_at(path, |saved| {
+                let config = saved
+                    .spaces
+                    .iter_mut()
+                    .find(|saved| saved.space_key == key)
+                    .with_context(|| {
+                        format!("no Local Computer pairing for {key}; run `neha computer pair`")
+                    })?;
+                config.space_url = url;
+                validate_pairing_workspaces(saved, config_directory)?;
+
+                Ok(())
+            })?;
+
+            Ok(true)
+        }
+        PairingUpdate::Migrate {
+            space_key,
+            space_url,
+            from_key,
+            workspace,
+        } => {
+            let url = normalized_any_space_url(&space_url)?;
+            let key = space_key_for(&url)?;
+            if key != space_key {
+                bail!("the Space key does not match the Space URL");
+            }
+            Pairings::update_at(path, |saved| {
+                if saved.spaces.iter().any(|saved| saved.space_key == key) {
+                    return Ok(false);
+                }
+                let Some(config) = saved
+                    .spaces
+                    .iter_mut()
+                    .find(|saved| saved.space_key == from_key && saved.workspace == workspace)
+                else {
+                    return Ok(false);
+                };
+                if !is_loopback_space_url(&config.space_url) {
+                    return Ok(false);
+                }
+                config.space_key = key;
+                config.space_url = url;
+                validate_pairing_workspaces(saved, config_directory)?;
+
+                Ok(true)
+            })
+        }
+    }
+}
+
+/// Checks every Workspace in one table against the configuration root and each
+/// other, after a URL-only edit reused the table it found under the lock.
+fn validate_pairing_workspaces(saved: &Pairings, config_directory: &Path) -> Result<()> {
+    let workspaces: Vec<PathBuf> = saved
+        .spaces
+        .iter()
+        .map(|saved| saved.workspace.clone())
+        .collect();
+    refuse_workspaces(config_directory, &workspaces)
+}
+
 /// Returns the stable identity of one Space from an already-trusted URL.
 fn space_key_of(space_url: &str) -> String {
     let Ok(parsed) = reqwest::Url::parse(space_url) else {
@@ -1988,8 +2137,8 @@ mod pairings_tests {
     use std::path::{Path, PathBuf};
 
     use super::{
-        Config, Pairings, refuse_workspace_among, save_pairing_into, space_key_for,
-        space_workspace_from, workspace_slug,
+        Config, PairingUpdate, Pairings, apply_pairing_update_at, refuse_workspace_among,
+        save_pairing_into, space_key_for, space_workspace_from, workspace_slug,
     };
 
     /// One saved pairing for a Space, with values a fixture can compare.
@@ -2351,5 +2500,106 @@ mod pairings_tests {
         );
         let error = space_workspace_from(None, key).unwrap_err().to_string();
         assert!(error.contains("--workspace"), "{error}");
+    }
+
+    fn desktop_record(url: &str, workspace: &Path, token: &str) -> PairingUpdate {
+        PairingUpdate::Upsert {
+            space_key: space_key_for(url).unwrap(),
+            space_url: url.to_owned(),
+            computer: "01890a5d-ac96-774b-bcce-b302099a8057".to_owned(),
+            token: token.to_owned(),
+            workspace: workspace.to_path_buf(),
+        }
+    }
+
+    #[test]
+    fn concurrent_desktop_updates_keep_both_records() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = directory.path().join("config");
+        std::fs::create_dir_all(&config).unwrap();
+        let path = config.join("computer.json");
+        let acme_workspace = directory.path().join("workspace-acme");
+        let studio_workspace = directory.path().join("workspace-studio");
+        let first_path = path.clone();
+        let second_path = path.clone();
+        let first_root = config.clone();
+        let second_root = config.clone();
+        let first = std::thread::spawn(move || {
+            apply_pairing_update_at(
+                &first_path,
+                &first_root,
+                desktop_record("https://acme.example.com", &acme_workspace, "token-acme"),
+            )
+            .unwrap()
+        });
+        let second = std::thread::spawn(move || {
+            apply_pairing_update_at(
+                &second_path,
+                &second_root,
+                desktop_record(
+                    "https://studio.example.com",
+                    &studio_workspace,
+                    "token-studio",
+                ),
+            )
+            .unwrap()
+        });
+        assert!(first.join().unwrap());
+        assert!(second.join().unwrap());
+
+        let saved = Pairings::load_from(&path).unwrap();
+        assert_eq!(saved.spaces().len(), 2);
+        assert!(
+            saved
+                .spaces()
+                .iter()
+                .any(|space| space.space_key == "https://acme.example.com")
+        );
+        assert!(
+            saved
+                .spaces()
+                .iter()
+                .any(|space| space.space_key == "https://studio.example.com")
+        );
+    }
+
+    #[test]
+    fn a_desktop_upsert_refuses_a_parent_workspace() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = directory.path().join("config");
+        std::fs::create_dir_all(&config).unwrap();
+        let path = config.join("computer.json");
+        let error = apply_pairing_update_at(
+            &path,
+            &config,
+            desktop_record(
+                "https://acme.example.com",
+                &config.join("..").join("escape"),
+                "token",
+            ),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("without .."), "{error}");
+        assert!(!path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_desktop_upsert_refuses_a_workspace_symlinked_to_the_config_directory() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = directory.path().join("config");
+        std::fs::create_dir_all(&config).unwrap();
+        let path = config.join("computer.json");
+        let link = directory.path().join("workspace-link");
+        std::os::unix::fs::symlink(&config, &link).unwrap();
+        let error = apply_pairing_update_at(
+            &path,
+            &config,
+            desktop_record("https://acme.example.com", &link, "token"),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("configuration directory"), "{error}");
     }
 }
