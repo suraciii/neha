@@ -843,6 +843,111 @@ test("keeps the last recoverable backup when the rollback also stays locked", as
   assert.match(h.logs.join("\n"), /could not restore the previous Space database backup/);
 });
 
+test("a check error cannot abort an install that started after it", async (t) => {
+  const h = harness(t);
+  let releaseExit;
+  const exited = new Promise((resolve) => { releaseExit = resolve; });
+  const { updater, fake } = h.make("2026.12.3", {
+    deps: { waitForInstallExit: () => exited },
+  });
+  await updater.check({ manual: true });
+  assert.equal(updater.getState().status, STATUS.READY);
+
+  let releaseCheck;
+  const gate = new Promise((resolve) => { releaseCheck = resolve; });
+  fake.api.checkForUpdates = async () => {
+    fake.calls.push("check");
+    await gate;
+    const error = new Error("metadata offline");
+    fake.api.emit("error", error);
+    throw error;
+  };
+  const background = updater.check({ manual: false });
+  await flush();
+  assert.equal(updater.getState().status, STATUS.READY);
+
+  const installing = updater.install({ confirmed: true });
+  await flush();
+  assert.equal(updater.getState().status, STATUS.INSTALLING);
+  releaseCheck();
+  const answer = await background;
+  assert.equal(answer.ok, false);
+  assert.equal(updater.getState().status, STATUS.INSTALLING, "the check error does not abort the install");
+  assert.equal(updater.getState().error, null);
+
+  releaseExit();
+  assert.equal((await installing).ok, true, "the install transaction still completes");
+  assert.equal(updater.getState().status, STATUS.INSTALLING);
+});
+
+test("a stale check cannot revive a missing installer as Ready", async (t) => {
+  const h = harness(t);
+  const { updater, fake } = h.make("2026.12.3");
+  await updater.check({ manual: true });
+  assert.equal(updater.getState().status, STATUS.READY);
+  fake.api.installerPath = path.join(h.root, "missing-installer.exe");
+
+  let releaseCheck;
+  const gate = new Promise((resolve) => { releaseCheck = resolve; });
+  fake.api.checkForUpdates = async () => {
+    fake.calls.push("check");
+    await gate;
+    return { updateInfo: { version: "2026.12.2" } };
+  };
+  const background = updater.check({ manual: false });
+  await flush();
+
+  const answer = await updater.install({ confirmed: true });
+  assert.equal(answer.ok, false);
+  assert.equal(answer.reason, "installer-missing");
+  assert.equal(updater.getState().status, STATUS.ERROR);
+  assert.equal(updater.getState().availableVersion, null);
+
+  releaseCheck();
+  const stale = await background;
+  assert.equal(stale.ok, false);
+  assert.equal(updater.getState().status, STATUS.ERROR, "the stale check does not show a Ready update");
+  assert.equal(updater.getState().reason, "installer-missing");
+  assert.equal(updater.getState().availableVersion, null);
+});
+
+test("two consecutive failed backups keep the last recoverable copy", async (t) => {
+  const h = harness(t);
+  const db = path.join(h.spaceHome, "db");
+  fs.mkdirSync(db, { recursive: true });
+  fs.writeFileSync(path.join(db, "neha.sqlite3"), "database");
+  const backup = path.join(h.userData, "space-db-backup");
+  fs.mkdirSync(backup, { recursive: true });
+  fs.writeFileSync(path.join(backup, "old.sqlite3"), "old database");
+
+  let renames = 0;
+  const lockedFs = {
+    ...fs,
+    renameSync(from, to) {
+      renames += 1;
+      if (renames === 1) return fs.renameSync(from, to);
+      const error = new Error("resource busy");
+      error.code = "EPERM";
+      throw error;
+    },
+  };
+  const { updater } = h.make("2026.12.3", {
+    deps: { fs: lockedFs, sleep: async () => {} },
+  });
+  await updater.check({ manual: true });
+
+  const first = await updater.install({ confirmed: true });
+  assert.equal(first.reason, "backup-failed");
+  const recoverable = path.join(h.userData, "space-db-backup.old", "old.sqlite3");
+  assert.equal(fs.existsSync(recoverable), true, "the first failure keeps the old copy");
+
+  const second = await updater.install({ confirmed: true });
+  assert.equal(second.reason, "backup-failed");
+  assert.equal(fs.existsSync(recoverable), true, "the second failure keeps the old copy");
+  assert.equal(fs.readFileSync(recoverable, "utf8"), "old database");
+  assert.equal(fs.existsSync(path.join(h.userData, "space-db-backup.tmp")), false);
+});
+
 test("a cleanup exception and a backup failure both leave the app quit-safe", async (t) => {
   const failedCleanup = harness(t, {
     cleanup: async () => {

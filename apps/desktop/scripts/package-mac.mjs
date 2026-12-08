@@ -80,8 +80,11 @@ export function assertBinaryArchitecture(output, arch, label = "sidecar") {
 export function resolveMacVersion(workspaceVersion, options, signing, env = process.env) {
   // An unknown channel is refused even when an explicit version would be used:
   // the caller should not discover later that the channel never took effect.
-  releaseChannel(env);
+  const channel = releaseChannel(env);
   if (options.version) {
+    if (channel === "nightly") {
+      throw new Error("a Nightly build cannot use an explicit Stable --version");
+    }
     parseCalVer(options.version, "version");
     return options.version;
   }
@@ -207,8 +210,11 @@ export function assertMacUpdateManifest(manifest, version, arch) {
  * workspace CalVer version that the shell, sidecar, and release tag share.
  */
 export function assertPublishable(publish, signing, version, workspaceVersion, env = process.env) {
-  releaseChannel(env);
+  const channel = releaseChannel(env);
   if (publish !== "always") return;
+  if (channel !== "stable") {
+    throw new Error("publishing a macOS release requires the Stable desktop channel");
+  }
   if (!(signing.signed && signing.notarize)) {
     throw new Error("publishing a macOS release requires signing and notarization credentials");
   }

@@ -237,6 +237,11 @@ function createUpdater(options) {
     return state.status === STATUS.INSTALLING || activeInstall !== null;
   }
 
+  /** An install owns the state from here on; an in-flight check must stand down. */
+  function supersedeActiveCheck() {
+    if (activeTask !== null) activeTask.superseded = true;
+  }
+
   function finishWithoutUpdate(task) {
     if (task.previousStatus === STATUS.READY) {
       update({
@@ -286,11 +291,14 @@ function createUpdater(options) {
         releaseUrl: RELEASES_URL,
       });
     }
-    const abandon = () => ({
-      ok: false,
-      status: state.status,
-      message: "An update is already being installed.",
-    });
+    const abandon = () => {
+      log("the desktop update check stopped because an install now owns the update");
+      return {
+        ok: false,
+        status: state.status,
+        message: "An update is already being installed.",
+      };
+    };
     try {
       if (!autoUpdater?.checkForUpdates || !autoUpdater?.downloadUpdate) {
         throw new Error("The update service is unavailable.");
@@ -305,7 +313,7 @@ function createUpdater(options) {
       const result = await autoUpdater.checkForUpdates();
       // A check that finishes after the User starts an install must not take
       // the Installing state, the quit flags, or the installer transaction away.
-      if (installTookOver()) return abandon();
+      if (task.superseded || installTookOver()) return abandon();
       if (result?.isUpdateAvailable === false) {
         finishWithoutUpdate(task);
         return { ok: true, status: state.status };
@@ -336,7 +344,7 @@ function createUpdater(options) {
       });
       autoUpdater.autoDownload = true;
       await autoUpdater.downloadUpdate();
-      if (installTookOver()) return abandon();
+      if (task.superseded || installTookOver()) return abandon();
       // Real electron-updater emits update-downloaded before its download
       // promise resolves. Keep the state machine correct for a compliant fake
       // or a future updater that resolves without that final event.
@@ -344,7 +352,7 @@ function createUpdater(options) {
       return { ok: true, status: state.status, version: state.availableVersion };
     } catch (error) {
       const message = errorMessage(error);
-      if (installTookOver()) {
+      if (task.superseded || installTookOver()) {
         log("the desktop update check ended during an install:", message);
         return { ok: false, status: state.status, message };
       }
@@ -411,6 +419,9 @@ function createUpdater(options) {
     let rejectTask;
     const task = {
       manual,
+      // An install can start while a check is in flight. From then on the check
+      // must not change state, download, or fail the install.
+      superseded: false,
       // A silent check during a ready state must not take the restart offer
       // away. A manual press still reports the check it asked for.
       keepReady: state.status === STATUS.READY && !manual,
@@ -486,10 +497,18 @@ function createUpdater(options) {
         if (fs.existsSync(from)) fs.copyFileSync(from, path.join(temporary, `neha.sqlite3${suffix}`));
       }
 
-      // Publish a complete directory with one rename. Keep the prior backup
-      // until the new directory is in place, and restore it if publication fails.
-      fs.rmSync(previous, { recursive: true, force: true });
-      if (fs.existsSync(backup)) await renameSoon(backup, previous);
+      // Publish a complete directory with one rename. A .old entry left by an
+      // earlier failed install is the last recoverable copy: keep it until the
+      // new backup is fully in place.
+      if (fs.existsSync(backup)) {
+        if (fs.existsSync(previous)) {
+          // The earlier copy already sits in .old and stays. Only this older
+          // duplicate can go before the new directory takes its place.
+          fs.rmSync(backup, { recursive: true, force: true });
+        } else {
+          await renameSoon(backup, previous);
+        }
+      }
       await renameSoon(temporary, backup);
       if (fs.existsSync(previous)) {
         try { fs.rmSync(previous, { recursive: true, force: true }); } catch (error) {
@@ -530,6 +549,7 @@ function createUpdater(options) {
   }
 
   async function runInstall(task) {
+    supersedeActiveCheck();
     const quitState = getQuitState();
     const resumeChecks = firstTimer !== null ? "first" : intervalTimer !== null ? "interval" : null;
     try {
@@ -705,13 +725,15 @@ function createUpdater(options) {
     libraryQuitPending = true;
   });
   onUpdater("error", (error) => {
+    // A check owns its own error: checkForUpdates/downloadUpdate reject with the
+    // same object and runCheck decides what to report. Handing that error to an
+    // install would abort a transaction the check can no longer speak for.
+    if (activeTask !== null) return;
     if (activeInstall?.installStarted) {
       activeInstall.fail(error);
       return;
     }
-    // checkForUpdates/downloadUpdate reject with the same error. Keep a log for
-    // an error emitted outside either promise without turning it into a dialog.
-    if (activeTask === null) log("the desktop updater reported an error:", errorMessage(error));
+    log("the desktop updater reported an error:", errorMessage(error));
   });
 
   if (autoUpdater) {

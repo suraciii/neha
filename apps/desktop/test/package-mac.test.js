@@ -223,6 +223,15 @@ test("marks ad-hoc local macOS previews as prereleases so the updater never trea
       {},
     ),
   );
+  // A Nightly channel cannot carry an explicit Stable version as its package.
+  assert.throws(() =>
+    mac.resolveMacVersion(
+      "2026.12.1",
+      { arch: "arm64", version: "2026.12.1", publish: "always" },
+      { signed: true, notarize: true },
+      { NEHA_DESKTOP_UPDATE_CHANNEL: "nightly", GITHUB_RUN_NUMBER: "42", GITHUB_SHA: "fe3c569" },
+    ),
+  );
 });
 
 test("reads the legacy UPDATE_CHANNEL name as the same packaging channel", () => {
@@ -278,6 +287,30 @@ test("refuses to publish an unsigned, unnotarized, or mismatched macOS package",
       "2026.12.1",
       "2026.12.1",
       { NEHA_DESKTOP_UPDATE_CHANNEL: "beta" },
+    ),
+  );
+  // Only the Stable channel may publish, even with matching CalVer versions.
+  for (const env of [
+    { NEHA_DESKTOP_UPDATE_CHANNEL: "nightly", GITHUB_RUN_NUMBER: "42", GITHUB_SHA: "fe3c569" },
+    { UPDATE_CHANNEL: "nightly", GITHUB_RUN_NUMBER: "42", GITHUB_SHA: "fe3c569" },
+  ]) {
+    assert.throws(() =>
+      mac.assertPublishable(
+        "always",
+        { signed: true, notarize: true },
+        "2026.12.1",
+        "2026.12.1",
+        env,
+      ),
+    );
+  }
+  assert.doesNotThrow(() =>
+    mac.assertPublishable(
+      "always",
+      { signed: true, notarize: true },
+      "2026.12.1",
+      "2026.12.1",
+      { NEHA_DESKTOP_UPDATE_CHANNEL: "stable" },
     ),
   );
 });
