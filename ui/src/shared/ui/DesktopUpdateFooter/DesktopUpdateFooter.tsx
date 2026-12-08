@@ -21,17 +21,24 @@ export default function DesktopUpdateFooter() {
   const [remoteSession, setRemoteSession] = createSignal(false);
   const [actionError, setActionError] = createSignal<string | null>(null);
   let mounted = true;
+  let receivedChange = false;
 
   onSettled(() => {
     const stop = api.onChanged((next) => {
       if (!mounted) return;
+      receivedChange = true;
       setState(next);
-      if (next.status === "installing") setArmed(false);
+      // A new state is the latest word: an error from an earlier action no
+      // longer describes it.
+      setActionError(null);
+      if (next.status !== "ready") setArmed(false);
     });
     void api
       .state()
       .then((next) => {
-        if (mounted) setState(next);
+        // A late initial read must not overwrite a state the shell already
+        // pushed while this page was mounting.
+        if (mounted && !receivedChange) setState(next);
       })
       .catch(() => {});
     return () => {
@@ -41,7 +48,16 @@ export default function DesktopUpdateFooter() {
   });
 
   function statusText(current: DesktopUpdateState): string | null {
-    if (!current.supported && current.manual) return t("desktop.update.unsupported");
+    if (!current.supported && current.manual) {
+      switch (current.reason) {
+        case "nightly":
+          return t("desktop.update.unsupportedTest");
+        case "development":
+          return t("desktop.update.unsupported");
+        default:
+          return t("desktop.update.unsupportedBuild");
+      }
+    }
     switch (current.status) {
       case "checking":
         return t("desktop.update.checking");
@@ -61,11 +77,11 @@ export default function DesktopUpdateFooter() {
     }
   }
 
-  function errorText(current: DesktopUpdateState): string | null {
-    if (current.status === "ready" && !current.error) return null;
-    if (current.status !== "error" && current.status !== "ready") return null;
-    if (!current.error) return null;
-    switch (current.reason as DesktopUpdateReason) {
+  // One reason-to-copy map for the broadcast state and for button results. A
+  // raw error from the main process is never shown: it is an OS or English
+  // message, and this page speaks the User's language.
+  function reasonText(reason: DesktopUpdateReason | null | undefined): string | null {
+    switch (reason) {
       case "cleanup-timeout":
         return t("desktop.update.error.cleanupTimeout");
       case "backup-failed":
@@ -78,9 +94,17 @@ export default function DesktopUpdateFooter() {
         return t("desktop.update.error.installerMissing");
       case "download-failed":
         return t("desktop.update.error.downloadFailed");
-      default:
+      case "check-failed":
         return t("desktop.update.failed");
+      default:
+        return null;
     }
+  }
+
+  function errorText(current: DesktopUpdateState): string | null {
+    if (current.status !== "error" && current.status !== "ready") return null;
+    if (!current.error) return null;
+    return reasonText(current.reason) ?? t("desktop.update.failed");
   }
 
   async function check() {
@@ -92,7 +116,7 @@ export default function DesktopUpdateFooter() {
           current ? { ...current, manual: true, reason: result.reason ?? current.reason } : current,
         );
       } else if (!result.ok) {
-        setActionError(result.error ?? result.message ?? t("desktop.update.failed"));
+        setActionError(reasonText(result.reason) ?? t("desktop.update.failed"));
       }
     } catch {
       setActionError(t("desktop.update.failed"));
@@ -107,7 +131,7 @@ export default function DesktopUpdateFooter() {
         setRemoteSession(result.remoteSession === true);
         setArmed(true);
       } else if (!result.ok) {
-        setActionError(result.error ?? result.message ?? t("desktop.update.error.installFailed"));
+        setActionError(reasonText(result.reason) ?? t("desktop.update.error.installFailed"));
       }
     } catch {
       setActionError(t("desktop.update.error.installFailed"));
@@ -119,7 +143,7 @@ export default function DesktopUpdateFooter() {
     try {
       const result = await api.install(true);
       if (!result.ok) {
-        setActionError(result.error ?? result.message ?? t("desktop.update.error.installFailed"));
+        setActionError(reasonText(result.reason) ?? t("desktop.update.error.installFailed"));
       } else {
         setArmed(false);
       }

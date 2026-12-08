@@ -4,14 +4,13 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { parseWorkspaceVersion, resolvePackageVersion } from "./package-library.mjs";
+import { parseCalVer, parseWorkspaceVersion, releaseChannel, resolvePackageVersion } from "./package-library.mjs";
 
 const desktop = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const repo = path.resolve(desktop, "../..");
 const resources = path.join(desktop, "resources");
 const uiEntries = ["index.html", "desktop.html", "spaces.html"];
 const notarizationVariables = ["APPLE_API_KEY", "APPLE_API_KEY_ID", "APPLE_API_ISSUER"];
-const semver = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/;
 
 export function defaultArch(hostArch) {
   return hostArch === "arm64" ? "arm64" : "x64";
@@ -42,9 +41,7 @@ export function parseArgs(argv, hostArch = process.arch) {
       }
       options.publish = value;
     } else {
-      if (!semver.test(value)) {
-        throw new Error(`invalid version: ${value}`);
-      }
+      parseCalVer(value, "version");
       options.version = value;
     }
   }
@@ -75,13 +72,22 @@ export function assertBinaryArchitecture(output, arch, label = "sidecar") {
 /**
  * Resolves the package version for a macOS build.
  *
- * Explicit `--version` wins, and Nightly builds already carry `-nightly.<n>`.
- * An ad-hoc local preview without either gets `-preview` so the shell's update
- * checker treats it as a test build rather than trying to run Squirrel.Mac on
- * an unsigned bundle.
+ * Explicit `--version` wins, and Nightly builds already carry
+ * `0.0.<run>-ci.g<sha7>`. An ad-hoc local preview without either gets
+ * `-preview` so the shell's update checker treats it as a test build rather
+ * than trying to run Squirrel.Mac on an unsigned bundle.
  */
 export function resolveMacVersion(workspaceVersion, options, signing, env = process.env) {
-  if (options.version) return options.version;
+  // An unknown channel is refused even when an explicit version would be used:
+  // the caller should not discover later that the channel never took effect.
+  const channel = releaseChannel(env);
+  if (options.version) {
+    if (channel === "nightly") {
+      throw new Error("a Nightly build cannot use an explicit Stable --version");
+    }
+    parseCalVer(options.version, "version");
+    return options.version;
+  }
   const resolved = resolvePackageVersion(workspaceVersion, env);
   if (!signing.signed && !resolved.includes("-")) return `${resolved}-preview`;
   return resolved;
@@ -199,14 +205,31 @@ export function assertMacUpdateManifest(manifest, version, arch) {
   }
 }
 
-/** A published Stable package must be signed, notarized, and strict SemVer. */
-export function assertPublishable(publish, signing, version) {
+/**
+ * A published Stable package must be signed, notarized, and named for the
+ * workspace CalVer version that the shell, sidecar, and release tag share.
+ */
+export function assertPublishable(publish, signing, version, workspaceVersion, env = process.env) {
+  const channel = releaseChannel(env);
   if (publish !== "always") return;
+  if (channel !== "stable") {
+    throw new Error("publishing a macOS release requires the Stable desktop channel");
+  }
   if (!(signing.signed && signing.notarize)) {
     throw new Error("publishing a macOS release requires signing and notarization credentials");
   }
-  if (typeof version !== "string" || !semver.test(version)) {
-    throw new Error(`publishing a macOS release requires a Stable X.Y.Z version, got ${version}`);
+  try {
+    parseCalVer(workspaceVersion, "workspace version");
+    parseCalVer(version, "published version");
+  } catch {
+    throw new Error(
+      `publishing a macOS release requires Stable YYYY.M.N versions, got ${version} for workspace ${workspaceVersion}`,
+    );
+  }
+  if (version !== workspaceVersion) {
+    throw new Error(
+      `publishing a macOS release requires the packaged version ${version} to match the workspace version ${workspaceVersion}`,
+    );
   }
 }
 
@@ -359,7 +382,7 @@ function main() {
   const signing = signingConfiguration(process.env);
   const workspaceVersion = parseWorkspaceVersion(fs.readFileSync(path.join(repo, "Cargo.toml"), "utf8"));
   const version = resolveMacVersion(workspaceVersion, options, signing, process.env);
-  assertPublishable(options.publish, signing, version);
+  assertPublishable(options.publish, signing, version, workspaceVersion, process.env);
   const target = rustTarget(options.arch);
   console.log(`Packaging Neha ${version} for macOS ${options.arch}`);
 

@@ -56,9 +56,15 @@ function errorMessage(error) {
 function buildSupport(app, env) {
   if (app.isPackaged !== true) return { supported: false, reason: "development" };
   const version = String(app.getVersion?.() ?? "0.0.0");
-  const channel = String(env.NEHA_UPDATE_CHANNEL ?? env.UPDATE_CHANNEL ?? "").toLowerCase();
-  // Nightly builds historically carried the workspace's 0.0.0 placeholder;
-  // release packaging injects the workspace version. Prereleases are tests too.
+  const channel = String(env.NEHA_DESKTOP_UPDATE_CHANNEL ?? env.UPDATE_CHANNEL ?? "").toLowerCase();
+  // The prefixed channel wins; the old name stays a compatibility fallback.
+  // A channel nobody serves is not a test build and needs its own explanation.
+  if (channel !== "" && channel !== "stable" && channel !== "nightly") {
+    return { supported: false, reason: "unsupported", channel };
+  }
+  // Nightly builds carry 0.0.<run>-ci.g<sha7>; release packaging injects the
+  // workspace CalVer version. A prerelease or the 0.0.0 placeholder is a test
+  // build too.
   if (
     channel === "nightly" ||
     version === "0.0.0" ||
@@ -71,9 +77,13 @@ function buildSupport(app, env) {
 }
 
 function unsupportedMessage(reason) {
-  return reason === "development"
-    ? "This is a development build. Automatic updates are unavailable."
-    : "This is a test build. Automatic updates are unavailable.";
+  if (reason === "development") {
+    return "This is a development build. Automatic updates are unavailable.";
+  }
+  if (reason === "unsupported") {
+    return "This build does not support automatic updates.";
+  }
+  return "This is a test build. Automatic updates are unavailable.";
 }
 
 function createUpdater(options) {
@@ -94,7 +104,17 @@ function createUpdater(options) {
   const log = options.log ?? (() => {});
   const openExternal = options.openExternal;
   const timers = options.timers;
+  // Windows scanners can lock a freshly written directory for a moment. Retry
+  // a directory rename a few times before failing the backup.
+  const renameAttempts = Number.isSafeInteger(options.backupRenameAttempts)
+    ? options.backupRenameAttempts
+    : 5;
+  const sleep = options.sleep ?? ((milliseconds) =>
+    new Promise((resolve) => setTimeout(resolve, milliseconds)));
   const support = options.support ?? buildSupport(app, env);
+  if (support.reason === "unsupported") {
+    log("the desktop update channel is not supported:", support.channel);
+  }
   const currentVersion = String(options.currentVersion ?? app.getVersion?.() ?? "0.0.0");
   const updateFile = path.join(userDataDir(), UPDATE_FILE);
 
@@ -106,6 +126,11 @@ function createUpdater(options) {
   let scheduled = false;
   let activeTask = null;
   let activeInstall = null;
+  // electron-updater emits "error" before the operation's promise rejects.
+  // Attribute a deferred error to a check when that check claims it first;
+  // otherwise an install that has started owns it.
+  const pendingUpdaterErrors = new Set();
+  const claimedCheckErrors = new WeakSet();
   let libraryQuitPending = false;
   let failedLibraryQuit = false;
 
@@ -212,6 +237,52 @@ function createUpdater(options) {
     intervalTimer = null;
   }
 
+  /** Whether a started install now owns the update state. */
+  function installTookOver() {
+    return state.status === STATUS.INSTALLING || activeInstall !== null;
+  }
+
+  /** An install owns the state from here on; an in-flight check must stand down. */
+  function supersedeActiveCheck() {
+    if (activeTask !== null) activeTask.superseded = true;
+  }
+
+  /** Marks the error a check's rejected promise carries as belonging to it. */
+  function claimCheckError(error) {
+    if (error !== null && typeof error === "object") claimedCheckErrors.add(error);
+    for (const entry of pendingUpdaterErrors) {
+      if (entry.error === error) entry.checkOwned = true;
+    }
+  }
+
+  /**
+   * Decides the source after the rejecting promise's microtask had its chance
+   * to claim the error.
+   *
+   * The error event comes before the promise rejects, so two microtask hops
+   * put the decision after that continuation. The decision still runs before
+   * the library's setImmediate quit, which must see the failed-install latch.
+   */
+  function attributeUpdaterError(error) {
+    const entry = {
+      error,
+      checkOwned: error !== null && typeof error === "object" && claimedCheckErrors.has(error),
+      install: activeInstall,
+    };
+    pendingUpdaterErrors.add(entry);
+    queueMicrotask(() => {
+      queueMicrotask(() => {
+        pendingUpdaterErrors.delete(entry);
+        if (entry.checkOwned) return;
+        if (entry.install?.installStarted && activeInstall === entry.install) {
+          entry.install.fail(entry.error);
+          return;
+        }
+        log("the desktop updater reported an error:", errorMessage(entry.error));
+      });
+    });
+  }
+
   function finishWithoutUpdate(task) {
     if (task.previousStatus === STATUS.READY) {
       update({
@@ -250,15 +321,25 @@ function createUpdater(options) {
   }
 
   async function runCheck(task) {
-    update({
-      status: STATUS.CHECKING,
-      manual: task.manual,
-      availableVersion: null,
-      progress: 0,
-      error: null,
-      reason: null,
-      releaseUrl: RELEASES_URL,
-    });
+    if (!task.keepReady) {
+      update({
+        status: STATUS.CHECKING,
+        manual: task.manual,
+        availableVersion: null,
+        progress: 0,
+        error: null,
+        reason: null,
+        releaseUrl: RELEASES_URL,
+      });
+    }
+    const abandon = () => {
+      log("the desktop update check stopped because an install now owns the update");
+      return {
+        ok: false,
+        status: state.status,
+        message: "An update is already being installed.",
+      };
+    };
     try {
       if (!autoUpdater?.checkForUpdates || !autoUpdater?.downloadUpdate) {
         throw new Error("The update service is unavailable.");
@@ -271,9 +352,27 @@ function createUpdater(options) {
       autoUpdater.allowPrerelease = false;
       autoUpdater.allowDowngrade = false;
       const result = await autoUpdater.checkForUpdates();
-      const info = result?.updateInfo ?? task.candidate;
+      // A check that finishes after the User starts an install must not take
+      // the Installing state, the quit flags, or the installer transaction away.
+      if (task.superseded || installTookOver()) return abandon();
+      if (result?.isUpdateAvailable === false) {
+        finishWithoutUpdate(task);
+        return { ok: true, status: state.status };
+      }
+      const info = result ? result.updateInfo : task.candidate;
       const version = String(info?.version ?? "").replace(/^v/, "");
-      if (parseVersion(version) === null || !isNewerVersion(version, currentVersion)) {
+      // A staged update is newer than the installed app. A remote version at
+      // or below it changes nothing: replacing it would re-download the same
+      // build or downgrade the ready offer.
+      const staged = task.previousStatus === STATUS.READY
+        ? task.previousAvailableVersion
+        : null;
+      const stagedVersion = parseVersion(staged) === null ? null : staged;
+      if (
+        parseVersion(version) === null ||
+        !isNewerVersion(version, currentVersion) ||
+        (stagedVersion !== null && !isNewerVersion(version, stagedVersion))
+      ) {
         finishWithoutUpdate(task);
         return { ok: true, status: state.status };
       }
@@ -286,6 +385,7 @@ function createUpdater(options) {
       });
       autoUpdater.autoDownload = true;
       await autoUpdater.downloadUpdate();
+      if (task.superseded || installTookOver()) return abandon();
       // Real electron-updater emits update-downloaded before its download
       // promise resolves. Keep the state machine correct for a compliant fake
       // or a future updater that resolves without that final event.
@@ -293,6 +393,11 @@ function createUpdater(options) {
       return { ok: true, status: state.status, version: state.availableVersion };
     } catch (error) {
       const message = errorMessage(error);
+      claimCheckError(error);
+      if (task.superseded || installTookOver()) {
+        log("the desktop update check ended during an install:", message);
+        return { ok: false, status: state.status, message };
+      }
       const visible = task.manual;
       const failureReason = state.status === STATUS.DOWNLOADING
         ? "download-failed"
@@ -330,8 +435,29 @@ function createUpdater(options) {
       return Promise.resolve({ ok: false, supported: false, reason: state.reason, message });
     }
     if (activeTask !== null) {
+      if (activeTask.superseded) {
+        // The install that superseded this check may have failed; the old task
+        // will still settle and write nothing. Wait for its slot, then run the
+        // check the User just asked for instead of reusing the dead task.
+        if (manual && !state.manual) update({ manual: true });
+        const previous = activeTask;
+        return previous.promise.catch(() => {}).then(() => check({ manual }));
+      }
       activeTask.manual ||= manual;
-      if (manual && !state.manual) update({ manual: true });
+      if (manual && activeTask.keepReady) {
+        activeTask.keepReady = false;
+        update({
+          status: STATUS.CHECKING,
+          manual: true,
+          availableVersion: null,
+          progress: 0,
+          error: null,
+          reason: null,
+          releaseUrl: RELEASES_URL,
+        });
+      } else if (manual && !state.manual) {
+        update({ manual: true });
+      }
       return activeTask.promise;
     }
     if (state.status === STATUS.INSTALLING) {
@@ -343,6 +469,12 @@ function createUpdater(options) {
     let rejectTask;
     const task = {
       manual,
+      // An install can start while a check is in flight. From then on the check
+      // must not change state, download, or fail the install.
+      superseded: false,
+      // A silent check during a ready state must not take the restart offer
+      // away. A manual press still reports the check it asked for.
+      keepReady: state.status === STATUS.READY && !manual,
       candidate: null,
       previousStatus: state.status,
       previousAvailableVersion: state.availableVersion,
@@ -386,7 +518,20 @@ function createUpdater(options) {
     });
   }
 
-  function backupDatabase() {
+  async function renameSoon(from, to) {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        fs.renameSync(from, to);
+        return;
+      } catch (error) {
+        const retryable = error?.code === "EPERM" || error?.code === "EBUSY";
+        if (!retryable || attempt >= renameAttempts - 1) throw error;
+        await sleep(40 * 2 ** attempt);
+      }
+    }
+  }
+
+  async function backupDatabase() {
     const source = path.join(spaceHome(), "db", "neha.sqlite3");
     if (!fs.existsSync(source)) return;
 
@@ -402,11 +547,19 @@ function createUpdater(options) {
         if (fs.existsSync(from)) fs.copyFileSync(from, path.join(temporary, `neha.sqlite3${suffix}`));
       }
 
-      // Publish a complete directory with one rename. Keep the prior backup
-      // until the new directory is in place, and restore it if publication fails.
-      fs.rmSync(previous, { recursive: true, force: true });
-      if (fs.existsSync(backup)) fs.renameSync(backup, previous);
-      fs.renameSync(temporary, backup);
+      // Publish a complete directory with one rename. A .old entry left by an
+      // earlier failed install is the last recoverable copy: keep it until the
+      // new backup is fully in place.
+      if (fs.existsSync(backup)) {
+        if (fs.existsSync(previous)) {
+          // The earlier copy already sits in .old and stays. Only this older
+          // duplicate can go before the new directory takes its place.
+          fs.rmSync(backup, { recursive: true, force: true });
+        } else {
+          await renameSoon(backup, previous);
+        }
+      }
+      await renameSoon(temporary, backup);
       if (fs.existsSync(previous)) {
         try { fs.rmSync(previous, { recursive: true, force: true }); } catch (error) {
           log("could not remove the previous Space database backup:", errorMessage(error));
@@ -415,7 +568,15 @@ function createUpdater(options) {
     } catch (error) {
       try { fs.rmSync(temporary, { recursive: true, force: true }); } catch {}
       if (fs.existsSync(previous) && !fs.existsSync(backup)) {
-        try { fs.renameSync(previous, backup); } catch {}
+        try {
+          await renameSoon(previous, backup);
+        } catch (restoreError) {
+          // Keep the last recoverable copy in place for the next attempt.
+          log(
+            "could not restore the previous Space database backup:",
+            errorMessage(restoreError),
+          );
+        }
       }
       throw error;
     }
@@ -438,6 +599,7 @@ function createUpdater(options) {
   }
 
   async function runInstall(task) {
+    supersedeActiveCheck();
     const quitState = getQuitState();
     const resumeChecks = firstTimer !== null ? "first" : intervalTimer !== null ? "interval" : null;
     try {
@@ -471,7 +633,7 @@ function createUpdater(options) {
         return { ok: false, message: "Neha is quitting." };
       }
       try {
-        backupDatabase();
+        await backupDatabase();
       } catch (error) {
         error.code = "BACKUP_FAILED";
         throw error;
@@ -589,7 +751,11 @@ function createUpdater(options) {
   }
 
   onUpdater("checking-for-update", () => {
-    if (activeTask !== null) update({ status: STATUS.CHECKING, progress: 0, error: null });
+    // electron-updater emits this during checkForUpdates(). A background check
+    // over a ready update keeps its restart offer and its downloaded version.
+    if (activeTask !== null && !activeTask.keepReady) {
+      update({ status: STATUS.CHECKING, progress: 0, error: null });
+    }
   });
   onUpdater("update-available", (info) => {
     if (activeTask !== null) activeTask.candidate = info;
@@ -609,13 +775,7 @@ function createUpdater(options) {
     libraryQuitPending = true;
   });
   onUpdater("error", (error) => {
-    if (activeInstall?.installStarted) {
-      activeInstall.fail(error);
-      return;
-    }
-    // checkForUpdates/downloadUpdate reject with the same error. Keep a log for
-    // an error emitted outside either promise without turning it into a dialog.
-    if (activeTask === null) log("the desktop updater reported an error:", errorMessage(error));
+    attributeUpdaterError(error);
   });
 
   if (autoUpdater) {
@@ -671,6 +831,9 @@ function createDesktopUpdater(options = {}) {
     : support.supported
       ? electron.autoUpdater ?? null
       : null;
+  // electron-updater logs through this object. It is optional so the state
+  // machine keeps running with fakes and in tests.
+  if (autoUpdater && options.logger) autoUpdater.logger = options.logger;
   const timers = options.timers ?? {
     setTimeout,
     clearTimeout,

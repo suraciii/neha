@@ -2459,7 +2459,7 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
 name = "neha"
-version = "0.1.0"
+version = "2026.12.1"
 dependencies = [
  "jiff 1.0.3",
  "serde",
@@ -2471,7 +2471,7 @@ dependencies = [
 
 [[package]]
 name = "neha-app"
-version = "0.1.0"
+version = "2026.12.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -2510,7 +2510,7 @@ dependencies = [
 
 [[package]]
 name = "neha-computer"
-version = "0.1.0"
+version = "2026.12.1"
 dependencies = [
  "base64 0.23.1",
  "core-foundation",
@@ -2535,7 +2535,7 @@ dependencies = [
 
 [[package]]
 name = "neha-gateway"
-version = "0.1.0"
+version = "2026.12.1"
 dependencies = [
  "axum",
  "bytes",
@@ -2562,7 +2562,7 @@ dependencies = [
 
 [[package]]
 name = "neha-loop"
-version = "0.1.0"
+version = "2026.12.1"
 dependencies = [
  "neha",
  "neha-computer",
@@ -2574,7 +2574,7 @@ dependencies = [
 
 [[package]]
 name = "neha-space"
-version = "0.1.0"
+version = "2026.12.1"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -2631,7 +2631,7 @@ dependencies = [
 
 [[package]]
 name = "neha-supervisor-k8s"
-version = "0.1.0"
+version = "2026.12.1"
 dependencies = [
  "axum",
  "futures-util",
@@ -2652,7 +2652,7 @@ dependencies = [
 
 [[package]]
 name = "neha-wire"
-version = "0.1.0"
+version = "2026.12.1"
 dependencies = [
  "neha",
  "neha-space",

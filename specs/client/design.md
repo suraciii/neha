@@ -88,11 +88,13 @@ Lease reports create no Record.
 
 ## Release identity and distribution
 
-The `[workspace.package].version` in `Cargo.toml` is the release version authority. A release tag MUST be `vMAJOR.MINOR.PATCH`, and its version MUST equal that workspace version.
+The `[workspace.package].version` in `Cargo.toml` is the release version authority. A release tag MUST be `vYYYY.M.N`, and its version MUST equal that workspace version. `YYYY` MUST be between 2026 and 21474, `M` between 1 and 12, and `N` between 1 and 999, with no leading zeros.
 
-Desktop packaging MUST inject the workspace version into `extraMetadata.version`. Nightly packaging MUST append `-nightly.<run_number>` to that version and mark the build as the nightly channel.
+Desktop packaging MUST inject the workspace version into `extraMetadata.version`. Nightly packaging MUST use `0.0.<N>-ci.g<sha7>`, where `N` is `GITHUB_RUN_NUMBER` from 1 to 65535 and `sha7` is the first seven characters of `GITHUB_SHA`; without CI it MUST use `0.0.0-ci.local`.
 
-Android MUST receive the same workspace version as `versionName`. Its `versionCode` MUST be `MAJOR * 10_000_000 + MINOR * 10_000 + PATCH` and remain a positive signed 32-bit integer. `MINOR` MUST be below 1,000 and `PATCH` below 10,000 so the formula stays strictly increasing.
+The nightly workflow MUST pass that version name as `NEHA_ANDROID_VERSION_NAME` and `N` as `NEHA_ANDROID_VERSION_CODE`.
+
+Android MUST receive the same workspace version as `versionName`. Its `versionCode` MUST be `YYYY * 100_000 + M * 1_000 + N` and remain a positive signed 32-bit integer. The formula stays strictly increasing because `M` is at most 12 and `N` at most 999.
 
 The release workflow MUST validate the tag and workspace version before it creates a draft. It MUST keep the release draft until both platform jobs succeed and every required asset is present.
 
@@ -204,10 +206,10 @@ ticket to the bundled CLI over loopback. It MUST NOT expose the token to a page.
 
 | Field | Contract |
 | --- | --- |
-| `version` | A Stable `MAJOR.MINOR.PATCH` version without a prefix |
+| `version` | A Stable `YYYY.M.N` CalVer version without a prefix or leading zeros |
 | `versionCode` | A positive integer from the [release formula](#release-identity-and-distribution); an update also requires it to exceed the installed code |
 | `minSdk` | A positive integer; the device SDK MUST meet or exceed it |
-| `apk` | A name matching `^Neha-\d+\.\d+\.\d+-release\.apk$` whose embedded version equals `version` |
+| `apk` | `Neha-<version>-release.apk`; the embedded version equals `version` and has no leading zeros |
 | `size` | The exact APK byte count, greater than zero and no greater than 128 MiB |
 | `sha256` | The lowercase hexadecimal SHA-256 digest of those exact APK bytes |
 

@@ -134,6 +134,8 @@ const en = {
   "desktop.update.retry": "Retry",
   "desktop.update.installing": "Installing update…",
   "desktop.update.unsupported": "Development builds do not update automatically",
+  "desktop.update.unsupportedTest": "Test builds do not update automatically",
+  "desktop.update.unsupportedBuild": "This build does not support automatic updates",
   "desktop.update.viewReleases": "View releases",
   "desktop.update.confirm":
     "Restart Neha to install v{version}? Local Space and Local Computer will stop temporarily.",
@@ -2385,6 +2387,8 @@ const zh: Record<MessageKey, string> = {
   "desktop.update.retry": "重试",
   "desktop.update.installing": "正在安装更新…",
   "desktop.update.unsupported": "当前为开发版，不支持自动更新",
+  "desktop.update.unsupportedTest": "当前为预览版，不支持自动更新",
+  "desktop.update.unsupportedBuild": "当前版本不支持自动更新",
   "desktop.update.viewReleases": "查看版本页",
   "desktop.update.confirm": "重启 Neha 以安装 v{version}？本地 Space 与本地计算机将暂时停止。",
   "desktop.update.confirmRemote": "当前远程观看或控制会话将会断开。",

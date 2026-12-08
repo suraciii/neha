@@ -1,4 +1,5 @@
 const assert = require("node:assert/strict");
+const { spawnSync } = require("node:child_process");
 const { EventEmitter } = require("node:events");
 const fs = require("node:fs");
 const os = require("node:os");
@@ -6,9 +7,26 @@ const path = require("node:path");
 const { test } = require("node:test");
 const vm = require("node:vm");
 const { CLEANUP_TIMEOUT_MS, STATUS, createUpdater } = require("../src/updater");
+const { fakeComputerChild, flush, loadMain } = require("./support/main-harness");
 
-function flush() {
-  return new Promise((resolve) => setImmediate(resolve));
+const QUIESCE_PROBE = path.join(__dirname, "support/quiesce-probe.js");
+
+/** Runs one quiesce scenario behind a hard parent watchdog. */
+function assertQuiesceProbe(scenario) {
+  const result = spawnSync(process.execPath, [QUIESCE_PROBE, scenario], {
+    encoding: "utf8",
+    timeout: 5000,
+  });
+  assert.equal(
+    result.error,
+    undefined,
+    `${scenario} probe exceeded its watchdog: ${result.error}`,
+  );
+  assert.equal(
+    result.status,
+    0,
+    `${scenario} probe failed:\n${result.stdout}\n${result.stderr}`,
+  );
 }
 
 function fakeClock() {
@@ -44,84 +62,6 @@ function fakeClock() {
       now = end;
     },
   };
-}
-
-function loadMain(t, options = {}) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), "neha-main-lifecycle-"));
-  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
-  const handlers = new Map();
-  const dialogs = [];
-  let quitCalls = 0;
-  const electron = {
-    app: {
-      isPackaged: false,
-      getVersion: () => "0.0.0",
-      requestSingleInstanceLock: () => true,
-      on: (name, handler) => handlers.set(name, handler),
-      once: () => {},
-      removeListener: () => {},
-      whenReady: () => ({ then: () => ({ catch: () => {} }) }),
-      getPath: () => home,
-      setPath: () => {},
-      quit: () => {
-        let prevented = false;
-        handlers.get("before-quit")?.({ preventDefault: () => { prevented = true; } });
-        if (!prevented) quitCalls += 1;
-      },
-      exit: () => {},
-    },
-    BrowserWindow: class {},
-    WebContentsView: class {},
-    dialog: {
-      showErrorBox: () => {},
-      showMessageBox: async (windowOrOptions, maybeOptions) => {
-        dialogs.push(maybeOptions ?? windowOrOptions);
-        return { response: 0 };
-      },
-    },
-    ipcMain: { handle: () => {} },
-    Menu: { buildFromTemplate: (value) => value, setApplicationMenu: () => {} },
-    net: { fetch: async () => new Response("Not found", { status: 404 }) },
-    protocol: { registerSchemesAsPrivileged: () => {}, handle: () => {} },
-    session: { defaultSession: {} },
-    shell: { openExternal: async () => {}, openPath: async () => {} },
-  };
-  const logs = {
-    configure: () => ({ info() {}, scope: () => ({ error() {} }) }),
-    redactText: String,
-    redactUrl: String,
-    logFile: () => path.join(home, "neha-desktop.log"),
-    tail: () => "",
-  };
-  const context = vm.createContext({
-    require(name) {
-      if (name === "electron") return electron;
-      if (name === "./logs") return logs;
-      if (name.startsWith("./")) return require(`../src/${name.slice(2)}`);
-      return require(name);
-    },
-    __dirname: path.join(__dirname, "../src"),
-    process: {
-      env: { NEHA_DESKTOP_HOME: home },
-      platform: process.platform,
-      stdout: { write() {} },
-      stderr: { write() {} },
-    },
-    console: { error() {} },
-    URL,
-    Response,
-    AbortController,
-    AbortSignal,
-    TextDecoder,
-    Date,
-    setTimeout: options.timers?.setTimeout ?? setTimeout,
-    clearTimeout: options.timers?.clearTimeout ?? clearTimeout,
-    setInterval: options.timers?.setInterval ?? setInterval,
-    clearInterval: options.timers?.clearInterval ?? clearInterval,
-    setImmediate,
-  });
-  vm.runInContext(fs.readFileSync(path.join(__dirname, "../src/main.js"), "utf8"), context);
-  return { context, handlers, dialogs, home, electron, quitCalls: () => quitCalls };
 }
 
 function fakeChild(clock, closeDelay) {
@@ -595,6 +535,43 @@ test("a late NSIS library quit is blocked after failure and a retry can launch",
   assert.equal(main.quitCalls(), 2, "the successful library quit is allowed");
   resolveExit();
   assert.equal((await retry).ok, true);
+});
+
+test("a Local Computer spawn error clears its handle so quiesce converges", { timeout: 10000 }, () => {
+  assertQuiesceProbe("spawn-error");
+});
+
+test("quiesce waits out an exit-before-close Local Computer without starving timers", { timeout: 10000 }, () => {
+  assertQuiesceProbe("exit-before-close");
+});
+
+test("before-quit waits for a stopped Local Computer's pending close", { timeout: 10000 }, () => {
+  assertQuiesceProbe("before-quit");
+});
+
+test("a failed cleanup cancels the quit and allows a retry", { timeout: 10000 }, async (t) => {
+  const main = loadMain(t);
+  main.context.__failingStop = async () => {
+    throw new Error("the daemon did not stop");
+  };
+  vm.runInContext("stopLocalComputer = __failingStop;", main.context);
+
+  let prevented = false;
+  main.handlers.get("before-quit")({ preventDefault: () => { prevented = true; } });
+  assert.equal(prevented, true);
+  for (let attempt = 0; attempt < 50; attempt += 1) await flush();
+
+  assert.equal(main.quitCalls(), 0, "a failed cleanup does not quit");
+  assert.equal(vm.runInContext("quitting", main.context), false);
+  assert.equal(vm.runInContext("userQuitting", main.context), false);
+  assert.equal(main.errors.length, 1, "the User sees why the quit was cancelled");
+  assert.match(main.errors[0].title, /did not quit/i);
+
+  main.context.__stopOk = async () => {};
+  vm.runInContext("stopLocalComputer = __stopOk;", main.context);
+  main.handlers.get("before-quit")({ preventDefault: () => { prevented = true; } });
+  for (let attempt = 0; attempt < 50 && main.quitCalls() === 0; attempt += 1) await flush();
+  assert.equal(main.quitCalls(), 1, "a retry after cleanup succeeds");
 });
 
 test("the native menu explicitly reports an up-to-date manual check", async (t) => {

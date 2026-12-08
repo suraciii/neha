@@ -8,11 +8,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import android_release as release
 
@@ -21,74 +24,162 @@ SCRIPT = Path(__file__).resolve().with_name("android_release.py")
 
 class VersionTests(unittest.TestCase):
     def test_formula(self) -> None:
-        self.assertEqual(release.version_code("0.2.0"), 20000)
-        self.assertEqual(release.version_code("0.2.1"), 20001)
-        self.assertEqual(release.version_code("1.2.3"), 10020003)
+        self.assertEqual(release.version_code("2026.12.1"), 202_612_001)
+        self.assertEqual(release.version_code("2026.1.1"), 202_601_001)
+        self.assertEqual(release.version_code("2027.1.1"), 202_701_001)
 
-    def test_formula_is_strict_at_the_minor_boundary(self) -> None:
-        self.assertEqual(release.version_code("0.999.9999"), 9_999_999)
+    def test_formula_is_strictly_increasing_at_component_boundaries(self) -> None:
         self.assertLess(
-            release.version_code("0.999.9999"), release.version_code("1.0.0")
+            release.version_code("2026.12.999"), release.version_code("2027.1.1")
         )
-        with self.assertRaises(release.ReleaseError):
-            release.version_code("0.1000.0")
+        self.assertLess(
+            release.version_code("2026.1.999"), release.version_code("2026.2.1")
+        )
+        self.assertEqual(release.version_code("21474.12.999"), 2_147_412_999)
+        self.assertLessEqual(release.version_code("21474.12.999"), release.MAX_VERSION_CODE)
 
-    def test_illegal_versions_are_rejected(self) -> None:
+    def test_calver_ranges_are_enforced(self) -> None:
         for value in (
-            "",
-            "v0.2.0",
-            "0.2",
-            "0.2.0-rc1",
-            "0.2.0+build",
-            "01.2.3",
-            "0.02.3",
-            "0.2.03",
-            "１.2.3",
-            "0.2.0\n",
+            "21475.1.1",
+            "2026.13.1",
+            "2026.12.0",
+            "2025.12.1",
+            "2026.0.1",
+            "2026.12.1000",
         ):
             with self.subTest(value=value), self.assertRaises(release.ReleaseError):
                 release.version_code(value)
 
-    def test_ambiguous_or_overflowing_codes_are_rejected(self) -> None:
-        for value in ("0.1000.0", "0.2.10000", "300.0.0"):
+    def test_illegal_versions_are_rejected(self) -> None:
+        for value in (
+            "",
+            "v2026.12.1",
+            "2026.12",
+            "2026.12.1.1",
+            "2026.12.1-rc1",
+            "2026.12.1+build",
+            "02026.12.1",
+            "2026.01.1",
+            "2026.12.01",
+            "２０２６.12.1",
+            "2026.12.1\n",
+            "0.0.0",
+            "0.1.0",
+        ):
             with self.subTest(value=value), self.assertRaises(release.ReleaseError):
-                release.validate_version_code(release.version_code(value), version=value)
+                release.version_code(value)
 
     def test_tag_must_match_workspace_version(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             cargo = Path(directory) / "Cargo.toml"
             cargo.write_text(
-                '[workspace.package]\nversion = "0.2.0"\n', encoding="utf-8"
+                '[workspace.package]\nversion = "2026.12.1"\n', encoding="utf-8"
             )
-            self.assertEqual(release.validate_release("v0.2.0", cargo), ("0.2.0", 20000))
-            for tag in ("0.2.0", "v0.2.1", "v0.2.0-rc1", "v01.2.0"):
+            self.assertEqual(
+                release.validate_release("v2026.12.1", cargo),
+                ("2026.12.1", 202_612_001),
+            )
+            for tag in (
+                "2026.12.1",
+                "v2026.12.2",
+                "v2026.12.1-rc1",
+                "v02026.12.1",
+                "v2025.12.1",
+            ):
                 with self.subTest(tag=tag), self.assertRaises(release.ReleaseError):
                     release.validate_release(tag, cargo)
 
-    def test_int32_boundary_versions(self) -> None:
+    def test_workspace_version_must_be_calver(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             cargo = Path(directory) / "Cargo.toml"
-            cargo.write_text(
-                '[workspace.package]\nversion = "214.748.3647"\n', encoding="utf-8"
-            )
-            self.assertEqual(
-                release.validate_release("v214.748.3647", cargo),
-                ("214.748.3647", release.MAX_VERSION_CODE),
-            )
-            cargo.write_text(
-                '[workspace.package]\nversion = "214.748.3648"\n', encoding="utf-8"
-            )
-            with self.assertRaises(release.ReleaseError):
-                release.validate_release("v214.748.3648", cargo)
+            for value in ("0.1.0", "2025.12.1", "2026.13.1", "2026.12.0"):
+                cargo.write_text(
+                    f'[workspace.package]\nversion = "{value}"\n', encoding="utf-8"
+                )
+                with self.subTest(value=value), self.assertRaises(release.ReleaseError):
+                    release.workspace_version(cargo)
 
-    def test_zero_code_is_not_a_release(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            cargo = Path(directory) / "Cargo.toml"
-            cargo.write_text(
-                '[workspace.package]\nversion = "0.0.0"\n', encoding="utf-8"
+
+class NightlyTests(unittest.TestCase):
+    def test_reads_the_run_number_and_short_sha(self) -> None:
+        self.assertEqual(
+            release.nightly_version("412", "fe3c569a1b2c3d4e5f6a7b8c9d0e1f2"),
+            ("0.0.412-ci.gfe3c569", 412),
+        )
+        self.assertEqual(
+            release.nightly_version("1", "0123456"), ("0.0.1-ci.g0123456", 1)
+        )
+        self.assertEqual(
+            release.nightly_version("65535", "abcdef0123456789"),
+            ("0.0.65535-ci.gabcdef0", 65535),
+        )
+
+    def test_reads_the_environment_when_arguments_are_omitted(self) -> None:
+        environment = {
+            "GITHUB_RUN_NUMBER": "42",
+            "GITHUB_SHA": "deadbeefcafebabe",
+        }
+        with mock.patch.dict(os.environ, environment, clear=False):
+            self.assertEqual(
+                release.nightly_version(), ("0.0.42-ci.gdeadbee", 42)
             )
-            with self.assertRaises(release.ReleaseError):
-                release.validate_release("v0.0.0", cargo)
+
+    def test_without_ci_falls_back_to_a_local_test_build(self) -> None:
+        with mock.patch.dict(
+            os.environ, {"GITHUB_RUN_NUMBER": "", "GITHUB_SHA": ""}, clear=False
+        ):
+            self.assertEqual(release.nightly_version(), ("0.0.0-ci.local", 1))
+
+    def test_rejects_invalid_run_numbers_and_shas(self) -> None:
+        for run_number in ("0", "65536", "-1", "01", "4 2", "abc"):
+            with self.subTest(run_number=run_number), self.assertRaises(
+                release.ReleaseError
+            ):
+                release.nightly_version(run_number, "fe3c569a1b2c3d4e")
+        for sha in ("", "abc", "zzzzzzz", "fe3c56"):
+            with self.subTest(sha=sha), self.assertRaises(release.ReleaseError):
+                release.nightly_version("42", sha)
+
+
+class LatestTests(unittest.TestCase):
+    def test_a_first_or_newer_release_is_latest(self) -> None:
+        self.assertTrue(release.is_newest("2026.12.1", []))
+        self.assertTrue(release.is_newest("2026.12.2", ["v2026.12.1"]))
+        self.assertTrue(release.is_newest("2027.1.1", ["v2026.12.2"]))
+        self.assertTrue(release.is_newest("2027.2.1", ["v2026.12.999", "v2027.1.1"]))
+
+    def test_a_maintenance_patch_does_not_go_backwards(self) -> None:
+        self.assertFalse(release.is_newest("2026.12.1", ["v2026.12.1"]))
+        self.assertFalse(release.is_newest("2026.11.2", ["v2026.12.1"]))
+        self.assertFalse(release.is_newest("2026.12.5", ["v2027.1.1"]))
+        self.assertFalse(
+            release.is_newest("2026.12.2", ["v2026.12.3", "v2026.12.1"])
+        )
+
+    def test_ignores_tags_that_are_not_stable_versions(self) -> None:
+        self.assertTrue(
+            release.is_newest("2026.12.1", ["nightly", "v2026.12.1-rc1", ""])
+        )
+        self.assertFalse(release.is_newest("2026.12.1", ["v2026.12.1"]))
+
+    def test_ignores_prerelease_and_non_calver_tags(self) -> None:
+        for tag in (
+            "v2027.1.1-rc1",
+            "v2027.99.0",
+            "v0.1.0",
+            "v2026.12.0",
+            "v2026.13.1",
+            "v21475.1.1",
+            "v02026.12.1",
+        ):
+            with self.subTest(tag=tag):
+                self.assertTrue(release.is_newest("2026.12.1", [tag]))
+
+    def test_a_maintenance_release_published_late_is_not_latest(self) -> None:
+        # 2026.11.2 may be published after 2026.12.1; the published tag alone
+        # decides latest, so the maintenance patch must not take the badge.
+        self.assertFalse(release.is_newest("2026.11.2", ["v2026.12.1"]))
+        self.assertTrue(release.is_newest("2027.1.1", ["v2026.12.1"]))
 
 
 class ManifestTests(unittest.TestCase):
@@ -99,7 +190,7 @@ class ManifestTests(unittest.TestCase):
         self.apk = self.root / "app-release.apk"
         self.bytes = b"Neha release fixture\n" * 128
         self.apk.write_bytes(self.bytes)
-        self.manifest = release.build_manifest("0.2.1", 24, self.apk)
+        self.manifest = release.build_manifest("2026.12.1", 24, self.apk)
 
     def assert_invalid(self, **changes: object) -> None:
         manifest = dict(self.manifest)
@@ -111,20 +202,20 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(
             self.manifest,
             {
-                "version": "0.2.1",
-                "versionCode": 20001,
+                "version": "2026.12.1",
+                "versionCode": 202_612_001,
                 "minSdk": 24,
-                "apk": "Neha-0.2.1-release.apk",
+                "apk": "Neha-2026.12.1-release.apk",
                 "size": len(self.bytes),
                 "sha256": hashlib.sha256(self.bytes).hexdigest(),
             },
         )
         release.validate_manifest(
-            self.manifest, self.apk, version="0.2.1", min_sdk=24
+            self.manifest, self.apk, version="2026.12.1", min_sdk=24
         )
 
     def test_manifest_has_exact_fields_and_no_url(self) -> None:
-        self.assert_invalid(url="https://example.invalid/Neha-0.2.1-release.apk")
+        self.assert_invalid(url="https://example.invalid/Neha-2026.12.1-release.apk")
         missing = dict(self.manifest)
         del missing["minSdk"]
         with self.assertRaises(release.ReleaseError):
@@ -132,13 +223,16 @@ class ManifestTests(unittest.TestCase):
 
     def test_apk_filename_whitelist_and_embedded_version(self) -> None:
         for name in (
-            "../Neha-0.2.1-release.apk",
-            "https://example.invalid/Neha-0.2.1-release.apk",
-            "Neha-0.2.1-debug.apk",
-            "Neha-0.2.2-release.apk",
-            "Neha-0.2.1-release.APK",
-            "Neha-0.2.1-release.apk?download=1",
-            "neha-0.2.1-release.apk",
+            "../Neha-2026.12.1-release.apk",
+            "https://example.invalid/Neha-2026.12.1-release.apk",
+            "Neha-2026.12.1-debug.apk",
+            "Neha-2026.12.2-release.apk",
+            "Neha-2026.12.1-release.APK",
+            "Neha-2026.12.1-release.apk?download=1",
+            "neha-2026.12.1-release.apk",
+            "Neha-02026.12.1-release.apk",
+            "Neha-2026.012.1-release.apk",
+            "Neha-2026.12.01-release.apk",
         ):
             with self.subTest(name=name):
                 self.assert_invalid(apk=name)
@@ -161,7 +255,7 @@ class ManifestTests(unittest.TestCase):
                 self.assert_invalid(sha256=sha256)
 
     def test_version_code_and_min_sdk_contract(self) -> None:
-        for code in (0, -1, True, "20001", 20000, release.MAX_VERSION_CODE + 1):
+        for code in (0, -1, True, "202612001", 202_612_002, release.MAX_VERSION_CODE + 1):
             with self.subTest(code=code):
                 self.assert_invalid(versionCode=code)
         for min_sdk in (0, -1, True, "24"):
@@ -171,8 +265,9 @@ class ManifestTests(unittest.TestCase):
             release.validate_manifest(
                 dict(self.manifest, minSdk=23), self.apk, min_sdk=24
             )
-        self.assert_invalid(version="0.2.2")
-        self.assert_invalid(version="0.2.1-rc1")
+        self.assert_invalid(version="2026.12.2")
+        self.assert_invalid(version="2026.12.1-rc1")
+        self.assert_invalid(version="2025.12.1")
 
     def test_hash_covers_the_exact_apk_bytes(self) -> None:
         changed = bytes([self.bytes[0] ^ 1]) + self.bytes[1:]
@@ -183,40 +278,100 @@ class ManifestTests(unittest.TestCase):
     def test_empty_and_oversized_apks_are_rejected(self) -> None:
         self.apk.write_bytes(b"")
         with self.assertRaises(release.ReleaseError):
-            release.build_manifest("0.2.1", 24, self.apk)
+            release.build_manifest("2026.12.1", 24, self.apk)
         with self.apk.open("wb") as output:
             output.truncate(release.MAX_APK_BYTES + 1)
         with self.assertRaises(release.ReleaseError):
-            release.build_manifest("0.2.1", 24, self.apk)
+            release.build_manifest("2026.12.1", 24, self.apk)
+
+
+class BadgingTests(unittest.TestCase):
+    def badging(self, *, version: str = "2026.12.1", code: int = 202_612_001, sdk: int = 24) -> Path:
+        directory = tempfile.mkdtemp(prefix="neha-badging-")
+        self.addCleanup(shutil.rmtree, directory, True)
+        path = Path(directory) / "badging.txt"
+        path.write_text(
+            "package: name='ai.neha.android' versionCode='"
+            f"{code}' versionName='{version}' platformBuildVersionName='16'\n"
+            f"sdkVersion:'{sdk}'\ntargetSdkVersion:'36'\n",
+            encoding="utf-8",
+        )
+        return path
+
+    def test_reads_and_accepts_the_release_identity(self) -> None:
+        path = self.badging()
+        self.assertEqual(
+            release.read_badging(path), ("ai.neha.android", 202_612_001, "2026.12.1", 24)
+        )
+        release.validate_badging(path, version="2026.12.1", min_sdk=24)
+
+    def test_checks_a_nightly_identity_when_given_explicitly(self) -> None:
+        path = self.badging(version="0.0.412-ci.gfe3c569", code=412, sdk=24)
+        release.validate_badging(
+            path,
+            version_name="0.0.412-ci.gfe3c569",
+            version_code_value=412,
+            min_sdk=24,
+        )
+        with self.assertRaises(release.ReleaseError):
+            release.validate_badging(
+                path, version_name="0.0.413-ci.gfe3c569", version_code_value=412
+            )
+        with self.assertRaises(release.ReleaseError):
+            release.validate_badging(
+                path, version_name="0.0.412-ci.gfe3c569", version_code_value=413
+            )
+        with self.assertRaises(release.ReleaseError):
+            release.validate_badging(path, min_sdk=26)
+        with self.assertRaises(release.ReleaseError):
+            release.validate_badging(path, version_code_value=0)
+
+    def test_rejects_a_wrong_package_version_or_min_sdk(self) -> None:
+        with self.assertRaises(release.ReleaseError):
+            release.validate_badging(self.badging(code=1), version="2026.12.1", min_sdk=24)
+        with self.assertRaises(release.ReleaseError):
+            release.validate_badging(self.badging(version="2026.12.2"), version="2026.12.1", min_sdk=24)
+        with self.assertRaises(release.ReleaseError):
+            release.validate_badging(self.badging(sdk=26), version="2026.12.1", min_sdk=24)
 
 
 class CommandTests(unittest.TestCase):
-    def run_command(self, *arguments: str) -> subprocess.CompletedProcess[str]:
+    def run_command(
+        self, *arguments: str, environment: dict[str, str] | None = None, stdin: str | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        env = dict(os.environ)
+        env.pop("GITHUB_RUN_NUMBER", None)
+        env.pop("GITHUB_SHA", None)
+        env.update(environment or {})
         return subprocess.run(
             [sys.executable, str(SCRIPT), *arguments],
             capture_output=True,
             text=True,
             check=False,
+            env=env,
+            input=stdin,
         )
 
     def test_version_and_manifest_entry_points(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             cargo = root / "Cargo.toml"
-            cargo.write_text('[workspace.package]\nversion = "0.2.1"\n', encoding="utf-8")
+            cargo.write_text('[workspace.package]\nversion = "2026.12.1"\n', encoding="utf-8")
             outputs = root / "github-output"
             result = self.run_command(
                 "version",
                 "--tag",
-                "v0.2.1",
+                "v2026.12.1",
                 "--cargo",
                 str(cargo),
                 "--github-output",
                 str(outputs),
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertEqual(json.loads(result.stdout), {"version": "0.2.1", "versionCode": 20001})
-            self.assertIn("version_code=20001\n", outputs.read_text(encoding="utf-8"))
+            self.assertEqual(
+                json.loads(result.stdout), {"version": "2026.12.1", "versionCode": 202_612_001}
+            )
+            self.assertIn("version_code=202612001\n", outputs.read_text(encoding="utf-8"))
 
             apk = root / "app-release.apk"
             apk.write_bytes(b"command fixture\n")
@@ -226,7 +381,7 @@ class CommandTests(unittest.TestCase):
                 "--apk",
                 str(apk),
                 "--version",
-                "0.2.1",
+                "2026.12.1",
                 "--min-sdk",
                 "24",
                 "--output",
@@ -240,7 +395,7 @@ class CommandTests(unittest.TestCase):
                 "--apk",
                 str(apk),
                 "--version",
-                "0.2.1",
+                "2026.12.1",
                 "--min-sdk",
                 "24",
             )
@@ -256,12 +411,116 @@ class CommandTests(unittest.TestCase):
                 "--apk",
                 str(apk),
                 "--version",
-                "0.2.1",
+                "2026.12.1",
                 "--min-sdk",
                 "24",
             )
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("regenerate the manifest", result.stderr)
+
+    def test_nightly_entry_point_writes_workflow_outputs(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            outputs = Path(directory) / "github-output"
+            result = self.run_command(
+                "nightly",
+                "--github-output",
+                str(outputs),
+                environment={
+                    "GITHUB_RUN_NUMBER": "412",
+                    "GITHUB_SHA": "fe3c569a1b2c3d4e5f6a7b8c9d0e1f2",
+                },
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(
+                json.loads(result.stdout),
+                {"version": "0.0.412-ci.gfe3c569", "versionCode": 412},
+            )
+            written = outputs.read_text(encoding="utf-8")
+            self.assertIn("version=0.0.412-ci.gfe3c569\n", written)
+            self.assertIn("version_code=412\n", written)
+
+    def test_nightly_entry_point_falls_back_without_ci(self) -> None:
+        result = self.run_command("nightly")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(
+            json.loads(result.stdout), {"version": "0.0.0-ci.local", "versionCode": 1}
+        )
+
+    def test_nightly_entry_point_rejects_a_run_number_above_the_limit(self) -> None:
+        result = self.run_command(
+            "nightly",
+            environment={
+                "GITHUB_RUN_NUMBER": "65536",
+                "GITHUB_SHA": "fe3c569a1b2c3d4e",
+            },
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("between 1 and 65535", result.stderr)
+
+    def test_latest_entry_point_reads_published_tags_from_stdin(self) -> None:
+        result = self.run_command(
+            "latest", "--version", "2026.12.2", stdin="v2026.12.1\nv2026.11.9\n"
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stdout.strip(), "true")
+
+        result = self.run_command(
+            "latest", "--version", "2026.12.1", stdin="v2026.12.2\n"
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stdout.strip(), "false")
+
+    def test_badging_entry_point(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            badging = Path(directory) / "badging.txt"
+            badging.write_text(
+                "package: name='ai.neha.android' versionCode='202612001' "
+                "versionName='2026.12.1' platformBuildVersionName='16'\n"
+                "sdkVersion:'24'\n",
+                encoding="utf-8",
+            )
+            result = self.run_command(
+                "check-badging",
+                "--badging",
+                str(badging),
+                "--version",
+                "2026.12.1",
+                "--min-sdk",
+                "24",
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+            nightly_badging = Path(directory) / "nightly-badging.txt"
+            nightly_badging.write_text(
+                "package: name='ai.neha.android' versionCode='412' "
+                "versionName='0.0.412-ci.gfe3c569' platformBuildVersionName='16'\n"
+                "sdkVersion:'24'\n",
+                encoding="utf-8",
+            )
+            result = self.run_command(
+                "check-badging",
+                "--badging",
+                str(nightly_badging),
+                "--version-name",
+                "0.0.412-ci.gfe3c569",
+                "--version-code",
+                "412",
+                "--min-sdk",
+                "24",
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            result = self.run_command(
+                "check-badging",
+                "--badging",
+                str(nightly_badging),
+                "--version-name",
+                "0.0.412-ci.gfe3c569",
+                "--version-code",
+                "0",
+                "--min-sdk",
+                "24",
+            )
+            self.assertNotEqual(result.returncode, 0)
 
     def test_self_check_entry_point(self) -> None:
         result = self.run_command("self-check")

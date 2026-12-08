@@ -54,7 +54,7 @@ pnpm package:mac -- --arch arm64
 The script builds the release sidecar (`aarch64-apple-darwin`), builds the UI,
 stages both as resources, and runs electron-builder for `dmg` and `zip`. Use
 `--arch x64` for `x86_64-apple-darwin`; run `rustup target add
-x86_64-apple-darwin` first on Apple Silicon. Use `--version X.Y.Z` for a Stable
+x86_64-apple-darwin` first on Apple Silicon. Use `--version YYYY.M.N` for a Stable
 version. The result is `dist/Neha-<version>-mac-<arch>.dmg` and `.zip`.
 
 The build uses no Developer ID unless `CSC_LINK` and `CSC_KEY_PASSWORD` provide
@@ -63,7 +63,7 @@ a certificate. Notarization adds `APPLE_API_KEY`, `APPLE_API_KEY_ID`, and
 `CSC_IDENTITY_AUTO_DISCOVERY=false` when no certificate is available, so a local
 run never picks up an unrelated keychain identity, appends `-preview` to a
 non-nightly default version so the updater treats it as a test build, and writes
-an ad-hoc-signed preview. `--publish always` requires a Stable `X.Y.Z` version
+an ad-hoc-signed preview. `--publish always` requires a Stable `YYYY.M.N` version
 plus signing and notarization credentials. After the app and sidecar pass the architecture,
 hardened-runtime signature, `spctl`, and stapled notarization checks, the script
 uploads the architecture-specific `.dmg`, `.zip`, and `.zip.blockmap` files to

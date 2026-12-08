@@ -159,8 +159,8 @@ computer**.
 
 ### Release checklist
 
-- Tag the release `vX.Y.Z`, with `X.Y.Z` equal to the workspace version in
-  `Cargo.toml`.
+- Tag the release `vYYYY.M.N`, with `YYYY.M.N` equal to the workspace CalVer
+  version in `Cargo.toml`.
 - Build the Windows NSIS installer and publish `Neha-Setup-<version>.exe`,
   `Neha-Setup-<version>.exe.blockmap`, and `latest.yml` to the same GitHub
   Release. The release must be published, not a draft or prerelease.
@@ -171,9 +171,11 @@ computer**.
   files. Also verify that closing the app without choosing Restart does not run
   the installer.
 
-Nightly packaging can set `NEHA_UPDATE_CHANNEL=nightly`; a prerelease version or
-the `0.0.0` packaging placeholder is also treated as a test build. Stable release
-packaging injects the workspace version.
+Nightly packaging sets `NEHA_DESKTOP_UPDATE_CHANNEL=nightly` from GitHub Actions;
+the packaged version is `0.0.<run>-ci.g<sha7>`, with `0.0.0-ci.local` when no run
+number is present. A prerelease version or the `0.0.0` packaging placeholder is
+also treated as a test build. Stable release packaging injects the workspace
+CalVer version (`2026.12.1`).
 
 ## Older alpha data
 
@@ -212,7 +214,7 @@ The script builds the release sidecar for the host architecture
 (`aarch64-apple-darwin` on Apple Silicon, `x86_64-apple-darwin` on Intel), builds
 the UI, stages both under `resources/`, and runs electron-builder for `dmg` and
 `zip`. Use `--arch arm64` or `--arch x64` to choose an architecture, and
-`--version X.Y.Z` to package a Stable version without editing `package.json`.
+`--version YYYY.M.N` to package a Stable version without editing `package.json`.
 The result is `dist/Neha-<version>-mac-<arch>.dmg` and `.zip`. Add
 `x86_64-apple-darwin` with `rustup target add` before packaging `--arch x64` on
 Apple Silicon.
@@ -222,7 +224,7 @@ Signing reads `CSC_LINK` and `CSC_KEY_PASSWORD`. Notarization also needs
 naming the `.p8` file. Without a certificate the script disables identity
 discovery, appends `-preview` to a non-nightly default version so the updater treats it
 as a test build, and writes an ad-hoc-signed preview package. `--publish always`
-requires a Stable `X.Y.Z` version plus signing and notarization credentials; it checks the app and sidecar
+requires a Stable `YYYY.M.N` version plus signing and notarization credentials; it checks the app and sidecar
 architecture, hardened-runtime signatures, `spctl`, and stapled notarization
 ticket first, then uploads the architecture-specific `.dmg`, `.zip`, and
 `.zip.blockmap` files to the draft release `v<version>` with `gh` (leaving a

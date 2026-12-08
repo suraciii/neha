@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// The `engines.neha` range a package fixture declares to support this build.
+const CURRENT_ENGINES: &str = concat!(">=", env!("CARGO_PKG_VERSION"));
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_admin_installs_a_package_and_its_bot_uses_it() {
     let (mcp_url, mcp_headers, mcp_task) = fake_mcp_server_with_headers().await;
@@ -503,7 +506,7 @@ async fn the_admin_previews_and_reads_one_package_page() {
         "description": "Weekly reports",
         "author": {"name": "Ada"},
         "homepage": "https://example.com/reports",
-        "extensions": {"ai.neha": {"icon": "icon.png", "engines": {"neha": "^0.1.0"}}},
+        "extensions": {"ai.neha": {"icon": "icon.png", "engines": {"neha": CURRENT_ENGINES}}},
     })
     .to_string();
     let icon = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
@@ -539,7 +542,7 @@ async fn the_admin_previews_and_reads_one_package_page() {
     assert_eq!(preview["author"], json!("Ada"));
     assert_eq!(preview["homepage"], json!("https://example.com/reports"));
     assert_eq!(preview["commit"], json!(commit));
-    assert_eq!(preview["engines"], json!("^0.1.0"));
+    assert_eq!(preview["engines"], json!(CURRENT_ENGINES));
     assert_eq!(preview["compatible"], json!(true));
     assert!(
         preview["icon"]
