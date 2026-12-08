@@ -669,6 +669,15 @@
     font-size: var(--text-sm);
   }
 
+  /* The separator between the Bot's kind and its Computer's state. */
+
+  .bot-panel__dot {
+    width: 2px;
+    height: 2px;
+    border-radius: 50%;
+    background: var(--ink-4);
+  }
+
   /* The form that adds a rule: fields on one row, then its action. */
 
   .bot-form {

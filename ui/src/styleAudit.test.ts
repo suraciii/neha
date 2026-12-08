@@ -7,9 +7,17 @@ import { resolve } from "node:path";
 import type { Declaration } from "postcss";
 import { describe, expect, it } from "vitest";
 
-import { declarations, declValue, findRules, layerOf, readAllSheets } from "@/test/cssAudit";
+import {
+  customProps,
+  declarations,
+  declValue,
+  findRules,
+  layerOf,
+  readAllSheets,
+} from "@/test/cssAudit";
 
 const all = readAllSheets();
+const rootTokens = customProps(":root");
 
 function phoneDeclarations(file: string, selector: string): Declaration[] {
   return findRules(selector, { path: file, media: "(max-width: 900px)" }).flatMap(declarations);
@@ -21,6 +29,12 @@ function phoneValue(file: string, selector: string, property: string): string {
     .at(-1);
   if (!declaration) throw new Error(`no ${property} on ${selector} in ${file} at 900px`);
   return declaration.value;
+}
+
+// The floor table is written in px, so a tokenised control size resolves
+// through the root token table; --h-ctl-md is the 40px step.
+function resolved(value: string | undefined): string | undefined {
+  return value?.replace(/var\((--[\w-]+)\)/g, (token, name: string) => rootTokens[name] ?? token);
 }
 
 describe("the static style audit", () => {
@@ -42,7 +56,7 @@ describe("the static style audit", () => {
       ["pages/chat/ui/BotPanel.css", ".bot-model__trigger", "40px"],
       ["pages/chat/ui/BotPanel.css", ".bot-model__row", "40px"],
       ["shared/styles/primitives.css", ".row__remove", "40px", "40px"],
-      ["pages/spaces/ui/SpacesMenu.css", ".spaces__close", "40px", "40px"],
+      ["pages/spaces/ui/SpacesMenu.css", ".spaces__close", "44px", "44px"],
       ["shared/ui/SpaceList/SpaceList.css", ".spacelist__action", "40px", "40px"],
       ["pages/library/ui/LibraryPage.css", ".package-detail__tool-toggle", "40px"],
       ["pages/chat/ui/RunDetailsView.css", ".run-details__back", "44px", "44px"],
@@ -51,6 +65,7 @@ describe("the static style audit", () => {
       ["pages/chat/ui/RunDetailsView.css", ".run-details__page", "40px"],
       ["pages/chat/ui/RunDetailsView.css", ".run-details__image", "40px"],
       ["pages/chat/ui/RunDetailsView.css", ".run-details__subagent", "40px"],
+      ["pages/setup/ui/SetupPage.css", ".setup__help-inline summary", "40px", "40px"],
       // The Hosted Space chip and its inline invitation form keep the same
       // floor on a phone as the rest of the roster.
       ["app/shell/Roster.css", ".spacechip", "44px"],
@@ -61,10 +76,10 @@ describe("the static style audit", () => {
       const heights = phoneDeclarations(file, selector).filter((node) =>
         /^(?:min-height|height)$/.test(node.prop),
       );
-      expect(heights.at(-1)?.value, `${selector} in ${file}`).toBe(floor);
+      expect(resolved(heights.at(-1)?.value), `${selector} in ${file}`).toBe(floor);
       if (wide) {
         const widths = phoneDeclarations(file, selector).filter((node) => node.prop === "width");
-        expect(widths.at(-1)?.value, `${selector} width in ${file}`).toBe(wide);
+        expect(resolved(widths.at(-1)?.value), `${selector} width in ${file}`).toBe(wide);
       }
     }
     expect(phoneValue("pages/chat/ui/ChatView.css", ".chat__group-view-button", "min-height")).toBe(

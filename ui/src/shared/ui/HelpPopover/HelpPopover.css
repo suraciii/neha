@@ -91,10 +91,18 @@
 
   @media (max-width: 900px) {
     /* A phone's header controls keep the 40px touch floor. */
-    .help-popover__trigger,
-    .help-popover__close {
+    .help-popover__trigger {
       width: 40px;
       height: 40px;
+    }
+    /* The note's Close is the same floating circle the dialogs draw. */
+    .help-popover__close {
+      width: 44px;
+      height: 44px;
+      border: 1px solid var(--line);
+      border-radius: 50%;
+      background: var(--raised);
+      color: var(--ink);
     }
   }
 }

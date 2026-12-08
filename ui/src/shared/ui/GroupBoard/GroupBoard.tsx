@@ -41,20 +41,7 @@ export default function GroupBoard(props: GroupBoardProps) {
         <Show when={hasBoard() || canManage()}>
           <header class="group-board__head">
             <Show when={hasBoard()}>
-              <h2
-                class="group-board__name"
-                style={{
-                  "min-width": "0",
-                  margin: "0",
-                  overflow: "hidden",
-                  "font-size": "var(--text-md)",
-                  "font-weight": "600",
-                  "text-overflow": "ellipsis",
-                  "white-space": "nowrap",
-                }}
-              >
-                {props.boardName ?? t("group.view.board")}
-              </h2>
+              <h2 class="group-board__name">{props.boardName ?? t("group.view.board")}</h2>
             </Show>
             <Show when={canManage() || (hasBoard() && canPost())}>
               <div class="group-board__actions">

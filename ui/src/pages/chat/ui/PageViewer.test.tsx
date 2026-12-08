@@ -64,7 +64,13 @@ function element<T extends Element>(container: HTMLElement, selector: string): T
   return found;
 }
 
-function button(container: HTMLElement, label: string): HTMLButtonElement {
+// The Page viewer's Share and Delete dialogs are DialogShells: they render in
+// the document portal, so the test looks for their controls there.
+function sheet(selector: string): HTMLElement | null {
+  return document.querySelector<HTMLElement>(selector);
+}
+
+function button(container: ParentNode, label: string): HTMLButtonElement {
   const found = [...container.querySelectorAll<HTMLButtonElement>("button")].find(
     (known) => known.textContent?.trim() === label,
   );
@@ -87,10 +93,10 @@ describe("PageViewer", () => {
     await waitFor(() => expect(element(h.view.container, ".page-viewer__frame")).toBeTruthy());
 
     fireEvent.click(button(h.view.container, "Share"));
-    await waitFor(() => expect(element(h.view.container, ".page-share")).toBeTruthy());
+    await waitFor(() => expect(sheet(".page-share")).toBeTruthy());
     // Group access has no radio of its own; Save must return it unchanged
     // instead of narrowing the Page to its owner.
-    fireEvent.click(button(element(h.view.container, ".page-share"), "Save"));
+    fireEvent.click(button(document, "Save"));
 
     await waitFor(() =>
       expect(h.commands.command).toHaveBeenCalledWith("page_sharing", {
@@ -98,7 +104,7 @@ describe("PageViewer", () => {
         access: { kind: "group" },
       }),
     );
-    await waitFor(() => expect(h.view.container.querySelector(".page-share")).toBeNull());
+    await waitFor(() => expect(sheet(".page-share")).toBeNull());
   });
 
   it("keeps the Share dialog open while the Space writes the choice", async () => {
@@ -111,20 +117,18 @@ describe("PageViewer", () => {
     await waitFor(() => expect(element(h.view.container, ".page-viewer__frame")).toBeTruthy());
 
     fireEvent.click(button(h.view.container, "Share"));
-    await waitFor(() => expect(element(h.view.container, ".page-share")).toBeTruthy());
-    fireEvent.click(button(element(h.view.container, ".page-share"), "Save"));
-    await waitFor(() =>
-      expect(button(element(h.view.container, ".page-share"), "Working…")).toBeTruthy(),
-    );
+    await waitFor(() => expect(sheet(".page-share")).toBeTruthy());
+    fireEvent.click(button(document, "Save"));
+    await waitFor(() => expect(button(document, "Working…")).toBeTruthy());
 
     // Escape waits for the answer instead of dismissing a dialog whose write is
     // still in flight.
     fireEvent.keyDown(document, { key: "Escape" });
-    expect(h.view.container.querySelector(".page-share")).toBeTruthy();
+    expect(sheet(".page-share")).toBeTruthy();
     expect(h.onClose).not.toHaveBeenCalled();
 
     finish(shown);
-    await waitFor(() => expect(h.view.container.querySelector(".page-share")).toBeNull());
+    await waitFor(() => expect(sheet(".page-share")).toBeNull());
   });
 
   it("keeps the Delete confirmation open while the Space deletes", async () => {
@@ -137,14 +141,12 @@ describe("PageViewer", () => {
     await waitFor(() => expect(element(h.view.container, ".page-viewer__frame")).toBeTruthy());
 
     fireEvent.click(button(h.view.container, "Delete"));
-    await waitFor(() => expect(element(h.view.container, ".page-viewer__confirm")).toBeTruthy());
-    fireEvent.click(button(element(h.view.container, ".page-viewer__confirm"), "Delete page"));
-    await waitFor(() =>
-      expect(button(element(h.view.container, ".page-viewer__confirm"), "Working…")).toBeTruthy(),
-    );
+    await waitFor(() => expect(sheet(".page-viewer__confirm")).toBeTruthy());
+    fireEvent.click(button(document, "Delete page"));
+    await waitFor(() => expect(button(document, "Working…")).toBeTruthy());
 
     fireEvent.keyDown(document, { key: "Escape" });
-    expect(h.view.container.querySelector(".page-viewer__confirm")).toBeTruthy();
+    expect(sheet(".page-viewer__confirm")).toBeTruthy();
     expect(h.onClose).not.toHaveBeenCalled();
 
     finish();

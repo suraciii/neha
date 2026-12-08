@@ -147,26 +147,28 @@ export default function AuthView(props: AuthViewProps) {
 
   return (
     <div class="auth">
-      {/* The reference fills the sign-in page's white ground with a few Bot
-          pictures around the centred mark. They are decoration: no reader
-          hears them, they hold no control, and they show on a phone only.
-          Two zero-height bands anchor them: the top band hangs its pictures
-          above the mark, and the bottom band drops its pictures below the
-          form, so neither can reach the form between them. */}
-      <div class="auth__decor auth__decor--top" aria-hidden="true">
-        <BotAvatar name="Dune" class="auth__shape auth__shape--1" />
-        <BotAvatar name="Lark" class="auth__shape auth__shape--2" />
-        <BotAvatar name="Nimbus" class="auth__shape auth__shape--3" />
-      </div>
       {/* One single-line entry head across the page: the Brand is the way
           home, the language switch never wraps, and the form below is one
-          centred 440px column. */}
+          centred 440px column. It is the page's first element so the phone's
+          bar sits at the very top, above every decoration. */}
       <header class="auth__head">
         <Brand href="/" />
         <LocaleSwitch />
       </header>
 
       <div class="auth__main">
+        {/* The reference fills the sign-in page's white ground with a few Bot
+            pictures around the centred mark. They are decoration: no reader
+            hears them, they hold no control, and they show on a phone only.
+            Two fixed bands hold them inside the content below the head: the
+            top band floats its pictures above the mark, and the bottom band
+            drops its pictures below the form, so none can reach the form
+            between them nor rise above the entry bar. */}
+        <div class="auth__decor auth__decor--top" aria-hidden="true">
+          <BotAvatar name="Dune" class="auth__shape auth__shape--1" />
+          <BotAvatar name="Lark" class="auth__shape auth__shape--2" />
+          <BotAvatar name="Nimbus" class="auth__shape auth__shape--3" />
+        </div>
         <div class="auth__copy">
           <h1>{t("auth.headline")}</h1>
         </div>
@@ -343,12 +345,12 @@ export default function AuthView(props: AuthViewProps) {
             <p class="auth__fine">{t("auth.fine")}</p>
           </div>
         </section>
-      </div>
 
-      <div class="auth__decor auth__decor--bottom" aria-hidden="true">
-        <BotAvatar name="Halo" class="auth__shape auth__shape--4" />
-        <BotAvatar name="Kai" class="auth__shape auth__shape--5" />
-        <BotAvatar name="Echo" class="auth__shape auth__shape--6" />
+        <div class="auth__decor auth__decor--bottom" aria-hidden="true">
+          <BotAvatar name="Halo" class="auth__shape auth__shape--4" />
+          <BotAvatar name="Kai" class="auth__shape auth__shape--5" />
+          <BotAvatar name="Echo" class="auth__shape auth__shape--6" />
+        </div>
       </div>
     </div>
   );

@@ -213,6 +213,9 @@ describe("AuthView", () => {
   it("keeps the entry head on one line and the card title centred by itself", () => {
     const view = render(() => <AuthView mode="login" secret="" onAuthed={() => undefined} />);
     const head = view.container.querySelector(".auth__head");
+    // The head is the page's first element, so the phone's bar sits at the top
+    // edge and every decoration follows it.
+    expect(view.container.querySelector(".auth")?.firstElementChild).toBe(head);
     // The head is one row: Brand left, language switch right, and nothing that
     // shares the row with the card's title.
     expect(head?.querySelector(".brand__word")?.textContent).toBe("Neha");
@@ -225,6 +228,16 @@ describe("AuthView", () => {
     if (!rule) throw new Error("no .auth__head rule");
     expect(declValue(rule, "display")).toBe("flex");
     expect(declValue(rule, "flex-wrap")).toBe("nowrap");
+  });
+
+  it("draws the Brand link without an underline", () => {
+    const view = render(() => <AuthView mode="login" secret="" onAuthed={() => undefined} />);
+    expect(
+      view.container.querySelector<HTMLAnchorElement>(".auth__head a.brand")?.getAttribute("href"),
+    ).toBe("/");
+    const rule = findRules("a.brand", { path: "shared/styles/reset.css" })[0];
+    if (!rule) throw new Error("no a.brand reset rule");
+    expect(declValue(rule, "text-decoration")).toBe("none");
   });
 
   it("shows the password rule only where a password is being created", () => {
@@ -269,16 +282,24 @@ describe("AuthView", () => {
       expect(band.querySelectorAll(".bav")).toHaveLength(3);
       expect(band.querySelector("button")).toBeNull();
     }
-    // The top band hangs above the mark and the bottom band drops below the
-    // form: both sit outside the card, so no picture can cover its action.
+    // The two bands sit inside the content column below the head, one before
+    // the mark and one after the form, so no picture can rise above the entry
+    // bar or cover the card's action.
     const auth = view.container.querySelector(".auth");
     const children = [...(auth?.children ?? [])];
-    const top = children.indexOf(view.container.querySelector(".auth__decor--top")!);
-    const main = children.indexOf(view.container.querySelector(".auth__main")!);
-    const bottom = children.indexOf(view.container.querySelector(".auth__decor--bottom")!);
+    expect(children[0]).toBe(view.container.querySelector(".auth__head"));
+    const mainElement = view.container.querySelector(".auth__main");
+    expect(children[1]).toBe(mainElement);
+    expect(children).toHaveLength(2);
+    const parts = [...(mainElement?.children ?? [])];
+    const top = parts.indexOf(view.container.querySelector(".auth__decor--top")!);
+    const copy = parts.indexOf(view.container.querySelector(".auth__copy")!);
+    const card = parts.indexOf(view.container.querySelector(".auth__card-wrap")!);
+    const bottom = parts.indexOf(view.container.querySelector(".auth__decor--bottom")!);
     expect(top).toBeGreaterThanOrEqual(0);
-    expect(top).toBeLessThan(main);
-    expect(bottom).toBeGreaterThan(main);
+    expect(top).toBeLessThan(copy);
+    expect(bottom).toBeGreaterThan(card);
+    expect(view.container.querySelector(".auth > .auth__decor")).toBeNull();
     // The form keeps one ink primary action, the pill the stylesheet draws.
     const primary = view.container.querySelector(".auth__card .btn--primary.btn--wide");
     expect(primary?.textContent).toBe("Sign in");

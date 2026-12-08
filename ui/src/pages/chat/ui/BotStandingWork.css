@@ -44,14 +44,7 @@
 
   .standing-work__status,
   .standing-work__outcome {
-    display: inline-flex;
-    align-items: center;
     width: fit-content;
-    padding: 0 8px;
-    border: 1px solid var(--line);
-    border-radius: var(--r-pill);
-    color: var(--ink-3);
-    font-size: var(--text-sm);
     line-height: 1.35;
   }
 

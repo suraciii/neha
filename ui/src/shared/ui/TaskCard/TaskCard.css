@@ -139,16 +139,16 @@
       gap: 2px;
     }
   }
-}
 
-/* In a narrow column (a phone, a Thread side panel) the card's actions take
-   their own full-width line instead of squeezing beside the meta. */
-@container (max-width: 440px) {
-  .task-card__actions {
-    flex-direction: column;
-    align-items: stretch;
-  }
-  .task-card__actions .btn {
-    width: 100%;
+  /* In a narrow column (a phone, a Thread side panel) the card's actions take
+     their own full-width line instead of squeezing beside the meta. */
+  @container (max-width: 440px) {
+    .task-card__actions {
+      flex-direction: column;
+      align-items: stretch;
+    }
+    .task-card__actions .btn {
+      width: 100%;
+    }
   }
 }

@@ -635,7 +635,7 @@ export default function BotPanel(props: BotPanelProps) {
                   <Show when={props.computer}>
                     {(computer) => (
                       <>
-                        <span class="chat__dot" />
+                        <span class="bot-panel__dot" />
                         <span
                           class={computer().online ? "state-text state-text--online" : "state-text"}
                         >

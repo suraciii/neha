@@ -42,7 +42,7 @@
 
   .spaces__sync {
     margin-left: auto;
-    min-height: 28px;
+    min-height: var(--h-ctl-sm);
     padding-block: 0;
   }
 
@@ -211,9 +211,17 @@
       min-height: 40px;
     }
 
+    .spaces__sync {
+      min-height: var(--h-ctl-md);
+    }
+
     .spaces__close {
-      width: 40px;
-      height: 40px;
+      width: 44px;
+      height: 44px;
+      border: 1px solid var(--line);
+      border-radius: 50%;
+      background: var(--raised);
+      color: var(--ink);
     }
   }
 }

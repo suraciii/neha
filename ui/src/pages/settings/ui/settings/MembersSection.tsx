@@ -282,7 +282,10 @@ export default function MembersSection(
                       <InlineConfirm
                         armed={armedMemberRemove() === row.id}
                         label={t("host.space_members.remove")}
-                        ariaLabel={`${t("host.space_members.remove")} ${row.name}`}
+                        ariaLabel={t("settings.rowAction", {
+                          action: t("host.space_members.remove"),
+                          name: row.name,
+                        })}
                         confirmLabel={t("host.space_members.remove_confirm")}
                         hint={t("settings.members.remove.hint")}
                         disabled={props.busy || removing() !== null}
@@ -293,7 +296,7 @@ export default function MembersSection(
                     </Show>
                   </div>
                   <Show when={armedMemberRemove() === row.id}>
-                    <div style={{ "flex-basis": "100%" }}>
+                    <div class="settings-members__impact">
                       <Show when={impactLoading()}>
                         <p class="panel__note" role="status">
                           {t("host.departure_impact.loading")}
@@ -344,7 +347,7 @@ export default function MembersSection(
           <p class="rows__empty">{t("settings.people.empty")}</p>
         </Show>
         <Show when={owns() && transferTo() !== null}>
-          <div class="panel__foot panel__foot--end">
+          <div class="panel__foot panel__foot--end settings-members__transfer">
             <label class="field">
               <span class="field__label">{t("settings.people.transfer")}</span>
               <select

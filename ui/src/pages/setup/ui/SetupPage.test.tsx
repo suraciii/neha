@@ -76,6 +76,25 @@ describe("first run", () => {
     }
   });
 
+  it("centres the title and form in the reading column on the widest layout", () => {
+    const wide = { path: "pages/setup/ui/SetupPage.css", media: "(min-width: 1400px)" };
+    const title = findRules(".setup__head h1", wide)[0];
+    if (!title) throw new Error("no wide title rule");
+    expect(declValue(title, "width")).toBe("min(100%, 720px)");
+    expect(declValue(title, "margin-inline")).toBe("auto");
+
+    const column = findRules(".setup > :not(.setup__head)", wide)[0];
+    if (!column) throw new Error("no wide form rule");
+    expect(declValue(column, "width")).toBe("min(100%, 720px)");
+    expect(declValue(column, "margin-inline")).toBe("auto");
+
+    // The head row keeps the page's width so the help note lands in the right
+    // margin rather than over the form.
+    const head = findRules(".setup__head", wide)[0];
+    if (!head) throw new Error("no wide head rule");
+    expect(declValue(head, "width")).toBe("100%");
+  });
+
   it("does not show the Provider form to a Member", () => {
     const view = page({ admin: false });
 

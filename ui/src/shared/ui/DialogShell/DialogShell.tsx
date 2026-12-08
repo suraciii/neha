@@ -16,6 +16,10 @@ export default function DialogShell(props: {
   title: string;
   closeLabel: string;
   size?: DialogSize;
+  // A confirmation that interrupts the surface underneath may announce itself
+  // as an alert dialog; every other surface keeps the dialog role.
+  role?: "dialog" | "alertdialog";
+  describedBy?: string;
   busy?: boolean;
   class?: string;
   footerClass?: string;
@@ -91,14 +95,16 @@ export default function DialogShell(props: {
           if (event.target === event.currentTarget && !props.busy) props.onClose();
         }}
       >
+        {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: the role is the caller's (dialog or alertdialog), and both support aria-modal, aria-labelledby and aria-describedby. */}
         <div
           ref={panel}
           class={["dialog", `dialog--${props.size ?? "md"}`, props.class ?? ""]
             .filter(Boolean)
             .join(" ")}
-          role="dialog"
+          role={props.role ?? "dialog"}
           aria-modal="true"
           aria-labelledby={titleId}
+          aria-describedby={props.describedBy}
           data-focus-owner={titleId}
         >
           <header class="dialog__head">
@@ -108,7 +114,8 @@ export default function DialogShell(props: {
             <IconButton
               icon="x"
               label={props.closeLabel}
-              shape="circle"
+              class="dialog__close"
+              shape="square"
               disabled={props.busy}
               onClick={() => {
                 if (!props.busy) props.onClose();

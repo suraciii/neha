@@ -44,23 +44,50 @@
   }
 
   @media (max-width: 900px) {
+    /* The entry bar is the page's first element and its one full-bleed
+       surface: it touches the top edge with its hairline spanning the
+       viewport, so the decoration below it can never float above it. The
+       page's gutter moves to the content under the bar. */
+    .auth {
+      justify-content: flex-start;
+      gap: 0;
+      padding: 0;
+    }
+    .auth__head {
+      flex: none;
+      /* The bar is the page's first surface: its own top padding adds the
+         device's safe area so the controls clear the status bar. */
+      padding: calc(14px + var(--safe-top)) calc(16px + var(--safe-right)) 14px
+        calc(16px + var(--safe-left));
+    }
+    .auth__main {
+      flex: 1;
+      justify-content: center;
+      padding: var(--sp-5) calc(16px + var(--safe-right)) calc(20px + var(--safe-bottom))
+        calc(16px + var(--safe-left));
+    }
+
     /* The sign-in page on a phone is the reference's centred composition: the
      mark and its one-line tagline over the white ground, the Bot pictures
      floating around them, and the form's one ink pill. The invitation and
      missing-link states keep their own words and the same readable steps. */
-    /* Two zero-height anchors sit in the page's column, one before the mark and
-     one after the form. A picture in the top band hangs above its anchor, and
-     one in the bottom band drops below its anchor, so the pictures only ever
-     occupy the free space around the column: the form and its ink action keep
-     their own room at every height that shows the decoration. */
+    /* Two fixed bands sit in the content column, one before the mark and one
+     after the form. Every picture is painted inside its band, so the bands'
+     order against the head, the mark, and the form is the guarantee: no
+     picture can rise above the entry bar or reach the form's ink action,
+     whatever height the card takes. */
     .auth__decor {
       display: block;
       position: relative;
       z-index: -1;
       flex: none;
       width: 100%;
-      height: 0;
+      height: 76px;
+      overflow: hidden;
       pointer-events: none;
+    }
+    .auth__decor--bottom {
+      height: 74px;
     }
     .auth__decor .auth__shape {
       position: absolute;

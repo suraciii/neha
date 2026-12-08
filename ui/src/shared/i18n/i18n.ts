@@ -3568,7 +3568,7 @@ const zh: Record<MessageKey, string> = {
   "bot.folders.remove": "移除 {path}",
   "bot.fullAccess.label": "允许写入任何位置",
   "bot.fullAccess.risk":
-    "开启完全访问后，Bot 可以读写这台计算机的用户能接触到的任何文件，包括 Workspace 之外的文件。它还能读取 Neha 的配置目录（默认为 ~/.config/neha），其中保存着配对信息、机器 token 和 CLI 会话凭证。只在你信任的计算机上开启。",
+    "开启完全访问后，Bot 可以读写这台计算机的用户能接触到的任何文件，包括 Workspace 之外的文件。它还能读取 Neha 的配置目录（默认为 ~/.config/neha），其中保存着配对信息、机器令牌和 CLI 会话凭证。只在你信任的计算机上开启。",
   "bot.fullAccess.note": "可以在 Workspace 之外运行命令，访问这台机器的任何位置。",
   "bot.fullAccess.confirm": "开启完全访问",
   "bot.fullAccess.on": "完全访问已开启。",
@@ -3755,7 +3755,7 @@ const zh: Record<MessageKey, string> = {
   "bot.info.skills": "技能",
   "bot.info.skills.none": "没有启用技能。",
   "bot.info.mcps": "MCP 服务器",
-  "bot.info.mcps.none": "没有启用 MCP server。",
+  "bot.info.mcps.none": "没有启用 MCP 服务器。",
   "bot.model.thinking.hint": "模型回答前进行多少推理。",
 
   "settings.providers.empty.title": "还没有模型提供商",
@@ -4023,7 +4023,7 @@ const zh: Record<MessageKey, string> = {
   "settings.computers.admin.stop.hint": "这会停止桌面及其正在运行的工作。文件和 Workspace 会保留。",
   "settings.computers.admin.stopArmed": "停止这个桌面？",
   "settings.computers.admin.stop.done": "桌面已停止",
-  "settings.computers.admin.alwaysOn": "此 Space 会让桌面保持唤醒；Stop 已关闭。",
+  "settings.computers.admin.alwaysOn": "此 Space 会让桌面保持唤醒；停止功能已关闭。",
   "settings.computers.openDesktop": "打开 {name} 的桌面",
   "settings.computers.create.hint":
     "托管计算机属于你。共享的计算机可以承载你的任意 Bot；独占的计算机只承载一个 Bot。",
