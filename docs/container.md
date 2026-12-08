@@ -1,17 +1,19 @@
 # Run a Space in containers
 
-This guide deploys a **Hosted Space** with Docker Compose on one Linux host. Users reach it through Caddy on a public HTTPS domain; the Space and its Hosted Computers run in containers that publish no port.
+This guide deploys a **Hosted Space** with Docker Compose on one Linux host or one Apple Silicon Mac. Users reach it through Caddy on a public HTTPS domain; the Space and its Hosted Computers run in containers that publish no port.
 
 A **Local Space** is different: the desktop app starts it on your computer and it keeps its Hosted Computers in its own process. Use this guide when you want a server that other people reach over the network.
+
+The same `compose.yml` runs the stack on `linux/amd64` and `linux/arm64`; on macOS, add `deploy/compose.macos.yml` so the mutable data lives on named volumes in the Docker VM instead of a VirtioFS bind mount.
 
 ## What runs
 
 | Service | What it does | Reachable from |
 | --- | --- | --- |
-| Init | Creates and owns `data/workspaces` once; exits | Nothing |
+| Init | Creates and owns the data, workspace, and Space directories once; exits | Nothing |
 | Caddy | TLS and the public origin | The internet on ports 80 and 443 |
 | Space | The record, API, browser client, Bot loop, notifications, worker lifecycle | Caddy and workers on private Docker networks |
-| Supervisor | Manages Workspaces and creates, starts, stops, and removes worker containers through the Docker API | The Space and workers on private networks |
+| Supervisor | Manages Workspaces and creates, starts, stops, and removes worker containers through the Docker API | The Space on a private network; it publishes no port |
 | Computer worker | One Hosted Computer's files, tools, and shell; connects out to the Space | No network listener |
 
 The Space creates one worker container per Hosted Computer. A Computer's Bots share its worker and its Workspace, each in a directory of its own. The worker mounts only that Computer's Workspace root at `/workspace`.
@@ -20,11 +22,11 @@ The Space trusts the `caddy` service as its TLS proxy (`NEHA_TRUSTED_PROXIES=cad
 
 ## Requirements
 
-- A Linux host with Docker Engine and the Compose plugin.
+- A Linux host (`amd64` or `arm64`) with Docker Engine and the Compose plugin, or an Apple Silicon Mac with OrbStack, Docker Desktop, or Colima. The macOS stack needs Compose 2.24.4 or newer for the `volumes: !override` merge in `deploy/compose.macos.yml`.
 - A DNS name whose A or AAAA record points at the host. A multi-Space deployment
   also needs a wildcard `*.<domain>` record and a wildcard certificate.
 - Ports 80 and 443 reachable from the internet for Caddy's certificate and traffic.
-- Enough disk for the data directory. SQLite and the Workspaces stay on the host filesystem; do not put them on NFS, SMB, or another network filesystem.
+- Enough disk for the data directory. On Linux, SQLite and the Workspaces stay on the host filesystem; do not put them on NFS, SMB, or another network filesystem. On macOS they live in Docker named volumes inside the Linux VM.
 
 ## Build the images
 
@@ -37,6 +39,8 @@ docker build -f deploy/supervisor/Dockerfile -t neha-supervisor:dev deploy/super
 ```
 
 The Space and worker images run as UID 10001. The build needs network access for the Rust and browser dependencies. The first build takes several minutes; later builds reuse the layer cache.
+
+Both Dockerfiles build natively on `linux/amd64` and `linux/arm64`. `docker build` on an Apple Silicon Mac produces an arm64 image; publish a multi-architecture manifest with `docker buildx build --platform linux/amd64,linux/arm64` when one registry tag must serve both. The worker's `uv` download selects its architecture from BuildKit's `TARGETARCH`, falling back to `dpkg --print-architecture` when BuildKit does not set it, and refuses any architecture other than `amd64` or `arm64`.
 
 The tags are local names. A release can publish the same images under registry names and change `NEHA_WORKER_IMAGE` and the `build:` entries in `deploy/compose.yml`; this guide uses local images.
 
@@ -53,9 +57,12 @@ Edit `.env`:
 | --- | --- |
 | `NEHA_DOMAIN` | The public DNS name, such as `neha.example.com`, with no scheme or path |
 | `NEHA_DEPLOYMENT_MODE` | `standalone` by default in Compose; Standalone keeps the model catalog cache in memory |
-| `NEHA_HOST_DATA_DIR` | The absolute path to `deploy/data` on the Docker host, such as `/srv/neha/data` |
+| `NEHA_HOST_DATA_DIR` | The absolute path to `deploy/data` on the Docker host, such as `/srv/neha/data`; required for Linux bind mounts, not used by the macOS named-volume stack |
 | `NEHA_SUPERVISOR_TOKEN` | A long random secret shared by the Space and Supervisor |
 | `NEHA_WORKER_IMAGE` | The worker image tag you built, `neha-worker:dev` for a local build |
+| `NEHA_DESKTOPS_PER_USER` | Default Hosted Computers per User, `3`; an Admin may override it |
+| `NEHA_DESKTOPS_PER_SPACE` | Default Hosted Computers per Space, `10`; an Admin may override it |
+| `NEHA_SINGLE_ORIGIN` | `1` when the bare `NEHA_DOMAIN` serves a single Space; `0` for a multi-Space subdomain deployment |
 | `NEHA_WORKER_CPUS` | vCPUs per Worker; `2.0` by default, sized for the Screen a Worker runs |
 | `NEHA_WORKER_MEMORY` | Memory per worker; `2g` by default |
 | `NEHA_WORKER_PIDS` | Processes and threads per worker; `2048` by default, because Chromium alone holds about a hundred threads and the cgroup `pids` counter counts threads |
@@ -68,11 +75,11 @@ Edit `.env`:
 | `NEHA_ENV` | The `deployment_environment` value on each line; `production` by default |
 | `NEHA_METRICS_TOKEN` | A 32+ character token that enables `GET /metrics`; empty keeps it closed |
 
-The Hosted Computer quotas are not passed through `.env`: an Admin sets them in Settings → Space → Space Computers, or you add `NEHA_DESKTOPS_PER_USER` and `NEHA_DESKTOPS_PER_SPACE` to the `space` service's `environment` in `compose.yml`.
+`NEHA_DESKTOPS_PER_USER` and `NEHA_DESKTOPS_PER_SPACE` set the deployment defaults; an Admin may override both in Settings → Space → Space Computers. `NEHA_WORKER_IMAGE` is the image the Space asks the Supervisor to run.
 
 Change `deploy/Caddyfile` if the public host is not the `NEHA_DOMAIN` value; the file uses `{$NEHA_DOMAIN:localhost}`.
 
-Create the data directory and give it to the Space and worker user:
+On Linux, create the bind-mounted data directory and give it to the Space and worker user:
 
 ```bash
 mkdir -p data/workspaces data/spaces
@@ -83,13 +90,40 @@ The one-shot `init` service repeats the directory and ownership setup before the
 
 A single-Space deployment mounts only `data/workspaces` at `/workspaces`, read-write. A multi-Space deployment mounts `data/spaces` at `/spaces`, read-write, because each Workspace lives under its Space home. The Supervisor is trusted deployment infrastructure and manages that tree; it resolves and verifies one Computer's Workspace, then maps the verified path onto the host path in `NEHA_HOST_DATA_DIR` for Docker. It creates a missing Workspace root as UID/GID 10001 and clears or removes Workspaces for reset and deletion. It never passes another Space's home to a worker. It runs as root only because the Docker socket and Workspace management need that authority.
 
-The Space container keeps its existing `./data:/data` mount, but Worker mode does not read or write the Workspace paths under it. The Supervisor owns those paths. During a rolling upgrade, a batch delete without `keep_data` removes containers and preserves Workspace data; only `keep_data=false` purges it.
+On macOS, do not create `deploy/data`; `NEHA_HOST_DATA_DIR` is ignored by the override. The Docker engine runs in a Linux VM, and a bind mount from the Mac reaches it through VirtioFS, where SQLite's WAL locking is unreliable and file ownership does not map to UID 10001. The override file moves the mutable trees to named volumes on the VM's native filesystem:
+
+| Volume | Container path | Holds |
+| --- | --- | --- |
+| `neha-space-data` | `/data` | the SQLite record, Vault values, blobs, logs, and the Space HomeLock |
+| `neha-workspaces` | `/workspaces` | single-Space Computer Workspaces |
+| `neha-spaces` | `/spaces` | every hosted Space's Workspaces |
+
+`init` creates those roots and gives them to UID 10001 once. Compose creates the volumes on the first `up`; they survive `docker compose down`.
+
+The Supervisor checks for the named-volume mode at start: it asks Docker for its API version through `GET /version` and refuses to run below 1.45 (Docker Engine 26.0), where `VolumeOptions.Subpath` does not exist. In that mode it mounts only one Computer's verified subpath into a worker, never a shared volume root, so workers stay isolated across Computers and Spaces.
+
+The Space container mounts only its own data tree at `/data` (a host directory on Linux, the `neha-space-data` volume on macOS); Worker mode does not read or write the Workspace paths under it. The Supervisor owns those paths. During a rolling upgrade, a batch delete without `keep_data` removes containers and preserves Workspace data; only `keep_data=false` purges it.
 
 ## Start the stack
+
+On Linux:
 
 ```bash
 docker compose up -d
 docker compose logs -f space
+```
+
+On Apple Silicon macOS:
+
+```bash
+docker compose -f compose.yml -f compose.macos.yml up -d
+docker compose -f compose.yml -f compose.macos.yml logs -f space
+```
+
+Both commands run in `deploy/`; the second one reads `compose.yml` for the image, network, and TLS settings and layers the volume overrides on top. Verify the merged configuration before the first start:
+
+```bash
+docker compose -f compose.yml -f compose.macos.yml config
 ```
 
 The Space prints its Space invitation link when it has no User yet:
@@ -136,6 +170,142 @@ On this deployment every Hosted Computer is a worker-backed Hosted Computer. The
 
 The env values above are defaults. An Admin can override the per-User and per-Space quotas in Settings → Space → Space Computers; the effective values govern every creation path. An Admin also reads every Hosted Computer there and can force-stop a worker that must go down; force stop changes no record.
 
+## Container MCP servers over internal TLS
+
+A containerized Hosted Space accepts no `stdio` MCP servers. The Space container has no supported local-process sandbox, and a process started beside the Space would not be the Worker that runs the Bot. Configure every MCP server as `streamable-http`.
+
+An MCP endpoint must still be HTTPS, or HTTP on the Space container's own loopback. The standard pattern runs the MCP server in its own container on the private `internal` network and lets Caddy terminate an internal-TLS HTTPS origin in front of it. Keep the local override and Caddyfile outside version control (`deploy/*.mcp.yml` and `deploy/ca-bundle.pem` are local deployment files) so an upgrade of `deploy/` does not overwrite them.
+
+Layer an override file after the stack file (and after `compose.macos.yml` on macOS):
+
+```yaml
+# deploy/compose.mcp.yml
+services:
+  mcp-files:
+    image: example/mcp-files:1.2
+    restart: unless-stopped
+    networks:
+      - internal
+
+  # The Space resolves the MCP site through this network alias. Clients do not
+  # need it: they reach the Space at NEHA_DOMAIN.
+  caddy:
+    networks:
+      internal:
+        aliases:
+          - mcp.neha.local
+
+  space:
+    environment:
+      # The Space trusts Caddy's local root CA through this bundle. The volume
+      # below merges with the macOS named-volume override.
+      SSL_CERT_FILE: /etc/neha/ca-bundle.pem
+    volumes:
+      - ./ca-bundle.pem:/etc/neha/ca-bundle.pem:ro
+```
+
+Add the MCP site to the Caddyfile (or point `NEHA_CADDYFILE` at a file that contains both sites):
+
+```caddyfile
+{$NEHA_DOMAIN:localhost} {
+	encode zstd gzip
+	reverse_proxy space:7337
+}
+
+mcp.neha.local {
+	tls internal
+	reverse_proxy mcp-files:8080
+}
+```
+
+For a private or LAN deployment, give the Space itself an internal certificate too, and use that same host in `NEHA_DOMAIN`:
+
+```caddyfile
+neha.local {
+	tls internal
+	encode zstd gzip
+	reverse_proxy space:7337
+}
+```
+
+`tls internal` makes Caddy sign with its own root CA. The root is created on the first run inside the `caddy_data` volume. After adding the site to the Caddyfile, start Caddy first, export the root, and build a CA bundle that keeps the Space image's public roots and adds Caddy's:
+
+```bash
+# Start Caddy first so the root CA exists.
+docker compose -f compose.yml -f compose.macos.yml -f compose.mcp.yml up -d caddy
+docker compose -f compose.yml -f compose.macos.yml -f compose.mcp.yml \
+  cp caddy:/data/caddy/pki/authorities/local/root.crt ./caddy-root.crt
+
+# SSL_CERT_FILE replaces the platform store, so keep the image's public roots.
+# Regenerate this bundle after upgrading the Space image.
+docker run --rm --entrypoint cat neha-space:dev \
+  /etc/ssl/certs/ca-certificates.crt > ./ca-bundle.pem
+cat ./caddy-root.crt >> ./ca-bundle.pem
+
+docker compose -f compose.yml -f compose.macos.yml -f compose.mcp.yml up -d
+```
+
+Check the Caddy site, the network alias, and the CA before configuring the plugin (a 4xx HTTP answer is fine; a TLS error is not). The Space image has no HTTP client, so use a throwaway one on the same network:
+
+```bash
+docker run --rm --network neha-internal \
+  -v "$PWD/ca-bundle.pem:/etc/neha/ca-bundle.pem:ro" \
+  curlimages/curl -s -o /dev/null --cacert /etc/neha/ca-bundle.pem \
+  https://mcp.neha.local/
+```
+
+Trust the same root CA on every client that opens the Space over `https://neha.local`:
+
+```bash
+# macOS
+sudo security add-trusted-cert -d -r trustRoot \
+  -k /Library/Keychains/System.keychain ./caddy-root.crt
+
+# Debian or Ubuntu
+sudo cp ./caddy-root.crt /usr/local/share/ca-certificates/neha-caddy-local.crt
+sudo update-ca-certificates
+
+# Fedora or RHEL
+sudo cp ./caddy-root.crt /etc/pki/ca-trust/source/anchors/neha-caddy-local.crt
+sudo update-ca-trust
+```
+
+In the Space, configure the MCP server's address as the exact streamable-http URL, such as `https://mcp.neha.local/mcp`. Never disable certificate verification (`NODE_TLS_REJECT_UNAUTHORIZED=0`, `curl -k`, or a Caddy site without TLS) to make a private deployment work: trust the deployment's CA on the machines that use it instead. If you remove the `caddy_data` volume, Caddy creates a new root; export and trust it again.
+
+If the database host or another service also lives on the `internal` network, give each one its own Caddy site and its own network alias. `internal` has no route to the internet, so the MCP container still needs the `workers` network (or `NEHA_WORKER_EGRESS=auto`) only if it must reach the internet itself.
+
+## Run a Local Computer beside the containers
+
+The same machine that runs the container stack can also join its Space as the Owner's Local Computer. The Space and Worker containers never mount a host work directory: the Local Computer is a separate `neha computer` process that connects out through the Pairing code flow and the Computer Channel. Worker-backed Hosted Computers and the Local Computer then run side by side.
+
+Use the CLI from the same release as the Space, then pair:
+
+```bash
+# Public HTTPS deployment
+neha computer pair --space https://neha.example.com
+
+# Local or LAN deployment using Caddy's internal CA
+neha computer pair --space https://neha.local --pairing-code
+```
+
+`--pairing-code` forces the Pairing code flow for a loopback or local name. A containerized Space sees the request arrive through Caddy and the Docker bridge, never from the host's loopback address, so the Local ticket flow answers `403`.
+
+Approve the code in the browser: sign in to the Space as the Owner, open **Settings → Personal → Personal Computers**, and add the computer with the code the CLI prints. A Local Computer belongs to the User who paired it; other members, including Admins, cannot list, wake, or schedule it.
+
+Start the channel in the foreground, or under your process supervisor:
+
+```bash
+neha computer run
+```
+
+Without `--space`, `neha computer run` serves every saved pairing. With `--space <url>`, it serves only that one. In the Space, choose a Bot's Computer when the Bot needs this machine's files, GPU, screen, or Mac applications; keep untrusted work on Worker-backed Hosted Computers. Moving a Bot between the Local Computer and a Hosted Computer keeps its record and its files.
+
+Three practical notes:
+
+- macOS asks for Accessibility and Screen Recording permission the first time a Local Computer drives applications or its screen. Approve both in System Settings → Privacy & Security.
+- If the router does not loop a public name back to this machine, add the name to the host's `/etc/hosts` pointing at `127.0.0.1` before pairing. The browser on another device still needs the public DNS record.
+- The Local Computer's shell runs under the host's write fence with its own Workspace and Grantee roots. It is not a container, and the Space can see the host only through that outbound channel.
+
 ## Worker egress
 
 `NEHA_WORKER_EGRESS` chooses the worker's Docker network:
@@ -152,7 +322,7 @@ Changing the mode does not move an existing worker. Remove the `neha-worker-*` c
 
 ## Data and backups
 
-Every durable part of the deployment is under `deploy/data`:
+Every durable part of a Linux deployment is under `deploy/data`:
 
 ```text
 data/
@@ -160,6 +330,7 @@ data/
   secrets/            the master key
   blobs/              local File bytes, when the Space uses local storage
   workspaces/<computer-id>/<bot-id>/   each Bot's files
+  spaces/<space-id>/workspaces/<computer-id>/   a multi-Space deployment's Bot files
 ```
 
 Stop the stack before copying the directory, or copy it while it is stopped; SQLite must not be copied while it is being written:
@@ -172,14 +343,40 @@ docker compose start supervisor space
 
 Restore by stopping the stack, replacing the contents of `data`, restoring ownership to UID 10001, and starting it again. Use `neha deployment backup` and `neha deployment restore` for a deployment-wide backup; they verify every digest and end old credentials. A manual directory copy keeps the sealed Worker tokens, so an existing worker container keeps its token. The deployment restore clears those tokens, so delete the old worker containers and let the Supervisor recreate them.
 
+On macOS the same data lives in the named volumes. Stop the stack with both files, then archive each volume from a throwaway container:
+
+```bash
+docker compose -f compose.yml -f compose.macos.yml stop space supervisor
+for volume in neha-space-data neha-workspaces neha-spaces; do
+  docker run --rm -v "$volume":/src -v "$PWD":/backup alpine \
+    tar -C /src -czf "/backup/$volume.tgz" .
+done
+docker compose -f compose.yml -f compose.macos.yml start supervisor space
+```
+
+Restore by stopping the stack, unpacking each archive into its volume, and starting it again. The `init` service runs before the Space and repairs the root ownership:
+
+```bash
+docker compose -f compose.yml -f compose.macos.yml stop space supervisor
+docker run --rm -v neha-space-data:/dst -v "$PWD":/backup alpine \
+  tar -C /dst -xzf /backup/neha-space-data.tgz
+docker run --rm -v neha-workspaces:/dst -v "$PWD":/backup alpine \
+  tar -C /dst -xzf /backup/neha-workspaces.tgz
+docker run --rm -v neha-spaces:/dst -v "$PWD":/backup alpine \
+  tar -C /dst -xzf /backup/neha-spaces.tgz
+docker compose -f compose.yml -f compose.macos.yml up -d
+```
+
 Back up the Caddy volumes too if you want to keep certificates across a rebuild:
 
 ```bash
-docker compose stop caddy
+docker compose -f compose.yml -f compose.macos.yml stop caddy
 docker run --rm -v neha_caddy_data:/data -v "$PWD":/backup alpine \
   tar -C /data -czf /backup/caddy-data.tgz .
-docker compose start caddy
+docker compose -f compose.yml -f compose.macos.yml start caddy
 ```
+
+The volume names above are the explicit `name:` values in `compose.macos.yml`, not Compose's project-prefixed names.
 
 ## Upgrade
 
@@ -194,6 +391,8 @@ cd deploy
 # rebuild an image from a changed Dockerfile; `build` does.
 docker compose build space supervisor
 ```
+
+On macOS, add `-f compose.macos.yml` to every `docker compose` command in this section and keep the same set of files for `up`, `down`, and `logs`.
 
 ### A stack created before the fixed proxy address
 
@@ -232,10 +431,14 @@ Back up the data directory before an upgrade. The schema migration runs when the
 
 | Symptom | What to check |
 | --- | --- |
-| The Space invitation link does not open | DNS points at the host, ports 80 and 443 are open, and `docker compose logs caddy` shows a certificate. |
-| The Space exits at start | `data` must be writable by UID 10001; check its ownership. A `space.start.failed` line names the failing phase and the private report under `data/logs`; [Diagnostics](diagnostics.md) covers the report. |
-| A Hosted Computer stays offline | `docker compose logs supervisor` shows the Docker API error. A missing worker image, an unavailable Docker socket, or a Workspace path that leaves `/workspaces` or `/spaces` appears there. A wrong `NEHA_HOST_DATA_DIR` lets Docker create the missing host directory, so look for worker permission errors and check that the value is the absolute `deploy/data` path. |
+| The Space invitation link does not open | DNS points at the host, ports 80 and 443 are open, and `docker compose logs caddy` shows a certificate. On macOS, check that Docker Desktop or OrbStack publishes ports 80 and 443 on the Mac. |
+| The Space exits at start | `data` must be writable by UID 10001; check its ownership (or the `init` service output for the named volumes). A `space.start.failed` line names the failing phase and the private report under `data/logs`; [Diagnostics](diagnostics.md) covers the report. |
+| The Supervisor exits at start | In named-volume mode it needs Docker API 1.45 or newer (Engine 26.0); the log names the version it read. In bind mode it exits when `NEHA_HOST_DATA_DIR` is unset or relative. |
+| A Hosted Computer stays offline | `docker compose logs supervisor` shows the Docker API error. A missing worker image, an unavailable Docker socket, an old Docker API, or a Workspace path that leaves `/workspaces` or `/spaces` appears there. A wrong `NEHA_HOST_DATA_DIR` lets Docker create the missing host directory, so look for worker permission errors and check that the value is the absolute `deploy/data` path. |
 | A worker starts and immediately exits | `docker compose logs <worker container>`; check the Space URL and the public `Host` value the Supervisor injected. |
+| macOS SQLite lock or `attempt to write a readonly database` errors | The bind-mounted `deploy/data` was used instead of the named volumes. Start with both `-f compose.yml -f compose.macos.yml` and confirm the merged `config` shows a volume for `/data`. |
+| An MCP server URL is refused or TLS fails | The URL must be `https://` and the Space must trust the CA in `SSL_CERT_FILE`; check the bundle contains the public roots and Caddy's root, and that Caddy's internal network alias resolves. |
+| `neha computer pair` answers 403 on a local name | Use `--pairing-code`: the containerized Space cannot accept the Local ticket flow through Caddy. |
 | A Bot cannot install a system package | The worker root filesystem is read-only. The Workspace is writable; the operating system is not. |
 | A Bot needs internet but `restricted` is set | Use `auto`, and accept that `auto` has the bridge's LAN and metadata reach. |
 
@@ -255,13 +458,16 @@ The lifecycle manager can then create a fresh worker for each recorded Computer.
 ## Security limits
 
 - The Supervisor controls the host's Docker daemon and manages the Workspace trees. Anyone who can reach its token can create containers with host authority. Keep the token in `.env`, keep the Supervisor on the internal network, and do not publish port 8787.
+- The named-volume mode mounts only one Computer's verified subpath into a Worker; the Supervisor refuses a Docker API below 1.45 rather than mount a volume root. The shared volume still holds every Computer's files, so back it up and restrict access to the Docker socket accordingly.
 - Workers share the host kernel. The worker container is the isolation boundary this release provides; a stronger per-Computer boundary such as a VM or gVisor is not part of this release.
 - The public origin is Caddy's; do not publish the Space's port 7337.
 - Bots on one Computer share its Workspace and are not isolated from each other.
+- A Local Computer paired to the Space belongs to its Owner and is invisible to other members, including Admins; the Space and Worker containers never mount a host work directory, and the Local Computer reaches the Space only through its outbound channel.
+- Caddy's internal root CA is a deployment credential: keep the `caddy_data` volume private, and distribute only the root certificate to clients, never its private key.
 
 ## What this release does not do
 
 - Removing the last Bot from a Hosted Computer does not remove its worker or Workspace root while another Bot uses them; deleting the Computer asks the Supervisor to remove both after its Bots move off.
 - A worker has no Vault credential yet; its User can watch and take control of its screen ([screen](screen.md)).
 - Worker egress has no per-destination firewall.
-- Kubernetes, multi-host scheduling, and remote Local Computers are out of scope.
+- Kubernetes and multi-host scheduling are out of scope. Pairing a Local Computer on another machine uses the CLI flow in [Computer](computer.md); this guide covers the same-machine case.

@@ -489,9 +489,10 @@ async fn begin_carries_pkce_the_resource_the_state_and_the_scope() {
 #[tokio::test]
 async fn a_shared_pool_keeps_registrations_and_nonces_per_client() {
     let (base, fake) = serve(Fake::new).await;
-    let http = Arc::new(super::build_http_client());
-    let first = OAuthClient::with_http(Arc::clone(&http));
-    let second = OAuthClient::with_http(Arc::clone(&http));
+    let security = crate::config::SecurityPolicy::default();
+    let http = Arc::new(super::build_http_client(security));
+    let first = OAuthClient::with_http(Arc::clone(&http), security);
+    let second = OAuthClient::with_http(Arc::clone(&http), security);
     assert!(Arc::ptr_eq(first.http_for_test(), second.http_for_test()));
 
     first
@@ -1294,6 +1295,55 @@ fn the_registration_cache_keeps_a_bounded_number_of_clients() {
             &format!("http://127.0.0.1:{}/callback", MAX_REGISTRATIONS + 1)
         ),
         Some(format!("client-{MAX_REGISTRATIONS}"))
+    );
+}
+
+#[test]
+fn a_strict_policy_refuses_private_ip_literals() {
+    for address in [
+        "https://127.0.0.1/token",
+        "https://169.254.169.254/latest/meta-data",
+        "https://10.0.0.5/mcp",
+        "https://[::1]/mcp",
+    ] {
+        let url = reqwest::Url::parse(address).unwrap();
+        let error = super::require_secure_url(&url, "the MCP server URL", false).unwrap_err();
+        assert!(
+            matches!(error, OAuthError::Protocol(_)),
+            "{address}: {error}"
+        );
+    }
+}
+
+#[test]
+fn a_strict_policy_allows_a_public_https_endpoint() {
+    assert!(super::Target::parse("https://mcp.example.com/mcp", false).is_ok());
+    let url = reqwest::Url::parse("https://mcp.example.com/mcp").unwrap();
+    assert!(super::require_secure_url(&url, "the MCP server URL", false).is_ok());
+}
+
+#[test]
+fn allowing_private_endpoints_keeps_the_previous_reach() {
+    let loopback = reqwest::Url::parse("https://127.0.0.1:8443/mcp").unwrap();
+    assert!(super::require_secure_url(&loopback, "the MCP server URL", true).is_ok());
+    // The transport rule itself is unchanged: plain HTTP stays loopback-only.
+    let public_http = reqwest::Url::parse("http://mcp.example.com/mcp").unwrap();
+    assert!(super::require_secure_url(&public_http, "the MCP server URL", true).is_err());
+}
+
+#[tokio::test]
+async fn a_strict_client_refuses_an_ip_literal_before_connecting() {
+    let security = crate::config::SecurityPolicy {
+        allow_private_endpoints: false,
+        ..crate::config::SecurityPolicy::default()
+    };
+    let error = OAuthClient::with_policy(security)
+        .begin("https://127.0.0.1:1/mcp", REDIRECT_BASE, &headers())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, OAuthError::Protocol(_)),
+        "the strict client must refuse the literal before any connection: {error}"
     );
 }
 

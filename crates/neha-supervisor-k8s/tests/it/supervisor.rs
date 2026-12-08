@@ -2506,6 +2506,22 @@ async fn test_a_hosted_public_host_must_belong_to_the_deployment_domain() {
 }
 
 #[tokio::test]
+async fn test_a_single_origin_public_host_is_accepted() {
+    let app = TestApp::with_public_host("neha.test");
+    for (computer, public_host) in [(COMPUTER, "neha.test"), (COMPUTER_2, "neha.test:443")] {
+        let mut body = worker_body(computer, None);
+        body["public_host"] = json!(public_host);
+        assert_eq!(
+            app.call("POST", "/v1/workers", Some(body), Some(1), true)
+                .await
+                .0,
+            StatusCode::CREATED,
+            "{public_host}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn test_a_public_host_port_must_be_valid() {
     let app = TestApp::new();
     for public_host in ["evil.example", "bad_address.neha.test", "work.neha.test:0"] {

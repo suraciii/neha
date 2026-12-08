@@ -8,7 +8,7 @@ import tempfile
 import threading
 import unittest
 import urllib.parse
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from unittest import mock
 
 os.environ.setdefault("NEHA_SUPERVISOR_TOKEN", "test")
@@ -337,6 +337,118 @@ class WorkerRequestTests(unittest.TestCase):
             self.assertEqual(list(Path(outside.name).iterdir()), [])
         finally:
             outside.cleanup()
+
+    def test_a_single_origin_public_host_is_accepted(self) -> None:
+        space = "01a22190-0000-7000-8000-000000000000"
+        computer = "01a22191-0000-7000-8000-000000000000"
+        workspace = f"spaces/{space}/workspaces/{computer}"
+        with mock.patch.object(supervisor, "PUBLIC_HOST", "neha.example.com"):
+            # The bare deployment domain serves the Space in SingleOrigin mode;
+            # it is not a subdomain and must skip the single-label address rule.
+            for public_host in (
+                "neha.example.com",
+                "neha.example.com:443",
+                "team-1.neha.example.com",
+            ):
+                with self.subTest(public_host=public_host):
+                    request = supervisor.container_config(
+                        computer, workspace, "token", space, public_host
+                    )
+                    self.assertIn(
+                        f"NEHA_WORKER_HOST={public_host}", request["Env"]
+                    )
+            for public_host in (
+                "other.example.com",
+                "neha.example.com.evil",
+                "bad_address.neha.example.com",
+            ):
+                with self.subTest(public_host=public_host):
+                    with self.assertRaises(ValueError):
+                        supervisor.container_config(
+                            computer, workspace, "token", space, public_host
+                        )
+
+    def test_a_volume_mode_mounts_only_the_computer_subpath(self) -> None:
+        computer = "01a22192-5fb4-705f-b0c8-9cf53048763a"
+        previous_workspaces = supervisor.WORKSPACES_VOLUME
+        previous_spaces = supervisor.SPACES_VOLUME
+        previous_data = supervisor.HOST_DATA_DIR
+        try:
+            supervisor.WORKSPACES_VOLUME = "neha-workspaces"
+            supervisor.SPACES_VOLUME = ""
+            # Volume mode needs no host bind path at all.
+            supervisor.HOST_DATA_DIR = PurePosixPath("")
+            request = supervisor.container_config(
+                computer, f"workspaces/{computer}", "token"
+            )
+            host = request["HostConfig"]
+            self.assertNotIn("Binds", host)
+            self.assertEqual(
+                host["Mounts"],
+                [
+                    {
+                        "Type": "volume",
+                        "Source": "neha-workspaces",
+                        "Target": "/workspace",
+                        "VolumeOptions": {"Subpath": computer},
+                    }
+                ],
+            )
+        finally:
+            supervisor.WORKSPACES_VOLUME = previous_workspaces
+            supervisor.SPACES_VOLUME = previous_spaces
+            supervisor.HOST_DATA_DIR = previous_data
+
+    def test_a_hosted_volume_mode_mounts_the_space_computer_subpath(self) -> None:
+        space = "01a22190-0000-7000-8000-000000000000"
+        computer = "01a22191-0000-7000-8000-000000000000"
+        previous_workspaces = supervisor.WORKSPACES_VOLUME
+        previous_spaces = supervisor.SPACES_VOLUME
+        previous_data = supervisor.HOST_DATA_DIR
+        try:
+            supervisor.WORKSPACES_VOLUME = ""
+            supervisor.SPACES_VOLUME = "neha-spaces"
+            supervisor.HOST_DATA_DIR = PurePosixPath("")
+            request = supervisor.container_config(
+                computer,
+                f"spaces/{space}/workspaces/{computer}",
+                "token",
+                space,
+            )
+            host = request["HostConfig"]
+            self.assertNotIn("Binds", host)
+            self.assertEqual(
+                host["Mounts"],
+                [
+                    {
+                        "Type": "volume",
+                        "Source": "neha-spaces",
+                        "Target": "/workspace",
+                        "VolumeOptions": {
+                            "Subpath": f"{space}/workspaces/{computer}"
+                        },
+                    }
+                ],
+            )
+        finally:
+            supervisor.WORKSPACES_VOLUME = previous_workspaces
+            supervisor.SPACES_VOLUME = previous_spaces
+            supervisor.HOST_DATA_DIR = previous_data
+
+    def test_a_workspace_without_its_volume_or_host_directory_is_refused(self) -> None:
+        computer = "01a22192-5fb4-705f-b0c8-9cf53048763a"
+        previous_workspaces = supervisor.WORKSPACES_VOLUME
+        previous_data = supervisor.HOST_DATA_DIR
+        try:
+            supervisor.WORKSPACES_VOLUME = ""
+            supervisor.HOST_DATA_DIR = PurePosixPath("")
+            with self.assertRaises(ValueError):
+                supervisor.container_config(
+                    computer, f"workspaces/{computer}", "token"
+                )
+        finally:
+            supervisor.WORKSPACES_VOLUME = previous_workspaces
+            supervisor.HOST_DATA_DIR = previous_data
 
     def test_a_workspace_symlink_with_the_same_name_is_refused(self) -> None:
         computer = "01a22192-5fb4-705f-b0c8-9cf53048763a"
@@ -1060,6 +1172,107 @@ class DeleteSpaceWorkersTests(unittest.TestCase):
                 release.set()
                 worker.join(timeout=5)
         self.assertEqual(errors, [])
+
+
+class StartupTests(unittest.TestCase):
+    def test_startup_does_not_create_the_host_data_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            data = Path(root) / "missing" / "data"
+            server = mock.Mock()
+            server.serve_forever.side_effect = KeyboardInterrupt
+            with (
+                mock.patch.object(supervisor, "HOST_DATA_DIR", PurePosixPath(data)),
+                mock.patch.object(supervisor, "WORKSPACES_VOLUME", ""),
+                mock.patch.object(supervisor, "SPACES_VOLUME", ""),
+                mock.patch.object(
+                    supervisor, "ThreadingHTTPServer", return_value=server
+                ),
+            ):
+                self.assertEqual(supervisor.main(), 0)
+            self.assertFalse(data.exists())
+
+    def test_the_host_path_is_joined_without_resolving(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            data = Path(root) / "real"
+            data.mkdir()
+            link = Path(root) / "link"
+            link.symlink_to(data, target_is_directory=True)
+            with tempfile.TemporaryDirectory() as workspaces:
+                workspace_root = Path(workspaces).resolve()
+                computer = "01a22192-5fb4-705f-b0c8-9cf53048763a"
+                (workspace_root / computer).mkdir()
+                with (
+                    mock.patch.object(supervisor, "HOST_DATA_DIR", PurePosixPath(link)),
+                    mock.patch.object(
+                        supervisor, "CONTAINER_WORKSPACES_DIR", workspace_root
+                    ),
+                ):
+                    host = supervisor.workspace_host_path(f"workspaces/{computer}")
+            # A component is kept exactly as configured; the Docker daemon maps
+            # it on the host, where the Supervisor's view of symlinks is wrong.
+            self.assertEqual(host, str(link / "workspaces" / computer))
+
+    def test_a_bind_mode_startup_requires_the_host_data_directory(self) -> None:
+        server = mock.Mock()
+        with (
+            mock.patch.object(supervisor, "HOST_DATA_DIR", PurePosixPath("")),
+            mock.patch.object(supervisor, "WORKSPACES_VOLUME", ""),
+            mock.patch.object(supervisor, "SPACES_VOLUME", ""),
+            mock.patch.object(
+                supervisor, "ThreadingHTTPServer", return_value=server
+            ),
+        ):
+            self.assertEqual(supervisor.main(), 2)
+        server.assert_not_called()
+
+    def test_a_volume_mode_startup_refuses_an_old_docker_api(self) -> None:
+        server = mock.Mock()
+        with (
+            mock.patch.object(supervisor, "WORKSPACES_VOLUME", "neha-workspaces"),
+            mock.patch.object(supervisor, "SPACES_VOLUME", "neha-spaces"),
+            mock.patch.object(
+                supervisor,
+                "docker_version",
+                return_value={"ApiVersion": "1.44"},
+            ),
+            mock.patch.object(
+                supervisor, "ThreadingHTTPServer", return_value=server
+            ),
+        ):
+            self.assertEqual(supervisor.main(), 2)
+        server.assert_not_called()
+
+    def test_a_volume_mode_startup_accepts_docker_api_1_45(self) -> None:
+        server = mock.Mock()
+        server.serve_forever.side_effect = KeyboardInterrupt
+        with (
+            mock.patch.object(supervisor, "WORKSPACES_VOLUME", "neha-workspaces"),
+            mock.patch.object(supervisor, "SPACES_VOLUME", "neha-spaces"),
+            mock.patch.object(
+                supervisor,
+                "docker_version",
+                return_value={"ApiVersion": "1.45"},
+            ),
+            mock.patch.object(
+                supervisor, "ThreadingHTTPServer", return_value=server
+            ),
+        ):
+            self.assertEqual(supervisor.main(), 0)
+
+    def test_the_api_version_check_accepts_1_45_and_refuses_older(self) -> None:
+        for api_version, accepted in (
+            ("1.44", False),
+            ("1.45", True),
+            ("1.47", True),
+            ("2.0", True),
+            ("1.45.1", False),
+            ("", False),
+            (None, False),
+        ):
+            with self.subTest(api_version=api_version):
+                self.assertEqual(
+                    supervisor.api_version_at_least(api_version), accepted
+                )
 
 
 if __name__ == "__main__":

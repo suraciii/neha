@@ -604,21 +604,34 @@ fn validate_public_host(
         return Err(Error::BadRequest("public_host is not a host".to_owned()));
     }
     if space_id.is_some() {
-        let address = match public_base.filter(|domain| !domain.is_empty()) {
+        let public_base = public_base
+            .map(|domain| domain.split_once(':').map_or(domain, |(host, _)| host))
+            .map(str::to_ascii_lowercase)
+            .filter(|domain| !domain.is_empty());
+        let address = match public_base {
+            // A SingleOrigin deployment serves the Space on the bare public
+            // base, which a single-label Space address cannot spell.
+            Some(domain) if hostname == domain => None,
             Some(domain) => {
-                let suffix = format!(".{}", domain.to_ascii_lowercase());
+                let suffix = format!(".{domain}");
                 if !hostname.ends_with(&suffix) {
                     return Err(Error::BadRequest(
                         "public_host leaves the deployment domain".to_owned(),
                     ));
                 }
-                hostname
-                    .strip_suffix(&suffix)
-                    .expect("the suffix was checked")
+                Some(
+                    hostname
+                        .strip_suffix(&suffix)
+                        .expect("the suffix was checked"),
+                )
             }
-            None => hostname.as_str(),
+            None => Some(hostname.as_str()),
         };
-        if !valid_space_address(address) {
+        // The bare public base is not a Space address; every other hosted
+        // Host must name its Space in a single label.
+        if let Some(address) = address
+            && !valid_space_address(address)
+        {
             return Err(Error::BadRequest(
                 "public_host is not a Space address".to_owned(),
             ));
@@ -709,5 +722,25 @@ mod tests {
     async fn a_panicking_operation_returns_internal() {
         let result = run_operation("panic-test", async { panic!("injected panic") }).await;
         assert!(matches!(result, Err(Error::Internal(_))));
+    }
+
+    #[test]
+    fn a_single_origin_public_host_skips_the_space_address_rule() {
+        // The bare deployment domain serves the Space in a SingleOrigin
+        // deployment; it has no Space label and no port of its own.
+        assert!(validate_public_host("neha.test", Some("space"), Some("neha.test")).is_ok());
+        assert!(
+            validate_public_host("neha.test:443", Some("space"), Some("neha.test:443")).is_ok()
+        );
+        // A subdomain deployment keeps the single-label Space address rule.
+        assert!(
+            validate_public_host("work.neha.test:443", Some("space"), Some("neha.test:443"))
+                .is_ok()
+        );
+        assert!(validate_public_host("ab.neha.test", Some("space"), Some("neha.test")).is_err());
+        assert!(validate_public_host("neha.test.evil", Some("space"), Some("neha.test")).is_err());
+        assert!(validate_public_host("evil.example", Some("space"), Some("neha.test")).is_err());
+        // A Host without a Space keeps the Docker host rules.
+        assert!(validate_public_host("odd_host", None, Some("neha.test")).is_ok());
     }
 }

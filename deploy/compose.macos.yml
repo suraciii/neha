@@ -1,0 +1,53 @@
+# Apple Silicon macOS override for the Hosted Deployment:
+#
+#   docker compose -f compose.yml -f compose.macos.yml up -d
+#
+# On macOS the Docker engine runs in a Linux VM. Host bind mounts go through
+# VirtioFS, where SQLite's WAL byte-range locking is unreliable and the host
+# UID mapping differs from the containers' UID 10001. This file moves every
+# mutable tree onto a named volume in the VM's native filesystem instead:
+#
+#   neha-space-data  /data        SQLite, Vault, blobs, logs, and the HomeLock
+#   neha-workspaces  /workspaces  single-Space Computer Workspaces
+#   neha-spaces      /spaces      every hosted Space's Workspaces
+#
+# `!override` is required: Compose otherwise merges service volumes by target
+# path and would keep the base file's host bind mounts.
+
+services:
+  init:
+    # Runs once before the Space and Supervisor. The volumes are empty on the
+    # first start, so this creates their roots and gives them to UID 10001.
+    command:
+      - sh
+      - -c
+      - mkdir -p /data /workspaces /spaces && chown 10001:10001 /data /workspaces /spaces
+    volumes: !override
+      - neha-space-data:/data
+      - neha-workspaces:/workspaces
+      - neha-spaces:/spaces
+
+  space:
+    volumes: !override
+      - neha-space-data:/data
+
+  supervisor:
+    environment:
+      # The Supervisor creates one Computer Workspace and mounts that subpath,
+      # never the shared volume root, into a worker.
+      NEHA_WORKSPACES_VOLUME: neha-workspaces
+      NEHA_SPACES_VOLUME: neha-spaces
+      # A named-volume deployment uses no host data path.
+      NEHA_HOST_DATA_DIR: ""
+    volumes: !override
+      - /var/run/docker.sock:/var/run/docker.sock
+      - neha-workspaces:/workspaces:rw
+      - neha-spaces:/spaces:rw
+
+volumes:
+  neha-space-data:
+    name: neha-space-data
+  neha-workspaces:
+    name: neha-workspaces
+  neha-spaces:
+    name: neha-spaces
