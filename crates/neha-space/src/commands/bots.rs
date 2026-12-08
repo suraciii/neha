@@ -511,26 +511,25 @@ pub async fn ensure_primary_bot(
         state.default_model().is_some()
     };
     if !has_local_default {
-        let deployment_ready =
-            if let Some((space_id, delegated)) = context.delegated_models() {
-                let credit = delegated.space_credit(space_id).await.ok().flatten();
-                let funded = credit.is_some_and(|credit| {
-                    !credit.global_paused && !credit.suspended && credit.remaining_micro_usd > 0
-                });
-                if funded {
-                    let deployment = load_deployment_catalog(context.delegated_models()).await;
-                    let policy = context.store.quota_policy().await.unwrap_or_default();
-                    let state = context
-                        .state
-                        .read()
-                        .map_err(|_| ApiError::internal("state lock"))?;
-                    effective_space_default_model_id(&state, &policy, deployment.as_ref()).is_some()
-                } else {
-                    false
-                }
+        let deployment_ready = if let Some((space_id, delegated)) = context.delegated_models() {
+            let credit = delegated.space_credit(space_id).await.ok().flatten();
+            let funded = credit.is_some_and(|credit| {
+                !credit.global_paused && !credit.suspended && credit.remaining_micro_usd > 0
+            });
+            if funded {
+                let deployment = load_deployment_catalog(context.delegated_models()).await;
+                let policy = context.store.quota_policy().await.unwrap_or_default();
+                let state = context
+                    .state
+                    .read()
+                    .map_err(|_| ApiError::internal("state lock"))?;
+                effective_space_default_model_id(&state, &policy, deployment.as_ref()).is_some()
             } else {
                 false
-            };
+            }
+        } else {
+            false
+        };
         if !deployment_ready {
             return Ok(None);
         }

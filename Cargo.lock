@@ -2487,6 +2487,7 @@ dependencies = [
  "neha-computer",
  "neha-gateway",
  "neha-space",
+ "neha-supervisor-docker",
  "opentelemetry",
  "opentelemetry_sdk",
  "rand 0.10.4",
@@ -2627,6 +2628,24 @@ dependencies = [
  "webauthn-authenticator-rs",
  "webauthn-rs",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "neha-supervisor-docker"
+version = "2026.12.1"
+dependencies = [
+ "axum",
+ "futures-util",
+ "http-body-util",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "subtle",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+ "tower",
+ "tracing",
 ]
 
 [[package]]

@@ -1,0 +1,2560 @@
+//! Worker lifecycle on top of the Docker Engine API.
+//!
+//! Every mutating operation takes a per-Computer lock and, when the Worker
+//! belongs to a hosted Space, a shared Space lock; a Space-wide cleanup takes
+//! the Space lock exclusively. A second operation that cannot take its lock is
+//! a `409`, never a wait: the Space retries its own requests and a queued
+//! operation would outlive the caller's deadline.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+
+use serde_json::Value;
+use tokio::sync::{
+    Mutex as AsyncMutex, OwnedMutexGuard, OwnedRwLockReadGuard, OwnedRwLockWriteGuard,
+    RwLock as AsyncRwLock,
+};
+
+use crate::bridge::LocalSpace;
+use crate::config::Resources;
+use crate::docker::{Docker, DockerRequest, ImageReference, encode_component, encode_query};
+use crate::error::Error;
+use crate::worker::{
+    CreateWorker, LOCAL_OWNER_LABEL, LOCAL_OWNER_VALUE, WorkerPlan, WorkerTarget, container_name,
+    identifier, local_worker_filters, owner_labels, owns_volume, plan_worker,
+    reset_container_config, space_volume_filters, space_worker_filters, volume_name,
+};
+
+/// The reset state the Supervisor reports for one Computer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ResetState {
+    /// No reset has run in this process.
+    None,
+    /// A reset is clearing the Workspace.
+    Running,
+    /// The last reset finished.
+    Complete,
+    /// The last reset failed; `start` refuses until another reset succeeds.
+    Failed,
+}
+
+impl ResetState {
+    /// The stable spelling the Space reads.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Running => "running",
+            Self::Complete => "complete",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ResetEntry {
+    state: ResetState,
+    generation: u64,
+}
+
+impl Default for ResetEntry {
+    fn default() -> Self {
+        Self {
+            state: ResetState::None,
+            generation: 0,
+        }
+    }
+}
+
+/// The Supervisor settings that do not depend on one request.
+#[derive(Clone, Debug)]
+pub struct Settings {
+    /// The image used when the Space names none.
+    pub image: String,
+    /// The prefix of each Computer's Workspace volume.
+    pub volume_prefix: String,
+    /// The Docker network every Worker joins.
+    pub network: String,
+    /// Entries for `host.docker.internal` inside a Worker.
+    pub extra_hosts: Vec<String>,
+    /// The port the bridge listens on.
+    pub bridge_port: u16,
+    /// The resources every Worker receives.
+    pub resources: Resources,
+}
+
+type ComputerKey = (Option<String>, String);
+
+#[derive(Default)]
+struct Locks {
+    spaces: Mutex<HashMap<String, Arc<AsyncRwLock<()>>>>,
+    computers: Mutex<HashMap<ComputerKey, Arc<AsyncMutex<()>>>>,
+}
+
+/// The locks one lifecycle operation holds until it answers.
+struct Operation {
+    _space: Option<OwnedRwLockReadGuard<()>>,
+    _computer: OwnedMutexGuard<()>,
+}
+
+/// What the engine holds under one Workspace volume's name.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum VolumeState {
+    /// No volume with that name exists.
+    Absent,
+    /// A volume this Supervisor created for this Computer (and Space).
+    Owned,
+    /// A volume that belongs to anything else.
+    Foreign,
+}
+
+impl Locks {
+    fn computer(&self, space_id: Option<&str>, computer: &str) -> Result<Operation, Error> {
+        let space = match space_id {
+            Some(space_id) => {
+                let gate = {
+                    let mut spaces = self.spaces.lock().map_err(|_| {
+                        Error::Internal("the Space lock table is poisoned".to_owned())
+                    })?;
+                    Arc::clone(
+                        spaces
+                            .entry(space_id.to_owned())
+                            .or_insert_with(|| Arc::new(AsyncRwLock::new(()))),
+                    )
+                };
+                Some(gate.try_read_owned().map_err(|_| {
+                    Error::Conflict("a Space lifecycle cleanup is in progress".to_owned())
+                })?)
+            }
+            None => None,
+        };
+        let key = (space_id.map(str::to_owned), computer.to_owned());
+        let lock = {
+            let mut computers = self
+                .computers
+                .lock()
+                .map_err(|_| Error::Internal("the Computer lock table is poisoned".to_owned()))?;
+            Arc::clone(
+                computers
+                    .entry(key)
+                    .or_insert_with(|| Arc::new(AsyncMutex::new(()))),
+            )
+        };
+        let computer = lock.try_lock_owned().map_err(|_| {
+            Error::Conflict("another Worker lifecycle operation is in progress".to_owned())
+        })?;
+        Ok(Operation {
+            _space: space,
+            _computer: computer,
+        })
+    }
+
+    fn space_exclusive(&self, space_id: &str) -> Result<OwnedRwLockWriteGuard<()>, Error> {
+        let gate = {
+            let mut spaces = self
+                .spaces
+                .lock()
+                .map_err(|_| Error::Internal("the Space lock table is poisoned".to_owned()))?;
+            Arc::clone(
+                spaces
+                    .entry(space_id.to_owned())
+                    .or_insert_with(|| Arc::new(AsyncRwLock::new(()))),
+            )
+        };
+        gate.try_write_owned().map_err(|_| {
+            Error::Conflict("another Space lifecycle operation is in progress".to_owned())
+        })
+    }
+}
+
+/// The Docker-backed Worker lifecycle.
+pub struct Supervisor {
+    docker: Arc<dyn Docker>,
+    settings: Settings,
+    locks: Locks,
+    resets: Mutex<HashMap<ComputerKey, ResetEntry>>,
+    registration: Arc<RwLock<Option<LocalSpace>>>,
+    last_epoch: AtomicU64,
+}
+
+impl Supervisor {
+    /// Builds a Supervisor around one Docker client and one registration slot.
+    ///
+    /// The slot is shared with the bridge proxy: registering a Space makes its
+    /// origin available to both the create path and the proxy at once.
+    #[must_use]
+    pub fn new(
+        docker: Arc<dyn Docker>,
+        settings: Settings,
+        registration: Arc<RwLock<Option<LocalSpace>>>,
+    ) -> Self {
+        Self {
+            docker,
+            settings,
+            locks: Locks::default(),
+            resets: Mutex::new(HashMap::new()),
+            registration,
+            last_epoch: AtomicU64::new(0),
+        }
+    }
+
+    /// Returns the current Space registration, when there is one.
+    #[must_use]
+    pub fn registration(&self) -> Arc<RwLock<Option<LocalSpace>>> {
+        Arc::clone(&self.registration)
+    }
+
+    /// Records and returns where the bridge sends requests.
+    pub fn register_space(&self, url: &str, host: &str) -> Result<(), Error> {
+        let space =
+            LocalSpace::parse(url, host, self.settings.bridge_port).map_err(Error::BadRequest)?;
+        let mut slot = self
+            .registration
+            .write()
+            .map_err(|_| Error::Internal("the registration lock is poisoned".to_owned()))?;
+        *slot = Some(space);
+        drop(slot);
+        tracing::info!(
+            target: "neha::supervisor",
+            event = "supervisor.space.registered",
+            "the local Space origin is registered"
+        );
+        Ok(())
+    }
+
+    /// Records the fencing epoch the Space sent, which a Local Space ignores.
+    pub fn record_epoch(&self, value: Option<&str>) {
+        let Some(value) = value else {
+            return;
+        };
+        let Ok(epoch) = value.trim().parse::<u64>() else {
+            return;
+        };
+        self.last_epoch.fetch_max(epoch, Ordering::Relaxed);
+        tracing::debug!(
+            target: "neha::supervisor",
+            event = "supervisor.epoch",
+            epoch,
+            "the Space sent an epoch"
+        );
+    }
+
+    /// Returns the highest epoch this process has seen.
+    #[must_use]
+    pub fn last_epoch(&self) -> u64 {
+        self.last_epoch.load(Ordering::Relaxed)
+    }
+
+    /// Ensures the Computer's Worker exists and returns its container id.
+    pub async fn ensure_worker(&self, request: CreateWorker<'_>) -> Result<String, Error> {
+        let _operation = self.locks.computer(request.space_id, request.computer)?;
+        // Validate the request before reporting the unregistered state: a
+        // malformed create stays a 400 even while the Space is still starting,
+        // exactly as the container Supervisor answers it.
+        let registration = self
+            .registration
+            .read()
+            .map_err(|_| Error::Internal("the registration lock is poisoned".to_owned()))?
+            .clone();
+        let target = match &registration {
+            Some(space) => self.target(space),
+            None => self.unregistered_target(),
+        };
+        let mut plan = plan_worker(&request, &target)?;
+        if registration.is_none() {
+            return Err(Error::Unregistered);
+        }
+        let existing = self
+            .find_worker_info(request.computer, request.space_id)
+            .await?;
+        // The Worker the plan replaces, once a stopped Worker with drift was
+        // found. A running Worker is left alone (see below).
+        let mut replaced = None;
+        if let Some(existing) = &existing {
+            let id = container_id(existing)?;
+            if !self.worker_drift(existing, &plan).await {
+                return Ok(id);
+            }
+            // A running Worker may be executing a Bot's action. Replace it on a
+            // later ensure, once the Space has stopped it for idleness.
+            if worker_running(existing) {
+                return Ok(id);
+            }
+            replaced = Some(id);
+        }
+        // The Engine refuses to create a container from an image it does not
+        // hold, and creates nothing when it does. Pull before the Workspace
+        // volume is made so a failed pull leaves no resource behind. The create
+        // names the image by the id the final inspect reported, not by the
+        // requested tag, so a tag that moved cannot start another image.
+        let image = self.ensure_image(&plan.config.image).await?;
+        plan.config.image = image;
+        // The Workspace volume is checked before a stopped Worker is removed: a
+        // same-named volume this Supervisor does not own is never mounted, and
+        // the Worker that already holds its own Workspace survives the refusal.
+        self.ensure_volume(&plan, request.computer, request.space_id)
+            .await?;
+        if let Some(id) = replaced {
+            self.remove_container(&id).await?;
+            tracing::info!(
+                target: "neha::supervisor",
+                event = "supervisor.worker.recreated",
+                computer_id = request.computer,
+                space_id = request.space_id.unwrap_or(""),
+                "a stopped Worker whose configuration changed was replaced"
+            );
+        }
+        let path = format!(
+            "/containers/create?name={}",
+            encode_component(&plan.container)
+        );
+        let body = serde_json::to_value(&plan.config)
+            .map_err(|error| Error::Internal(format!("the Worker config is not JSON: {error}")))?;
+        let created = self
+            .docker
+            .call(DockerRequest::post(path).json(body))
+            .await?;
+        created
+            .get("Id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| Error::Docker("Docker did not return a container id".to_owned()))
+    }
+
+    /// Starts a Computer's existing Worker.
+    pub async fn start_worker(&self, computer: &str, space_id: Option<&str>) -> Result<(), Error> {
+        let _operation = self.locks.computer(space_id, computer)?;
+        let (state, _) = self.reset_snapshot(computer, space_id)?;
+        if matches!(state, ResetState::Running | ResetState::Failed) {
+            return Err(Error::Conflict(
+                "a reset is running or failed; retry the reset before start".to_owned(),
+            ));
+        }
+        let id = self.worker_id(computer, space_id).await?;
+        self.container_action(&id, "start").await
+    }
+
+    /// Stops a Computer's Worker.
+    pub async fn stop_worker(&self, computer: &str, space_id: Option<&str>) -> Result<(), Error> {
+        let _operation = self.locks.computer(space_id, computer)?;
+        let id = self.worker_id(computer, space_id).await?;
+        self.container_action(&id, "stop").await
+    }
+
+    /// Clears a stopped Computer's Workspace and returns the generation.
+    pub async fn reset_worker(&self, computer: &str, space_id: Option<&str>) -> Result<u64, Error> {
+        let _operation = self.locks.computer(space_id, computer)?;
+        let existing = self.find_worker_info(computer, space_id).await?;
+        if let Some(info) = &existing
+            && info.pointer("/State/Running").and_then(Value::as_bool) == Some(true)
+        {
+            return Err(Error::Conflict("stop the Worker before reset".to_owned()));
+        }
+        let generation = self.begin_reset(computer, space_id)?;
+        let volume = volume_name(&self.settings.volume_prefix, space_id, computer);
+        let result = match &existing {
+            Some(info) => {
+                let image = info
+                    .pointer("/Config/Image")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&self.settings.image);
+                // The helper mounts the volume to clear it, so it must be this
+                // Computer's own Workspace. A same-named foreign volume is left
+                // untouched and the reset fails instead of clearing its data.
+                match self.volume_state(&volume, computer, space_id).await {
+                    Ok(VolumeState::Foreign) => Err(foreign_volume(&volume)),
+                    Ok(VolumeState::Owned) => self.clear_workspace(computer, &volume, image).await,
+                    // The helper's mount would make Docker recreate a missing
+                    // volume without labels, which a later create would refuse.
+                    // A fresh owned volume is the same empty Workspace.
+                    Ok(VolumeState::Absent) => {
+                        self.recreate_volume(&volume, computer, space_id).await
+                    }
+                    Err(error) => Err(error),
+                }
+            }
+            None => self.recreate_volume(&volume, computer, space_id).await,
+        };
+        self.finish_reset(computer, space_id, generation, result.is_ok())?;
+        result?;
+        tracing::info!(
+            target: "neha::supervisor",
+            event = "supervisor.worker.reset",
+            computer_id = computer,
+            generation,
+            "a Worker Workspace was reset"
+        );
+        Ok(generation)
+    }
+
+    /// Returns the last reset state and generation for one Computer.
+    pub fn reset_status(
+        &self,
+        computer: &str,
+        space_id: Option<&str>,
+    ) -> Result<(ResetState, u64), Error> {
+        self.reset_snapshot(computer, space_id)
+    }
+
+    /// Removes a Computer's Worker and Workspace.
+    ///
+    /// Returns whether a container existed; the Space treats `404` as success.
+    pub async fn delete_worker(
+        &self,
+        computer: &str,
+        space_id: Option<&str>,
+    ) -> Result<bool, Error> {
+        let _operation = self.locks.computer(space_id, computer)?;
+        let existing = self.find_worker_info(computer, space_id).await?;
+        if let Some(info) = &existing {
+            let id = container_id(info)?;
+            self.remove_container(&id).await?;
+        }
+        let volume = volume_name(&self.settings.volume_prefix, space_id, computer);
+        // A same-named volume this Supervisor did not create belongs to another
+        // deployment (or to the user) and survives the Computer's deletion.
+        if self.volume_state(&volume, computer, space_id).await? == VolumeState::Owned {
+            self.remove_volume(&volume).await?;
+        }
+        self.forget_reset(computer, space_id)?;
+        Ok(existing.is_some())
+    }
+
+    /// Removes every Worker of one Space, keeping or clearing their Workspaces.
+    pub async fn delete_space_workers(&self, space_id: &str, keep_data: bool) -> Result<(), Error> {
+        if !identifier(space_id) {
+            return Err(Error::BadRequest("space is not an identifier".to_owned()));
+        }
+        let _space = self.locks.space_exclusive(space_id)?;
+        let filters = space_worker_filters(space_id);
+        let query = serde_json::to_string(&filters)
+            .map_err(|error| Error::Internal(format!("the label filter is not JSON: {error}")))?;
+        let path = format!("/containers/json?all=1&filters={}", encode_query(&query));
+        let list = self.docker.call(DockerRequest::get(path)).await?;
+        let Some(containers) = list.as_array() else {
+            return Err(Error::Docker(
+                "Docker returned no container list".to_owned(),
+            ));
+        };
+        for container in containers {
+            let id = container
+                .get("Id")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| Error::Docker("Docker returned no container id".to_owned()))?;
+            // A Worker that already stopped answers 304, which is not a failure;
+            // one that disappeared between the list and the stop is gone.
+            if let Err(error) = self
+                .docker
+                .call(DockerRequest::post(format!(
+                    "/containers/{}/stop",
+                    encode_component(id)
+                )))
+                .await
+                && !error.is_not_found()
+            {
+                return Err(error.into());
+            }
+            self.remove_container(id).await?;
+        }
+        if !keep_data {
+            // The Workspace volumes carry the Space label and this Supervisor's
+            // ownership marker, so cleanup does not depend on a container still
+            // existing: a create that failed after its volume, or a first call
+            // that kept data and removed the containers, still names every
+            // volume this Supervisor owns. A containerized deployment's volume
+            // on the same engine never matches.
+            for volume in self.space_volumes(space_id).await? {
+                self.remove_volume(&volume).await?;
+            }
+            self.forget_space_resets(space_id)?;
+        }
+        tracing::info!(
+            target: "neha::supervisor",
+            event = "supervisor.space.workers.deleted",
+            space_id,
+            keep_data,
+            "a Space's local Workers were deleted"
+        );
+        Ok(())
+    }
+
+    /// Stops every Worker this Supervisor started, keeping volumes.
+    ///
+    /// The Space and this Supervisor exit together. A Worker left running
+    /// would keep retrying a bridge that is gone after the desktop has reported
+    /// its local service stopped. The list is filtered on this Supervisor's
+    /// ownership marker, so Workers of a containerized deployment that shares
+    /// the machine and the engine — with or without `neha.space_id` — are left
+    /// alone.
+    pub async fn stop_local_workers(&self) -> Result<usize, Error> {
+        let filters = local_worker_filters();
+        let query = serde_json::to_string(&filters)
+            .map_err(|error| Error::Internal(format!("the label filter is not JSON: {error}")))?;
+        let path = format!("/containers/json?all=1&filters={}", encode_query(&query));
+        let list = self.docker.call(DockerRequest::get(path)).await?;
+        let Some(containers) = list.as_array() else {
+            return Err(Error::Docker(
+                "Docker returned no container list".to_owned(),
+            ));
+        };
+        let mut stopped = 0;
+        for container in containers {
+            if container.get("State").and_then(Value::as_str) != Some("running") {
+                continue;
+            }
+            let id = container
+                .get("Id")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| Error::Docker("Docker returned no container id".to_owned()))?;
+            match self
+                .docker
+                .call(DockerRequest::post(format!(
+                    "/containers/{}/stop",
+                    encode_component(id)
+                )))
+                .await
+            {
+                Ok(_) => stopped += 1,
+                Err(error) if error.is_not_found() => {}
+                Err(error) => tracing::warn!(
+                    target: "neha::supervisor",
+                    event = "supervisor.worker.stop_failed",
+                    container_id = id,
+                    error_message = %error,
+                    "a local Worker could not be stopped on shutdown"
+                ),
+            }
+        }
+        Ok(stopped)
+    }
+
+    fn target(&self, registration: &LocalSpace) -> WorkerTarget {
+        WorkerTarget {
+            image: self.settings.image.clone(),
+            volume_prefix: self.settings.volume_prefix.clone(),
+            network: self.settings.network.clone(),
+            extra_hosts: self.settings.extra_hosts.clone(),
+            space_url: registration.url.clone(),
+            worker_host: registration.host.clone(),
+            resources: self.settings.resources,
+        }
+    }
+
+    /// A plan input for validation while no Space has registered yet.
+    ///
+    /// The plan is discarded before any Docker call; only the request's own
+    /// validation runs, so a malformed create is a `400`, not a `503`.
+    fn unregistered_target(&self) -> WorkerTarget {
+        WorkerTarget {
+            image: self.settings.image.clone(),
+            volume_prefix: self.settings.volume_prefix.clone(),
+            network: self.settings.network.clone(),
+            extra_hosts: self.settings.extra_hosts.clone(),
+            space_url: String::new(),
+            worker_host: String::new(),
+            resources: self.settings.resources,
+        }
+    }
+
+    async fn find_worker_info(
+        &self,
+        computer: &str,
+        space_id: Option<&str>,
+    ) -> Result<Option<Value>, Error> {
+        let path = format!(
+            "/containers/{}/json",
+            encode_component(&container_name(computer))
+        );
+        let info = match self.docker.call(DockerRequest::get(path)).await {
+            Ok(info) => info,
+            Err(error) if error.is_not_found() => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        if !info.is_object() {
+            return Err(Error::Docker(
+                "Docker returned no container details".to_owned(),
+            ));
+        }
+        self.check_worker_ownership(&info, computer, space_id)?;
+        Ok(Some(info))
+    }
+
+    fn check_worker_ownership(
+        &self,
+        info: &Value,
+        computer: &str,
+        space_id: Option<&str>,
+    ) -> Result<(), Error> {
+        let labels = info.pointer("/Config/Labels");
+        let label = |name: &str| {
+            labels
+                .and_then(|labels| labels.get(name))
+                .and_then(Value::as_str)
+        };
+        if label("neha.worker") != Some("1") {
+            return Err(Error::BadRequest(
+                "container is not a Neha worker".to_owned(),
+            ));
+        }
+        if label(LOCAL_OWNER_LABEL) != Some(LOCAL_OWNER_VALUE) {
+            return Err(Error::BadRequest(
+                "container was not created by this Supervisor".to_owned(),
+            ));
+        }
+        if label("neha.computer") != Some(computer) {
+            return Err(Error::BadRequest(
+                "worker container belongs to another Computer".to_owned(),
+            ));
+        }
+        match space_id {
+            None => {
+                if label("neha.space_id").is_some() {
+                    return Err(Error::BadRequest(
+                        "worker container belongs to a hosted Space".to_owned(),
+                    ));
+                }
+            }
+            Some(space_id) => {
+                if label("neha.space_id") != Some(space_id) {
+                    return Err(Error::BadRequest(
+                        "worker container belongs to another Space".to_owned(),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn worker_id(&self, computer: &str, space_id: Option<&str>) -> Result<String, Error> {
+        let Some(info) = self.find_worker_info(computer, space_id).await? else {
+            return Err(Error::Docker("no such worker".to_owned()));
+        };
+        container_id(&info)
+    }
+
+    async fn container_action(&self, id: &str, action: &str) -> Result<(), Error> {
+        self.docker
+            .call(DockerRequest::post(format!(
+                "/containers/{}/{action}",
+                encode_component(id)
+            )))
+            .await?;
+        Ok(())
+    }
+
+    async fn remove_container(&self, id: &str) -> Result<(), Error> {
+        match self
+            .docker
+            .call(DockerRequest::delete(format!(
+                "/containers/{}?force=1",
+                encode_component(id)
+            )))
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(error) if error.is_not_found() => Ok(()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Creates one Workspace volume and verifies the volume Docker returned.
+    ///
+    /// `/volumes/create` returns a same-named volume unchanged when another
+    /// caller wins the race, so the response is checked with the same
+    /// ownership test as an inspect: a volume this Supervisor did not create
+    /// for this Computer (and Space) is a name collision, never a Workspace to
+    /// mount. The foreign volume is left untouched.
+    async fn create_owned_volume(
+        &self,
+        volume: &str,
+        computer: &str,
+        space_id: Option<&str>,
+    ) -> Result<(), Error> {
+        let body = serde_json::json!({
+            "Name": volume,
+            "Labels": owner_labels(computer, space_id),
+        });
+        let created = self
+            .docker
+            .call(DockerRequest::post("/volumes/create").json(body))
+            .await?;
+        if !owns_volume(&created, computer, space_id) {
+            return Err(foreign_volume(volume));
+        }
+        Ok(())
+    }
+
+    /// Ensures the Computer's Workspace volume exists and is its own.
+    ///
+    /// Docker's volume create returns a same-named volume unchanged, so the
+    /// existing volume is inspected first. A volume this Supervisor did not
+    /// create for this Computer (and Space) is a name collision, never a
+    /// Workspace to mount: the create answers `409` and leaves it untouched.
+    async fn ensure_volume(
+        &self,
+        plan: &WorkerPlan,
+        computer: &str,
+        space_id: Option<&str>,
+    ) -> Result<(), Error> {
+        match self.volume_state(&plan.volume, computer, space_id).await? {
+            VolumeState::Owned => Ok(()),
+            VolumeState::Foreign => Err(foreign_volume(&plan.volume)),
+            VolumeState::Absent => {
+                self.create_owned_volume(&plan.volume, computer, space_id)
+                    .await
+            }
+        }
+    }
+
+    /// Ensures one Worker image is present and returns the id the engine holds.
+    ///
+    /// Docker's `POST /containers/create` refuses a missing image with `404`
+    /// and creates nothing, so the image is inspected before the Workspace
+    /// volume exists. A pull that fails therefore leaves no container and no
+    /// volume behind; the retry starts from the same state. A completed pull
+    /// stream is not proof that the engine holds the reference, so the image is
+    /// inspected again and a still-missing image is a readable `502` before
+    /// anything is created. The returned id is what the create names, so the
+    /// image that was verified is the image the container runs.
+    async fn ensure_image(&self, image: &str) -> Result<String, Error> {
+        let reference =
+            ImageReference::parse(image).map_err(|error| Error::BadRequest(error.to_string()))?;
+        let (inspected, pulled) = match self.docker.call(reference.inspect_request()).await {
+            Ok(inspected) => (inspected, false),
+            Err(error) if error.is_not_found() => {
+                tracing::info!(
+                    target: "neha::supervisor",
+                    event = "supervisor.image.pull",
+                    image = %reference.inspect_name(),
+                    "the Worker image is not present; pulling it"
+                );
+                self.docker.stream(reference.pull_request()).await?;
+                // The pull reached the end of its stream, which is not a
+                // promise that the reference now resolves in this engine.
+                // Re-inspect so the create and every later drift comparison
+                // use the image the engine holds; a reference that is still
+                // absent after the pull is a readable 502 and leaves no
+                // container and no Workspace volume behind.
+                let inspected = match self.docker.call(reference.inspect_request()).await {
+                    Ok(inspected) => inspected,
+                    Err(error) if error.is_not_found() => {
+                        return Err(Error::Docker(format!(
+                            "Docker still reports no image {:?} after pulling it; the Worker cannot be created",
+                            reference.inspect_name()
+                        )));
+                    }
+                    Err(error) => return Err(error.into()),
+                };
+                (inspected, true)
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let image_id = inspected
+            .get("Id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| {
+                Error::Docker(format!(
+                    "Docker returned no image id for {:?}; the Worker cannot be created",
+                    reference.inspect_name()
+                ))
+            })?
+            .to_owned();
+        if pulled {
+            tracing::info!(
+                target: "neha::supervisor",
+                event = "supervisor.image.pulled",
+                image = %reference.inspect_name(),
+                image_id,
+                "the Worker image was pulled"
+            );
+        }
+        Ok(image_id)
+    }
+
+    /// Lists the Workspace volumes one Space owns, by their label.
+    async fn space_volumes(&self, space_id: &str) -> Result<Vec<String>, Error> {
+        let filters = space_volume_filters(space_id);
+        let query = serde_json::to_string(&filters)
+            .map_err(|error| Error::Internal(format!("the label filter is not JSON: {error}")))?;
+        let path = format!("/volumes?filters={}", encode_query(&query));
+        let value = self.docker.call(DockerRequest::get(path)).await?;
+        let Some(volumes) = value.get("Volumes").and_then(Value::as_array) else {
+            return Err(Error::Docker("Docker returned no volume list".to_owned()));
+        };
+        volumes
+            .iter()
+            .map(|volume| {
+                volume
+                    .get("Name")
+                    .and_then(Value::as_str)
+                    .filter(|name| !name.is_empty())
+                    .map(str::to_owned)
+                    .ok_or_else(|| Error::Docker("Docker returned no volume name".to_owned()))
+            })
+            .collect()
+    }
+
+    /// The state of the named Workspace volume on the engine.
+    ///
+    /// Ownership is decided from the volume's labels, the one rule every
+    /// single-volume path shares: this Supervisor's marker, the Computer, and
+    /// the Space (when the Worker belongs to one).
+    async fn volume_state(
+        &self,
+        volume: &str,
+        computer: &str,
+        space_id: Option<&str>,
+    ) -> Result<VolumeState, Error> {
+        let path = format!("/volumes/{}", encode_component(volume));
+        let info = match self.docker.call(DockerRequest::get(path)).await {
+            Ok(info) => info,
+            Err(error) if error.is_not_found() => return Ok(VolumeState::Absent),
+            Err(error) => return Err(error.into()),
+        };
+        if !info.is_object() {
+            return Err(Error::Docker(
+                "Docker returned no volume details".to_owned(),
+            ));
+        }
+        Ok(if owns_volume(&info, computer, space_id) {
+            VolumeState::Owned
+        } else {
+            VolumeState::Foreign
+        })
+    }
+
+    async fn remove_volume(&self, volume: &str) -> Result<(), Error> {
+        match self
+            .docker
+            .call(DockerRequest::delete(format!(
+                "/volumes/{}?force=1",
+                encode_component(volume)
+            )))
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(error) if error.is_not_found() => Ok(()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Clears a Workspace by mounting it in a short-lived helper container.
+    ///
+    /// A stopped Worker still holds the volume, so Docker refuses to remove it;
+    /// the helper is the only way to empty the mount without deleting the
+    /// container's identity.
+    async fn clear_workspace(
+        &self,
+        computer: &str,
+        volume: &str,
+        image: &str,
+    ) -> Result<(), Error> {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos())
+            .unwrap_or_default();
+        let name = format!("neha-worker-reset-{computer}-{nanos}");
+        let path = format!("/containers/create?name={}", encode_component(&name));
+        let created = self
+            .docker
+            .call(DockerRequest::post(path).json(reset_container_config(image, volume)))
+            .await?;
+        let id = created
+            .get("Id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| Error::Docker("Docker did not return a container id".to_owned()))?
+            .to_owned();
+        let result = match self
+            .docker
+            .call(DockerRequest::post(format!(
+                "/containers/{}/start",
+                encode_component(&id)
+            )))
+            .await
+        {
+            Ok(_) => self.wait_for_container(&id).await,
+            Err(error) => Err(error.into()),
+        };
+        // The Supervisor removes the helper after reading its exit status; one
+        // that never started is removed here too, so a retry does not collide
+        // with its name.
+        let _ = self.remove_container(&id).await;
+        result
+    }
+
+    async fn wait_for_container(&self, id: &str) -> Result<(), Error> {
+        let value = self
+            .docker
+            .call(DockerRequest::post(format!(
+                "/containers/{}/wait",
+                encode_component(id)
+            )))
+            .await?;
+        let status = value
+            .get("StatusCode")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| Error::Docker("Docker returned no helper exit status".to_owned()))?;
+        if status == 0 {
+            Ok(())
+        } else {
+            Err(Error::Docker(format!(
+                "the Workspace reset helper exited with status {status}"
+            )))
+        }
+    }
+
+    /// Recreates a volume that no container holds, which clears its contents.
+    ///
+    /// A reset before the first Worker exists has no container to mount the
+    /// volume in; removing and recreating the volume is the same empty
+    /// Workspace without pulling an image. The volume is checked for ownership
+    /// first: a same-named foreign volume is never removed, and the reset fails
+    /// instead of reporting an empty Workspace it did not clear.
+    async fn recreate_volume(
+        &self,
+        volume: &str,
+        computer: &str,
+        space_id: Option<&str>,
+    ) -> Result<(), Error> {
+        match self.volume_state(volume, computer, space_id).await? {
+            VolumeState::Foreign => return Err(foreign_volume(volume)),
+            VolumeState::Owned => self.remove_volume(volume).await?,
+            VolumeState::Absent => {}
+        }
+        self.create_owned_volume(volume, computer, space_id).await
+    }
+
+    /// Whether a Worker's immutable configuration differs from the plan.
+    ///
+    /// Docker cannot change a container's image, environment, mounts, resource
+    /// limits, network, or `/etc/hosts` entries after create. Every value a
+    /// Worker needs on its next start is compared, so a Space restart with new
+    /// bridge or Space ports rebuilds a stopped Worker instead of starting one
+    /// that dials the old origin.
+    async fn worker_drift(&self, info: &Value, plan: &WorkerPlan) -> bool {
+        match self.worker_image_id(&plan.config.image).await {
+            // A tag that now names another image, or an image the engine no
+            // longer holds, cannot be started: the container must be rebuilt.
+            Ok(Some(wanted))
+                if info.get("Image").and_then(Value::as_str) != Some(wanted.as_str()) =>
+            {
+                return true;
+            }
+            Ok(None) => return true,
+            // An inspect that failed for another reason does not prove drift.
+            Ok(Some(_)) | Err(_) => {}
+        }
+        let config = info.get("Config");
+        let wanted = &plan.config;
+        if !same_worker_environment(config.and_then(|config| config.get("Env")), &wanted.env) {
+            return true;
+        }
+        if config
+            .and_then(|config| config.get("WorkingDir"))
+            .and_then(Value::as_str)
+            != Some(wanted.working_dir.as_str())
+        {
+            return true;
+        }
+        if !same_mounts(info, &wanted.host_config.mounts) {
+            return true;
+        }
+        let resources = self.settings.resources;
+        let host = info.get("HostConfig");
+        if [
+            ("Memory", resources.memory_bytes),
+            ("NanoCpus", resources.nano_cpus),
+            ("PidsLimit", resources.pids_limit),
+            ("ShmSize", resources.shm_bytes),
+        ]
+        .into_iter()
+        .any(|(name, expected)| {
+            host.and_then(|host| host.get(name)).and_then(Value::as_i64) != Some(expected)
+        }) {
+            return true;
+        }
+        if host
+            .and_then(|host| host.get("NetworkMode"))
+            .and_then(Value::as_str)
+            != Some(wanted.host_config.network_mode.as_str())
+        {
+            return true;
+        }
+        !same_string_set(
+            host.and_then(|host| host.get("ExtraHosts")),
+            &wanted.host_config.extra_hosts,
+        )
+    }
+
+    /// Resolves an image reference to its local id, or `None` when absent.
+    async fn worker_image_id(
+        &self,
+        image: &str,
+    ) -> Result<Option<String>, crate::docker::DockerError> {
+        let Ok(reference) = ImageReference::parse(image) else {
+            return Ok(None);
+        };
+        match self.docker.call(reference.inspect_request()).await {
+            Ok(info) => Ok(info
+                .get("Id")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned)),
+            Err(error) if error.is_not_found() => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn reset_snapshot(
+        &self,
+        computer: &str,
+        space_id: Option<&str>,
+    ) -> Result<(ResetState, u64), Error> {
+        let key = (space_id.map(str::to_owned), computer.to_owned());
+        let resets = self
+            .resets
+            .lock()
+            .map_err(|_| Error::Internal("the reset table is poisoned".to_owned()))?;
+        let entry = resets.get(&key).copied().unwrap_or_default();
+        Ok((entry.state, entry.generation))
+    }
+
+    fn begin_reset(&self, computer: &str, space_id: Option<&str>) -> Result<u64, Error> {
+        let key = (space_id.map(str::to_owned), computer.to_owned());
+        let mut resets = self
+            .resets
+            .lock()
+            .map_err(|_| Error::Internal("the reset table is poisoned".to_owned()))?;
+        let entry = resets.entry(key).or_default();
+        entry.generation = entry.generation.saturating_add(1);
+        entry.state = ResetState::Running;
+        Ok(entry.generation)
+    }
+
+    fn finish_reset(
+        &self,
+        computer: &str,
+        space_id: Option<&str>,
+        generation: u64,
+        complete: bool,
+    ) -> Result<(), Error> {
+        let key = (space_id.map(str::to_owned), computer.to_owned());
+        let mut resets = self
+            .resets
+            .lock()
+            .map_err(|_| Error::Internal("the reset table is poisoned".to_owned()))?;
+        if let Some(entry) = resets.get_mut(&key)
+            && entry.generation == generation
+        {
+            entry.state = if complete {
+                ResetState::Complete
+            } else {
+                ResetState::Failed
+            };
+        }
+        Ok(())
+    }
+
+    fn forget_reset(&self, computer: &str, space_id: Option<&str>) -> Result<(), Error> {
+        let key = (space_id.map(str::to_owned), computer.to_owned());
+        let mut resets = self
+            .resets
+            .lock()
+            .map_err(|_| Error::Internal("the reset table is poisoned".to_owned()))?;
+        resets.remove(&key);
+        Ok(())
+    }
+
+    fn forget_space_resets(&self, space_id: &str) -> Result<(), Error> {
+        let mut resets = self
+            .resets
+            .lock()
+            .map_err(|_| Error::Internal("the reset table is poisoned".to_owned()))?;
+        resets.retain(|(space, _), _| space.as_deref() != Some(space_id));
+        Ok(())
+    }
+}
+
+fn container_id(info: &Value) -> Result<String, Error> {
+    info.get("Id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| Error::Docker("no such worker".to_owned()))
+}
+
+/// The refusal for a same-named Workspace volume this Supervisor does not own.
+fn foreign_volume(volume: &str) -> Error {
+    Error::Conflict(format!(
+        "a Docker volume named {volume:?} already exists and was not created by this Supervisor; it is left untouched"
+    ))
+}
+
+fn worker_running(info: &Value) -> bool {
+    info.pointer("/State/Running").and_then(Value::as_bool) != Some(false)
+}
+
+/// Whether an inspect array is the same set of strings the plan carries.
+fn same_string_set(observed: Option<&Value>, wanted: &[String]) -> bool {
+    let Some(observed) = observed.and_then(Value::as_array) else {
+        return false;
+    };
+    let Some(mut observed) = observed
+        .iter()
+        .map(Value::as_str)
+        .collect::<Option<Vec<&str>>>()
+    else {
+        return false;
+    };
+    let mut wanted = wanted.iter().map(String::as_str).collect::<Vec<_>>();
+    observed.sort_unstable();
+    wanted.sort_unstable();
+    observed == wanted
+}
+
+/// Whether the Worker's own environment matches the plan.
+///
+/// Docker appends the image's environment (usually `PATH`) to `Config.Env`,
+/// so only the Worker-owned `NEHA_WORKER_*` names are compared. A missing,
+/// changed, or extra Worker-owned name is drift.
+fn same_worker_environment(observed: Option<&Value>, wanted: &[String]) -> bool {
+    let Some(observed) = observed.and_then(Value::as_array) else {
+        return false;
+    };
+    let Some(observed) = observed
+        .iter()
+        .map(Value::as_str)
+        .collect::<Option<Vec<&str>>>()
+    else {
+        return false;
+    };
+    let mut observed = observed
+        .into_iter()
+        .filter(|entry| entry.starts_with("NEHA_WORKER_"))
+        .collect::<Vec<_>>();
+    let mut wanted = wanted.iter().map(String::as_str).collect::<Vec<_>>();
+    observed.sort_unstable();
+    wanted.sort_unstable();
+    observed == wanted
+}
+
+/// Whether the container's mounts are exactly the plan's one Workspace mount.
+///
+/// `HostConfig.Mounts` is what the container was created with; an engine that
+/// omits it reports the live mounts at the top level under different keys.
+fn same_mounts(info: &Value, wanted: &[crate::worker::Mount]) -> bool {
+    let observed =
+        if let Some(mounts) = info.pointer("/HostConfig/Mounts").and_then(Value::as_array) {
+            mounts
+                .iter()
+                .map(|mount| {
+                    Some((
+                        mount.get("Type")?.as_str()?.to_owned(),
+                        mount.get("Source")?.as_str()?.to_owned(),
+                        mount.get("Target")?.as_str()?.to_owned(),
+                    ))
+                })
+                .collect::<Option<Vec<_>>>()
+        } else {
+            info.get("Mounts")
+                .and_then(Value::as_array)
+                .and_then(|mounts| {
+                    mounts
+                        .iter()
+                        .map(|mount| {
+                            let source = mount
+                                .get("Source")
+                                .or_else(|| mount.get("Name"))?
+                                .as_str()?;
+                            Some((
+                                mount.get("Type")?.as_str()?.to_owned(),
+                                source.to_owned(),
+                                mount.get("Destination")?.as_str()?.to_owned(),
+                            ))
+                        })
+                        .collect::<Option<Vec<_>>>()
+                })
+        };
+    let Some(observed) = observed else {
+        return false;
+    };
+    observed.len() == wanted.len()
+        && observed.iter().all(|mount| {
+            wanted.iter().any(|expected| {
+                mount.0 == expected.kind && mount.1 == expected.source && mount.2 == expected.target
+            })
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    use crate::docker::{DockerError, DockerMethod};
+    use futures_util::future::BoxFuture;
+    use serde_json::json;
+    use tokio::sync::Notify;
+
+    const COMPUTER: &str = "01a22339-d491-72c4-96c4-aa076e308e2e";
+    const OTHER: &str = "01a22339-d491-72c4-96c4-aa076e308e2d";
+    /// A Computer that belongs to another deployment sharing the engine.
+    const FOREIGN: &str = "01a22339-d491-72c4-96c4-aa076e308e2c";
+    const SPACE: &str = "01a22339-d491-72c4-96c4-aa076e308e2f";
+    const IMAGE: &str = "neha-worker:test";
+    /// The id the fake engine reports after a pull, shaped like a real image
+    /// id so the create path is visibly using an id and not the tag.
+    const PULLED_IMAGE_ID: &str = "sha256:0123456789abcdef";
+    const SPACE_URL: &str = "http://host.docker.internal:8790";
+    const HOST: &str = "localhost:7337";
+    const TOKEN: &str = "computer-token";
+
+    struct Gate {
+        reached: Notify,
+        release: Notify,
+    }
+
+    #[derive(Default)]
+    struct FakeState {
+        calls: Vec<DockerRequest>,
+        containers: Vec<Value>,
+        images: HashMap<String, String>,
+        /// Volume name to its labels, as `GET /volumes` reports them.
+        volumes: HashMap<String, Value>,
+        next_id: u64,
+        helper_status: i64,
+        pull_error: Option<String>,
+        /// Whether a completed pull actually stores the image, as a real engine
+        /// does.
+        pull_leaves_image: bool,
+        image_error: Option<u16>,
+        /// The answer the next `/volumes/create` returns instead of storing
+        /// the requested volume, as when another caller created the name first.
+        volume_create_response: Option<Value>,
+    }
+
+    struct Fake {
+        state: Mutex<FakeState>,
+        block_create: Mutex<Option<Arc<Gate>>>,
+    }
+
+    impl Fake {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                state: Mutex::new(FakeState {
+                    helper_status: 0,
+                    pull_leaves_image: true,
+                    ..FakeState::default()
+                }),
+                block_create: Mutex::new(None),
+            })
+        }
+
+        fn calls(&self) -> Vec<DockerRequest> {
+            self.state.lock().unwrap().calls.clone()
+        }
+
+        fn calls_matching(&self, fragment: &str) -> Vec<DockerRequest> {
+            self.calls()
+                .into_iter()
+                .filter(|call| call.path.contains(fragment))
+                .collect()
+        }
+
+        fn seed_image(&self, image: &str, id: &str) {
+            self.state
+                .lock()
+                .unwrap()
+                .images
+                .insert(image.to_owned(), id.to_owned());
+        }
+
+        fn push_container(&self, info: Value) {
+            self.state.lock().unwrap().containers.push(info);
+        }
+
+        /// Seeds a Worker whose configuration matches the registered Space.
+        fn seed_worker(&self, computer: &str, running: bool, image_id: &str) {
+            self.push_container(worker_info(computer, None, running, image_id));
+        }
+
+        fn seed_space_worker(&self, space_id: &str, computer: &str, running: bool, image_id: &str) {
+            self.push_container(worker_info(computer, Some(space_id), running, image_id));
+        }
+
+        fn seed_volume_labels(&self, name: &str, labels: Value) {
+            self.state
+                .lock()
+                .unwrap()
+                .volumes
+                .insert(name.to_owned(), labels);
+        }
+
+        /// Seeds a volume with no ownership labels, like one made by hand or by
+        /// another deployment on the same engine.
+        fn seed_volume(&self, name: &str) {
+            self.seed_volume_labels(name, json!({}));
+        }
+
+        /// Seeds this Supervisor's Workspace volume for a Local Space Computer.
+        fn seed_owned_volume(&self, computer: &str) {
+            let name = volume_name("neha-local-ws", None, computer);
+            let labels = serde_json::to_value(owner_labels(computer, None)).unwrap();
+            self.seed_volume_labels(&name, labels);
+        }
+
+        fn seed_space_volume(&self, space_id: &str, computer: &str) {
+            let name = volume_name("neha-local-ws", Some(space_id), computer);
+            let labels = serde_json::to_value(owner_labels(computer, Some(space_id))).unwrap();
+            self.seed_volume_labels(&name, labels);
+        }
+
+        /// Seeds a Worker the way a containerized deployment labels one:
+        /// `neha.worker=1` with no ownership marker, sharing this engine.
+        fn seed_compose_worker(&self, computer: &str, running: bool) {
+            let mut info = worker_info(computer, None, running, "image-sha");
+            let labels = info
+                .pointer_mut("/Config/Labels")
+                .and_then(Value::as_object_mut)
+                .expect("worker labels");
+            labels.remove(LOCAL_OWNER_LABEL);
+            self.push_container(info);
+        }
+
+        /// Seeds a Space-labeled Worker without this Supervisor's marker, as a
+        /// containerized deployment on the same engine would leave it.
+        fn seed_foreign_space_worker(&self, space_id: &str, computer: &str, running: bool) {
+            let mut info = worker_info(computer, Some(space_id), running, "image-sha");
+            let labels = info
+                .pointer_mut("/Config/Labels")
+                .and_then(Value::as_object_mut)
+                .expect("worker labels");
+            labels.remove(LOCAL_OWNER_LABEL);
+            self.push_container(info);
+        }
+
+        /// Seeds a Space-labeled Workspace volume without this Supervisor's
+        /// marker.
+        fn seed_foreign_space_volume(&self, space_id: &str, computer: &str) {
+            let name = volume_name("neha-local-ws", Some(space_id), computer);
+            let labels = json!({
+                "neha.worker": "1",
+                "neha.computer": computer,
+                "neha.space_id": space_id,
+            });
+            self.state.lock().unwrap().volumes.insert(name, labels);
+        }
+
+        fn gate_create(&self) -> Arc<Gate> {
+            let gate = Arc::new(Gate {
+                reached: Notify::new(),
+                release: Notify::new(),
+            });
+            *self.block_create.lock().unwrap() = Some(Arc::clone(&gate));
+            gate
+        }
+
+        fn handle(&self, request: &DockerRequest) -> Result<Value, DockerError> {
+            let path = request.path.as_str();
+            if let Some(name) = path
+                .strip_prefix("/containers/")
+                .and_then(|rest| rest.strip_suffix("/json"))
+            {
+                let name = format!("/{}", decode(name));
+                let state = self.state.lock().unwrap();
+                return match state
+                    .containers
+                    .iter()
+                    .find(|info| info.get("Name").and_then(Value::as_str) == Some(name.as_str()))
+                {
+                    Some(info) => Ok(info.clone()),
+                    None => Err(DockerError::http(request, 404, "no such container")),
+                };
+            }
+            if path.starts_with("/containers/create") {
+                let mut state = self.state.lock().unwrap();
+                let name = path
+                    .split_once("name=")
+                    .map(|(_, name)| decode(name))
+                    .unwrap_or_default();
+                if state.containers.iter().any(|info| {
+                    info.get("Name").and_then(Value::as_str) == Some(&format!("/{name}"))
+                }) {
+                    return Err(DockerError::http(request, 409, "name in use"));
+                }
+                let body = request.body.clone().unwrap_or(Value::Null);
+                let image = body
+                    .get("Image")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let image_id = state
+                    .images
+                    .get(image)
+                    .or_else(|| state.images.values().find(|id| id.as_str() == image))
+                    .cloned()
+                    .unwrap_or_else(|| format!("unknown-{image}"));
+                state.next_id += 1;
+                let id = format!("container-{}", state.next_id);
+                state.containers.push(json!({
+                    "Id": id,
+                    "Name": format!("/{name}"),
+                    "Image": image_id,
+                    "Config": {
+                        "Image": image,
+                        "Labels": body.get("Labels").cloned().unwrap_or(json!({})),
+                        "Env": body.get("Env").cloned().unwrap_or(json!([])),
+                        "WorkingDir": body.get("WorkingDir").cloned(),
+                        "Entrypoint": body.get("Entrypoint").cloned(),
+                        "Cmd": body.get("Cmd").cloned(),
+                    },
+                    "State": {"Running": false},
+                    "HostConfig": body.get("HostConfig").cloned().unwrap_or(Value::Null),
+                }));
+                return Ok(json!({"Id": id}));
+            }
+            if let Some(id) = path
+                .strip_prefix("/containers/")
+                .and_then(|rest| rest.strip_suffix("/start"))
+            {
+                let mut state = self.state.lock().unwrap();
+                let container = state
+                    .containers
+                    .iter_mut()
+                    .find(|info| info.get("Id").and_then(Value::as_str) == Some(id))
+                    .ok_or_else(|| DockerError::http(request, 404, "no such container"))?;
+                container["State"]["Running"] = json!(true);
+                return Ok(Value::Null);
+            }
+            if let Some(id) = path
+                .strip_prefix("/containers/")
+                .and_then(|rest| rest.strip_suffix("/stop"))
+            {
+                let mut state = self.state.lock().unwrap();
+                let container = state
+                    .containers
+                    .iter_mut()
+                    .find(|info| info.get("Id").and_then(Value::as_str) == Some(id))
+                    .ok_or_else(|| DockerError::http(request, 404, "no such container"))?;
+                container["State"]["Running"] = json!(false);
+                return Ok(Value::Null);
+            }
+            if let Some(id) = path
+                .strip_prefix("/containers/")
+                .and_then(|rest| rest.strip_suffix("/wait"))
+            {
+                let status = self.state.lock().unwrap().helper_status;
+                let _ = id;
+                return Ok(json!({"StatusCode": status}));
+            }
+            if let Some(id) = path.strip_prefix("/containers/").and_then(|rest| {
+                rest.split_once('?')
+                    .filter(|(_, query)| *query == "force=1")
+                    .map(|(id, _)| id)
+            }) {
+                let mut state = self.state.lock().unwrap();
+                let before = state.containers.len();
+                state
+                    .containers
+                    .retain(|info| info.get("Id").and_then(Value::as_str) != Some(id));
+                return if state.containers.len() == before {
+                    Err(DockerError::http(request, 404, "no such container"))
+                } else {
+                    Ok(Value::Null)
+                };
+            }
+            if path.starts_with("/containers/json") {
+                let wanted = label_filter(path);
+                let state = self.state.lock().unwrap();
+                let list: Vec<Value> = state
+                    .containers
+                    .iter()
+                    .filter(|info| {
+                        wanted.iter().all(|wanted| {
+                            let Some((key, value)) = wanted.split_once('=') else {
+                                return false;
+                            };
+                            info.pointer("/Config/Labels")
+                                .and_then(|labels| labels.get(key))
+                                .and_then(Value::as_str)
+                                == Some(value)
+                        })
+                    })
+                    .map(|info| {
+                        json!({
+                            "Id": info.get("Id"),
+                            "Labels": info.pointer("/Config/Labels"),
+                            "State": if info.pointer("/State/Running").and_then(Value::as_bool)
+                                == Some(true) { "running" } else { "exited" },
+                        })
+                    })
+                    .collect();
+                return Ok(Value::Array(list));
+            }
+            if let Some(image) = path
+                .strip_prefix("/images/")
+                .and_then(|rest| rest.strip_suffix("/json"))
+            {
+                let state = self.state.lock().unwrap();
+                if let Some(status) = state.image_error {
+                    return Err(DockerError::http(request, status, "image inspect failed"));
+                }
+                return match state.images.get(&decode(image)) {
+                    Some(id) => Ok(json!({"Id": id})),
+                    None => Err(DockerError::http(request, 404, "no such image")),
+                };
+            }
+            if path == "/volumes/create" {
+                let mut state = self.state.lock().unwrap();
+                if let Some(existing) = state.volume_create_response.take() {
+                    // Docker returns a same-named volume unchanged; the answer
+                    // names whoever created it.
+                    return Ok(existing);
+                }
+                let body = request.body.clone().unwrap_or(Value::Null);
+                let name = body
+                    .get("Name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                let labels = body.get("Labels").cloned().unwrap_or(json!({}));
+                state.volumes.insert(name.clone(), labels.clone());
+                return Ok(json!({"Name": name, "Labels": labels}));
+            }
+            if path.starts_with("/volumes?filters=") {
+                let wanted = label_filter(path);
+                let state = self.state.lock().unwrap();
+                let volumes: Vec<Value> = state
+                    .volumes
+                    .iter()
+                    .filter(|(_, labels)| {
+                        wanted.iter().all(|wanted| {
+                            let Some((key, value)) = wanted.split_once('=') else {
+                                return false;
+                            };
+                            labels.get(key).and_then(Value::as_str) == Some(value)
+                        })
+                    })
+                    .map(|(name, labels)| json!({"Name": name, "Labels": labels}))
+                    .collect();
+                return Ok(json!({"Volumes": volumes}));
+            }
+            if request.method == DockerMethod::Get
+                && let Some(name) = path.strip_prefix("/volumes/")
+            {
+                let name = decode(name);
+                let state = self.state.lock().unwrap();
+                return match state.volumes.get(&name) {
+                    Some(labels) => Ok(json!({"Name": name, "Labels": labels})),
+                    None => Err(DockerError::http(request, 404, "no such volume")),
+                };
+            }
+            if let Some(name) = path
+                .strip_prefix("/volumes/")
+                .and_then(|rest| rest.strip_suffix("?force=1"))
+            {
+                let mut state = self.state.lock().unwrap();
+                return if state.volumes.remove(&decode(name)).is_some() {
+                    Ok(Value::Null)
+                } else {
+                    Err(DockerError::http(request, 404, "no such volume"))
+                };
+            }
+            Err(DockerError::http(request, 500, "unexpected request"))
+        }
+    }
+
+    impl Docker for Fake {
+        fn call<'a>(&'a self, request: DockerRequest) -> BoxFuture<'a, Result<Value, DockerError>> {
+            Box::pin(async move {
+                self.state.lock().unwrap().calls.push(request.clone());
+                if request.path.starts_with("/containers/create") {
+                    let gate = self.block_create.lock().unwrap().clone();
+                    if let Some(gate) = gate {
+                        gate.reached.notify_one();
+                        gate.release.notified().await;
+                    }
+                }
+                self.handle(&request)
+            })
+        }
+
+        fn stream<'a>(&'a self, request: DockerRequest) -> BoxFuture<'a, Result<(), DockerError>> {
+            Box::pin(async move {
+                let failure = {
+                    let mut state = self.state.lock().unwrap();
+                    state.calls.push(request.clone());
+                    state.pull_error.clone()
+                };
+                if let Some(message) = failure {
+                    return Err(DockerError::stream(&request, &message));
+                }
+                if !self.state.lock().unwrap().pull_leaves_image {
+                    return Ok(());
+                }
+                let (from_image, tag) = pull_components(&request.path);
+                let reference = match tag {
+                    Some(tag) => format!("{from_image}:{tag}"),
+                    None => from_image,
+                };
+                self.state
+                    .lock()
+                    .unwrap()
+                    .images
+                    .insert(reference, PULLED_IMAGE_ID.to_owned());
+                Ok(())
+            })
+        }
+    }
+
+    /// Builds a Worker inspect answer whose configuration matches the test Space.
+    fn worker_info(computer: &str, space_id: Option<&str>, running: bool, image_id: &str) -> Value {
+        let resources = crate::config::Resources::default();
+        let mut labels = json!({
+            "neha.worker": "1",
+            "neha.computer": computer,
+            LOCAL_OWNER_LABEL: LOCAL_OWNER_VALUE,
+        });
+        if let Some(space_id) = space_id {
+            labels["neha.space_id"] = json!(space_id);
+        }
+        json!({
+            "Id": format!("seeded-{}", container_name(computer)),
+            "Name": format!("/{}", container_name(computer)),
+            "Image": image_id,
+            "Config": {
+                "Image": IMAGE,
+                "Labels": labels,
+                "Env": [
+                    format!("NEHA_WORKER_SPACE_URL={SPACE_URL}"),
+                    format!("NEHA_WORKER_HOST={HOST}"),
+                    format!("NEHA_WORKER_COMPUTER={computer}"),
+                    format!("NEHA_WORKER_TOKEN={TOKEN}"),
+                    "NEHA_WORKER_WORKSPACE=/workspace".to_owned(),
+                    // Docker adds the image's environment to every container;
+                    // it is not a Worker setting and must not look like drift.
+                    "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".to_owned(),
+                ],
+                "WorkingDir": "/workspace",
+            },
+            "State": {"Running": running},
+            "HostConfig": {
+                "Mounts": [{
+                    "Type": "volume",
+                    "Source": volume_name("neha-local-ws", space_id, computer),
+                    "Target": "/workspace",
+                }],
+                "Memory": resources.memory_bytes,
+                "NanoCpus": resources.nano_cpus,
+                "PidsLimit": resources.pids_limit,
+                "ShmSize": resources.shm_bytes,
+                "NetworkMode": "bridge",
+                "ExtraHosts": ["host.docker.internal:host-gateway"],
+            },
+        })
+    }
+
+    fn pull_components(path: &str) -> (String, Option<String>) {
+        let mut from_image = String::new();
+        let mut tag = None;
+        for pair in path
+            .split_once('?')
+            .map(|(_, query)| query)
+            .unwrap_or("")
+            .split('&')
+        {
+            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+            match key {
+                "fromImage" => from_image = decode(value),
+                "tag" => tag = Some(decode(value)),
+                _ => {}
+            }
+        }
+        (from_image, tag)
+    }
+
+    fn label_filter(path: &str) -> Vec<String> {
+        let Some((_, encoded)) = path.split_once("filters=") else {
+            return Vec::new();
+        };
+        let Ok(value) = serde_json::from_str::<Value>(&decode(encoded)) else {
+            return Vec::new();
+        };
+        value
+            .get("label")
+            .and_then(Value::as_array)
+            .map(|labels| {
+                labels
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn decode(value: &str) -> String {
+        let mut output = Vec::new();
+        let bytes = value.as_bytes();
+        let mut index = 0;
+        while index < bytes.len() {
+            if bytes[index] == b'%' && index + 2 < bytes.len() {
+                let high = (bytes[index + 1] as char).to_digit(16).unwrap_or(0) as u8;
+                let low = (bytes[index + 2] as char).to_digit(16).unwrap_or(0) as u8;
+                output.push((high << 4) | low);
+                index += 3;
+            } else {
+                output.push(bytes[index]);
+                index += 1;
+            }
+        }
+        String::from_utf8(output).unwrap()
+    }
+
+    fn supervisor(fake: Arc<Fake>, registered: bool) -> Arc<Supervisor> {
+        let registration = Arc::new(RwLock::new(None));
+        let supervisor = Arc::new(Supervisor::new(
+            fake,
+            Settings {
+                image: IMAGE.to_owned(),
+                volume_prefix: "neha-local-ws".to_owned(),
+                network: "bridge".to_owned(),
+                extra_hosts: vec!["host.docker.internal:host-gateway".to_owned()],
+                bridge_port: 8790,
+                resources: crate::config::Resources::default(),
+            },
+            registration,
+        ));
+        if registered {
+            supervisor.register_space(SPACE_URL, HOST).unwrap();
+        }
+        supervisor
+    }
+
+    fn workspace(computer: &str) -> String {
+        format!("workspaces/{computer}")
+    }
+
+    async fn ensure(supervisor: &Supervisor, computer: &str) -> Result<String, Error> {
+        ensure_with_image(supervisor, computer, None).await
+    }
+
+    async fn ensure_with_image(
+        supervisor: &Supervisor,
+        computer: &str,
+        image: Option<&str>,
+    ) -> Result<String, Error> {
+        let workspace = workspace(computer);
+        supervisor
+            .ensure_worker(CreateWorker {
+                computer,
+                workspace: &workspace,
+                space_id: None,
+                public_host: None,
+                token: TOKEN,
+                image,
+            })
+            .await
+    }
+
+    #[tokio::test]
+    async fn an_unregistered_create_is_retryable() {
+        let fake = Fake::new();
+        let supervisor = supervisor(fake, false);
+        assert!(matches!(
+            ensure(&supervisor, COMPUTER).await,
+            Err(Error::Unregistered)
+        ));
+    }
+
+    #[tokio::test]
+    async fn ensure_inspects_pulls_reinspects_then_creates_the_volume_and_the_container() {
+        let fake = Fake::new();
+        let supervisor = supervisor(Arc::clone(&fake), true);
+        let container = ensure(&supervisor, COMPUTER).await.unwrap();
+        assert_eq!(container, "container-1");
+        let calls = fake.calls();
+        let paths: Vec<&str> = calls.iter().map(|call| call.path.as_str()).collect();
+        assert_eq!(
+            paths[0],
+            format!("/containers/{}/json", container_name(COMPUTER))
+        );
+        assert_eq!(
+            paths[1],
+            format!("/images/{}/json", encode_component(IMAGE))
+        );
+        assert_eq!(paths[2], "/images/create?fromImage=neha-worker&tag=test");
+        // A finished pull stream is not proof that the engine holds the image;
+        // the freshly inspected id is what the create and later drift
+        // comparisons see.
+        assert_eq!(
+            paths[3],
+            format!("/images/{}/json", encode_component(IMAGE))
+        );
+        assert_eq!(
+            paths[4],
+            format!("/volumes/neha-local-ws-{COMPUTER}"),
+            "the Workspace volume is inspected before it is created"
+        );
+        assert_eq!(paths[5], "/volumes/create");
+        assert_eq!(
+            paths[6],
+            format!("/containers/create?name={}", container_name(COMPUTER))
+        );
+        let volume = &calls[5].body.as_ref().unwrap();
+        assert_eq!(volume["Name"], format!("neha-local-ws-{COMPUTER}"));
+        let create = calls[6].body.as_ref().unwrap();
+        assert_eq!(create["Labels"]["neha.computer"], COMPUTER);
+        assert_eq!(create["Labels"][LOCAL_OWNER_LABEL], LOCAL_OWNER_VALUE);
+        assert_eq!(create["HostConfig"]["Mounts"][0]["Type"], "volume");
+        assert_eq!(
+            create["Image"], PULLED_IMAGE_ID,
+            "the create names the id the post-pull inspect reported"
+        );
+        let created = &fake.state.lock().unwrap().containers;
+        assert_eq!(
+            created[0]["Image"], PULLED_IMAGE_ID,
+            "the container is created from the image the post-pull inspect named"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_image_still_missing_after_a_pull_is_a_readable_failure_that_leaves_nothing() {
+        let fake = Fake::new();
+        fake.state.lock().unwrap().pull_leaves_image = false;
+        let supervisor = supervisor(Arc::clone(&fake), true);
+        let error = ensure(&supervisor, COMPUTER).await.unwrap_err();
+        assert!(
+            matches!(&error, Error::Docker(message) if message.contains("still reports no image")),
+            "{error:?}"
+        );
+        assert_eq!(
+            error.status(),
+            axum::http::StatusCode::BAD_GATEWAY,
+            "the Space receives a 502 it can report"
+        );
+        assert!(fake.calls_matching("/volumes/create").is_empty());
+        assert!(fake.calls_matching("/containers/create").is_empty());
+        assert!(fake.state.lock().unwrap().containers.is_empty());
+        assert!(fake.state.lock().unwrap().volumes.is_empty());
+    }
+
+    #[tokio::test]
+    async fn ensure_does_not_pull_an_image_that_is_present() {
+        let fake = Fake::new();
+        fake.seed_image(IMAGE, "image-sha");
+        let supervisor = supervisor(Arc::clone(&fake), true);
+        ensure(&supervisor, COMPUTER).await.unwrap();
+        assert!(fake.calls_matching("/images/create").is_empty());
+        assert_eq!(fake.calls_matching("/images/").len(), 1);
+        let create = fake.calls_matching("/containers/create").pop().unwrap();
+        assert_eq!(
+            create.body.unwrap()["Image"],
+            "image-sha",
+            "the create names the id the inspect reported"
+        );
+    }
+
+    #[tokio::test]
+    async fn ensure_pulls_a_digest_reference_without_a_tag() {
+        let fake = Fake::new();
+        let supervisor = supervisor(Arc::clone(&fake), true);
+        let image = format!("ghcr.io/suraciii/neha-worker@sha256:{}", "a".repeat(64));
+        ensure_with_image(&supervisor, COMPUTER, Some(&image))
+            .await
+            .unwrap();
+        let pulls = fake.calls_matching("/images/create");
+        assert_eq!(pulls.len(), 1);
+        assert_eq!(
+            pulls[0].path,
+            format!("/images/create?fromImage={}", encode_query(&image))
+        );
+        assert!(!pulls[0].path.contains("tag="));
+        let create = fake.calls_matching("/containers/create").pop().unwrap();
+        assert_eq!(create.body.unwrap()["Image"], PULLED_IMAGE_ID);
+    }
+
+    #[tokio::test]
+    async fn a_failed_pull_answers_readably_and_leaves_nothing() {
+        let fake = Fake::new();
+        fake.state.lock().unwrap().pull_error =
+            Some("unauthorized: authentication required".to_owned());
+        let supervisor = supervisor(Arc::clone(&fake), true);
+        let error = ensure(&supervisor, COMPUTER).await.unwrap_err();
+        assert!(
+            matches!(&error, Error::Docker(message) if message.contains("authentication required")),
+            "{error:?}"
+        );
+        assert!(fake.calls_matching("/volumes/create").is_empty());
+        assert!(fake.calls_matching("/containers/create").is_empty());
+        assert!(fake.state.lock().unwrap().containers.is_empty());
+        assert!(fake.state.lock().unwrap().volumes.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_failed_pull_keeps_the_stopped_worker_it_would_have_replaced() {
+        let fake = Fake::new();
+        fake.seed_worker(COMPUTER, false, "old-image");
+        fake.state.lock().unwrap().pull_error = Some("registry unreachable".to_owned());
+        let supervisor = supervisor(Arc::clone(&fake), true);
+        let error = ensure(&supervisor, COMPUTER).await.unwrap_err();
+        assert!(
+            matches!(&error, Error::Docker(message) if message.contains("registry unreachable")),
+            "{error:?}"
+        );
+        assert_eq!(fake.state.lock().unwrap().containers.len(), 1);
+        assert!(
+            fake.calls_matching("/containers/")
+                .iter()
+                .all(|call| !call.path.contains("force=1")),
+            "the stopped Worker is only removed after a successful pull"
+        );
+        assert!(fake.calls_matching("/containers/create").is_empty());
+    }
+
+    #[tokio::test]
+    async fn ensure_reuses_a_matching_worker_without_touching_docker() {
+        let fake = Fake::new();
+        fake.seed_image(IMAGE, "image-sha");
+        fake.seed_worker(COMPUTER, false, "image-sha");
+        let supervisor = supervisor(Arc::clone(&fake), true);
+        let container = ensure(&supervisor, COMPUTER).await.unwrap();
+        assert_eq!(container, format!("seeded-{}", container_name(COMPUTER)));
+        assert!(fake.calls_matching("/containers/create").is_empty());
+        assert!(fake.calls_matching("/images/create").is_empty());
+        assert!(
+            fake.calls_matching("/containers/")
+                .iter()
+                .all(|call| !call.path.contains("force=1"))
+        );
+    }
+
+    #[tokio::test]
+    async fn ensure_replaces_a_stopped_worker_when_the_image_or_resources_changed() {
+        let fake = Fake::new();
+        fake.seed_image(IMAGE, "new-image");
+        fake.seed_worker(COMPUTER, false, "old-image");
+        let supervisor = supervisor(Arc::clone(&fake), true);
+        let container = ensure(&supervisor, COMPUTER).await.unwrap();
+        assert_eq!(container, "container-1");
+        assert_eq!(
+            fake.calls_matching("/containers/")
+                .iter()
+                .filter(|call| call.path.contains("force=1"))
+                .count(),
+            1
+        );
+        assert_eq!(fake.calls_matching("/images/create").len(), 0);
+    }
+
+    #[tokio::test]
+    async fn ensure_rebuilds_a_stopped_worker_whose_space_origin_changed() {
+        let fake = Fake::new();
+        fake.seed_image(IMAGE, "image-sha");
+        let mut old = worker_info(COMPUTER, None, false, "image-sha");
+        old["Config"]["Env"][0] = json!("NEHA_WORKER_SPACE_URL=http://host.docker.internal:40000");
+        old["Config"]["Env"][1] = json!("NEHA_WORKER_HOST=localhost:7338");
+        fake.push_container(old);
+        let supervisor = supervisor(Arc::clone(&fake), true);
+
+        let container = ensure(&supervisor, COMPUTER).await.unwrap();
+        assert_eq!(container, "container-1");
+        assert_eq!(
+            fake.calls_matching("/containers/")
+                .iter()
+                .filter(|call| call.path.contains("force=1"))
+                .count(),
+            1
+        );
+        let create = fake.calls_matching("/containers/create").pop().unwrap();
+        let body = create.body.unwrap();
+        assert_eq!(
+            body["Env"],
+            json!([
+                format!("NEHA_WORKER_SPACE_URL={SPACE_URL}"),
+                format!("NEHA_WORKER_HOST={HOST}"),
+                format!("NEHA_WORKER_COMPUTER={COMPUTER}"),
+                format!("NEHA_WORKER_TOKEN={TOKEN}"),
+                "NEHA_WORKER_WORKSPACE=/workspace",
+            ])
+        );
+        // The same Workspace volume is mounted, so the rebuild keeps its files.
+        assert_eq!(
+            body["HostConfig"]["Mounts"][0]["Source"],
+            format!("neha-local-ws-{COMPUTER}")
+        );
+        let volume = fake.calls_matching("/volumes/create").pop().unwrap();
+        assert_eq!(
+            volume.body.unwrap()["Name"],
+            format!("neha-local-ws-{COMPUTER}")
+        );
+    }
+
+    #[tokio::test]
+    async fn ensure_replaces_a_worker_whose_image_disappeared() {
+        let fake = Fake::new();
+        fake.seed_worker(COMPUTER, false, "old-image");
+        let supervisor = supervisor(Arc::clone(&fake), true);
+        let container = ensure(&supervisor, COMPUTER).await.unwrap();
+        assert_eq!(container, "container-1");
+        assert_eq!(fake.calls_matching("/images/create").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_image_inspect_that_fails_for_another_reason_is_not_drift() {
+        let fake = Fake::new();
+        fake.seed_worker(COMPUTER, false, "image-sha");
+        fake.state.lock().unwrap().image_error = Some(500);
+        let supervisor = supervisor(Arc::clone(&fake), true);
+        let container = ensure(&supervisor, COMPUTER).await.unwrap();
+        assert_eq!(container, format!("seeded-{}", container_name(COMPUTER)));
+        assert!(fake.calls_matching("/containers/create").is_empty());
+    }
+
+    #[tokio::test]
+    async fn ensure_keeps_a_running_worker_even_when_it_drifted() {
+        let fake = Fake::new();
+        fake.seed_image(IMAGE, "new-image");
+        fake.seed_worker(COMPUTER, true, "old-image");
+        let supervisor = supervisor(Arc::clone(&fake), true);
+        let container = ensure(&supervisor, COMPUTER).await.unwrap();
+        assert_eq!(container, format!("seeded-{}", container_name(COMPUTER)));
+        assert!(fake.calls_matching("/containers/create").is_empty());
+    }
+
+    #[tokio::test]
+    async fn ensure_keeps_a_running_worker_whose_space_origin_changed() {
+        let fake = Fake::new();
+        fake.seed_image(IMAGE, "image-sha");
+        let mut running = worker_info(COMPUTER, None, true, "image-sha");
+        running["Config"]["Env"][0] = json!("NEHA_WORKER_SPACE_URL=http://old:40000");
+        fake.push_container(running);
+        let supervisor = supervisor(Arc::clone(&fake), true);
+        let container = ensure(&supervisor, COMPUTER).await.unwrap();
+        assert_eq!(container, format!("seeded-{}", container_name(COMPUTER)));
+        assert!(fake.calls_matching("/containers/create").is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_container_with_another_computers_labels_is_not_reused() {
+        let fake = Fake::new();
+        let supervisor = supervisor(Arc::clone(&fake), true);
+        // Move the container under the requested name but keep the other label.
+        let mut info = worker_info(OTHER, None, false, "old-image");
+        info["Name"] = json!(format!("/{}", container_name(COMPUTER)));
+        fake.state.lock().unwrap().containers = vec![info];
+        let error = ensure(&supervisor, COMPUTER).await.unwrap_err();
+        assert!(
+            matches!(&error, Error::BadRequest(message) if message.contains("another Computer"))
+        );
+    }
+
+    #[tokio::test]
+    async fn ensure_refuses_a_same_named_volume_another_caller_created_first() {
+        let fake = Fake::new();
+        fake.seed_image(IMAGE, "new-image");
+        fake.state.lock().unwrap().volume_create_response = Some(json!({
+            "Name": format!("neha-local-ws-{COMPUTER}"),
+            "Labels": {
+                "neha.worker": "1",
+                "neha.computer": OTHER,
+                LOCAL_OWNER_LABEL: LOCAL_OWNER_VALUE,
+            },
+        }));
+        let supervisor = supervisor(Arc::clone(&fake), true);
+        let error = ensure(&supervisor, COMPUTER).await.unwrap_err();
+        assert!(
+            matches!(&error, Error::Conflict(message) if message.contains("was not created by this Supervisor")),
+            "{error:?}"
+        );
+        let state = fake.state.lock().unwrap();
+        assert!(
+            state.containers.is_empty(),
+            "no Worker mounts the foreign volume"
+        );
+        assert!(
+            state.volumes.is_empty(),
+            "the foreign volume is left untouched"
+        );
+    }
+
+    #[tokio::test]
+    async fn ensure_refuses_a_same_named_volume_it_does_not_own() {
+        for foreign in [
+            json!({}),
+            json!({
+                "neha.worker": "1",
+                "neha.computer": OTHER,
+                LOCAL_OWNER_LABEL: LOCAL_OWNER_VALUE,
+            }),
+            // The same Computer and marker, but a hosted Space's Workspace:
+            // a Local Space's Computer must not adopt it.
+            json!({
+                "neha.worker": "1",
+                "neha.computer": COMPUTER,
+                "neha.space_id": OTHER,
+                LOCAL_OWNER_LABEL: LOCAL_OWNER_VALUE,
+            }),
+        ] {
+            let fake = Fake::new();
+            fake.seed_image(IMAGE, "new-image");
+            // A stopped Worker with drift would otherwise be replaced, so the
+            // refusal must also leave it in place.
+            fake.seed_worker(COMPUTER, false, "old-image");
+            fake.seed_volume_labels(&format!("neha-local-ws-{COMPUTER}"), foreign);
+            let supervisor = supervisor(Arc::clone(&fake), true);
+            let error = ensure(&supervisor, COMPUTER).await.unwrap_err();
+            assert!(
+                matches!(&error, Error::Conflict(message) if message.contains("was not created by this Supervisor")),
+                "{error:?}"
+            );
+            assert_eq!(error.status(), axum::http::StatusCode::CONFLICT);
+            {
+                let state = fake.state.lock().unwrap();
+                assert_eq!(state.containers.len(), 1, "the stopped Worker survives");
+                assert!(
+                    state
+                        .volumes
+                        .contains_key(&format!("neha-local-ws-{COMPUTER}"))
+                );
+            }
+            assert!(fake.calls_matching("/volumes/create").is_empty());
+            assert!(fake.calls_matching("/containers/create").is_empty());
+            assert!(
+                fake.calls_matching("/volumes/")
+                    .iter()
+                    .all(|call| !call.path.contains("force=1")),
+                "a foreign volume is never deleted"
+            );
+            assert!(
+                fake.calls_matching("/containers/")
+                    .iter()
+                    .all(|call| !call.path.contains("force=1")),
+                "the stopped Worker is removed only after its own volume is confirmed"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn delete_removes_the_container_and_the_workspace() {
+        let fake = Fake::new();
+        fake.seed_owned_volume(COMPUTER);
+        fake.seed_worker(COMPUTER, false, "image-sha");
+        let supervisor = supervisor(Arc::clone(&fake), true);
+        assert!(supervisor.delete_worker(COMPUTER, None).await.unwrap());
+        assert!(
+            fake.calls_matching("/containers/")
+                .iter()
+                .any(|call| call.path.contains("force=1"))
+        );
+        assert!(
+            fake.calls_matching("/volumes/")
+                .iter()
+                .any(|call| call.path.contains("force=1"))
+        );
+        assert!(
+            !fake
+                .state
+                .lock()
+                .unwrap()
+                .volumes
+                .contains_key(&format!("neha-local-ws-{COMPUTER}"))
+        );
+        assert!(!supervisor.delete_worker(COMPUTER, None).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn delete_keeps_a_same_named_volume_it_does_not_own() {
+        let fake = Fake::new();
+        let volume = format!("neha-local-ws-{COMPUTER}");
+        fake.seed_volume(&volume);
+        let supervisor = supervisor(Arc::clone(&fake), true);
+        assert!(!supervisor.delete_worker(COMPUTER, None).await.unwrap());
+        assert!(
+            fake.state.lock().unwrap().volumes.contains_key(&volume),
+            "another deployment's or a hand-made volume survives the delete"
+        );
+        assert!(
+            fake.calls_matching("/volumes/")
+                .iter()
+                .all(|call| !call.path.contains("force=1")),
+            "no DELETE is sent for a volume this Supervisor does not own"
+        );
+    }
+
+    #[tokio::test]
+    async fn reset_refuses_a_running_worker() {
+        let fake = Fake::new();
+        fake.seed_worker(COMPUTER, true, "image-sha");
+        let supervisor = supervisor(Arc::clone(&fake), true);
+        let error = supervisor.reset_worker(COMPUTER, None).await.unwrap_err();
+        assert!(matches!(error, Error::Conflict(message) if message.contains("stop the Worker")));
+    }
+
+    #[tokio::test]
+    async fn reset_clears_the_workspace_and_reads_the_helper_status_before_removing_it() {
+        let fake = Fake::new();
+        fake.seed_owned_volume(COMPUTER);
+        fake.seed_worker(COMPUTER, false, "image-sha");
+        let supervisor = supervisor(Arc::clone(&fake), true);
+        let generation = supervisor.reset_worker(COMPUTER, None).await.unwrap();
+        assert_eq!(generation, 1);
+        assert_eq!(
+            supervisor.reset_status(COMPUTER, None).unwrap(),
+            (ResetState::Complete, 1)
+        );
+        let create = fake
+            .calls_matching("/containers/create?name=neha-worker-reset-")
+            .pop()
+            .unwrap();
+        let body = create.body.unwrap();
+        assert_eq!(body["Entrypoint"], json!(["/bin/sh", "-c"]));
+        assert_eq!(body["HostConfig"]["Mounts"][0]["Target"], "/workspace");
+        assert_eq!(
+            body["HostConfig"]["Mounts"][0]["Source"],
+            format!("neha-local-ws-{COMPUTER}")
+        );
+        // The Supervisor removes the helper after reading its exit status. An
+        // AutoRemove helper could disappear during the wait, which would
+        // report a cleared Workspace as a failed reset.
+        assert!(body["HostConfig"].get("AutoRemove").is_none());
+        let calls = fake.calls();
+        let waited = calls
+            .iter()
+            .position(|call| call.path.ends_with("/wait"))
+            .unwrap();
+        let removed = calls
+            .iter()
+            .position(|call| call.path.contains("/containers/") && call.path.contains("force=1"))
+            .unwrap();
+        assert!(
+            waited < removed,
+            "the exit status is read before the helper is removed"
+        );
+
+        let generation = supervisor.reset_worker(COMPUTER, None).await.unwrap();
+        assert_eq!(generation, 2);
+        assert_eq!(
+            supervisor.reset_status(COMPUTER, None).unwrap(),
+            (ResetState::Complete, 2)
+        );
+    }
+
+    #[tokio::test]
+    async fn reset_creates_an_owned_volume_when_the_workers_volume_is_missing() {
+        let fake = Fake::new();
+        fake.seed_worker(COMPUTER, false, "image-sha");
+        let supervisor = supervisor(Arc::clone(&fake), true);
+        supervisor.reset_worker(COMPUTER, None).await.unwrap();
+        let labels = {
+            let state = fake.state.lock().unwrap();
+            state
+                .volumes
+                .get(&format!("neha-local-ws-{COMPUTER}"))
+                .cloned()
+                .expect("the reset leaves an owned Workspace volume")
+        };
+        assert_eq!(labels[LOCAL_OWNER_LABEL], LOCAL_OWNER_VALUE);
+        assert_eq!(labels["neha.computer"], COMPUTER);
+        assert!(
+            fake.calls_matching("/containers/create?name=neha-worker-reset-")
+                .is_empty(),
+            "a mount would make Docker recreate the volume without labels"
+        );
+    }
+
+    #[tokio::test]
+    async fn reset_without_a_worker_recreates_an_empty_volume_without_an_image() {
+        let fake = Fake::new();
+        fake.seed_owned_volume(COMPUTER);
+        let supervisor = supervisor(Arc::clone(&fake), true);
+        let generation = supervisor.reset_worker(COMPUTER, None).await.unwrap();
+        assert_eq!(generation, 1);
+        assert!(fake.calls_matching("/containers/create").is_empty());
+        assert!(
+            fake.calls_matching(&format!("/volumes/neha-local-ws-{COMPUTER}"))
+                .iter()
+                .any(|call| call.path.contains("force=1"))
+        );
+        assert!(
+            fake.state
+                .lock()
+                .unwrap()
+                .volumes
+                .contains_key(&format!("neha-local-ws-{COMPUTER}"))
+        );
+    }
+
+    #[tokio::test]
+    async fn reset_keeps_a_same_named_volume_it_does_not_own() {
+        let fake = Fake::new();
+        let volume = format!("neha-local-ws-{COMPUTER}");
+        fake.seed_volume(&volume);
+        let supervisor = supervisor(Arc::clone(&fake), true);
+        let error = supervisor.reset_worker(COMPUTER, None).await.unwrap_err();
+        assert!(
+            matches!(&error, Error::Conflict(message) if message.contains("was not created by this Supervisor")),
+            "{error:?}"
+        );
+        assert_eq!(error.status(), axum::http::StatusCode::CONFLICT);
+        assert_eq!(
+            supervisor.reset_status(COMPUTER, None).unwrap(),
+            (ResetState::Failed, 1),
+            "a reset that did not clear the Workspace does not report success"
+        );
+        assert!(
+            fake.state.lock().unwrap().volumes.contains_key(&volume),
+            "a foreign volume is never removed"
+        );
+        assert!(fake.calls_matching("/volumes/create").is_empty());
+        assert!(
+            fake.calls_matching("/volumes/")
+                .iter()
+                .all(|call| !call.path.contains("force=1"))
+        );
+    }
+
+    #[tokio::test]
+    async fn reset_never_mounts_a_same_named_volume_it_does_not_own() {
+        let fake = Fake::new();
+        let volume = format!("neha-local-ws-{COMPUTER}");
+        fake.seed_worker(COMPUTER, false, "image-sha");
+        fake.seed_volume(&volume);
+        let supervisor = supervisor(Arc::clone(&fake), true);
+        let error = supervisor.reset_worker(COMPUTER, None).await.unwrap_err();
+        assert!(
+            matches!(&error, Error::Conflict(message) if message.contains("was not created by this Supervisor")),
+            "{error:?}"
+        );
+        assert!(
+            fake.calls_matching("/containers/create?name=neha-worker-reset-")
+                .is_empty(),
+            "the clearing helper is never created for a foreign volume"
+        );
+        assert!(fake.state.lock().unwrap().volumes.contains_key(&volume));
+    }
+
+    #[tokio::test]
+    async fn a_failed_reset_blocks_start_but_not_stop() {
+        let fake = Fake::new();
+        fake.seed_owned_volume(COMPUTER);
+        fake.seed_worker(COMPUTER, false, "image-sha");
+        fake.state.lock().unwrap().helper_status = 1;
+        let supervisor = supervisor(Arc::clone(&fake), true);
+        let error = supervisor.reset_worker(COMPUTER, None).await.unwrap_err();
+        assert!(matches!(error, Error::Docker(message) if message.contains("status 1")));
+        assert_eq!(
+            supervisor.reset_status(COMPUTER, None).unwrap(),
+            (ResetState::Failed, 1)
+        );
+        let error = supervisor.start_worker(COMPUTER, None).await.unwrap_err();
+        assert!(matches!(error, Error::Conflict(message) if message.contains("reset")));
+        supervisor.stop_worker(COMPUTER, None).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn start_and_stop_address_the_existing_worker() {
+        let fake = Fake::new();
+        fake.seed_worker(COMPUTER, false, "image-sha");
+        let supervisor = supervisor(Arc::clone(&fake), true);
+        supervisor.start_worker(COMPUTER, None).await.unwrap();
+        supervisor.stop_worker(COMPUTER, None).await.unwrap();
+        assert!(fake.calls_matching("/start").len() == 1);
+        assert!(fake.calls_matching("/stop").len() == 1);
+        assert!(matches!(
+            supervisor.start_worker(OTHER, None).await,
+            Err(Error::Docker(message)) if message.contains("no such worker")
+        ));
+    }
+
+    #[tokio::test]
+    async fn shutdown_stops_only_the_running_workers_this_supervisor_created() {
+        let fake = Fake::new();
+        fake.seed_worker(COMPUTER, true, "image-sha");
+        fake.seed_worker(OTHER, false, "image-sha");
+        // A containerized deployment's Worker on the same engine carries
+        // `neha.worker=1` and no ownership marker. Stopping it would take down
+        // another deployment's Desktop when this Local Space quits.
+        fake.seed_compose_worker(FOREIGN, true);
+        let supervisor = supervisor(Arc::clone(&fake), true);
+        assert_eq!(supervisor.stop_local_workers().await.unwrap(), 1);
+        let stops = fake.calls_matching("/stop");
+        assert_eq!(stops.len(), 1);
+        assert_eq!(
+            stops[0].path,
+            format!("/containers/seeded-{}/stop", container_name(COMPUTER))
+        );
+        let list = fake.calls_matching("/containers/json");
+        assert_eq!(list.len(), 1);
+        assert!(
+            list[0].path.contains("neha.local.supervisor%3D1"),
+            "the shutdown lists only this Supervisor's Workers: {}",
+            list[0].path
+        );
+    }
+
+    #[tokio::test]
+    async fn batch_delete_removes_only_this_supervisors_workers_and_volumes_of_the_space() {
+        let fake = Fake::new();
+        for computer in [COMPUTER, OTHER] {
+            fake.seed_space_volume(SPACE, computer);
+            fake.seed_space_worker(SPACE, computer, true, "image-sha");
+        }
+        // Another deployment's Space resources on the same engine: deleting
+        // this Space must not stop its Worker or remove its volume.
+        fake.seed_foreign_space_worker(SPACE, FOREIGN, true);
+        fake.seed_foreign_space_volume(SPACE, FOREIGN);
+        fake.seed_compose_worker(FOREIGN, true);
+        let supervisor = supervisor(Arc::clone(&fake), true);
+        supervisor.delete_space_workers(SPACE, false).await.unwrap();
+        {
+            let state = fake.state.lock().unwrap();
+            assert_eq!(state.containers.len(), 2, "the foreign Workers remain");
+            assert!(state.containers.iter().all(|info| {
+                info.pointer("/Config/Labels")
+                    .is_some_and(|labels| labels.get(LOCAL_OWNER_LABEL).is_none())
+            }));
+            assert_eq!(
+                state.volumes.len(),
+                1,
+                "another deployment's Space-labeled volume is kept"
+            );
+            assert!(
+                state
+                    .volumes
+                    .values()
+                    .all(|labels| labels.get(LOCAL_OWNER_LABEL).is_none())
+            );
+        }
+        assert!(fake.calls_matching("/stop").len() == 2);
+        assert_eq!(
+            fake.calls_matching("/volumes/").len(),
+            2,
+            "one delete per owned volume"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_container_without_this_supervisors_marker_is_never_adopted() {
+        let fake = Fake::new();
+        fake.seed_compose_worker(COMPUTER, false);
+        let supervisor = supervisor(Arc::clone(&fake), true);
+        let error = ensure(&supervisor, COMPUTER).await.unwrap_err();
+        assert!(
+            matches!(&error, Error::BadRequest(message) if message.contains("this Supervisor")),
+            "{error:?}"
+        );
+        assert!(fake.calls_matching("/containers/create").is_empty());
+        assert!(fake.calls_matching("/volumes/create").is_empty());
+    }
+
+    #[tokio::test]
+    async fn batch_delete_can_keep_the_workspaces() {
+        let fake = Fake::new();
+        fake.seed_space_volume(SPACE, COMPUTER);
+        fake.seed_space_worker(SPACE, COMPUTER, false, "image-sha");
+        let supervisor = supervisor(Arc::clone(&fake), true);
+        supervisor.delete_space_workers(SPACE, true).await.unwrap();
+        assert!(fake.calls_matching("/volumes/").is_empty());
+        assert!(
+            fake.state
+                .lock()
+                .unwrap()
+                .volumes
+                .contains_key(&format!("neha-local-ws-{SPACE}-{COMPUTER}"))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_second_batch_delete_without_data_removes_volumes_the_first_kept() {
+        let fake = Fake::new();
+        fake.seed_space_volume(SPACE, COMPUTER);
+        fake.seed_space_worker(SPACE, COMPUTER, false, "image-sha");
+        let supervisor = supervisor(Arc::clone(&fake), true);
+        supervisor.delete_space_workers(SPACE, true).await.unwrap();
+        assert!(fake.state.lock().unwrap().containers.is_empty());
+        assert_eq!(fake.state.lock().unwrap().volumes.len(), 1);
+        supervisor.delete_space_workers(SPACE, false).await.unwrap();
+        assert!(fake.state.lock().unwrap().volumes.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_volume_left_by_a_failed_create_is_removed_by_a_data_delete() {
+        let fake = Fake::new();
+        fake.seed_space_volume(SPACE, COMPUTER);
+        fake.seed_space_volume(OTHER, COMPUTER);
+        let supervisor = supervisor(Arc::clone(&fake), true);
+        supervisor.delete_space_workers(SPACE, false).await.unwrap();
+        let volumes = &fake.state.lock().unwrap().volumes;
+        assert!(!volumes.contains_key(&format!("neha-local-ws-{SPACE}-{COMPUTER}")));
+        assert!(
+            volumes.contains_key(&format!("neha-local-ws-{OTHER}-{COMPUTER}")),
+            "another Space's Workspace is never removed"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_second_operation_on_one_computer_is_a_conflict() {
+        let fake = Fake::new();
+        let supervisor = supervisor(Arc::clone(&fake), true);
+        let gate = fake.gate_create();
+        let first = {
+            let supervisor = Arc::clone(&supervisor);
+            tokio::spawn(async move { ensure(&supervisor, COMPUTER).await })
+        };
+        gate.reached.notified().await;
+        let second = ensure(&supervisor, COMPUTER).await;
+        assert!(matches!(second, Err(Error::Conflict(_))));
+        gate.release.notify_one();
+        assert!(first.await.unwrap().is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_space_cleanup_conflicts_with_an_in_flight_worker_operation() {
+        let fake = Fake::new();
+        let supervisor = supervisor(Arc::clone(&fake), true);
+        let gate = fake.gate_create();
+        let first = {
+            let supervisor = Arc::clone(&supervisor);
+            tokio::spawn(async move {
+                let workspace = format!("spaces/{SPACE}/workspaces/{COMPUTER}");
+                supervisor
+                    .ensure_worker(CreateWorker {
+                        computer: COMPUTER,
+                        workspace: &workspace,
+                        space_id: Some(SPACE),
+                        public_host: None,
+                        token: TOKEN,
+                        image: None,
+                    })
+                    .await
+            })
+        };
+        gate.reached.notified().await;
+        let cleanup = supervisor.delete_space_workers(SPACE, true).await;
+        assert!(matches!(cleanup, Err(Error::Conflict(_))));
+        gate.release.notify_one();
+        assert!(first.await.unwrap().is_ok());
+    }
+
+    #[test]
+    fn registration_must_name_this_bridge_and_a_loopback_space() {
+        let fake = Fake::new();
+        let supervisor = supervisor(fake, false);
+        assert!(matches!(
+            supervisor.register_space("http://example.com:8790", "localhost:7337"),
+            Err(Error::BadRequest(_))
+        ));
+        assert!(matches!(
+            supervisor.register_space("http://host.docker.internal:8790", "example.com:7337"),
+            Err(Error::BadRequest(_))
+        ));
+        supervisor.register_space(SPACE_URL, HOST).unwrap();
+        assert!(supervisor.registration().read().unwrap().is_some());
+    }
+}

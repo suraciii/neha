@@ -154,6 +154,19 @@ pub(super) fn migrate_legacy_hosted_workspaces(
     Ok(workspaces)
 }
 
+/// Where a Hosted Computer's Workspace lives in this process.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum HostedBackend {
+    /// A Supervisor owns it in a Worker container; the Space only names the
+    /// deployment-relative path it hands over.
+    Worker,
+    /// A sandbox in this process owns it under the Space home.
+    Local,
+    /// Neither is configured: the container backend is offline or absent and
+    /// this deployment runs no process-local Hosted Computers.
+    Missing,
+}
+
 /// Returns whether `path` is a directory and not a symlink.
 fn is_real_directory(path: &std::path::Path) -> bool {
     std::fs::symlink_metadata(path)
@@ -213,7 +226,7 @@ async fn replay_record(
     store: &ProjectedStore,
     runtime: &SharedRuntime,
     identity: &Identity,
-    worker_backed: bool,
+    hosted: HostedBackend,
     space_id: Option<&str>,
 ) -> Result<(), ServerError> {
     let recorded = {
@@ -234,7 +247,7 @@ async fn replay_record(
         let state = shared.read().map_err(|_| {
             ServerError::Store(StoreError::Corrupt("the Space state is locked".to_owned()))
         })?;
-        let workspaces = migrate_legacy_hosted_workspaces(home, &state, worker_backed, space_id)?;
+        let workspaces = hosted_workspace_overlay(home, &state, hosted, space_id)?;
         runtime
             .lock()
             .map_err(|_| {
@@ -245,6 +258,25 @@ async fn replay_record(
             .hosted_workspaces = workspaces;
     }
     Ok(())
+}
+
+/// Builds the process-local Hosted Workspace overlay one start installs.
+///
+/// A deployment with neither a worker runtime nor a process-local sandbox has
+/// no backend that holds a Hosted Computer's files. Its overlay stays empty so
+/// no command can derive, clear, or delete a host directory that merely shares
+/// the Computer identifier.
+fn hosted_workspace_overlay(
+    home: &Home,
+    state: &SpaceState,
+    hosted: HostedBackend,
+    space_id: Option<&str>,
+) -> Result<HashMap<Id, PathBuf>, ServerError> {
+    match hosted {
+        HostedBackend::Missing => Ok(HashMap::new()),
+        HostedBackend::Worker => migrate_legacy_hosted_workspaces(home, state, true, space_id),
+        HostedBackend::Local => migrate_legacy_hosted_workspaces(home, state, false, space_id),
+    }
 }
 
 /// Opens the services a start needs once the record is readable.
@@ -667,10 +699,19 @@ impl SpaceServer {
         let worker_backed = worker_config.is_some();
         let workers_disabled = crate::workers::workers_disabled_from_env();
         let local_hosted = !worker_backed && !workers_disabled && !deployment_mode.is_cluster();
+        // The container backend is switched off or absent and this deployment
+        // runs no process-local Hosted Computers: startup must not invent a
+        // host Workspace for an existing Hosted Computer.
+        let hosted = if worker_backed {
+            HostedBackend::Worker
+        } else if local_hosted {
+            HostedBackend::Local
+        } else {
+            HostedBackend::Missing
+        };
         let local_plugins = policy.security.allow_stdio_mcp;
         home.prepare_after_lock(local_hosted, local_plugins)?;
-        let session_cookie =
-            authority.session_cookie_name(space_id.as_deref().unwrap_or("space"));
+        let session_cookie = authority.session_cookie_name(space_id.as_deref().unwrap_or("space"));
         let browser_host = public_url
             .as_deref()
             .and_then(|value| reqwest::Url::parse(value).ok())
@@ -835,15 +876,7 @@ impl SpaceServer {
                 });
             }
         }
-        replay_record(
-            &home,
-            &store,
-            &runtime,
-            &identity,
-            worker_backed,
-            Some(&space_id),
-        )
-        .await?;
+        replay_record(&home, &store, &runtime, &identity, hosted, Some(&space_id)).await?;
         let (secrets, push, model) = open_services(
             &home,
             &store,
@@ -2355,6 +2388,42 @@ mod projected_store_tests {
         assert_eq!(
             decoded.computers[&computer].workspace,
             "/old/snapshot/workspace"
+        );
+    }
+
+    #[test]
+    fn a_start_without_a_hosted_backend_installs_no_host_workspace_path() {
+        let directory = tempfile::tempdir().unwrap();
+        let home = Home::open(directory.path()).unwrap();
+        let computer = Id::new();
+        let mut state = SpaceState::default();
+        state.computers.insert(
+            computer,
+            serde_json::from_value(json!({
+                "id": computer,
+                "owner": Id::new(),
+                "kind": "hosted",
+                "online": false,
+                "workspace": "/old/snapshot/workspace",
+                "name": "Offline Desktop",
+                "sharing": "exclusive",
+                "space": false,
+            }))
+            .unwrap(),
+        );
+
+        // `NEHA_WORKERS_DISABLED=true` on a worker-backed Local Space: no
+        // worker runtime and no process-local sandbox, so no path is derived.
+        let workspaces =
+            hosted_workspace_overlay(&home, &state, HostedBackend::Missing, None).unwrap();
+
+        assert!(
+            workspaces.is_empty(),
+            "no Hosted Workspace path exists without a backend"
+        );
+        assert!(
+            !home.workspace_dir(computer).exists(),
+            "startup must not create a host directory for a worker-backed Computer"
         );
     }
 

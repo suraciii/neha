@@ -33,7 +33,7 @@ use super::approvals::{
 use super::standing_work::{
     StandingWorkCommand, standing_local_time, standing_skip_reason_text, standing_when_to_run,
 };
-use super::{CleanupStyle, bot::BotMcpCommand, bot::BotSkillCommand, cleanup_notice};
+use super::{CleanupStyle, bot::BotMcpCommand, bot::BotSkillCommand, cleanup_notice, supervisor};
 
 #[test]
 fn unified_login_and_join_parse_the_control_plane_flags() {
@@ -2643,4 +2643,50 @@ fn full_access_asks_for_yes_and_refuses_everything_else() {
     .unwrap_err()
     .to_string();
     assert!(error.contains("--yes"), "{error}");
+}
+
+#[test]
+fn supervisor_parses_its_settings_and_refuses_an_unsafe_bind() {
+    let Top::Supervisor(command) = parse(&[
+        "supervisor",
+        "--token",
+        "secret",
+        "--bridge-bind",
+        "127.0.0.1",
+        "--bridge-port",
+        "0",
+        "--cpus",
+        "1.5",
+        "--memory",
+        "1g",
+        "--pids",
+        "512",
+        "--shm-size",
+        "64m",
+    ]) else {
+        panic!("expected the supervisor command");
+    };
+    let config = supervisor::config(command).unwrap();
+    assert_eq!(config.token, "secret");
+    assert_eq!(config.bind, "127.0.0.1:8787".parse().unwrap());
+    assert_eq!(config.bridge_bind, Some("127.0.0.1".parse().unwrap()));
+    assert_eq!(config.bridge_port, 0);
+    assert_eq!(config.resources.nano_cpus, 1_500_000_000);
+    assert_eq!(config.resources.memory_bytes, 1024 * 1024 * 1024);
+    assert_eq!(config.resources.pids_limit, 512);
+    assert_eq!(config.resources.shm_bytes, 64 * 1024 * 1024);
+    assert_eq!(
+        config.image,
+        neha_supervisor_docker::config::default_image()
+    );
+
+    let Top::Supervisor(command) = parse(&["supervisor", "--bind", "0.0.0.0:8787"]) else {
+        panic!("expected the supervisor command");
+    };
+    assert!(supervisor::config(command).is_err());
+
+    let Top::Supervisor(command) = parse(&["supervisor", "--pids", "0"]) else {
+        panic!("expected the supervisor command");
+    };
+    assert!(supervisor::config(command).is_err());
 }

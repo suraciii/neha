@@ -152,6 +152,20 @@
     line-height: 1.5;
   }
 
+  /* A Local Space that is already saved has no start action left; its one
+     setting sits under the list and applies on the next start. */
+  .desktop__saved {
+    display: grid;
+    gap: 3px;
+    margin-top: var(--sp-6);
+    padding-top: var(--sp-5);
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .desktop__saved .desktop__consent {
+    margin-top: var(--sp-3);
+  }
+
   .desktop__divider {
     display: flex;
     align-items: center;

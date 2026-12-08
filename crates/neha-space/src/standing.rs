@@ -778,7 +778,8 @@ impl<'a> StandingOps<'a> {
                     neha::usage::ProviderScope::Space
                 }
             } else {
-                let deployment = crate::commands::load_deployment_catalog(server.plane.delegated_models()).await;
+                let deployment =
+                    crate::commands::load_deployment_catalog(server.plane.delegated_models()).await;
                 let policy = server.store.quota_policy().await.unwrap_or_default();
                 let (effective_default, has_space_default) = {
                     let state = self

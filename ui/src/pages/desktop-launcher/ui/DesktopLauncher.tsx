@@ -33,8 +33,21 @@ export default function DesktopLauncher() {
 
   // Starting the Local Space, and the consent the action may need.
   const [useLocalComputer, setUseLocalComputer] = createSignal(false);
+  // Isolated Hosted Computers run in containers through the machine's local
+  // Supervisor. Off by default: a machine with no container engine keeps a
+  // Local Space that needs none.
+  const [useIsolatedComputers, setUseIsolatedComputers] = createSignal(false);
   const [starting, setStarting] = createSignal(false);
   const [localError, setLocalError] = createSignal<string | null>(null);
+
+  // A Local Space that is already saved changes its settings here instead of
+  // through the one-time start action. A change applies on the next start, so
+  // a running Space never moves a Computer between its Docker Workspace and
+  // this computer's files.
+  const [savedIsolated, setSavedIsolated] = createSignal(false);
+  const [savedSettings, setSavedSettings] = createSignal(false);
+  const [savingSettings, setSavingSettings] = createSignal(false);
+  const [settingsError, setSettingsError] = createSignal<string | null>(null);
 
   let addInput: HTMLInputElement | undefined;
 
@@ -65,12 +78,46 @@ export default function DesktopLauncher() {
     }
   }
 
+  // Reads the saved Local Space's choices. An older shell without this bridge
+  // keeps the section hidden rather than showing an unchecked guess.
+  async function loadLocalSettings() {
+    if (!launcher?.localSettings) return;
+    try {
+      const choices = await launcher.localSettings();
+      setSavedIsolated(choices.isolatedComputers);
+      setSavedSettings(true);
+    } catch {
+      setSavedSettings(false);
+    }
+  }
+
+  async function setIsolatedComputers(enabled: boolean) {
+    if (!launcher?.setIsolatedComputers) return;
+    const previous = savedIsolated();
+    setSavedIsolated(enabled);
+    setSettingsError(null);
+    setSavingSettings(true);
+    try {
+      const result = await launcher.setIsolatedComputers(enabled);
+      if (!result.ok) throw new Error(result.message ?? "refused");
+    } catch {
+      setSavedIsolated(previous);
+      setSettingsError(t("desktop.isolated.savedFailed"));
+    } finally {
+      setSavingSettings(false);
+    }
+  }
+
   // The launcher draws the same theme as the client, so a device change reaches
   // it while System is chosen.
   onSettled(() => {
     const stopTheme = watchSystemTheme();
-    const stopChanges = list?.onChanged(() => void load());
+    const stopChanges = list?.onChanged(() => {
+      void load();
+      void loadLocalSettings();
+    });
     void load();
+    void loadLocalSettings();
     return () => {
       stopTheme();
       stopChanges?.();
@@ -92,7 +139,7 @@ export default function DesktopLauncher() {
     setLocalError(null);
     setStarting(true);
     void launcher
-      .chooseLocal(useLocalComputer())
+      .chooseLocal(useLocalComputer(), useIsolatedComputers())
       .then((result) => {
         if (!result.ok) setLocalError(t("desktop.error.local"));
       })
@@ -286,9 +333,51 @@ export default function DesktopLauncher() {
                     </Show>
                   </span>
                 </label>
+                {/* Isolated Hosted Computers are a choice of their own: the
+                    shell starts a local Supervisor only when this is on. */}
+                <label class="desktop__consent">
+                  <input
+                    type="checkbox"
+                    checked={useIsolatedComputers()}
+                    onChange={(event) => setUseIsolatedComputers(event.currentTarget.checked)}
+                  />
+                  <span>
+                    <span class="desktop__consent-title">{t("desktop.isolated.title")}</span>
+                    <span class="desktop__consent-text">{t("desktop.isolated.text")}</span>
+                  </span>
+                </label>
                 <Show when={localError()}>
                   <p class="banner banner--error" role="alert">
                     {localError()}
+                  </p>
+                </Show>
+              </div>
+            </Show>
+
+            {/* A saved Local Space opens from the list, so its settings live
+                here: either choice applies the next time it starts, and the
+                Workspace files stay with the backend that holds them now. */}
+            <Show when={launcher && loaded() && hasLocal() && savedSettings()}>
+              <div class="desktop__saved">
+                <span class="desktop__choice-copy">
+                  <span class="desktop__choice-title">{t("desktop.isolated.savedTitle")}</span>
+                  <span class="desktop__choice-text">{t("desktop.isolated.savedText")}</span>
+                </span>
+                <label class="desktop__consent">
+                  <input
+                    type="checkbox"
+                    checked={savedIsolated()}
+                    disabled={savingSettings() || launcher?.setIsolatedComputers === undefined}
+                    onChange={(event) => void setIsolatedComputers(event.currentTarget.checked)}
+                  />
+                  <span>
+                    <span class="desktop__consent-title">{t("desktop.isolated.title")}</span>
+                    <span class="desktop__consent-text">{t("desktop.isolated.savedNote")}</span>
+                  </span>
+                </label>
+                <Show when={settingsError()}>
+                  <p class="banner banner--error" role="alert">
+                    {settingsError()}
                   </p>
                 </Show>
               </div>
