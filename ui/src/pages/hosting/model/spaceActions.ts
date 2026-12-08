@@ -4,33 +4,21 @@ import { type Accessor, createSignal, type Setter } from "solid-js";
 import { t } from "@/shared/i18n";
 import { browserLocation } from "@/shared/lib/navigation";
 import { call } from "./hostApi";
-import type {
-  AdminSpace,
-  CreatedSpaceInvitation,
-  Space,
-  SpaceInvitationSummary,
-  SpaceMember,
-} from "./hostTypes";
+import type { AdminSpace, Space } from "./hostTypes";
 
 export interface SpaceActionRefs {
   spacesHeading?: HTMLHeadingElement;
   deleteTrigger?: HTMLButtonElement;
   leaveTrigger?: HTMLButtonElement;
-  membersTrigger?: HTMLButtonElement;
-  invitationsTrigger?: HTMLButtonElement;
 }
 
 export interface SpaceActionDeps {
   busy: Accessor<boolean>;
   withBusy: <T>(action: () => Promise<T>) => Promise<T | undefined>;
   ownsSpace: (space: Space) => boolean;
-  managesSpace: (space: Space) => boolean;
   setSpaces: Setter<Space[]>;
   setAdminSpaces: Setter<AdminSpace[]>;
   setNotice: (message: string | null) => void;
-  generatedSpaceInvitation: Accessor<(CreatedSpaceInvitation & { spaceName: string }) | null>;
-  setGeneratedSpaceInvitation: Setter<(CreatedSpaceInvitation & { spaceName: string }) | null>;
-  setSpaceInvitationCopied: (value: boolean) => void;
   loadSpaces: () => Promise<void>;
   refs: SpaceActionRefs;
 }
@@ -42,8 +30,6 @@ export function createSpaceActions(deps: SpaceActionDeps) {
   const [renameTo, setRenameTo] = createSignal("");
   const [deletingSpace, setDeletingSpace] = createSignal<Space | null>(null);
   const [leavingSpace, setLeavingSpace] = createSignal<Space | null>(null);
-  const [viewingMembers, setViewingMembers] = createSignal<Space | null>(null);
-  const [viewingInvitations, setViewingInvitations] = createSignal<Space | null>(null);
 
   function create(event: SubmitEvent) {
     event.preventDefault();
@@ -98,34 +84,6 @@ export function createSpaceActions(deps: SpaceActionDeps) {
     queueMicrotask(() => deps.refs.spacesHeading?.focus());
   }
 
-  function requestSpaceMembers(space: Space, trigger: HTMLButtonElement) {
-    if (deps.busy() || !deps.managesSpace(space)) return;
-    deps.refs.membersTrigger = trigger;
-    setViewingMembers(space);
-  }
-
-  function requestSpaceInvitations(space: Space, trigger: HTMLButtonElement) {
-    if (deps.busy() || !deps.managesSpace(space)) return;
-    deps.refs.invitationsTrigger = trigger;
-    setViewingInvitations(space);
-  }
-
-  function spaceInvitationRevoked(invitation: SpaceInvitationSummary) {
-    if (deps.generatedSpaceInvitation()?.invitation.id === invitation.id) {
-      deps.setGeneratedSpaceInvitation(null);
-      deps.setSpaceInvitationCopied(false);
-    }
-    deps.setNotice(t("host.space_invitations.revoked", { id: invitation.id }));
-  }
-
-  function spaceMemberRemoved(space: Space, member: SpaceMember, cleanupPending = false) {
-    deps.setNotice(
-      cleanupPending
-        ? t("host.space_members.pending", { name: space.name, email: member.email })
-        : t("host.space_members.removed", { name: space.name, email: member.email }),
-    );
-  }
-
   function submitRename(event: SubmitEvent, space: Space) {
     event.preventDefault();
     if (deps.busy() || !deps.ownsSpace(space) || space.status !== "active") return;
@@ -156,20 +114,12 @@ export function createSpaceActions(deps: SpaceActionDeps) {
     setDeletingSpace,
     leavingSpace,
     setLeavingSpace,
-    viewingMembers,
-    setViewingMembers,
-    viewingInvitations,
-    setViewingInvitations,
     create,
     rename,
     requestDeleteSpace,
     spaceDeleted,
     requestLeaveSpace,
     spaceLeft,
-    requestSpaceMembers,
-    requestSpaceInvitations,
-    spaceInvitationRevoked,
-    spaceMemberRemoved,
     submitRename,
     open,
   };

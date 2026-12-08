@@ -1,0 +1,51 @@
+@layer primitives {
+  /* A command stays selectable and wraps inside its own quiet field. Copy stays
+   beside it on a wide pane and may wrap below on a phone without losing its
+   40px target. */
+
+  .command-snippet {
+    display: grid;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
+  .command-snippet__description {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+  }
+
+  .command-snippet__row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
+  .command-snippet__code {
+    flex: 1 1 220px;
+    min-width: 0;
+    margin: 0;
+    padding: 10px 12px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--r-sm);
+    background: var(--sunken);
+    color: var(--ink);
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .command-snippet__copy {
+    flex: none;
+    min-height: 40px;
+  }
+
+  .command-snippet__status {
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+  }
+}

@@ -1,7 +1,7 @@
 import type { Accessor, StoreSetter } from "solid-js";
 import { onCleanup, untrack } from "solid-js";
 import type { Account, AuthenticatorStart, Commands, Session } from "@/shared/api";
-import { ProtocolError } from "@/shared/api";
+import { ApiError, api, ProtocolError } from "@/shared/api";
 import type { SettingsState } from "../store";
 
 export interface SessionSectionDeps {
@@ -14,7 +14,7 @@ export interface SessionSectionDeps {
 }
 
 export function createSessionSection(deps: SessionSectionDeps) {
-  const { commands, patch, state, setState, account, refreshPeople } = deps;
+  const { patch, state, setState, account, refreshPeople } = deps;
 
   // A section change or a retry can start another read before the first answer
   // lands. Only the newest answer may replace the list or its status.
@@ -26,19 +26,9 @@ export function createSessionSection(deps: SessionSectionDeps) {
 
   async function refreshSessions(): Promise<void> {
     const request = ++sessionsRequest;
-    if (untrack(() => state.hosted) !== false) {
-      const failed = untrack(() => state.manageError) === sessionsFailure;
-      sessionsFailure = null;
-      patch({
-        sessions: [],
-        sessionsStatus: "idle",
-        ...(failed ? { manageError: null } : {}),
-      });
-      return;
-    }
     patch({ sessionsStatus: "loading" });
     try {
-      const sessions = await commands.command<Session[]>("session_list");
+      const sessions = await api.sessions();
       if (request !== sessionsRequest) return;
       patch({
         sessions,
@@ -62,7 +52,7 @@ export function createSessionSection(deps: SessionSectionDeps) {
   async function startAuthenticator(): Promise<AuthenticatorStart | null> {
     patch({ managing: true, manageError: null });
     try {
-      const answer = await commands.command<AuthenticatorStart>("authenticator_start");
+      const answer = await api.authenticatorStart();
       patch({ managing: false });
       return answer;
     } catch (reason) {
@@ -72,10 +62,16 @@ export function createSessionSection(deps: SessionSectionDeps) {
   }
 
   function authenticatorRefusal(reason: unknown): unknown {
-    if (reason instanceof ProtocolError && reason.code === "unauthorized") {
+    if (
+      (reason instanceof ApiError && reason.status === 401) ||
+      (reason instanceof ProtocolError && reason.code === "unauthorized")
+    ) {
       return { key: "settings.account.authenticator.invalid" };
     }
-    if (reason instanceof ProtocolError && reason.code === "rate_limited") {
+    if (
+      (reason instanceof ApiError && reason.code === "rate_limited") ||
+      (reason instanceof ProtocolError && reason.code === "rate_limited")
+    ) {
       return { key: "settings.account.authenticator.tooMany" };
     }
     return reason;
@@ -84,7 +80,7 @@ export function createSessionSection(deps: SessionSectionDeps) {
   async function confirmAuthenticator(code: string): Promise<boolean> {
     patch({ managing: true, manageError: null });
     try {
-      await commands.command<{ enabled: boolean }>("authenticator_confirm", { code });
+      await api.authenticatorConfirm(code);
       setState((draft) => {
         draft.users = draft.users.map((known) =>
           known.id === account()?.id ? { ...known, authenticator: true } : known,
@@ -102,7 +98,7 @@ export function createSessionSection(deps: SessionSectionDeps) {
   async function removeAuthenticator(code: string): Promise<boolean> {
     patch({ managing: true, manageError: null });
     try {
-      await commands.command<{ enabled: boolean }>("authenticator_remove", { code });
+      await api.authenticatorRemove(code);
       setState((draft) => {
         draft.users = draft.users.map((known) =>
           known.id === account()?.id ? { ...known, authenticator: false } : known,
@@ -117,28 +113,10 @@ export function createSessionSection(deps: SessionSectionDeps) {
     }
   }
 
-  async function resetAuthenticator(user: string): Promise<boolean> {
-    patch({ managing: true, manageError: null });
-    try {
-      await commands.command<{ user: string; enabled: boolean }>("authenticator_reset", { user });
-      setState((draft) => {
-        draft.users = draft.users.map((known) =>
-          known.id === user ? { ...known, authenticator: false } : known,
-        );
-      });
-      await refreshPeople();
-      patch({ managing: false });
-      return true;
-    } catch (reason) {
-      patch({ manageError: reason, managing: false });
-      return false;
-    }
-  }
-
   async function revokeSession(session: string): Promise<boolean> {
     patch({ managing: true, manageError: null });
     try {
-      await commands.command("session_revoke", { session });
+      await api.revokeSession(session);
       await refreshSessions();
       patch({ managing: false });
       return true;
@@ -151,7 +129,7 @@ export function createSessionSection(deps: SessionSectionDeps) {
   async function changePassword(current: string, next: string): Promise<boolean> {
     patch({ managing: true, manageError: null });
     try {
-      await commands.command("password_change", { current, new: next });
+      await api.changePassword(current, next);
       await refreshSessions();
       patch({ managing: false });
       return true;
@@ -165,7 +143,6 @@ export function createSessionSection(deps: SessionSectionDeps) {
     startAuthenticator,
     confirmAuthenticator,
     removeAuthenticator,
-    resetAuthenticator,
     revokeSession,
     refreshSessions,
     changePassword,

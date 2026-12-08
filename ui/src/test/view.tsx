@@ -4,11 +4,11 @@ import { flush } from "solid-js";
 import { afterEach, beforeAll, beforeEach, expect, vi } from "vitest";
 
 import App from "@/app/App";
-import type { Account, Author, EventKind } from "@/shared/api";
+import type { Account, Author, Commands, EventKind, Invitation, User } from "@/shared/api";
 import { api } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { setTheme, THEME_MEDIA_QUERY, THEME_STORAGE_KEY } from "@/shared/lib/theme";
-import { space } from "./fakeSpace";
+import { FakeCommands, space } from "./fakeSpace";
 
 export type View = ReturnType<typeof render>;
 
@@ -55,8 +55,127 @@ export function anyPanelText(view: View, heading: string): string {
 
 // Renders the client, signed in to the fake Space.
 export function renderApp(): View {
+  const fake = new FakeCommands() as unknown as Commands;
   vi.spyOn(api, "me").mockResolvedValue(space.account as Account);
+  const hosted = space.hosted;
+  const subdomain = hosted && space.yourSpacesUrl !== location.origin;
+  vi.spyOn(api, "deploymentConfig").mockResolvedValue({
+    initialized: true,
+    ux_mode: subdomain ? "multi" : "single",
+    address_mode: subdomain ? "subdomain" : "single_origin",
+    require_email: hosted,
+    email_delivery: false,
+    passkey_enabled: false,
+    default_space_id: subdomain ? null : "s1",
+    root_origin: subdomain ? (space.yourSpacesUrl ?? "https://neha.test") : window.location.origin,
+    account: {
+      id: space.account.id,
+      email: null,
+      username: "ada",
+      email_verified: false,
+      display_name: space.account.display_name,
+      is_operator: true,
+      space_quota: 1,
+    },
+  });
+  vi.spyOn(api, "spaceMembers").mockImplementation(async () => {
+    const users = await fake.command<User[]>("user_list");
+    return users.map((user, index) => ({
+      local_user_id: user.id,
+      account_id: `a${index + 1}`,
+      email: null,
+      username: user.display_name.toLowerCase(),
+      display_name: user.display_name,
+      role: user.role,
+      joined_at: 0,
+      is_owner: user.role === "owner",
+      is_operator: user.role === "owner",
+      has_authenticator: user.authenticator,
+    }));
+  });
+  vi.spyOn(api, "spaceInvitations").mockImplementation(async () => {
+    const rows = await fake.command<Invitation[]>("invitation_list");
+    return rows.map((row) => ({
+      id: row.id,
+      label: row.label,
+      created_at: Date.parse(row.created_at) * 1_000,
+      expires_at: Date.parse(row.expires_at) * 1_000,
+      status: "pending",
+    }));
+  });
+  vi.spyOn(api, "createSpaceInvitation").mockImplementation(async (label) => {
+    const command = fake.command.bind(fake) as unknown as (
+      name: string,
+      args?: object,
+    ) => Promise<{ invitation: Invitation; secret: string }>;
+    const answer = await command(
+      label === "" ? "invitation_create" : "invitation_create_labeled",
+      label === "" ? undefined : { label },
+    );
+    return {
+      url:
+        typeof answer.secret === "string"
+          ? `${location.origin}/space-invite#${answer.secret}`
+          : null,
+      invitation: {
+        id: answer.invitation.id,
+        label: answer.invitation.label,
+        created_at: Date.parse(answer.invitation.created_at) * 1_000,
+        expires_at: Date.parse(answer.invitation.expires_at) * 1_000,
+        status: "pending",
+      },
+    };
+  });
+  vi.spyOn(api, "revokeSpaceInvitation").mockImplementation(async (id) => {
+    await fake.command("invitation_revoke", { invitation: id });
+  });
+  vi.spyOn(api, "resetMemberAuthenticator").mockImplementation(async (id) => {
+    await fake.command("authenticator_reset", { user: id });
+  });
+  vi.spyOn(api, "sessions").mockImplementation(async () => fake.command("session_list"));
+  vi.spyOn(api, "revokeSession").mockImplementation(async (id) => {
+    await fake.command("session_revoke", { session: id });
+  });
+  vi.spyOn(api, "changePassword").mockImplementation(async (current, next) => {
+    await fake.command("password_change", { current, new: next });
+  });
+  vi.spyOn(api, "authenticatorStart").mockImplementation(async () =>
+    fake.command("authenticator_start"),
+  );
+  vi.spyOn(api, "authenticatorConfirm").mockImplementation(async (code) => {
+    await fake.command("authenticator_confirm", { code });
+  });
+  vi.spyOn(api, "authenticatorRemove").mockImplementation(async (code) => {
+    await fake.command("authenticator_remove", { code });
+  });
+  vi.spyOn(api, "devicePreview").mockImplementation(async (code) =>
+    fake.command("device_preview", { code }),
+  );
+  vi.spyOn(api, "deviceApprove").mockImplementation(async (code) => {
+    await fake.command("device_approve", { code });
+    return { account: hostAccountFor(space.account), already_bound: false };
+  });
+  vi.spyOn(api, "deviceDeny").mockImplementation(async (code) => {
+    await fake.command("device_deny", { code });
+  });
+  vi.spyOn(api, "logout").mockImplementation(async (all) => {
+    if (space.logoutFails) throw new TypeError("Failed to fetch");
+    space.loggedOut = all ? "all" : "current";
+    return { signed_out: true };
+  });
   return render(() => <App />);
+}
+
+function hostAccountFor(account: Account) {
+  return {
+    id: account.id,
+    email: null,
+    username: account.display_name.toLowerCase(),
+    email_verified: false,
+    display_name: account.display_name,
+    is_operator: account.role === "owner",
+    space_quota: 1,
+  };
 }
 
 // Renders the client and waits until its first Chat is open, loaded, and followed.

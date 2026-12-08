@@ -1170,7 +1170,7 @@ async function clearSpaceCookies(origin, onlyName = null) {
   try {
     const cookies = await session.defaultSession.cookies.get({ url: origin });
     for (const cookie of cookies) {
-      if (!selection.isSpaceCookie(cookie.name)) continue;
+      if (onlyName === null && !selection.isSpaceCookie(cookie.name)) continue;
       if (onlyName !== null && cookie.name !== onlyName) continue;
       await session.defaultSession.cookies.remove(origin, cookie.name);
     }
@@ -1522,8 +1522,36 @@ async function openLocalSpace(useLocalComputer) {
 }
 
 async function addRemoteSpace(input) {
-  const location = selection.normalizeRemoteUrl(input);
-  const key = selection.originKey(location);
+  const normalized = selection.normalizeRemoteUrl(input);
+  let location;
+  try {
+    location = new URL(normalized);
+  } catch {
+    throw new Error("the Space address is not valid");
+  }
+  const key = selection.originKey(normalized);
+  // A Subdomain deployment's invitation, setup, login, and device pages live
+  // at the deployment root; only a root view can finish their `/__auth`
+  // handoff. A SingleOrigin deployment keeps them inside its one Space.
+  if (selection.isRootEntryPath(location.pathname)) {
+    try {
+      const info = await sendSpaceRequest(key, {
+        method: "GET",
+        path: "/api/host/config",
+        headers: { accept: "application/json" },
+        timeout: 5_000,
+      });
+      if (info.status >= 200 && info.status < 300) {
+        const config = JSON.parse(info.body);
+        if (config?.address_mode === "subdomain") {
+          await openRoot(key, location.href);
+          return;
+        }
+      }
+    } catch (error) {
+      log("the deployment root could not be read:", error.message);
+    }
+  }
   // Do not follow a redirect here: the Space may redirect to its browser host
   // (`*.localhost`), which Node cannot resolve on Windows. Chromium resolves it
   // when the window loads the address.
@@ -1531,7 +1559,7 @@ async function addRemoteSpace(input) {
   if (!(response.status >= 200 && response.status < 400)) {
     throw new Error(`the Space did not answer (${response.status})`);
   }
-  writeModel(selection.withRemote(model, location));
+  writeModel(selection.withRemote(model, normalized));
   await showSpace(key);
 }
 
@@ -1564,6 +1592,7 @@ async function removeSpace(key) {
     origin,
   );
   let cookieName = null;
+  let hostCookieName = null;
   try {
     const cookies = ambiguous
       ? []
@@ -1587,11 +1616,43 @@ async function removeSpace(key) {
       if (!(response.status >= 200 && response.status < 300)) {
         throw new Error(`the Space refused the sign-out (${response.status})`);
       }
+    } else if (!ambiguous) {
+      // A SingleOrigin deployment has no separate Space credential: the Host
+      // Session is the only cookie, and the Host logs it out at the root.
+      const hosts = cookies.filter((item) => selection.isHostCookie(item.name) && item.value);
+      if (hosts.length === 1) {
+        const cookie = `${hosts[0].name}=${hosts[0].value}`;
+        const info = await sendSpaceRequest(origin, {
+          method: "GET",
+          path: "/api/host/config",
+          headers: { accept: "application/json" },
+          timeout: 5_000,
+        });
+        if (info.status >= 200 && info.status < 300) {
+          const config = JSON.parse(info.body);
+          if (config?.address_mode === "single_origin") {
+            // Remember the verified cookie before the request: a failed or
+            // timed-out logout must still clear it from the browser.
+            hostCookieName = hosts[0].name;
+            const response = await sendSpaceRequest(origin, {
+              method: "POST",
+              path: "/api/host/logout",
+              headers: { accept: "application/json", cookie, "content-type": "application/json" },
+              body: "{}",
+              timeout: 5_000,
+            });
+            if (!(response.status >= 200 && response.status < 300)) {
+              throw new Error(`the deployment refused the sign-out (${response.status})`);
+            }
+          }
+        }
+      }
     }
   } catch (error) {
     log("the Space did not confirm the sign-out:", error.message);
   }
   if (cookieName !== null) await clearSpaceCookies(origin, cookieName);
+  if (hostCookieName !== null) await clearSpaceCookies(origin, hostCookieName);
   if (entry) {
     const wasActive = activeKey === entry.key;
     spaces.delete(entry.key);

@@ -2,7 +2,7 @@
 // with the page's model behind it. The shell keeps the dialog's phone history,
 // the focus it gives back, and the session's sign-out paths.
 import type { Accessor, StoreSetter } from "solid-js";
-import { onSettled, Show } from "solid-js";
+import { createMemo, onSettled, Show } from "solid-js";
 import type { Account, Bot, Commands, Computer, InFlightMode, Model, Provider } from "@/shared/api";
 import { messageFor } from "@/shared/lib/errors";
 import { createSettings, type SettingsSection } from "../model/settings";
@@ -37,6 +37,7 @@ export interface SettingsPageProps {
   // Opens one Bot's Chat and Screen from its Desktop row.
   onOpenDesktop: (bot: string) => void;
   onSessionExpired: () => void;
+  onLeaveSpace: (outcome: "left" | "cleanup_pending") => void;
   onEnterDeviceCode: () => void;
   signOut: () => void;
   signOutEverywhere: () => Promise<boolean>;
@@ -50,7 +51,12 @@ export interface SettingsPageProps {
 }
 
 export default function SettingsPage(props: SettingsPageProps) {
-  const { commands, setState, account, open, section, mobile } = props;
+  const { commands, setState, open, section, mobile } = props;
+  // The shell hands the Account over as a Show accessor, which refuses a read
+  // after the signed-in surface unmounts. The settings model keeps reading it
+  // in promises that may settle on the way out, so it reads this memo instead:
+  // the last known Account stays readable while the dialog tears down.
+  const account = createMemo(() => props.account());
   const devicePush = createDevicePushSetting();
   onSettled(() => void devicePush.initialise());
   const settings = createSettings({
@@ -130,6 +136,11 @@ export default function SettingsPage(props: SettingsPageProps) {
     onAuthenticatorConfirm: settings.confirmAuthenticator,
     onAuthenticatorRemove: settings.removeAuthenticator,
     onAuthenticatorReset: settings.resetAuthenticator,
+    onRemoveImpact: settings.memberRemoveImpact,
+    onRemoveMember: settings.removeMember,
+    onLeaveImpact: settings.leaveImpact,
+    onLeave: settings.leaveSpace,
+    onLeaveSpace: props.onLeaveSpace,
     onRevokeSession: settings.revokeSession,
     onRefreshSessions: settings.refreshSessions,
     get onSignOut() {
@@ -154,6 +165,9 @@ export default function SettingsPage(props: SettingsPageProps) {
     <Show when={open()}>
       <SettingsDialog
         state={{
+          get deployment() {
+            return props.state.deployment;
+          },
           get account() {
             return account();
           },
@@ -181,8 +195,14 @@ export default function SettingsPage(props: SettingsPageProps) {
           get yourSpacesUrl() {
             return props.state.yourSpacesUrl;
           },
+          get accountUrl() {
+            return props.state.accountUrl;
+          },
           get users() {
             return props.state.users;
+          },
+          get members() {
+            return props.state.members;
           },
           get invitations() {
             return props.state.invitations;

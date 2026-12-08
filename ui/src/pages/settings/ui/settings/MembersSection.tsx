@@ -1,60 +1,138 @@
 import { For, Show } from "solid-js";
-import type { Account, User } from "@/shared/api";
+import { roleLabel } from "@/shared/account";
+import type { Account, DepartureImpact, SpaceMember } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import type { SettingsReadStatus } from "../../model/store";
-import { roleLabel } from "./labels";
 import type { SectionProps } from "./SectionProps";
 import type { createMembersSectionState } from "./sectionState";
+
+function impactSummary(impact: DepartureImpact): string {
+  return t("settings.members.impact.summary", {
+    bots: impact.owned_bots,
+    sharedBots: impact.shared_bots,
+    standing: impact.affected_other_standing_work,
+    sharedPages: impact.shared_pages_to_archive,
+    privatePages: impact.private_pages_deleted,
+    groups: impact.groups_needing_successor,
+  });
+}
 
 export default function MembersSection(
   props: SectionProps & {
     state: ReturnType<typeof createMembersSectionState>;
     account: Account;
-    users: User[];
+    members: SpaceMember[];
     status: SettingsReadStatus;
-    hosted: boolean | null;
     canManage: boolean;
     busy: boolean;
     onRefresh: () => Promise<void>;
     onSetRole: (user: string, role: "admin" | "member") => Promise<boolean>;
     onTransfer: (user: string) => Promise<boolean>;
     onAuthenticatorReset: (user: string) => Promise<boolean>;
+    onRemoveImpact: (user: string) => Promise<DepartureImpact | null>;
+    onRemove: (user: string) => Promise<"removed" | "cleanup_pending" | false>;
+    onLeaveImpact: () => Promise<DepartureImpact | null>;
+    onLeave: () => Promise<"left" | "cleanup_pending" | false>;
+    onLeaveSpace: (outcome: "left" | "cleanup_pending") => void;
   },
 ) {
-  const { armedTransfer, setArmedTransfer, armedAuthenticatorReset, setArmedAuthenticatorReset } =
-    props.state;
-  // Only the Space Owner changes a role or transfers the Space. A Hosted
-  // roster follows the same Record as a Local one.
+  const {
+    armedTransfer,
+    setArmedTransfer,
+    armedAuthenticatorReset,
+    setArmedAuthenticatorReset,
+    armedRemove,
+    setArmedRemove,
+    removeImpact,
+    setRemoveImpact,
+    armedLeave,
+    setArmedLeave,
+    leaveImpact,
+    setLeaveImpact,
+  } = props.state;
   const owns = () => props.canManage && props.account.role === "owner";
-  // The invitation whose revoke the Owner or an Admin armed with a first press,
-  // and the User a transfer was armed for. Deleting and transferring change who
-  // the Space is, so both ask twice.
-  // Losing an Authenticator needs an Admin's reset. It asks twice, like the
-  // other destructive actions in this dialog.
-  async function changeRole(user: User, role: "admin" | "member") {
+  const self = () => props.members.find((member) => member.local_user_id === props.account.id);
+  const viewerOperator = () => self()?.is_operator === true;
+  const canRemove = (member: SpaceMember) =>
+    props.canManage &&
+    member.role !== "owner" &&
+    member.local_user_id !== props.account.id &&
+    (props.account.role === "owner" || member.role === "member");
+
+  async function changeRole(member: SpaceMember, role: "admin" | "member") {
     if (props.busy) return;
     props.onNote(null);
-    if (await props.onSetRole(user.id, role)) props.onNote("settings.people.role.done");
+    if (await props.onSetRole(member.local_user_id, role))
+      props.onNote("settings.people.role.done");
   }
 
-  async function transfer(user: User) {
+  async function transfer(member: SpaceMember) {
     if (props.busy) return;
     props.onNote(null);
-    if (await props.onTransfer(user.id)) {
+    if (await props.onTransfer(member.local_user_id)) {
       setArmedTransfer(null);
       props.onNote("settings.people.transfer.done");
     }
   }
 
-  async function resetAuthenticator(user: User) {
-    if (props.busy) return;
+  async function resetAuthenticator(member: SpaceMember) {
+    if (props.busy || !viewerOperator() || member.local_user_id === props.account.id) return;
     props.onNote(null);
-    if (await props.onAuthenticatorReset(user.id)) {
+    if (await props.onAuthenticatorReset(member.local_user_id)) {
       setArmedAuthenticatorReset(null);
       props.onNote("settings.members.authenticator.reset.done");
     }
+  }
+
+  async function armRemove(member: SpaceMember) {
+    if (props.busy || !canRemove(member)) return;
+    props.onNote(null);
+    setArmedAuthenticatorReset(null);
+    setArmedTransfer(null);
+    const impact = await props.onRemoveImpact(member.local_user_id);
+    if (impact === null) return;
+    setRemoveImpact(impact);
+    setArmedRemove(member.local_user_id);
+  }
+
+  async function remove(member: SpaceMember) {
+    if (props.busy || armedRemove() !== member.local_user_id) return;
+    props.onNote(null);
+    const result = await props.onRemove(member.local_user_id);
+    if (result === false) return;
+    setArmedRemove(null);
+    setRemoveImpact(null);
+    props.onNote(
+      result === "cleanup_pending"
+        ? "settings.members.remove.pending"
+        : "settings.members.remove.done",
+    );
+  }
+
+  async function armLeave() {
+    if (props.busy || props.account.role === "owner") return;
+    props.onNote(null);
+    const impact = await props.onLeaveImpact();
+    if (impact === null) return;
+    setLeaveImpact(impact);
+    setArmedLeave(true);
+  }
+
+  async function leave() {
+    if (props.busy || !armedLeave()) return;
+    props.onNote(null);
+    const result = await props.onLeave();
+    if (result === false) return;
+    setArmedLeave(false);
+    setLeaveImpact(null);
+    props.onNote(
+      result === "cleanup_pending"
+        ? "settings.members.leave.pending"
+        : "settings.members.leave.done",
+    );
+    props.onLeaveSpace(result);
   }
 
   return (
@@ -79,75 +157,100 @@ export default function MembersSection(
             {t("common.loading")}
           </p>
         </Show>
-        <Show when={props.users.length > 0}>
+        <Show when={props.members.length > 0}>
           <div class="rows">
-            <For each={props.users}>
-              {(user) => (
+            <For each={props.members}>
+              {(member) => (
                 <div class="row">
                   <span class="row__text">
                     <span class="row__name">
-                      {user.display_name}
-                      <Show when={user.id === props.account.id}>
+                      {member.display_name}
+                      <Show when={member.local_user_id === props.account.id}>
                         <span class="row__meta"> {t("settings.people.you")}</span>
                       </Show>
                     </span>
-                    <span class="row__meta">{roleLabel(user.role)}</span>
-                    <Show when={props.hosted === false && user.authenticator}>
+                    <span class="row__meta">{member.username ?? member.email ?? ""}</span>
+                    <span class="row__meta">{roleLabel(member.role)}</span>
+                    <Show when={member.is_operator}>
+                      <span class="chip chip--default">{t("settings.members.operator")}</span>
+                    </Show>
+                    <Show when={member.has_authenticator}>
                       <span class="row__meta">
                         <Icon name="key" size="sm" /> {t("settings.members.authenticator.on")}
                       </span>
                     </Show>
                   </span>
-                  {/* The Space Owner's role changes only by transfer, and
-                      a User never changes its own: both controls stay off
-                      the Owner's row and the reader's own. */}
-                  <Show when={owns() && user.role !== "owner" && user.id !== props.account.id}>
+                  <Show
+                    when={
+                      owns() && member.role !== "owner" && member.local_user_id !== props.account.id
+                    }
+                  >
                     <button
                       class="btn btn--quiet"
                       type="button"
                       disabled={props.busy}
                       onClick={() =>
-                        void changeRole(user, user.role === "admin" ? "member" : "admin")
+                        void changeRole(member, member.role === "admin" ? "member" : "admin")
                       }
                     >
-                      {user.role === "admin"
+                      {member.role === "admin"
                         ? t("settings.people.role.makeMember")
                         : t("settings.people.role.makeAdmin")}
                     </button>
                     <InlineConfirm
-                      armed={armedTransfer() === user.id}
+                      armed={armedTransfer() === member.local_user_id}
                       label={t("settings.people.transfer")}
                       confirmLabel={t("settings.people.transfer.armed", {
-                        name: user.display_name,
+                        name: member.display_name,
                       })}
-                      hint={t("settings.people.transfer.hint", { name: user.display_name })}
+                      hint={t("settings.people.transfer.hint", { name: member.display_name })}
                       disabled={props.busy}
-                      onArm={() => setArmedTransfer(user.id)}
+                      onArm={() => setArmedTransfer(member.local_user_id)}
                       onCancel={() => setArmedTransfer(null)}
-                      onConfirm={() => transfer(user)}
+                      onConfirm={() => transfer(member)}
                     />
                   </Show>
-                  {/* A User removes their own with a code in Account; a
-                      reset is for another User's. */}
+                  <Show when={canRemove(member)}>
+                    <InlineConfirm
+                      armed={armedRemove() === member.local_user_id}
+                      label={t("settings.members.remove")}
+                      confirmLabel={t("settings.members.remove.confirm")}
+                      hint={
+                        removeImpact()
+                          ? impactSummary(removeImpact() as DepartureImpact)
+                          : t("settings.members.remove.hint")
+                      }
+                      disabled={props.busy}
+                      onArm={() => void armRemove(member)}
+                      onCancel={() => {
+                        setArmedRemove(null);
+                        setRemoveImpact(null);
+                      }}
+                      onConfirm={() => remove(member)}
+                    />
+                  </Show>
                   <Show
                     when={
-                      props.canManage &&
-                      props.hosted === false &&
-                      user.authenticator &&
-                      user.id !== props.account.id
+                      viewerOperator() &&
+                      member.has_authenticator &&
+                      member.local_user_id !== props.account.id
                     }
                   >
                     <InlineConfirm
-                      armed={armedAuthenticatorReset() === user.id}
+                      armed={armedAuthenticatorReset() === member.local_user_id}
                       label={t("settings.members.authenticator.reset")}
                       confirmLabel={t("settings.members.authenticator.reset.armed")}
                       hint={t("settings.members.authenticator.reset.hint", {
-                        name: user.display_name,
+                        name: member.display_name,
                       })}
                       disabled={props.busy}
-                      onArm={() => setArmedAuthenticatorReset(user.id)}
+                      onArm={() => {
+                        setArmedRemove(null);
+                        setArmedTransfer(null);
+                        setArmedAuthenticatorReset(member.local_user_id);
+                      }}
                       onCancel={() => setArmedAuthenticatorReset(null)}
-                      onConfirm={() => resetAuthenticator(user)}
+                      onConfirm={() => resetAuthenticator(member)}
                     />
                   </Show>
                 </div>
@@ -155,8 +258,54 @@ export default function MembersSection(
             </For>
           </div>
         </Show>
-        <Show when={props.status === "ready" && props.users.length === 0}>
+        <Show when={props.status === "ready" && props.members.length === 0}>
           <p class="rows__empty">{t("settings.people.empty")}</p>
+        </Show>
+        <Show when={props.account.role !== "owner"}>
+          <div class="panel__foot panel__foot--end">
+            <Show
+              when={armedLeave()}
+              fallback={
+                <button
+                  class="btn btn--quiet"
+                  type="button"
+                  disabled={props.busy}
+                  onClick={() => void armLeave()}
+                >
+                  {t("settings.members.leave")}
+                </button>
+              }
+            >
+              <fieldset class="inline-confirm">
+                <legend class="inline-confirm__hint">
+                  {leaveImpact()
+                    ? impactSummary(leaveImpact() as DepartureImpact)
+                    : t("settings.members.leave.hint")}
+                </legend>
+                <div class="inline-confirm__actions">
+                  <button
+                    class="btn btn--quiet"
+                    type="button"
+                    disabled={props.busy}
+                    onClick={() => {
+                      setArmedLeave(false);
+                      setLeaveImpact(null);
+                    }}
+                  >
+                    {t("common.cancel")}
+                  </button>
+                  <button
+                    class="btn btn--danger"
+                    type="button"
+                    disabled={props.busy}
+                    onClick={() => void leave()}
+                  >
+                    {t("settings.members.leave.confirm")}
+                  </button>
+                </div>
+              </fieldset>
+            </Show>
+          </div>
         </Show>
       </section>
     </Show>

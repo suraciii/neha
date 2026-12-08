@@ -1,21 +1,10 @@
 //! The Host App shapes shared by its API client and dialogs.
 
-export interface Config {
-  initialized: boolean;
-  domain: string;
-  origin: string;
-  email_verification: boolean;
-  account: Account | null;
-}
+import type { DeploymentConfig, HostAccount } from "@/shared/api";
 
-export interface Account {
-  id: string;
-  email: string;
-  email_verified: boolean;
-  display_name: string;
-  is_operator: boolean;
-  space_quota: number;
-}
+export type Config = DeploymentConfig;
+
+export type Account = HostAccount;
 
 export interface Space {
   id: string;
@@ -37,14 +26,6 @@ export interface AdminSpace extends Space {
 
 export type AdminTab = "invitations" | "accounts" | "spaces";
 
-export interface SpaceMember {
-  account_id: string;
-  email: string;
-  display_name: string;
-  role: string;
-  joined_at: number;
-}
-
 export interface Invitation {
   id: string;
   quota: number;
@@ -58,30 +39,4 @@ export interface Invitation {
 export interface CreatedInvitation {
   url: string;
   invitation: Invitation;
-}
-
-export interface SpaceInvitation {
-  id: string;
-  space_id: string;
-  created_by: string;
-  created_at: number;
-  expires_at: number;
-  used_at: number | null;
-  used_by: string | null;
-  revoked_at: number | null;
-}
-
-export interface CreatedSpaceInvitation {
-  url: string;
-  invitation: SpaceInvitation;
-}
-
-export interface SpaceInvitationSummary {
-  id: string;
-  created_by: string;
-  created_at: number;
-  expires_at: number;
-  used_at: number | null;
-  revoked_at: number | null;
-  status: "pending" | "used" | "expired" | "revoked";
 }

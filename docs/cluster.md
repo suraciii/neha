@@ -203,18 +203,9 @@ Roll out in the same expand-then-apply order:
    Setup asks for an email, display name, and password, then creates the first
    Operator and the default Space together. Later visits use the same root
    sign-in and open the Space page directly; there is no Your Spaces step.
-   The bundled browser UI still submits the legacy `/api/join` and `/api/login`
-   paths; its convergence lands in P3-1, and the shared UI becomes the default
-   entry with P3-2's serve flip. For this transitional Cluster release, use
-   the working Host API directly:
-
-   ```bash
-   curl -fsS -c cookies.txt https://<domain>/api/host/setup \
-     -H 'Content-Type: application/json' \
-     -d '{"token":"<setup-token>","email":"owner@example.com","display_name":"Owner","password":"<password>"}'
-   curl -fsS -b cookies.txt https://<domain>/api/host/config
-   curl -fsS -b cookies.txt https://<domain>/api/me
-   ```
+   The bundled browser UI uses the same root Setup, sign-in, and Space
+   Settings surfaces as every other deployment; it no longer submits the
+   legacy `/api/join` or `/api/login` paths.
 
    Later sign-in uses `POST /api/host/login` with `identifier`, `password`,
    and an optional `client` object, and sets the same `__Host-neha_host`

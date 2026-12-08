@@ -1,0 +1,56 @@
+// The one HTTP transport every `/api` call crosses: a 204 or an empty answer is
+// no content, a refusal keeps its status, code and (when it has one) body.
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { ApiError, apiRequest, apiRequestVoid } from "./client";
+
+function refusal(body: unknown, status: number): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+afterEach(() => vi.restoreAllMocks());
+
+describe("the API transport", () => {
+  it("treats 204 and an empty 200 as no content", async () => {
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(new Response("", { status: 200 }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+
+    await expect(apiRequest("/api/space/leave", { method: "POST" })).resolves.toBeNull();
+    await expect(apiRequest("/api/space/invitations")).resolves.toBeNull();
+    await expect(
+      apiRequestVoid("/api/space/members/u2/remove", { method: "POST" }),
+    ).resolves.toBeUndefined();
+  });
+
+  it("keeps a refusal's status, code, and body", async () => {
+    const body = { code: "cleanup_pending", message: "the Space is still cleaning up" };
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(refusal(body, 503));
+
+    const refused = apiRequest("/api/space/leave", { method: "POST" });
+    await expect(refused).rejects.toBeInstanceOf(ApiError);
+    await expect(refused).rejects.toMatchObject({
+      status: 503,
+      code: "cleanup_pending",
+      message: "the Space is still cleaning up",
+      body,
+    });
+  });
+
+  it("sends the page origin so a same-origin mutation is accepted", async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+
+    await apiRequestVoid("/api/logout/space", { method: "POST" });
+
+    const init = fetchSpy.mock.calls[0]?.[1];
+    expect(init?.method).toBe("POST");
+    expect(init?.credentials).toBe("include");
+    expect(new Headers(init?.headers).get("Origin")).toBe(window.location.origin);
+  });
+});

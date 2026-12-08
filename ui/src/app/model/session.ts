@@ -17,7 +17,7 @@ import { refusedSession } from "@/shared/lib/session";
 import { forgetShortcutLayers } from "@/shared/lib/shortcuts";
 
 // How the signed-in frame reads before it knows which face to show.
-export type AuthMode = "join" | "login" | "missing-invite";
+export type AuthMode = "login" | "setup" | "reset" | "space-invite" | "register";
 
 // What the session needs from the shell: the stores it clears, the runtime it
 // resets, the route it drops and the read that puts a restored screen back.
@@ -191,6 +191,7 @@ export function createSession(deps: SessionDeps) {
     ready,
     offline,
     setReady,
+    setOffline,
     authMode,
     authSecret,
     setAuthMode,

@@ -25,64 +25,6 @@
     align-items: center;
   }
 
-  /* Enrollment and the one-time invitation answer are hairline groups on the
-   Settings surface, never cards inside the dialog. The QR code keeps its own
-   fixed light ground and quiet zone so it reads from the screen. */
-
-  .invite {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--sp-4);
-    align-items: flex-start;
-    padding: var(--sp-3) 0;
-    border-top: 1px solid var(--line);
-    border-bottom: 1px solid var(--line);
-    border-radius: 0;
-    background: transparent;
-  }
-
-  .invite__details {
-    display: grid;
-    gap: var(--sp-2);
-    flex: 1 1 260px;
-    min-width: 0;
-  }
-
-  .invite__link {
-    display: block;
-    padding: var(--sp-2) 10px;
-    border: 1px solid var(--line-soft);
-    border-radius: var(--r-sm);
-    background: var(--raised);
-    color: var(--ink);
-    font-size: var(--text-sm);
-    overflow-wrap: anywhere;
-    user-select: all;
-  }
-
-  .invite__actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--sp-2);
-    align-items: center;
-  }
-
-  .invite__qr {
-    flex: none;
-    width: 200px;
-    height: 200px;
-    border: 1px solid var(--line-strong);
-    border-radius: var(--r-sm);
-  }
-
-  .invite__qr-ground {
-    fill: var(--qr-ground);
-  }
-
-  .invite__qr-modules {
-    fill: var(--qr-modules);
-  }
-
   .settings-models__usage {
     margin: 0;
     line-height: 1.5;
@@ -210,92 +152,10 @@
     padding: var(--sp-5) var(--sp-6) var(--sp-8);
   }
 
-  /* One section of settings: a heading, its own words, and its rows. It is not a
-   card, because the dialog is the surface that holds it. */
-
-  .settings-section {
-    display: grid;
-    gap: var(--sp-4);
-  }
-
-  .settings-section + .settings-section {
-    margin-top: var(--sp-7);
-    padding-top: var(--sp-6);
-    border-top: 1px solid var(--line);
-  }
-
-  .settings-section__title {
-    font-size: var(--text-lg);
-    line-height: 1.25;
-    font-weight: 600;
-    letter-spacing: -0.01em;
-  }
-
-  .settings-section__meta {
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-  }
-
-  .settings-account > .settings-account__block + .settings-account__block {
-    margin-top: var(--sp-2);
-    padding-top: var(--sp-5);
-    border-top: 1px solid var(--line);
-  }
-
   .settings-preferences__group + .settings-preferences__group {
     margin-top: var(--sp-6);
     padding-top: var(--sp-5);
     border-top: 1px solid var(--line);
-  }
-
-  /* A command stays selectable and wraps inside its own quiet field. Copy stays
-   beside it on a wide pane and may wrap below on a phone without losing its
-   40px target. */
-
-  .command-snippet {
-    display: grid;
-    gap: var(--sp-2);
-    min-width: 0;
-  }
-
-  .command-snippet__description {
-    margin: 0;
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-  }
-
-  .command-snippet__row {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--sp-2);
-    min-width: 0;
-  }
-
-  .command-snippet__code {
-    flex: 1 1 220px;
-    min-width: 0;
-    margin: 0;
-    padding: 10px 12px;
-    border: 1px solid var(--line-strong);
-    border-radius: var(--r-sm);
-    background: var(--sunken);
-    color: var(--ink);
-    font-family: var(--font-mono);
-    font-size: var(--text-sm);
-    line-height: 1.5;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-  }
-
-  .command-snippet__copy {
-    flex: none;
-    min-height: 40px;
-  }
-
-  .command-snippet__status {
-    color: var(--ink-3);
-    font-size: var(--text-sm);
   }
 
   /* The Model section: one screen for the Space's Models. The section's head

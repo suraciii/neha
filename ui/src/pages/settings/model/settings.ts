@@ -12,21 +12,30 @@ import type {
   CatalogStatus,
   CatalogVendor,
   Computer,
-  CreatedInvitation,
+  CreatedSpaceInvitation,
+  DepartureImpact,
   InFlightMode,
-  Invitation,
   Model,
   ModelOverrideField,
   ModelOverrides,
   Provider,
   ProviderPreviewResult,
   ProviderProtocol,
+  SpaceInvitation,
+  SpaceMember,
   SpaceSettings,
   ThinkingLevel,
   User,
 } from "@/shared/api";
-import { type Commands, ProtocolError } from "@/shared/api";
+import {
+  ApiError,
+  api,
+  type Commands,
+  deploymentFromSpaceSettings,
+  ProtocolError,
+} from "@/shared/api";
 import { providerWriteError } from "@/shared/lib/errors";
+import { uuidv7 } from "@/shared/lib/uuid";
 import { type CustomProviderInput, customProviderArguments } from "@/shared/ui/ProviderConnectForm";
 import { createPreferencesSection } from "./sections/preferences";
 import { createSessionSection } from "./sections/session";
@@ -191,10 +200,24 @@ export function createSettings(deps: SettingsDeps) {
     patch({ policiesStatus: "loading" });
     try {
       const space = await commands.command<SpaceSettings>("space_settings");
+      const derived =
+        space.hosted === true && space.your_spaces_url
+          ? deploymentFromSpaceSettings(space, location.origin)
+          : null;
+      const deployment =
+        derived?.address_mode === "subdomain" ? derived : await api.deploymentConfig();
       if (request !== policiesRequest) return false;
       patch({
-        hosted: space.hosted ?? false,
-        yourSpacesUrl: space.your_spaces_url ?? null,
+        deployment,
+        hosted: deployment.require_email,
+        yourSpacesUrl:
+          deployment.address_mode === "subdomain"
+            ? `${deployment.root_origin.replace(/\/$/, "")}/your-spaces`
+            : null,
+        accountUrl:
+          deployment.address_mode === "subdomain"
+            ? `${deployment.root_origin.replace(/\/$/, "")}/account`
+            : null,
         welcomeBot: space.welcome_bot,
         standingWorkPaused: space.standing_work_paused,
         spaceSettingsLoaded: true,
@@ -213,23 +236,23 @@ export function createSettings(deps: SettingsDeps) {
   // General owns its Retry. Only an unknown deployment that resolves Local
   // needs the invitation follow-up; Members keeps its own Users read and Retry.
   async function refreshGeneral(): Promise<boolean> {
-    const unknown = state.hosted === null;
+    const unknown = state.deployment === null;
     const ready = await refreshSpacePolicies();
-    if (ready && unknown && state.hosted === false) await refreshInvitations();
+    if (ready && unknown) await refreshInvitations();
     return ready;
   }
 
-  // Invitations are a Local Admin-only read with their own Retry. A Member or a
-  // Hosted Space has no invitation list, so the section stays idle.
+  // Invitations belong to this Space in every Deployment. A Member has no
+  // invitation list, so the section stays idle for that reader.
   async function refreshInvitations(): Promise<void> {
     const request = ++invitationsRequest;
-    if (state.hosted !== false || !account()?.is_admin) {
+    if (!account()?.is_admin) {
       patch({ invitations: [], invitationsStatus: "idle" });
       return;
     }
     patch({ invitationsStatus: "loading" });
     try {
-      const invitations = await commands.command<Invitation[]>("invitation_list");
+      const invitations = await api.spaceInvitations();
       if (request !== invitationsRequest) return;
       patch({ invitations, invitationsStatus: "ready" });
     } catch {
@@ -246,10 +269,10 @@ export function createSettings(deps: SettingsDeps) {
     const policies = refreshSpacePolicies();
     const users = refreshUsers();
     void vault.refreshVaultRead();
-    // Users do not wait for General. Only a confirmed Local Space may read the
-    // invitation list, after both the deployment and the reader's role landed.
+    // Users do not wait for General. The invitation read follows the role the
+    // member list supplied.
     const invitations = Promise.all([policies, users]).then(([known]) => {
-      if (known && state.hosted === false) return refreshInvitations();
+      if (known) return refreshInvitations();
       return Promise.resolve();
     });
     // These reads fail independently: one refused list must not turn another
@@ -266,7 +289,13 @@ export function createSettings(deps: SettingsDeps) {
     if (request === settingsRequest) patch({ managing: false });
   }
 
-  function adoptUsers(users: User[]): void {
+  function adoptMembers(members: SpaceMember[]): void {
+    const users: User[] = members.map((member) => ({
+      id: member.local_user_id,
+      display_name: member.display_name,
+      role: member.role,
+      authenticator: member.has_authenticator,
+    }));
     const me = account();
     const self = me ? users.find((known) => known.id === me.id) : undefined;
     if (me && self && (me.role !== self.role || me.is_admin !== (self.role !== "member"))) {
@@ -285,14 +314,40 @@ export function createSettings(deps: SettingsDeps) {
         });
       }
     }
-    patch({ users, usersStatus: "ready" });
+    patch({ members, users, usersStatus: "ready" });
+  }
+
+  function adoptUserAnswer(users: User[]): void {
+    const me = account();
+    const self = me ? users.find((known) => known.id === me.id) : undefined;
+    if (me && self) {
+      setAccount({
+        ...me,
+        role: self.role,
+        is_admin: self.role === "owner" || self.role === "admin",
+      });
+    }
+    setState((draft) => {
+      draft.users = users;
+      draft.members = draft.members.map((member) => {
+        const known = users.find((user) => user.id === member.local_user_id);
+        return known
+          ? {
+              ...member,
+              display_name: known.display_name,
+              role: known.role,
+              has_authenticator: known.authenticator,
+            }
+          : member;
+      });
+    });
   }
 
   async function readUsers(request: number): Promise<boolean> {
     try {
-      const users = await commands.command<User[]>("user_list");
+      const members = await api.spaceMembers();
       if (request !== peopleRequest) return false;
-      adoptUsers(users);
+      adoptMembers(members);
       return true;
     } catch {
       if (request === peopleRequest) patch({ usersStatus: "error" });
@@ -311,7 +366,7 @@ export function createSettings(deps: SettingsDeps) {
   async function refreshPeople(readPolicies = true): Promise<void> {
     const request = ++peopleRequest;
     patch({ usersStatus: "loading" });
-    const readDeployment = readPolicies && untrack(() => state.hosted) === null;
+    const readDeployment = readPolicies && untrack(() => state.deployment) === null;
     if (readDeployment) await refreshSpacePolicies();
     if (request !== peopleRequest) return;
     await readUsers(request);
@@ -322,7 +377,7 @@ export function createSettings(deps: SettingsDeps) {
     await Promise.all([
       readPolicies && !readDeployment ? refreshSpacePolicies() : Promise.resolve(),
       readPolicies ? refreshDesktopCapability() : Promise.resolve(),
-      state.hosted === false ? refreshInvitations() : Promise.resolve(),
+      account()?.is_admin ? refreshInvitations() : Promise.resolve(),
     ]);
   }
 
@@ -530,7 +585,10 @@ export function createSettings(deps: SettingsDeps) {
   }
 
   function peopleRefusal(reason: unknown, what: "role" | "invitation"): unknown {
-    if (reason instanceof ProtocolError && reason.code === "forbidden") {
+    if (
+      (reason instanceof ProtocolError || reason instanceof ApiError) &&
+      reason.code === "forbidden"
+    ) {
       return {
         key: what === "role" ? "settings.people.error.role" : "settings.people.error.invitation",
       };
@@ -538,23 +596,26 @@ export function createSettings(deps: SettingsDeps) {
     return reason;
   }
 
-  async function createInvitation(label: string): Promise<CreatedInvitation | null> {
+  let invitationRequest: { label: string; id: string } | null = null;
+
+  async function createInvitation(label: string): Promise<CreatedSpaceInvitation | null> {
     const write = ++invitationWriteRequest;
     patch({ managing: true, manageError: null });
     try {
-      // The labeled create is a newer command; an empty label stays on the
-      // command every Space speaks.
-      const answer =
-        label === ""
-          ? await commands.command<CreatedInvitation>("invitation_create")
-          : await commands.command<CreatedInvitation>("invitation_create_labeled", {
-              label,
-            });
+      if (invitationRequest?.label !== label) {
+        invitationRequest = {
+          label,
+          id: typeof crypto.randomUUID === "function" ? crypto.randomUUID() : uuidv7(),
+        };
+      }
+      const requestId = invitationRequest.id;
+      const answer = await api.createSpaceInvitation(label, requestId);
       // The list is a follow-up, not part of returning the one-time answer.
       // An older write still asks for the current list, but only the newest
       // write may publish its local answer or management state.
       void refreshInvitations();
       if (write !== invitationWriteRequest) return null;
+      if (invitationRequest?.id === requestId) invitationRequest = null;
       if (!account()?.is_admin) {
         patch({ managing: false });
         return null;
@@ -586,7 +647,7 @@ export function createSettings(deps: SettingsDeps) {
     const write = ++invitationWriteRequest;
     patch({ managing: true, manageError: null });
     try {
-      await commands.command("invitation_revoke", { invitation });
+      await api.revokeSpaceInvitation(invitation);
       void refreshInvitations();
       if (write !== invitationWriteRequest) return false;
       if (!account()?.is_admin) {
@@ -620,7 +681,8 @@ export function createSettings(deps: SettingsDeps) {
         user,
         role,
       });
-      adoptUsers(answer.users);
+      adoptUserAnswer(answer.users);
+      await refreshUsers();
       patch({ managing: false });
       return true;
     } catch (reason) {
@@ -635,11 +697,91 @@ export function createSettings(deps: SettingsDeps) {
       const answer = await commands.command<{ user: string; users: User[] }>("user_transfer", {
         user,
       });
-      adoptUsers(answer.users);
+      adoptUserAnswer(answer.users);
+      await refreshUsers();
       patch({ managing: false });
       return true;
     } catch (reason) {
       patch({ manageError: peopleRefusal(reason, "role"), managing: false });
+      return false;
+    }
+  }
+
+  async function resetAuthenticator(localUserId: string): Promise<boolean> {
+    patch({ managing: true, manageError: null });
+    try {
+      await api.resetMemberAuthenticator(localUserId);
+      await refreshUsers();
+      patch({ managing: false });
+      return true;
+    } catch (reason) {
+      patch({ manageError: reason, managing: false });
+      return false;
+    }
+  }
+
+  async function memberRemoveImpact(localUserId: string): Promise<DepartureImpact | null> {
+    patch({ managing: true, manageError: null });
+    try {
+      return await api.memberRemoveImpact(localUserId);
+    } catch (reason) {
+      patch({ manageError: reason, managing: false });
+      return null;
+    } finally {
+      patch({ managing: false });
+    }
+  }
+
+  async function removeMember(localUserId: string): Promise<"removed" | "cleanup_pending" | false> {
+    patch({ managing: true, manageError: null });
+    try {
+      await api.removeMember(localUserId);
+      await refreshUsers();
+      patch({ managing: false });
+      return "removed";
+    } catch (reason) {
+      if (
+        reason instanceof ApiError &&
+        reason.status === 503 &&
+        reason.code === "cleanup_pending"
+      ) {
+        await refreshUsers();
+        patch({ managing: false });
+        return "cleanup_pending";
+      }
+      patch({ manageError: reason, managing: false });
+      return false;
+    }
+  }
+
+  async function leaveImpact(): Promise<DepartureImpact | null> {
+    patch({ managing: true, manageError: null });
+    try {
+      return await api.leaveImpact();
+    } catch (reason) {
+      patch({ manageError: reason, managing: false });
+      return null;
+    } finally {
+      patch({ managing: false });
+    }
+  }
+
+  async function leaveSpace(): Promise<"left" | "cleanup_pending" | false> {
+    patch({ managing: true, manageError: null });
+    try {
+      await api.leaveSpace();
+      patch({ managing: false });
+      return "left";
+    } catch (reason) {
+      if (
+        reason instanceof ApiError &&
+        reason.status === 503 &&
+        reason.code === "cleanup_pending"
+      ) {
+        patch({ managing: false });
+        return "cleanup_pending";
+      }
+      patch({ manageError: reason, managing: false });
       return false;
     }
   }
@@ -869,9 +1011,14 @@ export function createSettings(deps: SettingsDeps) {
     () => ({
       shown: deps.open() ? (deps.section() ?? "preferences") : null,
       hosted: state.hosted,
+      // The section reads Sessions only where Account security renders inline,
+      // so the mode belongs to the effect's tracked input.
+      inline: state.deployment?.address_mode === "single_origin",
     }),
-    ({ shown }) => {
-      if (shown === "account") void session.refreshSessions();
+    ({ shown, inline }) => {
+      if (shown === "account" && inline) {
+        void session.refreshSessions();
+      }
     },
   );
 
@@ -985,7 +1132,11 @@ export function createSettings(deps: SettingsDeps) {
     startAuthenticator: session.startAuthenticator,
     confirmAuthenticator: session.confirmAuthenticator,
     removeAuthenticator: session.removeAuthenticator,
-    resetAuthenticator: session.resetAuthenticator,
+    resetAuthenticator,
+    memberRemoveImpact,
+    removeMember,
+    leaveImpact,
+    leaveSpace,
     revokeSession: session.revokeSession,
     refreshSessions: session.refreshSessions,
     removeVaultEntry: vault.removeVaultEntry,

@@ -245,6 +245,23 @@ function canonicalRootLogin(spaceOrigin, nextUrl) {
   );
 }
 
+/** Whether a cookie is the SingleOrigin Host Session. */
+function isHostCookie(name) {
+  return name === "neha_host" || name === "__Host-neha_host";
+}
+
+/** Whether a URL path is a deployment-root entry rather than a Space page. */
+function isRootEntryPath(pathname) {
+  return (
+    pathname === "/space-invite" ||
+    pathname === "/invite" ||
+    pathname === "/setup" ||
+    pathname === "/login" ||
+    pathname === "/reset" ||
+    pathname === "/device"
+  );
+}
+
 /** Whether a cookie belongs to a Space rather than the deployment root. */
 function isSpaceCookie(name) {
   return (
@@ -643,6 +660,7 @@ function settledRemoteUrl(model, url) {
   }
   if (next.pathname === "/__auth") return null;
   if (next.pathname.startsWith("/invite")) return null;
+  if (next.pathname.startsWith("/space-invite")) return null;
   const index = remoteIndexOf(model, next.href);
   if (index < 0) return null;
   const saved = new URL(model.remotes[index].url);
@@ -651,7 +669,9 @@ function settledRemoteUrl(model, url) {
   // it redirects to, and the invitation a join turned into the Space itself.
   // Any other page is a route inside the Space, not its address.
   const samePage = saved.pathname === next.pathname && saved.search === next.search;
-  const joined = saved.pathname.startsWith("/invite") && next.pathname === "/";
+  const joined =
+    (saved.pathname.startsWith("/invite") || saved.pathname.startsWith("/space-invite")) &&
+    next.pathname === "/";
   return samePage || joined ? next.href : null;
 }
 
@@ -683,6 +703,8 @@ module.exports = {
   originKey,
   probeUrl,
   isSpaceCookie,
+  isHostCookie,
+  isRootEntryPath,
   readModel,
   remoteIndexOf,
   rememberedRemoteUrl,
