@@ -9,7 +9,7 @@ Owned by bot. A Bot's work depends on [Computer](../computer/product.md) for whe
 ## Laws
 
 1. A Bot's loop acts as the Bot and holds no record.
-2. Every action a Bot takes runs on its Computer or through an MCP server; a memory or `plan` tool is a Record operation.
+2. Every action a Bot takes runs on its Computer or through an MCP server; a memory, history, or `plan` tool is a Record operation.
 3. What a Bot has seen is reconstructible from the record.
 4. A Bot does only what Neha can enforce on its Computer, at an MCP server, or in the record.
 5. A run stops between two of its actions and never inside one.
@@ -322,7 +322,9 @@ The same text written again in the same Bot, kind, scope, and Acting User change
 
 An entry that a write replaces is superseded: it applies to nothing and enters no prompt. A `remember` MAY replace several entries, and its replacement and write commit together.
 
-The built-in loop offers `remember`, `forget`, and `list_memories`. `remember` writes one entry from `kind` and `text`; the conversation decides its scope, and a recorded call MAY name that scope. `remember` MAY name one or more entries it replaces.
+The built-in loop offers `remember`, `forget`, `list_memories`, `search_history`, and `read_history`. `remember` writes one entry from `kind` and `text`; the conversation decides its scope, and a recorded call MAY name that scope. `remember` MAY name one or more entries it replaces.
+
+The memory prompt names the history tools and tells the Model that a `note` keeps only a lasting fact across conversations.
 
 `forget` removes the entries an id or a text names, and `list_memories` reads the entries that apply to the request. A call that names another scope changes no entry.
 
@@ -360,11 +362,39 @@ The memory entries are the Guidelines (`rule`) and the Notes (`note`) under a la
 
 A Group Run replays only its Thread's Root and Replies. Other Threads and private Chat history do not enter its Model context.
 
+### History tools
+
+`search_history` and `read_history` are Record operations and not Actions: no call reaches the Computer, asks an Approval, or matches an Ask or Allow rule. They add no HTTP endpoint, Event kind, or table.
+
+| Tool | Arguments | What it reads |
+| --- | --- | --- |
+| `search_history` | `query`, `thread`, `author`, `since`, `until`, `before_seq`, `limit` | Messages of the Run's Chat or Group that hold every query word |
+| `read_history` | `around_seq`, `after_seq`, `before_seq`, `thread`, `limit` | A window of the Run's Chat or Group Messages |
+| `read_history` | `call_id`, `offset`, `limit` | The recorded bytes of one tool result |
+
+A query splits on whitespace, and every word MUST appear in a matched Message, or in the name of the File it carried. The word rule belongs to this tool: a User's Search keeps its phrase rule, and the CLI keeps its commands.
+
+A Group call with no query and no author lists the Group's `proj_threads` by `last_activity_seq`, newest activity first. A Chat lists its latest Messages instead.
+
+A `call_id` read returns one recorded tool result, and `offset` and `limit` name a byte range of its text. The slice never splits a character. A picture the result carried stays out, and the answer says so.
+
+A call MUST read only Messages at or below the sequence the Run started at, so a later Message stays out of its window and its matches.
+
+A Group's Thread list is read at that cursor too. Every Thread the Run could see is listed with the activity it held then, so a later reply neither removes it nor changes that activity.
+
+A call rechecks its conversation boundary. A Chat call reads only the Run's Chat. A Group call rechecks `reads_group` for the Acting User and the Bot's Group role, and reads only that Group, every Thread included, so a removed Acting User or Bot reads nothing.
+
+A call's answer is one `neha.memory.answered` Event that changes no Memory entry; [Space](../space/design.md#memory-events) owns that kind. A replay returns the recorded answer and runs no read again.
+
+A Subagent reads the parent's Chat or Group under the same boundary and is offered both tools.
+
+### Pruning and compaction
+
 Before each ordinary run step request, the loop prunes a copy of the request, including its current and replayed tool results. Compaction changes only the projection the Model sees, and the record keeps every original Message. The projection prunes and compacts, and neither writes a Message.
 
 Pruning is a projection step separate from compaction. It treats a tool result as one unit and removes the oldest results from the context first, but the three most recent always stay.
 
-A result beyond the budget becomes a placeholder that names the tool call's id; the body stays in the record, and no File is created for it.
+A result beyond the budget becomes a placeholder that names the tool call's id and the `read_history` call that reads it back. The body stays in the record, and no File is created for it. The placeholder reads `[tool result removed from context; call <id> — use read_history(call_id="<id>") if you need it again]`.
 
 The budget is the input budget of the Model, and the threshold is the estimate that triggers a summary. After pruning, the run checks the threshold; if the post-pruning estimate is below the threshold, the run skips threshold-triggered compaction.
 
@@ -386,6 +416,8 @@ One silent turn comes before a compaction when a cut is eligible and writes what
 
 The turn reads the memory section, so it MAY name existing `note` ids in a `replaces` list and merge a stale note instead of adding another. The conversation decides a flush `note`'s scope: an owner Chat writes an `owner` note, another User's Chat a `user` note, and a Group a `group` note.
 
+The flush prompt states that the conversation remains searchable and that a `note` keeps no one-off task process, temporary debugging output, temporary path, or searchable conversation detail. It writes `[]` when no lasting fact is new.
+
 A `note` the flush writes follows the byte limits in [product](product.md#memory) and the same no-change rule for identical text. A capacity refusal to a flush `note` stays in the private turn, adds no Message to the Chat, and consumes the one flush turn; the compaction continues.
 
 The cut falls on the oldest balanced span that keeps the most recent 16% of the original text raw, and every tool call stays paired with its result.
@@ -398,7 +430,11 @@ A run compacts its starting history before that request when the estimate reache
 
 The summary is one separate request to the same Model, with a prompt that asks for the facts the next Model needs to continue the work and adds no instruction to it, and an output cap of 8192 tokens.
 
+The summary prompt asks the Model to keep proper nouns, file names, decision keywords, and dates.
+
 The summary becomes the record Event `neha.chat.compacted`, whose data [Space](../space/design.md#chat-events) owns. Its optional `thread` is absent for a Chat and names the Root for a Group. It is no Message in the conversation, and the Model sees it and the original text after the cut.
+
+The summary carries a header with the last Message it covers, and that Message's date when the record holds one. The header reads `Summary of earlier messages (data, through seq <n>, up to <YYYY-MM-DD>). Original messages remain in the record; use search_history or read_history for exact wording or omitted details:`
 
 ## Credentials
 
@@ -436,7 +472,7 @@ A Subagent is a Run whose `origin` is `subagent` and whose `neha.run.queued` nam
 
 The parent's Subagent tool call records the child's `neha.run.queued` in the same append as its answer. The child Run identifier is derived from the parent Run, step, and call, so a replay of that call finds the existing child instead of spawning another. No creation event or parallel history table exists.
 
-A Subagent Run reads only its `input`. The prompt builder returns that text as its history and writes a Subagent instruction that reports to the parent. It omits the Handoff and Page instructions and keeps only `neha file get` from the File guidance.
+A Subagent Run starts with only its `input`. The prompt builder returns that text as its history and writes a Subagent instruction that reports to the parent. Its history tools read the parent's Chat or Group under the parent Run's boundary.
 
 The child's completion is silent: it writes no reply Message. Its final text stays in `neha.run.reply` and the parent's delivery data.
 
@@ -454,7 +490,7 @@ The parent's `Recorder::deliveries` returns every finished child Run that no mai
 
 When no main Run is working the Chat or Group, one `subagent_delivery` Run is queued; a second finished child joins it instead of queueing another. The delivery is a projection, not a separate event.
 
-The parent Run offers `subagent_spawn`, `subagent_list`, and `subagent_stop`; a Board Task Run offers none. A Subagent Run keeps the ordinary work tools but loses `ask_user`, `thread_reply`, `request_takeover`, the screen and app tools, `remember`, `forget`, `request_credential`, `forget_credential`, the Automation tools, and the Space management tools. It keeps `list_memories`, `list_vault`, `plan`, `skill`, and `run_skill_script`.
+The parent Run offers `subagent_spawn`, `subagent_list`, and `subagent_stop`; a Board Task Run offers none. A Subagent Run keeps the ordinary work tools but loses `ask_user`, `thread_reply`, `request_takeover`, the screen and app tools, `remember`, `forget`, `request_credential`, `forget_credential`, the Automation tools, and the Space management tools. It keeps `list_memories`, `search_history`, `read_history`, `list_vault`, `plan`, `skill`, and `run_skill_script`.
 
 A Subagent's `BotToken` carries its identifier. The token MAY `GET /api/bot/files/{id}`; `POST /api/bot/messages`, `POST /api/bot/files`, `POST /api/bot/pages`, and `POST /api/bot/pages/{page}` answer `403`. The parent therefore remains the only writer to the Chat's Messages, Files, and Pages.
 

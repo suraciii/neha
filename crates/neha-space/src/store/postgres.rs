@@ -43,11 +43,12 @@ use super::preload::{
 };
 use super::read::{
     ACTIVE_RUN_STATUSES, ActionImageRow, FILE_COLUMNS, FileSearch, FileSearchMatch, HistoryRequest,
-    HistorySnapshot, MessageSearch, NotificationRow, PG_ACTION_COLUMNS, PG_MESSAGE_COLUMNS,
-    PG_PAGE_COLUMNS, PG_RUN_COLUMNS, PG_THREAD_COLUMNS, ReadRequest, ReadResponse, RunActionTool,
-    RunIdentityRow, RunListQuery, RunReadRequest, RunReadRow, RunSnapshot, RunSnapshotBatch,
-    RunUsageRow, StandingBaselineCandidateRow, StandingBaselineRequest, StandingHistoryRow,
-    SubagentQuery, SubagentReadRow, TASK_COLUMNS, TERMINAL_RUN_STATUSES, bot_usages, optional_id,
+    HistorySearchRequest, HistorySnapshot, HistoryWindowRequest, MessageSearch, NotificationRow,
+    PG_ACTION_COLUMNS, PG_MESSAGE_COLUMNS, PG_PAGE_COLUMNS, PG_RUN_COLUMNS, PG_THREAD_COLUMNS,
+    ReadRequest, ReadResponse, RunActionTool, RunIdentityRow, RunListQuery, RunReadRequest,
+    RunReadRow, RunSnapshot, RunSnapshotBatch, RunUsageRow, StandingBaselineCandidateRow,
+    StandingBaselineRequest, StandingHistoryRow, SubagentQuery, SubagentReadRow, TASK_COLUMNS,
+    TERMINAL_RUN_STATUSES, ThreadActivity, ThreadActivityRequest, bot_usages, optional_id,
     ordered_events, read_limit, search_like_pattern, sorted_unique_ids,
     standing_baseline_from_rows,
 };
@@ -3174,6 +3175,15 @@ async fn read_projection_snapshot(
         ReadRequest::SearchFiles(search) => ReadResponse::SearchFiles(
             search_postgres_files(&mut transaction, space_id, search).await?,
         ),
+        ReadRequest::SearchConversationHistory(request) => ReadResponse::Messages(
+            search_postgres_history(&mut transaction, space_id, request).await?,
+        ),
+        ReadRequest::ReadConversationWindow(request) => ReadResponse::Messages(
+            read_postgres_history_window(&mut transaction, space_id, request).await?,
+        ),
+        ReadRequest::GroupThreadActivity(request) => ReadResponse::ThreadActivity(
+            group_thread_activity_postgres(&mut transaction, space_id, request).await?,
+        ),
         ReadRequest::HistorySnapshot(request) => ReadResponse::HistorySnapshot(
             read_history_snapshot(&mut transaction, space_id, request, &mut || {
                 Box::pin(async {})
@@ -3590,6 +3600,278 @@ async fn search_postgres_files(
             })
         })
         .collect()
+}
+
+/// Searches one Conversation's projection rows for every folded word.
+async fn search_postgres_history(
+    connection: &mut sqlx::postgres::PgConnection,
+    space_id: Id,
+    request: HistorySearchRequest,
+) -> Result<Vec<MessageView>, StoreError> {
+    let limit = read_limit(Some(request.limit))?.expect("a history search limit");
+    let mut sql = format!(
+        "SELECT {PG_MESSAGE_COLUMNS} FROM proj_messages \
+         WHERE space_id = $1 AND chat_id = $2"
+    );
+    let mut parameter = 3;
+    if !request.terms.is_empty() {
+        // A Message matches when its own text holds every word, or when the
+        // File it carried does. The File branch joins the carrier's row, so
+        // one ORDER BY and one LIMIT cover both.
+        sql.push_str(" AND ((");
+        for index in 0..request.terms.len() {
+            if index > 0 {
+                sql.push_str(" AND ");
+            }
+            sql.push_str(&format!("text_folded LIKE ${parameter} ESCAPE '\\'"));
+            parameter += 1;
+        }
+        sql.push_str(
+            ") OR EXISTS (SELECT 1 FROM proj_files f \
+             WHERE f.space_id = proj_messages.space_id \
+             AND f.chat_id = proj_messages.chat_id \
+             AND f.file_id = proj_messages.file_id",
+        );
+        for _ in &request.terms {
+            sql.push_str(&format!(" AND f.name_folded LIKE ${parameter} ESCAPE '\\'"));
+            parameter += 1;
+        }
+        sql.push_str("))");
+    }
+    if request.thread.is_some() {
+        sql.push_str(&format!(" AND thread_id = ${parameter}"));
+        parameter += 1;
+    }
+    if let Some(author) = request.author {
+        // The tag is one of two SQL constants, never a bound value.
+        sql.push_str(&format!(" AND position('{}' in author) > 0", author.tag()));
+    }
+    if request.since.is_some() {
+        sql.push_str(&format!(" AND at >= ${parameter}"));
+        parameter += 1;
+    }
+    if request.until.is_some() {
+        sql.push_str(&format!(" AND at <= ${parameter}"));
+        parameter += 1;
+    }
+    sql.push_str(&format!(" AND seq <= ${parameter}"));
+    parameter += 1;
+    if request.before_seq.is_some() {
+        sql.push_str(&format!(" AND seq < ${parameter}"));
+        parameter += 1;
+    }
+    sql.push_str(&format!(" ORDER BY seq DESC LIMIT ${parameter}"));
+    let mut query = space_raw_query_as::<MessageRow>(space_id, &sql)
+        .bind(*space_id.as_uuid())
+        .bind(request.chat.to_string());
+    for term in &request.terms {
+        query = query.bind(search_like_pattern(term));
+    }
+    for term in &request.terms {
+        query = query.bind(search_like_pattern(term));
+    }
+    if let Some(thread) = request.thread {
+        query = query.bind(thread.to_string());
+    }
+    if let Some(since) = request.since {
+        query = query.bind(since.as_microseconds());
+    }
+    if let Some(until) = request.until {
+        query = query.bind(until.as_microseconds());
+    }
+    query = query.bind(request.max_seq.as_i64());
+    if let Some(before_seq) = request.before_seq {
+        query = query.bind(before_seq.as_i64());
+    }
+    query
+        .bind(limit)
+        .fetch_all(&mut *connection)
+        .await?
+        .into_iter()
+        .map(|row| row.into_view())
+        .collect::<Result<Vec<_>, StoreError>>()
+}
+
+/// Reads one Group Thread's activity at or before one cursor.
+async fn group_thread_activity_postgres(
+    connection: &mut sqlx::postgres::PgConnection,
+    space_id: Id,
+    request: ThreadActivityRequest,
+) -> Result<Vec<ThreadActivity>, StoreError> {
+    let bound = request.max_seq.as_i64();
+    let rows: Vec<(String, i64, i64, i64)> = space_raw_query_as(
+        space_id,
+        "SELECT m.thread_id, m.seq, m.at, \
+                (SELECT COALESCE(SUM(CASE WHEN m3.message_id <> m3.thread_id THEN 1 ELSE 0 END), 0)::BIGINT \
+                   FROM proj_messages m3 \
+                  WHERE m3.space_id = m.space_id AND m3.chat_id = m.chat_id \
+                    AND m3.thread_id = m.thread_id AND m3.seq <= $3) AS reply_count \
+           FROM proj_messages m \
+          WHERE m.space_id = $1 AND m.chat_id = $2 AND m.seq <= $3 \
+            AND m.thread_id IS NOT NULL \
+            AND m.seq = (SELECT MAX(m2.seq) FROM proj_messages m2 \
+                          WHERE m2.space_id = m.space_id AND m2.chat_id = m.chat_id \
+                            AND m2.thread_id = m.thread_id AND m2.seq <= $3)",
+    )
+    .bind(*space_id.as_uuid())
+    .bind(request.group.to_string())
+    .bind(bound)
+    .fetch_all(&mut *connection)
+    .await?;
+
+    rows.into_iter()
+        .map(|(thread, seq, at, reply_count)| {
+            ThreadActivity::from_row(thread, seq, at, reply_count)
+        })
+        .collect()
+}
+
+/// Reads one contiguous window of one Conversation's projection rows.
+async fn read_postgres_history_window(
+    connection: &mut sqlx::postgres::PgConnection,
+    space_id: Id,
+    request: HistoryWindowRequest,
+) -> Result<Vec<MessageView>, StoreError> {
+    if request.limit == 0 {
+        return Ok(Vec::new());
+    }
+    let limit = read_limit(Some(request.limit))?.expect("a history window limit");
+    let rows = if let Some(around_seq) = request.around_seq {
+        // The centre Message anchors the window: half the rows read at or
+        // before it, the rest after it, so the answer stays centred even when
+        // one side runs out. A one-Message window still holds the centre.
+        let before_count = (request.limit / 2).max(1);
+        let after_count = request.limit - before_count;
+        let before_count = read_limit(Some(before_count))?.expect("a nonzero history window half");
+        let after_count = read_limit(Some(after_count))?.expect("a history window half fits");
+        let mut sql = format!(
+            "SELECT {PG_MESSAGE_COLUMNS} FROM proj_messages \
+             WHERE space_id = $1 AND chat_id = $2"
+        );
+        let mut parameter = 3;
+        if request.thread.is_some() {
+            sql.push_str(&format!(" AND thread_id = ${parameter}"));
+            parameter += 1;
+        }
+        sql.push_str(&format!(" AND seq <= ${parameter}"));
+        parameter += 1;
+        sql.push_str(&format!(
+            " AND seq <= ${parameter} ORDER BY seq DESC LIMIT ${}",
+            parameter + 1
+        ));
+        let mut query = space_raw_query_as::<MessageRow>(space_id, &sql)
+            .bind(*space_id.as_uuid())
+            .bind(request.chat.to_string());
+        if let Some(thread) = request.thread {
+            query = query.bind(thread.to_string());
+        }
+        let mut before = query
+            .bind(request.max_seq.as_i64())
+            .bind(around_seq.as_i64())
+            .bind(before_count)
+            .fetch_all(&mut *connection)
+            .await?;
+        before.reverse();
+        let mut sql = format!(
+            "SELECT {PG_MESSAGE_COLUMNS} FROM proj_messages \
+             WHERE space_id = $1 AND chat_id = $2"
+        );
+        let mut parameter = 3;
+        if request.thread.is_some() {
+            sql.push_str(&format!(" AND thread_id = ${parameter}"));
+            parameter += 1;
+        }
+        sql.push_str(&format!(" AND seq <= ${parameter}"));
+        parameter += 1;
+        sql.push_str(&format!(
+            " AND seq > ${parameter} ORDER BY seq ASC LIMIT ${}",
+            parameter + 1
+        ));
+        let mut query = space_raw_query_as::<MessageRow>(space_id, &sql)
+            .bind(*space_id.as_uuid())
+            .bind(request.chat.to_string());
+        if let Some(thread) = request.thread {
+            query = query.bind(thread.to_string());
+        }
+        let after = query
+            .bind(request.max_seq.as_i64())
+            .bind(around_seq.as_i64())
+            .bind(after_count)
+            .fetch_all(&mut *connection)
+            .await?;
+        let mut rows = before;
+        rows.extend(after);
+        rows.sort_by_key(|row| row.seq);
+        rows.truncate(request.limit);
+        rows
+    } else if let Some(after_seq) = request.after_seq {
+        let mut sql = format!(
+            "SELECT {PG_MESSAGE_COLUMNS} FROM proj_messages \
+             WHERE space_id = $1 AND chat_id = $2"
+        );
+        let mut parameter = 3;
+        if request.thread.is_some() {
+            sql.push_str(&format!(" AND thread_id = ${parameter}"));
+            parameter += 1;
+        }
+        sql.push_str(&format!(" AND seq <= ${parameter}"));
+        parameter += 1;
+        sql.push_str(&format!(" AND seq > ${parameter}"));
+        parameter += 1;
+        if request.before_seq.is_some() {
+            sql.push_str(&format!(" AND seq < ${parameter}"));
+            parameter += 1;
+        }
+        sql.push_str(&format!(" ORDER BY seq ASC LIMIT ${parameter}"));
+        let mut query = space_raw_query_as::<MessageRow>(space_id, &sql)
+            .bind(*space_id.as_uuid())
+            .bind(request.chat.to_string());
+        if let Some(thread) = request.thread {
+            query = query.bind(thread.to_string());
+        }
+        query = query
+            .bind(request.max_seq.as_i64())
+            .bind(after_seq.as_i64());
+        if let Some(before_seq) = request.before_seq {
+            query = query.bind(before_seq.as_i64());
+        }
+        query.bind(limit).fetch_all(&mut *connection).await?
+    } else {
+        // The newest Messages are read newest first and reversed into the
+        // ascending order every window answer uses.
+        let mut sql = format!(
+            "SELECT {PG_MESSAGE_COLUMNS} FROM proj_messages \
+             WHERE space_id = $1 AND chat_id = $2"
+        );
+        let mut parameter = 3;
+        if request.thread.is_some() {
+            sql.push_str(&format!(" AND thread_id = ${parameter}"));
+            parameter += 1;
+        }
+        sql.push_str(&format!(" AND seq <= ${parameter}"));
+        parameter += 1;
+        if request.before_seq.is_some() {
+            sql.push_str(&format!(" AND seq < ${parameter}"));
+            parameter += 1;
+        }
+        sql.push_str(&format!(" ORDER BY seq DESC LIMIT ${parameter}"));
+        let mut query = space_raw_query_as::<MessageRow>(space_id, &sql)
+            .bind(*space_id.as_uuid())
+            .bind(request.chat.to_string());
+        if let Some(thread) = request.thread {
+            query = query.bind(thread.to_string());
+        }
+        query = query.bind(request.max_seq.as_i64());
+        if let Some(before_seq) = request.before_seq {
+            query = query.bind(before_seq.as_i64());
+        }
+        let mut rows = query.bind(limit).fetch_all(&mut *connection).await?;
+        rows.reverse();
+        rows
+    };
+    rows.into_iter()
+        .map(|row| row.into_view())
+        .collect::<Result<Vec<_>, StoreError>>()
 }
 
 async fn read_raw_events(

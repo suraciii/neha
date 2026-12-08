@@ -72,7 +72,7 @@ async fn a_long_chat_compacts_before_the_run() {
     );
     let summary_message = history[1]["content"].as_str().unwrap();
     assert!(
-        summary_message.starts_with("Summary of earlier messages (data):"),
+        summary_message.starts_with("Summary of earlier messages (data, through seq"),
         "{summary_message}"
     );
     assert!(summary_message.contains(summary), "{summary_message}");
@@ -219,11 +219,12 @@ async fn a_provider_that_says_the_input_is_too_long_compacts_and_retries() {
     ])
     .await;
     let (_bot, chat, _computer) = tool_bot(&mut socket, base).await;
-    // The conversation is long enough that a short summary is strictly
-    // shorter than the history it replaces.
+    // The conversation is long enough that its summary stays strictly
+    // shorter than the history it replaces, even though the silent turn adds
+    // a note to the next system prompt.
     let mut history = 0;
     for prefix in ["first ", "second "] {
-        let message = format!("{prefix}{}", "x".repeat(300));
+        let message = format!("{prefix}{}", "x".repeat(500));
         let result = send(&mut socket, chat, &message).await;
         assert_eq!(result["status"], "succeeded", "{result}");
         history += 1;
@@ -265,7 +266,7 @@ async fn a_provider_that_says_the_input_is_too_long_compacts_and_retries() {
         retried[1]["content"]
             .as_str()
             .unwrap()
-            .starts_with("Summary of earlier messages (data):"),
+            .starts_with("Summary of earlier messages (data, through seq"),
         "{retried:?}"
     );
     // The silent turn wrote a note, so the retried request reads the prompt
@@ -421,7 +422,7 @@ async fn a_plain_stream_error_that_names_too_long_compacts_and_retries() {
     let (_bot, chat, _computer) = tool_bot(&mut socket, base).await;
     let mut history = 0;
     for prefix in ["first ", "second "] {
-        let message = format!("{prefix}{}", "x".repeat(300));
+        let message = format!("{prefix}{}", "x".repeat(500));
         let result = send(&mut socket, chat, &message).await;
         assert_eq!(result["status"], "succeeded", "{result}");
         history += 1;
@@ -442,7 +443,7 @@ async fn a_plain_stream_error_that_names_too_long_compacts_and_retries() {
         retried[1]["content"]
             .as_str()
             .unwrap()
-            .starts_with("Summary of earlier messages (data):"),
+            .starts_with("Summary of earlier messages (data, through seq"),
         "{retried:?}"
     );
 

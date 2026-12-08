@@ -38,12 +38,13 @@ use super::preload::{
 };
 use super::read::{
     ACTION_COLUMNS, ACTIVE_RUN_STATUSES, ActionImageRow, FILE_COLUMNS, FileSearch, FileSearchMatch,
-    HistoryRequest, HistorySnapshot, MESSAGE_COLUMNS, MessageSearch, NotificationRow, PAGE_COLUMNS,
-    RUN_COLUMNS, ReadRequest, ReadResponse, RunActionTool, RunIdentityRow, RunListQuery,
-    RunReadRequest, RunReadRow, RunSnapshot, RunSnapshotBatch, RunUsageRow,
-    StandingBaselineCandidateRow, StandingBaselineRequest, StandingHistoryRow, SubagentQuery,
-    SubagentReadRow, TASK_COLUMNS, TERMINAL_RUN_STATUSES, THREAD_COLUMNS, bot_usages, optional_id,
-    ordered_events, read_limit, search_like_pattern, sorted_unique_ids, sqlite_fts_query,
+    HistoryRequest, HistorySearchRequest, HistorySnapshot, HistoryWindowRequest, MESSAGE_COLUMNS,
+    MessageSearch, NotificationRow, PAGE_COLUMNS, RUN_COLUMNS, ReadRequest, ReadResponse,
+    RunActionTool, RunIdentityRow, RunListQuery, RunReadRequest, RunReadRow, RunSnapshot,
+    RunSnapshotBatch, RunUsageRow, StandingBaselineCandidateRow, StandingBaselineRequest,
+    StandingHistoryRow, SubagentQuery, SubagentReadRow, TASK_COLUMNS, TERMINAL_RUN_STATUSES,
+    THREAD_COLUMNS, ThreadActivity, ThreadActivityRequest, bot_usages, optional_id, ordered_events,
+    read_limit, search_like_pattern, sorted_unique_ids, sqlite_fts_query,
     standing_baseline_from_rows,
 };
 use super::{
@@ -3277,6 +3278,15 @@ async fn read_projection(
         ReadRequest::SearchFiles(search) => {
             ReadResponse::SearchFiles(search_sqlite_files(&mut transaction, search).await?)
         }
+        ReadRequest::SearchConversationHistory(request) => {
+            ReadResponse::Messages(search_sqlite_history(&mut transaction, request).await?)
+        }
+        ReadRequest::ReadConversationWindow(request) => {
+            ReadResponse::Messages(read_sqlite_history_window(&mut transaction, request).await?)
+        }
+        ReadRequest::GroupThreadActivity(request) => ReadResponse::ThreadActivity(
+            group_thread_activity_sqlite(&mut transaction, request).await?,
+        ),
         ReadRequest::HistorySnapshot(request) => ReadResponse::HistorySnapshot(
             read_history_snapshot(&mut transaction, request, &mut || Box::pin(async {})).await?,
         ),
@@ -3647,6 +3657,230 @@ async fn search_sqlite_files(
             })
         })
         .collect::<Result<Vec<_>, StoreError>>()
+}
+
+/// Searches one Conversation's projection rows for every folded word.
+///
+/// A Message matches when its own text holds every word, or when the File it
+/// carried does. The File branch joins the carrier's row, so one ORDER BY and
+/// one LIMIT cover both and a page never skips a carrier.
+async fn search_sqlite_history(
+    connection: &mut SqliteConnection,
+    request: HistorySearchRequest,
+) -> Result<Vec<MessageView>, StoreError> {
+    let limit = read_limit(Some(request.limit))?.expect("a history search limit");
+    // One trigram phrase prefilters the rows before the exact per-word
+    // `instr` checks; a word shorter than three characters cannot be a
+    // trigram and is left to `instr` alone.
+    let fts_term = request
+        .terms
+        .iter()
+        .filter(|term| term.chars().count() >= 3)
+        .max_by_key(|term| term.chars().count());
+    let mut sql = format!("SELECT {MESSAGE_COLUMNS} FROM proj_messages WHERE chat_id = ?");
+    if !request.terms.is_empty() {
+        sql.push_str(" AND ((");
+        if fts_term.is_some() {
+            sql.push_str(
+                "rowid IN (SELECT rowid FROM proj_messages_fts \
+                 WHERE proj_messages_fts MATCH ?) AND ",
+            );
+        }
+        for index in 0..request.terms.len() {
+            if index > 0 {
+                sql.push_str(" AND ");
+            }
+            sql.push_str("instr(text_folded, ?) > 0");
+        }
+        sql.push_str(
+            ") OR EXISTS (SELECT 1 FROM proj_files f \
+             WHERE f.chat_id = proj_messages.chat_id \
+             AND f.file_id = proj_messages.file_id",
+        );
+        for _ in &request.terms {
+            sql.push_str(" AND f.name_folded LIKE ? ESCAPE '\\'");
+        }
+        sql.push_str("))");
+    }
+    if request.thread.is_some() {
+        sql.push_str(" AND thread_id = ?");
+    }
+    if let Some(author) = request.author {
+        // The tag is one of two SQL constants, never a bound value.
+        sql.push_str(&format!(" AND instr(author, '{}') > 0", author.tag()));
+    }
+    if request.since.is_some() {
+        sql.push_str(" AND at >= ?");
+    }
+    if request.until.is_some() {
+        sql.push_str(" AND at <= ?");
+    }
+    sql.push_str(" AND seq <= ?");
+    if request.before_seq.is_some() {
+        sql.push_str(" AND seq < ?");
+    }
+    sql.push_str(" ORDER BY seq DESC LIMIT ?");
+    let mut query = sqlx::query_as::<sqlx::Sqlite, MessageRow>(sqlx::AssertSqlSafe(sql.as_str()));
+    query = query.bind(request.chat.to_string());
+    if let Some(term) = fts_term {
+        query = query.bind(sqlite_fts_query(term));
+    }
+    for term in &request.terms {
+        query = query.bind(term.as_str());
+    }
+    for term in &request.terms {
+        query = query.bind(search_like_pattern(term));
+    }
+    if let Some(thread) = request.thread {
+        query = query.bind(thread.to_string());
+    }
+    if let Some(since) = request.since {
+        query = query.bind(since.as_microseconds());
+    }
+    if let Some(until) = request.until {
+        query = query.bind(until.as_microseconds());
+    }
+    query = query.bind(request.max_seq.as_i64());
+    if let Some(before_seq) = request.before_seq {
+        query = query.bind(before_seq.as_i64());
+    }
+    query
+        .bind(limit)
+        .fetch_all(&mut *connection)
+        .await?
+        .into_iter()
+        .map(|row| row.into_view())
+        .collect::<Result<Vec<_>, StoreError>>()
+}
+
+/// Reads one Group Thread's activity at or before one cursor.
+async fn group_thread_activity_sqlite(
+    connection: &mut SqliteConnection,
+    request: ThreadActivityRequest,
+) -> Result<Vec<ThreadActivity>, StoreError> {
+    let bound = request.max_seq.as_i64();
+    let rows: Vec<(String, i64, i64, i64)> = sqlx::query_as(
+        "SELECT m.thread_id, m.seq, m.at, \
+                (SELECT COALESCE(SUM(CASE WHEN m3.message_id <> m3.thread_id THEN 1 ELSE 0 END), 0) \
+                   FROM proj_messages m3 \
+                  WHERE m3.chat_id = m.chat_id AND m3.thread_id = m.thread_id \
+                    AND m3.seq <= ?) AS reply_count \
+           FROM proj_messages m \
+          WHERE m.chat_id = ? AND m.seq <= ? AND m.thread_id IS NOT NULL \
+            AND m.seq = (SELECT MAX(m2.seq) FROM proj_messages m2 \
+                          WHERE m2.chat_id = m.chat_id AND m2.thread_id = m.thread_id \
+                            AND m2.seq <= ?)",
+    )
+    .bind(bound)
+    .bind(request.group.to_string())
+    .bind(bound)
+    .bind(bound)
+    .fetch_all(&mut *connection)
+    .await?;
+
+    rows.into_iter()
+        .map(|(thread, seq, at, reply_count)| {
+            ThreadActivity::from_row(thread, seq, at, reply_count)
+        })
+        .collect()
+}
+
+/// Reads one contiguous window of one Conversation's projection rows.
+async fn read_sqlite_history_window(
+    connection: &mut SqliteConnection,
+    request: HistoryWindowRequest,
+) -> Result<Vec<MessageView>, StoreError> {
+    if request.limit == 0 {
+        return Ok(Vec::new());
+    }
+    let limit = read_limit(Some(request.limit))?.expect("a history window limit");
+    let thread = if request.thread.is_some() {
+        " AND thread_id = ?"
+    } else {
+        ""
+    };
+    let rows = if let Some(around_seq) = request.around_seq {
+        // The centre Message anchors the window: half the rows read at or
+        // before it, the rest after it, so the answer stays centred even when
+        // one side runs out. A one-Message window still holds the centre.
+        let before_count = (request.limit / 2).max(1);
+        let after_count = request.limit - before_count;
+        let before_sql = format!(
+            "SELECT {MESSAGE_COLUMNS} FROM proj_messages WHERE chat_id = ?{thread} \
+             AND seq <= ? AND seq <= ? ORDER BY seq DESC LIMIT ?"
+        );
+        let mut before = bind_sqlite_history_window(&before_sql, &request)
+            .bind(around_seq.as_i64())
+            .bind(read_limit(Some(before_count))?.expect("a nonzero history window half"))
+            .fetch_all(&mut *connection)
+            .await?;
+        before.reverse();
+        let after_sql = format!(
+            "SELECT {MESSAGE_COLUMNS} FROM proj_messages WHERE chat_id = ?{thread} \
+             AND seq <= ? AND seq > ? ORDER BY seq ASC LIMIT ?"
+        );
+        let after = bind_sqlite_history_window(&after_sql, &request)
+            .bind(around_seq.as_i64())
+            .bind(read_limit(Some(after_count))?.expect("a history window half fits the limit"))
+            .fetch_all(&mut *connection)
+            .await?;
+        let mut rows = before;
+        rows.extend(after);
+        rows.sort_by_key(|row| row.seq);
+        rows.truncate(request.limit);
+        rows
+    } else if let Some(after_seq) = request.after_seq {
+        let mut sql = format!(
+            "SELECT {MESSAGE_COLUMNS} FROM proj_messages WHERE chat_id = ?{thread} \
+             AND seq <= ? AND seq > ?"
+        );
+        if request.before_seq.is_some() {
+            sql.push_str(" AND seq < ?");
+        }
+        sql.push_str(" ORDER BY seq ASC LIMIT ?");
+        let mut query = bind_sqlite_history_window(&sql, &request).bind(after_seq.as_i64());
+        if let Some(before_seq) = request.before_seq {
+            query = query.bind(before_seq.as_i64());
+        }
+        query.bind(limit).fetch_all(&mut *connection).await?
+    } else {
+        // The newest Messages are read newest first and reversed into the
+        // ascending order every window answer uses.
+        let sql = if request.before_seq.is_some() {
+            format!(
+                "SELECT {MESSAGE_COLUMNS} FROM proj_messages WHERE chat_id = ?{thread} \
+                 AND seq <= ? AND seq < ? ORDER BY seq DESC LIMIT ?"
+            )
+        } else {
+            format!(
+                "SELECT {MESSAGE_COLUMNS} FROM proj_messages WHERE chat_id = ?{thread} \
+                 AND seq <= ? ORDER BY seq DESC LIMIT ?"
+            )
+        };
+        let mut query = bind_sqlite_history_window(&sql, &request);
+        if let Some(before_seq) = request.before_seq {
+            query = query.bind(before_seq.as_i64());
+        }
+        let mut rows = query.bind(limit).fetch_all(&mut *connection).await?;
+        rows.reverse();
+        rows
+    };
+    rows.into_iter()
+        .map(|row| row.into_view())
+        .collect::<Result<Vec<_>, StoreError>>()
+}
+
+/// Binds the Conversation, Thread, and Run cutoff every window query shares.
+fn bind_sqlite_history_window<'a>(
+    sql: &'a str,
+    request: &HistoryWindowRequest,
+) -> sqlx::query::QueryAs<'a, sqlx::Sqlite, MessageRow, sqlx::sqlite::SqliteArguments> {
+    let mut query = sqlx::query_as::<sqlx::Sqlite, MessageRow>(sqlx::AssertSqlSafe(sql));
+    query = query.bind(request.chat.to_string());
+    if let Some(thread) = request.thread {
+        query = query.bind(thread.to_string());
+    }
+    query.bind(request.max_seq.as_i64())
 }
 
 /// Reads one event page without opening a writer or migrating the database.
@@ -4887,10 +5121,16 @@ mod standing_tests {
 #[cfg(test)]
 mod search_tests {
     use neha::id::Id;
+    use neha::seq::Seq;
+    use neha::time::Timestamp;
     use serde_json::json;
 
-    use super::{MessageSearch, ReadRequest, SqliteReader, read_projection};
+    use super::{
+        HistorySearchRequest, HistoryWindowRequest, MessageSearch, ReadRequest, SqliteReader,
+        read_projection,
+    };
     use crate::schema;
+    use crate::store::read::HistoryAuthor;
     use sqlx::sqlite::SqlitePoolOptions;
     use sqlx::{Acquire as _, Row as _};
 
@@ -5202,6 +5442,322 @@ mod search_tests {
         assert!(plan.contains("proj_messages_chat_file_seq"), "{plan}");
         assert!(!plan.contains("USE TEMP B-TREE"), "{plan}");
         drop(connection);
+        pool.close().await;
+    }
+
+    fn seq(value: i64) -> Seq {
+        Seq::from_i64(value).unwrap()
+    }
+
+    fn history_search(
+        chat: Id,
+        max_seq: i64,
+        terms: &[&str],
+        limit: usize,
+    ) -> HistorySearchRequest {
+        HistorySearchRequest {
+            chat,
+            terms: terms.iter().map(|term| (*term).to_owned()).collect(),
+            thread: None,
+            author: None,
+            since: None,
+            until: None,
+            before_seq: None,
+            max_seq: seq(max_seq),
+            limit,
+        }
+    }
+
+    fn history_window(chat: Id, max_seq: i64, limit: usize) -> HistoryWindowRequest {
+        HistoryWindowRequest {
+            chat,
+            thread: None,
+            around_seq: None,
+            after_seq: None,
+            before_seq: None,
+            max_seq: seq(max_seq),
+            limit,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn insert_history_row(
+        pool: &sqlx::SqlitePool,
+        chat: Id,
+        message: Id,
+        thread: Option<Id>,
+        author: &str,
+        text: &str,
+        at: i64,
+        sequence: i64,
+    ) {
+        let mut connection = pool.acquire().await.unwrap();
+        let mut transaction = connection.begin().await.unwrap();
+        let folded = crate::search::fold_search_text(text);
+        let rowid: i64 = sqlx::query(
+            "INSERT INTO proj_messages \
+             (message_id, chat_id, thread_id, author, text, text_folded, at, seq, runs_json, \
+              mentions_json, all_bots, compacted) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, '[]', '[]', 0, 0) RETURNING rowid",
+        )
+        .bind(message.to_string())
+        .bind(chat.to_string())
+        .bind(thread.map(|thread| thread.to_string()))
+        .bind(author)
+        .bind(text)
+        .bind(&folded)
+        .bind(at)
+        .bind(sequence)
+        .fetch_one(&mut *transaction)
+        .await
+        .unwrap()
+        .try_get(0)
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO proj_messages_fts(rowid, message_id, chat_id, text_folded) \
+             VALUES (?, ?, ?, ?)",
+        )
+        .bind(rowid)
+        .bind(message.to_string())
+        .bind(chat.to_string())
+        .bind(&folded)
+        .execute(&mut *transaction)
+        .await
+        .unwrap();
+        transaction.commit().await.unwrap();
+    }
+
+    struct SeededHistory {
+        chat: Id,
+        thread_one: Id,
+        thread_two: Id,
+    }
+
+    async fn seed_history(pool: &sqlx::SqlitePool) -> SeededHistory {
+        let chat = Id::new();
+        let other_chat = Id::new();
+        let (thread_one, thread_two) = (Id::new(), Id::new());
+        let author_user = json!({"kind": "user", "id": Id::new()}).to_string();
+        let author_bot = json!({"kind": "bot", "id": Id::new()}).to_string();
+        insert_history_row(
+            pool,
+            chat,
+            Id::new(),
+            Some(thread_one),
+            &author_user,
+            "Blue latte with oat milk",
+            10,
+            1,
+        )
+        .await;
+        insert_history_row(
+            pool,
+            chat,
+            Id::new(),
+            Some(thread_one),
+            &author_bot,
+            "Served 部署 脚本 with a blue latte",
+            20,
+            2,
+        )
+        .await;
+        insert_history_row(
+            pool,
+            chat,
+            Id::new(),
+            Some(thread_two),
+            &author_user,
+            "部署 the 脚本 before the latte",
+            30,
+            3,
+        )
+        .await;
+        insert_history_row(
+            pool,
+            chat,
+            Id::new(),
+            Some(Id::new()),
+            &author_user,
+            "mocha instead",
+            40,
+            4,
+        )
+        .await;
+        insert_history_row(
+            pool,
+            chat,
+            Id::new(),
+            Some(Id::new()),
+            &author_bot,
+            "blue skies ahead",
+            50,
+            5,
+        )
+        .await;
+        // Same words in another Conversation must never join this answer.
+        insert_history_row(
+            pool,
+            other_chat,
+            Id::new(),
+            None,
+            &author_user,
+            "Blue latte elsewhere",
+            60,
+            6,
+        )
+        .await;
+        SeededHistory {
+            chat,
+            thread_one,
+            thread_two,
+        }
+    }
+
+    async fn search_seqs(reader: &SqliteReader, request: HistorySearchRequest) -> Vec<i64> {
+        read_projection(
+            &reader.pool,
+            ReadRequest::SearchConversationHistory(request),
+        )
+        .await
+        .unwrap()
+        .messages()
+        .unwrap()
+        .into_iter()
+        .map(|message| message.seq.as_i64())
+        .collect()
+    }
+
+    async fn window_seqs(reader: &SqliteReader, request: HistoryWindowRequest) -> Vec<i64> {
+        read_projection(&reader.pool, ReadRequest::ReadConversationWindow(request))
+            .await
+            .unwrap()
+            .messages()
+            .unwrap()
+            .into_iter()
+            .map(|message| message.seq.as_i64())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn history_search_holds_every_word_author_time_and_cursor() {
+        let pool = pool().await;
+        let reader = SqliteReader { pool: pool.clone() };
+        let seeded = seed_history(&pool).await;
+        let chat = seeded.chat;
+
+        // The trigram prefilter and the per-word `instr` checks agree: both
+        // words, newest first, in this Conversation only.
+        let request = history_search(chat, i64::MAX, &["blue", "latte"], 10);
+        assert_eq!(search_seqs(&reader, request).await, [2, 1]);
+        // One word matches its three containers.
+        let request = history_search(chat, i64::MAX, &["latte"], 10);
+        assert_eq!(search_seqs(&reader, request).await, [3, 2, 1]);
+        // Every word is required: nothing holds both `blue` and `mocha`.
+        let request = history_search(chat, i64::MAX, &["blue", "mocha"], 10);
+        assert!(search_seqs(&reader, request).await.is_empty());
+        // Two-character words cannot be trigrams and still match exactly.
+        let request = history_search(chat, i64::MAX, &["部署", "脚本"], 10);
+        assert_eq!(search_seqs(&reader, request).await, [3, 2]);
+
+        // The author tag filters one writer kind.
+        let mut request = history_search(chat, i64::MAX, &["blue"], 10);
+        request.author = Some(HistoryAuthor::Bot);
+        assert_eq!(search_seqs(&reader, request).await, [5, 2]);
+        let mut request = history_search(chat, i64::MAX, &["blue"], 10);
+        request.author = Some(HistoryAuthor::User);
+        assert_eq!(search_seqs(&reader, request).await, [1]);
+
+        // One Thread filters the conversation.
+        let mut request = history_search(chat, i64::MAX, &["latte"], 10);
+        request.thread = Some(seeded.thread_one);
+        assert_eq!(search_seqs(&reader, request).await, [2, 1]);
+        let mut request = history_search(chat, i64::MAX, &["latte"], 10);
+        request.thread = Some(seeded.thread_two);
+        assert_eq!(search_seqs(&reader, request).await, [3]);
+
+        // Time bounds are inclusive microseconds.
+        let mut request = history_search(chat, i64::MAX, &["latte"], 10);
+        request.since = Some(Timestamp::from_microseconds(20).unwrap());
+        request.until = Some(Timestamp::from_microseconds(30).unwrap());
+        assert_eq!(search_seqs(&reader, request).await, [3, 2]);
+        let mut request = history_search(chat, i64::MAX, &["latte"], 10);
+        request.until = Some(Timestamp::from_microseconds(10).unwrap());
+        assert_eq!(search_seqs(&reader, request).await, [1]);
+        let mut request = history_search(chat, i64::MAX, &["latte"], 10);
+        request.since = Some(Timestamp::from_microseconds(30).unwrap());
+        assert_eq!(search_seqs(&reader, request).await, [3]);
+
+        // `before_seq` is strictly older; the Run cutoff is inclusive.
+        let mut request = history_search(chat, i64::MAX, &["latte"], 10);
+        request.before_seq = Some(seq(2));
+        assert_eq!(search_seqs(&reader, request).await, [1]);
+        let mut request = history_search(chat, i64::MAX, &["latte"], 10);
+        request.before_seq = Some(seq(3));
+        assert_eq!(search_seqs(&reader, request).await, [2, 1]);
+        let request = history_search(chat, 2, &["latte"], 10);
+        assert_eq!(search_seqs(&reader, request).await, [2, 1]);
+        let request = history_search(chat, 1, &["latte"], 10);
+        assert_eq!(search_seqs(&reader, request).await, [1]);
+
+        // The limit keeps the newest matches.
+        let request = history_search(chat, i64::MAX, &["latte"], 1);
+        assert_eq!(search_seqs(&reader, request).await, [3]);
+        let request = history_search(chat, i64::MAX, &["latte"], 2);
+        assert_eq!(search_seqs(&reader, request).await, [3, 2]);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn history_window_orders_around_after_and_before_windows() {
+        let pool = pool().await;
+        let reader = SqliteReader { pool: pool.clone() };
+        let seeded = seed_history(&pool).await;
+        let chat = seeded.chat;
+
+        // Around: half at or before the centre, the rest after, ascending.
+        let mut request = history_window(chat, i64::MAX, 4);
+        request.around_seq = Some(seq(2));
+        assert_eq!(window_seqs(&reader, request).await, [1, 2, 3, 4]);
+        let mut request = history_window(chat, i64::MAX, 3);
+        request.around_seq = Some(seq(2));
+        assert_eq!(window_seqs(&reader, request).await, [2, 3, 4]);
+        // A one-Message window still holds the centre.
+        let mut request = history_window(chat, i64::MAX, 1);
+        request.around_seq = Some(seq(2));
+        assert_eq!(window_seqs(&reader, request).await, [2]);
+        let mut request = history_window(chat, i64::MAX, 4);
+        request.around_seq = Some(seq(2));
+        request.thread = Some(seeded.thread_one);
+        assert_eq!(window_seqs(&reader, request).await, [1, 2]);
+
+        // After, ascending, optionally bounded above.
+        let mut request = history_window(chat, i64::MAX, 2);
+        request.after_seq = Some(seq(1));
+        assert_eq!(window_seqs(&reader, request).await, [2, 3]);
+        let mut request = history_window(chat, i64::MAX, 10);
+        request.after_seq = Some(seq(1));
+        request.before_seq = Some(seq(4));
+        assert_eq!(window_seqs(&reader, request).await, [2, 3]);
+
+        // Before: the newest rows ending at the cursor, ascending.
+        let mut request = history_window(chat, i64::MAX, 2);
+        request.before_seq = Some(seq(3));
+        assert_eq!(window_seqs(&reader, request).await, [1, 2]);
+        // Neither cursor: the newest Messages, ascending.
+        let request = history_window(chat, i64::MAX, 2);
+        assert_eq!(window_seqs(&reader, request).await, [4, 5]);
+
+        // The Run cutoff bounds every window shape.
+        let mut request = history_window(chat, 3, 10);
+        request.after_seq = Some(seq(1));
+        assert_eq!(window_seqs(&reader, request).await, [2, 3]);
+        let mut request = history_window(chat, 3, 4);
+        request.around_seq = Some(seq(2));
+        assert_eq!(window_seqs(&reader, request).await, [1, 2, 3]);
+        // A cutoff before the centre reads the last Messages before it.
+        let mut request = history_window(chat, 1, 4);
+        request.around_seq = Some(seq(2));
+        assert_eq!(window_seqs(&reader, request).await, [1]);
         pool.close().await;
     }
 }

@@ -15,6 +15,7 @@ pub mod id;
 pub mod memory;
 pub mod record;
 pub mod role;
+pub mod search;
 pub mod seq;
 pub mod surface;
 pub mod time;

@@ -15,6 +15,8 @@
 use neha::id::Id;
 use neha::memory::{MemoryKind, MemoryScope};
 use neha::record::{MAX_PLAN_ENTRIES, PlanEntry, PlanState, QuestionInput};
+use neha::seq::Seq;
+use neha::time::Timestamp;
 use neha::vault::VaultKind;
 use neha_computer::Action;
 use neha_computer::local::{DEFAULT_TIMEOUT, MAX_COMMAND_BYTES, MAX_WRITE_BYTES};
@@ -92,6 +94,10 @@ pub const REMEMBER: &str = "remember";
 pub const FORGET: &str = "forget";
 /// The memory tool that reads the entries that apply.
 pub const LIST_MEMORIES: &str = "list_memories";
+/// The memory tool that searches earlier Messages.
+pub const SEARCH_HISTORY: &str = "search_history";
+/// The memory tool that reads earlier Messages and pruned tool results.
+pub const READ_HISTORY: &str = "read_history";
 /// The plan tool that replaces the run's plan.
 pub const PLAN: &str = "plan";
 /// The Vault tool that asks the acting User for a credential.
@@ -178,7 +184,7 @@ pub const SCREEN_NAMES: [&str; 14] = [
 /// The screen tools are built in and the loop parses them, but they are
 /// offered only to a run that may work a screen; [`specs`] names the tools
 /// every Bot has.
-pub const NAMES: [&str; 58] = [
+pub const NAMES: [&str; 60] = [
     SHELL,
     READ_FILE,
     WRITE_FILE,
@@ -193,6 +199,8 @@ pub const NAMES: [&str; 58] = [
     REMEMBER,
     FORGET,
     LIST_MEMORIES,
+    SEARCH_HISTORY,
+    READ_HISTORY,
     PLAN,
     ASK_USER,
     REQUEST_CREDENTIAL,
@@ -245,7 +253,13 @@ pub fn is_task(name: &str) -> bool {
 }
 
 /// The memory tools, which run as record operations.
-pub const MEMORY_NAMES: [&str; 3] = [REMEMBER, FORGET, LIST_MEMORIES];
+pub const MEMORY_NAMES: [&str; 5] = [
+    REMEMBER,
+    FORGET,
+    LIST_MEMORIES,
+    SEARCH_HISTORY,
+    READ_HISTORY,
+];
 
 /// The Vault tools, which the Space answers from its Vault.
 pub const VAULT_NAMES: [&str; 3] = [REQUEST_CREDENTIAL, LIST_VAULT, FORGET_CREDENTIAL];
@@ -554,6 +568,104 @@ pub fn specs() -> Vec<ToolSpec> {
             parameters: json!({
                 "type": "object",
                 "properties": {},
+                "additionalProperties": false
+            }),
+        },
+        ToolSpec {
+            name: SEARCH_HISTORY.to_owned(),
+            description: "Find earlier Messages in this conversation, including ones a summary \
+                          replaced. Every word in `query` must appear. Omit it to list a Group's \
+                          recent Threads or a Chat's latest Messages. Follow a result with \
+                          `read_history` for the exact text. This changes nothing and needs no \
+                          approval."
+                .to_owned(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "maxLength": 256,
+                        "description": "Words to find; every word must appear. Omit to list recent history."
+                    },
+                    "thread": {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "In a Group, search only this Thread."
+                    },
+                    "author": {
+                        "type": "string",
+                        "enum": ["user", "bot"],
+                        "description": "Only Messages written by a User or by a Bot."
+                    },
+                    "since": {
+                        "type": "string",
+                        "description": "Start of the range: RFC 3339 or YYYY-MM-DD."
+                    },
+                    "until": {
+                        "type": "string",
+                        "description": "End of the range: RFC 3339 or YYYY-MM-DD."
+                    },
+                    "before_seq": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Return matches older than this Message cursor."
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 20,
+                        "description": "How many matches; default 10."
+                    }
+                },
+                "additionalProperties": false
+            }),
+        },
+        ToolSpec {
+            name: READ_HISTORY.to_owned(),
+            description: "Read earlier Messages, including ones a summary replaced, or one tool \
+                          call's original result from this Run. Read a window with `around_seq`, \
+                          `after_seq`, or `before_seq`, or none for the latest Messages. Read a \
+                          pruned result with `call_id`. This changes nothing and needs no \
+                          approval."
+                .to_owned(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "around_seq": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Read the Messages around this cursor."
+                    },
+                    "after_seq": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Read Messages after this cursor, oldest first."
+                    },
+                    "before_seq": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Read Messages before this cursor, newest of them first."
+                    },
+                    "thread": {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "In a Group, read only this Thread."
+                    },
+                    "call_id": {
+                        "type": "string",
+                        "description": "The tool call whose original result to read."
+                    },
+                    "offset": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "Bytes to skip in a recorded result; default 0."
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "How many Messages, or how many bytes of a recorded result."
+                    }
+                },
                 "additionalProperties": false
             }),
         },
@@ -1213,6 +1325,88 @@ pub enum MemoryCall {
     },
     /// Read the entries that apply in the conversation.
     List,
+    /// Search earlier Messages, or list a Group's recent Threads.
+    SearchHistory(SearchHistoryCall),
+    /// Read earlier Messages, or one recorded tool result.
+    ReadHistory(ReadHistoryCall),
+}
+
+/// The most words one `search_history` call matches.
+pub const MAX_HISTORY_TERMS: usize = 8;
+
+/// The longest `search_history` query, in UTF-8 bytes.
+pub const MAX_HISTORY_QUERY_BYTES: usize = 256;
+
+/// The most Messages one `read_history` window returns.
+pub const MAX_HISTORY_MESSAGES: usize = 40;
+
+/// The Messages one `read_history` window returns when it names no limit.
+pub const DEFAULT_HISTORY_MESSAGES: usize = 20;
+
+/// The longest recorded tool result one `read_history` call reads.
+pub const MAX_HISTORY_RESULT_BYTES: usize = 24 * 1024;
+
+/// The bytes one `read_history` call reads when it names no limit.
+pub const DEFAULT_HISTORY_RESULT_BYTES: usize = 16 * 1024;
+
+/// The longest tool-call identifier `read_history` accepts.
+pub const MAX_HISTORY_CALL_ID_BYTES: usize = 256;
+
+/// The writer a history search may name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HistoryAuthor {
+    /// A User.
+    User,
+    /// A Bot.
+    Bot,
+}
+
+/// What one `search_history` call asks for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchHistoryCall {
+    /// The words every match must hold, in the order the Model wrote them; an
+    /// empty list lists a Group's Threads or a Chat's recent Messages.
+    pub terms: Vec<String>,
+    /// One Group Thread to search, when the call names it.
+    pub thread: Option<Id>,
+    /// One writer kind to match, when the call names it.
+    pub author: Option<HistoryAuthor>,
+    /// The earliest time a match may carry.
+    pub since: Option<Timestamp>,
+    /// The latest time a match may carry.
+    pub until: Option<Timestamp>,
+    /// The cursor every match stays older than.
+    pub before_seq: Option<Seq>,
+    /// How many matches to return.
+    pub limit: usize,
+}
+
+/// What one `read_history` call asks for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReadHistoryCall {
+    /// A window of the conversation's original Messages.
+    Window {
+        /// The cursor to center the window on.
+        around_seq: Option<Seq>,
+        /// The cursor every Message stays newer than.
+        after_seq: Option<Seq>,
+        /// The cursor every Message stays older than.
+        before_seq: Option<Seq>,
+        /// One Group Thread to read, when the call names it.
+        thread: Option<Id>,
+        /// How many Messages to return.
+        limit: usize,
+    },
+    /// The original result of one tool call this Run made.
+    Result {
+        /// The tool-call identifier.
+        call: String,
+        /// The bytes to skip.
+        offset: usize,
+        /// The bytes to return.
+        limit: usize,
+    },
 }
 
 /// What one plan tool call asks for.
@@ -1669,6 +1863,8 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
         REMEMBER => Ok(Call::Memory(remember(arguments)?)),
         FORGET => Ok(Call::Memory(forget(arguments)?)),
         LIST_MEMORIES => Ok(Call::Memory(list(arguments)?)),
+        SEARCH_HISTORY => Ok(Call::Memory(search_history(arguments)?)),
+        READ_HISTORY => Ok(Call::Memory(read_history(arguments)?)),
         PLAN => Ok(Call::Plan(plan(arguments)?)),
         REQUEST_CREDENTIAL | LIST_VAULT | FORGET_CREDENTIAL => {
             vault(name, arguments).map(Call::Vault)
@@ -1930,6 +2126,176 @@ fn list(arguments: &str) -> Result<MemoryCall, String> {
     Ok(MemoryCall::List)
 }
 
+/// Turns one raw `search_history` call into what it asks for.
+fn search_history(arguments: &str) -> Result<MemoryCall, String> {
+    let arguments: SearchHistoryArguments =
+        serde_json::from_str(arguments).map_err(|error| error.to_string())?;
+    // The byte limit and NUL check judge the query as the Model wrote it:
+    // trimming must not let an oversized query through.
+    let terms = match &arguments.query {
+        Some(query) => {
+            if query.contains('\0') {
+                return Err("a history search cannot contain NUL".to_owned());
+            }
+            if query.len() > MAX_HISTORY_QUERY_BYTES {
+                return Err(format!(
+                    "a history search looks for at most {MAX_HISTORY_QUERY_BYTES} bytes"
+                ));
+            }
+            let query = query.trim();
+            if query.is_empty() {
+                Vec::new()
+            } else {
+                history_terms(query)?
+            }
+        }
+        None => Vec::new(),
+    };
+    let since = arguments
+        .since
+        .as_deref()
+        .map(|since| parse_history_bound(since, false, "since"))
+        .transpose()?;
+    let until = arguments
+        .until
+        .as_deref()
+        .map(|until| parse_history_bound(until, true, "until"))
+        .transpose()?;
+    if let (Some(since), Some(until)) = (since, until)
+        && until < since
+    {
+        return Err("the time range ends before it starts".to_owned());
+    }
+    let before_seq = arguments
+        .before_seq
+        .map(|seq| history_cursor(seq, "before_seq"))
+        .transpose()?;
+    let limit = arguments.limit.unwrap_or(10);
+    if !(1..=20).contains(&limit) {
+        return Err("search_history returns 1 to 20 matches".to_owned());
+    }
+
+    Ok(MemoryCall::SearchHistory(SearchHistoryCall {
+        terms,
+        thread: arguments.thread,
+        author: arguments.author,
+        since,
+        until,
+        before_seq,
+        limit,
+    }))
+}
+
+/// Splits one `search_history` query into the words every match must hold.
+fn history_terms(query: &str) -> Result<Vec<String>, String> {
+    // The count uses the fold the search uses, so two forms of one word spend
+    // one slot rather than passing the limit on a case variant.
+    let mut folded: Vec<String> = Vec::new();
+    let mut terms: Vec<String> = Vec::new();
+    for word in query.split_whitespace() {
+        let key = neha::search::fold_search_text(word);
+        if folded.contains(&key) {
+            continue;
+        }
+        folded.push(key);
+        terms.push(word.to_owned());
+    }
+    if folded.len() > MAX_HISTORY_TERMS {
+        return Err(format!(
+            "a history search matches at most {MAX_HISTORY_TERMS} words"
+        ));
+    }
+
+    Ok(terms)
+}
+
+/// Parses one history time bound, naming the field in the refusal.
+fn parse_history_bound(text: &str, end: bool, field: &str) -> Result<Timestamp, String> {
+    Timestamp::parse_history_bound(text, end)
+        .ok_or_else(|| format!("{field} must be an RFC 3339 time or a YYYY-MM-DD date"))
+}
+
+/// Parses one positive Message cursor, naming the field in the refusal.
+fn history_cursor(value: i64, field: &str) -> Result<Seq, String> {
+    if value < 1 {
+        return Err(format!("{field} must be at least 1"));
+    }
+
+    Seq::from_i64(value).ok_or_else(|| format!("{field} is outside the record's range"))
+}
+
+/// Turns one raw `read_history` call into what it asks for.
+fn read_history(arguments: &str) -> Result<MemoryCall, String> {
+    let arguments: ReadHistoryArguments =
+        serde_json::from_str(arguments).map_err(|error| error.to_string())?;
+    let window = arguments.around_seq.is_some()
+        || arguments.after_seq.is_some()
+        || arguments.before_seq.is_some()
+        || arguments.thread.is_some();
+    let Some(call) = arguments.call_id else {
+        if arguments.offset.is_some() {
+            return Err("offset applies only to a recorded tool result".to_owned());
+        }
+        if arguments.around_seq.is_some()
+            && (arguments.after_seq.is_some() || arguments.before_seq.is_some())
+        {
+            return Err("around_seq cannot be combined with after_seq or before_seq".to_owned());
+        }
+        let around_seq = arguments
+            .around_seq
+            .map(|seq| history_cursor(seq, "around_seq"))
+            .transpose()?;
+        let after_seq = arguments
+            .after_seq
+            .map(|seq| history_cursor(seq, "after_seq"))
+            .transpose()?;
+        let before_seq = arguments
+            .before_seq
+            .map(|seq| history_cursor(seq, "before_seq"))
+            .transpose()?;
+        let limit = arguments.limit.unwrap_or(DEFAULT_HISTORY_MESSAGES);
+        if !(1..=MAX_HISTORY_MESSAGES).contains(&limit) {
+            return Err(format!(
+                "read_history reads 1 to {MAX_HISTORY_MESSAGES} Messages"
+            ));
+        }
+
+        return Ok(MemoryCall::ReadHistory(ReadHistoryCall::Window {
+            around_seq,
+            after_seq,
+            before_seq,
+            thread: arguments.thread,
+            limit,
+        }));
+    };
+    let call = call.trim().to_owned();
+    if call.is_empty() {
+        return Err("read_history needs a non-empty call_id".to_owned());
+    }
+    if call.len() > MAX_HISTORY_CALL_ID_BYTES {
+        return Err(format!(
+            "a call_id is at most {MAX_HISTORY_CALL_ID_BYTES} bytes"
+        ));
+    }
+    if window {
+        return Err(
+            "read_history reads either a recorded tool result or Messages, not both".to_owned(),
+        );
+    }
+    let limit = arguments.limit.unwrap_or(DEFAULT_HISTORY_RESULT_BYTES);
+    if !(1..=MAX_HISTORY_RESULT_BYTES).contains(&limit) {
+        return Err(format!(
+            "read_history reads 1 to {MAX_HISTORY_RESULT_BYTES} bytes of a result"
+        ));
+    }
+
+    Ok(MemoryCall::ReadHistory(ReadHistoryCall::Result {
+        call,
+        offset: arguments.offset.unwrap_or(0),
+        limit,
+    }))
+}
+
 /// Turns one raw `plan` call into the whole list it writes.
 fn plan(arguments: &str) -> Result<PlanCall, String> {
     let arguments: PlanArguments =
@@ -2005,6 +2371,44 @@ struct ForgetArguments {
     ids: Vec<Id>,
     #[serde(default)]
     text: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SearchHistoryArguments {
+    #[serde(default)]
+    query: Option<String>,
+    #[serde(default)]
+    thread: Option<Id>,
+    #[serde(default)]
+    author: Option<HistoryAuthor>,
+    #[serde(default)]
+    since: Option<String>,
+    #[serde(default)]
+    until: Option<String>,
+    #[serde(default)]
+    before_seq: Option<i64>,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReadHistoryArguments {
+    #[serde(default)]
+    around_seq: Option<i64>,
+    #[serde(default)]
+    after_seq: Option<i64>,
+    #[serde(default)]
+    before_seq: Option<i64>,
+    #[serde(default)]
+    thread: Option<Id>,
+    #[serde(default)]
+    call_id: Option<String>,
+    #[serde(default)]
+    offset: Option<usize>,
+    #[serde(default)]
+    limit: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -2088,14 +2492,16 @@ mod tests {
     use neha::id::Id;
     use neha::memory::{MemoryKind, MemoryScope};
     use neha::record::MAX_PLAN_TITLE_BYTES;
+    use neha::seq::Seq;
     use neha::vault::VaultKind;
     use neha_computer::Action;
     use neha_computer::screen_driver::{Pointer, ScreenCommand};
 
     use super::{
-        ASK_USER, Call, FORGET_CREDENTIAL, KEY, LEFT_MOUSE_DOWN, LEFT_MOUSE_UP, LIST_VAULT,
-        MAX_PLAN_ENTRIES, MAX_WAIT_MS, MemoryCall, NAMES, PlanCall, PlanEntry, PlanState,
-        REQUEST_CREDENTIAL, REQUEST_TAKEOVER, RUN_SKILL_SCRIPT, SCREEN_NAMES, SKILL, SpaceCall,
+        ASK_USER, Call, FORGET_CREDENTIAL, HistoryAuthor, KEY, LEFT_MOUSE_DOWN, LEFT_MOUSE_UP,
+        LIST_VAULT, MAX_PLAN_ENTRIES, MAX_WAIT_MS, MEMORY_NAMES, MemoryCall, NAMES, PlanCall,
+        PlanEntry, PlanState, READ_HISTORY, REQUEST_CREDENTIAL, REQUEST_TAKEOVER, RUN_SKILL_SCRIPT,
+        ReadHistoryCall, SCREEN_NAMES, SEARCH_HISTORY, SKILL, SearchHistoryCall, SpaceCall,
         TASK_CREATE, TASK_FAIL, TASK_LIST, TASK_RELEASE, THREAD_REPLY, TYPE, VAULT_NAMES,
         VaultCall, action, is_builtin, is_computer, is_memory, is_plan, is_question, is_screen,
         is_space_management, is_standing_work, is_takeover, is_vault, list_output, parse,
@@ -2279,7 +2685,7 @@ mod tests {
 
     #[test]
     fn every_tool_has_a_strict_schema() {
-        assert_eq!(specs().len(), 25);
+        assert_eq!(specs().len(), 27);
         assert_eq!(screen_specs().len(), 14);
         for spec in specs()
             .iter()
@@ -2663,6 +3069,373 @@ mod tests {
             Call::Memory(MemoryCall::List)
         );
         assert!(parse("list_memories", r#"{"all":true}"#).is_err());
+    }
+
+    /// Parses a history search that must be accepted, and keeps its call.
+    fn search_history_call(arguments: serde_json::Value) -> SearchHistoryCall {
+        let Call::Memory(MemoryCall::SearchHistory(call)) =
+            parse(SEARCH_HISTORY, &arguments.to_string()).expect("a search history call")
+        else {
+            panic!("a search history call is a memory search");
+        };
+
+        call
+    }
+
+    /// Parses a history read that must be accepted, and keeps its call.
+    fn read_history_call(arguments: serde_json::Value) -> ReadHistoryCall {
+        let Call::Memory(MemoryCall::ReadHistory(call)) =
+            parse(READ_HISTORY, &arguments.to_string()).expect("a read history call")
+        else {
+            panic!("a read history call is a memory read");
+        };
+
+        call
+    }
+
+    #[test]
+    fn the_history_tools_are_declared_and_strict() {
+        let declared = specs();
+        for name in [SEARCH_HISTORY, READ_HISTORY] {
+            let spec = declared
+                .iter()
+                .find(|spec| spec.name == name)
+                .unwrap_or_else(|| panic!("{name} has a schema"));
+            assert_eq!(
+                spec.parameters["additionalProperties"], false,
+                "{name} refuses a field it does not declare"
+            );
+            assert!(NAMES.contains(&name), "{name} is a built-in tool");
+            assert!(MEMORY_NAMES.contains(&name), "{name} runs as a memory call");
+        }
+    }
+
+    #[test]
+    fn a_search_history_call_splits_and_bounds_its_query() {
+        // Every word must match, in the order the Model wrote them, and a
+        // word that folds to one already named spends the same slot.
+        assert_eq!(
+            parse(SEARCH_HISTORY, r#"{"query":"  deploy   notes\tDeploy "}"#).unwrap(),
+            Call::Memory(MemoryCall::SearchHistory(SearchHistoryCall {
+                terms: vec!["deploy".to_owned(), "notes".to_owned()],
+                thread: None,
+                author: None,
+                since: None,
+                until: None,
+                before_seq: None,
+                limit: 10,
+            }))
+        );
+
+        // An exact repeat is one term, kept where it first appeared.
+        assert_eq!(
+            search_history_call(serde_json::json!({"query": "deploy notes deploy"})).terms,
+            vec!["deploy", "notes"]
+        );
+
+        // A whitespace-only query names no word, so it lists recent history.
+        assert!(
+            search_history_call(serde_json::json!({"query": "   "}))
+                .terms
+                .is_empty()
+        );
+
+        // Eight distinct words are the limit; a ninth is refused.
+        let eight = (1..=8)
+            .map(|index| format!("word{index}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let call = search_history_call(serde_json::json!({"query": eight}));
+        assert_eq!(call.terms.len(), 8);
+
+        // A case variant of a named word does not pass the limit.
+        let eight_with_variant = format!("{eight} WORD1");
+        assert_eq!(
+            search_history_call(serde_json::json!({"query": eight_with_variant}))
+                .terms
+                .len(),
+            8
+        );
+
+        let nine = (1..=9)
+            .map(|index| format!("word{index}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            parse(
+                SEARCH_HISTORY,
+                &serde_json::json!({"query": nine}).to_string()
+            )
+            .is_err(),
+            "a search looks for at most eight words"
+        );
+
+        // The byte bound counts the whole query, not its words.
+        let at_the_bound = "x".repeat(256);
+        let call = search_history_call(serde_json::json!({"query": at_the_bound}));
+        assert_eq!(call.terms[0].len(), 256);
+        assert!(
+            parse(
+                SEARCH_HISTORY,
+                &serde_json::json!({"query": "x".repeat(257)}).to_string()
+            )
+            .is_err(),
+            "a search looks for at most 256 bytes"
+        );
+        assert!(
+            parse(SEARCH_HISTORY, r#"{"query":"before\u0000after"}"#).is_err(),
+            "a history search cannot contain NUL"
+        );
+    }
+
+    #[test]
+    fn a_search_history_call_filters_its_results() {
+        for (text, expected) in [("user", HistoryAuthor::User), ("bot", HistoryAuthor::Bot)] {
+            assert_eq!(
+                search_history_call(serde_json::json!({"author": text})).author,
+                Some(expected)
+            );
+        }
+        assert!(parse(SEARCH_HISTORY, r#"{"author":"owner"}"#).is_err());
+
+        // A date names the whole UTC day: since takes its first microsecond,
+        // until its last.
+        let call =
+            search_history_call(serde_json::json!({"since": "2025-12-01", "until": "2025-12-02"}));
+        assert_eq!(
+            call.since.map(|since| since.to_string()).as_deref(),
+            Some("2025-12-01T00:00:00Z"),
+            "a date starts at the day's first microsecond"
+        );
+        assert_eq!(
+            call.until.map(|until| until.to_string()).as_deref(),
+            Some("2025-12-02T23:59:59.999999Z"),
+            "a date ends at the day's last microsecond"
+        );
+
+        // An RFC 3339 instant is exact, and its offset is normalized to UTC.
+        let call = search_history_call(serde_json::json!({
+            "since": "2025-12-01T08:30:00+08:00",
+            "until": "2025-12-02T12:00:00Z",
+        }));
+        assert_eq!(
+            call.since.map(|since| since.to_string()).as_deref(),
+            Some("2025-12-01T00:30:00Z")
+        );
+        assert_eq!(
+            call.until.map(|until| until.to_string()).as_deref(),
+            Some("2025-12-02T12:00:00Z")
+        );
+
+        // A range that ends before it starts, and text that is neither an
+        // instant nor a date, are refused.
+        for arguments in [
+            r#"{"since":"2025-12-02","until":"2025-12-01"}"#,
+            r#"{"since":"yesterday"}"#,
+            r#"{"until":"2025-13-01"}"#,
+        ] {
+            assert!(parse(SEARCH_HISTORY, arguments).is_err(), "{arguments}");
+        }
+
+        // A cursor below one is not in the record.
+        assert_eq!(
+            search_history_call(serde_json::json!({"before_seq": 42}))
+                .before_seq
+                .map(Seq::as_i64),
+            Some(42)
+        );
+        for arguments in [
+            r#"{"before_seq":0}"#,
+            r#"{"before_seq":-1}"#,
+            r#"{"query":"deploy","surprise":1}"#,
+        ] {
+            assert!(parse(SEARCH_HISTORY, arguments).is_err(), "{arguments}");
+        }
+
+        // A search returns 1 to 20 matches; ten when the call names no limit.
+        for limit in [1, 20] {
+            assert_eq!(
+                search_history_call(serde_json::json!({"limit": limit})).limit,
+                limit
+            );
+        }
+        for arguments in [r#"{"limit":0}"#, r#"{"limit":21}"#] {
+            assert!(parse(SEARCH_HISTORY, arguments).is_err(), "{arguments}");
+        }
+    }
+
+    #[test]
+    fn a_read_history_call_reads_a_window() {
+        assert_eq!(
+            parse(READ_HISTORY, "{}").unwrap(),
+            Call::Memory(MemoryCall::ReadHistory(ReadHistoryCall::Window {
+                around_seq: None,
+                after_seq: None,
+                before_seq: None,
+                thread: None,
+                limit: 20,
+            }))
+        );
+
+        let thread = Id::new();
+        assert_eq!(
+            parse(
+                READ_HISTORY,
+                &serde_json::json!({
+                    "around_seq": 42,
+                    "thread": thread.to_string(),
+                    "limit": 7,
+                })
+                .to_string()
+            )
+            .unwrap(),
+            Call::Memory(MemoryCall::ReadHistory(ReadHistoryCall::Window {
+                around_seq: Some(Seq::from_i64(42).unwrap()),
+                after_seq: None,
+                before_seq: None,
+                thread: Some(thread),
+                limit: 7,
+            }))
+        );
+
+        // after_seq and before_seq together read a range; around_seq centers a
+        // window and cannot be combined with either.
+        assert_eq!(
+            read_history_call(serde_json::json!({"after_seq": 5, "before_seq": 9})),
+            ReadHistoryCall::Window {
+                around_seq: None,
+                after_seq: Some(Seq::from_i64(5).unwrap()),
+                before_seq: Some(Seq::from_i64(9).unwrap()),
+                thread: None,
+                limit: 20,
+            }
+        );
+        for arguments in [
+            r#"{"around_seq":1,"after_seq":2}"#,
+            r#"{"around_seq":1,"before_seq":2}"#,
+            r#"{"around_seq":0}"#,
+            r#"{"around_seq":-1}"#,
+            r#"{"after_seq":0}"#,
+            r#"{"after_seq":-1}"#,
+            r#"{"before_seq":0}"#,
+            r#"{"before_seq":-1}"#,
+            r#"{"thread":"not-an-id"}"#,
+            r#"{"around_seq":1,"surprise":1}"#,
+        ] {
+            assert!(parse(READ_HISTORY, arguments).is_err(), "{arguments}");
+        }
+
+        // A window returns 1 to 40 Messages; twenty when the call names no
+        // limit.
+        for limit in [1, 40] {
+            assert_eq!(
+                read_history_call(serde_json::json!({"limit": limit})),
+                ReadHistoryCall::Window {
+                    around_seq: None,
+                    after_seq: None,
+                    before_seq: None,
+                    thread: None,
+                    limit,
+                }
+            );
+        }
+        for arguments in [r#"{"limit":0}"#, r#"{"limit":41}"#] {
+            assert!(parse(READ_HISTORY, arguments).is_err(), "{arguments}");
+        }
+    }
+
+    #[test]
+    fn a_read_history_call_reads_a_recorded_result() {
+        assert_eq!(
+            parse(READ_HISTORY, r#"{"call_id":"call-a"}"#).unwrap(),
+            Call::Memory(MemoryCall::ReadHistory(ReadHistoryCall::Result {
+                call: "call-a".to_owned(),
+                offset: 0,
+                limit: 16_384,
+            }))
+        );
+
+        // The call id is trimmed, and offset skips bytes of the result.
+        assert_eq!(
+            read_history_call(serde_json::json!({
+                "call_id": "  call-a  ",
+                "offset": 120,
+                "limit": 24_576,
+            })),
+            ReadHistoryCall::Result {
+                call: "call-a".to_owned(),
+                offset: 120,
+                limit: 24_576,
+            }
+        );
+
+        // A recorded result is read in pieces of 1 to 24576 bytes.
+        for limit in [1, 24_576] {
+            let call = read_history_call(serde_json::json!({"call_id": "call-a", "limit": limit}));
+            assert_eq!(
+                call,
+                ReadHistoryCall::Result {
+                    call: "call-a".to_owned(),
+                    offset: 0,
+                    limit,
+                }
+            );
+        }
+        for arguments in [
+            r#"{"call_id":"call-a","limit":0}"#,
+            r#"{"call_id":"call-a","limit":24577}"#,
+        ] {
+            assert!(parse(READ_HISTORY, arguments).is_err(), "{arguments}");
+        }
+
+        // offset applies only to a recorded result.
+        for arguments in [r#"{"offset":0}"#, r#"{"offset":5}"#] {
+            assert!(parse(READ_HISTORY, arguments).is_err(), "{arguments}");
+        }
+        assert!(
+            parse(READ_HISTORY, r#"{"call_id":"call-a","offset":0}"#).is_ok(),
+            "offset reads from the start of a recorded result"
+        );
+
+        // A recorded result and a window of Messages are different reads.
+        let thread = Id::new();
+        for arguments in [
+            serde_json::json!({"call_id": "call-a", "around_seq": 1}),
+            serde_json::json!({"call_id": "call-a", "after_seq": 1}),
+            serde_json::json!({"call_id": "call-a", "before_seq": 1}),
+            serde_json::json!({"call_id": "call-a", "thread": thread.to_string()}),
+        ] {
+            assert!(
+                parse(READ_HISTORY, &arguments.to_string()).is_err(),
+                "{arguments}"
+            );
+        }
+
+        // The call id is 1 to 256 bytes; the bound itself is accepted.
+        let at_the_bound = "c".repeat(256);
+        assert_eq!(
+            read_history_call(serde_json::json!({"call_id": at_the_bound.clone()})),
+            ReadHistoryCall::Result {
+                call: at_the_bound,
+                offset: 0,
+                limit: 16_384,
+            }
+        );
+        for arguments in [
+            r#"{"call_id":""}"#,
+            r#"{"call_id":"   "}"#,
+            r#"{"call_id":"call-a","surprise":1}"#,
+        ] {
+            assert!(parse(READ_HISTORY, arguments).is_err(), "{arguments}");
+        }
+        assert!(
+            parse(
+                READ_HISTORY,
+                &serde_json::json!({"call_id": "c".repeat(257)}).to_string()
+            )
+            .is_err(),
+            "a call id is at most 256 bytes"
+        );
     }
 
     #[test]

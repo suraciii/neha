@@ -18,6 +18,7 @@ use crate::home::Home;
 use crate::hosting::{HostError, HostStore, SpaceLeave};
 use crate::identity::{Account, Identity, PAIRING_TTL_SECS, PairingState};
 use crate::secrets::{Secrets, SecretsError};
+use crate::store::read::{HistoryAuthor, HistorySearchRequest, HistoryWindowRequest};
 use crate::store::{
     AppendRequest, ReasoningRow, ReasoningWrite, RunMetadataWrite, Store, StoreError,
     StoredPushSubscription, VaultValueWrite,
@@ -1301,6 +1302,610 @@ async fn hosting_enforces_accounts_memberships_quota_and_retention<F: ContractFi
     assert_eq!(first.id, second.id);
 }
 
+/// The cursors one seeded history keeps for its assertions.
+struct HistoryContract {
+    chat: Id,
+    thread_one: Id,
+    thread_two: Id,
+    message_one: Seq,
+    message_two: Seq,
+    message_three: Seq,
+    message_four: Seq,
+    message_five: Seq,
+}
+
+/// The fixed event time one seeded history uses, offset from the Unix epoch in
+/// seconds so no assertion depends on the wall clock.
+fn history_at(seconds: i64) -> Timestamp {
+    Timestamp::from_microseconds(1_700_000_000_000_000 + seconds * 1_000_000).unwrap()
+}
+
+/// Appends one Message to the seeded Group and returns its cursor.
+async fn append_history_message(
+    store: &Store,
+    fingerprint: &str,
+    draft: EventDraft,
+    at: Timestamp,
+) -> Seq {
+    store
+        .append(AppendRequest::new(Id::new(), fingerprint.to_owned(), vec![draft]).with_at(at))
+        .await
+        .unwrap()
+        .events[0]
+        .seq
+}
+
+/// Seeds one Group whose Messages exercise every search and window filter.
+async fn seed_history<F: ContractFixture>() -> (ContractStores, HistoryContract) {
+    let fixture = F::open().await;
+    let owner = Id::new();
+    let bot = Id::new();
+    let group = Id::new();
+    let (one, two, three, four, five) = (Id::new(), Id::new(), Id::new(), Id::new(), Id::new());
+    fixture
+        .store
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                "history:conversation",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupCreated,
+                        Author::User(owner),
+                        json!({"group": group, "owner": owner, "name": "History"}),
+                    ),
+                ],
+            )
+            .with_at(history_at(0)),
+        )
+        .await
+        .unwrap();
+    let message_one = append_history_message(
+        &fixture.store,
+        "history:message:one",
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            json!({"message": one, "chat": group, "text": "Blue latte with oat milk"}),
+        ),
+        history_at(10),
+    )
+    .await;
+    let message_two = append_history_message(
+        &fixture.store,
+        "history:message:two",
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::Bot(bot),
+            json!({
+                "message": two,
+                "chat": group,
+                "text": "Served 部署 脚本 with a blue latte",
+                "reply_to": one,
+            }),
+        )
+        .acting(owner),
+        history_at(20),
+    )
+    .await;
+    let message_three = append_history_message(
+        &fixture.store,
+        "history:message:three",
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            json!({
+                "message": three,
+                "chat": group,
+                "text": "部署 the 脚本 before the latte",
+            }),
+        ),
+        history_at(30),
+    )
+    .await;
+    let message_four = append_history_message(
+        &fixture.store,
+        "history:message:four",
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            json!({"message": four, "chat": group, "text": "mocha instead"}),
+        ),
+        history_at(40),
+    )
+    .await;
+    let message_five = append_history_message(
+        &fixture.store,
+        "history:message:five",
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::Bot(bot),
+            json!({"message": five, "chat": group, "text": "blue skies ahead"}),
+        )
+        .acting(owner),
+        history_at(50),
+    )
+    .await;
+    fixture.store.rebuild_projections().await.unwrap();
+    (
+        fixture,
+        HistoryContract {
+            chat: group,
+            thread_one: one,
+            thread_two: three,
+            message_one,
+            message_two,
+            message_three,
+            message_four,
+            message_five,
+        },
+    )
+}
+
+/// Returns one Group's Thread activity at one cursor, newest last.
+async fn group_activity(store: &Store, group: Id, max_seq: Seq) -> Vec<(Id, Seq, u32)> {
+    store
+        .reader()
+        .group_thread_activity(crate::store::read::ThreadActivityRequest { group, max_seq })
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|activity| (activity.thread, activity.last_seq, activity.reply_count))
+        .collect()
+}
+
+/// A Message whose File name holds the words matches even when its text does
+/// not, and one page never skips the carrier.
+async fn history_search_matches_a_file_name_on_its_carrier<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let owner = Id::new();
+    let group = Id::new();
+    let file = Id::new();
+    let one = Id::new();
+    let two = Id::new();
+    let three = Id::new();
+    fixture
+        .store
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                "history:file:setup",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupCreated,
+                        Author::User(owner),
+                        json!({"group": group, "owner": owner, "name": "Files"}),
+                    ),
+                ],
+            )
+            .with_at(history_at(0)),
+        )
+        .await
+        .unwrap();
+    let _message_one = append_history_message(
+        &fixture.store,
+        "history:file:one",
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            json!({"message": one, "chat": group, "text": "an attachment follows"}),
+        ),
+        history_at(10),
+    )
+    .await;
+    fixture
+        .store
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                "history:file:added",
+                vec![EventDraft::new(
+                    EventKind::FileAdded,
+                    Author::User(owner),
+                    json!({
+                        "file": file,
+                        "chat": group,
+                        "name": "quarterly-blue-latte-notes.md",
+                        "media_type": "text/markdown",
+                        "size": 12,
+                        "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+                    }),
+                )],
+            )
+            .with_at(history_at(20)),
+        )
+        .await
+        .unwrap();
+    let message_two = append_history_message(
+        &fixture.store,
+        "history:file:two",
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            json!({"message": two, "chat": group, "text": "the attachment is here", "file": file}),
+        ),
+        history_at(30),
+    )
+    .await;
+    let message_three = append_history_message(
+        &fixture.store,
+        "history:file:three",
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            json!({"message": three, "chat": group, "text": "blue latte without a file"}),
+        ),
+        history_at(40),
+    )
+    .await;
+    fixture.store.rebuild_projections().await.unwrap();
+    let max = fixture.store.last_seq().await.unwrap();
+
+    // The carrier matches through its File name, newest first with the text
+    // match after it.
+    let request = history_search(group, max, &["blue", "latte"]);
+    assert_eq!(
+        search_history(&fixture.store, request).await,
+        [message_three, message_two]
+    );
+    // The carrier answers with its File so the Model can name it.
+    let matches = fixture
+        .store
+        .reader()
+        .search_conversation_history(history_search(group, max, &["notes"]))
+        .await
+        .unwrap();
+    assert_eq!(matches.len(), 1);
+    assert_eq!(matches[0].seq, message_two);
+    assert_eq!(matches[0].file, Some(file));
+
+    // A page never skips the carrier: the limit keeps the newest, and the
+    // cursor reads the older carrier.
+    let mut request = history_search(group, max, &["blue", "latte"]);
+    request.limit = 1;
+    assert_eq!(
+        search_history(&fixture.store, request).await,
+        [message_three]
+    );
+    let mut request = history_search(group, max, &["blue", "latte"]);
+    request.limit = 1;
+    request.before_seq = Some(message_three);
+    assert_eq!(search_history(&fixture.store, request).await, [message_two]);
+}
+
+async fn history_thread_activity_stops_at_the_cutoff<F: ContractFixture>() {
+    let (fixture, history) = seed_history::<F>().await;
+    let group = history.chat;
+    let max = fixture.store.last_seq().await.unwrap();
+
+    // One root and one reply in the first Thread; each later root starts its
+    // own Thread.
+    let activity = group_activity(&fixture.store, group, max).await;
+    assert!(
+        activity
+            .iter()
+            .any(|(thread, seq, count)| *thread == history.thread_one
+                && *seq == history.message_two
+                && *count == 1),
+        "the first Thread holds its reply: {activity:?}"
+    );
+    assert!(
+        activity
+            .iter()
+            .any(|(thread, seq, count)| *thread == history.thread_two
+                && *seq == history.message_three
+                && *count == 0),
+        "the second Thread holds its root: {activity:?}"
+    );
+    assert_eq!(
+        activity.len(),
+        4,
+        "every Thread root is listed: {activity:?}"
+    );
+
+    // A bound before the reply shows the Thread's older state, and a Thread
+    // that did not exist yet is absent.
+    let activity = group_activity(&fixture.store, group, history.message_one).await;
+    assert_eq!(
+        activity,
+        [(history.thread_one, history.message_one, 0)],
+        "only the first Thread existed at the earlier cursor"
+    );
+    let activity = group_activity(&fixture.store, group, history.message_three).await;
+    assert!(
+        activity
+            .iter()
+            .any(|(thread, seq, count)| *thread == history.thread_one
+                && *seq == history.message_two
+                && *count == 1),
+        "the reply stays inside the bound: {activity:?}"
+    );
+    assert!(
+        activity
+            .iter()
+            .any(|(thread, seq, _)| *thread == history.thread_two && *seq == history.message_three),
+        "the second Thread's root is inside the bound: {activity:?}"
+    );
+    assert_eq!(
+        activity.len(),
+        2,
+        "Threads recorded after the bound are absent: {activity:?}"
+    );
+}
+
+fn history_search(chat: Id, max_seq: Seq, terms: &[&str]) -> HistorySearchRequest {
+    HistorySearchRequest {
+        chat,
+        terms: terms.iter().map(|term| (*term).to_owned()).collect(),
+        thread: None,
+        author: None,
+        since: None,
+        until: None,
+        before_seq: None,
+        max_seq,
+        limit: 20,
+    }
+}
+
+async fn search_history(store: &Store, request: HistorySearchRequest) -> Vec<Seq> {
+    store
+        .reader()
+        .search_conversation_history(request)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|message| message.seq)
+        .collect()
+}
+
+fn history_window(chat: Id, max_seq: Seq, limit: usize) -> HistoryWindowRequest {
+    HistoryWindowRequest {
+        chat,
+        thread: None,
+        around_seq: None,
+        after_seq: None,
+        before_seq: None,
+        max_seq,
+        limit,
+    }
+}
+
+async fn read_history(store: &Store, request: HistoryWindowRequest) -> Vec<Seq> {
+    store
+        .reader()
+        .read_conversation_window(request)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|message| message.seq)
+        .collect()
+}
+
+async fn history_search_holds_every_word_author_time_and_cursor<F: ContractFixture>() {
+    let (fixture, history) = seed_history::<F>().await;
+    let chat = history.chat;
+    let max = fixture.store.last_seq().await.unwrap();
+
+    // Every word must appear; the newest match comes first.
+    let request = history_search(chat, max, &["blue", "latte"]);
+    assert_eq!(
+        search_history(&fixture.store, request).await,
+        [history.message_two, history.message_one]
+    );
+    let request = history_search(chat, max, &["latte"]);
+    assert_eq!(
+        search_history(&fixture.store, request).await,
+        [
+            history.message_three,
+            history.message_two,
+            history.message_one
+        ]
+    );
+    // No Message holds both words, so the AND fails even though each matches.
+    let request = history_search(chat, max, &["blue", "mocha"]);
+    assert!(search_history(&fixture.store, request).await.is_empty());
+    // Two-character words bypass the trigram prefilter and still match.
+    let request = history_search(chat, max, &["部署", "脚本"]);
+    assert_eq!(
+        search_history(&fixture.store, request).await,
+        [history.message_three, history.message_two]
+    );
+
+    // One writer kind at a time.
+    let mut request = history_search(chat, max, &["blue"]);
+    request.author = Some(HistoryAuthor::Bot);
+    assert_eq!(
+        search_history(&fixture.store, request).await,
+        [history.message_five, history.message_two]
+    );
+    let mut request = history_search(chat, max, &["blue"]);
+    request.author = Some(HistoryAuthor::User);
+    assert_eq!(
+        search_history(&fixture.store, request).await,
+        [history.message_one]
+    );
+
+    // One Thread at a time.
+    let mut request = history_search(chat, max, &["latte"]);
+    request.thread = Some(history.thread_one);
+    assert_eq!(
+        search_history(&fixture.store, request).await,
+        [history.message_two, history.message_one]
+    );
+    let mut request = history_search(chat, max, &["latte"]);
+    request.thread = Some(history.thread_two);
+    assert_eq!(
+        search_history(&fixture.store, request).await,
+        [history.message_three]
+    );
+
+    // Time bounds are inclusive microseconds.
+    let mut request = history_search(chat, max, &["latte"]);
+    request.since = Some(history_at(20));
+    request.until = Some(history_at(30));
+    assert_eq!(
+        search_history(&fixture.store, request).await,
+        [history.message_three, history.message_two]
+    );
+    let mut request = history_search(chat, max, &["latte"]);
+    request.until = Some(history_at(10));
+    assert_eq!(
+        search_history(&fixture.store, request).await,
+        [history.message_one]
+    );
+    let mut request = history_search(chat, max, &["latte"]);
+    request.since = Some(history_at(30));
+    assert_eq!(
+        search_history(&fixture.store, request).await,
+        [history.message_three]
+    );
+
+    // `before_seq` is strictly older; the Run cutoff is inclusive.
+    let mut request = history_search(chat, max, &["latte"]);
+    request.before_seq = Some(history.message_two);
+    assert_eq!(
+        search_history(&fixture.store, request).await,
+        [history.message_one]
+    );
+    let mut request = history_search(chat, max, &["latte"]);
+    request.before_seq = Some(history.message_three);
+    assert_eq!(
+        search_history(&fixture.store, request).await,
+        [history.message_two, history.message_one]
+    );
+    let request = history_search(chat, history.message_two, &["latte"]);
+    assert_eq!(
+        search_history(&fixture.store, request).await,
+        [history.message_two, history.message_one]
+    );
+    let request = history_search(chat, history.message_one, &["latte"]);
+    assert_eq!(
+        search_history(&fixture.store, request).await,
+        [history.message_one]
+    );
+
+    // The limit keeps the newest matches.
+    let mut request = history_search(chat, max, &["latte"]);
+    request.limit = 1;
+    assert_eq!(
+        search_history(&fixture.store, request).await,
+        [history.message_three]
+    );
+    let mut request = history_search(chat, max, &["latte"]);
+    request.limit = 2;
+    assert_eq!(
+        search_history(&fixture.store, request).await,
+        [history.message_three, history.message_two]
+    );
+}
+
+async fn history_window_reads_around_after_before_and_the_cutoff<F: ContractFixture>() {
+    let (fixture, history) = seed_history::<F>().await;
+    let chat = history.chat;
+    let max = fixture.store.last_seq().await.unwrap();
+
+    // Around: half at or before the centre, the rest after it, ascending.
+    let mut request = history_window(chat, max, 4);
+    request.around_seq = Some(history.message_two);
+    assert_eq!(
+        read_history(&fixture.store, request).await,
+        [
+            history.message_one,
+            history.message_two,
+            history.message_three,
+            history.message_four
+        ]
+    );
+    let mut request = history_window(chat, max, 3);
+    request.around_seq = Some(history.message_two);
+    assert_eq!(
+        read_history(&fixture.store, request).await,
+        [
+            history.message_two,
+            history.message_three,
+            history.message_four
+        ]
+    );
+    // A one-Message window still holds the centre.
+    let mut request = history_window(chat, max, 1);
+    request.around_seq = Some(history.message_two);
+    assert_eq!(
+        read_history(&fixture.store, request).await,
+        [history.message_two]
+    );
+    let mut request = history_window(chat, max, 4);
+    request.around_seq = Some(history.message_two);
+    request.thread = Some(history.thread_one);
+    assert_eq!(
+        read_history(&fixture.store, request).await,
+        [history.message_one, history.message_two]
+    );
+
+    // After, ascending, optionally bounded above.
+    let mut request = history_window(chat, max, 2);
+    request.after_seq = Some(history.message_one);
+    assert_eq!(
+        read_history(&fixture.store, request).await,
+        [history.message_two, history.message_three]
+    );
+    let mut request = history_window(chat, max, 10);
+    request.after_seq = Some(history.message_one);
+    request.before_seq = Some(history.message_four);
+    assert_eq!(
+        read_history(&fixture.store, request).await,
+        [history.message_two, history.message_three]
+    );
+
+    // Before: the newest rows ending at the cursor, ascending.
+    let mut request = history_window(chat, max, 2);
+    request.before_seq = Some(history.message_three);
+    assert_eq!(
+        read_history(&fixture.store, request).await,
+        [history.message_one, history.message_two]
+    );
+    // Neither cursor: the newest Messages, ascending.
+    let request = history_window(chat, max, 2);
+    assert_eq!(
+        read_history(&fixture.store, request).await,
+        [history.message_four, history.message_five]
+    );
+
+    // The Run cutoff bounds every window shape.
+    let mut request = history_window(chat, history.message_three, 10);
+    request.after_seq = Some(history.message_one);
+    assert_eq!(
+        read_history(&fixture.store, request).await,
+        [history.message_two, history.message_three]
+    );
+    let mut request = history_window(chat, history.message_three, 4);
+    request.around_seq = Some(history.message_two);
+    assert_eq!(
+        read_history(&fixture.store, request).await,
+        [
+            history.message_one,
+            history.message_two,
+            history.message_three
+        ]
+    );
+    // A cutoff before the centre reads the last Messages before it.
+    let mut request = history_window(chat, history.message_one, 4);
+    request.around_seq = Some(history.message_two);
+    assert_eq!(
+        read_history(&fixture.store, request).await,
+        [history.message_one]
+    );
+}
+
 macro_rules! contract_tests {
     ($module:ident, $fixture:ty) => {
         mod $module {
@@ -1435,6 +2040,42 @@ macro_rules! contract_tests {
                 }
                 super::hosting_enforces_accounts_memberships_quota_and_retention::<$fixture>()
                     .await;
+            }
+
+            #[tokio::test]
+            async fn history_search_holds_every_word_author_time_and_cursor() {
+                if let Some(reason) = skip_reason() {
+                    eprintln!("skipping PostgreSQL contract: {reason}");
+                    return;
+                }
+                super::history_search_holds_every_word_author_time_and_cursor::<$fixture>().await;
+            }
+
+            #[tokio::test]
+            async fn history_window_reads_around_after_before_and_the_cutoff() {
+                if let Some(reason) = skip_reason() {
+                    eprintln!("skipping PostgreSQL contract: {reason}");
+                    return;
+                }
+                super::history_window_reads_around_after_before_and_the_cutoff::<$fixture>().await;
+            }
+
+            #[tokio::test]
+            async fn history_search_matches_a_file_name_on_its_carrier() {
+                if let Some(reason) = skip_reason() {
+                    eprintln!("skipping PostgreSQL contract: {reason}");
+                    return;
+                }
+                super::history_search_matches_a_file_name_on_its_carrier::<$fixture>().await;
+            }
+
+            #[tokio::test]
+            async fn history_thread_activity_stops_at_the_cutoff() {
+                if let Some(reason) = skip_reason() {
+                    eprintln!("skipping PostgreSQL contract: {reason}");
+                    return;
+                }
+                super::history_thread_activity_stops_at_the_cutoff::<$fixture>().await;
             }
         }
     };

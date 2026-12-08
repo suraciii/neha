@@ -22,6 +22,7 @@ use crate::store::read::{HistoryRequest, HistorySnapshot};
 use super::lifecycle::PendingRun;
 use super::recorder::{
     KEPT_TEXT_PERCENT, PromptParts, PromptPartsSystem, snapshot_bot_replied_since, summary_message,
+    summary_up_to_at,
 };
 
 /// The memory sections of one request's system prompt.
@@ -182,7 +183,7 @@ const FILE_SKILL_PROMPT: &str = "\n\n         Files: the Conversation's Files ar
 const PAGE_SKILL_PROMPT: &str = "\n\n         Pages: a Page is a durable HTML report for the User. Write the document to a Workspace file, then run `neha page save --file <path> --title <title>` in the shell; the first save posts a Page Card in the Conversation. Update the same Page with `--page <id>`. Keep CSS and scripts inline and load nothing from the network: a Page runs sandboxed with no network.";
 
 /// The memory tool guidance; the conversation adds one scope sentence.
-const MEMORY_PROMPT: &str = "\n\n         Memory: `remember` writes one entry, and the conversation decides its scope, so do not name one. A `rule` is a lasting instruction from the User's words and a `note` is data you noticed. The memory section lists each entry as `[id=<uuid> YYYY-MM-DD]`; give `forget` or `remember`'s `replaces` that id. Keep passwords and API keys in the Vault, never in memory.";
+const MEMORY_PROMPT: &str = "\n\n         Memory: `remember` writes one entry, and the conversation decides its scope, so do not name one. A `rule` is a lasting instruction from the User's words and a `note` is data you noticed. The memory section lists each entry as `[id=<uuid> YYYY-MM-DD]`; give `forget` or `remember`'s `replaces` that id. Earlier Messages and trimmed tool results stay in the record: read them back with `search_history` or `read_history`, so a `note` keeps only facts you reuse across conversations, not details you can look up again. Keep passwords and API keys in the Vault, never in memory.";
 
 const MEMORY_OWNER_SCOPE: &str = " This is your owner's Chat; its rules are your owner's.";
 const MEMORY_USER_SCOPE: &str =
@@ -647,7 +648,13 @@ pub(crate) fn history_messages_from_snapshot(
     let (summary, messages) = history_parts(snapshot, thread);
     let mut history = Vec::with_capacity(messages.len() + 1);
     if let Some(summary) = summary {
-        history.push(summary_message(&summary.summary));
+        let up_to = summary_up_to_at(
+            snapshot.messages.iter(),
+            snapshot.chat,
+            summary.thread,
+            summary.up_to_seq,
+        );
+        history.push(summary_message(&summary.summary, summary.up_to_seq, up_to));
     }
     for message in messages {
         let current_handoff = run_message == Some(message.id)
@@ -707,7 +714,13 @@ pub(crate) fn compaction_span_from_snapshot(
     let first = usize::from(summary.is_some());
     let mut projected: Vec<LoopMessage> = Vec::with_capacity(messages.len() + first);
     if let Some(summary) = summary {
-        projected.push(summary_message(&summary.summary));
+        let up_to = summary_up_to_at(
+            snapshot.messages.iter(),
+            snapshot.chat,
+            summary.thread,
+            summary.up_to_seq,
+        );
+        projected.push(summary_message(&summary.summary, summary.up_to_seq, up_to));
     }
     projected.extend(
         messages

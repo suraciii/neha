@@ -53,9 +53,15 @@ The same text written again for the same Bot, kind, scope, and acting User chang
 
 As a Chat or Group grows long, the Bot summarizes its older Messages, so it can keep working in the same Chat or Group. The summary is not a Message in the Chat.
 
+The summary names the last Message it covers and that Message's date when the record holds one. The original Messages stay in the record, and the Bot can read them again when it needs the exact wording.
+
 The Chat keeps every Message, including the ones the summary covers. Where a compacted part of the Chat ends, it shows the marker **Earlier Messages were compacted**. Choose the marker to read the summary that stands in for that part, and choose it again to close the summary. The marker comes from the record, so a reload shows it in the same place. If the Bot summarizes more Messages later, the mark moves to the new boundary.
 
-`neha chat read <chat>` prints the Chat's Messages oldest first. Where the compacted part ends, it prints a marker that says earlier Messages were compacted, and it prints no summary.
+[Two read-only tools](tools.md#read-the-conversations-history) serve that lookup: `search_history` finds earlier Messages by words, and `read_history` reads a span or a recorded tool result. In a Group, both tools reach every Thread, so the Bot can follow a discussion from another Thread.
+
+The tools read only the conversation the Run works in: no other Chat or Group, the Vault, or another Bot's memory. They need no approval and run nothing on the Computer. They stop at the Messages recorded when the Run began, and a User removed from a Group reads nothing.
+
+`neha chat read <chat>` prints the Chat's Messages oldest first. Where the compacted part ends, it prints a marker that says earlier Messages were compacted, and it prints no summary. `neha search <query>` finds the same Messages from your side; [Search](quickstart.md#search-the-record) covers it.
 
 Compaction does not remove memory. The Bot's Guidelines and Notes stay, and a Guideline still applies after its Chat is compacted. Before it compacts, the Bot can write Notes for what it has not written down yet.
 

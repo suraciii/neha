@@ -1,4 +1,7 @@
 //! The one case-folding rule used by search, snippets, and projection indexes.
+//!
+//! The Bot loop and the Space share it, so a history query and the tool that
+//! parses it agree on which words repeat.
 
 /// Folds each Unicode scalar exactly as the historical search command did.
 ///
@@ -6,7 +9,7 @@
 /// simplified/traditional conversion. It is also not locale-sensitive.
 /// A legacy NUL becomes a sentinel so SQLite's FTS5 index can represent it
 /// without making ordinary space-separated queries match the legacy text.
-pub(crate) fn fold_search_text(text: &str) -> String {
+pub fn fold_search_text(text: &str) -> String {
     let mut folded = String::new();
     for character in text.chars() {
         extend_folded(&mut folded, character);
@@ -17,7 +20,7 @@ pub(crate) fn fold_search_text(text: &str) -> String {
 /// Folds text and records the folded byte offset at which each original
 /// Unicode scalar starts. Snippets use this to cut the original text without
 /// maintaining a second case-folding implementation.
-pub(crate) fn fold_search_text_with_offsets(text: &str) -> (String, Vec<usize>) {
+pub fn fold_search_text_with_offsets(text: &str) -> (String, Vec<usize>) {
     let mut folded = String::new();
     let mut starts = Vec::new();
     for character in text.chars() {
@@ -35,7 +38,7 @@ fn extend_folded(folded: &mut String, character: char) {
 /// cannot store NUL, while SQLite can; both indexes use the same sentinel so
 /// old records remain searchable without changing their displayed text or
 /// widening a legacy NUL into an ordinary space match.
-pub(crate) fn normalize_search_character(character: char) -> char {
+pub fn normalize_search_character(character: char) -> char {
     if character == '\0' {
         '\u{FFFD}'
     } else {
