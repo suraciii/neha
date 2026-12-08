@@ -13,6 +13,8 @@ import org.junit.Test;
 
 public class InstallSessionRecordTest {
 
+    private static final String SHA = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
     @Test
     public void aConditionalClearReadsOnceAndLeavesADifferentSession() {
         MemoryStore store = new MemoryStore();
@@ -67,6 +69,75 @@ public class InstallSessionRecordTest {
         refused.failedWrites = 2;
         assertFalse(InstallSessionRecord.persist(refused, 8, "2026.12.2"));
         assertNull(refused.record);
+    }
+
+    @Test
+    public void aRestartedProcessAllocatesAboveThePersistedHighWater() {
+        MemoryStore pending = new MemoryStore();
+        MemoryHighWater highWater = new MemoryHighWater(2);
+
+        assertEquals(3, InstallSessionRecord.allocate(pending, highWater, new AtomicInteger()));
+        assertEquals(3, highWater.value);
+        // A restart resets the process counter and may have cleared the pending
+        // record, but the high-water mark still keeps the next id above the old one.
+        assertEquals(4, InstallSessionRecord.allocate(pending, highWater, new AtomicInteger()));
+    }
+
+    @Test
+    public void allocationIncludesAPendingSessionAndRefusesWithoutAHighWater() {
+        MemoryStore pending = new MemoryStore();
+        pending.record = new InstallSessionRecord.Record(7, "2026.12.1");
+        assertEquals(8, InstallSessionRecord.allocate(pending, new MemoryHighWater(0), new AtomicInteger()));
+
+        MemoryHighWater refused = new MemoryHighWater(0);
+        refused.failedWrites = 2;
+        assertEquals(-1, InstallSessionRecord.allocate(new MemoryStore(), refused, new AtomicInteger()));
+    }
+
+    @Test
+    public void anOlderManifestClearWaitsForANewerDownload() throws Exception {
+        LatchedManifestStore store = new LatchedManifestStore();
+        store.value = manifest("2026.12.1", 202612001);
+        AtomicReference<Boolean> cleared = new AtomicReference<>();
+
+        Thread oldReceipt = new Thread(
+            () -> cleared.set(InstallSessionRecord.clearManifestIfVersion(store, "2026.12.1"))
+        );
+        oldReceipt.start();
+        assertTrue(store.readStarted.await(1, TimeUnit.SECONDS));
+
+        Thread newerDownload = new Thread(
+            () -> InstallSessionRecord.writeManifest(store, manifest("2026.12.2", 202612002))
+        );
+        newerDownload.start();
+        assertFalse(
+            "a new manifest must wait for the receipt clear",
+            store.writeEntered.await(200, TimeUnit.MILLISECONDS)
+        );
+
+        store.releaseRead.countDown();
+        oldReceipt.join(2000);
+        newerDownload.join(2000);
+
+        assertTrue(cleared.get());
+        assertEquals("2026.12.2", UpdateManifest.parse(store.value).version());
+    }
+
+    @Test
+    public void aManifestClearLeavesAnotherVersionAlone() {
+        SimpleManifestStore store = new SimpleManifestStore();
+        store.value = manifest("2026.12.2", 202612002);
+        assertFalse(InstallSessionRecord.clearManifestIfVersion(store, "2026.12.1"));
+        assertEquals("2026.12.2", UpdateManifest.parse(store.value).version());
+    }
+
+    private static String manifest(String version, int versionCode) {
+        return "{\"version\":\"" + version + "\"," +
+            "\"versionCode\":" + versionCode + "," +
+            "\"minSdk\":24," +
+            "\"apk\":\"Neha-" + version + "-release.apk\"," +
+            "\"size\":1," +
+            "\"sha256\":\"" + SHA + "\"}";
     }
 
     private static class MemoryStore implements InstallSessionRecord.Store {
@@ -124,6 +195,77 @@ public class InstallSessionRecordTest {
         @Override
         public void clear() {
             record = null;
+        }
+    }
+
+    private static final class MemoryHighWater implements InstallSessionRecord.HighWaterStore {
+        int value;
+        int writes;
+        int failedWrites;
+
+        MemoryHighWater(int value) {
+            this.value = value;
+        }
+
+        @Override
+        public int read() {
+            return value;
+        }
+
+        @Override
+        public boolean write(int next) {
+            writes++;
+            if (writes <= failedWrites) return false;
+            value = next;
+            return true;
+        }
+    }
+
+    private static final class LatchedManifestStore implements InstallSessionRecord.ManifestStore {
+        volatile String value;
+        final CountDownLatch readStarted = new CountDownLatch(1);
+        final CountDownLatch releaseRead = new CountDownLatch(1);
+        final CountDownLatch writeEntered = new CountDownLatch(1);
+
+        @Override
+        public String read() {
+            readStarted.countDown();
+            try {
+                releaseRead.await();
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+            return value;
+        }
+
+        @Override
+        public void write(String next) {
+            writeEntered.countDown();
+            value = next;
+        }
+
+        @Override
+        public void clear() {
+            value = null;
+        }
+    }
+
+    private static final class SimpleManifestStore implements InstallSessionRecord.ManifestStore {
+        String value;
+
+        @Override
+        public String read() {
+            return value;
+        }
+
+        @Override
+        public void write(String next) {
+            value = next;
+        }
+
+        @Override
+        public void clear() {
+            value = null;
         }
     }
 }

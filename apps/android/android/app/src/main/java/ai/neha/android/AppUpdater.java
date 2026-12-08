@@ -51,6 +51,7 @@ final class AppUpdater {
     private static final String AVAILABLE_MANIFEST = "available_manifest";
     private static final String PENDING_INSTALL_SESSION = "pending_install_session";
     private static final String PENDING_INSTALL_VERSION = "pending_install_version";
+    private static final String LAST_INSTALL_ATTEMPT = "last_install_attempt";
     private static final String TAG = "NehaUpdates";
     private static final int NETWORK_TIMEOUT_MS = 15000;
     private static final int MAX_MANIFEST_BYTES = 16 * 1024;
@@ -395,7 +396,7 @@ final class AppUpdater {
     private void clearAvailable() {
         available = null;
         cached = false;
-        preferences.edit().remove(AVAILABLE_MANIFEST).apply();
+        InstallSessionRecord.clearManifest(manifestStore(preferences));
         pruneInBackground(null);
     }
 
@@ -461,7 +462,7 @@ final class AppUpdater {
         UpdatePolicy.prune(cacheDirectory, keep);
         boolean validCache = cacheMatches(manifest);
         if (!validCache) new File(cacheDirectory, keep).delete();
-        preferences.edit().putString(AVAILABLE_MANIFEST, manifest.toJson()).apply();
+        InstallSessionRecord.writeManifest(manifestStore(preferences), manifest.toJson());
         main.post(
             () -> {
                 if (destroyed) return;
@@ -562,7 +563,7 @@ final class AppUpdater {
                 UpdatePolicy.ensureDirectory(cacheDirectory);
                 UpdatePolicy.clean(cacheDirectory, BuildConfig.VERSION_CODE);
                 UpdateManifest manifest = null;
-                String saved = preferences.getString(AVAILABLE_MANIFEST, null);
+                String saved = InstallSessionRecord.readManifest(manifestStore(preferences));
                 if (saved != null) {
                     UpdateManifest parsed = null;
                     try {
@@ -576,7 +577,7 @@ final class AppUpdater {
                     if (UpdatePolicy.shouldRestoreAvailable(supported, usable)) {
                         manifest = parsed;
                     } else {
-                        preferences.edit().remove(AVAILABLE_MANIFEST).apply();
+                        InstallSessionRecord.clearManifest(manifestStore(preferences));
                     }
                 }
                 boolean validCache = manifest != null && cacheMatches(manifest);
@@ -787,7 +788,7 @@ final class AppUpdater {
         }
         state = UpdateState.INSTALLING;
         sessionInFlight = true;
-        currentSessionId = newInstallSessionId();
+        currentSessionId = -1;
         awaitingSystemConfirm = false;
         leftForegroundSinceConfirm = false;
         installDialogDismissed = UpdatePolicy.installDialogDismissed(
@@ -797,11 +798,28 @@ final class AppUpdater {
         failure = null;
         dialogLifecycle.request();
         changed();
-        int attemptId = currentSessionId;
-        io.execute(() -> writeSessionAndCommit(manifest, attemptId));
+        io.execute(() -> writeSessionAndCommit(manifest));
     }
 
-    private void writeSessionAndCommit(UpdateManifest manifest, int attemptId) {
+    private void writeSessionAndCommit(UpdateManifest manifest) {
+        final int attemptId;
+        try {
+            attemptId = InstallSessionRecord.allocate(
+                installRecordStore(preferences),
+                highWaterStore(preferences),
+                NEXT_INSTALL_SESSION
+            );
+        } catch (RuntimeException refused) {
+            Log.w(TAG, "Could not persist the install attempt id", refused);
+            main.post(() -> installFailed(UpdateFailure.INSTALL, -1));
+            return;
+        }
+        if (attemptId < 0) {
+            Log.w(TAG, "Could not persist the install attempt id; abandoning before session creation");
+            main.post(() -> installFailed(UpdateFailure.INSTALL, -1));
+            return;
+        }
+        currentSessionId = attemptId;
         PackageInstaller installer = null;
         int sessionId = -1;
         PackageInstaller.Session session = null;
@@ -982,12 +1000,6 @@ final class AppUpdater {
         changed();
     }
 
-    private int newInstallSessionId() {
-        InstallSessionRecord.Record record = InstallSessionRecord.read(installRecordStore(preferences));
-        int persisted = record == null ? 0 : record.sessionId;
-        return Math.max(NEXT_INSTALL_SESSION.incrementAndGet(), persisted + 1);
-    }
-
     private boolean persistPendingInstall(String version, int attemptId) {
         return InstallSessionRecord.persist(installRecordStore(preferences), attemptId, version);
     }
@@ -1022,6 +1034,39 @@ final class AppUpdater {
             @Override
             public void clear() {
                 preferences.edit().remove(PENDING_INSTALL_SESSION).remove(PENDING_INSTALL_VERSION).apply();
+            }
+        };
+    }
+
+    private static InstallSessionRecord.HighWaterStore highWaterStore(SharedPreferences preferences) {
+        return new InstallSessionRecord.HighWaterStore() {
+            @Override
+            public int read() {
+                return preferences.getInt(LAST_INSTALL_ATTEMPT, 0);
+            }
+
+            @Override
+            public boolean write(int value) {
+                return preferences.edit().putInt(LAST_INSTALL_ATTEMPT, value).commit();
+            }
+        };
+    }
+
+    private static InstallSessionRecord.ManifestStore manifestStore(SharedPreferences preferences) {
+        return new InstallSessionRecord.ManifestStore() {
+            @Override
+            public String read() {
+                return preferences.getString(AVAILABLE_MANIFEST, null);
+            }
+
+            @Override
+            public void write(String value) {
+                preferences.edit().putString(AVAILABLE_MANIFEST, value).apply();
+            }
+
+            @Override
+            public void clear() {
+                preferences.edit().remove(AVAILABLE_MANIFEST).apply();
             }
         };
     }
@@ -1148,7 +1193,7 @@ final class AppUpdater {
             state = UpdateState.IDLE;
             failure = null;
             dialogLifecycle.close();
-            preferences.edit().remove(AVAILABLE_MANIFEST).apply();
+            InstallSessionRecord.clearManifest(manifestStore(preferences));
             pruneInBackground(null);
             changed();
             return;
@@ -1164,7 +1209,7 @@ final class AppUpdater {
             available = null;
             state = UpdateState.ERROR;
             failure = UpdateFailure.CONFLICT;
-            preferences.edit().remove(AVAILABLE_MANIFEST).apply();
+            InstallSessionRecord.clearManifest(manifestStore(preferences));
             pruneInBackground(null);
             changed();
             return;
@@ -1333,23 +1378,15 @@ final class AppUpdater {
         if (version == null) return;
         UpdatePolicy.pruneReceipt(new File(context.getCacheDir(), "updates"), version);
         SharedPreferences preferences = installPreferences(context);
-        String saved = preferences.getString(AVAILABLE_MANIFEST, null);
-        if (saved == null) return;
-        try {
-            if (UpdatePolicy.manifestBelongsToReceipt(UpdateManifest.parse(saved).version(), version)) {
-                preferences.edit().remove(AVAILABLE_MANIFEST).apply();
-            }
-        } catch (IllegalArgumentException invalid) {
-            // An unreadable manifest is not proven to belong to this receipt.
-        }
+        InstallSessionRecord.clearManifestIfVersion(manifestStore(preferences), version);
     }
 
     private boolean liveVersionMatchesReceipt(String receiptVersion) {
         if (receiptVersion == null) {
-            return available == null && preferences.getString(AVAILABLE_MANIFEST, null) == null;
+            return available == null && InstallSessionRecord.readManifest(manifestStore(preferences)) == null;
         }
         if (available != null && !receiptVersion.equals(available.version())) return false;
-        String saved = preferences.getString(AVAILABLE_MANIFEST, null);
+        String saved = InstallSessionRecord.readManifest(manifestStore(preferences));
         if (saved == null) return true;
         try {
             return UpdatePolicy.manifestBelongsToReceipt(UpdateManifest.parse(saved).version(), receiptVersion);
@@ -1360,15 +1397,7 @@ final class AppUpdater {
 
     private void removeManifestIfReceiptVersion(String receiptVersion) {
         if (receiptVersion == null) return;
-        String saved = preferences.getString(AVAILABLE_MANIFEST, null);
-        if (saved == null) return;
-        try {
-            if (UpdatePolicy.manifestBelongsToReceipt(UpdateManifest.parse(saved).version(), receiptVersion)) {
-                preferences.edit().remove(AVAILABLE_MANIFEST).apply();
-            }
-        } catch (IllegalArgumentException invalid) {
-            // An unreadable manifest is not proven to belong to this receipt.
-        }
+        InstallSessionRecord.clearManifestIfVersion(manifestStore(preferences), receiptVersion);
     }
 
     private boolean cacheMatches(UpdateManifest manifest) {

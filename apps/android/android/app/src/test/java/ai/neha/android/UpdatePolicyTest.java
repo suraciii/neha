@@ -195,6 +195,20 @@ public class UpdatePolicyTest {
     }
 
     @Test
+    public void anOldAttemptIdCannotRouteAsCurrentAfterARestart() {
+        // A=1 committed, B=2 finished and cleared the pending record, the process
+        // restarted, and a new attempt got 3: A's late receipt is not CURRENT.
+        assertEquals(
+            UpdatePolicy.InstallReceiptRoute.IGNORED,
+            UpdatePolicy.routeInstallReceipt(1, 3, -1)
+        );
+        assertEquals(
+            UpdatePolicy.InstallReceiptRoute.IGNORED,
+            UpdatePolicy.routeInstallReceipt(1, 3, 3)
+        );
+    }
+
+    @Test
     public void oldCommittedCacheCleanupWaitsForTheNewerAttemptToEnd() {
         // A different live session, an in-flight write, or a busy live instance all
         // protect the new attempt's `.part` and rename target.
