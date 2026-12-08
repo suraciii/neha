@@ -261,7 +261,7 @@ describe("the theme's palette", () => {
         "--bav-c-yellow": "#f59312",
       },
       dark: {
-        "--bav-c-black": "#ffffff",
+        "--bav-c-black": "#d4d4d4",
         "--bav-c-blue": "#1884fc",
         "--bav-c-brown": "#a16b39",
         "--bav-c-cyan": "#13b8a3",

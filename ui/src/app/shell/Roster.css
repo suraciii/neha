@@ -849,6 +849,9 @@
   }
 
   .create-bot__colour {
+    /* The inline style names the die colour; the default keeps the token
+       readable before the first paint and for the stylesheet audit. */
+    --swatch: var(--accent-soft);
     position: relative;
     width: 22px;
     height: 22px;

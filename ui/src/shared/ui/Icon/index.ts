@@ -1,1 +1,1 @@
-export { default } from "./Icon";
+export { default, type IconName } from "./Icon";

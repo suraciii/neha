@@ -49,6 +49,7 @@
   .field-row {
     display: grid;
     grid-template-columns: 1fr 1fr;
+    align-items: start;
     gap: var(--sp-3);
   }
 
@@ -90,7 +91,7 @@
     align-items: center;
     justify-content: center;
     gap: var(--sp-2);
-    min-height: 38px;
+    min-height: var(--h-ctl-md);
     padding: 0 14px;
     border-radius: var(--r-md);
     border: 1px solid transparent;
@@ -113,13 +114,13 @@
 
   .btn--wide {
     width: 100%;
-    min-height: 42px;
+    min-height: var(--h-ctl-lg);
   }
 
   .btn--icon-only {
-    width: 36px;
-    height: 36px;
-    min-height: 36px;
+    width: var(--h-ctl-sm);
+    height: var(--h-ctl-sm);
+    min-height: var(--h-ctl-sm);
     padding: 0;
   }
 
@@ -1360,7 +1361,6 @@
     max-height: calc(100vh - 16px);
     overflow-y: auto;
     padding: 4px;
-    border: 1px solid var(--line);
     border-radius: var(--r-sm);
     background: var(--raised);
     box-shadow: var(--shadow-pop);
@@ -1843,6 +1843,293 @@
       padding-top: 0;
       border-top: 0;
       text-align: center;
+    }
+  }
+
+  /* ------------------------------------------------------ step 1 primitives --- */
+
+  /* One text-button scale: 32px compact, 40px standard, 44px full-width
+     submit. The phone keeps `sm` at the 40px touch floor. */
+
+  .btn--sm {
+    min-height: var(--h-ctl-sm);
+    padding: 0 10px;
+  }
+
+  .btn--lg {
+    min-height: var(--h-ctl-lg);
+    padding: 0 18px;
+  }
+
+  /* A borderless row action keeps a 40px hit width while its words stay quiet. */
+
+  .btn--ghost {
+    min-width: 40px;
+    border-color: transparent;
+    background: transparent;
+    color: var(--ink-2);
+  }
+
+  .btn--ghost:hover:not(:disabled) {
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
+
+  /* One icon target: a 32px square at rest, 40px for search-adjacent actions,
+     and a 44px navigation circle on a phone. */
+
+  .icon-btn {
+    display: inline-grid;
+    place-items: center;
+    flex: none;
+    width: var(--h-ctl-sm);
+    height: var(--h-ctl-sm);
+    border: 1px solid transparent;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--ink-3);
+    transition:
+      background-color 140ms var(--ease-soft),
+      border-color 140ms var(--ease-soft),
+      color 140ms var(--ease-soft),
+      transform 140ms var(--ease-soft);
+  }
+
+  .icon-btn:hover:not(:disabled) {
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
+
+  .icon-btn:active:not(:disabled) {
+    transform: translateY(1px);
+  }
+
+  .icon-btn--lg {
+    width: var(--h-ctl-md);
+    height: var(--h-ctl-md);
+  }
+
+  .icon-btn--circle {
+    border-radius: var(--r-pill);
+  }
+
+  .icon-btn--outline {
+    border-color: var(--line-strong);
+    background: var(--raised);
+  }
+
+  .icon-btn--outline:hover:not(:disabled) {
+    border-color: var(--ink-4);
+    background: var(--raised);
+  }
+
+  .badge--subtle {
+    border-color: transparent;
+    background: var(--sunken);
+    color: var(--ink-2);
+  }
+
+  /* A standalone status: the Badge shape with one 6px dot. */
+
+  .state-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: var(--h-badge);
+    padding: 0 var(--sp-2);
+    border: 1px solid var(--line);
+    border-radius: var(--r-pill);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    white-space: nowrap;
+  }
+
+  .state-pill__dot {
+    width: 6px;
+    height: 6px;
+    flex: none;
+    border-radius: 50%;
+    background: currentColor;
+  }
+
+  .state-pill--connected {
+    border-color: var(--line-strong);
+    color: var(--success);
+  }
+
+  .state-pill--attention {
+    border-color: var(--attention-line);
+    background: var(--attention-soft);
+    color: var(--attention);
+  }
+
+  .state-pill--failed {
+    border-color: var(--danger-line);
+    background: var(--danger-soft);
+    color: var(--danger);
+  }
+
+  .state-pill--idle {
+    color: var(--ink-3);
+  }
+
+  /* A page's view switch travels as one row; the pills keep the 34px step. */
+
+  .tab-bar {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    overflow-x: auto;
+  }
+
+  /* A compact switch inside a stream: a sunken 32px track whose items share
+     the width, raised when chosen. */
+
+  .segmented {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    height: var(--h-ctl-sm);
+    min-width: 0;
+    margin: 0;
+    padding: 2px;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: var(--sunken);
+  }
+
+  .segmented__item {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 1;
+    gap: 5px;
+    height: 100%;
+    padding: 0 var(--sp-3);
+    border-radius: 6px;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .segmented__item:hover {
+    color: var(--ink);
+  }
+
+  .segmented__item[aria-pressed="true"] {
+    background: var(--raised);
+    color: var(--ink);
+  }
+
+  /* A filter-bar control is 32px; a form control is 40px. A textarea never
+     inherits the single-line height. */
+
+  .input--sm {
+    height: var(--h-ctl-sm);
+  }
+
+  .input--multiline {
+    height: auto;
+    min-height: 88px;
+    padding-block: 10px;
+    resize: vertical;
+  }
+
+  /* Every portaled surface: fixed above the dialog tier, shadow only, no edge. */
+
+  .popover {
+    position: fixed;
+    z-index: var(--z-portal);
+    max-height: calc(100vh - 24px);
+    overflow: auto;
+    border-radius: var(--r-lg);
+    background: var(--raised);
+    box-shadow: var(--shadow-pop);
+  }
+
+  /* Three dialog measures: compact and medium size to their content, the wide
+     one is Settings' own 1000x720 surface. */
+
+  .dialog--sm {
+    width: min(100%, 440px);
+    height: auto;
+    max-height: min(100%, 680px);
+  }
+
+  .dialog--md {
+    width: min(100%, 520px);
+    height: auto;
+    max-height: min(100%, 680px);
+  }
+
+  .dialog--lg {
+    width: min(100%, 1000px);
+    height: min(100%, 720px);
+  }
+
+  .dialog__body {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: var(--sp-5);
+  }
+
+  .dialog__foot {
+    display: flex;
+    flex: none;
+    justify-content: flex-end;
+    gap: var(--sp-2);
+    padding: var(--sp-3) var(--sp-5);
+    border-top: 1px solid var(--line);
+  }
+
+  .page__actions {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+
+  @media (max-width: 900px) {
+    .btn--sm {
+      min-height: var(--h-ctl-md);
+    }
+
+    .icon-btn {
+      width: var(--h-ctl-md);
+      height: var(--h-ctl-md);
+    }
+
+    .icon-btn--lg {
+      width: var(--h-ctl-lg);
+      height: var(--h-ctl-lg);
+    }
+
+    .segmented {
+      height: var(--h-ctl-md);
+    }
+
+    .input--sm {
+      height: var(--h-ctl-md);
+      font-size: 16px;
+    }
+
+    .dialog--sm,
+    .dialog--md {
+      width: 100%;
+      height: auto;
+      max-height: 100%;
+      align-self: end;
+      border-radius: var(--r-sheet) var(--r-sheet) 0 0;
+    }
+
+    .dialog__body {
+      padding: var(--sp-4);
     }
   }
 }

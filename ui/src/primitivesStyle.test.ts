@@ -84,9 +84,9 @@ describe("the shared primitives", () => {
 
   it("draws the icon-only control as one square, not a tall rectangle", () => {
     const button = rule(styles, ".btn--icon-only");
-    expect(declaration(button, "width")).toBe("36px");
-    expect(declaration(button, "height")).toBe("36px");
-    expect(declaration(button, "min-height")).toBe("36px");
+    expect(declaration(button, "width")).toBe("var(--h-ctl-sm)");
+    expect(declaration(button, "height")).toBe("var(--h-ctl-sm)");
+    expect(declaration(button, "min-height")).toBe("var(--h-ctl-sm)");
     const phone = media(styles, PHONE, ".btn--icon-only");
     expect(declaration(phone, "min-width")).toBe("40px");
     expect(declaration(phone, "min-height")).toBe("40px");
@@ -122,16 +122,20 @@ describe("the shared primitives", () => {
     expect(declaration(badge, "font-size")).toBe("var(--text-sm)");
   });
 
-  it("keeps the status pills that live with their component at 24px too", () => {
-    const state = rule(taskCard, ".task-card__state");
-    expect(declaration(state, "height")).toBe("24px");
-    expect(declaration(state, "padding")).toBe("0 8px");
-    const status = sharedRule(standing, ".standing-work__status");
-    expect(declaration(status, "height")).toBe("24px");
-    expect(declaration(status, "padding")).toBe("0 8px");
-    const host = rule(styles, ".host__badge");
-    expect(declaration(host, "height")).toBe("24px");
-    expect(declaration(host, "padding")).toBe("0 var(--sp-2)");
+  it("sizes every status pill from the Badge primitive, never privately", () => {
+    // The component sheets keep their own colour and placement rules, but the
+    // 24px height is the Badge's alone now.
+    for (const [path, selector] of [
+      [taskCard, ".task-card__state"],
+      [standing, ".standing-work__status"],
+      [styles, ".host__badge"],
+    ] as const) {
+      const local = findRules(selector, { path })[0];
+      if (!local) throw new Error(`no ${selector}`);
+      expect(declValue(local, "height"), selector).toBeUndefined();
+      expect(declValue(local, "min-height"), selector).toBeUndefined();
+    }
+    expect(declaration(sharedRule(styles, ".badge"), "height")).toBe("24px");
   });
 
   it("tells connected and attention apart", () => {

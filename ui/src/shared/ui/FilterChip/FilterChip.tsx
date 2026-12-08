@@ -1,0 +1,24 @@
+import type { JSX } from "@solidjs/web";
+
+// A narrowing that can be on or off: a 32px pill (40px on a phone) with an
+// optional count. The chip is a real toggle, so it carries aria-pressed.
+export default function FilterChip(props: {
+  active?: boolean;
+  count?: number;
+  disabled?: boolean;
+  onClick?: () => void;
+  children?: JSX.Element;
+}) {
+  return (
+    <button
+      class="chip chip--button"
+      type="button"
+      aria-pressed={props.active ? "true" : "false"}
+      disabled={props.disabled}
+      onClick={props.onClick}
+    >
+      {props.children}
+      {props.count !== undefined ? <span class="chip__count">{props.count}</span> : null}
+    </button>
+  );
+}

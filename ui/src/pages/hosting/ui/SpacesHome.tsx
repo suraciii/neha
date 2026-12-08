@@ -326,7 +326,7 @@ export default function SpacesHome(props: SpacesHomeProps) {
                       {space.address}.{props.domain}
                     </span>
                     <Show when={space.status !== "active"}>
-                      <span class="host__badge">{t("host.spaces.paused")}</span>
+                      <span class="host__badge badge">{t("host.spaces.paused")}</span>
                     </Show>
                   </div>
                   <Show
@@ -338,7 +338,7 @@ export default function SpacesHome(props: SpacesHomeProps) {
                     fallback={
                       <div class="host__space-actions">
                         <Show when={!props.actions.ownsSpace(space)}>
-                          <span class="host__badge">
+                          <span class="host__badge badge">
                             {space.role === "admin"
                               ? t("host.space_invite.role.admin")
                               : t("host.space_invite.role.member")}

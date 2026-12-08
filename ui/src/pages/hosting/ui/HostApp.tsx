@@ -289,7 +289,7 @@ function SpaceInvitationsDialog(props: SpaceInvitationsDialogProps) {
                       <div class="host__space-invitation-main">
                         <div class="host__space-invitation-heading">
                           <strong class="mono">{invitation.id}</strong>
-                          <span class="host__badge">
+                          <span class="host__badge badge">
                             {spaceInvitationStatusLabel(invitation.status)}
                           </span>
                         </div>

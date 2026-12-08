@@ -1,11 +1,11 @@
 import { Portal } from "@solidjs/web";
 import { createEffect, createSignal, createUniqueId, For, onCleanup, Show } from "solid-js";
-import Icon from "@/shared/ui/Icon";
+import Icon, { type IconName } from "@/shared/ui/Icon";
 
 export interface ActionMenuItem {
   label: string;
   ariaLabel?: string;
-  icon?: string;
+  icon?: IconName;
   danger?: boolean;
   disabled?: boolean;
   onSelect: () => void;

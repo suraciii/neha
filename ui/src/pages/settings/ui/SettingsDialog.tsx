@@ -24,7 +24,7 @@ import type {
 } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 import { holdFocusIn } from "@/shared/lib/focusTrap";
-import Icon from "@/shared/ui/Icon";
+import Icon, { type IconName } from "@/shared/ui/Icon";
 import type { CustomProviderInput } from "@/shared/ui/ProviderConnectForm";
 import type { SettingsSection } from "../model/settings";
 import type {
@@ -48,7 +48,7 @@ import VaultSection from "./settings/VaultSection";
 import "./SettingsDialog.css";
 
 // The glyph each section's row shows.
-const SECTION_ICON: Record<SettingsSection, string> = {
+const SECTION_ICON: Record<SettingsSection, IconName> = {
   preferences: "contrast",
   models: "cpu",
   computers: "monitor",

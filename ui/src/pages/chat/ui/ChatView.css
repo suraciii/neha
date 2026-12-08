@@ -428,7 +428,7 @@
     padding: 8px;
     border-radius: var(--r-sm);
     background: var(--raised);
-    box-shadow: var(--shadow);
+    box-shadow: var(--shadow-pop);
   }
 
   .chat__background-summary {
