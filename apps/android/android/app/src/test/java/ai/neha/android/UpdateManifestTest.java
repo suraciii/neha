@@ -62,6 +62,16 @@ public class UpdateManifestTest {
     }
 
     @Test
+    public void rejectsLeadingZerosInTheFormulaAndInAMatchingApkName() {
+        assertInvalidCode("02026.12.1");
+        assertInvalidCode("2026.012.1");
+        assertInvalidCode("2026.12.01");
+        assertInvalid(json("02026.12.1", 202612001, 24, "Neha-02026.12.1-release.apk", 1, SHA));
+        assertInvalid(json("2026.012.1", 202612001, 24, "Neha-2026.012.1-release.apk", 1, SHA));
+        assertInvalid(json("2026.12.01", 202612001, 24, "Neha-2026.12.01-release.apk", 1, SHA));
+    }
+
+    @Test
     public void rejectsVersionsWithLeadingZerosOrExtraPartsEvenWhenTheCodeMatches() {
         assertInvalid(json("02026.12.1", 202612001, 24, "Neha-2026.12.1-release.apk", 1, SHA));
         assertInvalid(json("2026.012.1", 202612001, 24, "Neha-2026.12.1-release.apk", 1, SHA));
