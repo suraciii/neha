@@ -113,7 +113,21 @@ describe("the Bot row menu", () => {
 
     setViewWidth(390);
     await drain();
-    expect(view.container.querySelector(".roster__row-more")).toBeNull();
+    // A phone keeps the action visible rather than hiding it behind a long
+    // press, and it still opens the row's menu.
+    const phoneMore = rosterRow(view, "Quill").parentElement?.querySelector<HTMLButtonElement>(
+      ".roster__row-more",
+    );
+    if (!phoneMore) throw new Error("no phone row action");
+    expect(phoneMore.classList.contains("roster__row-more--always")).toBe(true);
+    expect(phoneMore.getAttribute("aria-label")).toBe("Actions for Quill");
+    flush(() => fireEvent.click(phoneMore));
+    await waitFor(() =>
+      expect(view.container.querySelector(".roster__row-menu-panel")).toBeTruthy(),
+    );
+    expect(menuItems(view).map((item) => item.textContent?.trim())).toContain("Set as Primary Bot");
+    flush(() => fireEvent.keyDown(document, { key: "Escape" }));
+    await waitFor(() => expect(view.container.querySelector(".roster__row-menu-panel")).toBeNull());
   });
 
   it("flips a bottom row's menu above the row", async () => {

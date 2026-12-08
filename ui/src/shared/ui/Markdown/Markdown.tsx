@@ -1,6 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import type {
   AlignType,
+  FootnoteDefinition,
   LinkReference,
   ListItem as ListItemNode,
   Nodes,
@@ -41,6 +42,7 @@ const LinkDefinitions = createContext<Accessor<Map<string, string>>>(() => new M
  */
 export default function Markdown(props: MarkdownProps) {
   const parsed = createMemo(() => parseMarkdown(props.text));
+  const footnotes = createMemo(() => footnoteDefinitions(parsed()?.tree));
   return (
     <Switch>
       <Match when={!parsed()}>
@@ -53,6 +55,18 @@ export default function Markdown(props: MarkdownProps) {
         <div class="chat__text chat__text--markdown">
           <LinkDefinitions value={() => parsed()?.definitions ?? new Map()}>
             {renderBlocks(parsed()?.tree.children ?? [])}
+            <Show when={footnotes().length > 0}>
+              <div class="md-footnotes">
+                <For each={footnotes()}>
+                  {(definition) => (
+                    <div class="md-footnote-item">
+                      <span class="md-footnote">[{definition.label ?? definition.identifier}]</span>
+                      {renderBlocks(definition.children)}
+                    </div>
+                  )}
+                </For>
+              </div>
+            </Show>
           </LinkDefinitions>
         </div>
       </Match>
@@ -148,6 +162,14 @@ function plainText(tree: Root | undefined): string {
   const paragraph = tree?.children[0];
   if (paragraph?.type !== "paragraph") return "";
   return paragraph.children.map((child) => (child.type === "text" ? child.value : "")).join("");
+}
+
+function footnoteDefinitions(tree: Root | undefined): FootnoteDefinition[] {
+  return (
+    tree?.children.filter(
+      (child): child is FootnoteDefinition => child.type === "footnoteDefinition",
+    ) ?? []
+  );
 }
 
 function listItemLabel(node: ListItemNode): string {
@@ -340,12 +362,20 @@ function CodeBlock(props: { code: string; lang?: string | null }) {
         <button
           class="md-code__copy"
           type="button"
+          data-state={state()}
           aria-label={
-            state() === "copied" ? t("chat.markdown.copied") : t("chat.markdown.copyCode")
+            state() === "copied"
+              ? t("chat.markdown.copied")
+              : state() === "failed"
+                ? t("chat.markdown.copyFailed")
+                : t("chat.markdown.copyCode")
           }
           onClick={() => void copy()}
         >
-          <Icon name={state() === "copied" ? "check" : "copy"} size="sm" />
+          <Icon
+            name={state() === "copied" ? "check" : state() === "failed" ? "alert" : "copy"}
+            size="sm"
+          />
         </button>
         <span class="md-sr" role="status">
           {state() === "copied"

@@ -327,16 +327,17 @@
 
   /* ------------------------------------------------------- Page viewer --- */
 
-  /* The Page fills the viewport above the Chat and below the client's dialogs.
-   The Chat stays mounted underneath, so closing the viewer returns to the same
-   scroll, draft, and panels. Safe-area insets keep the header and the frame
-   clear of the notch on a phone. */
+  /* The Page covers the Chat's main area above it and below the client's
+   dialogs. A wide viewport keeps the roster beside it, so the reader can
+   change Bot or Group without closing the Page; a phone keeps the whole
+   screen. The Chat stays mounted underneath, so closing the viewer returns to
+   the same scroll, draft, and panels. Safe-area insets keep the header and the
+   frame clear of the notch on a phone. */
 
   .page-viewer {
-    position: fixed;
+    position: absolute;
     inset: 0;
-    height: var(--viewport-height, 100%);
-    z-index: 30;
+    z-index: var(--z-overlay);
     display: flex;
     flex-direction: column;
     min-height: 0;
@@ -345,56 +346,38 @@
   }
 
   .page-viewer__head {
-    display: flex;
     flex: none;
-    align-items: center;
-    gap: var(--sp-3);
-    min-height: 56px;
     padding: calc(8px + var(--safe-top)) calc(20px + var(--safe-right)) 8px
       calc(20px + var(--safe-left));
-    border-bottom: 1px solid var(--line);
-    background: var(--bg);
   }
 
-  .page-viewer__back {
-    display: grid;
-    place-items: center;
-    flex: none;
-    width: 32px;
-    height: 32px;
-    min-height: 32px;
-    border-radius: var(--r-sm);
-    color: var(--ink-2);
-  }
+  /* One line of identity: the title takes the room the actions leave, and the
+   meta line clips instead of pushing the owner's controls. */
 
-  .page-viewer__back:hover {
-    background: var(--ink-hover-soft);
-    color: var(--ink);
-  }
-
-  .page-viewer__identity {
-    display: flex;
-    flex: 1;
-    flex-direction: column;
-    gap: 2px;
+  .page-viewer__head .page__titles {
+    flex: 1 1 0;
     min-width: 0;
+    overflow: hidden;
   }
 
-  .page-viewer__title {
-    overflow: hidden;
-    font-size: var(--text-lg);
-    font-weight: 600;
-    letter-spacing: -0.01em;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+  /* The rename field takes the title's line while the owner edits it. */
+
+  .page-viewer__head:has(.page-viewer__rename) .page__titles h1 {
+    display: none;
   }
 
   .page-viewer__meta {
-    display: flex;
-    align-items: center;
-    gap: 6px;
+    min-width: 0;
+    overflow: hidden;
+    margin-top: 2px;
     color: var(--ink-4);
     font-size: var(--text-sm);
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .page-viewer__meta > * + * {
+    margin-left: 6px;
   }
 
   .page-viewer__dot {
@@ -562,6 +545,13 @@
   }
 
   @media (max-width: 900px) {
+    /* A phone gives the Page the whole viewport: there is no roster beside it
+     to keep. */
+    .page-viewer {
+      position: fixed;
+      height: var(--viewport-height, 100%);
+    }
+
     .page-viewer__head {
       padding-right: calc(12px + var(--safe-right));
       padding-left: calc(12px + var(--safe-left));
@@ -573,17 +563,6 @@
       min-height: 40px;
       justify-content: center;
       padding: 0;
-    }
-
-    /* The phone's Back is the floating circle the rest of the client uses. */
-    .page-viewer__back {
-      width: 44px;
-      height: 44px;
-      min-height: 44px;
-      border: 1px solid var(--line);
-      border-radius: 50%;
-      background: var(--raised);
-      color: var(--ink);
     }
 
     .page-viewer__action-label {

@@ -1,0 +1,164 @@
+import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Account, Commands, PageView, User } from "@/shared/api";
+import { closeShortcutLayer, forgetShortcutLayers, shortcutFor } from "@/shared/lib/shortcuts";
+import PageViewer from "./PageViewer";
+
+const account: Account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" };
+const users: User[] = [{ id: "u2", display_name: "Bo", role: "member", authenticator: false }];
+
+function page(overrides: Partial<PageView> = {}): PageView {
+  return {
+    id: "pg1",
+    chat: "h1",
+    owner: "u1",
+    bot: "b1",
+    title: "Q3 report",
+    access: { kind: "owner_only" },
+    read_only: false,
+    current_version: 2,
+    media_type: "text/html",
+    size: 120,
+    sha256: "ef".repeat(32),
+    created: "2026-01-01T00:00:00.000Z",
+    updated: "2026-01-01T00:00:00.000Z",
+    seq: "5",
+    ...overrides,
+  };
+}
+
+type Answer = (name: string) => unknown | Promise<unknown>;
+
+const keyListeners = new Set<(event: KeyboardEvent) => void>();
+
+function setup(start: PageView, answer: Answer) {
+  const commands = {
+    command: vi.fn(async (name: string) => answer(name)),
+  } as unknown as Commands;
+  const onClose = vi.fn();
+  // The shell owns the Escape dispatch; keep the same path so the test checks
+  // the viewer against the real shortcut layer.
+  const onKeyDown = (event: KeyboardEvent) => {
+    const press = shortcutFor(event);
+    if (press?.id !== "escape" || event.defaultPrevented) return;
+    if (closeShortcutLayer()) event.preventDefault();
+  };
+  keyListeners.add(onKeyDown);
+  document.addEventListener("keydown", onKeyDown);
+  const view = render(() => (
+    <PageViewer
+      page={start.id}
+      commands={commands}
+      account={account}
+      users={users}
+      pageEvents={0}
+      onClose={onClose}
+    />
+  ));
+  return { view, commands, onClose };
+}
+
+function element<T extends Element>(container: HTMLElement, selector: string): T {
+  const found = container.querySelector<T>(selector);
+  if (!found) throw new Error(`no ${selector} in the view`);
+  return found;
+}
+
+function button(container: HTMLElement, label: string): HTMLButtonElement {
+  const found = [...container.querySelectorAll<HTMLButtonElement>("button")].find(
+    (known) => known.textContent?.trim() === label,
+  );
+  if (!found) throw new Error(`no ${label} button in the view`);
+  return found;
+}
+
+afterEach(() => {
+  cleanup();
+  forgetShortcutLayers();
+  for (const listener of keyListeners) document.removeEventListener("keydown", listener);
+  keyListeners.clear();
+  vi.restoreAllMocks();
+});
+
+describe("PageViewer", () => {
+  it("keeps a Group Page's access when Save changes nothing", async () => {
+    const groupPage = page({ access: { kind: "group" } });
+    const h = setup(groupPage, (name) => (name === "page_sharing" ? groupPage : groupPage));
+    await waitFor(() => expect(element(h.view.container, ".page-viewer__frame")).toBeTruthy());
+
+    fireEvent.click(button(h.view.container, "Share"));
+    await waitFor(() => expect(element(h.view.container, ".page-share")).toBeTruthy());
+    // Group access has no radio of its own; Save must return it unchanged
+    // instead of narrowing the Page to its owner.
+    fireEvent.click(button(element(h.view.container, ".page-share"), "Save"));
+
+    await waitFor(() =>
+      expect(h.commands.command).toHaveBeenCalledWith("page_sharing", {
+        page: "pg1",
+        access: { kind: "group" },
+      }),
+    );
+    await waitFor(() => expect(h.view.container.querySelector(".page-share")).toBeNull());
+  });
+
+  it("keeps the Share dialog open while the Space writes the choice", async () => {
+    let finish: (value: PageView) => void = () => {};
+    const writing = new Promise<PageView>((resolve) => {
+      finish = resolve;
+    });
+    const shown = page();
+    const h = setup(shown, (name) => (name === "page_sharing" ? writing : shown));
+    await waitFor(() => expect(element(h.view.container, ".page-viewer__frame")).toBeTruthy());
+
+    fireEvent.click(button(h.view.container, "Share"));
+    await waitFor(() => expect(element(h.view.container, ".page-share")).toBeTruthy());
+    fireEvent.click(button(element(h.view.container, ".page-share"), "Save"));
+    await waitFor(() =>
+      expect(button(element(h.view.container, ".page-share"), "Working…")).toBeTruthy(),
+    );
+
+    // Escape waits for the answer instead of dismissing a dialog whose write is
+    // still in flight.
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(h.view.container.querySelector(".page-share")).toBeTruthy();
+    expect(h.onClose).not.toHaveBeenCalled();
+
+    finish(shown);
+    await waitFor(() => expect(h.view.container.querySelector(".page-share")).toBeNull());
+  });
+
+  it("keeps the Delete confirmation open while the Space deletes", async () => {
+    let finish: () => void = () => {};
+    const deleting = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const shown = page();
+    const h = setup(shown, (name) => (name === "page_delete" ? deleting : shown));
+    await waitFor(() => expect(element(h.view.container, ".page-viewer__frame")).toBeTruthy());
+
+    fireEvent.click(button(h.view.container, "Delete"));
+    await waitFor(() => expect(element(h.view.container, ".page-viewer__confirm")).toBeTruthy());
+    fireEvent.click(button(element(h.view.container, ".page-viewer__confirm"), "Delete page"));
+    await waitFor(() =>
+      expect(button(element(h.view.container, ".page-viewer__confirm"), "Working…")).toBeTruthy(),
+    );
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(h.view.container.querySelector(".page-viewer__confirm")).toBeTruthy();
+    expect(h.onClose).not.toHaveBeenCalled();
+
+    finish();
+    await waitFor(() => expect(h.onClose).toHaveBeenCalled());
+  });
+
+  it("renders one head: a Back control, the title, and the Page's meta line", async () => {
+    const h = setup(page(), () => page());
+    await waitFor(() => expect(element(h.view.container, ".page-viewer__frame")).toBeTruthy());
+    const head = element(h.view.container, ".page-viewer__head");
+    expect(head.classList.contains("page__head")).toBe(true);
+    expect(head.querySelector(".page__head-inner--wide")).toBeTruthy();
+    expect(head.querySelector("button.icon-btn")?.getAttribute("aria-label")).toBe("Back");
+    expect(head.querySelector(".page__titles h1")?.textContent).toBe("Q3 report");
+    expect(element(h.view.container, ".page-viewer__meta").textContent).toContain("Version 2");
+  });
+});

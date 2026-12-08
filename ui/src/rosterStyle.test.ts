@@ -46,6 +46,7 @@ function body(rule: Rule): string {
 
 const styles = "app/shell/Roster.css";
 const avatar = "shared/ui/BotAvatar/BotAvatar.css";
+const primitives = "shared/styles/primitives.css";
 
 describe("the roster", () => {
   it("draws a Bot row as two lines with the reference's compact height", () => {
@@ -74,6 +75,18 @@ describe("the roster", () => {
     // The extracted desktop still is inline SVG, not a muted initial or a photo.
     expect(declaration(rule(avatar, ".bav-c--blue"), "--bav-fill")).toBe("var(--bav-c-blue)");
     expect(declaration(rule(avatar, ".bav__art > svg"), "width")).toBe("100%");
+  });
+
+  it("draws the state dot's 2px cutout ring in the surface under the picture", () => {
+    // The ring is the surface the picture stands on, so a light die never
+    // swallows the dot; the selected row spends its own soft fill.
+    expect(declaration(rule(avatar, ".bav__dot"), "box-shadow")).toBe(
+      "0 0 0 2px var(--dot-cutout, var(--sidebar))",
+    );
+    expect(declaration(rule(avatar, ".bav"), "--dot-cutout")).toBe("var(--bav-ground)");
+    expect(declaration(rule(styles, ".roster__row.is-active .bav"), "--dot-cutout")).toBe(
+      "var(--accent-soft)",
+    );
   });
 
   it("sets name, preview, and time on the reference's steps", () => {
@@ -125,6 +138,68 @@ describe("the roster", () => {
     expect(css(styles)).not.toContain(".locale-switch--foot");
     expect(css(styles)).not.toContain(".roster__quiet");
     expect(css(styles)).not.toContain(".notify__panel");
+  });
+
+  it("keeps a visible, bordered … row action on a phone", () => {
+    // The long press and the context menu are not discoverable on a touch
+    // screen, so the phone row keeps the action in place.
+    const action = rule(styles, ".roster__row-more--always");
+    expect(declaration(action, "opacity")).toBe("1");
+    expect(declaration(action, "pointer-events")).toBe("auto");
+    expect(declaration(action, "border")).toBe("1px solid var(--line)");
+    // The row keeps room for the action beside the time.
+    expect(
+      declaration(
+        rule(styles, ".roster__item:has(> .roster__row-more--always) > .roster__row"),
+        "padding-inline-end",
+      ),
+    ).toBe("56px");
+  });
+});
+
+describe("the roster's Group pictures", () => {
+  it("keeps one fixed composite tile on the Bot picture's axis", () => {
+    const pictures = rule(primitives, ".member-pictures");
+    expect(declaration(pictures, "--mp-size")).toBe("32px");
+    expect(declaration(pictures, "width")).toBe("var(--mp-size)");
+    expect(declaration(pictures, "height")).toBe("var(--mp-size)");
+    // The Chat header's picture follows the 26px Bot picture it sits beside.
+    expect(declaration(rule(primitives, ".member-pictures--sm"), "--mp-size")).toBe("26px");
+  });
+
+  it("fills a 2x2 mosaic for three or four members", () => {
+    // The mosaic and trio share one grid; findRules carries the grouped arm.
+    const mosaic = findRules(".member-pictures--tiles", { path: primitives })[0];
+    if (!mosaic) throw new Error("no .member-pictures--tiles rule");
+    expect(declaration(mosaic, "grid-template-columns")).toBe("repeat(2, var(--mp-cell))");
+    expect(declaration(mosaic, "grid-template-rows")).toBe("repeat(2, var(--mp-cell))");
+    expect(declaration(mosaic, "gap")).toBe("var(--mp-gap)");
+    // The third of three centres under the first two rather than leaving a
+    // corner empty.
+    expect(
+      declaration(rule(primitives, ".member-pictures--trio > :nth-child(3)"), "grid-column"),
+    ).toBe("1 / -1");
+  });
+
+  it("separates two members with the 2px surface cutout and clips a tile", () => {
+    expect(declaration(rule(primitives, ".member-pictures--pair > *"), "box-shadow")).toBe(
+      "0 0 0 2px var(--mp-ground)",
+    );
+    const tile = rule(primitives, ".member-pictures .bav");
+    expect(declaration(tile, "overflow")).toBe("hidden");
+    expect(declaration(tile, "border-radius")).toBe("50%");
+  });
+
+  it("shows an empty Group at the empty Chat's own picture size", () => {
+    expect(declaration(rule(primitives, ".chat__empty-avatar .member-pictures"), "--mp-size")).toBe(
+      "40px",
+    );
+    const phone = findRules(".chat__empty-avatar .member-pictures", {
+      path: primitives,
+      media: "(max-width: 900px)",
+    })[0];
+    if (!phone) throw new Error("no phone empty-Group rule");
+    expect(declaration(phone, "--mp-size")).toBe("48px");
   });
 });
 

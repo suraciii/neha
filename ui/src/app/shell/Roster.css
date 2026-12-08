@@ -231,10 +231,6 @@
     color: var(--ink);
   }
 
-  .roster__row.is-active .member-pictures > * {
-    border-color: var(--accent-soft);
-  }
-
   .roster__nav {
     display: flex;
     flex: 1;
@@ -322,15 +318,27 @@
     }
   }
 
-  @media (max-width: 900px) {
-    .roster__row-more {
-      display: none;
-    }
-  }
-
   .roster__row-more:hover {
     background: var(--ink-hover-soft);
     color: var(--ink);
+  }
+
+  /* A phone keeps one visible, bordered row action: the long press and the
+   * context menu are not discoverable on a touch screen, and the time stays in
+   * place rather than being covered by the button. */
+
+  .roster__row-more--always {
+    right: 6px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-sm);
+    background: var(--raised);
+    color: var(--ink-2);
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .roster__item:has(> .roster__row-more--always) > .roster__row {
+    padding-inline-end: 56px;
   }
 
   .roster__row-menu-panel {
@@ -360,15 +368,25 @@
     place-items: center;
   }
 
-  /* The state mark's ring takes the ground the picture stands on, which is the
-   row's fill: the quiet sidebar, or the selected pill. */
+  /* The state dot's 2px cutout ring takes the ground the picture stands on,
+   which is the row's fill: the quiet sidebar, or the selected pill. */
 
   .roster__row .bav {
     --bav-ground: var(--sidebar);
   }
 
   .roster__row.is-active .bav {
-    --bav-ground: var(--accent-soft);
+    --dot-cutout: var(--accent-soft);
+  }
+
+  /* The pair's cutout ring takes that same ground. */
+
+  .roster__row .member-pictures {
+    --mp-ground: var(--sidebar);
+  }
+
+  .roster__row.is-active .member-pictures {
+    --mp-ground: var(--accent-soft);
   }
 
   .roster__text {
@@ -928,7 +946,13 @@
       --bav-ground: var(--raised);
     }
     .roster__row.is-active .bav {
-      --bav-ground: var(--accent-soft);
+      --dot-cutout: var(--accent-soft);
+    }
+    .roster__row .member-pictures {
+      --mp-ground: var(--raised);
+    }
+    .roster__row.is-active .member-pictures {
+      --mp-ground: var(--accent-soft);
     }
     .roster__plugins,
     .roster__work {

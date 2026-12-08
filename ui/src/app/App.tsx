@@ -1038,17 +1038,20 @@ export default function App() {
                             onOpenTask={(task) => void openTask(task)}
                             onOpenRun={runDetails.open}
                           />
+                          {/* The reader covers the main area only, so the
+                              roster stays beside it as the app's one
+                              navigation. */}
+                          <Show when={runDetailsEnabled() && runDetails.run()} keyed>
+                            {(run) => (
+                              <RunDetailsView
+                                run={run}
+                                commands={commands}
+                                onClose={runDetails.close}
+                                onOpenRun={runDetails.open}
+                              />
+                            )}
+                          </Show>
                         </main>
-                        <Show when={runDetailsEnabled() && runDetails.run()} keyed>
-                          {(run) => (
-                            <RunDetailsView
-                              run={run}
-                              commands={commands}
-                              onClose={runDetails.close}
-                              onOpenRun={runDetails.open}
-                            />
-                          )}
-                        </Show>
                         <SearchPage
                           commands={commands}
                           account={account}

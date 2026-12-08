@@ -1,5 +1,6 @@
-// One Page, full screen over the Chat: its current title and version, its HTML
+// One Page over the Chat's main area: its current title and version, its HTML
 // in a sandboxed frame, and the owner's rename, share, and delete controls.
+// A wide viewport keeps the roster beside it; a phone keeps the full screen.
 // The Chat stays mounted behind it, so closing the viewer returns to the same
 // scroll, draft, and panels.
 
@@ -9,6 +10,7 @@ import { t } from "@/shared/i18n";
 import { holdFocusIn } from "@/shared/lib/focusTrap";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import Icon from "@/shared/ui/Icon";
+import PageHeader from "@/shared/ui/PageHeader";
 import { pageContentUrl } from "../model/pages";
 import "./PageViewer.css";
 
@@ -38,7 +40,6 @@ export default function PageViewer(props: PageViewerProps) {
   let shown = false;
 
   let root: HTMLDivElement | undefined;
-  let back: HTMLButtonElement | undefined;
   let titleInput: HTMLInputElement | undefined;
   let shareClose: HTMLButtonElement | undefined;
   let deleteClose: HTMLButtonElement | undefined;
@@ -101,12 +102,14 @@ export default function PageViewer(props: PageViewerProps) {
 
   // The document's own controls take the keyboard while the viewer covers the
   // Chat, and Escape closes it through the client's keyboard layer.
+  const back = () =>
+    root?.querySelector<HTMLButtonElement>(".page-viewer__head .icon-btn") ?? undefined;
   onSettled(() => {
-    back?.focus();
+    back()?.focus();
     const remove = openShortcutLayer({ id: "page-viewer", close: closeTop });
     return () => remove();
   });
-  onCleanup(holdFocusIn({ panel: () => root, fallback: () => back }));
+  onCleanup(holdFocusIn({ panel: () => root, fallback: back }));
 
   // A sharing or delete dialog is a modal of its own: the keyboard stays inside
   // it until it closes, then returns to the control that opened it.
@@ -164,11 +167,13 @@ export default function PageViewer(props: PageViewerProps) {
       return;
     }
     if (sharing()) {
-      closeShare();
+      // The Space is writing the choice: Escape waits for the answer, so a
+      // dismissed surface can never hide an applied sharing change.
+      if (!savingShare()) closeShare();
       return;
     }
     if (confirmingDelete()) {
-      closeDelete();
+      if (!deleting()) closeDelete();
       return;
     }
     props.onClose();
@@ -241,6 +246,9 @@ export default function PageViewer(props: PageViewerProps) {
     const kind = shareKind();
     if (kind === "people") return { kind: "people", users: [...shareUsers()].sort() };
     if (kind === "space") return { kind: "space" };
+    // A Group Page starts with Group access, which no choice here names: Save
+    // keeps it rather than silently narrowing the Page to its owner.
+    if (kind === "group") return { kind: "group" };
     return { kind: "owner_only" };
   }
 
@@ -302,103 +310,98 @@ export default function PageViewer(props: PageViewerProps) {
       aria-label={title()}
       data-page-viewer={props.page}
     >
-      <header class="page-viewer__head">
-        <button
-          class="page-viewer__back"
-          ref={back}
-          type="button"
-          aria-label={t("common.back")}
-          title={t("common.back")}
-          onClick={props.onClose}
-        >
-          <Icon name="chevron-left" size="sm" />
-        </button>
-        <div class="page-viewer__identity">
-          <Show
-            when={renaming()}
-            fallback={
-              <>
-                <h1 class="page-viewer__title">{title()}</h1>
-                <p class="page-viewer__meta">
-                  <span>{t("page.kind")}</span>
-                  <Show when={view()}>
-                    {(shownView) => (
-                      <>
-                        <span class="page-viewer__dot" aria-hidden="true">
-                          ·
-                        </span>
-                        <span>{t("page.version", { version: shownView().current_version })}</span>
-                        <span class="page-viewer__dot" aria-hidden="true">
-                          ·
-                        </span>
-                        <span>{t(shared() ? "page.access.shared" : "page.access.owner_only")}</span>
-                      </>
-                    )}
-                  </Show>
-                </p>
-              </>
-            }
-          >
-            <form class="page-viewer__rename" onSubmit={(event) => void saveRename(event)}>
-              <input
-                class="input page-viewer__title-input"
-                ref={titleInput}
-                name="page_title"
-                aria-label={t("page.rename.label")}
-                value={titleDraft()}
-                disabled={savingRename()}
-                onInput={(event) => setTitleDraft(event.currentTarget.value)}
-              />
+      <PageHeader
+        class="page-viewer__head"
+        measure="wide"
+        backLabel={t("common.back")}
+        onBack={props.onClose}
+        title={title()}
+        actions={
+          <Show when={owner() && !renaming()}>
+            <div class="page-viewer__actions">
               <button
-                class="btn btn--primary"
-                type="submit"
-                disabled={savingRename() || titleDraft().trim() === ""}
-              >
-                {savingRename() ? t("common.working") : t("common.save")}
-              </button>
-              <button
-                class="btn btn--quiet"
+                class="page-viewer__action"
                 type="button"
-                disabled={savingRename()}
-                onClick={cancelRename}
+                aria-label={t("page.rename")}
+                onClick={beginRename}
               >
-                {t("common.cancel")}
+                <Icon name="edit" size="sm" />
+                <span class="page-viewer__action-label">{t("page.rename")}</span>
               </button>
-            </form>
+              <button
+                class="page-viewer__action"
+                type="button"
+                aria-label={t("page.share")}
+                onClick={beginShare}
+              >
+                <Icon name="share" size="sm" />
+                <span class="page-viewer__action-label">{t("page.share")}</span>
+              </button>
+              <button
+                class="page-viewer__action page-viewer__action--danger"
+                type="button"
+                aria-label={t("page.delete")}
+                onClick={beginDelete}
+              >
+                <Icon name="trash" size="sm" />
+                <span class="page-viewer__action-label">{t("page.delete")}</span>
+              </button>
+            </div>
           </Show>
-        </div>
-        <Show when={owner() && !renaming()}>
-          <div class="page-viewer__actions">
+        }
+      >
+        {/* The rename field takes the title's place while the owner edits it;
+            the meta line names the Page the viewer currently holds. */}
+        <Show
+          when={renaming()}
+          fallback={
+            <p class="page-viewer__meta">
+              <span>{t("page.kind")}</span>
+              <Show when={view()}>
+                {(shownView) => (
+                  <>
+                    <span class="page-viewer__dot" aria-hidden="true">
+                      ·
+                    </span>
+                    <span>{t("page.version", { version: shownView().current_version })}</span>
+                    <span class="page-viewer__dot" aria-hidden="true">
+                      ·
+                    </span>
+                    <span>{t(shared() ? "page.access.shared" : "page.access.owner_only")}</span>
+                  </>
+                )}
+              </Show>
+            </p>
+          }
+        >
+          <form class="page-viewer__rename" onSubmit={(event) => void saveRename(event)}>
+            <input
+              class="input page-viewer__title-input"
+              ref={titleInput}
+              name="page_title"
+              aria-label={t("page.rename.label")}
+              value={titleDraft()}
+              disabled={savingRename()}
+              onInput={(event) => setTitleDraft(event.currentTarget.value)}
+            />
             <button
-              class="page-viewer__action"
-              type="button"
-              aria-label={t("page.rename")}
-              onClick={beginRename}
+              class="btn btn--primary"
+              type="submit"
+              disabled={savingRename() || titleDraft().trim() === ""}
             >
-              <Icon name="edit" size="sm" />
-              <span class="page-viewer__action-label">{t("page.rename")}</span>
+              {savingRename() ? t("common.working") : t("common.save")}
             </button>
             <button
-              class="page-viewer__action"
+              class="btn btn--quiet"
               type="button"
-              aria-label={t("page.share")}
-              onClick={beginShare}
+              disabled={savingRename()}
+              onClick={cancelRename}
             >
-              <Icon name="share" size="sm" />
-              <span class="page-viewer__action-label">{t("page.share")}</span>
+              {t("common.cancel")}
             </button>
-            <button
-              class="page-viewer__action page-viewer__action--danger"
-              type="button"
-              aria-label={t("page.delete")}
-              onClick={beginDelete}
-            >
-              <Icon name="trash" size="sm" />
-              <span class="page-viewer__action-label">{t("page.delete")}</span>
-            </button>
-          </div>
+          </form>
         </Show>
-      </header>
+      </PageHeader>
 
       <Show when={renameError()}>
         <p class="page-viewer__error banner banner--error" role="alert">

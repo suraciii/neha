@@ -54,7 +54,7 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
           size="sm"
         />
         <div class="approval__head-text">
-          <h3>{t("group.approval.headline", { name: props.botName, tool: tool() })}</h3>
+          <h2>{t("group.approval.headline", { name: props.botName, tool: tool() })}</h2>
           <Show when={props.approval.subagent_title}>
             {(title) => (
               <p class="approval__source">

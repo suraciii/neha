@@ -276,6 +276,20 @@ describe("App Run details", () => {
     expect(document.activeElement).toBe(trigger);
   });
 
+  it("opens inside the main area so the roster stays beside the reader", async () => {
+    enable();
+    space.messages = [reply()];
+    space.runTraces.r1 = runTraceResult(runListItem());
+    const view = await openChat();
+    flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".chat__run-entry")));
+    await waitFor(() => expect(view.container.querySelector(".run-details")).toBeTruthy());
+    // The reader covers the main area only; the roster is still the app's
+    // navigation and keeps the reader inside the Chat's column.
+    expect(element(view, ".main").contains(element(view, ".run-details"))).toBe(true);
+    expect(element(view, ".roster")).toBeTruthy();
+    expect(element(view, ".chat__run-entry")).toBeTruthy();
+  });
+
   it("uses phone history for Back and Forward without losing the Bot panel", async () => {
     history.replaceState(null, "", "/");
     mobile();

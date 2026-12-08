@@ -51,7 +51,7 @@
     min-width: 0;
   }
 
-  .approval__head h3 {
+  .approval__head h2 {
     margin: 0;
     font-size: var(--text-base);
     font-weight: 600;
@@ -303,8 +303,12 @@
   }
 
   .question__option {
-    min-height: 40px;
-    padding: 0 12px;
+    /* A choice wraps: the line keeps its own leading and the button grows with
+     it instead of clipping the second line against the 40px control step. */
+    height: auto;
+    min-height: var(--h-ctl-md);
+    padding: 8px 12px;
+    line-height: 1.4;
     text-align: left;
   }
 
@@ -399,5 +403,19 @@
     .question {
       max-width: 86%;
     }
+  }
+}
+
+/* A narrow Chat column or Thread side panel turns a card's row of answers into
+   a column of full-width buttons, so a wrapped choice keeps its own line. */
+@container (max-width: 440px) {
+  .approval__actions,
+  .question__options {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .approval__actions .btn,
+  .question__option {
+    width: 100%;
   }
 }

@@ -196,9 +196,9 @@ describe("App with Questions", () => {
     });
     record("neha.question.requested", { ...question });
     await waitFor(() =>
-      expect(element(view, ".question h3").textContent).toBe("Which environment?"),
+      expect(element(view, ".question h2").textContent).toBe("Which environment?"),
     );
-    expect(element(view, ".question h3").textContent).toBe("Which environment?");
+    expect(element(view, ".question h2").textContent).toBe("Which environment?");
     expect(element(view, ".chat__head").textContent).toContain("Bot has a question");
 
     record("neha.question.decided", {

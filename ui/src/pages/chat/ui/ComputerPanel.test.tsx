@@ -52,6 +52,7 @@ function view(
   options: {
     commands?: Commands;
     background?: NonNullable<Chat["background"]>;
+    screenOpen?: boolean;
   } = {},
 ) {
   const onWatch = vi.fn();
@@ -71,6 +72,7 @@ function view(
       localComputerId={localComputerId}
       status="idle"
       activity={null}
+      screenOpen={options.screenOpen}
       onWatch={onWatch}
     />
   ));
@@ -100,8 +102,25 @@ describe("ComputerPanel screen capability", () => {
     const screen = view({ kind: "hosted", screen: true });
     const frame = screen.container.querySelector(".computer__screen");
     expect(frame?.className).not.toContain("computer__screen--compact");
-    expect(frame?.textContent).toContain("opens from the Chat's Screen control");
+    expect(frame?.textContent).toContain("Opens the Screen");
     expect(screen.container.querySelector(".computer__permissions")).toBeNull();
+  });
+
+  it("opens the Screen from the 16:10 preview and collapses the preview while it is open", () => {
+    const preview = view({ kind: "hosted", screen: true });
+    const frame = preview.container.querySelector<HTMLButtonElement>(
+      "button.computer__screen--button",
+    );
+    if (!frame) throw new Error("no clickable screen preview");
+    expect(frame.querySelector(".icon")).toBeTruthy();
+    fireEvent.click(frame);
+    expect(preview.onWatch).toHaveBeenCalledTimes(1);
+
+    // One Computer shows one screen: with the Screen open, the static preview
+    // is gone instead of sitting beside it.
+    const open = view({ kind: "hosted", screen: true }, undefined, bot, { screenOpen: true });
+    expect(open.container.querySelector(".computer__screen")).toBeNull();
+    expect(open.container.querySelector(".computer__note")).toBeNull();
   });
 
   it("shows a Local screen capability without offering remote screen sharing", () => {

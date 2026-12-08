@@ -143,6 +143,16 @@ describe("the Page Card", () => {
 });
 
 describe("the Page viewer", () => {
+  it("keeps the roster beside the Page on a wide viewport", async () => {
+    const view = await openPageViewer();
+    // The viewer is an overlay inside the main area, not a route or a
+    // client-wide surface: the roster stays mounted and usable beside it.
+    expect(element(view, ".main").contains(element(view, ".page-viewer"))).toBe(true);
+    expect(element(view, ".roster")).toBeTruthy();
+    expect(element(view, ".page-viewer__head").classList.contains("page__head")).toBe(true);
+    expect(element(view, ".page-viewer__head")).toBeTruthy();
+  });
+
   it("fills the Chat with the current version in a sandboxed frame", async () => {
     const view = await openPageViewer(pageOf({ current_version: 2 }));
     const frame = element<HTMLIFrameElement>(view, ".page-viewer__frame");
@@ -154,7 +164,7 @@ describe("the Page viewer", () => {
     expect(frame.getAttribute("referrerpolicy")).toBe("no-referrer");
     expect(frame.hasAttribute("srcdoc")).toBe(false);
     expect(frame.getAttribute("title")).toBe("Q3 report");
-    expect(element(view, ".page-viewer__title").textContent).toBe("Q3 report");
+    expect(element(view, ".page-viewer__head .page__titles h1").textContent).toBe("Q3 report");
     expect(element(view, ".page-viewer__meta").textContent).toContain("Version 2");
     expect(element(view, ".page-viewer__meta").textContent).toContain("Only you");
     // The Chat stays mounted underneath, so closing the viewer returns to the
@@ -173,7 +183,7 @@ describe("the Page viewer", () => {
     // The phone keeps the same full-screen viewer over the Chat.
     mobile();
     expect(element(view, ".page-viewer")).toBeTruthy();
-    flush(() => fireEvent.click(element(view, ".page-viewer__back")));
+    flush(() => fireEvent.click(element(view, ".page-viewer__head .icon-btn")));
     await waitFor(() => expect(view.container.querySelector(".page-viewer")).toBeNull());
     expect(element(view, ".chat__name-text").textContent).toBe("Scout");
   });
@@ -192,7 +202,7 @@ describe("the Page viewer", () => {
 
   it("offers Rename, Share, and Delete only to the Page's owner", async () => {
     const view = await openPageViewer(pageOf({ owner: "u2", access: { kind: "space" } }));
-    expect(element(view, ".page-viewer__title").textContent).toBe("Q3 report");
+    expect(element(view, ".page-viewer__head .page__titles h1").textContent).toBe("Q3 report");
     expect(element(view, ".page-viewer__meta").textContent).toContain("Shared");
     expect(maybeButton(view, "Rename")).toBeNull();
     expect(maybeButton(view, "Share")).toBeNull();
@@ -210,7 +220,9 @@ describe("the owner's Page controls", () => {
     flush(() => fireEvent.input(input, { target: { value: "Q4 report" } }));
     flush(() => fireEvent.submit(element(view, ".page-viewer__rename")));
 
-    await waitFor(() => expect(element(view, ".page-viewer__title").textContent).toBe("Q4 report"));
+    await waitFor(() =>
+      expect(element(view, ".page-viewer__head .page__titles h1").textContent).toBe("Q4 report"),
+    );
     expect(space.pageRenames).toEqual([{ page: "pg1", title: "Q4 report" }]);
   });
 
@@ -357,7 +369,9 @@ describe("a Page change from the record", () => {
     // A rename reaches the open viewer and the Card behind it.
     space.pages = [{ ...page, current_version: 2, title: "Q4 report" }];
     record("neha.page.renamed", { page: page.id, title: "Q4 report" });
-    await waitFor(() => expect(element(view, ".page-viewer__title").textContent).toBe("Q4 report"));
+    await waitFor(() =>
+      expect(element(view, ".page-viewer__head .page__titles h1").textContent).toBe("Q4 report"),
+    );
     await waitFor(() => expect(element(view, ".page-card__title").textContent).toBe("Q4 report"));
 
     // Losing access closes the viewer, and the Card becomes generic at once.

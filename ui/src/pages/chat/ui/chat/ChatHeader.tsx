@@ -7,8 +7,9 @@ import {
   onCleanup,
   Show,
 } from "solid-js";
-import { type Commands, computerOffersScreen, type RunStatus } from "@/shared/api";
+import { type ChatStatus, type Commands, computerOffersScreen, type RunStatus } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { botStateOf } from "@/shared/lib/botState";
 import { dateTimeLabel } from "@/shared/lib/format";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
@@ -143,7 +144,7 @@ function SubagentRow(props: {
           onClick={() => setExpanded((open) => !open)}
         >
           <span class="chat__agent-title">{title()}</span>{" "}
-          <span class="chat__agent-status">· {subagentStatus(props.item.status)}</span>
+          <span class="chat__agent-status">{subagentStatus(props.item.status)}</span>
         </button>
         <Show
           when={
@@ -315,11 +316,21 @@ export function SubagentPanel(props: {
         aria-controls={panelId}
         onClick={() => setOpen((shown) => !shown)}
       >
+        {/* A phone has room for a glyph and the count, not for the sentence:
+            the label below the 560px band is visually hidden but still names
+            the control for assistive technology. The glyph and the badge are
+            decoration for the same words. */}
+        <span class="chat__background-glyph" aria-hidden="true">
+          <Icon name="branch" size="sm" />
+        </span>
         <span class="chat__background-summary" aria-live="polite">
           <span class="chat__background-label">{count()}</span>
           <Show when={props.items.at(-1)}>
             {(item) => <span class="chat__background-item">{backgroundItem(item())}</span>}
           </Show>
+        </span>
+        <span class="chat__background-count" aria-hidden="true">
+          {props.items.length}
         </span>
       </button>
       <Popover
@@ -408,6 +419,29 @@ export default function ChatHeader(props: ChatHeaderProps) {
     },
   );
   const available = () => props.chat?.bot_usable !== false;
+  // The Space's projection of the Chat's Run state. A failed Run keeps its own
+  // terminal pill, so it never reads as work in progress here.
+  const projection = (): ChatStatus =>
+    status.waitingForAnswer()
+      ? "waiting"
+      : status.failed()
+        ? "failed"
+        : props.busy
+          ? "working"
+          : "idle";
+  // The header reads the client's one precedence for a Bot's state: an
+  // unanswered request (an Approval, Question, Credential, or Control request)
+  // outranks work in progress, which outranks idle. The Cards in the stream can
+  // arrive before the projection catches up, so the Cards enter the same answer.
+  const state = () =>
+    botStateOf({
+      status: projection(),
+      waiting:
+        status.waiting().length > 0 ||
+        status.questionWaiting() ||
+        status.credentialWaiting() ||
+        status.takeover() !== null,
+    });
   const hosted = () => computerOffersScreen(props.computer);
   const localWatch = () =>
     localComputerCanWatch(props.computer, props.bot, props.account.id, props.localComputerId);
@@ -617,7 +651,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
           </div>
         )}
       </Show>
-      <Show when={available() && status.waitingForAnswer()}>
+      <Show when={available() && state().tone === "attention"}>
         <button
           class="chat__attention"
           type="button"
@@ -642,7 +676,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
           <span class="chat__screen-long">{screenLabel()}</span>
         </button>
       </Show>
-      <Show when={available() && props.busy && !status.waitingForAnswer() && !status.failed()}>
+      <Show when={available() && state().tone === "running"}>
         <span
           class="chat__state"
           role="status"

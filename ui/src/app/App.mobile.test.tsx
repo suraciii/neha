@@ -292,7 +292,7 @@ describe("the mobile client", () => {
 
     history.forward();
     await waitFor(() => expect(element(view, ".page-viewer")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, ".page-viewer__back")));
+    flush(() => fireEvent.click(element(view, ".page-viewer__head .icon-btn")));
     await waitFor(() => expect(view.container.querySelector(".page-viewer")).toBeNull());
 
     history.back();
@@ -314,7 +314,7 @@ describe("the mobile client", () => {
     flush(() => fireEvent.click(element(view, "button.page-card")));
     await waitFor(() => expect(element(view, ".page-viewer")).toBeTruthy());
 
-    flush(() => fireEvent.click(element(view, ".page-viewer__back")));
+    flush(() => fireEvent.click(element(view, ".page-viewer__head .icon-btn")));
     await waitFor(() => expect(view.container.querySelector(".page-viewer")).toBeNull());
     expect(element(view, ".chat__name-text").textContent).toBe("Scout");
     expect(history.state?.chat).toBe(space.chat.id);
@@ -336,7 +336,7 @@ describe("the mobile client", () => {
 
     setViewWidth(1024);
     flush();
-    flush(() => fireEvent.click(element(view, ".page-viewer__back")));
+    flush(() => fireEvent.click(element(view, ".page-viewer__head .icon-btn")));
     await waitFor(() => expect(view.container.querySelector(".page-viewer")).toBeNull());
     expect(history.state?.chat).toBe(space.chat.id);
     expect(history.state?.nehaOverlay ?? null).toBeNull();
@@ -360,7 +360,7 @@ describe("the mobile client", () => {
     const view = renderApp();
     await waitFor(() => expect(element(view, ".page-viewer")).toBeTruthy());
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
-    flush(() => fireEvent.click(element(view, ".page-viewer__back")));
+    flush(() => fireEvent.click(element(view, ".page-viewer__head .icon-btn")));
     await waitFor(() => expect(view.container.querySelector(".page-viewer")).toBeNull());
     expect(history.state?.nehaOverlay ?? null).toBeNull();
   });

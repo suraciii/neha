@@ -37,6 +37,11 @@ function declaration(rule: Rule, property: string): string {
   return value;
 }
 
+function media(path: string, query: string, selector: string): Rule {
+  const found = findRules(selector, { path, media: query });
+  return exactRule(found, selector);
+}
+
 function body(rule: Rule): string {
   return declarations(rule)
     .map((node) => node.toString())
@@ -57,6 +62,7 @@ function expectTokensOnly(rule: Rule, what: string) {
 
 const styles: string | undefined = undefined;
 const computerCss = "pages/chat/ui/ComputerPanel.css";
+const runCss = "pages/chat/ui/RunDetailsView.css";
 const computer = read("src", "pages", "chat", "ui", "ComputerPanel.tsx");
 const botPanel = read("src", "pages", "chat", "ui", "BotPanel.tsx");
 const settings = read("src", "pages", "settings", "ui", "SettingsDialog.tsx");
@@ -129,16 +135,54 @@ describe("the Chat's Computer panel", () => {
   });
 
   it("offers one quiet Local Watch action and no fake preview", () => {
-    // The card never embeds a viewer. Watch opens the Chat's existing screen
-    // surface, where the frame buffer client is loaded only on demand.
-    expect(computer.match(/<button/g)).toHaveLength(1);
+    // The card never embeds a viewer. The 16:10 frame is the Screen's own
+    // entry, and Watch opens the same surface for a remote Local screen; the
+    // frame buffer client is loaded only on demand.
+    expect(computer).toContain('class="computer__screen computer__screen--button"');
     expect(computer).toContain('class="btn btn--quiet computer__watch"');
     for (const forbidden of ["<a ", "<input", "<video", "<canvas", "<img"]) {
       expect(computer, `the panel holds no ${forbidden}`).not.toContain(forbidden);
     }
+    // The preview is a control: it carries the pointer and a visible focus
+    // ring rather than looking like a static frame.
+    const preview = rule(computerCss, ".computer__screen--button");
+    expect(declaration(preview, "cursor")).toBe("pointer");
+    const focus = findRules(".computer__screen--button:focus-visible", { path: computerCss })[0];
+    if (!focus) throw new Error("no preview focus rule");
+    expect(body(focus)).toContain("outline");
     expect(declaration(rule(computerCss, ".computer"), "border-left")).toBe(
       "1px solid var(--line)",
     );
+  });
+});
+
+describe("the Run details reader", () => {
+  it("covers the main area on a wide viewport and a scrim-backed sheet on a phone", () => {
+    const reader = rule(runCss, ".run-details");
+    expect(declaration(reader, "position")).toBe("absolute");
+    expect(declaration(reader, "inset")).toBe("0");
+    expect(declaration(reader, "z-index")).toBe("var(--z-overlay)");
+
+    const phone = media(runCss, "(max-width: 900px)", ".run-details");
+    expect(declaration(phone, "position")).toBe("fixed");
+    expect(declaration(phone, "background")).toBe("var(--scrim)");
+    const head = media(runCss, "(max-width: 900px)", ".run-details__head");
+    expect(declaration(head, "border-radius")).toBe("20px 20px 0 0");
+    expect(declaration(head, "background")).toBe("var(--raised)");
+    expect(
+      declaration(media(runCss, "(max-width: 900px)", ".run-details__body"), "background"),
+    ).toBe("var(--raised)");
+  });
+
+  it("keeps the Step chevron and its expanded turn on a phone", () => {
+    // The phone band used to hide the action row's chevron; the expanded state
+    // now shows through at every width.
+    expect(findRules(".run-details__chev", { path: runCss, media: /560/ })).toEqual([]);
+    const expanded = findRules('.run-details__toggle[aria-expanded="true"] .run-details__chev', {
+      path: runCss,
+    })[0];
+    if (!expanded) throw new Error("no expanded chevron rule");
+    expect(declaration(expanded, "transform")).toBe("rotate(180deg)");
   });
 });
 

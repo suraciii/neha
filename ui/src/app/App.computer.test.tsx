@@ -119,10 +119,13 @@ describe("the Chat's Computer panel", () => {
     expect(fact(hosted, "Kind")).toBe("Hosted Computer");
     expect(fact(hosted, "Workspace")).toBe("/hosted");
     // A Hosted Computer has a screen of its own: the frame says where it opens.
-    expect(element(hosted, ".computer__screen").textContent).toContain(
-      "The live screen opens from the Chat's Screen control.",
-    );
+    expect(element(hosted, ".computer__screen").textContent).toContain("Opens the Screen");
     expect(element(hosted, ".computer__note").textContent).toContain("Take control pauses the Bot");
+    // The frame is the Screen's own entry: choosing it opens the same surface
+    // and leaves the panel without a second screen.
+    flush(() => fireEvent.click(element(hosted, "button.computer__screen--button")));
+    await waitFor(() => expect(hosted.container.querySelector(".screen")).toBeTruthy());
+    expect(hosted.container.querySelector(".computer__screen--button")).toBeNull();
 
     // A Local Computer's record names no Workspace, so the panel says nothing.
     space.bot.computer = "p1";
@@ -290,9 +293,7 @@ describe("the Chat's Computer panel", () => {
     cleanup();
     const awake = await openChat();
     expect(fact(awake, "Status")).toBe("Awake");
-    expect(element(awake, ".computer__screen").textContent).toContain(
-      "The live screen opens from the Chat's Screen control.",
-    );
+    expect(element(awake, ".computer__screen").textContent).toContain("Opens the Screen");
     expect(awake.container.querySelector(".computer__fact dd .state-text--online")).toBeTruthy();
   });
 

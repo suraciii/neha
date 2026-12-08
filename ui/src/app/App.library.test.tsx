@@ -184,12 +184,12 @@ describe("the Bot's Library tab", () => {
     flush(() => fireEvent.click(row));
 
     await waitFor(() => expect(element(view, ".page-viewer__frame")).toBeTruthy());
-    expect(element(view, ".page-viewer__title").textContent).toBe("Q3 report");
+    expect(element(view, ".page-viewer__head .page__titles h1").textContent).toBe("Q3 report");
     expect(element<HTMLIFrameElement>(view, ".page-viewer__frame").getAttribute("src")).toBe(
       "/api/pages/pg1/content?v=3",
     );
 
-    flush(() => fireEvent.click(element(view, ".page-viewer__back")));
+    flush(() => fireEvent.click(element(view, ".page-viewer__head .icon-btn")));
     await waitFor(() => expect(view.container.querySelector(".page-viewer")).toBeNull());
     // Back returns to the Library tab it was opened from, with its row in
     // place and the keyboard on that row again.

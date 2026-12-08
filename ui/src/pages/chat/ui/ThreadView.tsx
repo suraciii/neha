@@ -11,6 +11,7 @@ import type {
   ThreadSummary,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { botStateOf } from "@/shared/lib/botState";
 import { messageFor } from "@/shared/lib/errors";
 import Icon from "@/shared/ui/Icon";
 import { SubagentPanel } from "./chat/ChatHeader";
@@ -21,6 +22,7 @@ import type { ChatViewProps } from "./chat/props";
 import { createChatStatus } from "./chat/status";
 import { createComposer } from "./chat/useComposer";
 import { createMessageTimeline } from "./chat/useMessageTimeline";
+import "./ThreadView.css";
 
 type ThreadViewProps = ChatViewProps & {
   group: Group;
@@ -61,13 +63,6 @@ export default function ThreadView(props: ThreadViewProps) {
       .find((message) => message.id === props.thread)
       ?.text.split("\n")[0] ??
     t("group.threads.label");
-  const statusLabel = (status: ThreadSummary["status"]) => {
-    if (status === "working") return t("chat.working");
-    if (status === "waiting") return t("chat.waiting.short");
-    if (status === "failed") return t("chat.failed");
-    return t("group.threads.status.idle");
-  };
-
   async function load(thread: string, conversation = props.group.id, commands = props.commands) {
     const current = ++generation;
     setLoading(true);
@@ -228,6 +223,25 @@ export default function ThreadView(props: ThreadViewProps) {
     identity,
   );
 
+  // The Thread header names the state the roster row and the Chat header name:
+  // an unanswered Approval or Question first, then work in progress, then
+  // idle. The Thread's own projection can lag the Cards, so both enter.
+  const state = () =>
+    botStateOf({
+      status: summary()?.status ?? null,
+      waiting: status.waiting().length > 0 || status.questionWaiting(),
+    });
+  // A failed Thread keeps its own terminal mark; the helper's three tones do not
+  // include one.
+  const statusTone = () => (summary()?.status === "failed" ? "failed" : state().tone);
+  const statusLabel = () => {
+    if (summary()?.status === "failed") return t("chat.failed");
+    // A Thread names a group-level wait, which may belong to another member,
+    // so it keeps the neutral word rather than the Bot row's "on you" line.
+    if (state().tone === "attention") return t("chat.waiting.short");
+    return state().text ?? t("group.threads.status.idle");
+  };
+
   const timeline = createMessageTimeline(
     {
       get account() {
@@ -382,7 +396,9 @@ export default function ThreadView(props: ThreadViewProps) {
         </button>
         <h2>{title()}</h2>
         <Show when={summary()}>
-          {(known) => <span class="thread-view__status">{statusLabel(known().status)}</span>}
+          <span class={`thread-view__status thread-view__status--${statusTone()}`}>
+            {statusLabel()}
+          </span>
         </Show>
         <Show when={background().length > 0}>
           <SubagentPanel

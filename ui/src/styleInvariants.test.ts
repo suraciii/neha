@@ -135,6 +135,18 @@ describe("the stylesheet invariants", () => {
     for (const rule of pill) expect(declValue(rule, "height")).toBe("var(--h-badge)");
   });
 
+  it("closes Bot Markdown heading tracking under Chinese", () => {
+    const overrides = findRules(/html\[lang="zh-CN"\]/, {
+      path: "shared/styles/overrides.css",
+    });
+    const tracked = overrides.filter(
+      (rule) =>
+        rule.selectors.join(", ").includes(".md-heading") &&
+        declValue(rule, "letter-spacing") === "0",
+    );
+    expect(tracked.length).toBeGreaterThan(0);
+  });
+
   it("keeps a link-button free of the anchor underline", () => {
     const links = findRules(/^a\.btn$/, { path: "shared/styles/reset.css" });
     expect(links.length).toBeGreaterThan(0);

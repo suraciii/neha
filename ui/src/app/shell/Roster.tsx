@@ -25,6 +25,7 @@ import type {
 } from "@/shared/api";
 import { spaceInitial, spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
+import { botStateOf } from "@/shared/lib/botState";
 import { rollD20 } from "@/shared/lib/d20";
 import { compareBotIds } from "@/shared/lib/domain";
 import { timeOfDay } from "@/shared/lib/format";
@@ -33,7 +34,6 @@ import Avatar from "@/shared/ui/Avatar";
 import BotAvatar, {
   type BotColour,
   type BotShape,
-  type BotState,
   botColour,
   botShape,
 } from "@/shared/ui/BotAvatar";
@@ -48,10 +48,6 @@ import "./Roster.css";
 // What the main area shows beside the roster: Chats, a Bot's details panel, the
 // unified Plugins page, or the task boards. Settings is a surface of its own.
 export type ShellView = "chats" | "bots" | "plugins" | "boards" | "all-tasks";
-
-// What one roster row says about its Chat, from the record and this page's own
-// memory of it. Waiting comes before Working, and Working before Unread.
-type RowState = "waiting" | "working" | "unread" | null;
 
 const LONG_PRESS_MS = 500;
 const LONG_PRESS_MOVE_PX = 10;
@@ -514,22 +510,24 @@ export default function Roster(props: RosterProps) {
     );
   }
 
-  // The one state a row shows, in the precedence the Chat specification sets:
-  // Waiting over Working, and both over Unread. A waiting approval or credential
-  // request in the notification list makes its Chat wait even when the Space's
-  // own projection has not caught up yet.
-  function stateOf(chat: Chat | null, entry: AttentionEntry | undefined): RowState {
-    if (chat === null) return null;
-    const background = chat.background ?? [];
-    if (
-      entry !== undefined ||
-      props.statuses[chat.id] === "waiting" ||
-      background.some((item) => item.status === "waiting")
-    ) {
-      return "waiting";
-    }
-    if (props.statuses[chat.id] === "working") return "working";
-    return props.unread[chat.id] === true ? "unread" : null;
+  // The one state a row says, from the client's shared precedence: an unanswered
+  // Approval or Question first, then a working Run, then the unread answer, and
+  // otherwise no state (the row shows the preview). A waiting approval or
+  // credential request in the notification list makes its Chat wait even when
+  // the Space's own projection has not caught up yet.
+  function stateOf(chat: Chat | null, entry: AttentionEntry | undefined) {
+    if (chat === null) return botStateOf({});
+    const status = props.statuses[chat.id] ?? null;
+    return botStateOf({
+      status,
+      waiting:
+        entry !== undefined ||
+        status === "waiting" ||
+        (chat.background ?? []).some((item) => item.status === "waiting"),
+      unread: props.unread[chat.id] === true,
+      detail: entry?.detail ?? null,
+      progress: props.progress[chat.id] ?? null,
+    });
   }
 
   function backgroundLabel(chat: Chat | null): string {
@@ -538,22 +536,6 @@ export default function Roster(props: RosterProps) {
     return t(count === 1 ? "chat.background.count.one" : "chat.background.count.other", {
       count,
     });
-  }
-
-  // The state a row says, in the User's words.
-  function stateLabelOf(state: RowState, entry: AttentionEntry | undefined): string | null {
-    if (state === "waiting")
-      return entry ? t("roster.waiting.reason", { reason: entry.detail }) : t("roster.waiting");
-    if (state === "unread") return t("roster.unread");
-    return null;
-  }
-
-  // The working label carries the plan's done count, so the row keeps one mark.
-  function workingLabel(chat: Chat): string {
-    const progress = props.progress[chat.id];
-    return progress
-      ? t("chat.working.plan", { done: progress.done, total: progress.total })
-      : t("chat.working");
   }
 
   // What the row says under the Bot's name when no state applies: the latest
@@ -580,10 +562,11 @@ export default function Roster(props: RosterProps) {
 
   // A Chat whose Bot is no longer usable keeps its place after the Bot rows.
   // The identifier order is the same ordinal order the Bot rows use.
-  const unavailableChats = () =>
-    props.chats
+  function unavailableChats() {
+    return props.chats
       .filter((chat) => chat.bot_usable === false)
       .sort((left, right) => compareBotIds(left.id, right.id));
+  }
 
   // A Chat or Group row names the selected row only while the Chat surface is
   // the one on screen: Plugins, Boards, and All Tasks replace the main area, so
@@ -592,12 +575,6 @@ export default function Roster(props: RosterProps) {
 
   function chatBotName(chat: Chat): string {
     return chat.bot_name ?? props.bots.find((bot) => bot.id === chat.bot)?.name ?? t("chat.title");
-  }
-
-  function rowStateLabel(chat: Chat | null, entry: AttentionEntry | undefined): string {
-    const state = stateOf(chat, entry);
-    if (state === "working" && chat !== null) return workingLabel(chat);
-    return stateLabelOf(state, entry) ?? "";
   }
 
   function open(bot: Bot, chat: Chat | null) {
@@ -615,6 +592,7 @@ export default function Roster(props: RosterProps) {
       maxHeight: window.innerHeight - 16,
     });
     setBotMuteError(false);
+    setBotPrimaryError(false);
     setBotMenu(bot.id);
     queueMicrotask(() => {
       const panel = document.querySelector<HTMLElement>(`[data-bot-menu-panel="${bot.id}"]`);
@@ -654,7 +632,13 @@ export default function Roster(props: RosterProps) {
   async function setPrimary(bot: Bot) {
     setBotPrimaryError(false);
     const saved = await props.onPrimaryBot?.(bot.id);
-    if (saved === false) setBotPrimaryError(true);
+    if (saved === false) {
+      setBotPrimaryError(true);
+      return;
+    }
+    // The slot the menu changed is saved: close the menu over the row it
+    // changed rather than leaving it open with nothing left to do.
+    closeBotMenu();
   }
 
   async function toggleBotMute(bot: Bot) {
@@ -753,6 +737,16 @@ export default function Roster(props: RosterProps) {
           .querySelector<HTMLElement>(`[data-bot-menu-panel="${id}"] [role="menuitem"]`)
           ?.focus();
       });
+    },
+  );
+
+  // A row menu names one Chat. Leaving that Chat clears any refusal the menu
+  // showed, so the next Bot's menu never opens on the previous Chat's error.
+  createEffect(
+    () => props.activeChat?.id ?? props.activeGroup?.id ?? null,
+    () => {
+      setBotMuteError(false);
+      setBotPrimaryError(false);
     },
   );
 
@@ -1085,19 +1079,10 @@ export default function Roster(props: RosterProps) {
                       : undefined;
                   };
                   const state = () => stateOf(chat(), entry());
-                  const stateLabel = () => rowStateLabel(chat(), entry());
                   const active = () =>
                     chatSurfaceActive() && chat() !== null && props.activeChat?.id === chat()?.id;
                   const preview = () => previewOf(bot, chat());
                   const time = () => timeOf(chat());
-                  const avatarState = (): BotState =>
-                    state() === "waiting"
-                      ? "waiting"
-                      : state() === "working"
-                        ? "working"
-                        : state() === "unread"
-                          ? "unread"
-                          : "idle";
                   let longPress: ReturnType<typeof setTimeout> | undefined;
                   let pressPoint: { x: number; y: number } | null = null;
                   let pressPointer: number | null = null;
@@ -1149,7 +1134,6 @@ export default function Roster(props: RosterProps) {
                         type="button"
                         aria-current={active() ? "page" : undefined}
                         aria-keyshortcuts="ContextMenu Shift+F10"
-                        title={t("notify.rowMenu", { name: bot.name })}
                         data-bot-row={bot.id}
                         onClick={(event) => {
                           if (longPressTrigger === event.currentTarget) {
@@ -1195,7 +1179,7 @@ export default function Roster(props: RosterProps) {
                         <span class="roster__avatar">
                           <BotAvatar
                             name={bot.name}
-                            state={avatarState()}
+                            state={state().mark}
                             shape={bot.picture?.shape}
                             colour={bot.picture?.colour}
                             value={bot.picture?.value ?? undefined}
@@ -1212,8 +1196,7 @@ export default function Roster(props: RosterProps) {
                               {(owner) => (
                                 <span
                                   class="roster__badge badge"
-                                  role="img"
-                                  title={t("roster.sharedBy", { name: owner() })}
+                                  role="note"
                                   aria-label={t("roster.sharedBy", { name: owner() })}
                                 >
                                   {owner()}
@@ -1221,13 +1204,7 @@ export default function Roster(props: RosterProps) {
                               )}
                             </Show>
                             <Show when={bot.primary === true && bot.owner === props.account.id}>
-                              <span
-                                class="roster__badge badge"
-                                data-primary-bot={bot.id}
-                                role="img"
-                                title={t("roster.primary")}
-                                aria-label={t("roster.primary")}
-                              >
+                              <span class="roster__badge badge" data-primary-bot={bot.id}>
                                 {t("roster.primary")}
                               </span>
                             </Show>
@@ -1236,7 +1213,7 @@ export default function Roster(props: RosterProps) {
                             </Show>
                           </span>
                           <Show
-                            when={state() !== null}
+                            when={state().text !== null}
                             fallback={
                               backgroundLabel(chat()) ? (
                                 <span class="roster__preview">{backgroundLabel(chat())}</span>
@@ -1245,24 +1222,22 @@ export default function Roster(props: RosterProps) {
                               )
                             }
                           >
-                            <span class={`roster__state roster__state--${state()}`}>
-                              {stateLabel()}
+                            <span class={`roster__state roster__state--${state().mark}`}>
+                              {state().text}
                             </span>
                           </Show>
                         </span>
                       </button>
-                      <Show when={!props.mobile}>
-                        <button
-                          class="roster__row-more"
-                          type="button"
-                          aria-label={t("notify.rowMenu", { name: bot.name })}
-                          aria-haspopup="menu"
-                          aria-expanded={botMenu() === bot.id ? "true" : "false"}
-                          onClick={(event) => openBotMenu(bot, event.currentTarget)}
-                        >
-                          <Icon name="more" />
-                        </button>
-                      </Show>
+                      <button
+                        class={`roster__row-more${props.mobile ? " roster__row-more--always" : ""}`}
+                        type="button"
+                        aria-label={t("notify.rowMenu", { name: bot.name })}
+                        aria-haspopup="menu"
+                        aria-expanded={botMenu() === bot.id ? "true" : "false"}
+                        onClick={(event) => openBotMenu(bot, event.currentTarget)}
+                      >
+                        <Icon name="more" />
+                      </button>
                       <Show when={botMenu() === bot.id}>
                         <div
                           class="roster__row-menu-panel"

@@ -153,12 +153,19 @@ describe("the phone Chat header", () => {
   });
 
   it("draws the waiting, working, failed, and Stop controls as floating pills", () => {
-    for (const selector of [".chat__attention", ".chat__state", ".chat__stop"]) {
+    for (const selector of [".chat__state", ".chat__stop"]) {
       const floating = media(chat, PHONE, selector, true);
       expect(declaration(floating, "height"), `${selector} height`).toBe("40px");
       expect(declaration(floating, "background"), `${selector} surface`).toBe("var(--raised)");
       expect(declaration(floating, "border"), `${selector} edge`).toBe("1px solid var(--line)");
     }
+    // The Attention control is the one filled pill on the phone's quiet row:
+    // solid ink with the inverse glyph, at the same 40px geometry.
+    const attention = media(chat, PHONE, ".chat__attention");
+    expect(declaration(attention, "border")).toBe("0");
+    expect(declaration(attention, "background")).toBe("var(--ink)");
+    expect(declaration(attention, "color")).toBe("var(--attention-ink)");
+    expect(declaration(media(chat, PHONE, ".chat__attention", true), "height")).toBe("40px");
     // A phone has room for a glyph, not for the words: the accessible name
     // keeps saying what the control does.
     for (const selector of [".chat__attention", ".chat__state", ".chat__stop"]) {
@@ -746,18 +753,22 @@ describe("the phone sheets", () => {
 });
 
 describe("the phone Page viewer", () => {
-  it("keeps a 44px Back circle and 40px row actions", () => {
-    expect(declaration(media(styles, PHONE, ".page-viewer__back"), "width")).toBe("44px");
-    expect(declaration(media(styles, PHONE, ".page-viewer__back"), "border-radius")).toBe("50%");
+  it("keeps 40px row actions under the shared page head", () => {
+    // The head is PageHeader now: its Back is the shared circle, and the
+    // viewer only owns the owner's row actions.
     expect(declaration(media(styles, PHONE, ".page-viewer__action"), "min-height")).toBe("40px");
     expect(declaration(media(styles, PHONE, ".page-viewer__action"), "width")).toBe("40px");
   });
 
-  it("fills the viewport, keeps its safe areas clear, and leaves the Chat mounted", () => {
+  it("covers the main area on a wide viewport and the whole screen on a phone", () => {
     const viewer = rule(styles, ".page-viewer");
-    expect(declaration(viewer, "position")).toBe("fixed");
+    // The roster stays beside the Page on a wide screen, so the viewer covers
+    // the main area rather than the client.
+    expect(declaration(viewer, "position")).toBe("absolute");
     expect(declaration(viewer, "inset")).toBe("0");
-    expect(declaration(viewer, "z-index")).toBe("30");
+    expect(declaration(viewer, "z-index")).toBe("var(--z-overlay)");
+    const phoneViewer = media(styles, PHONE, ".page-viewer");
+    expect(declaration(phoneViewer, "position")).toBe("fixed");
     // The notch and the home indicator stay clear at every width; the phone
     // band adds the side insets its floating surfaces use.
     expect(declaration(rule(styles, ".page-viewer__head"), "padding")).toContain("var(--safe-top)");
@@ -770,6 +781,16 @@ describe("the phone Page viewer", () => {
     // The phone head keeps the title's room by making the owner's controls
     // icons.
     expect(declaration(media(styles, PHONE, ".page-viewer__action-label"), "display")).toBe("none");
+    // The title takes the room the actions leave, and the meta line clips on
+    // one line instead of colliding with the owner's controls at 320px.
+    const titles = rule(styles, ".page-viewer__head .page__titles");
+    expect(declaration(titles, "flex")).toBe("1 1 0");
+    expect(declaration(titles, "min-width")).toBe("0");
+    expect(declaration(titles, "overflow")).toBe("hidden");
+    const meta = rule(styles, ".page-viewer__meta");
+    expect(declaration(meta, "white-space")).toBe("nowrap");
+    expect(declaration(meta, "overflow")).toBe("hidden");
+    expect(declaration(meta, "text-overflow")).toBe("ellipsis");
     // The viewer is an overlay the Chat renders beneath, not a route: the Chat
     // column stays on the page while the Page is open.
     expect(chatView).toContain("<Show when={openPage()}>");
@@ -814,5 +835,68 @@ describe("the phone Plugins rows", () => {
     );
     expect(declaration(actions, "flex")).toBe("0 0 calc(100% - 52px)");
     expect(declaration(actions, "margin-left")).toBe("52px");
+  });
+});
+
+describe("the phone Chat header's remaining controls", () => {
+  it("keeps the Bot name's floor and collapses Subagent to one circle", () => {
+    // The Bot's name never collapses into an ellipsis at 390px or 320px: the
+    // identity pill keeps a readable floor and grows into the line's spare room.
+    const identity = media(chat, SMALL, ".chat__identity");
+    expect(declaration(identity, "min-width")).toBe("112px");
+    expect(declaration(identity, "flex")).toBe("1 1 auto");
+
+    // The Subagent control is one 40px circle of glyph and count at the phone's
+    // touch floor instead of a clipped sentence.
+    const pill = media(chat, SMALL, ".chat__background");
+    expect(declaration(pill, "width")).toBe("40px");
+    expect(declaration(pill, "min-width")).toBe("40px");
+    expect(declaration(pill, "padding")).toBe("0");
+    expect(declaration(media(chat, PHONE, ".chat__background"), "height")).toBe("40px");
+    expect(declaration(media(chat, SMALL, ".chat__background-glyph"), "display")).toBe(
+      "inline-flex",
+    );
+    const badge = media(chat, SMALL, ".chat__background-count");
+    expect(declaration(badge, "display")).toBe("grid");
+    expect(declaration(badge, "position")).toBe("absolute");
+    // The words stay in the document for assistive technology, so the circle
+    // keeps a name while the badge carries the count.
+    const label = media(chat, SMALL, ".chat__background-label");
+    expect(declaration(label, "position")).toBe("absolute");
+    expect(declaration(label, "clip-path")).toBe("inset(50%)");
+    for (const part of [
+      "chat__background-glyph",
+      "chat__background-count",
+      "chat__background-label",
+    ]) {
+      expect(chatView).toContain(part);
+    }
+  });
+
+  it("gives the Group switch the full row and the overflow a standard circle", () => {
+    // No empty track at either end of the three labels.
+    expect(declaration(media(chat, SMALL, ".chat__group-view"), "width")).toBe("100%");
+    expect(declaration(media(chat, SMALL, ".chat__group-view"), "flex-basis")).toBe("100%");
+    expect(declaration(media(chat, SMALL, ".chat__group-view-button"), "flex")).toBe("1 1 0");
+
+    const more = media(chat, PHONE, ".chat__group-more");
+    expect(declaration(more, "width")).toBe("40px");
+    expect(declaration(more, "height")).toBe("40px");
+    expect(declaration(more, "border")).toBe("1px solid var(--line)");
+    expect(declaration(more, "border-radius")).toBe("50%");
+    expect(declaration(more, "background")).toBe("var(--raised)");
+  });
+
+  it("raises the compaction mark to the phone touch floor", () => {
+    expect(declaration(media(chat, PHONE, ".chat__compacted"), "min-height")).toBe("40px");
+  });
+
+  it("keeps the Activity card's words off its phone edge", () => {
+    expect(declaration(media(activity, SMALL, ".activity__reason", true), "padding-right")).toBe(
+      "12px",
+    );
+    expect(declaration(media(activity, SMALL, ".activity__details", true), "padding-right")).toBe(
+      "12px",
+    );
   });
 });
