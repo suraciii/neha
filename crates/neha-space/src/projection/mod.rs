@@ -1,4 +1,4 @@
-//! Backend-neutral materialization of the fourteen `proj_*` tables.
+//! Backend-neutral materialization of the fifteen `proj_*` tables.
 //!
 //! Events remain authoritative. The planner consumes the same touched delta as
 //! the entity writer; both SQLite and PostgreSQL write these owned rows in the
@@ -94,6 +94,7 @@ pub(crate) enum ProjectionTable {
     Messages,
     Files,
     FileScopes,
+    MessageCursors,
     Pages,
     PageVersions,
     Runs,
@@ -108,10 +109,11 @@ pub(crate) enum ProjectionTable {
 }
 
 impl ProjectionTable {
-    pub(crate) const ALL: [Self; 14] = [
+    pub(crate) const ALL: [Self; 15] = [
         Self::Messages,
         Self::Files,
         Self::FileScopes,
+        Self::MessageCursors,
         Self::Pages,
         Self::PageVersions,
         Self::Runs,
@@ -131,6 +133,7 @@ impl ProjectionTable {
             Self::Threads => "proj_threads",
             Self::Files => "proj_files",
             Self::FileScopes => "proj_file_scopes",
+            Self::MessageCursors => "proj_message_cursors",
             Self::Runs => "proj_runs",
             Self::Actions => "proj_run_actions",
             Self::Approvals => "proj_approvals",
@@ -150,12 +153,12 @@ impl ProjectionTable {
 
     /// Whether a projection read may tolerate this table's absence.
     ///
-    /// The File-scope table arrived in a later additive expansion, so a
-    /// legacy database can miss it and rebuild it. Every core projection table
-    /// is part of the baseline and a missing one is corruption, not a fresh
-    /// Space.
+    /// The File-scope and Message-cursor tables arrived in later additive
+    /// schema 38 expansions, so a legacy database can miss them and rebuild
+    /// them. Every core projection table is part of the baseline and a missing
+    /// one is corruption, not a fresh Space.
     pub(crate) const fn is_optional(self) -> bool {
-        matches!(self, Self::FileScopes)
+        matches!(self, Self::FileScopes | Self::MessageCursors)
     }
 
     /// Returns the first core projection table `known` does not contain.
@@ -173,6 +176,7 @@ impl ProjectionTable {
             Self::Threads => &["thread_id"],
             Self::Files => &["file_id"],
             Self::FileScopes => &["chat_id", "file_id"],
+            Self::MessageCursors => &["chat_id", "message_id", "seq"],
             Self::Runs => &["run_id"],
             Self::Actions => &["action_id"],
             Self::Approvals => &["approval_id"],
@@ -194,6 +198,7 @@ impl ProjectionTable {
                 "created" | "created_seq" | "reply_count" | "last_activity" | "last_activity_seq"
             ),
             Self::Files | Self::FileScopes => matches!(column, "size" | "at" | "seq"),
+            Self::MessageCursors => matches!(column, "at" | "seq"),
             Self::Runs => matches!(
                 column,
                 "standing_scheduled_at"
@@ -283,6 +288,13 @@ impl RunScope {
         match self {
             Self::Bot { bot: scope, chats } => *scope == bot || chats.contains(&chat),
             Self::Chats(chats) => chats.contains(&chat),
+        }
+    }
+
+    /// The private Chats whose Messages and Files this cascade removes.
+    pub(crate) fn chats(&self) -> &[Id] {
+        match self {
+            Self::Bot { chats, .. } | Self::Chats(chats) => chats,
         }
     }
 
@@ -617,6 +629,48 @@ projection_row!(
         acting_id,
         at,
         seq
+    ]
+);
+
+/// One `MessageAdded` at the cursor it was recorded at.
+///
+/// This is an append-only log, not a row per Message ID: a repeated
+/// `MessageAdded` for one ID at a later cursor is a second row, so a compaction
+/// boundary and a Thread's handoff budget keep addressing the Message they
+/// name. Writing the same `(chat, message, seq)` again is idempotent.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub(crate) struct MessageCursorRow {
+    pub(crate) chat_id: String,
+    pub(crate) message_id: String,
+    pub(crate) seq: i64,
+    pub(crate) at: i64,
+    pub(crate) thread_id: Option<String>,
+    /// The author when it is a Bot; `None` for a human Message.
+    pub(crate) bot_id: Option<String>,
+    pub(crate) author: String,
+    pub(crate) reply_to_id: Option<String>,
+    pub(crate) handoff_json: Option<String>,
+    pub(crate) text: String,
+    pub(crate) file_id: Option<String>,
+    pub(crate) card_json: Option<String>,
+}
+projection_row!(
+    MessageCursorRow,
+    MessageCursors,
+    MessageCursorUpsert,
+    [
+        chat_id,
+        message_id,
+        seq,
+        at,
+        thread_id,
+        bot_id,
+        author,
+        reply_to_id,
+        handoff_json,
+        text,
+        file_id,
+        card_json
     ]
 );
 
@@ -1004,6 +1058,17 @@ projection_row!(
 pub(crate) enum ProjectionMutation {
     MessageUpsert(Box<MessageRow>),
     MessageDelete(Id),
+    /// Appends one cursor row, or rewrites the row at the same cursor.
+    MessageCursorUpsert(Box<MessageCursorRow>),
+    /// Removes the cursor row of one Message at one cursor.
+    MessageCursorDelete {
+        message_id: Id,
+        seq: Seq,
+    },
+    /// Removes every cursor row of a Conversation a cascade removed.
+    MessageScopeDelete {
+        chat_id: Id,
+    },
     /// A private-chat compaction marker update; text and FTS are unchanged.
     MessageCompaction {
         chat_id: Id,
@@ -1080,6 +1145,8 @@ impl ProjectionMutation {
         matches!(
             self,
             Self::MessageDelete(_)
+                | Self::MessageCursorDelete { .. }
+                | Self::MessageScopeDelete { .. }
                 | Self::ThreadDelete(_)
                 | Self::FileDelete(_)
                 | Self::FileScopeDelete { .. }
@@ -1099,6 +1166,18 @@ impl ProjectionMutation {
         match self {
             Self::MessageUpsert(row) => row.key(),
             Self::MessageDelete(id) => ProjectionRowKey::text(ProjectionTable::Messages, *id),
+            Self::MessageCursorUpsert(row) => row.key(),
+            Self::MessageCursorDelete { message_id, seq } => ProjectionRowKey {
+                table: ProjectionTable::MessageCursors,
+                parts: vec![ProjectionKey::Reconcile(format!(
+                    "message:{message_id}:{}",
+                    seq.as_i64()
+                ))],
+            },
+            Self::MessageScopeDelete { chat_id } => ProjectionRowKey {
+                table: ProjectionTable::MessageCursors,
+                parts: vec![ProjectionKey::Reconcile(format!("chat:{chat_id}"))],
+            },
             Self::MessageCompaction {
                 chat_id,
                 boundary_seq,
@@ -1171,6 +1250,7 @@ impl ProjectionMutation {
     pub(crate) fn row(&self) -> Option<&dyn ProjectionRow> {
         match self {
             Self::MessageUpsert(row) => Some(row.as_ref()),
+            Self::MessageCursorUpsert(row) => Some(row.as_ref()),
             Self::ThreadUpsert(row) => Some(row.as_ref()),
             Self::FileUpsert(row) => Some(row.as_ref()),
             Self::FileScopeUpsert(row) => Some(row.as_ref()),

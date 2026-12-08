@@ -46,7 +46,7 @@ use crate::runs::history::{self, HistoryScope, answer as answer_history};
 use crate::runs::prompt_for;
 use crate::state::SharedRuntime;
 use crate::state::{RuleView, RunStatus, RunView, State, VaultRequestView};
-use crate::store::read::{HistorySnapshot, PendingDeliveryQuery};
+use crate::store::read::{CursorHistoryRequest, HistorySnapshot, PendingDeliveryQuery};
 use crate::store::{
     AppendRequest, ContinuationWrite, ReasoningRow, ReasoningWrite, RunMetadataWrite, Store,
     VaultValueWrite,
@@ -57,8 +57,8 @@ mod compaction;
 mod mcp;
 use approval::ApprovalPlan;
 pub(crate) use compaction::{
-    Compactor, FlushedNote, KEPT_TEXT_PERCENT, bot_replied_since, snapshot_bot_replied_since,
-    summary_message, summary_up_to_at,
+    Compactor, FlushedNote, KEPT_TEXT_PERCENT, snapshot_bot_replied_since, summary_message,
+    summary_up_to_at,
 };
 pub(crate) use mcp::{ExposedMcpTool, McpCatalog, mcp_call_identity_matches};
 
@@ -1748,7 +1748,7 @@ impl Recorder for RunRecorder<'_> {
         if self.log.attempted.swap(true, Ordering::SeqCst) {
             return Ok(None);
         }
-        let (prior, visible, bot_replied, thread) = {
+        let (prior, thread, group, cutoff) = {
             let state = self
                 .log
                 .state
@@ -1759,34 +1759,52 @@ impl Recorder for RunRecorder<'_> {
                 .get(&self.log.run)
                 .ok_or_else(|| LoopError::Record("the run is gone".to_owned()))?;
             let cutoff = run.started.unwrap_or(run.seq);
+            let group = state.groups.contains_key(&run.chat);
             let thread = state
                 .message(run.message, run.chat)
                 .and_then(|message| message.thread_id);
-            let prior = (if state.groups.contains_key(&run.chat) {
+            let prior = (if group {
                 thread.and_then(|thread| state.thread_compaction(run.chat, thread, run.bot))
             } else {
                 state.compaction(run.chat)
             })
             .filter(|view| view.bot == run.bot && view.up_to_seq < cutoff)
             .cloned();
-            let after = prior.as_ref().map_or(Seq::ZERO, |view| view.up_to_seq);
-            let visible: Vec<(Seq, neha::time::Timestamp)> = state
-                .messages
-                .iter()
-                .filter(|message| {
-                    message.chat == run.chat
-                        && message.seq > after
-                        && message.seq <= cutoff
-                        && (!state.groups.contains_key(&run.chat) || message.thread_id == thread)
-                })
-                .filter(|message| crate::state::speaks_to_the_model(message))
-                .map(|message| (message.seq, message.at))
-                .collect();
-            let bot_replied = prior
-                .as_ref()
-                .is_none_or(|view| bot_replied_since(&state, run.chat, thread, view.seq, cutoff));
-            (prior, visible, bot_replied, thread)
+            (prior, thread, group, cutoff)
         };
+        // The append-only cursor projection keeps every recorded cursor, so a
+        // repeated Message ID at a later cursor stays addressable. Reading the
+        // bounded span from it keeps a large Chat's unrelated history out of
+        // the compaction.
+        let after = prior.as_ref().map_or(Seq::ZERO, |view| view.up_to_seq);
+        let cursor_rows = self
+            .log
+            .store
+            .reader()
+            .cursor_messages(CursorHistoryRequest {
+                chat: self.log.chat,
+                after,
+                upto: cutoff,
+                thread,
+                group,
+            })
+            .await
+            .map_err(|error| {
+                LoopError::Record(format!("the Message cursors cannot be read: {error}"))
+            })?;
+        // The prior summary's own event cursor orders it against the Bot's
+        // replies, so a summary written after the latest reply has nothing new
+        // to summarize even when its `up_to_seq` is older.
+        let bot_replied = prior.as_ref().is_none_or(|view| {
+            cursor_rows
+                .iter()
+                .any(|message| message.bot.is_some() && message.seq > view.seq)
+        });
+        let visible: Vec<(Seq, neha::time::Timestamp)> = cursor_rows
+            .iter()
+            .filter(|message| message.speaks_to_the_model)
+            .map(|message| (message.seq, message.at))
+            .collect();
         if !bot_replied {
             return Ok(None);
         }

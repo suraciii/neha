@@ -19,16 +19,18 @@ use crate::state::{
     ApprovalView, Change, ChatStatus, ChatView, MessageView, PageRecord, PageView, State,
     StateCollections, StateDelta, Touch, VecAppend, VecBaseChange,
 };
+use crate::store::read::{CursorHistoryRequest, HandoffBudgetRequest};
 use crate::store::{AppendRequest, ProjectedStore, Store};
 
 use super::write_sqlite_projections as write_projections;
 use super::*;
 
-const PROJECTION_TABLES: [&str; 14] = [
+const PROJECTION_TABLES: [&str; 15] = [
     "proj_messages",
     "proj_threads",
     "proj_files",
     "proj_file_scopes",
+    "proj_message_cursors",
     "proj_runs",
     "proj_run_actions",
     "proj_approvals",
@@ -340,6 +342,7 @@ async fn sqlite_append_materializes_private_tables_fts_and_rolls_back_together()
 
     for (table, expected) in [
         ("proj_messages", 2),
+        ("proj_message_cursors", 2),
         ("proj_files", 1),
         ("proj_file_scopes", 1),
         ("proj_runs", 1),
@@ -819,6 +822,7 @@ async fn sqlite_page_and_bot_deletes_cascade_without_deleting_question_history()
     ])).await.unwrap();
     for table in [
         "proj_messages",
+        "proj_message_cursors",
         "proj_files",
         "proj_file_scopes",
         "proj_runs",
@@ -1518,6 +1522,44 @@ async fn sqlite_repeated_message_id_in_one_batch_keeps_the_last_row() {
     assert_eq!(text, "second");
     assert_eq!(stored_seq, 6);
     assert_eq!(count(&pool, "events").await, 6);
+    // The append-only cursor log keeps both writes at their own cursors, and
+    // the bounded read returns them in record order.
+    let cursors: Vec<(String, i64, Option<String>)> = sqlx::query_as(
+        "SELECT text, seq, bot_id FROM proj_message_cursors \
+         WHERE chat_id = ? ORDER BY seq",
+    )
+    .bind(chat.to_string())
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        cursors,
+        [
+            ("first".to_owned(), 5, None),
+            ("second".to_owned(), 6, None)
+        ]
+    );
+    let rows = record
+        .reader()
+        .cursor_messages(CursorHistoryRequest {
+            chat,
+            after: Seq::from_i64(4).unwrap(),
+            upto: Seq::from_i64(6).unwrap(),
+            thread: None,
+            group: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        rows.iter().map(|row| row.seq).collect::<Vec<_>>(),
+        [Seq::from_i64(5).unwrap(), Seq::from_i64(6).unwrap()],
+        "both cursors of one Message ID are readable in record order"
+    );
+    assert!(
+        rows.iter()
+            .all(|row| row.id == message && row.bot.is_none())
+    );
+    assert!(rows.iter().all(|row| row.speaks_to_the_model));
     pool.close().await;
 }
 
@@ -1639,6 +1681,297 @@ async fn sqlite_repeated_group_message_keeps_activity_and_thread_batched_or_spli
         &Some(("second reply".to_owned(), last_seq.to_string()))
     );
     assert_eq!(*last_thread_seq, *last_seq);
+}
+
+#[tokio::test]
+async fn sqlite_cascade_delete_clears_only_the_removed_chats_cursors() {
+    let (directory, _record, projected) = sqlite_store().await;
+    let pool = pool(&directory).await;
+    let owner = Id::new();
+    let user = Id::new();
+    let bot = Id::new();
+    let computer = Id::new();
+    let removed_chat = Id::new();
+    let kept_chat = Id::new();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:cursor-cascade-setup".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    json!({"display_name":"Owner","is_admin":true}),
+                ),
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(user),
+                    json!({"display_name":"Member","is_admin":false}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({"computer":computer,"owner":owner,"kind":"hosted","workspace":"/tmp/run"}),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({"bot":bot,"owner":owner,"name":"Scout","computer":computer,"chat":kept_chat}),
+                ),
+                EventDraft::new(
+                    EventKind::BotAccessChanged,
+                    Author::User(owner),
+                    json!({"bot":bot,"access":{"kind":"everyone"}}),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat":kept_chat,"owner":owner,"bot":bot}),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(user),
+                    json!({"chat":removed_chat,"owner":user,"bot":bot}),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(user),
+                    json!({"message":Id::new(),"chat":removed_chat,"text":"removed"}),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message":Id::new(),"chat":kept_chat,"text":"kept"}),
+                ),
+            ],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(count(&pool, "proj_message_cursors").await, 2);
+
+    // A later batch removes the User and with it the private Chat it owned.
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:cursor-cascade".to_owned(),
+            vec![EventDraft::new(
+                EventKind::UserRemoved,
+                Author::User(user),
+                json!({"user":user,"owner":owner}),
+            )],
+        ))
+        .await
+        .unwrap();
+    let remaining: Vec<(String, String)> =
+        sqlx::query_as("SELECT chat_id, text FROM proj_message_cursors ORDER BY chat_id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        remaining,
+        [(kept_chat.to_string(), "kept".to_owned())],
+        "only the removed Chat's cursor rows go"
+    );
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn sqlite_handoff_budget_counts_the_thread_s_automatic_handoffs() {
+    let (directory, record, projected) = sqlite_store().await;
+    let pool = pool(&directory).await;
+    let (setup, ids) = group_setup();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:handoff-budget-setup".to_owned(),
+            setup,
+        ))
+        .await
+        .unwrap();
+    let bot_handoff = |message: Id, text: &str| {
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::Bot(ids.bot),
+            json!({
+                "message":message,"chat":ids.group,"text":text,
+                "reply_to":ids.root,
+                "run":ids.run,
+                "runs":[Id::new()],
+                "mentions":[ids.target_bot],
+                "handoff":{"root":ids.root,"hop":1,"path":[ids.bot, ids.target_bot],"command":Id::new()},
+            }),
+        )
+        .acting(ids.owner)
+    };
+    let first = Id::new();
+    let second = Id::new();
+    let late_first = Id::new();
+    let late_second = Id::new();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:handoff-budget".to_owned(),
+            vec![
+                bot_handoff(first, "first hop"),
+                bot_handoff(second, "second hop"),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(ids.owner),
+                    json!({"message":Id::new(),"chat":ids.group,"text":"human","reply_to":ids.root}),
+                ),
+                bot_handoff(late_first, "third hop"),
+                bot_handoff(late_second, "fourth hop"),
+            ],
+        ))
+        .await
+        .unwrap();
+    let budget = record
+        .reader()
+        .handoff_count(HandoffBudgetRequest {
+            chat: ids.group,
+            thread: Some(ids.root),
+        })
+        .await
+        .unwrap();
+    assert_eq!(budget, 2, "two handoffs follow the latest human Message");
+    let other_thread = record
+        .reader()
+        .handoff_count(HandoffBudgetRequest {
+            chat: ids.group,
+            thread: Some(Id::new()),
+        })
+        .await
+        .unwrap();
+    assert_eq!(other_thread, 0, "the budget is scoped to one Thread");
+    let rows = record
+        .reader()
+        .cursor_messages(CursorHistoryRequest {
+            chat: ids.group,
+            after: Seq::ZERO,
+            upto: record.last_seq().await.unwrap(),
+            thread: Some(ids.root),
+            group: true,
+        })
+        .await
+        .unwrap();
+    assert!(rows.iter().all(|row| row.thread == Some(ids.root)));
+    assert_eq!(rows.iter().filter(|row| row.handoff.is_some()).count(), 4);
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn sqlite_cursor_range_ignores_a_hundred_thousand_unrelated_rows() {
+    let (directory, record, projected) = sqlite_store().await;
+    let (setup, ids) = private_corpus();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:cursor-range-setup".to_owned(),
+            setup,
+        ))
+        .await
+        .unwrap();
+    for index in 0..3 {
+        let draft = EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(ids.owner),
+            json!({"message":Id::new(),"chat":ids.chat,"text":format!("message {index}")}),
+        );
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                format!("projection:cursor-range-{index}"),
+                vec![draft],
+            ))
+            .await
+            .unwrap();
+    }
+    // A second Conversation's history is large but never part of this read.
+    let pool = pool(&directory).await;
+    let mut transaction = pool.begin().await.unwrap();
+    for chunk in 0..2_000 {
+        let mut sql = String::from(
+            "INSERT INTO proj_message_cursors \
+             (chat_id, message_id, seq, at, thread_id, bot_id, author, reply_to_id, \
+              handoff_json, text, file_id, card_json) VALUES ",
+        );
+        for row in 0..50 {
+            if row > 0 {
+                sql.push(',');
+            }
+            sql.push_str("('unrelated',?,?,1,NULL,NULL,'{\"kind\":\"user\",\"id\":\"x\"}',NULL,NULL,'text',NULL,NULL)");
+            let _ = row;
+        }
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()));
+        for row in 0..50 {
+            let value = chunk * 50 + row + 1;
+            query = query.bind(format!("m{value:08}")).bind(i64::from(value));
+        }
+        query.execute(&mut *transaction).await.unwrap();
+    }
+    transaction.commit().await.unwrap();
+    let rows = record
+        .reader()
+        .cursor_messages(CursorHistoryRequest {
+            chat: ids.chat,
+            after: Seq::ZERO,
+            upto: record.last_seq().await.unwrap(),
+            thread: None,
+            group: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 5, "the unrelated Conversation is excluded");
+    assert!(rows.iter().all(|row| row.chat == ids.chat));
+    assert!(rows.windows(2).all(|pair| pair[0].seq < pair[1].seq));
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn sqlite_a_manifest_three_database_rebuilds_the_cursor_log_and_signs_four() {
+    let (directory, record, projected) = sqlite_store().await;
+    let (drafts, _) = private_corpus();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:manifest-three".to_owned(),
+            drafts,
+        ))
+        .await
+        .unwrap();
+    drop(projected);
+    drop(record);
+    {
+        let pool = pool(&directory).await;
+        sqlx::query("UPDATE meta SET value = '3' WHERE key = 'hot_state_manifest_version'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+    }
+
+    // Opening a manifest 3 database cannot trust the cursor table, so it
+    // replays from seq0 and signs the current manifest.
+    let home = Home::open(directory.path()).unwrap();
+    let record = Arc::new(Store::open(&home).await.unwrap());
+    let projected = ProjectedStore::open(record).await.unwrap();
+    let pool = pool(&directory).await;
+    let manifest: Option<String> =
+        sqlx::query_scalar("SELECT value FROM meta WHERE key = 'hot_state_manifest_version'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(manifest.as_deref(), Some(HOT_STATE_MANIFEST_VERSION));
+    assert_eq!(count(&pool, "proj_messages").await, 2);
+    assert_eq!(count(&pool, "proj_message_cursors").await, 2);
+    let cursors: Vec<String> =
+        sqlx::query_scalar("SELECT text FROM proj_message_cursors ORDER BY seq")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(cursors.len(), 2);
+    drop(projected);
+    pool.close().await;
 }
 
 struct CountingBase<'a> {
@@ -1832,12 +2165,19 @@ fn projection_planner_coalesces_a_bot_cascade_into_one_scope_delete() {
     );
     assert_eq!(counted.reads.get(), 0);
     assert!(
-        matches!(
-            mutations.as_slice(),
-            [ProjectionMutation::RunScopeDelete { scope }]
+        mutations.iter().any(|mutation| matches!(
+            mutation,
+            ProjectionMutation::RunScopeDelete { scope }
                 if *scope == RunScope::Bot { bot, chats: vec![owned] }
-        ),
+        )),
         "{mutations:?}"
+    );
+    assert!(
+        mutations.iter().any(|mutation| matches!(
+            mutation,
+            ProjectionMutation::MessageScopeDelete { chat_id } if *chat_id == owned
+        )),
+        "the cascade must clear the Chat's cursor log by scope: {mutations:?}"
     );
 }
 
@@ -1876,12 +2216,19 @@ fn projection_planner_scopes_a_user_cascade_to_owned_chats() {
     );
     assert_eq!(counted.reads.get(), 0);
     assert!(
-        matches!(
-            mutations.as_slice(),
-            [ProjectionMutation::RunScopeDelete { scope }]
+        mutations.iter().any(|mutation| matches!(
+            mutation,
+            ProjectionMutation::RunScopeDelete { scope }
                 if *scope == RunScope::Chats(vec![owned])
-        ),
+        )),
         "{mutations:?}"
+    );
+    assert!(
+        mutations.iter().any(|mutation| matches!(
+            mutation,
+            ProjectionMutation::MessageScopeDelete { chat_id } if *chat_id == owned
+        )),
+        "the cascade must clear the Chat's cursor log by scope: {mutations:?}"
     );
 }
 
@@ -2217,6 +2564,49 @@ async fn sqlite_standing_run_writer_roundtrips_baseline_identity() {
     assert!(!stored.standing_manual);
     assert_eq!(stored.actions.len(), 2);
     pool.close().await;
+}
+
+#[test]
+fn a_cursor_row_speaks_to_the_model_exactly_like_hot_history() {
+    let row = |text: &str, file_id: Option<&str>, card_json: Option<&str>| MessageCursorRow {
+        chat_id: Id::new().to_string(),
+        message_id: Id::new().to_string(),
+        seq: 1,
+        at: 1,
+        thread_id: None,
+        bot_id: None,
+        author: "{\"kind\":\"user\",\"id\":\"x\"}".to_owned(),
+        reply_to_id: None,
+        handoff_json: None,
+        text: text.to_owned(),
+        file_id: file_id.map(str::to_owned),
+        card_json: card_json.map(str::to_owned),
+    };
+    assert!(
+        row("hello", None, None)
+            .into_cursor()
+            .unwrap()
+            .speaks_to_the_model
+    );
+    assert!(
+        row("", Some("file"), Some("{}"))
+            .into_cursor()
+            .unwrap()
+            .speaks_to_the_model
+    );
+    assert!(
+        row("", None, None)
+            .into_cursor()
+            .unwrap()
+            .speaks_to_the_model
+    );
+    assert!(
+        !row("", None, Some("{}"))
+            .into_cursor()
+            .unwrap()
+            .speaks_to_the_model,
+        "a Card-only Message stays out of the compaction span"
+    );
 }
 
 fn late_projection_batch(private: &PrivateIds, group: &GroupIds) -> Vec<EventDraft> {
@@ -4235,4 +4625,158 @@ async fn sqlite_repeated_scope_cleanup_does_not_erase_a_later_file_write() {
         assert!(state.files.get_keyed(&(file, chat_a)).is_none());
         assert!(state.files.get_keyed(&(file, chat_b)).is_some());
     }
+}
+
+/// The append-only cursor writer and its bounded reader agree across backends.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn postgres_and_sqlite_write_the_same_message_cursors() {
+    let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        return;
+    };
+    let (pg_pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let space = Id::new();
+    let pg_record = Arc::new(
+        Store::open_postgres((*pg_pool).clone(), space)
+            .await
+            .unwrap(),
+    );
+    let pg_projected = ProjectedStore::open(Arc::clone(&pg_record)).await.unwrap();
+    let (directory, sqlite_record, sqlite_projected) = sqlite_store().await;
+    let owner = Id::new();
+    let bot = Id::new();
+    let computer = Id::new();
+    let chat = Id::new();
+    let message = Id::new();
+    let setup = vec![
+        EventDraft::new(
+            EventKind::UserJoined,
+            Author::User(owner),
+            json!({"display_name":"Owner","is_admin":true}),
+        ),
+        EventDraft::new(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            json!({"computer":computer,"owner":owner,"kind":"hosted","workspace":"/tmp/run"}),
+        ),
+        EventDraft::new(
+            EventKind::BotCreated,
+            Author::User(owner),
+            json!({"bot":bot,"owner":owner,"name":"Scout","computer":computer,"chat":chat}),
+        ),
+        EventDraft::new(
+            EventKind::ChatCreated,
+            Author::User(owner),
+            json!({"chat":chat,"owner":owner,"bot":bot}),
+        ),
+    ];
+    let duplicate = || {
+        vec![
+            EventDraft::new(
+                EventKind::MessageAdded,
+                Author::User(owner),
+                json!({"message":message,"chat":chat,"text":"first"}),
+            ),
+            EventDraft::new(
+                EventKind::MessageAdded,
+                Author::User(owner),
+                json!({"message":message,"chat":chat,"text":"second"}),
+            ),
+        ]
+    };
+    for (projected, prefix) in [
+        (&sqlite_projected, "projection:cursor-parity-setup"),
+        (&pg_projected, "projection:cursor-parity-setup"),
+    ] {
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                prefix.to_owned(),
+                setup.clone(),
+            ))
+            .await
+            .unwrap();
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "projection:cursor-parity".to_owned(),
+                duplicate(),
+            ))
+            .await
+            .unwrap();
+    }
+
+    let pg_rows: Vec<(String, i64, Option<String>)> = crate::postgres::space_raw_query(
+        space,
+        "SELECT text, seq, bot_id FROM proj_message_cursors \
+         WHERE space_id = $1 ORDER BY seq",
+    )
+    .bind(*space.as_uuid())
+    .fetch_all(&*pg_pool)
+    .await
+    .unwrap()
+    .into_iter()
+    .map(|row| {
+        (
+            row.get::<String, _>("text"),
+            row.get::<i64, _>("seq"),
+            row.get::<Option<String>, _>("bot_id"),
+        )
+    })
+    .collect();
+    let sqlite_pool = pool(&directory).await;
+    let sqlite_rows: Vec<(String, i64, Option<String>)> = sqlx::query_as(
+        "SELECT text, seq, bot_id FROM proj_message_cursors WHERE chat_id = ? ORDER BY seq",
+    )
+    .bind(chat.to_string())
+    .fetch_all(&sqlite_pool)
+    .await
+    .unwrap();
+    assert_eq!(pg_rows, sqlite_rows);
+    assert_eq!(pg_rows.len(), 2);
+
+    let pg_read = pg_record
+        .reader()
+        .cursor_messages(CursorHistoryRequest {
+            chat,
+            after: Seq::from_i64(5).unwrap(),
+            upto: Seq::from_i64(6).unwrap(),
+            thread: None,
+            group: false,
+        })
+        .await
+        .unwrap();
+    let sqlite_read = sqlite_record
+        .reader()
+        .cursor_messages(CursorHistoryRequest {
+            chat,
+            after: Seq::from_i64(5).unwrap(),
+            upto: Seq::from_i64(6).unwrap(),
+            thread: None,
+            group: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(pg_read.len(), 1);
+    // Each store stamps its append with its own wall clock, so compare every
+    // record-derived field except the timestamp.
+    let record_fields = |rows: &[crate::store::read::CursorMessage]| {
+        rows.iter()
+            .map(|row| {
+                (
+                    row.id,
+                    row.chat,
+                    row.seq,
+                    row.thread,
+                    row.bot,
+                    row.reply_to,
+                    row.handoff.clone(),
+                    row.speaks_to_the_model,
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(record_fields(&pg_read), record_fields(&sqlite_read));
+    sqlite_pool.close().await;
+    pg_pool.close().await;
 }

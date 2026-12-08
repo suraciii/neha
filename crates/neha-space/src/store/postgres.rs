@@ -30,8 +30,8 @@ use crate::postgres::{
     verify_schema_versions,
 };
 use crate::projection::{
-    CompactionRow, FileRow, MARKER_KEYS, MessageRow, PageRow, ProjectionMetadata, RunRow, RunScope,
-    StoredEntityRow, TaskRow, ThreadRow,
+    CompactionRow, FileRow, MARKER_KEYS, MessageCursorRow, MessageRow, PageRow, ProjectionMetadata,
+    RunRow, RunScope, StoredEntityRow, TaskRow, ThreadRow,
 };
 #[cfg(test)]
 use crate::state::wakeup::event_affects_wakeup;
@@ -42,15 +42,16 @@ use super::preload::{
     projection_snapshot, requested_pairs,
 };
 use super::read::{
-    ACTIVE_RUN_STATUSES, ActionImageRow, CompletionTaskIds, FILE_COLUMNS, FileSearch,
-    FileSearchMatch, HistoryRequest, HistorySearchRequest, HistorySnapshot, HistoryWindowRequest,
-    MessageSearch, NotificationRow, PG_ACTION_COLUMNS, PG_MESSAGE_COLUMNS, PG_PAGE_COLUMNS,
-    PG_RUN_COLUMNS, PG_THREAD_COLUMNS, PendingDeliveryQuery, ReadRequest, ReadResponse,
-    RunActionTool, RunIdentityRow, RunListQuery, RunReadRequest, RunReadRow, RunSnapshot,
-    RunSnapshotBatch, RunUsageRow, StandingBaselineCandidateRow, StandingBaselineRequest,
-    StandingHistoryRow, SubagentQuery, SubagentReadRow, TASK_COLUMNS, TERMINAL_RUN_STATUSES,
-    ThreadActivity, ThreadActivityRequest, bot_usages, optional_id, ordered_events, read_limit,
-    search_like_pattern, sorted_unique_ids, standing_baseline_from_rows,
+    ACTIVE_RUN_STATUSES, ActionImageRow, CompletionTaskIds, CursorHistoryRequest, CursorMessage,
+    FILE_COLUMNS, FileSearch, FileSearchMatch, HandoffBudgetRequest, HistoryRequest,
+    HistorySearchRequest, HistorySnapshot, HistoryWindowRequest, MessageSearch, NotificationRow,
+    PG_ACTION_COLUMNS, PG_MESSAGE_COLUMNS, PG_PAGE_COLUMNS, PG_RUN_COLUMNS, PG_THREAD_COLUMNS,
+    PendingDeliveryQuery, ReadRequest, ReadResponse, RunActionTool, RunIdentityRow, RunListQuery,
+    RunReadRequest, RunReadRow, RunSnapshot, RunSnapshotBatch, RunUsageRow,
+    StandingBaselineCandidateRow, StandingBaselineRequest, StandingHistoryRow, SubagentQuery,
+    SubagentReadRow, TASK_COLUMNS, TERMINAL_RUN_STATUSES, ThreadActivity, ThreadActivityRequest,
+    bot_usages, optional_id, ordered_events, read_limit, search_like_pattern, sorted_unique_ids,
+    standing_baseline_from_rows, total,
 };
 use super::{
     AppendPlanner, AppendRequest, AppendResult, ApprovalRouting, CommandRecord, EventPage,
@@ -67,6 +68,15 @@ const PG_MAX_BIND_PARAMETERS: usize = 65_535;
 /// Space, pattern, since, until, and limit remain outside every chat chunk.
 const PG_SEARCH_FIXED_PARAMETERS: usize = 5;
 const PG_SEARCH_CHAT_CHUNK: usize = PG_MAX_BIND_PARAMETERS - PG_SEARCH_FIXED_PARAMETERS;
+
+/// Whether a PostgreSQL Space may run with projection manifest 4.
+///
+/// The bump makes an N-1 writer refuse appends, so a shared Cluster must have
+/// completed the schema 38 contract before a Space starts with this build. The
+/// 1B snapshot retirement owns flipping this together with `V38_CONTRACT_READY`;
+/// until then the startup path refuses to serve rather than strand an older
+/// Pod. Test builds compile the gate open so they can exercise the new tables.
+const MANIFEST_WRITER_READY: bool = cfg!(any(test, feature = "test-support"));
 
 /// The PostgreSQL Record backend.
 ///
@@ -185,6 +195,15 @@ impl PostgresStore {
         verify_schema_versions(&pool)
             .await
             .map_err(|error| StoreError::Corrupt(error.to_string()))?;
+        // The manifest bump makes an N-1 writer refuse appends. A shared
+        // Cluster must therefore complete the schema 38 contract before any
+        // Space starts with this build; the contract gate owns that flip.
+        if !MANIFEST_WRITER_READY {
+            return Err(StoreError::Corrupt(
+                "this build writes projection manifest 4; a PostgreSQL Space starts only after the schema 38 contract is complete"
+                    .to_owned(),
+            ));
+        }
         let node = if let Some(node) = node {
             node
         } else {
@@ -1059,13 +1078,14 @@ impl PostgresStore {
                 "the projection table {missing} is missing; this Space must be restored or rebuilt"
             )));
         }
-        let file_scopes_present = tables.iter().any(|table| table == "proj_file_scopes");
+        let additive_projections_present = tables.iter().any(|table| table == "proj_file_scopes")
+            && tables.iter().any(|table| table == "proj_message_cursors");
         let mut metadata = ProjectionMetadata {
             last_seq,
             projection_seq,
             manifest_version,
             max_authority_kind_version,
-            file_scopes_present,
+            additive_projections_present,
             entities: None,
             has_projection_rows: None,
         };
@@ -3247,6 +3267,12 @@ async fn read_projection_snapshot(
             })
             .await?,
         ),
+        ReadRequest::CursorMessages(request) => ReadResponse::CursorMessages(
+            read_cursor_messages(&mut transaction, space_id, request).await?,
+        ),
+        ReadRequest::HandoffCount(request) => ReadResponse::HandoffCount(
+            read_handoff_count(&mut transaction, space_id, request).await?,
+        ),
         ReadRequest::StandingHistory { work, limit } => ReadResponse::StandingHistory(
             read_standing_history(&mut transaction, space_id, work, limit).await?,
         ),
@@ -3525,6 +3551,80 @@ async fn read_projection_snapshot(
     };
     transaction.commit().await?;
     Ok(response)
+}
+
+async fn read_cursor_messages(
+    connection: &mut PgConnection,
+    space_id: Id,
+    request: CursorHistoryRequest,
+) -> Result<Vec<CursorMessage>, StoreError> {
+    let mut sql = String::from(
+        "SELECT chat_id, message_id, seq, at, thread_id, bot_id, author, \
+                reply_to_id, handoff_json, text, file_id, card_json \
+         FROM proj_message_cursors \
+         WHERE space_id = $1 AND chat_id = $2 AND seq > $3 AND seq <= $4",
+    );
+    if request.group {
+        if request.thread.is_some() {
+            sql.push_str(" AND thread_id = $5");
+        } else {
+            sql.push_str(" AND thread_id IS NULL");
+        }
+    }
+    sql.push_str(" ORDER BY seq ASC, message_id ASC");
+    let mut query = space_raw_query_as::<MessageCursorRow>(space_id, &sql)
+        .bind(*space_id.as_uuid())
+        .bind(request.chat.to_string())
+        .bind(request.after.as_i64())
+        .bind(request.upto.as_i64());
+    if request.group
+        && let Some(thread) = request.thread
+    {
+        query = query.bind(thread.to_string());
+    }
+    query
+        .fetch_all(&mut *connection)
+        .await?
+        .into_iter()
+        .map(MessageCursorRow::into_cursor)
+        .collect()
+}
+
+async fn read_handoff_count(
+    connection: &mut PgConnection,
+    space_id: Id,
+    request: HandoffBudgetRequest,
+) -> Result<u64, StoreError> {
+    let (sql, binds) = match request.thread {
+        Some(thread) => (
+            "SELECT COUNT(*) FROM proj_message_cursors \
+             WHERE space_id = $1 AND chat_id = $2 AND thread_id = $3 \
+               AND handoff_json IS NOT NULL \
+               AND seq > (SELECT COALESCE(MAX(seq), 0) FROM proj_message_cursors \
+                          WHERE space_id = $1 AND chat_id = $4 AND thread_id = $5 \
+                            AND bot_id IS NULL)",
+            vec![
+                request.chat.to_string(),
+                thread.to_string(),
+                request.chat.to_string(),
+                thread.to_string(),
+            ],
+        ),
+        None => (
+            "SELECT COUNT(*) FROM proj_message_cursors \
+             WHERE space_id = $1 AND chat_id = $2 AND thread_id IS NULL \
+               AND handoff_json IS NOT NULL \
+               AND seq > (SELECT COALESCE(MAX(seq), 0) FROM proj_message_cursors \
+                          WHERE space_id = $1 AND chat_id = $3 AND thread_id IS NULL \
+                            AND bot_id IS NULL)",
+            vec![request.chat.to_string(), request.chat.to_string()],
+        ),
+    };
+    let mut query = space_raw_query_scalar::<i64>(space_id, sql).bind(*space_id.as_uuid());
+    for bind in binds {
+        query = query.bind(bind);
+    }
+    total(query.fetch_one(&mut *connection).await?)
 }
 
 async fn read_standing_history(

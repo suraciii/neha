@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use crate::model::{ModelClient, SpaceModel};
 use crate::runs::PendingRun;
-use crate::state::{MessageView, State};
+use crate::state::MessageView;
 use crate::store::read::HistorySnapshot;
 
 /// The instruction the silent turn before a compaction reads.
@@ -303,28 +303,6 @@ pub(crate) fn summary_up_to_at<'a>(
             && thread.is_none_or(|thread| message.thread_id == Some(thread)))
         .then_some(message.at)
     })
-}
-
-/// Whether the Bot replied in the Chat after the previous compaction event.
-///
-/// The event's own cursor orders it against the Bot's Messages: a summary
-/// written after the latest reply has nothing new to summarize, even when its
-/// `up_to_seq` is older.
-pub(crate) fn bot_replied_since(
-    state: &State,
-    chat: Id,
-    thread: Option<Id>,
-    compaction_seq: Seq,
-    cutoff: Seq,
-) -> bool {
-    bot_replied_since_messages(
-        state.messages.iter(),
-        state.groups.contains_key(&chat),
-        chat,
-        thread,
-        compaction_seq,
-        cutoff,
-    )
 }
 
 /// Returns whether the snapshot holds a Bot reply after the prior summary.

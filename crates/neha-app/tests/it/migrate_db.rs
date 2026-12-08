@@ -1707,7 +1707,7 @@ async fn untrusted_v38_sources_rebuild_projections_but_copy_auxiliary_rows() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_old_v38_source_without_file_scopes_rebuilds_both_file_tables() {
+async fn an_old_v38_source_without_additive_projections_rebuilds_every_table() {
     let Some(target) = PgTarget::new().await else {
         eprintln!("skipping migrate-db: NEHA_TEST_DATABASE_URL is not set");
         return;
@@ -1717,9 +1717,13 @@ async fn an_old_v38_source_without_file_scopes_rebuilds_both_file_tables() {
     let last = append_rich_migration_corpus(&seed).await;
     let database = seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE);
     let mut source = open_sqlite(&database).await;
-    // A schema 38 source written before the File-scope table existed has the
-    // older manifest and no per-Conversation File rows at all.
+    // A schema 38 source written before the additive projection tables existed
+    // has the older manifest and none of their rows at all.
     sqlx::query("DROP TABLE proj_file_scopes")
+        .execute(&mut source)
+        .await
+        .unwrap();
+    sqlx::query("DROP TABLE proj_message_cursors")
         .execute(&mut source)
         .await
         .unwrap();
@@ -1733,6 +1737,7 @@ async fn an_old_v38_source_without_file_scopes_rebuilds_both_file_tables() {
     assert_success(&migrated);
     let report = stdout(&migrated);
     assert!(report.contains("proj_file_scopes: 0 -> 1"), "{report}");
+    assert!(report.contains("proj_message_cursors: 0 -> "), "{report}");
     assert!(report.contains("proj_files: 0 -> 1"), "{report}");
 
     let scoped: (String, String) =
@@ -1748,6 +1753,13 @@ async fn an_old_v38_source_without_file_scopes_rebuilds_both_file_tables() {
         .await
         .unwrap();
     assert_eq!(files, 1, "the rebuilt download projection lost its File");
+    let cursors: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM proj_message_cursors WHERE space_id = $1")
+            .bind(*seed.space.as_uuid())
+            .fetch_one(&target.admin)
+            .await
+            .unwrap();
+    assert!(cursors > 0, "the rebuilt cursor log lost its Messages");
     let marker: String =
         sqlx::query_scalar("SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'")
             .bind(*seed.space.as_uuid())
@@ -1762,7 +1774,7 @@ async fn an_old_v38_source_without_file_scopes_rebuilds_both_file_tables() {
     .fetch_one(&target.admin)
     .await
     .unwrap();
-    assert_eq!(manifest, "3");
+    assert_eq!(manifest, "4");
     assert_success(&migrate(&target, &seed.root, true, false, &[]));
     target.cleanup().await;
 }
@@ -1848,7 +1860,7 @@ async fn an_empty_v38_source_without_file_scopes_reads_dry_runs_and_migrates() {
     .fetch_one(&target.admin)
     .await
     .unwrap();
-    assert_eq!(manifest, "3");
+    assert_eq!(manifest, "4");
     assert_success(&migrate(&target, &root, true, false, &[]));
     target.cleanup().await;
 }

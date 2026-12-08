@@ -13,7 +13,7 @@ use futures_util::future::BoxFuture;
 use neha::id::Id;
 #[cfg(test)]
 use neha::record::EventDraft;
-use neha::record::{Author, Event, EventKind, RunOrigin, RunStatus, StandingOutcome};
+use neha::record::{Author, Event, EventKind, Handoff, RunOrigin, RunStatus, StandingOutcome};
 use neha::seq::Seq;
 use neha::surface::{PageSummary, PageView};
 use neha::time::Timestamp;
@@ -24,7 +24,8 @@ use sqlx::Row;
 use crate::entities::{ActionDto, ENTITY_DTO_VERSION, EntityKindName};
 use crate::model::Usage;
 use crate::projection::{
-    ActionRow, CompactionRow, FileRow, MessageRow, PageRow, RunRow, TaskRow, ThreadRow,
+    ActionRow, CompactionRow, FileRow, MessageCursorRow, MessageRow, PageRow, RunRow, TaskRow,
+    ThreadRow,
 };
 use crate::state::{
     ActionView, BotUsage, ChatStatus, CompactionView, FileView, HistoryKey, MessageView, RunView,
@@ -72,6 +73,47 @@ pub(crate) struct HistoryRequest {
     pub(crate) run_ids: Vec<Id>,
     /// Recovery may replay a Subagent list or stop over the whole Thread.
     pub(crate) include_subagent_catalog: bool,
+}
+
+/// One bounded range of a Conversation's append-only Message cursors.
+///
+/// The range is pushed into SQL so a history read of a busy Chat never loads
+/// the cursors outside the compaction span it names.
+#[derive(Clone, Debug)]
+pub(crate) struct CursorHistoryRequest {
+    pub(crate) chat: Id,
+    /// Only cursors after this one.
+    pub(crate) after: Seq,
+    /// Only cursors at or before this one.
+    pub(crate) upto: Seq,
+    /// The Group Thread, when the Conversation is a Group.
+    pub(crate) thread: Option<Id>,
+    pub(crate) group: bool,
+}
+
+/// The Thread whose automatic-handoff budget one Bot send checks.
+#[derive(Clone, Debug)]
+pub(crate) struct HandoffBudgetRequest {
+    pub(crate) chat: Id,
+    pub(crate) thread: Option<Id>,
+}
+
+/// One recorded Message cursor: enough to rebuild the compaction span and the
+/// handoff budget without a full Message row.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct CursorMessage {
+    pub(crate) id: Id,
+    pub(crate) chat: Id,
+    pub(crate) seq: Seq,
+    pub(crate) at: Timestamp,
+    pub(crate) thread: Option<Id>,
+    /// The Bot that wrote it, when a Bot did.
+    pub(crate) bot: Option<Id>,
+    pub(crate) reply_to: Option<Id>,
+    pub(crate) handoff: Option<Handoff>,
+    /// Whether the Message carries text, a File, or no Card, the same
+    /// `speaks_to_the_model` rule the Hot history applies.
+    pub(crate) speaks_to_the_model: bool,
 }
 
 /// The Hot Run identity one projected Watcher baseline lookup compares against.
@@ -156,6 +198,11 @@ pub(crate) struct HistorySnapshot {
     pub(crate) bot: Id,
     pub(crate) acting: Id,
     pub(crate) cutoff: Seq,
+    /// The snapshot's Messages still come from the last-wins `proj_messages`
+    /// rows. Only the bounded compaction and handoff readers read the
+    /// append-only `proj_message_cursors` rows for a repeated ID's earlier
+    /// cursors: a full prompt snapshot would have to carry every Message
+    /// column once per cursor, so it keeps its single-row projection.
     pub(crate) messages: Vec<MessageView>,
     pub(crate) files: HashMap<HistoryKey, FileView>,
     pub(crate) compactions: Vec<CompactionView>,
@@ -272,6 +319,28 @@ impl HistorySnapshot {
 }
 
 impl super::StoreReader {
+    /// Reads one bounded range of a Conversation's recorded Message cursors.
+    pub(crate) async fn cursor_messages(
+        &self,
+        request: CursorHistoryRequest,
+    ) -> Result<Vec<CursorMessage>, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::CursorMessages(request))
+            .await?
+            .cursor_messages()
+    }
+
+    /// Counts the automatic handoffs since the Thread's latest human Message.
+    pub(crate) async fn handoff_count(
+        &self,
+        request: HandoffBudgetRequest,
+    ) -> Result<u64, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::HandoffCount(request))
+            .await?
+            .handoff_count()
+    }
+
     /// Reads one Standing Work's projected firings, newest first.
     ///
     /// `None` means at least one legacy row has no record sequence, so the
@@ -699,6 +768,8 @@ pub(crate) enum ReadRequest {
     ReadConversationWindow(HistoryWindowRequest),
     GroupThreadActivity(ThreadActivityRequest),
     HistorySnapshot(HistoryRequest),
+    CursorMessages(CursorHistoryRequest),
+    HandoffCount(HandoffBudgetRequest),
     StandingHistory {
         work: Id,
         limit: usize,
@@ -754,6 +825,8 @@ pub(crate) enum ReadResponse {
     SearchFiles(Vec<FileSearchMatch>),
     ThreadActivity(Vec<ThreadActivity>),
     HistorySnapshot(HistorySnapshot),
+    CursorMessages(Vec<CursorMessage>),
+    HandoffCount(u64),
     StandingHistory(Option<Vec<StandingWorkFireView>>),
     StandingBaseline(Option<neha_computer::ShellOutput>),
     PushNotifications(PushNotifications),
@@ -909,6 +982,20 @@ impl ReadResponse {
         match self {
             Self::HistorySnapshot(snapshot) => Ok(snapshot),
             _ => Err(Self::wrong_response("history snapshot")),
+        }
+    }
+
+    pub(crate) fn cursor_messages(self) -> Result<Vec<CursorMessage>, StoreError> {
+        match self {
+            Self::CursorMessages(rows) => Ok(rows),
+            _ => Err(Self::wrong_response("Message cursors")),
+        }
+    }
+
+    pub(crate) fn handoff_count(self) -> Result<u64, StoreError> {
+        match self {
+            Self::HandoffCount(count) => Ok(count),
+            _ => Err(Self::wrong_response("handoff count")),
         }
     }
 
@@ -1468,6 +1555,39 @@ impl_projection_row!(
     all_bots,
     compacted,
     compacted_summary
+);
+impl_projection_row!(
+    MessageCursorRow,
+    sqlx::sqlite::SqliteRow,
+    chat_id,
+    message_id,
+    seq,
+    at,
+    thread_id,
+    bot_id,
+    author,
+    reply_to_id,
+    handoff_json,
+    text,
+    file_id,
+    card_json
+);
+#[cfg(feature = "postgres")]
+impl_projection_row!(
+    MessageCursorRow,
+    sqlx::postgres::PgRow,
+    chat_id,
+    message_id,
+    seq,
+    at,
+    thread_id,
+    bot_id,
+    author,
+    reply_to_id,
+    handoff_json,
+    text,
+    file_id,
+    card_json
 );
 impl_projection_row!(
     ThreadRow,
@@ -2121,6 +2241,24 @@ impl MessageRow {
             run_summary: None,
 
             app_context: Vec::new(),
+        })
+    }
+}
+
+impl MessageCursorRow {
+    pub(crate) fn into_cursor(self) -> Result<CursorMessage, StoreError> {
+        Ok(CursorMessage {
+            id: id(self.message_id)?,
+            chat: id(self.chat_id)?,
+            seq: seq(self.seq)?,
+            at: timestamp(self.at)?,
+            thread: optional_id(self.thread_id)?,
+            bot: optional_id(self.bot_id)?,
+            reply_to: optional_id(self.reply_to_id)?,
+            handoff: optional_json(self.handoff_json)?,
+            speaks_to_the_model: self.file_id.is_some()
+                || !self.text.trim().is_empty()
+                || self.card_json.is_none(),
         })
     }
 }

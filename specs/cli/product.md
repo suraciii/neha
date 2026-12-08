@@ -764,9 +764,9 @@ The command MUST accept a Space source at schema 37 or 38. A schema 36 or older 
 
 A schema 37 source's `space_entities` and projection rows MUST NOT be copied; the target MUST rebuild the entity cache and every projection table by replaying the source events.
 
-A schema 38 source MUST copy `space_entities`, the 13 core projection tables, and `proj_file_scopes` when present. A schema 38 source that predates `proj_file_scopes` MAY omit it; the target MUST rebuild every projection table from the copied events.
+A schema 38 source MUST copy `space_entities`, the 13 core projection tables, `proj_file_scopes`, and `proj_message_cursors` when present. A schema 38 source that predates either additive projection MAY omit it; the target MUST rebuild every projection table from the copied events.
 
-The command MUST verify sorted SHA-256 checksums for `space_entities` and every projection table before commit, including `proj_file_scopes`. A rebuilt projection MUST be checked against the source's replayed projection.
+The command MUST verify sorted SHA-256 checksums for `space_entities` and every projection table before commit, including `proj_file_scopes` and `proj_message_cursors`. A rebuilt projection MUST be checked against the source's replayed projection.
 
 It MUST report source and target checksums. Text key ordering MUST use equivalent binary collation on both backends.
 

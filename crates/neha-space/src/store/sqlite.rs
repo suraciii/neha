@@ -24,8 +24,8 @@ use tokio::sync::{mpsc, oneshot};
 use crate::commit::CommitPlan;
 use crate::home::Home;
 use crate::projection::{
-    CompactionRow, FileRow, MessageRow, PageRow, ProjectionMetadata, RunRow, RunScope,
-    StoredEntityRow, TaskRow, ThreadRow,
+    CompactionRow, FileRow, MessageCursorRow, MessageRow, PageRow, ProjectionMetadata, RunRow,
+    RunScope, StoredEntityRow, TaskRow, ThreadRow,
 };
 use crate::schema;
 use crate::state::{MessageView, State, WakeupState};
@@ -37,15 +37,16 @@ use super::preload::{
     projection_snapshot, requested_pairs,
 };
 use super::read::{
-    ACTION_COLUMNS, ACTIVE_RUN_STATUSES, ActionImageRow, CompletionTaskIds, FILE_COLUMNS,
-    FileSearch, FileSearchMatch, HistoryRequest, HistorySearchRequest, HistorySnapshot,
-    HistoryWindowRequest, MESSAGE_COLUMNS, MessageSearch, NotificationRow, PAGE_COLUMNS,
-    PendingDeliveryQuery, RUN_COLUMNS, ReadRequest, ReadResponse, RunActionTool, RunIdentityRow,
-    RunListQuery, RunReadRequest, RunReadRow, RunSnapshot, RunSnapshotBatch, RunUsageRow,
-    StandingBaselineCandidateRow, StandingBaselineRequest, StandingHistoryRow, SubagentQuery,
-    SubagentReadRow, TASK_COLUMNS, TERMINAL_RUN_STATUSES, THREAD_COLUMNS, ThreadActivity,
-    ThreadActivityRequest, bot_usages, optional_id, ordered_events, read_limit,
-    search_like_pattern, sorted_unique_ids, sqlite_fts_query, standing_baseline_from_rows,
+    ACTION_COLUMNS, ACTIVE_RUN_STATUSES, ActionImageRow, CompletionTaskIds, CursorHistoryRequest,
+    CursorMessage, FILE_COLUMNS, FileSearch, FileSearchMatch, HandoffBudgetRequest, HistoryRequest,
+    HistorySearchRequest, HistorySnapshot, HistoryWindowRequest, MESSAGE_COLUMNS, MessageSearch,
+    NotificationRow, PAGE_COLUMNS, PendingDeliveryQuery, RUN_COLUMNS, ReadRequest, ReadResponse,
+    RunActionTool, RunIdentityRow, RunListQuery, RunReadRequest, RunReadRow, RunSnapshot,
+    RunSnapshotBatch, RunUsageRow, StandingBaselineCandidateRow, StandingBaselineRequest,
+    StandingHistoryRow, SubagentQuery, SubagentReadRow, TASK_COLUMNS, TERMINAL_RUN_STATUSES,
+    THREAD_COLUMNS, ThreadActivity, ThreadActivityRequest, bot_usages, optional_id, ordered_events,
+    read_limit, search_like_pattern, sorted_unique_ids, sqlite_fts_query,
+    standing_baseline_from_rows, total,
 };
 use super::{
     AppendPlanner, AppendRequest, AppendResult, ApprovalRouting, CommandRecord, EventPage,
@@ -794,13 +795,14 @@ impl SqliteStore {
                 "the projection table {missing} is missing; this Space must be restored or rebuilt"
             )));
         }
-        let file_scopes_present = tables.iter().any(|table| table == "proj_file_scopes");
+        let additive_projections_present = tables.iter().any(|table| table == "proj_file_scopes")
+            && tables.iter().any(|table| table == "proj_message_cursors");
         let mut metadata = ProjectionMetadata {
             last_seq,
             projection_seq,
             manifest_version,
             max_authority_kind_version,
-            file_scopes_present,
+            additive_projections_present,
             entities: None,
             has_projection_rows: None,
         };
@@ -3343,6 +3345,12 @@ async fn read_projection(
         ReadRequest::HistorySnapshot(request) => ReadResponse::HistorySnapshot(
             read_history_snapshot(&mut transaction, request, &mut || Box::pin(async {})).await?,
         ),
+        ReadRequest::CursorMessages(request) => {
+            ReadResponse::CursorMessages(read_cursor_messages(&mut transaction, request).await?)
+        }
+        ReadRequest::HandoffCount(request) => {
+            ReadResponse::HandoffCount(read_handoff_count(&mut transaction, request).await?)
+        }
         ReadRequest::StandingHistory { work, limit } => ReadResponse::StandingHistory(
             read_standing_history(&mut transaction, work, limit).await?,
         ),
@@ -3592,6 +3600,68 @@ async fn read_projection(
     };
     transaction.commit().await?;
     Ok(response)
+}
+
+async fn read_cursor_messages(
+    connection: &mut SqliteConnection,
+    request: CursorHistoryRequest,
+) -> Result<Vec<CursorMessage>, StoreError> {
+    let mut sql = String::from(
+        "SELECT chat_id, message_id, seq, at, thread_id, bot_id, author, \
+                reply_to_id, handoff_json, text, file_id, card_json \
+         FROM proj_message_cursors WHERE chat_id = ? AND seq > ? AND seq <= ?",
+    );
+    if request.group {
+        if request.thread.is_some() {
+            sql.push_str(" AND thread_id = ?");
+        } else {
+            sql.push_str(" AND thread_id IS NULL");
+        }
+    }
+    sql.push_str(" ORDER BY seq ASC, message_id ASC");
+    let mut query =
+        sqlx::query_as::<sqlx::Sqlite, MessageCursorRow>(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(request.chat.to_string())
+            .bind(request.after.as_i64())
+            .bind(request.upto.as_i64());
+    if request.group
+        && let Some(thread) = request.thread
+    {
+        query = query.bind(thread.to_string());
+    }
+    query
+        .fetch_all(&mut *connection)
+        .await?
+        .into_iter()
+        .map(MessageCursorRow::into_cursor)
+        .collect()
+}
+
+async fn read_handoff_count(
+    connection: &mut SqliteConnection,
+    request: HandoffBudgetRequest,
+) -> Result<u64, StoreError> {
+    let thread_predicate = if request.thread.is_some() {
+        "thread_id = ?"
+    } else {
+        "thread_id IS NULL"
+    };
+    let sql = format!(
+        "SELECT COUNT(*) FROM proj_message_cursors \
+         WHERE chat_id = ? AND {thread_predicate} AND handoff_json IS NOT NULL \
+           AND seq > (SELECT COALESCE(MAX(seq), 0) FROM proj_message_cursors \
+                      WHERE chat_id = ? AND {thread_predicate} AND bot_id IS NULL)"
+    );
+    let mut query = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(request.chat.to_string());
+    if let Some(thread) = request.thread {
+        query = query.bind(thread.to_string());
+    }
+    query = query.bind(request.chat.to_string());
+    if let Some(thread) = request.thread {
+        query = query.bind(thread.to_string());
+    }
+    total(query.fetch_one(&mut *connection).await?)
 }
 
 async fn read_standing_history(

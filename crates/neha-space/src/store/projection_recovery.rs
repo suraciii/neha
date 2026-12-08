@@ -15,11 +15,12 @@ use tempfile::tempdir;
 use super::{AppendRequest, ProjectedStore, Store, StoreError};
 use crate::home::Home;
 
-const PROJECTION_TABLES: [&str; 14] = [
+const PROJECTION_TABLES: [&str; 15] = [
     "proj_messages",
     "proj_threads",
     "proj_files",
     "proj_file_scopes",
+    "proj_message_cursors",
     "proj_runs",
     "proj_run_actions",
     "proj_approvals",
@@ -1182,7 +1183,7 @@ async fn sqlite_manifest_two_rebuilds_both_file_projections() {
     let pool = sqlite_pool(&directory).await;
     assert_eq!(
         marker(&pool, "hot_state_manifest_version").await.as_deref(),
-        Some("3")
+        Some(crate::projection::HOT_STATE_MANIFEST_VERSION)
     );
     let scoped: (String, String) = sqlx::query_as("SELECT name, sha256 FROM proj_file_scopes")
         .fetch_one(&pool)
@@ -1238,7 +1239,7 @@ async fn sqlite_missing_file_scope_table_rebuilds_both_file_projections() {
     let pool = sqlite_pool(&directory).await;
     assert_eq!(
         marker(&pool, "hot_state_manifest_version").await.as_deref(),
-        Some("3")
+        Some(crate::projection::HOT_STATE_MANIFEST_VERSION)
     );
     let catches: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM proj_file_scopes WHERE chat_id = ? AND file_id = ?",
@@ -1273,7 +1274,7 @@ async fn sqlite_empty_v38_without_file_scopes_reads_untrusted_metadata() {
         .await
         .unwrap();
     assert_eq!(metadata.last_seq, Seq::ZERO);
-    assert!(!metadata.file_scopes_present);
+    assert!(!metadata.additive_projections_present);
     assert!(matches!(
         metadata.trust(),
         crate::projection::ProjectionTrust::Rebuild(_)
@@ -1772,7 +1773,7 @@ async fn postgres_manifest_two_rebuilds_both_file_projections() {
     .fetch_one(&*pool)
     .await
     .unwrap();
-    assert_eq!(manifest, "3");
+    assert_eq!(manifest, crate::projection::HOT_STATE_MANIFEST_VERSION);
     for table in ["proj_files", "proj_file_scopes"] {
         let restored: String = crate::postgres::space_raw_query_scalar(
             space,
@@ -2378,7 +2379,7 @@ async fn sqlite_interrupted_rebuild_retry_restores_file_scopes() {
     assert_eq!(scoped, 1, "the retry did not converge");
     assert_eq!(
         marker(&pool, "hot_state_manifest_version").await.as_deref(),
-        Some("3")
+        Some(crate::projection::HOT_STATE_MANIFEST_VERSION)
     );
     close_sqlite(record, projected).await;
     pool.close().await;

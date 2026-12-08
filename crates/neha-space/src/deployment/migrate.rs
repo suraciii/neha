@@ -1155,6 +1155,7 @@ fn primary_key(table: &str) -> &'static [&'static str] {
         "proj_standing_firings" => &["work_id", "scheduled_at"],
         "proj_group_bot_activity" => &["group_id", "bot_id"],
         "proj_file_scopes" => &["chat_id", "file_id"],
+        "proj_message_cursors" => &["chat_id", "message_id", "seq"],
         "run_reasoning" => &["run", "step"],
         "run_metadata" => &["run"],
         "usage_records" => &["id"],

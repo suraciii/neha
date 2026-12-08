@@ -234,7 +234,7 @@ impl CommitPlan {
         &self.entity_mutations
     }
 
-    /// Returns the coalesced fourteen-table projection writes for this batch.
+    /// Returns the coalesced fifteen-table projection writes for this batch.
     pub(crate) fn projection_mutations(&self) -> &[ProjectionMutation] {
         &self.projection_mutations
     }

@@ -1,11 +1,11 @@
 use super::{
-    SCHEMA_VERSION, SchemaError, V37_TABLES, V38_TABLES, VERSION_EIGHT_STATEMENTS,
-    VERSION_ELEVEN_STATEMENTS, VERSION_FIFTEEN_STATEMENTS, VERSION_FIVE_STATEMENTS,
-    VERSION_FOUR_STATEMENTS, VERSION_FOURTEEN_STATEMENTS, VERSION_NINE_STATEMENTS,
-    VERSION_ONE_STATEMENTS, VERSION_SEVEN_STATEMENTS, VERSION_SEVENTEEN_STATEMENTS,
-    VERSION_SIX_STATEMENTS, VERSION_SIXTEEN_STATEMENTS, VERSION_TEN_STATEMENTS,
-    VERSION_THIRTEEN_STATEMENTS, VERSION_THREE_STATEMENTS, VERSION_TWELVE_STATEMENTS,
-    VERSION_TWO_STATEMENTS, migrate,
+    SCHEMA_VERSION, SchemaError, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES,
+    VERSION_EIGHT_STATEMENTS, VERSION_ELEVEN_STATEMENTS, VERSION_FIFTEEN_STATEMENTS,
+    VERSION_FIVE_STATEMENTS, VERSION_FOUR_STATEMENTS, VERSION_FOURTEEN_STATEMENTS,
+    VERSION_NINE_STATEMENTS, VERSION_ONE_STATEMENTS, VERSION_SEVEN_STATEMENTS,
+    VERSION_SEVENTEEN_STATEMENTS, VERSION_SIX_STATEMENTS, VERSION_SIXTEEN_STATEMENTS,
+    VERSION_TEN_STATEMENTS, VERSION_THIRTEEN_STATEMENTS, VERSION_THREE_STATEMENTS,
+    VERSION_TWELVE_STATEMENTS, VERSION_TWO_STATEMENTS, migrate,
 };
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::{Connection, SqliteConnection};
@@ -448,6 +448,123 @@ async fn the_file_scope_projection_is_fresh_expanded_and_marker_resetting() {
 }
 
 #[tokio::test]
+async fn the_message_cursor_projection_is_fresh_expanded_and_marker_resetting() {
+    let mut connection = connection().await;
+    migrate(&mut connection).await.unwrap();
+    assert!(table_exists(&mut connection, "proj_message_cursors").await);
+    let columns: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT name, pk FROM pragma_table_info('proj_message_cursors') ORDER BY cid",
+    )
+    .fetch_all(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(
+        columns
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "chat_id",
+            "message_id",
+            "seq",
+            "at",
+            "thread_id",
+            "bot_id",
+            "author",
+            "reply_to_id",
+            "handoff_json",
+            "text",
+            "file_id",
+            "card_json"
+        ]
+    );
+    assert_eq!(
+        columns
+            .iter()
+            .filter(|(_, pk)| *pk > 0)
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>(),
+        ["chat_id", "message_id", "seq"]
+    );
+    let index: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM pragma_index_info('proj_message_cursors_chat_seq') ORDER BY seqno",
+    )
+    .fetch_all(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(index, ["chat_id", "seq"]);
+
+    // A schema 38 database written before this table existed carries a marker
+    // that cannot certify it. The expansion creates the table and drops the
+    // marker in one transaction so the next open rebuilds from seq0.
+    sqlx::query(
+        "INSERT INTO meta (key, value) VALUES \
+         ('projection_seq', '1'), ('hot_state_manifest_version', '4'), \
+         ('max_authority_kind_version', '36') \
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    sqlx::query("DROP TABLE proj_message_cursors")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    migrate(&mut connection).await.unwrap();
+    assert!(table_exists(&mut connection, "proj_message_cursors").await);
+    let markers: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM meta WHERE key IN \
+         ('projection_seq', 'hot_state_manifest_version', 'max_authority_kind_version')",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(markers, 0, "the missing table must invalidate trust");
+
+    // A version 3 marker belongs to an older writer that may still be serving.
+    // Creating the table must leave that triple intact so its append gate keeps
+    // accepting writes; the new writer rebuilds on its own.
+    sqlx::query(
+        "INSERT INTO meta (key, value) VALUES \
+         ('projection_seq', '1'), ('hot_state_manifest_version', '3'), \
+         ('max_authority_kind_version', '36') \
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    sqlx::query("DROP TABLE proj_message_cursors")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    migrate(&mut connection).await.unwrap();
+    assert!(table_exists(&mut connection, "proj_message_cursors").await);
+    let marker: Option<String> =
+        sqlx::query_scalar("SELECT value FROM meta WHERE key = 'projection_seq'")
+            .fetch_one(&mut connection)
+            .await
+            .unwrap();
+    assert_eq!(
+        marker.as_deref(),
+        Some("1"),
+        "the older writer keeps writing"
+    );
+
+    // An existing table is left alone; a later open must not reset trust.
+    sqlx::query("UPDATE meta SET value = '4' WHERE key = 'hot_state_manifest_version'")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    migrate(&mut connection).await.unwrap();
+    let marker: Option<String> =
+        sqlx::query_scalar("SELECT value FROM meta WHERE key = 'projection_seq'")
+            .fetch_one(&mut connection)
+            .await
+            .unwrap();
+    assert_eq!(marker.as_deref(), Some("1"));
+}
+
+#[tokio::test]
 async fn the_message_carrier_index_waits_for_legacy_columns_and_is_idempotent() {
     let mut connection = connection().await;
     migrate(&mut connection).await.unwrap();
@@ -550,6 +667,12 @@ async fn upgrades_a_version_thirty_six_database_with_v37_v38_tables_and_fts() {
             .await
             .unwrap();
     }
+    for table in V38_PROJECTION_TABLES {
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE IF EXISTS {table}")))
+            .execute(&mut connection)
+            .await
+            .unwrap();
+    }
     sqlx::query("PRAGMA user_version = 36")
         .execute(&mut connection)
         .await
@@ -628,6 +751,9 @@ async fn upgrades_a_version_thirty_six_database_with_v37_v38_tables_and_fts() {
         .await
         .unwrap();
         assert_eq!(unsupported, 0, "{table} has a non-portable column type");
+    }
+    for table in V38_PROJECTION_TABLES {
+        assert!(table_exists(&mut connection, table).await, "no {table}");
     }
     assert!(table_exists(&mut connection, "proj_messages_fts").await);
     let fts: String = sqlx::query_scalar(
