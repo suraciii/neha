@@ -73,7 +73,7 @@ A command is accepted when the Space holds it, committed when the record holds i
 
 ### Versions
 
-A caller MUST speak the Space's protocol version, currently 25. The Space refuses another version and names both in its refusal, before it accepts a command. An older client receives the upgrade refusal rather than a JSON decoding error for a removed command.
+A caller MUST speak the Space's protocol version 25. The Space refuses another version and names both in its refusal, before it accepts a command. An older client receives the upgrade refusal rather than a JSON decoding error for a removed command.
 
 The Command surface carries none of these identity commands:
 
@@ -196,7 +196,7 @@ Storage is one seam: above it, no directory name and no bucket name appears.
 
 Schema 37 adds `space_entities` and 13 core projection tables: `proj_messages`, `proj_threads`, `proj_files`, `proj_runs`, `proj_run_actions`, `proj_approvals`, `proj_questions`, `proj_pages`, `proj_page_versions`, `proj_compactions`, `proj_tasks`, `proj_standing_firings`, and `proj_group_bot_activity`. Its expand phase also adds the Subagent Run columns to `proj_runs` idempotently for an existing version-37 database; the physical schema version stays 37.
 
-Schema 38 adds the auxiliary `run_reasoning` and `run_metadata` tables, the `proj_file_scopes` and `proj_message_cursors` projections, and the additive billing tables `usage_records`, `space_quota_policy`, and `space_member_quotas`. `proj_file_scopes` keys a row by `(chat_id, file_id)`, so one File ID in two Conversations keeps two rows; `proj_files` keeps its single row per File ID for the download path. `proj_message_cursors` keys a row by `(chat_id, message_id, seq)`, so a repeated `MessageAdded` for one ID at a later cursor keeps both rows for cursor history, compaction boundaries, and the Thread handoff budget; `proj_messages` keeps its single row per ID for point reads and search.
+Schema 38 adds `run_reasoning`, `run_metadata`, `proj_file_scopes`, `proj_message_cursors`, and the billing tables `usage_records`, `space_quota_policy`, and `space_member_quotas`. `proj_file_scopes` keys `(chat_id, file_id)`; `proj_files` keeps one row per File ID for downloads. `proj_message_cursors` keys `(chat_id, message_id, seq)` for compaction and the Thread handoff budget; `proj_messages` keeps one row per ID for point reads and search.
 
 The Control Plane database holds additive Deployment billing tables: `host_deployment_config`, `host_providers`, `host_models`, `host_space_credits`, `host_account_initial_credits`, `host_space_credit_grants`, and `host_deployment_usage`.
 
