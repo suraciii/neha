@@ -42,6 +42,7 @@ use crate::diagnostics::scrub_error;
 use crate::expiry::Expiry;
 use crate::memory::{MemoryWrite, plan_memory, plan_remember};
 use crate::runs::RunQueue;
+use crate::runs::history::{self, HistoryScope, answer as answer_history};
 use crate::runs::prompt_for;
 use crate::state::SharedRuntime;
 use crate::state::{RuleView, RunStatus, State, VaultRequestView};
@@ -57,7 +58,7 @@ mod mcp;
 use approval::ApprovalPlan;
 pub(crate) use compaction::{
     Compactor, FlushedNote, KEPT_TEXT_PERCENT, bot_replied_since, snapshot_bot_replied_since,
-    summary_message,
+    summary_message, summary_up_to_at,
 };
 pub(crate) use mcp::{ExposedMcpTool, McpCatalog, mcp_call_identity_matches};
 
@@ -1413,6 +1414,14 @@ impl Recorder for RunRecorder<'_> {
         call: &LoopCall,
         request: &MemoryCall,
     ) -> Result<ToolOutput, LoopError> {
+        // The history tools read the record instead of writing memory, and
+        // their answer needs the record reader, not the write lock.
+        if matches!(
+            request,
+            MemoryCall::SearchHistory(_) | MemoryCall::ReadHistory(_)
+        ) {
+            return self.history(step, call, request).await;
+        }
         // The plan, the write, and its answer hold the Space's write lock, the
         // same one the command surface takes for a memory removal. Two calls
         // that plan from one projection must not both write: the record would
@@ -1731,7 +1740,7 @@ impl Recorder for RunRecorder<'_> {
             .filter(|view| view.bot == run.bot && view.up_to_seq < cutoff)
             .cloned();
             let after = prior.as_ref().map_or(Seq::ZERO, |view| view.up_to_seq);
-            let visible: Vec<(Seq, Author)> = state
+            let visible: Vec<(Seq, neha::time::Timestamp)> = state
                 .messages
                 .iter()
                 .filter(|message| {
@@ -1741,7 +1750,7 @@ impl Recorder for RunRecorder<'_> {
                         && (!state.groups.contains_key(&run.chat) || message.thread_id == thread)
                 })
                 .filter(|message| crate::state::speaks_to_the_model(message))
-                .map(|message| (message.seq, message.author))
+                .map(|message| (message.seq, message.at))
                 .collect();
             let bot_replied = prior
                 .as_ref()
@@ -1778,6 +1787,7 @@ impl Recorder for RunRecorder<'_> {
             return Ok(None);
         }
         let up_to_seq = visible[summarized - 1].0;
+        let up_to_at = Some(visible[summarized - 1].1);
         // One silent turn writes what the Bot has not written down; then the
         // summary replaces the Chat history before the cut.
         self.log.write_notes(&self.compactor, messages).await;
@@ -1791,7 +1801,7 @@ impl Recorder for RunRecorder<'_> {
         // prompt rebuilt from the record.
         let system = self.log.parts.system(self.log.state);
         let mut projection = Vec::with_capacity(messages.len() - cut + 2);
-        projection.push(summary_message(&summary));
+        projection.push(summary_message(&summary, up_to_seq, up_to_at));
         projection.extend_from_slice(&messages[cut..]);
 
         Ok(Some(neha_loop::Compaction {
@@ -1802,6 +1812,62 @@ impl Recorder for RunRecorder<'_> {
 }
 
 impl RunRecorder<'_> {
+    /// Answers one read-only history call from the record.
+    ///
+    /// The query runs no lock and no write: it reads the Run's Conversation
+    /// at or before the Run's start cursor, and the answer is then recorded
+    /// like any other memory answer so a replay reads the same text.
+    async fn history(
+        &mut self,
+        step: u32,
+        call: &LoopCall,
+        request: &MemoryCall,
+    ) -> Result<ToolOutput, LoopError> {
+        // A call the record already answered does not run again: a replay
+        // returns the exact text the Model read the first time.
+        if let Some(answer) = self.recorded_answer(step, call)? {
+            return Ok(ToolOutput::full(answer));
+        }
+        let scope = {
+            let state = self
+                .log
+                .state
+                .read()
+                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+            HistoryScope::for_run(&state, self.log.run)?
+        };
+        let answer =
+            answer_history(self.log.store, self.log.state, &scope, &self.mcp, request).await?;
+        // The answer commits under the same lock a memory write takes, so two
+        // calls can never record two answers for one call.
+        let _write = self.log.approvals.lock().await;
+        if let Some(recorded) = self.recorded_answer(step, call)? {
+            return Ok(ToolOutput::full(recorded));
+        }
+        // The boundary is checked again under the write lock: a removal that
+        // landed while the query ran answers the closed Conversation instead.
+        let answer = {
+            let state = self
+                .log
+                .state
+                .read()
+                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+            if history::still_allowed(&state, &scope) {
+                answer
+            } else {
+                history::lost_access_answer(&scope)
+            }
+        };
+        let draft = self.memory_answered(step, call, &answer)?;
+        self.log.append(vec![draft]).await?;
+        // A test can stop the Space after the answer committed but before the
+        // step finished, so a restart must replay the answer it recorded.
+        #[cfg(feature = "test-support")]
+        memory_pause::after_append(self.log.bot).await;
+
+        Ok(ToolOutput::full(answer))
+    }
+
     async fn approve_space_management(
         &mut self,
         step: u32,

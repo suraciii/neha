@@ -194,8 +194,9 @@ pub(super) struct Projection {
 /// The largest number of tool results a projection keeps raw.
 const KEPT_TOOL_RESULTS: usize = 3;
 
-/// The text a pruned tool result carries; it names the call it answered.
-const PRUNED_TOOL_RESULT: &str = "[tool result removed from context; call ";
+/// The text a pruned tool result carries: it names the call it answered and
+/// the tool that reads the original back.
+const PRUNED_TOOL_RESULT: &str = "tool result removed from context; call ";
 
 /// Projects one request: old tool results become placeholders until the input
 /// fits, and the estimate says what the projection costs.
@@ -249,7 +250,9 @@ pub(super) fn project(
     };
     for &index in &results[..removable] {
         let call = projection[index].tool_call_id.clone().unwrap_or_default();
-        projection[index].content = Some(format!("{PRUNED_TOOL_RESULT}{call}]"));
+        projection[index].content = Some(format!(
+            "[{PRUNED_TOOL_RESULT}{call} — use read_history(call_id=\"{call}\") if you need it again]"
+        ));
         // A picture is part of the result's body: a pruned result drops it
         // with the text, so an old screenshot costs nothing in the request.
         projection[index].picture = None;
@@ -362,14 +365,15 @@ mod tests {
         // input.
         let (window, max_output) = (6_900, 5_000);
         let first = project(&messages, &tools, None, window, max_output);
+        let placeholder = first.messages[2].content.as_deref().unwrap();
         assert!(
-            first.messages[2]
-                .content
-                .as_deref()
-                .unwrap()
-                .contains("call call-a"),
+            placeholder.starts_with("[tool result removed from context; call call-a"),
             "the first request trims the old result: {:?}",
             first.messages[2].content
+        );
+        assert!(
+            placeholder.contains(r#"read_history(call_id="call-a")"#),
+            "the placeholder names the tool that reads the result back: {placeholder:?}"
         );
         assert!(
             first.messages[3..].iter().all(|message| {
@@ -434,8 +438,8 @@ mod tests {
     #[test]
     fn the_estimate_keeps_the_anchor_when_a_new_result_is_pruned() {
         // The previous request cost the Provider 1,800 input tokens. This step
-        // appends four tool results; trimming the oldest leaves 672 characters
-        // after the anchored prefix, so the estimate is 1,800 + 168 = 1,968 and
+        // appends four tool results; trimming the oldest leaves 730 characters
+        // after the anchored prefix, so the estimate is 1,800 + 182 = 1,982 and
         // the step is over its 1,900-token compaction threshold. Counting the
         // whole text from zero again would hide the overage.
         let tools = probe_tools();
@@ -462,7 +466,7 @@ mod tests {
             projection.messages[2].content
         );
         assert_eq!(
-            projection.estimate, 1_968,
+            projection.estimate, 1_982,
             "the anchor still covers the prefix before the trimmed result"
         );
         assert!(
@@ -520,7 +524,7 @@ mod tests {
         // counted 4,350 input tokens for that request; the step appends one
         // call and result (108 characters, 27 tokens), so the candidate is
         // 4,377 tokens: over the 4,364-token threshold. Counting the whole
-        // text from zero would report 1,069 and skip the compaction.
+        // text from zero would report 1,083 and skip the compaction.
         let tools = vec![ToolSpec {
             name: "shell".to_owned(),
             description: "d".repeat(4_000),
@@ -590,7 +594,7 @@ mod tests {
         );
         assert_eq!(
             estimate_tokens(&second.messages, &tools),
-            1_069,
+            1_083,
             "counting the whole text from zero would hide the overage"
         );
     }

@@ -298,6 +298,39 @@ impl super::StoreReader {
             .await?
             .history_snapshot()
     }
+
+    /// Searches one Conversation's history for Messages that hold every word.
+    pub(crate) async fn search_conversation_history(
+        &self,
+        request: HistorySearchRequest,
+    ) -> Result<Vec<MessageView>, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::SearchConversationHistory(request))
+            .await?
+            .messages()
+    }
+
+    /// Reads one contiguous window of one Conversation's history.
+    pub(crate) async fn read_conversation_window(
+        &self,
+        request: HistoryWindowRequest,
+    ) -> Result<Vec<MessageView>, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::ReadConversationWindow(request))
+            .await?
+            .messages()
+    }
+
+    /// Reads every Group Thread's activity at or before one cursor.
+    pub(crate) async fn group_thread_activity(
+        &self,
+        request: ThreadActivityRequest,
+    ) -> Result<Vec<ThreadActivity>, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::GroupThreadActivity(request))
+            .await?
+            .thread_activity()
+    }
 }
 
 /// A test-only pause after the Message query of one history snapshot.
@@ -368,6 +401,91 @@ pub(crate) struct FileSearch {
     pub(crate) until: Option<Timestamp>,
     /// The candidate cap, including the extra row used to report `more`.
     pub(crate) limit: usize,
+}
+
+/// The writer kind one history search may name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HistoryAuthor {
+    /// A User.
+    User,
+    /// A Bot.
+    Bot,
+}
+
+impl HistoryAuthor {
+    /// The serialized `Author` tag this kind matches in the projection.
+    pub(crate) const fn tag(self) -> &'static str {
+        match self {
+            Self::User => "\"kind\":\"user\"",
+            Self::Bot => "\"kind\":\"bot\"",
+        }
+    }
+}
+
+/// One literal word search in one Conversation's history.
+#[derive(Clone, Debug)]
+pub(crate) struct HistorySearchRequest {
+    pub(crate) chat: Id,
+    /// The words every match must hold, folded the one search way.
+    pub(crate) terms: Vec<String>,
+    pub(crate) thread: Option<Id>,
+    pub(crate) author: Option<HistoryAuthor>,
+    pub(crate) since: Option<Timestamp>,
+    pub(crate) until: Option<Timestamp>,
+    pub(crate) before_seq: Option<Seq>,
+    /// The Run's start cursor: no Message after it is read.
+    pub(crate) max_seq: Seq,
+    /// The candidate cap, including the extra row used to report `more`.
+    pub(crate) limit: usize,
+}
+
+/// One contiguous window of one Conversation's history.
+#[derive(Clone, Debug)]
+pub(crate) struct HistoryWindowRequest {
+    pub(crate) chat: Id,
+    pub(crate) thread: Option<Id>,
+    pub(crate) around_seq: Option<Seq>,
+    pub(crate) after_seq: Option<Seq>,
+    pub(crate) before_seq: Option<Seq>,
+    /// The Run's start cursor: no Message after it is read.
+    pub(crate) max_seq: Seq,
+    pub(crate) limit: usize,
+}
+
+/// One Group Thread's activity at or before a cursor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ThreadActivity {
+    pub(crate) thread: Id,
+    /// The cursor of the Thread's last Message at or before the bound.
+    pub(crate) last_seq: Seq,
+    /// When that Message was recorded.
+    pub(crate) last_at: Timestamp,
+    /// How many Replies the Thread held at or before the bound.
+    pub(crate) reply_count: u32,
+}
+
+impl ThreadActivity {
+    /// Decodes one activity row both backends return.
+    pub(crate) fn from_row(
+        thread: String,
+        last_seq: i64,
+        at: i64,
+        reply_count: i64,
+    ) -> Result<Self, StoreError> {
+        Ok(Self {
+            thread: id(thread)?,
+            last_seq: seq(last_seq)?,
+            last_at: timestamp(at)?,
+            reply_count: count(reply_count)?,
+        })
+    }
+}
+
+/// The Group whose Thread activity one Run's start cursor bounds.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ThreadActivityRequest {
+    pub(crate) group: Id,
+    pub(crate) max_seq: Seq,
 }
 
 /// The projection rows one batch of push notifications needs.
@@ -505,6 +623,9 @@ pub(crate) enum ReadRequest {
     },
     SearchMessages(MessageSearch),
     SearchFiles(FileSearch),
+    SearchConversationHistory(HistorySearchRequest),
+    ReadConversationWindow(HistoryWindowRequest),
+    GroupThreadActivity(ThreadActivityRequest),
     HistorySnapshot(HistoryRequest),
     StandingHistory {
         work: Id,
@@ -549,6 +670,7 @@ pub(crate) enum ReadResponse {
     PluginEvents(Vec<Event>),
     SearchMessages(Vec<MessageView>),
     SearchFiles(Vec<FileSearchMatch>),
+    ThreadActivity(Vec<ThreadActivity>),
     HistorySnapshot(HistorySnapshot),
     StandingHistory(Option<Vec<StandingWorkFireView>>),
     StandingBaseline(Option<neha_computer::ShellOutput>),
@@ -687,6 +809,13 @@ impl ReadResponse {
         match self {
             Self::SearchFiles(rows) => Ok(rows),
             _ => Err(Self::wrong_response("File search")),
+        }
+    }
+
+    pub(crate) fn thread_activity(self) -> Result<Vec<ThreadActivity>, StoreError> {
+        match self {
+            Self::ThreadActivity(rows) => Ok(rows),
+            _ => Err(Self::wrong_response("Group Thread activity")),
         }
     }
 

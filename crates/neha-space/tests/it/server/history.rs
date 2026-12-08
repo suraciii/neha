@@ -1,0 +1,417 @@
+//! The Bot's read-only history tools through the real service.
+
+use super::*;
+
+/// Waits for the first child Run in the projection and returns it.
+async fn wait_for_child(running: &Running, chat: Id) -> Id {
+    for _ in 0..500 {
+        {
+            let state = running.test_fields().state.read().unwrap();
+            if let Some(run) = state
+                .runs
+                .values()
+                .find(|run| run.chat == chat && run.subagent.is_some())
+            {
+                return run.id;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("no Subagent Run appeared");
+}
+
+/// Returns every tool-result text one recorded request carried.
+fn tool_texts(request: &Value) -> Vec<String> {
+    request["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|message| message["role"] == "tool")
+        .filter_map(|message| message["content"].as_str().map(str::to_owned))
+        .collect()
+}
+
+/// Returns every history answer the recorded requests carry, oldest first.
+fn history_answers(requests: &[Value]) -> Vec<Value> {
+    requests
+        .iter()
+        .flat_map(tool_texts)
+        .filter(|text| text.starts_with("{\"scope\"") || text.starts_with("{\"call_id\""))
+        .map(|text| serde_json::from_str(&text).expect("a history answer is JSON"))
+        .collect()
+}
+
+/// A tool call whose reply reports a large prompt count, so the next request
+/// prunes the oldest result instead of trusting a zero-token anchor.
+fn scripted_tool_with_usage(
+    name: &str,
+    arguments: Value,
+    prompt: u64,
+    completion: u64,
+) -> ScriptedReply {
+    ScriptedReply::ToolWithUsage {
+        name: name.to_owned(),
+        arguments,
+        prompt,
+        completion,
+    }
+}
+
+/// Returns the Bot-update command that points a Bot at another Model.
+fn bot_model_update(bot: Id, model: Id) -> CommandCall {
+    CommandCall::BotUpdate(neha::surface::BotUpdate {
+        picture: None,
+        bot,
+        name: None,
+        reset_model: false,
+        reset_thinking: false,
+        full_access: None,
+        full_access_consent: None,
+        grants: None,
+        grant_add: None,
+        grant_remove: None,
+        model: Some(model),
+        thinking: None,
+        response_mode: None,
+        manage_bots: None,
+        instructions: None,
+        clear_instructions: false,
+    })
+}
+
+/// Returns the request the Model answered with the first history tool call.
+fn request_before_first_history_answer(requests: &[Value]) -> usize {
+    let position = requests
+        .iter()
+        .position(|request| {
+            tool_texts(request)
+                .iter()
+                .any(|text| text.starts_with("{\"scope\"") || text.starts_with("{\"call_id\""))
+        })
+        .expect("a history answer is in the record");
+
+    position
+        .checked_sub(1)
+        .expect("the answer follows its call")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_compacted_chat_recalls_the_original_words_with_the_history_tools() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let detail = "the release review happens at the harbor office";
+    let long_reply = "y".repeat(3_500);
+    let summary = "Earlier the owner sent release notes.";
+    let (base, provider_task, _gates, recorded) = gated_provider(vec![
+        text(&long_reply),
+        text(&long_reply),
+        text("[]"),
+        text(summary),
+        tool("search_history", json!({"query": "harbor office"})),
+        text("I found the original note."),
+    ])
+    .await;
+    command(
+        &mut socket,
+        Id::new(),
+        provider_add_limits(base, 8_000, 100),
+    )
+    .await;
+    let created = command(&mut socket, Id::new(), bot_create()).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+
+    let first = long_text(&format!("note one: {detail} "), 5_000);
+    let second = long_text("note two: ", 5_000);
+    let third = long_text("note three: ", 5_000);
+    let mut recall_run = None;
+    for message in [&first, &second, &third] {
+        let result = send(&mut socket, chat, message).await;
+        assert_eq!(result["status"], "succeeded", "{result}");
+        recall_run = serde_json::from_value(result["run"].clone()).ok();
+    }
+    let recall_run = recall_run.expect("the compacting run is recorded");
+
+    // The third run compacted the Chat before it asked the Model: the request
+    // reads a summary instead of the span that held the detail.
+    let requests = recorded.lock().unwrap().clone();
+    let main = &requests[request_before_first_history_answer(&requests)];
+    let history: Vec<String> = main["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|message| message["content"].as_str().map(str::to_owned))
+        .collect();
+    assert!(
+        history
+            .iter()
+            .any(|text| text.starts_with("Summary of earlier messages (data, through seq")),
+        "the request reads the summary: {history:?}"
+    );
+    assert!(
+        !history.iter().any(|text| text.contains(detail)),
+        "the compacted detail is not sent again: {history:?}"
+    );
+
+    // The search found the original Message across the compacted span.
+    let answer = &history_answers(&requests)[0];
+    assert_eq!(answer["scope"], "chat");
+    assert_eq!(answer["has_more"], false);
+    let matched = answer["matches"]
+        .as_array()
+        .unwrap()
+        .first()
+        .expect("the search found the compacted Message");
+    assert_eq!(matched["author_kind"], "user");
+    assert!(
+        matched["snippet"]
+            .as_str()
+            .unwrap()
+            .contains("harbor office"),
+        "{matched}"
+    );
+    let seq = matched["seq"].as_i64().expect("a Message cursor");
+
+    // A history tool asks nothing and runs nothing on the Computer.
+    let asked = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ApprovalList { chat: Some(chat) },
+    )
+    .await;
+    assert!(asked.as_array().unwrap().is_empty(), "{asked}");
+    let shown = show_run(&mut socket, recall_run).await;
+    assert!(
+        shown["actions"].as_array().unwrap().is_empty(),
+        "the history tools record no action: {shown}"
+    );
+
+    // A later Run reads the original wording around the cursor the search
+    // returned; a new Provider carries that cursor, which the test learned
+    // from the recorded answer.
+    let (base, provider_task_read, _gates, recorded_read) = gated_provider(vec![
+        tool("read_history", json!({"around_seq": seq, "limit": 3})),
+        text("The review is at the harbor office."),
+    ])
+    .await;
+    let added = command(
+        &mut socket,
+        Id::new(),
+        provider_add_limits(base, 128_000, 8_192),
+    )
+    .await;
+    let model: Id = serde_json::from_value(added["models"][0]["id"].clone()).unwrap();
+    command(&mut socket, Id::new(), bot_model_update(bot, model)).await;
+    let result = send(&mut socket, chat, "read the original note back").await;
+    assert_eq!(result["status"], "succeeded", "{result}");
+    let requests = recorded_read.lock().unwrap().clone();
+    let answer = &history_answers(&requests)[0];
+    assert_eq!(answer["scope"], "chat");
+    assert_eq!(answer["truncated"], false);
+    let texts: Vec<&str> = answer["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|message| message["text"].as_str())
+        .collect();
+    assert!(
+        texts.iter().any(|text| text.contains(detail)),
+        "the window read the original wording: {texts:?}"
+    );
+
+    provider_task.abort();
+    provider_task_read.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_replays_a_recorded_history_answer() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, token) = admin(&running, &invite).await;
+    let (base, provider_task, _gates, recorded) = gated_provider(vec![
+        text("seeded"),
+        tool("search_history", json!({"query": "alpha"})),
+        text("done"),
+    ])
+    .await;
+    let (bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    send(&mut socket, chat, "alpha seed").await;
+
+    // The Space stops after the answer committed but before the step was
+    // recorded: the restart must replay the answer it recorded.
+    let (reached, release) =
+        neha_space::test_support::commands::pause_after_memory_write_for_test(bot);
+    let queued = submit(&mut socket, chat, "find alpha", None).await;
+    reached.notified().await;
+    let root = running.server_home();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    release.notify_one();
+
+    let restarted = crate::start(test_home(&root), 0).await.unwrap();
+    let mut socket = open_socket(&restarted, &token).await;
+    let run = run_of(&queued);
+    let shown = wait_run(&mut socket, run).await;
+    assert_eq!(shown["status"], "succeeded", "{shown}");
+
+    let mut reader =
+        open_socket_with(&restarted, &token, &[neha::surface::MEMORY_CAPABILITY]).await;
+    let (_cursor, events) = snapshot_events(&mut reader).await;
+    let answered: Vec<&neha::record::Event> = events
+        .iter()
+        .filter(|event| event.kind == neha::record::EventKind::MemoryAnswered)
+        .collect();
+    assert_eq!(answered.len(), 1, "the restart records no second answer");
+    let answer = answered[0].data["answer"].as_str().unwrap();
+    assert!(
+        answer.starts_with("{\"scope\"") && answer.contains("alpha seed"),
+        "the recorded answer is the search result: {answer}"
+    );
+
+    // The resumed step read the recorded answer from the record.
+    let restarted_model = recorded
+        .lock()
+        .unwrap()
+        .last()
+        .cloned()
+        .expect("the restarted run asked the Model");
+    let texts = tool_texts(&restarted_model);
+    assert!(
+        texts.iter().any(|text| text == answer),
+        "the resumed step read the recorded answer: {texts:?}"
+    );
+
+    reader.close(None).await.unwrap();
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    restarted.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pruned_tool_result_is_read_back_by_its_call() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let filler = "head -c 4000 /dev/zero | tr '\\0' 'a'";
+    let (base, provider_task, _gates, recorded) = gated_provider(vec![
+        scripted_tool_with_usage("shell", json!({"command": filler}), 6_000, 10),
+        scripted_tool_with_usage("shell", json!({"command": filler}), 6_000, 10),
+        scripted_tool_with_usage("shell", json!({"command": filler}), 6_000, 10),
+        scripted_tool_with_usage("shell", json!({"command": "printf '你好世界'"}), 6_000, 10),
+        tool("read_history", json!({"call_id": "call-0"})),
+        tool("read_history", json!({"call_id": "call-3"})),
+        tool(
+            "read_history",
+            json!({"call_id": "call-3", "offset": 20, "limit": 4}),
+        ),
+        text("done"),
+    ])
+    .await;
+    command(
+        &mut socket,
+        Id::new(),
+        provider_add_limits(base, 4_000, 100),
+    )
+    .await;
+    let created = command(&mut socket, Id::new(), bot_create()).await;
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    let result = send(&mut socket, chat, "run the four commands").await;
+    assert_eq!(result["status"], "succeeded", "{result}");
+
+    let requests = recorded.lock().unwrap().clone();
+    // The projection removed the oldest result and told the Model how to read
+    // it again.
+    let placeholder = requests
+        .iter()
+        .flat_map(tool_texts)
+        .find(|text| text.starts_with("[tool result removed from context"))
+        .expect("an old tool result was pruned");
+    assert!(
+        placeholder.contains("call-0") && placeholder.contains("read_history(call_id=\"call-0\")"),
+        "{placeholder}"
+    );
+
+    // The last request carries every answer of the run, in call order.
+    let answers = history_answers(&requests[requests.len() - 1..]);
+    assert_eq!(answers.len(), 3, "{answers:?}");
+    // The recorded result reads back in full.
+    let full = &answers[0];
+    assert_eq!(full["call_id"], "call-0");
+    assert_eq!(full["truncated"], false);
+    assert_eq!(full["offset"], 0);
+    let full_text = full["text"].as_str().unwrap();
+    assert!(full_text.matches('a').count() >= 4_000, "{full_text:?}");
+
+    // A byte slice stays on character boundaries.
+    let whole_text = answers[1]["text"].as_str().unwrap().to_owned();
+    assert!(whole_text.contains("你好世界"), "{whole_text:?}");
+    let slice = &answers[2];
+    let start = usize::try_from(slice["offset"].as_u64().unwrap()).unwrap();
+    let text = slice["text"].as_str().unwrap();
+    assert!(start >= 20, "the offset rounds up to a boundary: {slice}");
+    assert_eq!(
+        &whole_text.as_bytes()[start..start + text.len()],
+        text.as_bytes(),
+        "the slice is the same bytes the full read returned"
+    );
+
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subagent_reads_history_but_cannot_write_memory() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, token) = admin(&running, &invite).await;
+    let (base, provider_task, _gates, _recorded) = gated_provider(vec![
+        tool(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title": "Research", "prompt": "Find the harbor plan"}),
+        ),
+        text("the parent acknowledged"),
+        tools(&[
+            ("search_history", json!({"query": "harbor plan"})),
+            (
+                "remember",
+                json!({"kind": "note", "text": "the child wrote"}),
+            ),
+        ]),
+        text("the child found 42"),
+    ])
+    .await;
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    let (_bot, chat, _computer) = create_bot(&mut socket).await;
+    send(&mut socket, chat, "the harbor plan is approved").await;
+
+    let sent = submit(&mut socket, chat, "Research the harbor plan.", None).await;
+    let parent = run_of(&sent);
+    let child = wait_for_child(&running, chat).await;
+    wait_status(&mut socket, child, "succeeded").await;
+    wait_status(&mut socket, parent, "succeeded").await;
+
+    let mut reader = open_socket_with(&running, &token, &[neha::surface::MEMORY_CAPABILITY]).await;
+    let (_cursor, events) = snapshot_events(&mut reader).await;
+    let answered: Vec<&neha::record::Event> = events
+        .iter()
+        .filter(|event| event.kind == neha::record::EventKind::MemoryAnswered)
+        .filter(|event| {
+            serde_json::from_value::<Id>(event.data["run"].clone()).is_ok_and(|run| run == child)
+        })
+        .collect();
+    assert_eq!(
+        answered.len(),
+        2,
+        "the child recorded both memory answers: {events:?}"
+    );
+    let search = answered[0].data["answer"].as_str().unwrap();
+    assert!(search.contains("harbor plan"), "{search}");
+    let refusal = answered[1].data["answer"].as_str().unwrap();
+    assert!(
+        refusal.contains("not offered"),
+        "a Subagent cannot write memory: {refusal}"
+    );
+
+    reader.close(None).await.unwrap();
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}

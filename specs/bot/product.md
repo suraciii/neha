@@ -164,7 +164,26 @@ A template copy carries the Bot's instructions and `owner` Guidelines that still
 
 Memory has no on or off switch.
 
-As a Chat or Group grows past what the Model can hold, the Bot summarizes its older parts. Guidelines live in memory and stay.
+As a Chat or Group grows past what the Model can hold, the Bot summarizes its older parts. The Bot MAY search and read those parts; [History](#history) covers it. Guidelines live in memory and stay.
+
+## History
+
+A Bot MAY consult the history of the conversation it works in: the current Chat, or the Group across its Threads. It MAY also read back the original text of a tool result the Run recorded. Such a read changes nothing on the Computer and needs no Approval.
+
+The record keeps every Message, including the ones a summary replaces in the context. A Bot MAY read that earlier text, exact wording and all.
+
+A Chat's history stays in that Chat. A Group's history stays in that Group, and a Bot MAY search every Thread of it. Another Chat or Group, the Vault, and another Bot's Memory stay unreadable.
+
+| Lookup | In a Group | In a Chat |
+| --- | --- | --- |
+| With search words or an author | Matching Messages from any Thread | Matching Messages of that Chat |
+| With no search words and no author | The Group's recent Threads, most recently active first | The Chat's recent Messages |
+
+A Group call rechecks that the Acting User still reads the Group. After that User is removed, the call reads nothing and fails closed.
+
+A read stops at the Messages the record held when its Run started. Messages recorded later stay outside the Run's view.
+
+A call's answer is part of the record, so a restart returns the recorded answer instead of reading again. A User reads the same Messages with [Search](../messaging/search/product.md) and [the CLI](../cli/product.md#chat), and these tools change neither.
 
 ## Skills
 
@@ -262,7 +281,7 @@ A Bot MAY spawn a Subagent from a Run in a Chat or Group Thread. A Board Task Ru
 
 A Subagent acts for the same Bot and Acting User and inherits their authority. It has no identity, Chat, Memory, or roster entry of its own, and the User does not talk to it. The parent Bot is the only voice the User hears.
 
-A Subagent works in an isolated context: it reads no Chat history and only the delegated request.
+A Subagent works in an isolated context: it starts with only the delegated request. It MAY read the parent conversation's history under the parent Run's boundary.
 
 The parent Bot MAY continue a Subagent with `subagent_send`. The follow-up joins the Subagent's next turn; a working Subagent finishes its current Run first. The Subagent reads its earlier answers, so a follow-up continues the same work without handing it the Chat.
 

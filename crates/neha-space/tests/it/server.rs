@@ -17,6 +17,7 @@ mod computers;
 mod conversations;
 mod delivery;
 mod files;
+mod history;
 mod lifecycle;
 mod mcp;
 mod mcp_apps;

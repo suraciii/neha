@@ -480,8 +480,9 @@ async fn chat_read_marks_a_compacted_chat_without_its_summary() {
     // summary, and retries.
     let summary = "an earlier summary standing in for the first notes";
     // Long Messages make a short summary strictly shorter than the span it
-    // replaces, so the refused request is retried.
-    let long = |prefix: &str| format!("{prefix}{}", "x".repeat(200));
+    // replaces, so the refused request is retried. The summary header carries
+    // its cursor and guidance, so the span must exceed it.
+    let long = |prefix: &str| format!("{prefix}{}", "x".repeat(500));
     for (text, reply) in [
         (long("first "), "first done".to_owned()),
         (long("second "), "second done".to_owned()),

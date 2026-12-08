@@ -2084,3 +2084,151 @@ async fn a_new_threads_subscription_answers_unaddressed_roots_and_empty_replies_
     _outsider.close(None).await.unwrap();
     fixture.close().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_group_bot_lists_searches_and_reads_every_thread_but_no_private_chat() {
+    let (mut fixture, mut _outsider) = group_fixture(
+        &["Scout"],
+        vec![
+            // The owner's private Chat with the Bot, which a Group run must
+            // never read.
+            GroupReply::Text("private noted".to_owned()),
+            GroupReply::Text("harbor noted".to_owned()),
+            GroupReply::Text("dock noted".to_owned()),
+            GroupReply::Call("search_history".to_owned(), json!({})),
+            GroupReply::Call(
+                "search_history".to_owned(),
+                json!({"query": "harbor office"}),
+            ),
+            GroupReply::Call(
+                "search_history".to_owned(),
+                json!({"query": "secret private plan"}),
+            ),
+            GroupReply::Call(
+                "read_history".to_owned(),
+                json!({"after_seq": 1, "limit": 40}),
+            ),
+            GroupReply::Text("done".to_owned()),
+        ],
+    )
+    .await;
+    let scout = fixture.bots[0];
+
+    // The owner tells the Bot something in their private Chat.
+    let opened = command(&mut fixture.owner, CommandCall::ChatOpen { bot: scout }).await;
+    let private_chat: Id = serde_json::from_value(opened["chat"]["id"].clone()).unwrap();
+    command(
+        &mut fixture.owner,
+        CommandCall::MessageSend(group_message(private_chat, "secret private plan")),
+    )
+    .await;
+    let private_run = {
+        let state = fixture.running.test_fields().state.read().unwrap();
+        state
+            .runs
+            .values()
+            .find(|run| run.chat == private_chat)
+            .expect("the private Chat run is queued")
+            .id
+    };
+    group_run(&mut fixture.owner, private_run, "succeeded").await;
+
+    // Two Group Threads hold different words.
+    let mut harbor = group_message(fixture.group, "harbor office plan for the launch");
+    harbor.mentions.push(scout);
+    let harbor = group_send(&mut fixture.owner, harbor).await;
+    let harbor_thread: Id = serde_json::from_value(harbor["message"].clone()).unwrap();
+    let harbor_run: Id = serde_json::from_value(harbor["runs"][0]["run"].clone()).unwrap();
+    group_run(&mut fixture.owner, harbor_run, "succeeded").await;
+
+    let mut dock = group_message(fixture.group, "dock schedule");
+    dock.mentions.push(scout);
+    let dock = group_send(&mut fixture.owner, dock).await;
+    let dock_run: Id = serde_json::from_value(dock["runs"][0]["run"].clone()).unwrap();
+    group_run(&mut fixture.owner, dock_run, "succeeded").await;
+
+    // A third Thread asks the Bot to recall the other two.
+    let mut recall = group_message(fixture.group, "what did we decide?");
+    recall.mentions.push(scout);
+    let recall = group_send(&mut fixture.owner, recall).await;
+    let recall_run: Id = serde_json::from_value(recall["runs"][0]["run"].clone()).unwrap();
+    let shown = group_run(&mut fixture.owner, recall_run, "succeeded").await;
+    assert!(
+        shown["actions"].as_array().unwrap().is_empty(),
+        "the history tools record no action: {shown}"
+    );
+
+    let store = fixture.running.test_fields().store;
+    let events = store
+        .events_from(neha::seq::Seq::ZERO, 100_000)
+        .await
+        .unwrap()
+        .events;
+    let answers: Vec<serde_json::Value> = events
+        .iter()
+        .filter(|event| event.kind == EventKind::MemoryAnswered)
+        .filter(|event| event.data["run"] == json!(recall_run))
+        .map(|event| {
+            serde_json::from_str(event.data["answer"].as_str().expect("an answer"))
+                .expect("a history answer is JSON")
+        })
+        .collect();
+    assert_eq!(
+        answers.len(),
+        4,
+        "the recall run recorded its four answers: {events:?}"
+    );
+
+    // The Group list names the Threads whose activity the Run already knew.
+    let threads = answers[0]["threads"].as_array().unwrap();
+    assert_eq!(answers[0]["scope"], "group");
+    assert!(
+        threads
+            .iter()
+            .any(|thread| thread["thread"] == harbor_thread.to_string()),
+        "the Threads list names the harbor Thread: {threads:?}"
+    );
+
+    // The search with words reaches across Threads and finds the harbor
+    // Thread's original wording.
+    let search = &answers[1];
+    assert_eq!(search["scope"], "group");
+    let matched = search["matches"]
+        .as_array()
+        .unwrap()
+        .first()
+        .expect("the Group search found the harbor Thread");
+    assert_eq!(matched["thread"], harbor_thread.to_string());
+    assert!(
+        matched["snippet"]
+            .as_str()
+            .unwrap()
+            .contains("harbor office"),
+        "{matched}"
+    );
+
+    // The private Chat's words are not in the Group's record.
+    assert_eq!(
+        answers[2]["matches"].as_array().unwrap().len(),
+        0,
+        "a Group run never reads a private Chat: {}",
+        answers[2]
+    );
+
+    // The window reads the original Group Messages back.
+    let texts: Vec<&str> = answers[3]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|message| message["text"].as_str())
+        .collect();
+    assert!(
+        texts
+            .iter()
+            .any(|text| text.contains("harbor office plan for the launch")),
+        "the window read the original Message: {texts:?}"
+    );
+
+    _outsider.close(None).await.unwrap();
+    fixture.close().await;
+}

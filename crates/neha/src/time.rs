@@ -96,6 +96,34 @@ impl Timestamp {
             .unwrap_or(Self::UNIX_EPOCH)
     }
 
+    /// Returns `23:59:59.999999Z` on this instant's UTC calendar day.
+    #[must_use]
+    pub fn utc_day_end(self) -> Self {
+        Self::from_microseconds(self.utc_day_start().as_microseconds() + 86_400_000_000 - 1)
+            .unwrap_or(Self::UNIX_EPOCH)
+    }
+
+    /// Parses one history range bound: an RFC 3339 instant or a `YYYY-MM-DD`
+    /// UTC date.
+    ///
+    /// A date names the whole UTC day, so a range that starts on it begins at
+    /// its first microsecond and a range that ends on it closes at its last.
+    #[must_use]
+    pub fn parse_history_bound(text: &str, end: bool) -> Option<Self> {
+        let text = text.trim();
+        if let Ok(instant) = text.parse::<jiff::Timestamp>() {
+            return Some(Self::truncate(instant));
+        }
+        let date = text.parse::<jiff::civil::Date>().ok()?;
+        let start = jiff::tz::TimeZone::UTC
+            .to_timestamp(date.at(0, 0, 0, 0))
+            .ok()
+            .map(Self)
+            .unwrap_or(Self::UNIX_EPOCH);
+
+        Some(if end { start.utc_day_end() } else { start })
+    }
+
     fn truncate(value: jiff::Timestamp) -> Self {
         jiff::Timestamp::from_microsecond(value.as_microsecond())
             .ok()
@@ -243,5 +271,18 @@ mod tests {
     fn malformed_text_is_rejected() {
         assert!("2025-11-25 23:18:24".parse::<Timestamp>().is_err());
         assert!(serde_json::from_str::<Timestamp>("\"not-a-time\"").is_err());
+    }
+
+    #[test]
+    fn a_history_bound_accepts_an_instant_or_a_whole_utc_day() {
+        let instant = Timestamp::parse_history_bound("2025-12-01T08:30:00+08:00", false).unwrap();
+        assert_eq!(instant.to_string(), "2025-12-01T00:30:00Z");
+        let day_start = Timestamp::parse_history_bound("2025-12-01", false).unwrap();
+        assert_eq!(day_start.to_string(), "2025-12-01T00:00:00Z");
+        let day_end = Timestamp::parse_history_bound(" 2025-12-01 ", true).unwrap();
+        assert_eq!(day_end.to_string(), "2025-12-01T23:59:59.999999Z");
+        assert_eq!(day_end.date(), "2025-12-01");
+        assert!(Timestamp::parse_history_bound("yesterday", false).is_none());
+        assert!(Timestamp::parse_history_bound("2025-13-01", false).is_none());
     }
 }
