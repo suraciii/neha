@@ -205,13 +205,18 @@ where
         }
     }
     state.retain_chats(|chat, _| !chats.contains(chat));
+    for chat in &chats {
+        state.remove_chat_runs(chat);
+    }
     state
         .remove_messages_in_chats(&chats, event.seq)
         .map_err(|error| error.to_string())?;
     state
         .remove_files_in_chats(&chats, event.seq)
         .map_err(|error| error.to_string())?;
-    state.retain_pages(|_, page| page.view.bot != data.bot || page.view.read_only);
+    // The ACL index names the Pages this Bot leaves no read-only archive for,
+    // so deleting them never scans Page bodies a later batch may not load.
+    super::pages::sync_bot_deleted_page_acls(state, data.bot);
     let removed_runs: Vec<Id> = state
         .runs()
         .filter(|run| run.bot == data.bot || chats.contains(&run.chat))

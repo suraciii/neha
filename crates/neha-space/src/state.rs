@@ -1857,6 +1857,14 @@ pub struct PageAcl {
     pub access: PageAccess,
     /// The Chat or Group the Page came from.
     pub source_chat: Id,
+    /// The Bot that hosts the Page.
+    ///
+    /// A Bot cascade finds its Pages from this index instead of scanning the
+    /// Page records, whose bodies and versions may be preloaded one batch at a
+    /// time.
+    pub bot: Id,
+    /// Whether the Page is a read-only archive. A Bot cascade keeps it.
+    pub read_only: bool,
 }
 
 /// The billed Model calls of one Run, without counting a step summary twice.
@@ -2182,6 +2190,8 @@ impl State {
                         owner: page.view.owner,
                         access: page.view.access.clone(),
                         source_chat: page.view.chat,
+                        bot: page.view.bot,
+                        read_only: page.view.read_only,
                     },
                 )
             })

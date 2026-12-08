@@ -576,6 +576,7 @@ macro_rules! define_state_access {
             $(insert $hinsert:ident;)?
             $(entry $hentry:ident;)?
             $(remove $hremove:ident;)?
+            $(remove_known $hremove_known:ident;)?
             $(retain $hretain:ident;)?
             $(update $hupdate:ident;)?
             $(update_where $hupdate_where:ident;)?
@@ -661,6 +662,7 @@ macro_rules! define_state_access {
                 $(fn $hentries(&self) -> impl Iterator<Item = (&$hkey, &$hvalue)>;)?
                 $(fn $hinsert(&mut self, key: $hkey, value: $hvalue) -> Option<$hvalue>;)?
                 $(fn $hremove(&mut self, key: &$hkey) -> Option<$hvalue>;)?
+                $(fn $hremove_known(&mut self, key: &$hkey) -> Option<$hvalue>;)?
                 $(fn $hentry(&mut self, key: $hkey) -> Lookup<&mut $hvalue, $hkind> where $hvalue: Default;)?
                 $(fn $hretain(&mut self, keep: impl FnMut(&$hkey, &$hvalue) -> bool);)?
                 $(fn $hupdate(&mut self, update: impl FnMut(&$hkey, &mut $hvalue));)?
@@ -748,6 +750,7 @@ macro_rules! define_state_access {
                 $(fn $hentries(&self) -> impl Iterator<Item = (&$hkey, &$hvalue)> { self.$hfield.iter() })?
                 $(fn $hinsert(&mut self, key: $hkey, value: $hvalue) -> Option<$hvalue> { self.$hfield.insert(key, value) })?
                 $(fn $hremove(&mut self, key: &$hkey) -> Option<$hvalue> { self.$hfield.remove(key) })?
+                $(fn $hremove_known(&mut self, key: &$hkey) -> Option<$hvalue> { self.$hfield.remove(key) })?
                 $(fn $hentry(&mut self, key: $hkey) -> Lookup<&mut $hvalue, $hkind> where $hvalue: Default {
                     match self.$hfield.entry(key) {
                         std::collections::hash_map::Entry::Occupied(entry) => Lookup::Loaded(entry.into_mut()),
@@ -1069,6 +1072,7 @@ macro_rules! define_state_access {
                 $(fn $hentries(&self) -> impl Iterator<Item = (&$hkey, &$hvalue)> { self.$hfield.iter() })?
                 $(fn $hinsert(&mut self, key: $hkey, value: $hvalue) -> Option<$hvalue> { self.$hfield.insert(key, value, self.current_seq) })?
                 $(fn $hremove(&mut self, key: &$hkey) -> Option<$hvalue> { self.$hfield.remove(key, self.current_seq) })?
+                $(fn $hremove_known(&mut self, key: &$hkey) -> Option<$hvalue> { self.$hfield.remove_known(key, self.current_seq) })?
                 $(fn $hentry(&mut self, key: $hkey) -> Lookup<&mut $hvalue, $hkind> where $hvalue: Default {
                     self.$hfield.entry_loaded(key, &self.read_set, self.current_seq)
                 })?
@@ -1256,7 +1260,8 @@ define_state_access! {
     };
     hmap pages : Pages, Id => PageRecord {
         get page; mut page_mut; iter pages; entries pages_entries;
-        insert insert_page; remove remove_page; retain retain_pages;
+        insert insert_page; remove remove_page; remove_known remove_page_known;
+        retain retain_pages;
     } |key: &Id| ReadEntity::Page(*key);
     hmap runs : Runs, Id => RunView {
         get run; mut run_mut; iter runs; entries runs_entries;

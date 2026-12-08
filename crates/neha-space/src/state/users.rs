@@ -7,8 +7,8 @@
 //! record event only tells Admin clients to refresh.
 
 use neha::record::{
-    Author, Event, GroupMemberRef, GroupRole, PageAccess, SpaceQuotasUpdated, SpaceUpdated,
-    UserJoined, UserRemoved, UserTransferred, UserUpdated,
+    Author, Event, GroupMemberRef, GroupRole, SpaceQuotasUpdated, SpaceUpdated, UserJoined,
+    UserRemoved, UserTransferred, UserUpdated,
 };
 
 use super::*;
@@ -78,24 +78,10 @@ where
     {
         return Err("a removed User still owns an MCP server".to_owned());
     }
-    // Private Pages disappear. Shared Pages become the Space Owner's read-only
-    // archive and keep the audience they already had.
-    let owned_pages = state
-        .pages_entries()
-        .filter_map(|(id, page)| {
-            (page.view.owner == user).then_some((*id, page.view.access.clone()))
-        })
-        .collect::<Vec<_>>();
-    for (id, access) in owned_pages {
-        if access == PageAccess::OwnerOnly {
-            state.remove_page(&id);
-        } else if let Some(page) = optional(state.page_mut(&id))? {
-            page.view.owner = data.owner;
-            page.view.read_only = true;
-            page.view.updated = event.at;
-            page.view.seq = event.seq;
-        }
-    }
+    // The ACL index names the departing User's Pages without reading Page
+    // bodies: private ones disappear and shared ones become the Space Owner's
+    // read-only archive.
+    super::pages::sync_removed_user_page_acls(state, event)?;
 
     // A Group Owner is succeeded by the earliest remaining User manager, or
     // the earliest remaining User. Bots cannot own Groups. With no User left,
