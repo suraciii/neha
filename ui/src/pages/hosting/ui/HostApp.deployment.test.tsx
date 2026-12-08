@@ -1226,7 +1226,7 @@ describe("HostApp Space leaving", () => {
     mockHostApi({ account, quota: 1, spaces: [space] });
     const view = render(() => <HostApp />);
 
-    await waitFor(() => expect(view.getByRole("heading", { name: "你的 Spaces" })).toBeTruthy());
+    await waitFor(() => expect(view.getByRole("heading", { name: "你的 Space" })).toBeTruthy());
     const leave = required(
       buttonByText(spaceRowByText(view.container, space.name), "离开 Space"),
       "the localized Leave Space action is missing",
@@ -1238,8 +1238,8 @@ describe("HostApp Space leaving", () => {
       "the localized leaving dialog is missing",
     );
     expect(dialog.textContent).toContain("离开 Work？");
-    expect(dialog.textContent).toContain("个人 Bot、工作、凭据和 Computer");
-    expect(dialog.textContent).toContain("共享 Page 将移交给 Space 所有者");
+    expect(dialog.textContent).toContain("个人 Bot、工作、凭证和计算机");
+    expect(dialog.textContent).toContain("共享页面将移交给 Space 所有者");
     expect(dialog.textContent).toContain("新的邀请才能回来");
     await waitFor(() => expect(dialog.textContent).toContain("离开将影响："));
     expect(dialog.textContent).toContain("不会影响任何 Bot、页面或群组");

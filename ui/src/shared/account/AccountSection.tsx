@@ -194,6 +194,27 @@ export default function AccountSection(props: {
     props.onSignOut();
   }
 
+  // The two ways to end this client's session. A single-origin Space keeps them
+  // in the Sessions block's footer; a Hosted Space leaves them to its
+  // Deployment root, where the Account's spaces and sessions live.
+  const signOutControls = () => (
+    <>
+      <button class="btn btn--quiet" type="button" disabled={props.busy} onClick={() => signOut()}>
+        {t("settings.account.signOut.client")}
+      </button>
+      <InlineConfirm
+        armed={armedSignOutEverywhere()}
+        label={t("settings.account.signOut.everywhere")}
+        confirmLabel={t("settings.account.signOut.everywhere.armed")}
+        hint={t("settings.account.signOut.everywhere.hint")}
+        disabled={props.busy}
+        onArm={() => setArmedSignOutEverywhere(true)}
+        onCancel={() => setArmedSignOutEverywhere(false)}
+        onConfirm={signOutEverywhere}
+      />
+    </>
+  );
+
   async function openYourSpaces() {
     if (props.busy) return;
     const bridge = desktopYourSpaces();
@@ -256,7 +277,7 @@ export default function AccountSection(props: {
               }
             >
               {(url) => (
-                <div class="panel__foot panel__foot--end">
+                <div class="row__actions">
                   <a class="btn btn--quiet" href={url()} target="_blank" rel="noopener noreferrer">
                     {t("settings.account.security.open")}
                   </a>
@@ -281,7 +302,7 @@ export default function AccountSection(props: {
                     </p>
                   }
                 >
-                  <div class="panel__foot panel__foot--end">
+                  <div class="row__actions">
                     <a
                       class="btn btn--quiet"
                       href={props.yourSpacesUrl ?? undefined}
@@ -302,7 +323,7 @@ export default function AccountSection(props: {
                   </p>
                 }
               >
-                <div class="panel__foot panel__foot--end">
+                <div class="row__actions">
                   <button
                     class="btn btn--quiet"
                     type="button"
@@ -395,15 +416,15 @@ export default function AccountSection(props: {
           />
         </Show>
 
-        <div
-          class="panel__form settings-account__block"
-          aria-busy={
-            inline() && (props.sessionsStatus === "idle" || props.sessionsStatus === "loading")
-              ? "true"
-              : "false"
-          }
-        >
-          <Show when={inline()}>
+        <Show when={inline()}>
+          <div
+            class="panel__form settings-account__block"
+            aria-busy={
+              props.sessionsStatus === "idle" || props.sessionsStatus === "loading"
+                ? "true"
+                : "false"
+            }
+          >
             <h3 class="panel__subtitle">{t("settings.account.sessions")}</h3>
             <p class="panel__note">{t("settings.account.sessions.note")}</p>
             <Show when={props.sessionsStatus === "idle" || props.sessionsStatus === "loading"}>
@@ -469,35 +490,10 @@ export default function AccountSection(props: {
                 </div>
               </Show>
             </Show>
-          </Show>
-
-          <Show when={inline()}>
-            <div class="panel__foot panel__foot--end">
-              <button
-                class="btn btn--quiet"
-                type="button"
-                disabled={props.busy}
-                onClick={() => signOut()}
-              >
-                {t("settings.account.signOut.client")}
-              </button>
-              <InlineConfirm
-                armed={armedSignOutEverywhere()}
-                label={t("settings.account.signOut.everywhere")}
-                confirmLabel={t("settings.account.signOut.everywhere.armed")}
-                hint={t("settings.account.signOut.everywhere.hint")}
-                disabled={props.busy}
-                onArm={() => setArmedSignOutEverywhere(true)}
-                onCancel={() => setArmedSignOutEverywhere(false)}
-                onConfirm={signOutEverywhere}
-              />
-            </div>
-          </Show>
-
-          <Show when={inline()}>
+            <div class="panel__foot panel__foot--end">{signOutControls()}</div>
             <TerminalLoginSection onEnter={props.onEnterDeviceCode} />
-          </Show>
-        </div>
+          </div>
+        </Show>
 
         <Show when={inline()}>
           <form

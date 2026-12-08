@@ -31,8 +31,8 @@ use crate::client::SPACE_UNREACHABLE;
 
 use super::pairing::{normalized_any_space_url, normalized_worker_url};
 use super::screen::{
-    Activities, ControlState, Controls, Draining, Screens, apply_control_mode, close_screen,
-    inject_control, open_screen, shutdown_screens, viewer_departed, wire_picture,
+    Activities, ControlState, Controls, Draining, MachineControls, Screens, apply_control_mode,
+    close_screen, inject_control, open_screen, shutdown_screens, viewer_departed, wire_picture,
 };
 use super::{Config, Runtimes, bot_runtime};
 
@@ -210,6 +210,7 @@ pub(crate) fn http_status(
 }
 
 /// Holds the channel to the Space until it closes, then returns the failure.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn connect_and_serve(
     config: &Config,
     hidden: &[PathBuf],
@@ -218,6 +219,7 @@ pub(super) async fn connect_and_serve(
     runtimes: Runtimes,
     acknowledged: &AtomicBool,
     stop: watch::Sender<bool>,
+    machine: Option<MachineControls>,
 ) -> Result<()> {
     // A reconnect starts with fresh runtimes: descriptors opened for an older
     // channel must not outlive it or serve a different access choice.
@@ -233,7 +235,8 @@ pub(super) async fn connect_and_serve(
     .context("the Space URL is not usable")?;
     // A worker reaches the Space on its private network but must present the
     // public browser authority the Space's Host guard expects.
-    if let Ok(host) = std::env::var("NEHA_WORKER_HOST")
+    if worker
+        && let Ok(host) = std::env::var("NEHA_WORKER_HOST")
         && !host.trim().is_empty()
     {
         let value = host
@@ -322,6 +325,7 @@ pub(super) async fn connect_and_serve(
     println!("Connected to {}.", config.space_url);
     if !worker {
         tracing::debug!(target: "neha::computer::status", event = "computer.connected",
+            space_key = %config.space_key, space_url = %config.space_url,
             computer_id = %config.computer, "Local Computer connected");
     }
 
@@ -335,10 +339,12 @@ pub(super) async fn connect_and_serve(
         local_apps,
         local_control,
         stop,
+        machine,
     )
     .await;
     if !worker {
         tracing::debug!(target: "neha::computer::status", event = "computer.disconnected",
+            space_key = %config.space_key, space_url = %config.space_url,
             computer_id = %config.computer, "Local Computer disconnected");
     }
     result
@@ -408,6 +414,7 @@ pub(super) async fn serve_channel(
     local_apps: Arc<LocalApps>,
     local_control: bool,
     stop: watch::Sender<bool>,
+    machine: Option<MachineControls>,
 ) -> Result<()> {
     let (sink, stream) = socket.split();
     let outbound_bytes = Arc::new(AtomicUsize::new(0));
@@ -442,7 +449,11 @@ pub(super) async fn serve_channel(
         DesktopSettings::from_environment(),
     ));
     let screens: Screens = Arc::new(Mutex::new(HashMap::new()));
-    let controls: Controls = Arc::new(Mutex::new(ControlState::new(!worker)));
+    let controls: Controls = Arc::new(Mutex::new(
+        ControlState::new(!worker)
+            .with_space(config)
+            .with_machine(machine),
+    ));
     let draining: Draining = Arc::new(Mutex::new(Vec::new()));
     let activities: Activities = Arc::new(Mutex::new(HashMap::new()));
     let (frames, mut incoming) = mpsc::channel::<(HostFrame, usize)>(CHANNEL_QUEUE);

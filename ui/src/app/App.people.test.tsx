@@ -62,10 +62,8 @@ function firstBot(view: View): HTMLInputElement {
 }
 
 function standingWorkPaused(view: View): HTMLInputElement {
-  const input = view.container.querySelector<HTMLInputElement>(
-    'input[name="standing_work_paused"]',
-  );
-  if (!input) throw new Error("no Standing Work pause checkbox in the view");
+  const input = view.container.querySelector<HTMLInputElement>('input[name="automations_running"]');
+  if (!input) throw new Error("no Automations pause checkbox in the view");
   return input;
 }
 
@@ -120,9 +118,10 @@ describe("Settings Members and Invitations", () => {
     await waitFor(() => expect(firstBot(view).checked).toBe(false));
   });
 
-  it("pauses all Standing Work for an Admin without changing First Bot", async () => {
+  it("keeps Automations running by default and pauses them on the positive switch", async () => {
     const view = await openSettings("General");
-    expect(standingWorkPaused(view).checked).toBe(false);
+    // The record stores a pause flag; the row reads the positive choice.
+    expect(standingWorkPaused(view).checked).toBe(true);
 
     fireEvent.click(standingWorkPaused(view));
     await waitFor(() =>
@@ -131,7 +130,7 @@ describe("Settings Members and Invitations", () => {
         args: { welcome_bot: true, standing_work_paused: true },
       }),
     );
-    await waitFor(() => expect(standingWorkPaused(view).checked).toBe(true));
+    await waitFor(() => expect(standingWorkPaused(view).checked).toBe(false));
     expect(firstBot(view).checked).toBe(true);
   });
 
@@ -414,16 +413,14 @@ describe("Settings Members and Invitations", () => {
     const view = await openSettings("Members");
 
     press(view, "Transfer Space");
-    // The first press names the User the Space would move to; nothing happens.
-    await waitFor(() =>
-      expect(rowButton(userRow(view, "Grace"), "Transfer to Grace?")).toBeTruthy(),
-    );
-    expect(userRow(view, "Grace").textContent).toContain(
+    // The footer names the User the Space would move to; nothing happens yet.
+    await waitFor(() => expect(button(view, "Transfer to Grace?")).toBeTruthy());
+    expect(element(view, ".panel__foot").textContent).toContain(
       "This makes Grace the Space Owner. You become an Admin and keep access.",
     );
     expect(space.transfers).toHaveLength(0);
 
-    fireEvent.click(rowButton(userRow(view, "Grace"), "Transfer to Grace?"));
+    fireEvent.click(button(view, "Transfer to Grace?"));
     await waitFor(() => expect(space.transfers).toEqual(["u2"]));
     // The answer moves both roles: Grace owns the Space, and Ada is an Admin.
     await waitFor(() => expect(userRow(view, "Grace").textContent).toContain("Owner"));
@@ -432,12 +429,14 @@ describe("Settings Members and Invitations", () => {
     // Only the Owner changes roles, and Ada is not the Owner any more.
     await waitFor(() => expect(() => button(view, "Transfer Space")).toThrow());
     expect(() => button(view, "Make Admin")).toThrow();
-    // The Admins still invite, from the Invitations section of their own.
-    flush(() => fireEvent.click(settingsSection(view, "Invitations")));
-    await waitFor(() => expect(button(view, "Create invitation")).toBeTruthy());
     await waitFor(() =>
       expect(element(view, ".dialog__note").textContent).toBe("Space transferred"),
     );
+    // The Admins still invite, from the Invitations section of their own; the
+    // section switch clears the previous section's note.
+    flush(() => fireEvent.click(settingsSection(view, "Invitations")));
+    await waitFor(() => expect(button(view, "Create invitation")).toBeTruthy());
+    expect(view.container.querySelector(".dialog__note")).toBeNull();
   });
 
   it("keeps the last note while a transfer is armed and cancelled", async () => {

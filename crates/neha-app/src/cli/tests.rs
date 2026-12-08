@@ -533,12 +533,14 @@ fn the_pair_command_takes_the_new_flags() {
             command:
                 ComputerCommand::Pair {
                     space,
+                    pairing_code,
                     ticket_file,
                     workspace,
                     yes,
                 },
         } => {
             assert_eq!(space.as_deref(), Some("http://127.0.0.1:7337"));
+            assert!(!pairing_code);
             assert_eq!(
                 ticket_file.as_deref(),
                 Some(std::path::Path::new(
@@ -603,13 +605,89 @@ fn the_machine_name_flag_is_gone_and_run_takes_a_workspace() {
     .unwrap();
     match cli.command {
         Top::Computer {
-            command: ComputerCommand::Run { workspace },
-        } => assert_eq!(
-            workspace.as_deref(),
-            Some(std::path::Path::new("/home/ada/.neha/workspaces"))
-        ),
+            command: ComputerCommand::Run { space, workspace },
+        } => {
+            assert_eq!(space, None);
+            assert_eq!(
+                workspace.as_deref(),
+                Some(std::path::Path::new("/home/ada/.neha/workspaces"))
+            );
+        }
         _ => panic!("the run command did not parse"),
     }
+}
+
+#[test]
+fn the_pairing_code_and_space_flags_parse() {
+    let cli = Cli::try_parse_from([
+        "neha",
+        "computer",
+        "pair",
+        "--space",
+        "https://localhost",
+        "--pairing-code",
+        "--yes",
+    ])
+    .unwrap();
+    match cli.command {
+        Top::Computer {
+            command:
+                ComputerCommand::Pair {
+                    space,
+                    pairing_code,
+                    ..
+                },
+        } => {
+            assert_eq!(space.as_deref(), Some("https://localhost"));
+            assert!(pairing_code);
+        }
+        _ => panic!("the pair command did not parse --pairing-code"),
+    }
+
+    let cli = Cli::try_parse_from([
+        "neha",
+        "computer",
+        "run",
+        "--space",
+        "https://neha.example.com",
+    ])
+    .unwrap();
+    match cli.command {
+        Top::Computer {
+            command: ComputerCommand::Run { space, workspace },
+        } => {
+            assert_eq!(space.as_deref(), Some("https://neha.example.com"));
+            assert_eq!(workspace, None);
+        }
+        _ => panic!("the run command did not parse --space"),
+    }
+
+    let cli = Cli::try_parse_from([
+        "neha",
+        "computer",
+        "unpair",
+        "--space",
+        "https://neha.example.com",
+    ])
+    .unwrap();
+    match cli.command {
+        Top::Computer {
+            command: ComputerCommand::Unpair { space },
+        } => assert_eq!(space, "https://neha.example.com"),
+        _ => panic!("the unpair command did not parse --space"),
+    }
+    assert!(
+        Cli::try_parse_from(["neha", "computer", "unpair"]).is_err(),
+        "unpair names the Space it forgets"
+    );
+    assert!(matches!(
+        Cli::try_parse_from(["neha", "computer", "pairings"])
+            .unwrap()
+            .command,
+        Top::Computer {
+            command: ComputerCommand::Pairings
+        }
+    ));
 }
 
 #[test]

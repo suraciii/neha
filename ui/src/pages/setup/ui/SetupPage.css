@@ -4,7 +4,9 @@
   .setup {
     width: min(100% - 40px, 720px);
     margin: 0 auto;
-    padding: clamp(28px, 5vh, 64px) 0 48px;
+    /* 6px of horizontal breathing room keeps the help control's focus ring
+       inside the scroll container instead of clipping it at the edge. */
+    padding: clamp(28px, 5vh, 64px) 6px 48px;
     overflow-y: auto;
   }
 
@@ -38,9 +40,70 @@
     margin-bottom: var(--sp-4);
   }
 
-  @media (min-width: 901px) {
-    .setup__locale {
-      display: none;
+  /* The help note is a 320px popover beside the header. On a wide desktop the
+     page takes the main area's width for its one head row and keeps the form
+     itself in the 720px reading column, so the note lands in the right margin
+     instead of over the form and its Connect action. */
+  /* Below the widest layout the help is one inline disclosure in the head,
+     never a floating note over the form or its Connect action. */
+  .setup__help-inline {
+    position: relative;
+    flex: none;
+  }
+
+  .setup__help-inline summary {
+    display: grid;
+    place-items: center;
+    width: var(--h-ctl-sm);
+    height: var(--h-ctl-sm);
+    border: 1px solid var(--line);
+    border-radius: 50%;
+    color: var(--ink-3);
+    cursor: pointer;
+    list-style: none;
+  }
+
+  .setup__help-inline summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .setup__help-inline[open] summary {
+    border-color: var(--line-strong);
+    color: var(--ink);
+  }
+
+  .setup__help-inline dl {
+    display: grid;
+    gap: 4px;
+    margin: 8px 0 0;
+    padding: 12px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+    background: var(--raised);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+  }
+
+  .setup__help-inline dt {
+    font-weight: 600;
+  }
+
+  .setup__help-inline dd {
+    margin: 0 0 6px;
+    color: var(--ink-2);
+  }
+
+  @media (min-width: 1400px) {
+    .setup {
+      width: calc(100% - 40px);
+    }
+
+    .setup__head {
+      width: 100%;
+    }
+
+    .setup > :not(.setup__head) {
+      width: min(100%, 720px);
     }
   }
 

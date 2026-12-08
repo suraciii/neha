@@ -1,2 +1,2 @@
-// The terminal sign-in page's surface.
-export { default } from "./ui/TerminalApprovalPage";
+// The terminal sign-in page's surface: the shared terminal approval view.
+export { default } from "@/shared/terminal/TerminalApprovalPage";

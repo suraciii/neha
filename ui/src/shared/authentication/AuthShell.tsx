@@ -6,6 +6,11 @@ import Brand from "@/shared/ui/Brand";
 import LocaleSwitch from "@/shared/ui/LocaleSwitch";
 import "./auth.css";
 
+// The reference fills the sign-in page's white ground with a few Bot pictures
+// around the centred mark. They are decoration: no reader hears them, they hold
+// no control, and they show on a phone only. Two zero-height bands anchor them:
+// the top band hangs its pictures above the mark, and the bottom band drops its
+// pictures below the form, so neither can reach the form between them.
 export default function AuthShell(props: { title: string; hint?: string; children: JSX.Element }) {
   return (
     <div class="auth">
@@ -14,8 +19,14 @@ export default function AuthShell(props: { title: string; hint?: string; childre
         <BotAvatar name="Lark" class="auth__shape auth__shape--2" />
         <BotAvatar name="Nimbus" class="auth__shape auth__shape--3" />
       </div>
-      <section class="auth__intro">
-        <Brand />
+      {/* One single-line entry head across the page: the Brand is the way home,
+          the language switch never wraps, and the form below is one centred
+          440px column. */}
+      <header class="auth__head">
+        <Brand href="/" />
+        <LocaleSwitch />
+      </header>
+      <div class="auth__main">
         <div class="auth__copy">
           <h1>{t("auth.headline")}</h1>
         </div>
@@ -33,23 +44,20 @@ export default function AuthShell(props: { title: string; hint?: string; childre
             {t("auth.point.computer")}
           </li>
         </ul>
-      </section>
-      <section class="auth__card-wrap">
-        <div class="auth__card">
-          <div class="auth__card-head">
-            <h2>{props.title}</h2>
-            <div class="auth__locale">
-              <LocaleSwitch />
+        <section class="auth__card-wrap">
+          <div class="auth__card">
+            <div class="auth__card-head">
+              <h2>{props.title}</h2>
             </div>
+            <Show when={props.hint}>{(hint) => <p class="auth__hint">{hint()}</p>}</Show>
+            {props.children}
           </div>
-          <Show when={props.hint}>{(hint) => <p class="auth__hint">{hint()}</p>}</Show>
-          {props.children}
+        </section>
+        <div class="auth__decor auth__decor--bottom" aria-hidden="true">
+          <BotAvatar name="Halo" class="auth__shape auth__shape--4" />
+          <BotAvatar name="Kai" class="auth__shape auth__shape--5" />
+          <BotAvatar name="Echo" class="auth__shape auth__shape--6" />
         </div>
-      </section>
-      <div class="auth__decor auth__decor--bottom" aria-hidden="true">
-        <BotAvatar name="Halo" class="auth__shape auth__shape--4" />
-        <BotAvatar name="Kai" class="auth__shape auth__shape--5" />
-        <BotAvatar name="Echo" class="auth__shape auth__shape--6" />
       </div>
     </div>
   );

@@ -464,17 +464,18 @@ describe("the phone sign-in page", () => {
     expect(declaration(narrow, "padding")).toContain("var(--safe-bottom)");
     expect(declaration(narrow, "padding")).toContain("var(--safe-left)");
 
-    expect(declaration(media(styles, PHONE, ".auth__intro"), "text-align")).toBe("center");
-    expect(declaration(media(styles, PHONE, ".auth__intro"), "border")).toBe("0");
+    expect(declaration(media(styles, PHONE, ".auth__main"), "gap")).toBe("var(--sp-4)");
+    expect(declaration(media(styles, PHONE, ".auth__head"), "padding")).toBe("14px var(--sp-4)");
     const title = media(styles, PHONE, ".auth__copy h1");
     expect(declaration(title, "font-size")).toBe("var(--text-lg)");
     expect(declaration(title, "color")).toBe("var(--ink-3)");
     expect(declaration(title, "font-weight")).toBe("400");
     expect(declaration(media(styles, PHONE, ".auth__lede", true), "display")).toBe("none");
     expect(declaration(media(styles, PHONE, ".auth__points", true), "display")).toBe("none");
-    // The wide page keeps its two-column composition and display headline.
-    expect(declaration(rule(styles, ".auth"), "grid-template-columns")).toContain("minmax(420px");
-    expect(declaration(rule(styles, ".auth__copy h1"), "max-width")).toBe("14ch");
+    // The wide page keeps the same full-width head and centred 440px column.
+    expect(declaration(rule(styles, ".auth"), "flex-direction")).toBe("column");
+    expect(declaration(rule(styles, ".auth__head"), "width")).toBe("100%");
+    expect(declaration(rule(styles, ".auth__card"), "width")).toBe("min(100%, 440px)");
   });
 
   it("draws the form as the reference's one ink pill on the bare ground", () => {
@@ -658,10 +659,10 @@ describe("the phone sign-in page", () => {
     expect(authBody).not.toMatch(/auth__decor[^>]*>[^<]*<button/);
     expect(authBody.match(/<BotAvatar /g)).toHaveLength(6);
     expect(authBody.indexOf("auth__decor--top")).toBeLessThan(
-      authBody.indexOf('class="auth__intro"'),
+      authBody.indexOf('class="auth__head"'),
     );
     expect(authBody.indexOf("auth__decor--bottom")).toBeGreaterThan(
-      authBody.indexOf('class="auth__card-wrap"'),
+      authBody.indexOf('class="auth__main"'),
     );
     // Reduced motion stops the float with every other animation.
     expect(allCss).toContain("@media (prefers-reduced-motion: reduce)");

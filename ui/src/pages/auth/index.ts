@@ -1,2 +1,2 @@
-// The auth page's surface.
-export { default } from "./ui/AuthView";
+// The auth page's surface: the shared authentication views.
+export { default } from "@/shared/authentication/SpaceInviteView";

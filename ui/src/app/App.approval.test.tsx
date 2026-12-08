@@ -253,10 +253,10 @@ describe("App with approvals", () => {
     move(view, "previous");
     flush(() => setLocale("zh-CN"));
     expect(cardLines(view, ".approval__scope", 4)).toEqual([
-      '总是允许的范围：以 "git" 开头的 shell 命令',
-      '总是允许的范围：以 "git" 开头的 shell 命令',
-      '总是允许的范围："logs" 下的文件',
-      '总是允许的范围："cache" 下的文件',
+      "总是允许的范围：以“git”开头的 shell 命令",
+      "总是允许的范围：以“git”开头的 shell 命令",
+      "总是允许的范围：“logs”下的文件",
+      "总是允许的范围：“cache”下的文件",
     ]);
   });
 

@@ -3,6 +3,7 @@ import { flush } from "solid-js";
 import { afterEach, describe, expect, it } from "vitest";
 
 import type { Account, CatalogVendor } from "@/shared/api";
+import { declValue, findDeclarations, findRules } from "@/test/cssAudit";
 import SetupPage from "./SetupPage";
 
 afterEach(cleanup);
@@ -35,14 +36,44 @@ describe("first run", () => {
     expect(view.container.querySelector('[aria-label="Help"]')).toBeTruthy();
   });
 
-  it("keeps field help behind the help control", async () => {
+  it("keeps field help in an inline disclosure, never over the form", () => {
     const view = page();
 
-    flush(() => fireEvent.click(view.getByRole("button", { name: "Help" })));
-    await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeTruthy());
-    const help = document.querySelector('[role="dialog"]');
-    expect(help?.textContent).toContain("Space Provider");
-    expect(help?.textContent).toContain("Stored encrypted in this Space. It can't be read back.");
+    const help = view.container.querySelector<HTMLDetailsElement>(".setup__help-inline");
+    if (!help) throw new Error("no inline help");
+    // The same words as the wide popover, in the head's own flow.
+    expect(help.querySelector("summary")?.getAttribute("aria-label")).toBe("Help");
+    expect(help.textContent).toContain("Space Provider");
+    expect(help.textContent).toContain("Stored encrypted in this Space. It can't be read back.");
+    // No floating layer exists to cover the form or its Connect action.
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(view.container.querySelector("form.provider-connect")).toBeTruthy();
+  });
+
+  it("uses the floating help only when the wide layout has a free margin", async () => {
+    const original = window.matchMedia;
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: (query: string) => ({
+        matches: query.includes("min-width: 1400px"),
+        media: query,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      }),
+    });
+    try {
+      const view = page();
+      expect(view.container.querySelector(".setup__help-inline")).toBeNull();
+      flush(() => fireEvent.click(view.getByRole("button", { name: "Help" })));
+      await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeTruthy());
+    } finally {
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        writable: true,
+        value: original,
+      });
+    }
   });
 
   it("does not show the Provider form to a Member", () => {
@@ -52,5 +83,20 @@ describe("first run", () => {
       "Ask the Space Admin to connect a Provider before a Bot can work.",
     );
     expect(view.container.querySelector("form.provider-connect")).toBeNull();
+  });
+
+  it("keeps the language switch on the desktop head", () => {
+    const view = page();
+    expect(view.container.querySelector(".setup__top .locale-switch")).toBeTruthy();
+    // Nothing hides the switch at the desktop breakpoint any more.
+    const hidden = findDeclarations(".setup__locale", {
+      path: "pages/setup/ui/SetupPage.css",
+    }).filter((declaration) => declaration.prop === "display" && declaration.value === "none");
+    expect(hidden).toEqual([]);
+    // The page keeps horizontal room for the help control's 4px focus ring, so
+    // the narrow layout cannot clip it.
+    const setup = findRules(".setup", { path: "pages/setup/ui/SetupPage.css" })[0];
+    if (!setup) throw new Error("no .setup rule");
+    expect(declValue(setup, "padding")).toContain("6px");
   });
 });

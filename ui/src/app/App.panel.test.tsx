@@ -157,7 +157,7 @@ describe("the Bot details panel", () => {
       "Info",
       "Rules & memory",
       "Library",
-      "Standing work",
+      "Automations",
     ]);
     expect(tabs()[0]?.getAttribute("aria-selected")).toBe("true");
     // The chosen pane shows and the others are hidden, not merely off to one
@@ -260,7 +260,7 @@ describe("the Bot details panel", () => {
       "近 30 天",
     ]);
     expect(element(view, "#bot-usage-last_7_days .bot-usage__summary").textContent).toContain(
-      "0 token",
+      "0 个 Token",
     );
   });
 

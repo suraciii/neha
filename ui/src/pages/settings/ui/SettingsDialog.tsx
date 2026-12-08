@@ -371,6 +371,15 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   const active = (): SettingsSection | null =>
     props.section === null ? (props.mobile ? null : "preferences") : shown();
 
+  // The note above the panes belongs to the section that wrote it. Changing
+  // sections drops it, so a save from one section never reads as another's.
+  createEffect(
+    () => shown(),
+    () => {
+      setNote(null);
+    },
+  );
+
   // The dialog holds the keyboard while it is open, and opening it puts focus
   // on Close, so a keyboard reader can leave the way they arrived.
   let panel: HTMLDivElement | undefined;

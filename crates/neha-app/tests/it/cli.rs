@@ -742,6 +742,21 @@ fn line_reader(stream: impl std::io::Read + Send + 'static) -> mpsc::Receiver<St
     received
 }
 
+/// Reads a daemon's stderr, echoing each line so a failure stays diagnosable.
+fn error_reader(stream: impl std::io::Read + Send + 'static) -> mpsc::Receiver<String> {
+    let (lines, received) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stream).lines().map_while(Result::ok) {
+            eprintln!("[computer stderr] {line}");
+            if lines.send(line).is_err() {
+                break;
+            }
+        }
+    });
+
+    received
+}
+
 /// Starts the CLI in the background and returns readers of its stdout and
 /// stderr.
 fn spawn_cli(
@@ -1176,9 +1191,24 @@ impl MachineEnv {
         }
     }
 
-    /// The default Workspace root this machine resolves to.
-    fn workspace_root(&self) -> PathBuf {
-        self.user_home.join(".neha").join("workspaces")
+    /// The Workspace root this machine saved for one Space.
+    fn saved_workspace(&self, space_url: &str) -> PathBuf {
+        let saved: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(self.config_path()).expect("the machine saved its pairing"),
+        )
+        .expect("the saved pairing is JSON");
+        let spaces = saved["spaces"]
+            .as_array()
+            .expect("the saved pairing is version 2");
+        let space = spaces
+            .iter()
+            .find(|space| space["space_url"] == space_url || space["space_key"] == space_url)
+            .expect("the pairing saved this Space's Workspace");
+        PathBuf::from(
+            space["workspace"]
+                .as_str()
+                .expect("the pairing names its Workspace"),
+        )
     }
 
     /// The pairing this machine saved.
@@ -1194,6 +1224,8 @@ impl MachineEnv {
             .env("NEHA_COMPUTER_HOME", &self.computer_home)
             // The Space and this machine are the same machine, so they share
             // one configuration tree; pairing finds the Space's ticket there.
+            // The fixture's own HOME also isolates the machine-wide physical
+            // control lock, which every daemon of one user shares in production.
             .env("XDG_CONFIG_HOME", self.space_home.join("xdg"));
     }
 }
@@ -1241,24 +1273,43 @@ struct ComputerDaemon {
     child: Option<Child>,
     lines: mpsc::Receiver<String>,
     output: String,
+    errors: mpsc::Receiver<String>,
+    error_output: String,
 }
 
 impl ComputerDaemon {
     /// Starts a machine-side command for one machine.
     fn spawn(machine: &MachineEnv, credential: &Path, arguments: &[&str]) -> Self {
+        Self::spawn_with_env(machine, credential, arguments, &[])
+    }
+
+    /// Starts a machine-side command with extra environment variables.
+    fn spawn_with_env(
+        machine: &MachineEnv,
+        credential: &Path,
+        arguments: &[&str],
+        environment: &[(&str, &str)],
+    ) -> Self {
         let mut command = Command::new(BIN);
         command
             .args(arguments)
             .env("NEHA_CREDENTIAL", credential)
-            .stdout(Stdio::piped());
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         machine.apply(&mut command);
+        for (name, value) in environment {
+            command.env(name, value);
+        }
         let mut child = command.spawn().expect("neha computer starts");
         let lines = line_reader(child.stdout.take().unwrap());
+        let errors = error_reader(child.stderr.take().unwrap());
 
         Self {
             child: Some(child),
             lines,
             output: String::new(),
+            errors,
+            error_output: String::new(),
         }
     }
 
@@ -1271,11 +1322,61 @@ impl ComputerDaemon {
         self.output = output;
     }
 
+    /// Reads this daemon's stderr until its structured event says `event` for
+    /// `reason`, and returns that event record.
+    ///
+    /// The daemon reports a refused channel as a JSON diagnostic line;
+    /// matching its fields proves the refusal was handled without depending on
+    /// human-readable wording.
+    fn expect_error_event(&mut self, event: &str, reason: &str) -> serde_json::Value {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            assert!(
+                !remaining.is_zero(),
+                "the daemon did not report event {event:?} reason {reason:?}; stderr:\n{}",
+                self.error_output
+            );
+            match self
+                .errors
+                .recv_timeout(remaining.min(Duration::from_millis(500)))
+            {
+                Ok(line) => {
+                    let record = serde_json::from_str::<serde_json::Value>(&line).ok();
+                    self.error_output.push_str(&line);
+                    self.error_output.push('\n');
+                    if let Some(record) = record
+                        && record["target"] == "neha::computer"
+                        && record["event"] == event
+                        && record["reason"] == reason
+                    {
+                        return record;
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    panic!(
+                        "the daemon's stderr closed before event {event:?}; stderr:\n{}",
+                        self.error_output
+                    );
+                }
+            }
+        }
+    }
+
     /// Stops the daemon and waits for it to go.
     fn kill(&mut self) {
         if let Some(mut child) = self.child.take() {
             let _ = child.kill();
             let _ = child.wait();
+        }
+    }
+
+    /// Whether the daemon process is still running.
+    fn is_running(&mut self) -> bool {
+        match self.child.as_mut() {
+            Some(child) => matches!(child.try_wait(), Ok(None)),
+            None => false,
         }
     }
 }
@@ -1362,8 +1463,9 @@ fn pair_computer(home: &Path, credential: &Path, url: &str, machine: &Path) -> P
 
 /// Like [`pair_computer`], with an explicit Workspace root when one is given.
 ///
-/// `None` leaves the root at the machine's default (`$HOME/.neha/workspaces`);
-/// `Some` proves `--workspace` overrides it.
+/// `None` leaves the root at the machine's default for that Space
+/// (`$HOME/.neha/computer-workspaces/<slug>`); `Some` proves `--workspace`
+/// overrides it.
 fn pair_computer_to(
     home: &Path,
     credential: &Path,
@@ -1389,7 +1491,8 @@ fn pair_computer_to(
     );
     let paired = String::from_utf8_lossy(&output.stdout).into_owned();
     let computer = first_word(&field(&paired, "Paired Computer "));
-    let workspace = std::fs::canonicalize(workspace.unwrap_or(&machine.workspace_root()))
+    let saved = machine.saved_workspace(url);
+    let workspace = std::fs::canonicalize(workspace.unwrap_or(&saved))
         .expect("pairing created the Workspace root");
 
     // Pairing only saves the configuration; serving the Space is its own
@@ -3120,7 +3223,11 @@ async fn a_local_host_session_issues_the_desktop_pairing_ticket() {
         &std::fs::read(machine.computer_home.join("computer.json")).unwrap(),
     )
     .unwrap();
-    assert_eq!(pairing["space_url"], origin);
+    assert_eq!(
+        pairing["version"], 2,
+        "the pairing document holds every Space"
+    );
+    assert_eq!(pairing["spaces"][0]["space_url"], origin);
     assert_eq!(
         std::fs::read(archived_home.join("db").join("neha.sqlite3")).unwrap(),
         b"old record"

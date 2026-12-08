@@ -1040,6 +1040,15 @@ export function createSettings(deps: SettingsDeps) {
     },
   );
 
+  // Invitations read when their own section opens, so another Admin's create or
+  // revoke is in the list the first time this reader opens it.
+  createEffect(
+    () => deps.open() && deps.section() === "invitations",
+    (shown) => {
+      if (shown) void refreshInvitations();
+    },
+  );
+
   // The dialog reads what it lists when it opens, the way the shell's own
   // openSettings did before the dialog had the handlers.
   createEffect(

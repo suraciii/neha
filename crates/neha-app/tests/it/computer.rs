@@ -21,14 +21,14 @@ use neha_app::computer::test_support::{
     TestConfig, TestRuntimes, TestSocket, answer_is_yes, check_saved_origin, check_ticket_space,
     choose_ticket, config, config_directory_from, confirmation_needed, control, control_generation,
     control_held, control_is_held, control_released, controls, credential_path_from, decode_bytes,
-    default_workspace_from, denied_paths_from, display_pairing_code, empty_runtimes, encode_bytes,
-    execute_frame, execute_worker_frame, execute_worker_frame_controlled, folder_for,
-    found_tickets, hidden_roots_for, is_loopback_space_url, legacy_relative_credential_path,
-    load_config, local_session_origin, machine_name, migrate_legacy_credential_for,
-    normalized_any_space_url, normalized_space_url, parse_ticket, refuse_older_pairing_from,
-    refuse_workspace, refused_by_proxy, refused_credential, runtimes_all_full_access,
-    runtimes_is_empty, runtimes_len, runtimes_with, same_origin, saved_session_origin,
-    serve_channel, socket_url, standard_config_directory, write_receipt,
+    denied_paths_from, display_pairing_code, empty_runtimes, encode_bytes, execute_frame,
+    execute_worker_frame, execute_worker_frame_controlled, folder_for, found_tickets,
+    hidden_roots_for, is_loopback_space_url, legacy_relative_credential_path, load_config,
+    local_session_origin, machine_name, migrate_legacy_credential_for, normalized_any_space_url,
+    normalized_space_url, parse_ticket, refuse_older_pairing_from, refuse_workspace,
+    refused_by_proxy, refused_credential, runtimes_all_full_access, runtimes_is_empty,
+    runtimes_len, runtimes_with, same_origin, saved_session_origin, serve_channel, socket_url,
+    space_workspace_from, standard_config_directory, write_receipt,
 };
 
 /// One saved pairing that names a fixed Computer.
@@ -106,12 +106,30 @@ fn the_configuration_directory_comes_from_the_environment_in_order() {
 }
 
 #[test]
-fn the_default_workspace_root_sits_under_the_user_home() {
+fn a_new_space_gets_a_workspace_root_of_its_own_under_the_user_home() {
+    #[cfg(windows)]
+    let root = PathBuf::from("/home/ada/Neha/computer-workspaces");
+    #[cfg(not(windows))]
+    let root = PathBuf::from("/home/ada/.neha/computer-workspaces");
+    let workspace =
+        space_workspace_from(Some(PathBuf::from("/home/ada")), "https://neha.example.com").unwrap();
+    assert_eq!(workspace.parent().unwrap(), root);
+    // The same Space keeps one root, and two Spaces never share one.
     assert_eq!(
-        default_workspace_from(Some(PathBuf::from("/home/ada"))).unwrap(),
-        PathBuf::from("/home/ada/.neha/workspaces")
+        space_workspace_from(Some(PathBuf::from("/home/ada")), "https://neha.example.com").unwrap(),
+        workspace
     );
-    let error = default_workspace_from(None).unwrap_err().to_string();
+    assert_ne!(
+        space_workspace_from(
+            Some(PathBuf::from("/home/ada")),
+            "https://other.example.com"
+        )
+        .unwrap(),
+        workspace
+    );
+    let error = space_workspace_from(None, "https://neha.example.com")
+        .unwrap_err()
+        .to_string();
     assert!(error.contains("--workspace"), "{error}");
 }
 

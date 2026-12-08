@@ -1,4 +1,4 @@
-//! Operator invitation state and the Space invitation link actions.
+//! Operator Account invitation state and link actions.
 
 import { createSignal } from "solid-js";
 import { t } from "@/shared/i18n";

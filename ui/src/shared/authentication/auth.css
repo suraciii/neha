@@ -1,4 +1,8 @@
 @layer pages {
+  .auth__passkey-note {
+    text-align: left;
+  }
+
   .auth__decor {
     display: none;
   }

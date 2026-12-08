@@ -416,19 +416,19 @@ export default function RulesTab(props: RulesTabProps) {
                                       </label>
                                       <div class="row__actions">
                                         <button
-                                          class="btn btn--primary"
-                                          type="submit"
-                                          disabled={props.busy() || editText().trim() === ""}
-                                        >
-                                          {t("bot.memory.save")}
-                                        </button>
-                                        <button
                                           class="btn btn--quiet"
                                           type="button"
                                           disabled={props.busy()}
                                           onClick={() => setEditing(null)}
                                         >
                                           {t("bot.memory.cancel")}
+                                        </button>
+                                        <button
+                                          class="btn btn--primary"
+                                          type="submit"
+                                          disabled={props.busy() || editText().trim() === ""}
+                                        >
+                                          {t("bot.memory.save")}
                                         </button>
                                       </div>
                                     </form>

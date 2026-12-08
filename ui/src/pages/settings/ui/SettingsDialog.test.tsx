@@ -375,7 +375,7 @@ describe("SettingsDialog section boundaries", () => {
 
     fireEvent.click(field(view.container, "welcome_bot"));
     await waitFor(() => expect(onWelcomeBot).toHaveBeenCalledWith(false));
-    fireEvent.click(field(view.container, "standing_work_paused"));
+    fireEvent.click(field(view.container, "automations_running"));
     await waitFor(() => expect(onStandingWorkPaused).toHaveBeenCalledWith(true));
   });
 
@@ -442,7 +442,7 @@ describe("SettingsDialog section boundaries", () => {
     expect(view.container.querySelector(".dialog__error")?.textContent).toContain(
       "An unrelated write failed.",
     );
-    expect(field(view.container, "standing_work_paused")).toBeTruthy();
+    expect(field(view.container, "automations_running")).toBeTruthy();
     expect(onRefreshPolicies).not.toHaveBeenCalled();
   });
 
@@ -457,7 +457,7 @@ describe("SettingsDialog section boundaries", () => {
     expect(view.container.textContent).toContain("This could not be read.");
     expect(view.container.textContent).not.toContain("Loading…");
     expect(view.container.querySelector('[name="welcome_bot"]')).toBeNull();
-    expect(view.container.querySelector('[name="standing_work_paused"]')).toBeNull();
+    expect(view.container.querySelector('[name="automations_running"]')).toBeNull();
     fireEvent.click(button(view.container, "Try again"));
     expect(onRefreshPolicies).toHaveBeenCalledOnce();
     expect(onRefreshPeople).not.toHaveBeenCalled();
@@ -468,7 +468,7 @@ describe("SettingsDialog section boundaries", () => {
       state: { policiesStatus: status, spaceSettingsLoaded: false },
     });
     expect(view.container.querySelector('[name="welcome_bot"]')).toBeNull();
-    expect(view.container.querySelector('[name="standing_work_paused"]')).toBeNull();
+    expect(view.container.querySelector('[name="automations_running"]')).toBeNull();
     expect(view.container.querySelectorAll(".chip")).toHaveLength(2);
     expect(view.container.textContent).toContain("Loading…");
   });
@@ -510,7 +510,7 @@ describe("SettingsDialog section boundaries", () => {
 
     flush(() => view.setStatus("loading"));
     expect(view.container.querySelector('[name="welcome_bot"]')).toBeNull();
-    expect(view.container.querySelector('[name="standing_work_paused"]')).toBeNull();
+    expect(view.container.querySelector('[name="automations_running"]')).toBeNull();
     expect(
       Array.from(view.container.querySelectorAll(".chip")).map((chip) => chip.textContent),
     ).toEqual(["On", "Running"]);
@@ -526,7 +526,7 @@ describe("SettingsDialog section boundaries", () => {
     flush(() => view.setStatus("error"));
     expect(view.container.textContent).toContain("This could not be read.");
     expect(view.container.querySelector('[name="welcome_bot"]')).toBeNull();
-    expect(view.container.querySelector('[name="standing_work_paused"]')).toBeNull();
+    expect(view.container.querySelector('[name="automations_running"]')).toBeNull();
     expect(
       Array.from(view.container.querySelectorAll(".chip")).map((chip) => chip.textContent),
     ).toEqual(["On", "Running"]);
@@ -835,8 +835,10 @@ describe("SettingsDialog section boundaries", () => {
       expect(view.container.querySelector(".dialog__note")?.textContent).toBe("Catalog updated"),
     );
 
+    // The note belonged to the section that wrote it. Changing sections drops
+    // it, so a save in Models never reads as an Account message.
     view.open("account");
-    expect(view.container.querySelector(".dialog__note")?.textContent).toBe("Catalog updated");
+    expect(view.container.querySelector(".dialog__note")).toBeNull();
     const form = field(view.container, "current_password").closest("form");
     if (!form) throw new Error("no password form");
     fireEvent.submit(form);
@@ -849,7 +851,7 @@ describe("SettingsDialog section boundaries", () => {
         alert.textContent?.trim(),
       ),
     ).toEqual(["The Space refused the request.", "Enter the current password and the new one."]);
-    expect(view.container.querySelector(".dialog__note")?.textContent).toBe("Catalog updated");
+    expect(view.container.querySelector(".dialog__note")).toBeNull();
     expect(onChangePassword).not.toHaveBeenCalled();
 
     type(field(view.container, "current_password"), "current");

@@ -31,7 +31,6 @@ import {
   RunDetailsView,
   WorkspaceFailure,
 } from "@/pages/chat";
-import TerminalApprovalPage from "@/pages/device";
 import HostApp from "@/pages/hosting";
 import { LibraryPage } from "@/pages/library";
 import { SearchPage } from "@/pages/search";
@@ -70,6 +69,7 @@ import { messageFor } from "@/shared/lib/errors";
 import { browserLocation } from "@/shared/lib/navigation";
 import { runDetailsEnabled } from "@/shared/lib/runDetails";
 import { shortcutLayerCount } from "@/shared/lib/shortcuts";
+import TerminalApprovalPage from "@/shared/terminal/TerminalApprovalPage";
 
 // A failed surface must not take the shell with it: the roster and the rest of
 // the client stay mounted while the main area offers Retry and Close. Retry
@@ -254,7 +254,9 @@ export default function App() {
   // the address bar names.
   function readDeviceRoute(): string | null | undefined {
     if (location.pathname !== "/device") return undefined;
-    const code = new URLSearchParams(location.search).get("code")?.trim() ?? "";
+    const params = new URLSearchParams(location.search);
+    // `code` is canonical; `user_code` is the CLI's spelling and an alias.
+    const code = (params.get("code") ?? params.get("user_code") ?? "").trim();
     return code === "" ? null : code;
   }
 

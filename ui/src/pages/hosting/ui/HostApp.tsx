@@ -11,6 +11,7 @@ import {
 import { t } from "@/shared/i18n";
 import { browserLocation } from "@/shared/lib/navigation";
 import { closeShortcutLayer } from "@/shared/lib/shortcuts";
+import { watchSystemTheme } from "@/shared/lib/theme";
 import { TerminalApprovalPage } from "@/shared/terminal";
 import Brand from "@/shared/ui/Brand";
 import LocaleSwitch from "@/shared/ui/LocaleSwitch";
@@ -394,6 +395,8 @@ export default function HostApp() {
     await loadAccountData(value);
   }
 
+  // The invitation join form signs an existing Account in; the shared
+  // LoginView owns the credential step everywhere else.
   function login(event: SubmitEvent) {
     event.preventDefault();
     void withBusy(async () => {
@@ -447,11 +450,15 @@ export default function HostApp() {
   }
 
   onSettled(() => {
+    // The Host page draws the same theme as the client: while System is chosen
+    // it follows the device instead of holding the preference it opened with.
+    const stopTheme = watchSystemTheme();
     syncRoute();
     window.addEventListener("hashchange", syncRoute);
     window.addEventListener("popstate", syncRoute);
     void load();
     return () => {
+      stopTheme();
       window.removeEventListener("hashchange", syncRoute);
       window.removeEventListener("popstate", syncRoute);
     };
@@ -505,6 +512,7 @@ export default function HostApp() {
       copyInvitation={copyInvitation}
       invitations={invitations()}
       armedRevoke={armedRevoke()}
+      setArmedRevoke={setArmedRevoke}
       revokeInvitation={revokeInvitation}
       invitationStatus={invitationStatus}
       setInviteUrl={(element) => {
@@ -590,7 +598,11 @@ export default function HostApp() {
   return (
     <div class="host">
       <header class="host__bar">
-        <Brand compact />
+        {/* One single-line head: the mark on the left is the way home, and the
+            language switch stays on the right at every width. */}
+        <a class="host__brand" href="/" aria-label="Neha">
+          <Brand compact />
+        </a>
         <div class="host__bar-actions">
           <Show when={account()}>
             {(known) => (
@@ -608,7 +620,11 @@ export default function HostApp() {
           <LocaleSwitch />
         </div>
       </header>
-      <main class={`host__main${admin() ? " host__main--admin" : ""}`}>
+      <main
+        class={`host__main${admin() ? " host__main--admin" : ""}${
+          !account() ? " host__main--entry" : ""
+        }`}
+      >
         <Show
           when={!loading() && !returning() && config()}
           fallback={<p class="host__muted">{t(admin() ? "host.admin.loading" : "host.loading")}</p>}

@@ -1,4 +1,4 @@
-import { For, Show } from "solid-js";
+import { createSignal, For, Show } from "solid-js";
 import { roleLabel } from "@/shared/account";
 import type { Account, DepartureImpact, SpaceMember } from "@/shared/api";
 import { t } from "@/shared/i18n";
@@ -53,6 +53,19 @@ export default function MembersSection(
     setLeaveImpact,
   } = props.state;
   const owns = () => props.canManage && props.account.role === "owner";
+  // The new Owner the footer's transfer chooses. No choice yet means the first
+  // eligible Member, so the control always names someone.
+  const [transferChoice, setTransferChoice] = createSignal<string | null>(null);
+  const transferable = () =>
+    props.members.filter(
+      (member) => member.role !== "owner" && member.local_user_id !== props.account.id,
+    );
+  const transferTo = () => {
+    const eligible = transferable();
+    return (
+      eligible.find((member) => member.local_user_id === transferChoice()) ?? eligible[0] ?? null
+    );
+  };
   const self = () => props.members.find((member) => member.local_user_id === props.account.id);
   const viewerOperator = () => self()?.is_operator === true;
   const canRemove = (member: SpaceMember) =>
@@ -197,18 +210,6 @@ export default function MembersSection(
                         ? t("settings.people.role.makeMember")
                         : t("settings.people.role.makeAdmin")}
                     </button>
-                    <InlineConfirm
-                      armed={armedTransfer() === member.local_user_id}
-                      label={t("settings.people.transfer")}
-                      confirmLabel={t("settings.people.transfer.armed", {
-                        name: member.display_name,
-                      })}
-                      hint={t("settings.people.transfer.hint", { name: member.display_name })}
-                      disabled={props.busy}
-                      onArm={() => setArmedTransfer(member.local_user_id)}
-                      onCancel={() => setArmedTransfer(null)}
-                      onConfirm={() => transfer(member)}
-                    />
                   </Show>
                   <Show when={canRemove(member)}>
                     <InlineConfirm
@@ -260,6 +261,39 @@ export default function MembersSection(
         </Show>
         <Show when={props.status === "ready" && props.members.length === 0}>
           <p class="rows__empty">{t("settings.people.empty")}</p>
+        </Show>
+        <Show when={owns() && transferTo()}>
+          <div class="panel__foot panel__foot--end">
+            <label class="field">
+              <span class="field__label">{t("settings.people.transfer")}</span>
+              <select
+                class="input"
+                value={transferTo()?.local_user_id ?? ""}
+                disabled={props.busy || armedTransfer() !== null}
+                onChange={(event) => setTransferChoice(event.currentTarget.value)}
+              >
+                <For each={transferable()}>
+                  {(member) => <option value={member.local_user_id}>{member.display_name}</option>}
+                </For>
+              </select>
+            </label>
+            <Show when={transferTo()}>
+              {(member) => (
+                <InlineConfirm
+                  armed={armedTransfer() === member().local_user_id}
+                  label={t("settings.people.transfer")}
+                  confirmLabel={t("settings.people.transfer.armed", {
+                    name: member().display_name,
+                  })}
+                  hint={t("settings.people.transfer.hint", { name: member().display_name })}
+                  disabled={props.busy}
+                  onArm={() => setArmedTransfer(member().local_user_id)}
+                  onCancel={() => setArmedTransfer(null)}
+                  onConfirm={() => transfer(member())}
+                />
+              )}
+            </Show>
+          </div>
         </Show>
         <Show when={props.account.role !== "owner"}>
           <div class="panel__foot panel__foot--end">

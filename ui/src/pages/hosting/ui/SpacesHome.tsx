@@ -131,8 +131,9 @@ export default function SpacesHome(props: SpacesHomeProps) {
     props.actions.joinInvitation(link.url);
   }
 
-  // A Member has no administration action; the row then shows only Open and
-  // Leave rather than an ellipsis that opens an empty menu.
+  // Your Spaces lists only opening, renaming, deleting, and leaving a Space:
+  // Members and Invitations live in each Space's Settings. A Member therefore
+  // sees no administration action and no ellipsis.
   function spaceMenuItems(space: Space): ActionMenuItem[] {
     const items: ActionMenuItem[] = [];
     if (props.actions.ownsSpace(space)) {
@@ -343,15 +344,15 @@ export default function SpacesHome(props: SpacesHomeProps) {
                         onInput={(event) => props.actions.setRenameTo(event.currentTarget.value)}
                         required
                       />
-                      <button class="btn btn--primary" type="submit" disabled={props.state.busy}>
-                        {t("host.spaces.rename_action")}
-                      </button>
                       <button
                         class="btn btn--quiet"
                         type="button"
                         onClick={() => props.actions.setRenaming(null)}
                       >
                         {t("common.cancel")}
+                      </button>
+                      <button class="btn btn--primary" type="submit" disabled={props.state.busy}>
+                        {t("host.spaces.rename_action")}
                       </button>
                     </form>
                   </Show>

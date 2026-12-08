@@ -34,6 +34,9 @@ export interface Invitation {
   used_at: number | null;
   used_by: string | null;
   expires?: boolean;
+  // A Hosted Space's directory lists every invitation with its state; a Local
+  // Space keeps only the pending ones, so the field stays absent there.
+  status?: "pending" | "used" | "expired" | "revoked";
 }
 
 export interface CreatedInvitation {

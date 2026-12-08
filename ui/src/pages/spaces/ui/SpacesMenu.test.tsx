@@ -234,6 +234,29 @@ describe("the Spaces picker", () => {
     );
   });
 
+  it("cancels only the row edit on Escape, not the picker", async () => {
+    const api = picker();
+    const view = render(() => <SpacesMenu />);
+    await waitFor(() => expect(rows(view)).toHaveLength(3));
+
+    flush(() => fireEvent.click(action(view, "Rename Acme")));
+    const field = view.container.querySelector<HTMLInputElement>(".spacelist__rename-input");
+    expect(field).toBeTruthy();
+
+    flush(() => fireEvent.keyDown(field!, { key: "Escape" }));
+    await waitFor(() =>
+      expect(view.container.querySelector(".spacelist__rename-input")).toBeNull(),
+    );
+    // The edit is gone, the Space keeps its name, and the window stays open.
+    expect(api.rename).not.toHaveBeenCalled();
+    expect(api.close).not.toHaveBeenCalled();
+    expect(rows(view)[1]?.querySelector(".spacelist__name")?.textContent).toBe("Acme");
+
+    // With no edit in the way, Escape still closes the picker.
+    flush(() => fireEvent.keyDown(document, { key: "Escape" }));
+    expect(api.close).toHaveBeenCalledTimes(1);
+  });
+
   it("does not send an address the page cannot read", async () => {
     const api = picker();
     const view = render(() => <SpacesMenu />);

@@ -26,6 +26,7 @@ import {
   modelFieldSource,
   sourceOf,
 } from "@/shared/lib/domain";
+import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import Popover from "@/shared/ui/Popover";
@@ -36,6 +37,14 @@ import type { createModelSectionState } from "./settings/sectionState";
 
 const USAGE_GUIDE =
   "https://github.com/suraciii/neha/blob/main/docs/usage.md#provider-costs-and-limits";
+
+// A field's Override and Reset actions sit in the field's own row, so their
+// visible words stay the action alone; the accessible name still says which
+// field and Model they act on. The copy carries a `{field}` slot, which is
+// empty here until the catalog names short forms.
+function fieldAction(key: "model.field.override" | "model.field.reset"): string {
+  return t(key, { field: "" }).trim();
+}
 
 // How much thought a Model can give, cheapest first.
 const LEVELS: ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "max"];
@@ -495,9 +504,9 @@ export default function ModelSection(props: ModelSectionProps) {
                         {t("settings.providers.configured")}
                       </span>
                       <Show when={props.admin && replacing() !== provider.id}>
-                        <button
-                          class="row-action"
-                          type="button"
+                        <Button
+                          variant="ghost"
+                          size="sm"
                           disabled={props.busy}
                           onClick={() => {
                             setNote(null);
@@ -506,7 +515,7 @@ export default function ModelSection(props: ModelSectionProps) {
                           }}
                         >
                           {t("settings.providers.replace")}
-                        </button>
+                        </Button>
                       </Show>
                     </span>
 
@@ -846,7 +855,7 @@ function ModelLine(props: {
                           disabled={props.busy}
                           onClick={() => beginEdit(definition.field)}
                         >
-                          {t("model.field.override", { field: t(definition.label) })}
+                          {fieldAction("model.field.override")}
                         </button>
                       </Show>
                       <Show when={editable() && canReset(definition.field)}>
@@ -860,7 +869,7 @@ function ModelLine(props: {
                           disabled={props.busy}
                           onClick={() => void reset(definition.field)}
                         >
-                          {t("model.field.reset", { field: t(definition.label) })}
+                          {fieldAction("model.field.reset")}
                         </button>
                       </Show>
                     </div>

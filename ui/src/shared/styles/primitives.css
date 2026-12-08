@@ -1603,23 +1603,37 @@
 
   .auth {
     min-height: var(--viewport-height, 100%);
-    display: grid;
-    grid-template-columns: minmax(0, 1.05fr) minmax(420px, 0.95fr);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
     background: var(--bg);
   }
 
-  .auth__intro {
+  /* The one entry head belongs to the page, not to either column. */
+  .auth__head {
+    width: 100%;
+    padding: 18px clamp(16px, 4vw, 48px);
+    border-bottom: 1px solid var(--line-soft);
+    background: var(--bg);
+  }
+
+  .auth__main {
     display: flex;
     flex-direction: column;
-    justify-content: space-between;
-    gap: 48px;
-    padding: clamp(32px, 5vw, 64px);
-    border-right: 1px solid var(--line);
-    background: var(--bg);
+    align-items: center;
+    gap: var(--sp-6);
+    width: min(100%, 720px);
+    margin-inline: auto;
+    padding: clamp(24px, 5vw, 56px) clamp(16px, 4vw, 32px) 48px;
   }
 
   .auth__copy {
     max-width: 640px;
+    text-align: center;
+  }
+
+  .auth__points {
+    justify-content: center;
   }
 
   .auth__copy h1 {
@@ -1665,8 +1679,9 @@
   .auth__card-wrap {
     display: grid;
     place-items: center;
-    padding: clamp(24px, 4vw, 48px);
-    background: var(--sidebar);
+    width: 100%;
+    padding: 0;
+    background: transparent;
   }
 
   .auth__card {
@@ -1676,10 +1691,6 @@
     border: 1px solid var(--line);
     border-radius: var(--r-xl);
     background: var(--raised);
-  }
-
-  .auth__locale {
-    flex: none;
   }
 
   .auth__card h2 {
@@ -1707,16 +1718,8 @@
   }
 
   @media (max-width: 1080px) {
-    .auth {
-      grid-template-columns: 1fr;
-    }
-    .auth__intro {
-      border-right: 0;
-      border-bottom: 1px solid var(--line);
-      min-height: 44vh;
-    }
-    .auth__card-wrap {
-      padding: var(--sp-7) var(--sp-5) 48px;
+    .auth__main {
+      padding-top: var(--sp-7);
     }
   }
 
@@ -1739,36 +1742,12 @@
       padding: calc(20px + var(--safe-top)) calc(16px + var(--safe-right))
         calc(20px + var(--safe-bottom)) calc(16px + var(--safe-left));
     }
-    /* Two zero-height anchors sit in the page's column, one before the mark and
-     one after the form. A picture in the top band hangs above its anchor, and
-     one in the bottom band drops below its anchor, so the pictures only ever
-     occupy the free space around the column: the form and its ink action keep
-     their own room at every height that shows the decoration. */
-    .auth__intro {
-      min-height: 0;
-      align-items: center;
-      gap: 14px;
-      padding: 0;
-      border: 0;
-      background: transparent;
-      text-align: center;
+    .auth__main {
+      gap: var(--sp-4);
+      padding: 0 var(--sp-4) var(--sp-6);
     }
-    .auth__intro .brand {
-      gap: 12px;
-    }
-    .auth__intro .brand__mark {
-      width: 44px;
-      height: 44px;
-      border-radius: var(--r-lg);
-    }
-    .auth__intro .brand__mark svg {
-      width: 30px;
-      height: 30px;
-    }
-    .auth__intro .brand__word {
-      font-size: 30px;
-      font-weight: 600;
-      letter-spacing: -0.03em;
+    .auth__head {
+      padding: 14px var(--sp-4);
     }
     .auth__copy {
       max-width: 32ch;

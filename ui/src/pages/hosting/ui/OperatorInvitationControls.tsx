@@ -2,6 +2,7 @@
 
 import { For, Show } from "solid-js";
 import { t } from "@/shared/i18n";
+import InlineConfirm from "@/shared/ui/InlineConfirm";
 import { invitationTime } from "../model/hostFormat";
 import type { Invitation } from "../model/hostTypes";
 
@@ -22,6 +23,7 @@ export interface OperatorInvitationControlsProps {
   copyInvitation: () => Promise<void>;
   invitations: Invitation[];
   armedRevoke: string | null;
+  setArmedRevoke: (invitation: string | null) => void;
   revokeInvitation: (invitation: Invitation) => void;
   invitationStatus: (invitation: Invitation) => "pending" | "used" | "expired";
   setInviteUrl: (element: HTMLInputElement) => void;
@@ -115,17 +117,17 @@ export default function OperatorInvitationControls(props: OperatorInvitationCont
                     </div>
                   </div>
                   <Show when={status === "pending"}>
-                    <button
-                      class={`btn ${props.armedRevoke === invitation.id ? "btn--danger" : "btn--quiet"}`}
-                      type="button"
-                      onClick={() => props.revokeInvitation(invitation)}
+                    <InlineConfirm
+                      armed={props.armedRevoke === invitation.id}
+                      label={t("host.operator.revoke")}
+                      ariaLabel={t("host.operator.revoke_aria", { id: invitation.id })}
+                      confirmLabel={t("host.operator.revoke_armed")}
+                      hint={t("settings.people.revoke.hint")}
                       disabled={props.busy}
-                      aria-label={t("host.operator.revoke_aria", { id: invitation.id })}
-                    >
-                      {props.armedRevoke === invitation.id
-                        ? t("host.operator.revoke_armed")
-                        : t("host.operator.revoke")}
-                    </button>
+                      onArm={() => props.setArmedRevoke(invitation.id)}
+                      onCancel={() => props.setArmedRevoke(null)}
+                      onConfirm={async () => props.revokeInvitation(invitation)}
+                    />
                   </Show>
                 </li>
               );

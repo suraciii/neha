@@ -305,7 +305,7 @@ function ActionRow(props: ActionRowProps) {
               <h4 class="run-details__field-label">{t("runDetails.output")}</h4>
               <pre class="run-details__code">{output()}</pre>
               <Show when={exitCode() !== undefined && exitCode() !== 0}>
-                <p class="run-details__exit">exit {exitCode()}</p>
+                <p class="run-details__exit">{t("runDetails.exit", { code: exitCode() ?? 0 })}</p>
               </Show>
               <Show when={truncated() || omitted() > 0}>
                 <p class="run-details__omitted">
