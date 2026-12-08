@@ -2926,3 +2926,121 @@ async fn postgres_projection_writes_are_atomic_rls_scoped_and_chunked() {
     }
     admin.close().await;
 }
+
+#[tokio::test]
+async fn sqlite_file_projection_log_matches_batched_and_split_add_delete() {
+    let owner = Id::new();
+    let file = Id::new();
+    let (chat_a, chat_b) = (Id::new(), Id::new());
+    let (bot_a, bot_b) = (Id::new(), Id::new());
+    let (computer_a, computer_b) = (Id::new(), Id::new());
+    let setup = || {
+        vec![
+            EventDraft::new(
+                EventKind::UserJoined,
+                Author::User(owner),
+                json!({"display_name":"Owner","is_admin":true}),
+            ),
+            EventDraft::new(
+                EventKind::ComputerCreated,
+                Author::User(owner),
+                json!({"computer":computer_a,"owner":owner,"kind":"hosted","workspace":"/tmp/a"}),
+            ),
+            EventDraft::new(
+                EventKind::BotCreated,
+                Author::User(owner),
+                json!({"bot":bot_a,"owner":owner,"name":"A","computer":computer_a,"chat":chat_a}),
+            ),
+            EventDraft::new(
+                EventKind::ChatCreated,
+                Author::User(owner),
+                json!({"chat":chat_a,"owner":owner,"bot":bot_a}),
+            ),
+            EventDraft::new(
+                EventKind::ComputerCreated,
+                Author::User(owner),
+                json!({"computer":computer_b,"owner":owner,"kind":"hosted","workspace":"/tmp/b"}),
+            ),
+            EventDraft::new(
+                EventKind::BotCreated,
+                Author::User(owner),
+                json!({"bot":bot_b,"owner":owner,"name":"B","computer":computer_b,"chat":chat_b}),
+            ),
+            EventDraft::new(
+                EventKind::ChatCreated,
+                Author::User(owner),
+                json!({"chat":chat_b,"owner":owner,"bot":bot_b}),
+            ),
+            EventDraft::new(
+                EventKind::FileAdded,
+                Author::User(owner),
+                json!({"file":file,"chat":chat_a,"name":"A.csv","media_type":"text/csv","size":1,"sha256":"a".repeat(64)}),
+            ),
+        ]
+    };
+    let file_b = || {
+        EventDraft::new(
+            EventKind::FileAdded,
+            Author::User(owner),
+            json!({"file":file,"chat":chat_b,"name":"B.csv","media_type":"text/csv","size":1,"sha256":"b".repeat(64)}),
+        )
+    };
+    let delete_b = || {
+        EventDraft::new(
+            EventKind::BotDeleted,
+            Author::User(owner),
+            json!({"bot":bot_b,"deleted_by":owner,"groups":[]}),
+        )
+    };
+
+    let (batch_dir, _, batch) = sqlite_store().await;
+    let (split_dir, _, split) = sqlite_store().await;
+    for projected in [&batch, &split] {
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "projection:file-log-setup".to_owned(),
+                setup(),
+            ))
+            .await
+            .unwrap();
+    }
+    let batch_pool = pool(&batch_dir).await;
+    let split_pool = pool(&split_dir).await;
+    assert_eq!(count(&batch_pool, "proj_files").await, 1);
+    assert_eq!(count(&split_pool, "proj_files").await, 1);
+
+    batch
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:file-log-batch".to_owned(),
+            vec![file_b(), delete_b()],
+        ))
+        .await
+        .unwrap();
+    split
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:file-log-split-add".to_owned(),
+            vec![file_b()],
+        ))
+        .await
+        .unwrap();
+    split
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:file-log-split-delete".to_owned(),
+            vec![delete_b()],
+        ))
+        .await
+        .unwrap();
+
+    assert_eq!(count(&batch_pool, "proj_files").await, 0);
+    assert_eq!(count(&split_pool, "proj_files").await, 0);
+    for projected in [&batch, &split] {
+        let shared = projected.shared_state();
+        let state = shared.read().unwrap();
+        assert!(state.files.get(chat_a, file).is_some());
+        assert!(state.files.get(chat_b, file).is_none());
+    }
+}

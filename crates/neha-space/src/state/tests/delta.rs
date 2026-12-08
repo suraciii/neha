@@ -1384,7 +1384,7 @@ fn file_scope_cascade_visits_only_the_removed_conversations_ids() {
             .files
             .changes
             .values()
-            .all(|change| matches!(change, crate::state::HistoryChange::Delete { .. }))
+            .all(|change| matches!(change, crate::state::HistoryChange::Delete))
     );
 
     let complete = Id::new();
@@ -1586,7 +1586,7 @@ fn bot_deletion_then_file_added_with_the_same_id_recreates_in_overlay_and_direct
     assert_eq!(delta.files.changes.len(), 2);
     assert!(matches!(
         delta.files.changes.get(&(file, old_chat)),
-        Some(HistoryChange::Delete { .. })
+        Some(HistoryChange::Delete)
     ));
     assert!(matches!(
         delta.files.changes.get(&(file, new_chat)),
@@ -1672,7 +1672,7 @@ fn cross_chat_file_keys_survive_the_opposite_scope_delete() {
             .files
             .changes
             .get(&(file, chat_b)),
-        Some(HistoryChange::Delete { .. })
+        Some(HistoryChange::Delete)
     ));
     let mut restored_b = restored.clone();
     restored_b.apply(&delete_b).unwrap();
@@ -1698,7 +1698,7 @@ fn cross_chat_file_keys_survive_the_opposite_scope_delete() {
             .files
             .changes
             .get(&(file, chat_a)),
-        Some(HistoryChange::Delete { .. })
+        Some(HistoryChange::Delete)
     ));
     let mut restored_a = restored;
     restored_a.apply(&delete_a).unwrap();
@@ -1795,7 +1795,7 @@ fn user_removal_then_file_added_with_the_same_id_recreates_in_overlay_and_direct
     assert_eq!(delta.files.changes.len(), 2);
     assert!(matches!(
         delta.files.changes.get(&(file, member_chat)),
-        Some(HistoryChange::Delete { .. })
+        Some(HistoryChange::Delete)
     ));
     assert!(matches!(
         delta.files.changes.get(&(file, owner_chat)),

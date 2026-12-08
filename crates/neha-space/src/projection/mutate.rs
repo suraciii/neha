@@ -12,8 +12,8 @@ use thiserror::Error;
 
 use crate::entities::{AccessDto, ActionDto, ApprovalCardDto, StepDto};
 use crate::state::{
-    ActionView, ApprovalView, Change, CompactionView, FileView, GroupChange, HistoryChange,
-    MessageView, PageVersionView, QuestionView, RunView, State, StateDelta, TaskView, ThreadView,
+    ActionView, ApprovalView, Change, CompactionView, FileView, GroupChange, MessageView,
+    PageVersionView, QuestionView, RunView, State, StateDelta, TaskView, ThreadView,
 };
 
 use super::*;
@@ -333,22 +333,12 @@ fn collect_files(
     output: &mut MutationSet,
 ) -> Result<(), ProjectionMaterializeError> {
     // `proj_files.file_id` is the existing single-column primary key. Hot
-    // history keeps `(file_id, chat)` keys, while this legacy projection keeps
-    // the latest event's after-image or tombstone for each file ID.
-    let mut latest = BTreeMap::<Id, (Seq, Option<&FileView>)>::new();
-    for (key, change) in &delta.files.changes {
-        let (seq, file) = match change {
-            HistoryChange::Upsert(file) | HistoryChange::Recreate(file) => (file.seq, Some(file)),
-            HistoryChange::Delete { seq } => (*seq, None),
-        };
-        if latest.get(&key.0).is_none_or(|(old, _)| seq >= *old) {
-            latest.insert(key.0, (seq, file));
-        }
-    }
-    for (id, (_, file)) in latest {
-        match file {
+    // history keeps `(file_id, chat)` keys; this independent log preserves the
+    // last actual write or deletion even when the net Hot change is empty.
+    for (id, change) in &delta.files.projection {
+        match &change.value {
             Some(file) => output.upsert(&file_row(file)?, true)?,
-            None => output.delete(ProjectionMutation::FileDelete(id)),
+            None => output.delete(ProjectionMutation::FileDelete(*id)),
         }
     }
     Ok(())

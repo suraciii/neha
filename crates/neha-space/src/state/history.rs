@@ -74,23 +74,32 @@ pub(crate) enum HistoryChange<T> {
     /// Replace an entity removed earlier in the same batch, at its new cursor.
     Recreate(T),
     /// The entity is absent after the batch.
-    Delete {
-        /// The last event sequence that touched the removal.
-        seq: Seq,
-    },
+    Delete,
 }
 
-/// Touched history identifiers, coalesced independently of HashMap order.
+/// The last projection-visible write or deletion for one entity ID.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct HistoryProjectionChange<T> {
+    /// The event sequence that produced this after-image or tombstone.
+    pub(crate) seq: Seq,
+    /// The after-image, or `None` for a deletion.
+    pub(crate) value: Option<T>,
+}
+
+/// Touched history identifiers and the independent single-ID projection log.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct HistoryDelta<T> {
     /// One final change per touched identifier.
     pub(crate) changes: BTreeMap<HistoryKey, HistoryChange<T>>,
+    /// The last actual write or deletion per projection primary key.
+    pub(crate) projection: BTreeMap<Id, HistoryProjectionChange<T>>,
 }
 
 impl<T> Default for HistoryDelta<T> {
     fn default() -> Self {
         Self {
             changes: BTreeMap::new(),
+            projection: BTreeMap::new(),
         }
     }
 }
@@ -273,7 +282,7 @@ impl<T: HistoryEntity> HistoryCollection<T> {
         }
         for (key, change) in &delta.changes {
             match change {
-                HistoryChange::Delete { .. } => {
+                HistoryChange::Delete => {
                     self.remove_value(key);
                 }
                 HistoryChange::Upsert(value) | HistoryChange::Recreate(value) => {
@@ -429,6 +438,7 @@ impl<'de, T: HistoryEntity + Deserialize<'de>> Deserialize<'de> for HistoryColle
 pub(crate) struct HistoryOverlay<'a, T, H: EntityKind> {
     base: &'a HistoryCollection<T>,
     changes: BTreeMap<HistoryKey, HistoryChange<T>>,
+    projection: BTreeMap<Id, HistoryProjectionChange<T>>,
     kind: PhantomData<H>,
 }
 
@@ -437,6 +447,7 @@ impl<'a, T: HistoryEntity, H: EntityKind<Key = HistoryKey>> HistoryOverlay<'a, T
         Self {
             base,
             changes: BTreeMap::new(),
+            projection: BTreeMap::new(),
             kind: PhantomData,
         }
     }
@@ -446,7 +457,7 @@ impl<'a, T: HistoryEntity, H: EntityKind<Key = HistoryKey>> HistoryOverlay<'a, T
             Some(HistoryChange::Upsert(value) | HistoryChange::Recreate(value)) => {
                 Lookup::Loaded(value)
             }
-            Some(HistoryChange::Delete { .. }) => Lookup::Absent,
+            Some(HistoryChange::Delete) => Lookup::Absent,
             None if read_set.contains::<H>(key) => self
                 .base
                 .get(key.1, key.0)
@@ -457,9 +468,10 @@ impl<'a, T: HistoryEntity, H: EntityKind<Key = HistoryKey>> HistoryOverlay<'a, T
 
     pub(crate) fn push(&mut self, value: T) {
         let key = value.history_key();
+        self.record_projection(key.0, value.history_order().0, Some(value.clone()));
         let change = match self.changes.get(&key) {
             Some(HistoryChange::Upsert(_)) => HistoryChange::Upsert(value),
-            Some(HistoryChange::Recreate(_) | HistoryChange::Delete { .. }) => {
+            Some(HistoryChange::Recreate(_) | HistoryChange::Delete) => {
                 HistoryChange::Recreate(value)
             }
             None => HistoryChange::Upsert(value),
@@ -509,8 +521,9 @@ impl<'a, T: HistoryEntity, H: EntityKind<Key = HistoryKey>> HistoryOverlay<'a, T
             }
         }
         for key in keys {
+            self.record_projection(key.0, seq, None);
             if self.base.by_key.contains_key(&key) {
-                self.changes.insert(key, HistoryChange::Delete { seq });
+                self.changes.insert(key, HistoryChange::Delete);
             } else {
                 self.changes.remove(&key);
             }
@@ -527,6 +540,14 @@ impl<'a, T: HistoryEntity, H: EntityKind<Key = HistoryKey>> HistoryOverlay<'a, T
     pub(crate) fn into_delta(self) -> HistoryDelta<T> {
         HistoryDelta {
             changes: self.changes,
+            projection: self.projection,
+        }
+    }
+
+    fn record_projection(&mut self, id: Id, seq: Seq, value: Option<T>) {
+        if self.projection.get(&id).is_none_or(|old| seq >= old.seq) {
+            self.projection
+                .insert(id, HistoryProjectionChange { seq, value });
         }
     }
 }
@@ -535,7 +556,11 @@ impl<'a, T: HistoryEntity, H: EntityKind<Key = HistoryKey>> HistoryOverlay<'a, T
 mod tests {
     use super::*;
 
-    fn file(id: Id, chat: Id, seq: i64, name: &str) -> FileView {
+    fn seq(value: i64) -> Seq {
+        Seq::from_i64(value).unwrap()
+    }
+
+    fn file(id: Id, chat: Id, seq_value: i64, name: &str) -> FileView {
         FileView {
             id,
             chat,
@@ -546,7 +571,7 @@ mod tests {
             author: neha::record::Author::User(Id::new()),
             acting: None,
             at: neha::time::Timestamp::UNIX_EPOCH,
-            seq: Seq::from_i64(seq).unwrap(),
+            seq: seq(seq_value),
         }
     }
 
@@ -625,12 +650,7 @@ mod tests {
         ]);
 
         let mut delta = HistoryDelta::default();
-        delta.changes.insert(
-            (second, chat),
-            HistoryChange::Delete {
-                seq: Seq::from_i64(3).unwrap(),
-            },
-        );
+        delta.changes.insert((second, chat), HistoryChange::Delete);
         files.apply(&delta);
         assert_eq!(ids(&files), vec![first, third]);
 
@@ -662,6 +682,41 @@ mod tests {
             file(first, chat, 1, "first"),
         ]);
         assert_eq!(ids(&files), expected);
+    }
+
+    #[test]
+    fn projection_log_keeps_add_then_delete_when_net_changes_are_empty() {
+        let chat = Id::new();
+        let id = Id::new();
+        let files = HistoryCollection::default();
+        let mut overlay = HistoryOverlay::<FileView, super::super::access::Files>::new(&files);
+        overlay.push(file(id, chat, 2, "added"));
+        overlay
+            .remove_scopes(&HashSet::from([chat]), seq(3))
+            .unwrap();
+
+        let delta = overlay.into_delta();
+        assert!(delta.changes.is_empty());
+        let projection = delta.projection.get(&id).unwrap();
+        assert_eq!(projection.seq, seq(3));
+        assert_eq!(projection.value, None);
+    }
+
+    #[test]
+    fn projection_log_does_not_let_older_cleanup_replace_a_newer_write() {
+        let chat = Id::new();
+        let id = Id::new();
+        let files = HistoryCollection::from_complete([file(id, chat, 1, "first")]);
+        let mut overlay = HistoryOverlay::<FileView, super::super::access::Files>::new(&files);
+        let updated = file(id, chat, 5, "updated");
+        overlay.push(updated.clone());
+        overlay
+            .remove_scopes(&HashSet::from([chat]), seq(4))
+            .unwrap();
+
+        let projection = overlay.into_delta().projection.remove(&id).unwrap();
+        assert_eq!(projection.seq, seq(5));
+        assert_eq!(projection.value, Some(updated));
     }
 
     #[test]
