@@ -7,192 +7,360 @@ const { EventEmitter, once } = require("node:events");
 const childProcess = require("node:child_process");
 const vm = require("node:vm");
 
-const { localComputerId, stopComputerDaemon } = require("../src/local-computer");
+const {
+  UNREADABLE_PAIRINGS,
+  applyPairing,
+  localComputerId,
+  migratePairing,
+  migrationCandidate,
+  pathsOverlap,
+  pollRemotePairing,
+  randomSecret,
+  readPairings,
+  refreshPairing,
+  removePairing,
+  startRemotePairing,
+  stopComputerDaemon,
+  workspaceSlug,
+} = require("../src/local-computer");
+
+const FAKE_CLI = path.join(__dirname, "support", "fake-neha.js");
+const COMPUTER = "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b";
+const OTHER = "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a6c";
 
 function fixture(t, body) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "neha-local-computer-"));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const file = path.join(home, "computer.json");
-  fs.writeFileSync(file, typeof body === "string" ? body : JSON.stringify(body));
+  if (body !== undefined) {
+    fs.writeFileSync(file, typeof body === "string" ? body : JSON.stringify(body));
+  }
   return file;
+}
+
+/** The table as the CLI answers it, and the file as its writer left it. */
+const read = (file) => readPairings(FAKE_CLI, file);
+const raw = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
+
+function record(space_key, computer, workspace, token = "never expose this") {
+  return { space_key, space_url: space_key, computer, token, workspace };
 }
 
 test("returns only the paired Computer id for the matching Local Space", (t) => {
   const file = fixture(t, {
     space_url: "http://127.0.0.1:7337",
-    computer: "p1",
+    computer: COMPUTER,
     token: "never expose this",
     workspace: "/work",
   });
-  assert.equal(localComputerId(file, "http://127.0.0.1:7337"), "p1");
+  assert.equal(localComputerId(FAKE_CLI, file, "http://127.0.0.1:7337"), COMPUTER);
 });
 
 test("does not hand a Local Space another pairing's Computer id", (t) => {
   const file = fixture(t, {
     space_url: "http://127.0.0.1:7337",
-    computer: "p1",
+    computer: COMPUTER,
     token: "never expose this",
   });
-  assert.equal(localComputerId(file, "http://127.0.0.1:7444"), null);
+  assert.equal(localComputerId(FAKE_CLI, file, "http://127.0.0.1:7444"), null);
 });
 
 test("reads the version 2 pairing table and matches a local Space across ports", (t) => {
   const file = fixture(t, {
     version: 2,
     spaces: [
-      {
-        space_key: "https://other.example.com",
-        space_url: "https://other.example.com",
-        computer: "p-remote",
-        token: "never expose this",
-        workspace: "/work/other",
-      },
-      {
-        space_key: "http://neha-0123456789abcdef.localhost",
-        space_url: "http://neha-0123456789abcdef.localhost:7337",
-        computer: "p-local",
-        token: "never expose this",
-        workspace: "/work/local",
-      },
+      record("https://other.example.com", "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5c", "/work/other"),
+      record("http://neha-0123456789abcdef.localhost", "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5d", "/work/local"),
     ],
   });
 
-  assert.equal(localComputerId(file, "http://neha-0123456789abcdef.localhost:7337"), "p-local");
+  assert.equal(localComputerId(FAKE_CLI, file, "http://neha-0123456789abcdef.localhost:7337"), "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5d");
   // A restarted Local Space on another random port still names the same key.
-  assert.equal(localComputerId(file, "http://neha-0123456789abcdef.localhost:7444"), "p-local");
-  assert.equal(localComputerId(file, "http://neha-0123456789abcdef.localhost"), "p-local");
-  assert.equal(localComputerId(file, "https://other.example.com"), "p-remote");
-  assert.equal(localComputerId(file, "https://missing.example.com"), null);
+  assert.equal(localComputerId(FAKE_CLI, file, "http://neha-0123456789abcdef.localhost:7444"), "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5d");
+  assert.equal(localComputerId(FAKE_CLI, file, "http://neha-0123456789abcdef.localhost"), "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5d");
+  assert.equal(localComputerId(FAKE_CLI, file, "https://other.example.com"), "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5c");
+  assert.equal(localComputerId(FAKE_CLI, file, "https://missing.example.com"), null);
 });
 
 test("a hand-made local hostname keeps its port in the version 2 table", (t) => {
   const file = fixture(t, {
     version: 2,
-    spaces: [
-      {
-        space_key: "http://neha-dev.localhost:7000",
-        space_url: "http://neha-dev.localhost:7000",
-        computer: "p-dev",
-        token: "never expose this",
-        workspace: "/work/dev",
-      },
-    ],
+    spaces: [record("http://neha-dev.localhost:7000", "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5e", "/work/dev")],
   });
 
-  assert.equal(localComputerId(file, "http://neha-dev.localhost:7000"), "p-dev");
-  assert.equal(localComputerId(file, "http://neha-dev.localhost:7001"), null);
+  assert.equal(localComputerId(FAKE_CLI, file, "http://neha-dev.localhost:7000"), "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5e");
+  assert.equal(localComputerId(FAKE_CLI, file, "http://neha-dev.localhost:7001"), null);
 });
 
-test("skips a version 2 entry whose key and URL disagree", (t) => {
+test("a lookup uses the CLI's origin rules for the Space it asks about", (t) => {
   const file = fixture(t, {
     version: 2,
-    spaces: [
-      {
-        space_key: "https://a.example.com",
-        space_url: "https://b.example.com",
-        computer: "p-other",
-        token: "never expose this",
-        workspace: "/work/other",
-      },
-    ],
+    spaces: [record("https://a.example.com", "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a62", "/w")],
   });
-
-  assert.equal(localComputerId(file, "https://a.example.com"), null);
-  assert.equal(localComputerId(file, "https://b.example.com"), null);
-});
-
-test("skips a version 2 entry whose URL is not a pure origin", (t) => {
-  for (const space_url of [
+  // Only a pure origin names a Space; the same values as a record are the
+  // CLI's to refuse, and pairing-cli.test.js checks that through the binary.
+  for (const query of [
+    "https://a.example.com?",
+    "https://a.example.com#",
     "https://a.example.com/path",
-    "https://a.example.com?query",
-    "https://a.example.com#fragment",
     "https://user:secret@a.example.com",
+    "ftp://a.example.com",
+    "http://a.example.com",
   ]) {
-    const file = fixture(t, {
-      version: 2,
-      spaces: [
-        {
-          space_key: "https://a.example.com",
-          space_url,
-          computer: "p-other",
-          token: "never expose this",
-          workspace: "/work/other",
-        },
-      ],
-    });
-    assert.equal(localComputerId(file, "https://a.example.com"), null, space_url);
+    assert.equal(localComputerId(FAKE_CLI, file, query), null, query);
   }
-  // A trailing slash is the origin form and still matches.
-  const file = fixture(t, {
-    version: 2,
-    spaces: [
-      {
-        space_key: "https://a.example.com",
-        space_url: "https://a.example.com/",
-        computer: "p-other",
-        token: "never expose this",
-        workspace: "/work/other",
-      },
-    ],
-  });
-  assert.equal(localComputerId(file, "https://a.example.com"), "p-other");
+  // Uppercase host and a trailing slash are the same origin as the CLI's key.
+  assert.equal(localComputerId(FAKE_CLI, file, "HTTPS://A.EXAMPLE.COM"), "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a62");
+  assert.equal(localComputerId(FAKE_CLI, file, "https://a.example.com/"), "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a62");
 });
 
 test("matches a version 2 local Space across port and letter case", (t) => {
   const file = fixture(t, {
     version: 2,
+    spaces: [{
+      space_key: "http://neha-0123456789abcdef.localhost",
+      space_url: "HTTP://NEHA-0123456789ABCDEF.LOCALHOST:7337",
+      computer: "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5d",
+      token: "never expose this",
+      workspace: "/work/local",
+    }],
+  });
+
+  assert.equal(localComputerId(FAKE_CLI, file, "http://neha-0123456789abcdef.localhost:7444"), "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5d");
+  assert.equal(localComputerId(FAKE_CLI, file, "http://neha-0123456789abcdef.localhost:7444/"), "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5d");
+});
+
+test("a machine paired with no Space reads as an empty table", (t) => {
+  const file = fixture(t);
+  assert.deepEqual(read(file), { version: 2, spaces: [] });
+  assert.equal(localComputerId(FAKE_CLI, file, "http://127.0.0.1:7337"), null);
+});
+
+test("a table the CLI refuses is a retryable error, never an empty table", (t) => {
+  const file = fixture(t, "{ not json");
+  assert.throws(() => read(file), (error) => {
+    assert.equal(error.code, UNREADABLE_PAIRINGS);
+    assert.match(error.message, /computer\.json could not be read/);
+    return true;
+  });
+  // A missing binary is the same kind of failure.
+  assert.throws(
+    () => readPairings(path.join(os.tmpdir(), "no-such-neha"), file),
+    (error) => error.code === UNREADABLE_PAIRINGS,
+  );
+  // The lookup stays quiet; the error is for a caller that can show it.
+  assert.equal(localComputerId(FAKE_CLI, file, "http://127.0.0.1:7337"), null);
+});
+
+test("the table is read again only after the file changes", (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "neha-counting-cli-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const log = path.join(home, "reads.log");
+  const counting = path.join(home, "counting-neha.js");
+  fs.writeFileSync(counting, [
+    "#!/usr/bin/env node",
+    `require("node:fs").appendFileSync(${JSON.stringify(log)}, "read\\n");`,
+    `require(${JSON.stringify(FAKE_CLI)});`,
+    "",
+  ].join("\n"), { mode: 0o755 });
+  const file = path.join(home, "computer", "computer.json");
+  const reads = () => (fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean) : []).length;
+
+  assert.deepEqual(readPairings(counting, file), { version: 2, spaces: [] });
+  assert.deepEqual(readPairings(counting, file), { version: 2, spaces: [] });
+  assert.equal(reads(), 1, "an unchanged file starts no second process");
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ version: 2, spaces: [record("https://a.example.com", COMPUTER, "/w")] }));
+  assert.equal(readPairings(counting, file).spaces.length, 1);
+  assert.equal(reads(), 2, "a rewritten file is read again");
+});
+
+test("a version 1 pairing reads across a port change and keeps its Workspace", (t) => {
+  const file = fixture(t, {
+    space_url: "http://neha-0123456789abcdef.localhost:7337",
+    computer: COMPUTER,
+    token: "secret",
+    workspace: "/old/workspace",
+  });
+  assert.equal(
+    localComputerId(FAKE_CLI, file, "http://neha-0123456789abcdef.localhost:7666"),
+    COMPUTER,
+  );
+  const saved = read(file);
+  assert.equal(saved.version, 2);
+  assert.equal(saved.spaces[0].space_key, "http://neha-0123456789abcdef.localhost");
+  assert.equal(saved.spaces[0].workspace, "/old/workspace");
+  assert.equal(Object.hasOwn(saved.spaces[0], "token"), false, "the CLI's answer keeps the token out");
+});
+
+test("the CLI writes one target record and keeps its sibling", async (t) => {
+  const file = fixture(t, {
+    version: 2,
+    spaces: [record("https://acme.example.com", COMPUTER, "/work/one", "one")],
+  });
+  await applyPairing(FAKE_CLI, path.dirname(file), {
+    space_key: "https://studio.example.com",
+    space_url: "https://studio.example.com",
+    computer: "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a61",
+    token: "two",
+    workspace: "/work/two",
+  });
+  const saved = read(file);
+  assert.deepEqual(saved.spaces.map((space) => space.space_key), [
+    "https://acme.example.com",
+    "https://studio.example.com",
+  ]);
+  assert.equal(raw(file).spaces[1].token, "two", "the token reaches the writer");
+  if (process.platform !== "win32") {
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  }
+  assert.equal(await removePairing(FAKE_CLI, path.dirname(file), "https://studio.example.com"), true);
+  assert.deepEqual(read(file).spaces.map((space) => space.space_key), [
+    "https://acme.example.com",
+  ]);
+});
+
+test("a rollback removes only the record its transaction wrote", async (t) => {
+  const file = fixture(t, {
+    version: 2,
+    spaces: [record("https://b.example.com", OTHER, "/work/b", "b")],
+  });
+  const home = path.dirname(file);
+  await applyPairing(FAKE_CLI, home, record("https://a.example.com", COMPUTER, "/work/a", "a"));
+  // A's transaction failed after its write: its rollback names the key and
+  // the Computer it wrote, and the sibling B stays.
+  assert.equal(await removePairing(FAKE_CLI, home, "https://a.example.com", { computer: COMPUTER }), true);
+  assert.deepEqual(read(file).spaces.map((space) => space.space_key), ["https://b.example.com"]);
+
+  // A's next attempt waited, and a CLI pair wrote the same key with another
+  // Computer before A failed. A's rollback leaves that record alone.
+  await applyPairing(FAKE_CLI, home, record("https://a.example.com", OTHER, "/work/a", "cli"));
+  assert.equal(await removePairing(FAKE_CLI, home, "https://a.example.com", { computer: COMPUTER }), false);
+  assert.deepEqual(read(file).spaces.map((space) => [space.space_key, space.computer]), [
+    ["https://b.example.com", OTHER],
+    ["https://a.example.com", OTHER],
+  ]);
+  // Without a Computer the key alone decides, and a missing key is no error.
+  assert.equal(await removePairing(FAKE_CLI, home, "https://a.example.com"), true);
+  assert.equal(await removePairing(FAKE_CLI, home, "https://missing.example.com"), false);
+});
+
+test("a corrupt table is refused instead of rewritten", async (t) => {
+  const corrupt = fixture(t, "{ not json");
+  const home = path.dirname(corrupt);
+  await assert.rejects(
+    applyPairing(FAKE_CLI, home, record("https://acme.example.com", COMPUTER, "/work")),
+    /failed/,
+  );
+  assert.equal(fs.readFileSync(corrupt, "utf8"), "{ not json");
+  await assert.rejects(removePairing(FAKE_CLI, home, "https://acme.example.com"), /failed/);
+  assert.equal(fs.readFileSync(corrupt, "utf8"), "{ not json");
+});
+
+test("refreshing a Local Space pairing updates only that record", async (t) => {
+  const file = fixture(t, {
+    version: 2,
     spaces: [
-      {
-        space_key: "http://neha-0123456789abcdef.localhost",
-        space_url: "HTTP://NEHA-0123456789ABCDEF.LOCALHOST:7337",
-        computer: "p-local",
-        token: "never expose this",
-        workspace: "/work/local",
-      },
+      record("http://neha-0123456789abcdef.localhost", COMPUTER, "/work/one", "one"),
+      record("https://acme.example.com", OTHER, "/work/two", "two"),
     ],
   });
-
-  assert.equal(localComputerId(file, "http://neha-0123456789abcdef.localhost:7444"), "p-local");
-  assert.equal(localComputerId(file, "http://neha-0123456789abcdef.localhost:7444/"), "p-local");
-  assert.equal(localComputerId(file, "http://neha-0123456789abcdef.localhost/path"), null);
+  await refreshPairing(
+    FAKE_CLI,
+    path.dirname(file),
+    "http://neha-0123456789abcdef.localhost",
+    "http://neha-0123456789abcdef.localhost:7555",
+  );
+  const saved = read(file);
+  assert.equal(saved.spaces[0].space_url, "http://neha-0123456789abcdef.localhost:7555");
+  assert.equal(saved.spaces[1].space_url, "https://acme.example.com");
+  assert.deepEqual(raw(file).spaces.map((space) => space.token), ["one", "two"]);
 });
 
-test("matches the CLI's origin rules for version, scheme, and empty query", (t) => {
-  const v2 = (space_url, space_key = "https://a.example.com") => ({
+test("an old loopback pairing is a candidate once and migrates through the CLI", async (t) => {
+  const file = fixture(t, {
     version: 2,
-    spaces: [{ space_key, space_url, computer: "fixture-id", token: "never expose this", workspace: "/w" }],
+    spaces: [
+      { space_url: "http://127.0.0.1:7337", computer: COMPUTER, token: "secret", workspace: "/work/local" },
+      record("https://acme.example.com", "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5f", "/work/acme", "other"),
+    ],
   });
-
-  // Ranked as the Rust reader ranks them: an unknown version is refused
-  // whole, not read as a version 2 fixture.
-  const versionThree = fixture(t, { version: 3, spaces: v2("https://a.example.com").spaces });
-  assert.equal(localComputerId(versionThree, "https://a.example.com"), null);
-
-  for (const space_url of [
-    "https://a.example.com?",
-    "https://a.example.com#",
-    "ftp://a.example.com",
-    "http://a.example.com",
-  ]) {
-    const file = fixture(t, v2(space_url));
-    assert.equal(localComputerId(file, "https://a.example.com"), null, space_url);
-  }
-  // The same rejected values as the query target find nothing either.
-  for (const query of ["https://a.example.com?", "https://a.example.com#", "ftp://a.example.com", "http://a.example.com"]) {
-    const file = fixture(t, v2("https://a.example.com"));
-    assert.equal(localComputerId(file, query), null, query);
-  }
-  // Uppercase host and a trailing slash are the same origin as the CLI's key.
-  const upper = fixture(t, v2("HTTPS://A.EXAMPLE.COM", "https://a.example.com"));
-  assert.equal(localComputerId(upper, "https://a.example.com"), "fixture-id");
-  const slash = fixture(t, v2("https://a.example.com/"));
-  assert.equal(localComputerId(slash, "https://a.example.com"), "fixture-id");
+  const migration = migrationCandidate(
+    FAKE_CLI,
+    file,
+    "http://neha-0123456789abcdef.localhost:7444",
+    "/work/local",
+  );
+  assert.equal(migration.fromKey, "http://127.0.0.1:7337");
+  assert.equal(
+    await migratePairing(FAKE_CLI, path.dirname(file), migration),
+    true,
+  );
+  const saved = read(file);
+  assert.equal(saved.spaces[0].space_key, "http://neha-0123456789abcdef.localhost");
+  assert.equal(saved.spaces[0].space_url, "http://neha-0123456789abcdef.localhost:7444");
+  assert.equal(raw(file).spaces[0].token, "secret");
+  assert.equal(saved.spaces[1].computer, "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5f");
+  assert.equal(
+    migrationCandidate(FAKE_CLI, file, "http://neha-0123456789abcdef.localhost:7555", "/work/local"),
+    null,
+  );
 });
 
-test("returns null for a missing or unreadable pairing", (t) => {
-  assert.equal(localComputerId(path.join(os.tmpdir(), "missing-computer.json"), "http://127.0.0.1:7337"), null);
-  const file = fixture(t, "not json");
-  assert.equal(localComputerId(file, "http://127.0.0.1:7337"), null);
+test("Workspace roots stay disjoint by path segment", () => {
+  assert.equal(pathsOverlap("/home/me/workspace", "/home/me/workspaces/a"), false);
+  assert.equal(pathsOverlap("/home/me/workspaces", "/home/me/workspaces/a"), true);
+  assert.equal(pathsOverlap("/home/me/workspaces/a", "/home/me/workspaces/a/b"), true);
+  assert.equal(pathsOverlap("/home/me/workspaces/a", "/home/me/workspaces/ab"), false);
+  assert.equal(workspaceSlug("https://acme.example.com"), workspaceSlug("https://acme.example.com"));
+  assert.notEqual(workspaceSlug("https://acme.example.com"), workspaceSlug("https://other.example.com"));
+});
+
+test("the pairing protocol sends secrets in the body and never in a header", async () => {
+  const requests = [];
+  const fetchImpl = async (url, options) => {
+    requests.push({ url, options });
+    if (url.endsWith("/api/computers/pair")) {
+      return new Response(JSON.stringify({
+        device: Buffer.from([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]).toString("base64url"),
+        code: "ABCD2345",
+        expires_in: 900,
+        interval: 2,
+      }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ state: "approved", computer: COMPUTER }), { status: 200 });
+  };
+  const token = randomSecret();
+  const pollSecret = randomSecret();
+  assert.equal(token.length, 43);
+  const started = await startRemotePairing("https://acme.example.com/", {
+    machine: "pluto",
+    workspace: "/work",
+    token,
+    pollSecret,
+    fetchImpl,
+  });
+  assert.equal(started.code, "ABCD2345");
+  assert.equal(requests[0].url, "https://acme.example.com/api/computers/pair");
+  assert.equal(requests[0].options.headers.authorization, undefined);
+  const body = JSON.parse(requests[0].options.body);
+  assert.equal(body.token, token);
+  assert.equal(body.poll_secret, pollSecret);
+  assert.equal(body.machine, "pluto");
+  assert.equal(body.workspace, "/work");
+
+  const approved = await pollRemotePairing("https://acme.example.com", started.device, pollSecret, { fetchImpl });
+  assert.equal(approved.state, "approved");
+  assert.equal(approved.computer, COMPUTER);
+  assert.equal(requests[1].options.headers.authorization, undefined);
+  assert.equal(JSON.parse(requests[1].options.body).secret, pollSecret);
+});
+
+test("a poll that the Space forgot reports gone", async () => {
+  const gone = await pollRemotePairing("https://acme.example.com", "A".repeat(22), randomSecret(), {
+    fetchImpl: async () => new Response("{}", { status: 404 }),
+  });
+  assert.deepEqual(gone, { state: "gone" });
 });
 
 test("the native menu follows the daemon and Stop closes every viewer", { timeout: 5000 }, async (t) => {
@@ -211,7 +379,7 @@ test("the native menu follows the daemon and Stop closes every viewer", { timeou
   const src = path.join(__dirname, "../src");
   const context = vm.createContext({
     __dirname: src, console: { error() {} }, setTimeout, clearTimeout,
-    process: { env: { NEHA_LOG: "off", NEHA_LOG_FORMAT: "text" }, platform: process.platform,
+    process: { env: { NEHA_LOG: "off", NEHA_LOG_FORMAT: "text", NEHA_BIN: FAKE_CLI }, platform: process.platform,
       stdout: { write() {} }, stderr: { write() {} } },
     require(name) {
       if (name === "electron") return electron;
@@ -237,7 +405,7 @@ test("the native menu follows the daemon and Stop closes every viewer", { timeou
     },
   });
   vm.runInContext(fs.readFileSync(path.join(src, "main.js"), "utf8"), context);
-  vm.runInContext('runLocalComputer("http://127.0.0.1:7337")', context);
+  vm.runInContext('runLocalComputer(computerController("local"), "http://127.0.0.1:7337")', context);
   t.after(() => { if (daemon.exitCode === null && daemon.signalCode === null) daemon.kill(); });
   assert.equal(menu[0].label, "Offline");
   const emit = async (event, fields, label) => {
@@ -309,4 +477,30 @@ test("a stalled daemon is terminated on timeout or on a second Stop", { timeout:
     assert.ok(signal === "SIGKILL" || (process.platform === "win32" && code !== 0));
     process.kill(unrelated.pid, 0);
   }
+});
+
+test("remove-if keeps a record that names another Computer", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "neha-remove-if-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const config = path.join(root, "config");
+  fs.mkdirSync(config, { recursive: true });
+  const file = path.join(config, "computer.json");
+  const other = "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5f";
+  fs.writeFileSync(file, JSON.stringify({
+    version: 2,
+    spaces: [{ space_key: "https://a.example.com", space_url: "https://a.example.com",
+      computer: other, token: "secret", workspace: path.join(root, "workspace-a") }],
+  }), { mode: 0o600 });
+
+  // The record names another Computer, so this conditional removal changes
+  // nothing and the table keeps the sibling record.
+  assert.equal(await removePairing(FAKE_CLI, config, "https://a.example.com", {
+    computer: "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5e",
+  }), false);
+  assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).spaces.length, 1);
+  // The owning Computer removes it.
+  assert.equal(await removePairing(FAKE_CLI, config, "https://a.example.com", {
+    computer: other,
+  }), true);
+  assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).spaces.length, 0);
 });

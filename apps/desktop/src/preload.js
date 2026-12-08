@@ -59,6 +59,20 @@ if (pageKind === "trusted" && window.location.protocol === "neha:") {
     openSpaces: (rect) => ipcRenderer.invoke("desktop:space-open-picker", rect),
     getSpaceLabel: () => ipcRenderer.invoke("desktop:space-label"),
     localComputerId: (candidateId) => ipcRenderer.invoke("desktop:local-computer-id", candidateId),
+    // One-click Local Computer pairing: the main process derives the Space from
+    // this view, asks the User in a native dialog, and returns only the one-use
+    // code. A menu-triggered pairing delivers that code through the event below.
+    pairLocalComputer: () => ipcRenderer.invoke("desktop:local-computer-connect"),
+    onLocalComputerCode: (callback) => {
+      const listener = (_event, payload) => callback(payload);
+      ipcRenderer.on("desktop:local-computer-code", listener);
+      return () => ipcRenderer.removeListener("desktop:local-computer-code", listener);
+    },
+    onLocalComputerState: (callback) => {
+      const listener = (_event, payload) => callback(payload);
+      ipcRenderer.on("desktop:local-computer-state", listener);
+      return () => ipcRenderer.removeListener("desktop:local-computer-state", listener);
+    },
     hostedRoot: () => ipcRenderer.invoke("desktop:hosted-root"),
     openYourSpaces: () => ipcRenderer.invoke("desktop:open-your-spaces"),
     onSpaceAttention: (callback) => {

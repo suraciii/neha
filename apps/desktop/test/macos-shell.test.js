@@ -126,6 +126,71 @@ test("macOS shows driver Settings only while a driver state exists", () => {
   assert.equal(retried, true);
 });
 
+test("the Local Computer menu names the active Space and every other running one", () => {
+  const stopped = [];
+  let all = 0;
+  const menu = buildMenuTemplate(menuState({
+    computerStatus: "Controlled remotely",
+    showComputerSummary: true,
+    activeComputer: {
+      key: "https://acme.example.com",
+      label: "Acme",
+      status: "Being watched remotely",
+      canConnect: false,
+      canStart: false,
+      canStop: true,
+    },
+    computerStops: [
+      { key: "https://acme.example.com", label: "Acme", click: () => stopped.push("acme") },
+      { key: "https://studio.example.com", label: "Studio", click: () => stopped.push("studio") },
+    ],
+    canStopAllComputers: true,
+    onStopLocalComputer: () => stopped.push("active"),
+    onStopAllLocalComputers: () => all++,
+  }));
+  const local = menu.find((item) => item.label === "Local Computer");
+  assert.deepEqual(
+    local.submenu.map((item) => item.label ?? item.type),
+    [
+      "Being watched remotely",
+      "All Spaces: Controlled remotely",
+      "Stop for Acme",
+      "separator",
+      "Stop for Studio",
+      "Stop All Local Computers",
+    ],
+  );
+  local.submenu[2].click();
+  local.submenu[4].click();
+  local.submenu[5].click();
+  assert.deepEqual(stopped, ["active", "studio"]);
+  assert.equal(all, 1);
+});
+
+test("the Local Computer menu offers Connect for the active Hosted Space", () => {
+  let connected = 0;
+  const menu = buildMenuTemplate(menuState({
+    computerStatus: "Offline",
+    canStopComputer: false,
+    activeComputer: {
+      key: "https://acme.example.com",
+      label: "Acme",
+      status: "Offline",
+      canConnect: true,
+      canStart: false,
+      canStop: false,
+    },
+    onConnectLocalComputer: () => connected++,
+  }));
+  const local = menu.find((item) => item.label === "Local Computer");
+  assert.deepEqual(
+    local.submenu.map((item) => item.label),
+    ["Offline", "Connect this computer…"],
+  );
+  local.submenu[1].click();
+  assert.equal(connected, 1);
+});
+
 test("macOS shows the updater controls in the app menu and a ready update menu", () => {
   const menu = buildMenuTemplate(menuState({
     updateItems: [
@@ -294,7 +359,7 @@ test("the Electron shell hides, restores, recreates, and cleans up its tray", as
     __dirname: src,
     console: { error() {} },
     process: {
-      env: {},
+      env: { NEHA_BIN: path.join(__dirname, "support", "fake-neha.js") },
       platform: "darwin",
       stdout: { write() {} },
       stderr: { write() {} },

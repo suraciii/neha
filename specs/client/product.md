@@ -111,7 +111,7 @@ lists. The root visit does not replace the last Space.
 | A Space's row | **Your Spaces** and **Spaces** in a multi-Space Deployment | Opens that Space; **Spaces** marks the Space on screen |
 | **Sync deployments** | **Spaces** | Asks every saved deployment root again and reports whether the Space list changed |
 | **Rename** | **Spaces** | Sets the label this computer uses for that Space |
-| **Remove** | **Spaces** | Asks first; the confirmation says **Remove from this app**, that it clears this computer's saved credential and Space cookies, and that it does not leave or delete the Space |
+| **Remove** | **Spaces** | Asks first; the confirmation says **Remove from this app**, that it stops this Space's Local Computer and forgets its local pairing, that it clears this computer's saved credential and Space cookies, and that it does not leave or delete the Space |
 | **Add a Space** | **Your Spaces** and **Spaces** in a multi-Space Deployment | Takes an `https://` address or a Space invitation link and opens its sign-in or invitation view. A root invitation opens in **Your Spaces** and follows its handoff in the root view |
 | **This computer** | **Spaces**, while this computer has no Local Space | Starts a Local Deployment and opens setup or sign-in |
 
@@ -148,15 +148,56 @@ directory answers.
 
 A Space that cannot be reached keeps every other Space usable.
 
-Opening a Hosted Space starts no Local Space and no Local Computer daemon.
-**This computer** MAY start a Local Computer only when the User selects the
-explicit Local Computer checkbox in the launcher.
+Opening a Hosted Space starts no Local Space and no Local Computer daemon by
+itself.
 
-The daemon starts only after the local Space has a signed-in session. Chat remains usable when it cannot start.
+A machine MAY serve several Spaces as a Local Computer at the same time. Each
+paired Space has its own Local Computer credential, daemon, and Workspace.
+Starting or stopping one MUST NOT change another.
 
-The native **Local Computer** menu shows **Offline**, **Online**, **Being watched remotely**, or **Controlled remotely** for the Computer the app starts. A live controller takes precedence over watchers.
+A Hosted Space pairs this machine through **Connect this computer** in
+Settings → Personal → Personal Computers or the native **Local Computer** menu.
+The desktop shell asks the User in an operating-system dialog that names the
+Space's origin and the Workspace path before any request leaves the machine.
 
-**Stop Local Computer** MUST end its daemon and disconnect its viewers and controller. Switching Spaces or finishing a driver installation MUST NOT restart it during that app session. The menu opens no floating window and adds no screen border or privacy black screen.
+Only that main-process confirmation pairs this machine; a Space page MUST NOT
+pair it silently. The signed-in Space approves the one-use code the shell
+receives.
+
+The shell reports a Local Computer connected only after the pairing table, the
+saved Space's Local Computer flag, and the daemon all succeed. A failed
+transaction MUST roll the new pairing back and leave a retryable state.
+
+**This computer** MAY start the bundled Local Space's Local Computer only when
+the User selects the explicit Local Computer checkbox in the launcher. That
+daemon starts only after the local Space has a signed-in session. Chat remains
+usable when it cannot start.
+
+A Hosted Space's Workspace is `<userData>/workspaces/<slug>`; the Local Space
+keeps `<userData>/workspace`. The roots are siblings, never nested, and no two
+Spaces share or contain one another's Workspace.
+
+The native **Local Computer** menu names the active Space's **Offline**,
+**Online**, **Being watched remotely**, or **Controlled remotely** state and
+offers **Connect this computer…**, **Start for <Space>**, or **Stop for
+<Space>**.
+
+With more than one Space running it also shows each Space's Stop action and
+**Stop All Local Computers**. The macOS menu bar status item shows the highest
+state in the order **Controlled remotely**, **Being watched remotely**,
+**Online (N Spaces)**, **Offline**, with the same Stop actions. A live
+controller takes precedence over watchers.
+
+**Stop for <Space>** MUST end that daemon and disconnect its viewers and
+controller. **Stop All Local Computers** MUST end every daemon.
+
+Switching Spaces or finishing a driver installation MUST NOT restart a stopped
+daemon during that app session. The menu opens no floating window and adds no
+screen border or privacy black screen.
+
+Removing a Space stops that Space's Local Computer and forgets only that
+Space's local pairing. An update install stops every Local Computer before it
+restarts.
 
 On macOS and Windows a Local Space starts no Hosted Computer. The launcher says that **Local Computer** is what lets the Space's Bots run commands and use files.
 

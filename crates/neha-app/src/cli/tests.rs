@@ -4,11 +4,12 @@ use serde_json::{Value, json};
 
 use super::providers;
 
-use clap::Parser as _;
+use clap::{CommandFactory as _, Parser as _};
 
 use super::{
     Cli, Top, bot::computer_kind_label, bot::parse_bot_computer, computer::ComputerCommand,
-    computer::ControlCommand, pairing_hint, parse_thinking,
+    computer::ControlCommand, computer::PairingOperation, computer::PairingsCommand, pairing_hint,
+    parse_thinking,
 };
 
 use super::{
@@ -635,9 +636,106 @@ fn the_pairing_code_and_space_flags_parse() {
             .unwrap()
             .command,
         Top::Computer {
-            command: ComputerCommand::Pairings
+            command: ComputerCommand::Pairings {
+                json: false,
+                command: None,
+            }
         }
     ));
+    assert!(matches!(
+        Cli::try_parse_from(["neha", "computer", "pairings", "--json"])
+            .unwrap()
+            .command,
+        Top::Computer {
+            command: ComputerCommand::Pairings {
+                json: true,
+                command: None,
+            }
+        }
+    ));
+    assert!(matches!(
+        Cli::try_parse_from([
+            "neha",
+            "computer",
+            "pairings",
+            "apply",
+            "--operation",
+            "refresh",
+            "--space",
+            "https://neha.example.com",
+            "--space-url",
+            "https://neha.example.com",
+        ])
+        .unwrap()
+        .command,
+        Top::Computer {
+            command: ComputerCommand::Pairings {
+                json: false,
+                command: Some(PairingsCommand::Apply { .. }),
+            }
+        }
+    ));
+
+    match Cli::try_parse_from([
+        "neha",
+        "computer",
+        "pairings",
+        "apply",
+        "--operation",
+        "remove-if",
+        "--space",
+        "https://neha.example.com",
+        "--computer",
+        "01890a5d-ac96-774b-bcce-b302099a8057",
+    ])
+    .unwrap()
+    .command
+    {
+        Top::Computer {
+            command:
+                ComputerCommand::Pairings {
+                    json: false,
+                    command:
+                        Some(PairingsCommand::Apply {
+                            operation: PairingOperation::RemoveIf,
+                            space,
+                            space_url: None,
+                            computer: Some(computer),
+                            workspace: None,
+                            from_key: None,
+                        }),
+                },
+        } => {
+            assert_eq!(space, "https://neha.example.com");
+            assert_eq!(
+                computer,
+                "01890a5d-ac96-774b-bcce-b302099a8057"
+                    .parse::<Id>()
+                    .unwrap()
+            );
+        }
+        _ => panic!("a remove-if edit did not parse without --space-url"),
+    }
+
+    // The shell's commands stay out of the help a User reads.
+    let mut command = Cli::command();
+    let pairings = command
+        .find_subcommand_mut("computer")
+        .unwrap()
+        .find_subcommand_mut("pairings")
+        .unwrap();
+    assert!(
+        pairings
+            .get_arguments()
+            .find(|argument| argument.get_id() == "json")
+            .unwrap()
+            .is_hide_set()
+    );
+    assert!(
+        pairings
+            .get_subcommands()
+            .any(|subcommand| subcommand.get_name() == "apply" && subcommand.is_hide_set())
+    );
 }
 
 #[test]

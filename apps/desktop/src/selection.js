@@ -345,12 +345,14 @@ function readV2(body) {
         if (label) known.label = label;
         if (name) known.name = name;
         if (entry.catalog === true) known.catalog = true;
+        if (entry.localComputer === true) known.localComputer = true;
       } else {
         model.remotes.push({
           url,
           ...(label ? { label } : {}),
           ...(name ? { name } : {}),
           ...(entry.catalog === true ? { catalog: true } : {}),
+          ...(entry.localComputer === true ? { localComputer: true } : {}),
         });
       }
     }
@@ -397,6 +399,7 @@ function serialize(model) {
     ...(entry.label ? { label: entry.label } : {}),
     ...(entry.name ? { name: entry.name } : {}),
     ...(entry.catalog === true ? { catalog: true } : {}),
+    ...(entry.localComputer === true ? { localComputer: true } : {}),
   }));
   if (model.dismissed?.length) body.dismissed = model.dismissed;
   if (model.roots?.length) body.roots = model.roots;
@@ -441,14 +444,33 @@ function withoutRemote(model, key) {
   return { ...model, remotes, dismissed, last };
 }
 
+/** Whether one saved Space is also paired as a Local Computer here. */
+function remoteLocalComputer(model, key) {
+  const entry = model.remotes.find((candidate) => originKey(candidate.url) === key);
+  return entry?.localComputer === true;
+}
+
+/** Records whether one saved Space is also paired as a Local Computer here. */
+function setRemoteLocalComputer(model, key, value) {
+  const remotes = model.remotes.map((entry) => {
+    if (originKey(entry.url) !== key) return entry;
+    const next = { ...entry };
+    if (value === true) next.localComputer = true;
+    else delete next.localComputer;
+    return next;
+  });
+  return { ...model, remotes };
+}
+
 /**
  * Merges the Spaces an Account can open at one deployment root.
  *
  * The list is a directory, not an authority: an existing label stays, a Space
  * the User removed here stays removed, and a Space that left the catalog stops
- * being listed for that root. Other roots are untouched.
+ * being listed for that root, unless the shell still has to clean it up: a key
+ * in `keep` stays listed until the next pass. Other roots are untouched.
  */
-function mergeCatalog(model, root, spaces) {
+function mergeCatalog(model, root, spaces, { keep = [] } = {}) {
   if (!Array.isArray(spaces)) return model;
   try {
     new URL(root);
@@ -481,7 +503,7 @@ function mergeCatalog(model, root, spaces) {
     const key = originKey(entry.url);
     if (key === null) continue;
     const underRoot = rootOriginFor(entry.url) === root;
-    if (underRoot && entry.catalog === true && !wanted.has(key)) continue;
+    if (underRoot && entry.catalog === true && !wanted.has(key) && !keep.includes(key)) continue;
     if (wanted.has(key)) {
       seen.add(key);
       const copy = { ...entry };
@@ -698,6 +720,8 @@ module.exports = {
   spaceEntries,
   spaceHost,
   spaceLabel,
+  remoteLocalComputer,
+  setRemoteLocalComputer,
   withLocal,
   withRemote,
   withoutRemote,
