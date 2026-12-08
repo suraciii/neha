@@ -343,6 +343,7 @@ impl SpaceServer {
             Arc::new(crate::expiry::SystemClock),
             Box::new(crate::presence::SystemClock),
             super::AuthMode::Local,
+            Vec::new(),
         )
         .await
     }
@@ -543,6 +544,7 @@ impl SpaceServer {
         clock: Arc<dyn crate::expiry::Clock>,
         presence_clock: Box<dyn crate::presence::Clock>,
         auth_mode: super::AuthMode,
+        private_roots: Vec<PathBuf>,
     ) -> Result<Self, ServerError> {
         let policy = DeploymentPolicy::resolve(
             proxy.deployment(),
@@ -568,7 +570,7 @@ impl SpaceServer {
             None,
             None,
             None,
-            Vec::new(),
+            private_roots,
         )
         .await
     }
@@ -1478,6 +1480,7 @@ pub(super) async fn prepare_start_with(
         public_url,
         proxy,
         worker_config,
+        private_roots: Vec::new(),
     })
 }
 
@@ -1549,6 +1552,7 @@ pub(super) async fn start_prepared_with_clock(
         public_url,
         proxy,
         worker_config,
+        private_roots,
     } = startup;
     let home_root = home.root().to_path_buf();
     let ticket_path = ticket::path(&home);
@@ -1563,6 +1567,7 @@ pub(super) async fn start_prepared_with_clock(
         clock,
         presence_clock,
         super::AuthMode::Local,
+        private_roots,
     )
     .await?;
     // A ceremony names the origin the browser loaded, which includes the
@@ -2742,5 +2747,21 @@ mod projected_store_tests {
         let store = Store::open(&home).await.unwrap();
         assert_eq!(index_count().await, 1);
         store.close().await.unwrap();
+    }
+}
+
+#[cfg(test)]
+mod startup_private_roots_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_prepared_start_carries_the_resolved_credential_roots() {
+        let startup = prepare_start_with(0, None, None)
+            .await
+            .expect("a prepared start");
+        let root = PathBuf::from("/credential/root");
+        let startup = startup.with_private_roots([root.clone()]);
+
+        assert_eq!(startup.private_roots_for_test(), &[root]);
     }
 }

@@ -332,6 +332,81 @@ async fn the_configuration_directory_stays_unreadable() {
     assert!(target.is_file());
 }
 
+/// The default desktop layout keeps the Computer's `computer.json` beside the
+/// Space home, under the Electron userData directory. It holds the channel
+/// token, so the profile must deny it.
+#[tokio::test]
+async fn the_desktop_computer_configuration_stays_unreadable() {
+    if skip_without_sandbox() {
+        return;
+    }
+    let fixture = fixture(true);
+    let computer = fixture._root.path().join("computer");
+    std::fs::create_dir_all(&computer).unwrap();
+    assert_computer_directory_fenced(&fixture, computer).await;
+}
+
+/// A CLI run may name the Computer configuration directory with
+/// `NEHA_COMPUTER_HOME` anywhere; that directory is denied too.
+#[tokio::test]
+async fn the_cli_computer_configuration_stays_unreadable() {
+    if skip_without_sandbox() {
+        return;
+    }
+    let fixture = fixture(true);
+    let computer = fixture._root.path().join("cli").join("computer-home");
+    std::fs::create_dir_all(&computer).unwrap();
+    assert_computer_directory_fenced(&fixture, computer).await;
+}
+
+/// Denies one Computer configuration directory, and proves the package's own
+/// data directory still accepts a write.
+async fn assert_computer_directory_fenced(fixture: &Fixture, computer: PathBuf) {
+    let sentinel = computer.join("computer.json");
+    std::fs::write(&sentinel, b"computer channel token").unwrap();
+    let home = Home::resolve(fixture.space_home.clone()).unwrap();
+    let root = LocalPluginRoot::from_home(&home).with_private_roots([computer.clone()]);
+    let computer = std::fs::canonicalize(&computer).unwrap();
+    assert!(
+        root.private_roots().contains(&computer),
+        "the Computer configuration directory is a private root: {:?}",
+        root.private_roots()
+    );
+
+    let mut read_spec = spec(
+        fixture,
+        "/bin/cat",
+        vec![sentinel.to_string_lossy().into_owned()],
+        &fixture.plugin_data,
+    );
+    read_spec.private_roots = root.private_roots().to_vec();
+    let output = run(&read_spec, &fixture.temporary).await;
+    assert!(
+        !output.status.success(),
+        "the sandbox refuses to read computer.json"
+    );
+    assert!(
+        !String::from_utf8_lossy(&output.stdout).contains("computer channel token"),
+        "no byte of the channel token reaches the server"
+    );
+
+    let target = fixture.plugin_data.join("writable");
+    let mut write_spec = spec(
+        fixture,
+        "/usr/bin/touch",
+        vec![target.to_string_lossy().into_owned()],
+        &fixture.plugin_data,
+    );
+    write_spec.private_roots = root.private_roots().to_vec();
+    let written = run(&write_spec, &fixture.temporary).await;
+    assert!(
+        written.status.success(),
+        "the Space's data directory stays writable: {}",
+        String::from_utf8_lossy(&written.stderr)
+    );
+    assert!(target.is_file());
+}
+
 #[tokio::test]
 async fn the_package_directory_stays_unwritable() {
     if skip_without_sandbox() {
@@ -699,12 +774,14 @@ fn the_profile_denies_every_private_root_before_it_allows_the_data_directory() {
     let plugin_data = space_home.join("plugin-data").join("tool");
     let plugin_root = Path::new("/tmp/extracted");
     let configuration = Path::new("/Users/alice/.config/neha");
+    let computer = Path::new("/Users/alice/Library/Application Support/Neha/computer");
     let fenced = Fenced {
         plugin_root: plugin_root.to_path_buf(),
         plugin_data: plugin_data.clone(),
         private_roots: vec![
             space_home,
             configuration.to_path_buf(),
+            computer.to_path_buf(),
             deployment.to_path_buf(),
         ],
         ancestors: ancestors_between(deployment, &plugin_data),
@@ -713,7 +790,7 @@ fn the_profile_denies_every_private_root_before_it_allows_the_data_directory() {
 
     let deployment_deny = policy
         .profile
-        .find("(deny file-read* file-write* (subpath (param \"PRIVATE_1\")))")
+        .find("(deny file-read* file-write* (subpath (param \"PRIVATE_3\")))")
         .expect("the deployment root is denied");
     let home_deny = policy
         .profile
@@ -723,6 +800,10 @@ fn the_profile_denies_every_private_root_before_it_allows_the_data_directory() {
         .profile
         .find("(deny file-read* file-write* (subpath (param \"PRIVATE_1\")))")
         .expect("the Neha configuration directory is denied");
+    let computer_deny = policy
+        .profile
+        .find("(deny file-read* file-write* (subpath (param \"PRIVATE_2\")))")
+        .expect("the Computer configuration directory is denied");
     let data_allow = policy
         .profile
         .find("(allow file-read* file-write* (subpath (param \"PLUGIN_DATA\")))")
@@ -733,6 +814,7 @@ fn the_profile_denies_every_private_root_before_it_allows_the_data_directory() {
         .expect("the package is read-only");
     assert!(home_deny < data_allow);
     assert!(configuration_deny < data_allow);
+    assert!(computer_deny < data_allow);
     assert!(deployment_deny < data_allow);
     assert!(data_allow < package_deny);
     assert!(
@@ -760,6 +842,7 @@ fn the_profile_denies_every_private_root_before_it_allows_the_data_directory() {
             "PRIVATE_0",
             "PRIVATE_1",
             "PRIVATE_2",
+            "PRIVATE_3",
             "ANCESTOR_0",
             "ANCESTOR_1",
             "ANCESTOR_2",
@@ -775,11 +858,16 @@ fn the_profile_denies_every_private_root_before_it_allows_the_data_directory() {
     );
     assert_eq!(
         policy.parameters[3].1,
+        Path::new("/Users/alice/Library/Application Support/Neha/computer"),
+        "the Computer configuration directory has its own deny rule"
+    );
+    assert_eq!(
+        policy.parameters[4].1,
         Path::new("/deployment"),
         "the metadata rules start at the outermost private root"
     );
     assert_eq!(
-        policy.parameters[5].1,
+        policy.parameters[6].1,
         Path::new("/deployment/spaces/space-id"),
         "the Space home itself is traversable"
     );

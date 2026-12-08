@@ -280,6 +280,29 @@ pub struct Startup {
     public_url: Option<String>,
     proxy: ProxyConfig,
     worker_config: Option<crate::workers::WorkerConfig>,
+    /// Credential directories outside the Space home that the `stdio`
+    /// sandbox must deny, resolved by the caller that knows them.
+    private_roots: Vec<PathBuf>,
+}
+
+impl Startup {
+    /// Adds private roots the Space's `stdio` sandbox must deny.
+    ///
+    /// The start resolves the Space's own roots. A caller adds locations it
+    /// alone knows how to resolve, such as this machine's Computer
+    /// configuration directory and CLI session credential.
+    #[must_use]
+    pub fn with_private_roots(mut self, roots: impl IntoIterator<Item = PathBuf>) -> Self {
+        self.private_roots.extend(roots);
+        self
+    }
+
+    /// Returns the extra private roots this start carries, for tests.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn private_roots_for_test(&self) -> &[PathBuf] {
+        &self.private_roots
+    }
 }
 
 impl SpaceServer {
