@@ -49,7 +49,24 @@ public class UpdatePolicyTest {
 
     @Test
     public void bannerKeepsTheVersionAndDownloadSizeFirstForNarrowScreens() {
-        assertEquals("Neha v0.2.1 · 8.4 MB", UpdatePolicy.bannerText("0.2.1", 8812544));
+        assertEquals("Neha v2026.12.1 · 8.4 MB", UpdatePolicy.bannerText("2026.12.1", 8812544));
+    }
+
+    @Test
+    public void theBannerNeedsASupportedBuildAVisibleSpaceAndANewUndismissedUpdate() {
+        assertTrue(UpdatePolicy.shouldShowBanner(true, true, true, false));
+        assertFalse(UpdatePolicy.shouldShowBanner(false, true, true, false));
+        assertFalse(UpdatePolicy.shouldShowBanner(true, false, true, false));
+        assertFalse(UpdatePolicy.shouldShowBanner(true, true, false, false));
+        assertFalse(UpdatePolicy.shouldShowBanner(true, true, true, true));
+    }
+
+    @Test
+    public void aSavedManifestIsRestoredOnlyForASupportedBuild() {
+        assertTrue(UpdatePolicy.shouldRestoreAvailable(true, true));
+        assertFalse(UpdatePolicy.shouldRestoreAvailable(false, true));
+        assertFalse(UpdatePolicy.shouldRestoreAvailable(true, false));
+        assertFalse(UpdatePolicy.shouldRestoreAvailable(false, false));
     }
 
     @Test
@@ -68,6 +85,20 @@ public class UpdatePolicyTest {
     }
 
     @Test
+    public void aResumedInstallingStateReturnsToInstallOnlyWithAVerifiedApk() {
+        assertTrue(UpdatePolicy.shouldRecoverInstallAfterResume(true, true, true));
+        assertFalse(UpdatePolicy.shouldRecoverInstallAfterResume(false, true, true));
+        assertFalse(UpdatePolicy.shouldRecoverInstallAfterResume(true, false, true));
+        assertFalse(UpdatePolicy.shouldRecoverInstallAfterResume(true, true, false));
+    }
+
+    @Test
+    public void anUncancelledVerifiedDownloadContinuesToTheInstaller() {
+        assertTrue(UpdatePolicy.shouldAutoInstallAfterDownload(false));
+        assertFalse(UpdatePolicy.shouldAutoInstallAfterDownload(true));
+    }
+
+    @Test
     public void automaticChecksWaitForBusyWorkAndOtherwiseUseTheCooldown() {
         long now = 9_000_000_000L;
         long last = now - UpdatePolicy.CHECK_COOLDOWN_MS;
@@ -79,35 +110,36 @@ public class UpdatePolicyTest {
 
     @Test
     public void dismissalIsScopedToTheExactVersionCode() {
-        assertFalse(UpdatePolicy.isDismissed(20002, 20001));
-        assertTrue(UpdatePolicy.isDismissed(20001, 20001));
-        assertFalse(UpdatePolicy.isDismissed(20001, 0));
+        assertFalse(UpdatePolicy.isDismissed(202612002, 202612001));
+        assertTrue(UpdatePolicy.isDismissed(202612001, 202612001));
+        assertFalse(UpdatePolicy.isDismissed(202612001, 0));
     }
 
     @Test
     public void cacheNamesAndColdStartCleanupFollowTheVersionCode() {
-        assertEquals("Neha-0.2.1-release.apk", UpdatePolicy.apkName("0.2.1"));
-        assertEquals("Neha-0.2.1-release.apk.part", UpdatePolicy.partName("0.2.1"));
-        assertTrue(UpdatePolicy.shouldClean("anything.part", 20001));
-        assertTrue(UpdatePolicy.shouldClean("Neha-0.2.0-release.apk", 20001));
-        assertTrue(UpdatePolicy.shouldClean("Neha-0.2.1-release.apk", 20001));
-        assertTrue(UpdatePolicy.shouldClean("Neha-0.0.0-release.apk", 20001));
-        assertFalse(UpdatePolicy.shouldClean("Neha-0.2.2-release.apk", 20001));
+        assertEquals("Neha-2026.12.1-release.apk", UpdatePolicy.apkName("2026.12.1"));
+        assertEquals("Neha-2026.12.1-release.apk.part", UpdatePolicy.partName("2026.12.1"));
+        assertTrue(UpdatePolicy.shouldClean("anything.part", 202612001));
+        assertTrue(UpdatePolicy.shouldClean("Neha-2026.11.999-release.apk", 202612001));
+        assertTrue(UpdatePolicy.shouldClean("Neha-2026.12.1-release.apk", 202612001));
+        assertFalse(UpdatePolicy.shouldClean("Neha-2026.12.2-release.apk", 202612001));
         assertFalse(UpdatePolicy.shouldClean("unrelated.txt", 1));
+        // Old pre-CalVer names are not interpreted as versions; prune removes them.
+        assertFalse(UpdatePolicy.shouldClean("Neha-0.1.0-release.apk", 202612001));
     }
 
     @Test
     public void cleanupAndPruneRemoveOnlySupersededUpdateFiles() throws Exception {
         File directory = Files.createTempDirectory("neha-update-policy").toFile();
         try {
-            File old = new File(directory, "Neha-0.2.0-release.apk");
-            File current = new File(directory, "Neha-0.2.1-release.apk");
-            File newer = new File(directory, "Neha-0.2.2-release.apk");
-            File part = new File(directory, "Neha-0.2.3-release.apk.part");
+            File old = new File(directory, "Neha-2026.11.1-release.apk");
+            File current = new File(directory, "Neha-2026.12.1-release.apk");
+            File newer = new File(directory, "Neha-2026.12.2-release.apk");
+            File part = new File(directory, "Neha-2026.12.3-release.apk.part");
             File unrelated = new File(directory, "keep.txt");
             for (File file : new File[] { old, current, newer, part, unrelated }) assertTrue(file.createNewFile());
 
-            UpdatePolicy.clean(directory, 20001);
+            UpdatePolicy.clean(directory, 202612001);
             assertFalse(old.exists());
             assertFalse(current.exists());
             assertFalse(part.exists());
@@ -123,6 +155,31 @@ public class UpdatePolicyTest {
             File[] files = directory.listFiles();
             if (files != null) for (File file : files) file.delete();
             directory.delete();
+        }
+    }
+
+    @Test
+    public void theCacheDirectoryIsRecreatedWhenAndroidReclaimedIt() throws Exception {
+        File parent = Files.createTempDirectory("neha-update-dir").toFile();
+        try {
+            File nested = new File(parent, "updates");
+            assertFalse(nested.exists());
+            assertTrue(UpdatePolicy.ensureDirectory(nested));
+            assertTrue(nested.isDirectory());
+            assertTrue(UpdatePolicy.ensureDirectory(nested));
+
+            File file = new File(parent, "not-a-directory");
+            assertTrue(file.createNewFile());
+            assertFalse(UpdatePolicy.ensureDirectory(file));
+        } finally {
+            File nested = new File(parent, "updates");
+            if (nested.isDirectory()) {
+                File[] files = nested.listFiles();
+                if (files != null) for (File file : files) file.delete();
+                nested.delete();
+            }
+            new File(parent, "not-a-directory").delete();
+            parent.delete();
         }
     }
 }

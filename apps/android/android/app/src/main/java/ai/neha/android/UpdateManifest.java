@@ -14,10 +14,16 @@ final class UpdateManifest {
 
     static final long MAX_APK_BYTES = 128L * 1024L * 1024L;
     private static final String INVALID = "The update manifest is invalid.";
-    private static final Pattern VERSION = Pattern.compile("^([0-9]+)\\.([0-9]+)\\.([0-9]+)$");
-    private static final Pattern APK = Pattern.compile("^Neha-([0-9]+\\.[0-9]+\\.[0-9]+)-release\\.apk$");
+    private static final String NUMBER = "(0|[1-9][0-9]*)";
+    private static final String VERSION_BODY = NUMBER + "\\." + NUMBER + "\\." + NUMBER;
+    private static final Pattern VERSION = Pattern.compile("^" + VERSION_BODY + "$");
+    private static final Pattern APK = Pattern.compile("^Neha-(" + VERSION_BODY + ")-release\\.apk$");
     private static final Pattern SHA256 = Pattern.compile("^[0-9a-f]{64}$");
     private static final String RELEASES = "https://github.com/suraciii/neha/releases";
+    private static final int MIN_YEAR = 2026;
+    private static final int MAX_YEAR = 21474;
+    private static final int MAX_MONTH = 12;
+    private static final int MAX_SEQUENCE = 999;
 
     private final String version;
     private final int versionCode;
@@ -133,8 +139,13 @@ final class UpdateManifest {
     /** Both the deterministic code and the human-readable version must advance. */
     boolean isNewerThan(int currentVersionCode, String currentVersionName) {
         if (currentVersionCode <= 0 || currentVersionName == null) return false;
-        Matcher current = VERSION.matcher(currentVersionName);
-        if (!current.matches() || versionCode <= currentVersionCode) return false;
+        try {
+            versionCodeOf(currentVersionName);
+        } catch (IllegalArgumentException notStable) {
+            // A development or nightly build name never matches a Stable release.
+            return false;
+        }
+        if (versionCode <= currentVersionCode) return false;
         return compareVersions(version, currentVersionName) > 0;
     }
 
@@ -160,21 +171,27 @@ final class UpdateManifest {
         return matcher.matches() ? matcher.group(1) : null;
     }
 
-    /** The one deterministic Android version-code formula used by releases and cache cleanup. */
+    /**
+     * The one deterministic Android version-code formula used by releases and cache cleanup.
+     *
+     * <p>Stable versions are the calendar version {@code YYYY.M.N}; the code is
+     * {@code YYYY * 100_000 + M * 1_000 + N}, which stays inside a signed 32-bit integer
+     * for every accepted year.
+     */
     static int versionCodeOf(String version) {
         if (version == null) throw invalid();
         Matcher matcher = VERSION.matcher(version);
         if (!matcher.matches()) throw invalid();
-        BigInteger major = new BigInteger(matcher.group(1));
-        BigInteger minor = new BigInteger(matcher.group(2));
-        BigInteger patch = new BigInteger(matcher.group(3));
-        if (minor.compareTo(BigInteger.valueOf(999)) > 0) throw invalid();
-        if (patch.compareTo(BigInteger.valueOf(9999)) > 0) throw invalid();
-        BigInteger code = major.multiply(BigInteger.valueOf(10_000_000L));
-        code = code.add(minor.multiply(BigInteger.valueOf(10_000L)));
-        code = code.add(patch);
-        if (code.compareTo(BigInteger.valueOf(Integer.MAX_VALUE)) > 0) throw invalid();
-        return code.intValue();
+        BigInteger year = new BigInteger(matcher.group(1));
+        BigInteger month = new BigInteger(matcher.group(2));
+        BigInteger sequence = new BigInteger(matcher.group(3));
+        if (year.compareTo(BigInteger.valueOf(MIN_YEAR)) < 0
+            || year.compareTo(BigInteger.valueOf(MAX_YEAR)) > 0) throw invalid();
+        if (month.signum() <= 0 || month.compareTo(BigInteger.valueOf(MAX_MONTH)) > 0) throw invalid();
+        if (sequence.signum() <= 0 || sequence.compareTo(BigInteger.valueOf(MAX_SEQUENCE)) > 0) throw invalid();
+        long code = year.longValue() * 100_000L + month.longValue() * 1_000L + sequence.longValue();
+        if (code > Integer.MAX_VALUE) throw invalid();
+        return (int) code;
     }
 
     String toJson() {
@@ -191,23 +208,10 @@ final class UpdateManifest {
         Matcher b = VERSION.matcher(right);
         if (!a.matches() || !b.matches()) throw invalid();
         for (int part = 1; part <= 3; part++) {
-            int comparison = compareDecimal(a.group(part), b.group(part));
+            int comparison = Integer.compare(Integer.parseInt(a.group(part)), Integer.parseInt(b.group(part)));
             if (comparison != 0) return comparison;
         }
         return 0;
-    }
-
-    private static int compareDecimal(String left, String right) {
-        String a = stripLeadingZeroes(left);
-        String b = stripLeadingZeroes(right);
-        if (a.length() != b.length()) return Integer.compare(a.length(), b.length());
-        return a.compareTo(b);
-    }
-
-    private static String stripLeadingZeroes(String value) {
-        int index = 0;
-        while (index < value.length() - 1 && value.charAt(index) == '0') index++;
-        return value.substring(index);
     }
 
     private static IllegalArgumentException invalid() {

@@ -62,6 +62,43 @@ final class UpdatePolicy {
         return versionCode == dismissedVersionCode;
     }
 
+    /** A development, nightly, or otherwise unsupported build never offers an update. */
+    static boolean shouldShowBanner(boolean supported, boolean spaceVisible, boolean hasUpdate, boolean dismissed) {
+        return supported && spaceVisible && hasUpdate && !dismissed;
+    }
+
+    /** A saved manifest is restored only when this build may install that update. */
+    static boolean shouldRestoreAvailable(boolean supported, boolean usable) {
+        return supported && usable;
+    }
+
+    /**
+     * Returns to Install when the system installer never reached a terminal result.
+     *
+     * <p>Android may block the confirmation activity of a background install. A
+     * resumed activity that still reports installing has a verified APK to offer again.
+     */
+    static boolean shouldRecoverInstallAfterResume(
+        boolean awaitingSystemConfirm,
+        boolean installing,
+        boolean verifiedCache
+    ) {
+        return awaitingSystemConfirm && installing && verifiedCache;
+    }
+
+    /**
+     * After the verified rename, an uncancelled download continues to the installer;
+     * a cancellation stops at the verified APK so the User can choose Install.
+     */
+    static boolean shouldAutoInstallAfterDownload(boolean downloadCancelled) {
+        return !downloadCancelled;
+    }
+
+    /** Creates the update cache directory when Android reclaimed it. */
+    static boolean ensureDirectory(File directory) {
+        return directory != null && (directory.isDirectory() || directory.mkdirs() || directory.isDirectory());
+    }
+
     static String apkName(String version) {
         return "Neha-" + version + "-release.apk";
     }
