@@ -256,6 +256,61 @@ pub(crate) fn containerized_space() -> bool {
     std::env::var("NEHA_CONTAINERIZED").is_ok_and(|value| value == "1")
 }
 
+/// Credential directories outside the Space home that a `stdio` sandbox must
+/// deny, as a start entry resolved them.
+///
+/// The Space resolves its own roots. An entry that knows where this machine's
+/// credential files live (the Computer configuration directory, the CLI
+/// session credential, and the Space tickets) adds them here and says whether
+/// every expected location resolved. A host-native `stdio` policy refuses to
+/// start on an incomplete fence rather than run with fewer denies.
+#[derive(Clone, Debug, Default)]
+pub enum PrivateRoots {
+    /// The caller does not manage credential roots. In-process starts and
+    /// tests use this; no completeness check applies.
+    #[default]
+    Unspecified,
+    /// The caller resolved this machine's credential roots.
+    Resolved {
+        /// Every root it could resolve.
+        roots: Vec<PathBuf>,
+        /// Whether every expected credential location resolved.
+        complete: bool,
+    },
+}
+
+impl PrivateRoots {
+    /// Builds the resolved form from the roots a start entry found.
+    #[must_use]
+    pub fn resolved(roots: impl IntoIterator<Item = PathBuf>, complete: bool) -> Self {
+        Self::Resolved {
+            roots: roots.into_iter().collect(),
+            complete,
+        }
+    }
+
+    /// Returns the roots to add to the Space's own private roots.
+    #[must_use]
+    pub fn roots(&self) -> &[PathBuf] {
+        match self {
+            Self::Unspecified => &[],
+            Self::Resolved { roots, .. } => roots,
+        }
+    }
+
+    /// Whether every expected credential location resolved.
+    ///
+    /// An unspecified caller does not ask for the check, so it reads as
+    /// complete for the in-process starts that never resolved credentials.
+    #[must_use]
+    pub fn is_complete(&self) -> bool {
+        match self {
+            Self::Unspecified => true,
+            Self::Resolved { complete, .. } => *complete,
+        }
+    }
+}
+
 /// Validates deployment configuration without opening a database or listener.
 pub fn validate_startup_config(
     deployment: DeploymentMode,

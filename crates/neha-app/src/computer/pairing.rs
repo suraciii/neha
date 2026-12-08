@@ -999,12 +999,40 @@ mod private_root_tests {
         std::fs::create_dir_all(&standard).unwrap();
         let credential = standard.join("credential.json");
 
-        let roots =
-            private_roots_for(computer.clone(), Some(standard.clone()), &credential).unwrap();
+        let roots = private_roots_for(
+            Some(computer.clone()),
+            Some(standard.clone()),
+            Some(&credential),
+        );
 
-        assert_eq!(roots.len(), 2, "{roots:?}");
-        assert!(roots.contains(&std::fs::canonicalize(&computer).unwrap()));
-        assert!(roots.contains(&std::fs::canonicalize(&standard).unwrap()));
+        assert!(roots.is_complete());
+        assert_eq!(roots.roots().len(), 2, "{roots:?}");
+        assert!(
+            roots
+                .roots()
+                .contains(&std::fs::canonicalize(&computer).unwrap())
+        );
+        assert!(
+            roots
+                .roots()
+                .contains(&std::fs::canonicalize(&standard).unwrap())
+        );
+    }
+
+    #[test]
+    fn an_explicit_computer_home_is_kept_when_other_roots_do_not_resolve() {
+        let root = tempfile::tempdir().unwrap();
+        let computer = root.path().join("computer");
+        std::fs::create_dir_all(&computer).unwrap();
+
+        let roots = private_roots_for(Some(computer.clone()), None, None);
+
+        assert!(!roots.is_complete());
+        assert_eq!(
+            roots.roots(),
+            &[std::fs::canonicalize(&computer).unwrap()],
+            "a resolvable Computer directory is not lost when the standard directories are missing"
+        );
     }
 
     #[test]
@@ -1013,13 +1041,20 @@ mod private_root_tests {
         let computer = root.path().join("missing").join("computer");
         let credential = root.path().join("credential.json");
 
-        let roots = private_roots_for(computer, None, &credential).unwrap();
+        let roots = private_roots_for(Some(computer), None, Some(&credential));
 
+        assert!(!roots.is_complete(), "the standard directory is missing");
         assert!(
-            roots.iter().any(|path| path.ends_with("missing/computer")),
+            roots
+                .roots()
+                .iter()
+                .any(|path| path.ends_with("missing/computer")),
             "{roots:?}"
         );
-        assert!(roots.iter().any(|path| path == root.path()), "{roots:?}");
+        assert!(
+            roots.roots().iter().any(|path| path == root.path()),
+            "{roots:?}"
+        );
     }
 }
 
@@ -1669,30 +1704,47 @@ pub(super) fn hidden_roots() -> Result<Vec<PathBuf>> {
 /// creating anything: the Computer configuration directory that holds
 /// `computer.json` with the channel token, the standard configuration
 /// directory that holds the CLI's session credential and Space tickets, and
-/// the directory `NEHA_CREDENTIAL` names.
-pub(super) fn private_roots_without_creating() -> Result<Vec<PathBuf>> {
+/// the directory `NEHA_CREDENTIAL` names. Each location resolves on its own, so
+/// a missing standard directory does not drop an explicitly named Computer
+/// directory from the fence; the result says whether the set is complete.
+pub(super) fn private_roots_without_creating() -> neha_space::config::PrivateRoots {
     private_roots_for(
-        config_directory()?,
+        config_directory().ok(),
         standard_config_from_env(),
-        &credential_path()?,
+        credential_path().ok().as_deref(),
     )
 }
 
 /// Returns the private roots for already resolved inputs, without creating
 /// anything.
 ///
-/// A directory that does not exist yet keeps its resolved path: the caller
-/// denies it, so a credential written there later is already covered.
+/// A directory that does not exist yet keeps its resolved path, so a
+/// credential written there later is already denied. A resolver that failed
+/// contributes no root but makes the result incomplete.
 pub(super) fn private_roots_for(
-    config_directory: PathBuf,
+    config_directory: Option<PathBuf>,
     standard_config: Option<PathBuf>,
-    credential: &Path,
-) -> Result<Vec<PathBuf>> {
-    Ok(deduplicate_resolved(private_candidates(
-        config_directory,
-        standard_config,
-        credential,
-    )?))
+    credential: Option<&Path>,
+) -> neha_space::config::PrivateRoots {
+    let mut roots = Vec::new();
+    let mut complete = true;
+    match config_directory {
+        Some(directory) => roots.push(directory),
+        None => complete = false,
+    }
+    match standard_config {
+        Some(directory) => roots.push(directory),
+        None => complete = false,
+    }
+    match credential.and_then(|credential| {
+        credential
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+    }) {
+        Some(parent) => roots.push(parent.to_path_buf()),
+        None => complete = false,
+    }
+    neha_space::config::PrivateRoots::resolved(deduplicate_resolved(roots), complete)
 }
 
 /// Returns the directories a Bot must not reach, resolved and de-duplicated.

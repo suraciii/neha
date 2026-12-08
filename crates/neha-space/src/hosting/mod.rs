@@ -270,7 +270,7 @@ pub struct Hosting {
     config: Config,
     /// Credential directories outside the deployment root that a `stdio`
     /// sandbox must deny, resolved by the caller that knows them.
-    private_roots: Vec<PathBuf>,
+    private_roots: crate::config::PrivateRoots,
     policy: DeploymentPolicy,
     storage: Storage,
     role: Role,
@@ -625,7 +625,7 @@ impl Hosting {
             policy,
             storage: config.storage.clone(),
             config,
-            private_roots: Vec::new(),
+            private_roots: crate::config::PrivateRoots::default(),
             role: Role::All,
             host_schema_version: store.schema_version(),
             store,
@@ -678,7 +678,13 @@ impl Hosting {
         listener: TcpListener,
         role: Role,
     ) -> Result<RunningHosting, HostingError> {
-        Self::start_with_role_and_private_roots(config, listener, role, Vec::new()).await
+        Self::start_with_role_and_private_roots(
+            config,
+            listener,
+            role,
+            crate::config::PrivateRoots::default(),
+        )
+        .await
     }
 
     /// Opens hosting state for one request plane and adds the credential
@@ -691,7 +697,7 @@ impl Hosting {
         config: Config,
         listener: TcpListener,
         role: Role,
-        private_roots: Vec<PathBuf>,
+        private_roots: crate::config::PrivateRoots,
     ) -> Result<RunningHosting, HostingError> {
         let deployment = crate::config::DeploymentMode::from_env()
             .map_err(|error| HostingError::Message(error.to_string()))?;
@@ -706,8 +712,14 @@ impl Hosting {
         listener: TcpListener,
         deployment: crate::config::DeploymentMode,
     ) -> Result<RunningHosting, HostingError> {
-        Self::start_with_role_for_deployment(config, listener, Role::All, deployment, Vec::new())
-            .await
+        Self::start_with_role_for_deployment(
+            config,
+            listener,
+            Role::All,
+            deployment,
+            crate::config::PrivateRoots::default(),
+        )
+        .await
     }
 
     async fn start_with_role_for_deployment(
@@ -715,7 +727,7 @@ impl Hosting {
         listener: TcpListener,
         role: Role,
         deployment: crate::config::DeploymentMode,
-        private_roots: Vec<PathBuf>,
+        private_roots: crate::config::PrivateRoots,
     ) -> Result<RunningHosting, HostingError> {
         let origin = reqwest::Url::parse(config.origin.trim_end_matches('/'))
             .map_err(|error| HostingError::Message(format!("the deployment origin: {error}")))?;
@@ -1128,7 +1140,7 @@ impl Hosting {
             policy,
             storage: config.storage.clone(),
             config,
-            private_roots: Vec::new(),
+            private_roots: crate::config::PrivateRoots::default(),
             role,
             host_schema_version: store.schema_version(),
             store,
@@ -1930,10 +1942,10 @@ impl Hosting {
     /// `<root>/host`. A `stdio` server that may run in a non-containerized
     /// Standalone Space is therefore fenced from the deployment root as well
     /// as from its own Space home.
-    fn stdio_private_roots(&self) -> Vec<PathBuf> {
+    fn stdio_private_roots(&self) -> crate::config::PrivateRoots {
         let mut roots = vec![self.config.root.clone()];
-        roots.extend(self.private_roots.iter().cloned());
-        roots
+        roots.extend(self.private_roots.roots().iter().cloned());
+        crate::config::PrivateRoots::resolved(roots, self.private_roots.is_complete())
     }
 
     /// Returns the root domain's router.

@@ -67,19 +67,10 @@ pub(super) async fn run(command: Serve) -> Result<()> {
     }
     // The local `stdio` sandbox must deny this machine's Computer credentials
     // even though they live outside the Space home. The Computer module owns
-    // the resolution, so `neha-space` never depends on `neha-app`.
-    let private_roots = match crate::computer::credential_private_roots() {
-        Ok(roots) => roots,
-        Err(error) => {
-            tracing::warn!(
-                target: "neha::space",
-                event = "space.start.private_roots",
-                error = %error,
-                "the Computer credential directories could not be resolved for the stdio fence"
-            );
-            Vec::new()
-        }
-    };
+    // the resolution, so `neha-space` never depends on `neha-app`; a partial
+    // resolution is carried through as incomplete, and a host-native stdio
+    // policy refuses to start rather than run with a narrower fence.
+    let private_roots = crate::computer::credential_private_roots();
     let ui = ui
         .or_else(|| std::env::var_os("NEHA_UI_DIR").map(std::path::PathBuf::from))
         .or_else(|| Some(std::path::PathBuf::from("ui/dist")).filter(|path| path.is_dir()));

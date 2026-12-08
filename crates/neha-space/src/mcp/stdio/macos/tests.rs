@@ -851,23 +851,34 @@ fn the_profile_denies_every_private_root_before_it_allows_the_data_directory() {
             "PLUGIN_ROOT"
         ]
     );
+    // Compare by parameter key, not by position: the profile's order is
+    // checked above, and a key-to-path mapping makes a mismatch name the exact
+    // root that is wrong.
+    let parameter = |key: &str| {
+        policy
+            .parameters
+            .iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, path)| path.as_path())
+            .unwrap_or_else(|| panic!("{key} is bound"))
+    };
     assert_eq!(
-        policy.parameters[1].1,
+        parameter("PRIVATE_1"),
         Path::new("/Users/alice/.config/neha"),
         "the configuration directory has its own deny rule"
     );
     assert_eq!(
-        policy.parameters[3].1,
+        parameter("PRIVATE_2"),
         Path::new("/Users/alice/Library/Application Support/Neha/computer"),
         "the Computer configuration directory has its own deny rule"
     );
     assert_eq!(
-        policy.parameters[4].1,
+        parameter("ANCESTOR_0"),
         Path::new("/deployment"),
         "the metadata rules start at the outermost private root"
     );
     assert_eq!(
-        policy.parameters[6].1,
+        parameter("ANCESTOR_2"),
         Path::new("/deployment/spaces/space-id"),
         "the Space home itself is traversable"
     );

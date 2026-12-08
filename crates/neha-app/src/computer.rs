@@ -43,7 +43,7 @@ use std::time::Duration;
 /// and Space tickets), and the directory `NEHA_CREDENTIAL` names. `neha serve`
 /// adds them to the Space's private roots so a local `stdio` MCP server cannot
 /// read them. Nothing is created.
-pub(crate) fn credential_private_roots() -> Result<Vec<PathBuf>> {
+pub(crate) fn credential_private_roots() -> neha_space::config::PrivateRoots {
     pairing::private_roots_without_creating()
 }
 

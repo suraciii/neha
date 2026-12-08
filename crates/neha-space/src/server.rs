@@ -282,7 +282,7 @@ pub struct Startup {
     worker_config: Option<crate::workers::WorkerConfig>,
     /// Credential directories outside the Space home that the `stdio`
     /// sandbox must deny, resolved by the caller that knows them.
-    private_roots: Vec<PathBuf>,
+    private_roots: crate::config::PrivateRoots,
 }
 
 impl Startup {
@@ -292,8 +292,8 @@ impl Startup {
     /// alone knows how to resolve, such as this machine's Computer
     /// configuration directory and CLI session credential.
     #[must_use]
-    pub fn with_private_roots(mut self, roots: impl IntoIterator<Item = PathBuf>) -> Self {
-        self.private_roots.extend(roots);
+    pub fn with_private_roots(mut self, private_roots: crate::config::PrivateRoots) -> Self {
+        self.private_roots = private_roots;
         self
     }
 
@@ -301,7 +301,7 @@ impl Startup {
     #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub fn private_roots_for_test(&self) -> &[PathBuf] {
-        &self.private_roots
+        self.private_roots.roots()
     }
 }
 

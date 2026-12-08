@@ -22,11 +22,20 @@ async fn empty_home_prints_setup_and_serves_the_default_space_after_one_step_boo
     std::fs::write(ui.join("index.html"), "<!doctype html><title>Neha</title>")
         .expect("the client entry point");
     std::fs::write(ui.join("assets/app.js"), "console.log('neha')").expect("a client asset");
+    // A real server has a per-user configuration directory; the `stdio`
+    // credential fence fails closed when the standard locations cannot be
+    // resolved, so name them inside the temporary home.
+    let user = directory.path().join("user");
+    std::fs::create_dir_all(&user).expect("the user configuration directory");
 
     let mut child = Command::new(BIN)
         .args(["serve", "--single-origin", "--port", "0"])
         .env_clear()
         .env("NEHA_HOME", directory.path())
+        .env("HOME", &user)
+        .env("XDG_CONFIG_HOME", &user)
+        .env("LOCALAPPDATA", &user)
+        .env("APPDATA", &user)
         .env("NEHA_UI_DIR", &ui)
         .env("NEHA_DEPLOYMENT_MODE", "local")
         .env("NEHA_BIND", "127.0.0.1")
