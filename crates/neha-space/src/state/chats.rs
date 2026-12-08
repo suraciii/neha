@@ -19,8 +19,9 @@ use neha::seq::Seq;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    ChatStatus, ChatView, CompactionView, FileView, MessageView, RunStatus, State, StateAccess,
-    ThreadReplyView, ThreadSummary, ThreadView, optional, required, speaks_to_the_model,
+    ChatStatus, ChatView, CompactionView, FileView, Lookup, MessageView, RunStatus, State,
+    StateAccess, ThreadReplyView, ThreadSummary, ThreadView, optional, present, required,
+    speaks_to_the_model,
 };
 
 /// The runs one Chat follows, for the state the projection shows.
@@ -117,18 +118,23 @@ where
     if state.chat(&data.chat).is_none() && state.group(&data.chat).is_none() {
         return Err("a File must belong to an existing Conversation".to_owned());
     }
-    state.push_file(FileView {
-        id: data.file,
-        chat: data.chat,
-        name: data.name,
-        media_type: data.media_type,
-        size: data.size,
-        sha256: data.sha256,
-        author: event.author,
-        acting: event.acting,
-        at: event.at,
-        seq: event.seq,
-    });
+    if present(state.file(&data.file))? {
+        return Err("a File is created once".to_owned());
+    }
+    state
+        .push_file(FileView {
+            id: data.file,
+            chat: data.chat,
+            name: data.name,
+            media_type: data.media_type,
+            size: data.size,
+            sha256: data.sha256,
+            author: event.author,
+            acting: event.acting,
+            at: event.at,
+            seq: event.seq,
+        })
+        .map_err(|error| error.to_string())?;
     Ok(())
 }
 
@@ -202,17 +208,13 @@ where
     }) {
         return Err("a Reply must name a Message in the same Conversation".to_owned());
     }
-    if data
-        .file
-        .is_some_and(|file| state.file_of(data.chat, file).is_none())
+    if let Some(file) = data.file
+        && optional(state.file_of(data.chat, file))?.is_none()
     {
         return Err("a Message's File must belong to its Chat".to_owned());
     }
-    if data
-        .card
-        .as_ref()
-        .and_then(|card| card.file)
-        .is_some_and(|file| state.file_of(data.chat, file).is_none())
+    if let Some(file) = data.card.as_ref().and_then(|card| card.file)
+        && optional(state.file_of(data.chat, file))?.is_none()
     {
         return Err("a Card's File must belong to its Message's Chat".to_owned());
     }
@@ -443,17 +445,19 @@ impl State {
     /// Returns a File in a Conversation the User can read.
     #[must_use]
     pub fn owned_file(&self, file: Id, owner: Id) -> Option<&FileView> {
-        self.files.iter().find(|view| {
-            view.id == file
-                && (self.owned_chat(view.chat, owner).is_some()
-                    || self.reads_group(view.chat, owner).is_some())
+        self.files.get(&file).filter(|view| {
+            self.owned_chat(view.chat, owner).is_some()
+                || self.reads_group(view.chat, owner).is_some()
         })
     }
 
     /// Returns a File of a Chat.
     #[must_use]
     pub fn file_of(&self, chat: Id, file: Id) -> Option<&FileView> {
-        StateAccess::file_of(self, chat, file)
+        match StateAccess::file_of(self, chat, file) {
+            Lookup::Loaded(view) => Some(view),
+            Lookup::Absent | Lookup::NotLoaded(_) => None,
+        }
     }
 
     /// Returns a Chat's Messages after a cursor.
@@ -581,8 +585,7 @@ impl State {
 
     /// Renders Message text and an optional File the way the Model reads it.
     pub(crate) fn message_text(&self, text: &str, file_id: Option<Id>) -> String {
-        let Some(file) = file_id.and_then(|file| self.files.iter().find(|view| view.id == file))
-        else {
+        let Some(file) = file_id.and_then(|file| self.files.get(&file)) else {
             return text.to_owned();
         };
         let line = format!(

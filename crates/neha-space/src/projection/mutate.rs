@@ -12,8 +12,8 @@ use thiserror::Error;
 
 use crate::entities::{AccessDto, ActionDto, ApprovalCardDto, StepDto};
 use crate::state::{
-    ActionView, ApprovalView, Change, CompactionView, FileView, GroupChange, MessageView,
-    PageVersionView, QuestionView, RunView, State, StateDelta, TaskView, ThreadView,
+    ActionView, ApprovalView, Change, CompactionView, FileView, GroupChange, HistoryChange,
+    MessageView, PageVersionView, QuestionView, RunView, State, StateDelta, TaskView, ThreadView,
 };
 
 use super::*;
@@ -332,14 +332,13 @@ fn collect_files(
     delta: &StateDelta,
     output: &mut MutationSet,
 ) -> Result<(), ProjectionMaterializeError> {
-    for change in &delta.files.base {
-        match &change.change {
-            Change::Upsert(touch) => output.upsert(&file_row(&touch.value)?, true)?,
-            Change::Delete { .. } => output.delete(ProjectionMutation::FileDelete(change.id)),
+    for (id, change) in &delta.files.changes {
+        match change {
+            HistoryChange::Upsert(file) | HistoryChange::Recreate(file) => {
+                output.upsert(&file_row(file)?, true)?;
+            }
+            HistoryChange::Delete => output.delete(ProjectionMutation::FileDelete(*id)),
         }
-    }
-    for append in &delta.files.appended {
-        output.upsert(&file_row(&append.touch.value)?, true)?;
     }
     Ok(())
 }

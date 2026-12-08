@@ -207,7 +207,7 @@ impl HistorySnapshot {
         let files = messages
             .iter()
             .filter_map(|message| message.file)
-            .filter_map(|file| state.files.iter().find(|view| view.id == file))
+            .filter_map(|file| state.files.get(&file))
             .map(|file| (file.id, file.clone()))
             .collect();
         let compactions = state

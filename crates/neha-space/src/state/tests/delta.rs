@@ -4,15 +4,37 @@ use std::collections::{HashMap, HashSet};
 
 use neha::record::{Author, EventKind, RunStatus};
 use neha::seq::Seq;
+use sha2::{Digest, Sha256};
 
 use super::overlay::apply_both_ok;
 use super::*;
 use crate::commit::CommitPlan;
-use crate::state::overlay::{Change, GroupChange};
-use crate::state::{StateAccess, StateCollections, WakeupState};
+use crate::state::history::{HistoryCollection, HistoryError};
+use crate::state::overlay::{Change, GroupChange, probes};
+use crate::state::{FileView, StateAccess, StateCollections, WakeupState};
 
 fn seq(value: i64) -> Seq {
     Seq::from_i64(value).unwrap()
+}
+
+fn history_file(id: Id, chat: Id, value: i64) -> FileView {
+    FileView {
+        id,
+        chat,
+        name: format!("file-{value}.csv"),
+        media_type: "text/csv".to_owned(),
+        size: value as u64,
+        sha256: "a".repeat(64),
+        author: Author::User(Id::new()),
+        acting: None,
+        at: Timestamp::UNIX_EPOCH,
+        seq: seq(value),
+    }
+}
+
+fn canonical_checksum(state: &State) -> [u8; 32] {
+    let value = serde_json::to_value(state).unwrap();
+    Sha256::digest(serde_json::to_vec(&value).unwrap()).into()
 }
 
 fn mcp_added(server: Id, name: &str, seq: i64) -> Event {
@@ -1220,7 +1242,7 @@ fn state_delta_covers_every_non_ephemeral_state_field() {
         .filter_map(|line| {
             let line = line.trim();
             for prefix in [
-                "map ", "hmap ", "btree ", "vec ", "hvec ", "set ", "order ", "scalar ",
+                "map ", "hmap ", "btree ", "vec ", "hvec ", "history ", "set ", "order ", "scalar ",
             ] {
                 if let Some(rest) = line.strip_prefix(prefix) {
                     return rest.split_whitespace().next();
@@ -1258,4 +1280,217 @@ fn state_delta_covers_every_non_ephemeral_state_field() {
             "StateDelta contains ephemeral field {field}"
         );
     }
+}
+
+#[test]
+fn file_added_delta_skips_untouched_messages_orders_and_history_iteration() {
+    let owner = Id::new();
+    let chat = Id::new();
+    let mut base = State::default();
+    bot_chat(&mut base, owner, Id::new(), chat, Id::new());
+    base.apply(&event(
+        EventKind::MessageAdded,
+        Author::User(owner),
+        serde_json::json!({"message": Id::new(), "chat": chat, "text": "hello"}),
+        4,
+    ))
+    .unwrap();
+    base.apply(&event(
+        EventKind::FileAdded,
+        Author::User(owner),
+        file_added(Id::new(), chat),
+        5,
+    ))
+    .unwrap();
+    let message = base.messages[0].clone();
+    let file = base.files.iter().next().unwrap().clone();
+    base.messages = (0..100_000_i64)
+        .map(|index| {
+            let mut view = message.clone();
+            view.id = Id::from_deterministic(10, &[&(index as u64).to_be_bytes()]);
+            view.seq = seq(4 + index);
+            view
+        })
+        .collect();
+    base.files = HistoryCollection::from_complete((0..100_000_i64).map(|index| {
+        let mut view = file.clone();
+        view.id = Id::from_deterministic(20, &[&(index as u64).to_be_bytes()]);
+        view.seq = seq(5 + index);
+        view
+    }))
+    .unwrap();
+
+    let added = Id::new();
+    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    probes::reset();
+    apply_event(
+        &mut overlay,
+        &event(
+            EventKind::FileAdded,
+            Author::User(owner),
+            file_added(added, chat),
+            200_004,
+        ),
+    )
+    .unwrap();
+    assert_eq!(probes::history_base_iterations(), 0);
+    let delta = overlay.into_delta();
+    assert_eq!(delta.files.changes.len(), 1);
+    assert!(delta.messages.is_empty());
+    assert!(delta.user_order.is_empty());
+    assert!(delta.computer_order.is_empty());
+    assert!(delta.group_order.is_empty());
+
+    let mut patched = base.clone();
+    probes::reset();
+    delta.apply_to(&mut patched);
+    assert_eq!(probes::vec_apply_calls(), 0);
+    assert_eq!(probes::order_apply_calls(), 0);
+    assert_eq!(probes::history_base_iterations(), 0);
+    assert_eq!(patched.messages.len(), 100_000);
+    assert_eq!(patched.files.len(), 100_001);
+    assert_eq!(patched.files.get(&added).unwrap().seq, seq(200_004));
+}
+
+#[test]
+fn file_scope_cascade_visits_only_the_removed_conversations_ids() {
+    let scopes = (0..1_000).map(|_| Id::new()).collect::<Vec<_>>();
+    let target = scopes[0];
+    let base = State {
+        files: HistoryCollection::from_complete((0..100_000_i64).map(|index| {
+            let scope = if index < 3 {
+                target
+            } else {
+                scopes[1 + index as usize % (scopes.len() - 1)]
+            };
+            history_file(
+                Id::from_deterministic(30, &[&(index as u64).to_be_bytes()]),
+                scope,
+                index + 1,
+            )
+        }))
+        .unwrap(),
+        ..State::default()
+    };
+
+    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    probes::reset();
+    overlay
+        .remove_files_in_chats(&HashSet::from([target]))
+        .unwrap();
+    assert_eq!(probes::history_scope_ids(), 3);
+    let delta = overlay.into_delta();
+    assert_eq!(delta.files.changes.len(), 3);
+    assert!(
+        delta
+            .files
+            .changes
+            .values()
+            .all(|change| matches!(change, crate::state::HistoryChange::Delete))
+    );
+
+    let complete = Id::new();
+    let incomplete = Id::new();
+    let partial = State {
+        files: HistoryCollection::preloaded(
+            [
+                history_file(Id::new(), complete, 1),
+                history_file(Id::new(), incomplete, 2),
+            ],
+            [complete],
+        )
+        .unwrap(),
+        ..State::default()
+    };
+    let mut overlay = OverlayState::new(&partial, ReadSet::all());
+    assert_eq!(
+        overlay.remove_files_in_chats(&HashSet::from([complete, incomplete])),
+        Err(HistoryError::IncompleteScope(incomplete))
+    );
+    assert!(overlay.clone().into_delta().files.is_empty());
+}
+
+#[test]
+fn full_file_replay_and_patch_have_the_same_canonical_checksum() {
+    let owner = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let computer = Id::new();
+    let user = Author::User(owner);
+    let prefix = vec![
+        event(
+            EventKind::UserJoined,
+            user,
+            serde_json::json!({"display_name": "Owner", "is_admin": true}),
+            1,
+        ),
+        event(
+            EventKind::ComputerCreated,
+            user,
+            serde_json::json!({
+                "computer": computer,
+                "owner": owner,
+                "kind": "managed",
+                "workspace": "/tmp/workspace",
+            }),
+            2,
+        ),
+        event(
+            EventKind::BotCreated,
+            user,
+            serde_json::json!({
+                "bot": bot,
+                "owner": owner,
+                "name": "Scout",
+                "computer": computer,
+                "chat": chat,
+            }),
+            3,
+        ),
+        event(
+            EventKind::ChatCreated,
+            user,
+            chat_created(chat, owner, bot),
+            4,
+        ),
+    ];
+    let mut base = State::default();
+    for event in &prefix {
+        base.apply(event).unwrap();
+    }
+    let file = Id::new();
+    let patch = vec![
+        event(EventKind::FileAdded, user, file_added(file, chat), 5),
+        event(
+            EventKind::MessageAdded,
+            user,
+            serde_json::json!({
+                "message": Id::new(),
+                "chat": chat,
+                "text": "attached",
+                "file": file,
+            }),
+            6,
+        ),
+        event(
+            EventKind::BotDeleted,
+            user,
+            serde_json::json!({"bot": bot, "deleted_by": owner, "groups": []}),
+            7,
+        ),
+    ];
+    let wakeup = WakeupState::from_state(&base).unwrap();
+    let plan =
+        CommitPlan::build(&base, seq(4), patch.clone(), &wakeup, Timestamp::UNIX_EPOCH).unwrap();
+    let mut patched = base.clone();
+    let mut patched_wakeup = wakeup;
+    plan.apply(seq(4), &mut patched, &mut patched_wakeup)
+        .unwrap();
+
+    let mut replayed = State::default();
+    for event in prefix.into_iter().chain(patch) {
+        replayed.apply(&event).unwrap();
+    }
+    assert!(patched.files.is_empty());
+    assert_eq!(canonical_checksum(&replayed), canonical_checksum(&patched));
 }

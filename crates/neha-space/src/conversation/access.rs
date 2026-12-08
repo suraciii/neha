@@ -47,8 +47,8 @@ pub(crate) fn require_readable_conversation(
 pub(crate) fn require_group_file(state: &State, group: Id, file: Id) -> Result<(), Error> {
     if state
         .files
-        .iter()
-        .any(|view| view.id == file && view.chat == group)
+        .get(&file)
+        .is_some_and(|view| view.chat == group)
     {
         return Ok(());
     }

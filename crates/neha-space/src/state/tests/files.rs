@@ -1,6 +1,7 @@
 //! File and message attachment tests.
 
 use super::*;
+use crate::state::StateAccess;
 
 #[test]
 fn a_file_belongs_to_an_existing_chat() {
@@ -249,4 +250,64 @@ fn a_card_only_message_is_no_model_turn() {
         Vec::new(),
         "a resumed run's history leaves the Card-only Message out too"
     );
+}
+
+#[test]
+fn a_file_id_is_unique_in_direct_and_overlay_state() {
+    let owner = Id::new();
+    let user = Author::User(owner);
+    let (chat, file) = (Id::new(), Id::new());
+    let mut state = State::default();
+    bot_chat(&mut state, owner, Id::new(), chat, Id::new());
+    state
+        .apply(&event(
+            EventKind::FileAdded,
+            user,
+            file_added(file, chat),
+            4,
+        ))
+        .unwrap();
+
+    let duplicate = event(EventKind::FileAdded, user, file_added(file, chat), 5);
+    assert!(state.apply(&duplicate).is_err());
+    assert_eq!(state.files.len(), 1);
+
+    let mut overlay = OverlayState::new(&state, ReadSet::all());
+    assert!(apply_event(&mut overlay, &duplicate).is_err());
+    assert!(overlay.clone().into_delta().files.is_empty());
+
+    let mut empty = State::default();
+    bot_chat(&mut empty, owner, Id::new(), chat, Id::new());
+    let mut overlay = OverlayState::new(&empty, ReadSet::all());
+    apply_event(
+        &mut overlay,
+        &event(EventKind::FileAdded, user, file_added(file, chat), 4),
+    )
+    .unwrap();
+    assert!(apply_event(&mut overlay, &duplicate).is_err());
+    assert_eq!(overlay.clone().into_delta().files.changes.len(), 1);
+    assert_eq!(overlay.materialize().files.len(), 1);
+}
+
+#[test]
+fn file_point_lookup_preserves_not_loaded() {
+    let owner = Id::new();
+    let (chat, file) = (Id::new(), Id::new());
+    let mut state = State::default();
+    bot_chat(&mut state, owner, Id::new(), chat, Id::new());
+    state
+        .apply(&event(
+            EventKind::FileAdded,
+            Author::User(owner),
+            file_added(file, chat),
+            4,
+        ))
+        .unwrap();
+
+    let unloaded = OverlayState::new(&state, ReadSet::default());
+    assert!(matches!(unloaded.file_of(chat, file), Lookup::NotLoaded(_)));
+
+    let loaded = OverlayState::new(&state, ReadSet::default().with_file(file));
+    assert!(matches!(loaded.file_of(chat, file), Lookup::Loaded(_)));
+    assert!(matches!(loaded.file_of(Id::new(), file), Lookup::Absent));
 }
