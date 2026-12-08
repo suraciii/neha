@@ -576,18 +576,21 @@ test("an explicit no-update result never downloads", async (t) => {
 });
 
 test("reads one desktop channel variable and refuses unknown channels", async (t) => {
-  for (const env of [
-    { UPDATE_CHANNEL: "nightly" },
-    { NEHA_DESKTOP_UPDATE_CHANNEL: "nightly" },
-    { NEHA_DESKTOP_UPDATE_CHANNEL: "beta" },
-    { NEHA_DESKTOP_UPDATE_CHANNEL: "nightly", GITHUB_RUN_NUMBER: "4" },
+  for (const [env, reason] of [
+    [{ UPDATE_CHANNEL: "nightly" }, "nightly"],
+    [{ NEHA_DESKTOP_UPDATE_CHANNEL: "nightly" }, "nightly"],
+    [{ NEHA_DESKTOP_UPDATE_CHANNEL: "beta" }, "unsupported"],
+    [{ NEHA_DESKTOP_UPDATE_CHANNEL: "nightly", GITHUB_RUN_NUMBER: "4" }, "nightly"],
   ]) {
     const h = harness(t, { env });
     const { updater } = h.make();
     updater.start();
     assert.deepEqual(h.clock.pending(), [], JSON.stringify(env));
     assert.equal(updater.getState().supported, false, JSON.stringify(env));
-    assert.equal(updater.getState().reason, "nightly", JSON.stringify(env));
+    assert.equal(updater.getState().reason, reason, JSON.stringify(env));
+    if (reason === "unsupported") {
+      assert.match(h.logs.join("\n"), /beta/, "the refused channel is recorded");
+    }
   }
 
   // The old NEHA_ prefix is no longer a channel switch.
@@ -688,6 +691,156 @@ test("wires the injected logger into the production updater", () => {
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }
+});
+
+test("a background check never replaces a newer staged update", async (t) => {
+  const h = harness(t, { currentVersion: "2026.12.1" });
+  const { updater, fake } = h.make("2026.12.3");
+  await updater.check({ manual: true });
+  assert.equal(updater.getState().status, STATUS.READY);
+  assert.equal(updater.getState().availableVersion, "2026.12.3");
+  const downloads = () => fake.calls.filter((call) => call === "download").length;
+  const stagedDownloads = downloads();
+  const statuses = [];
+  const stop = updater.subscribe((state) => statuses.push(state.status));
+
+  for (const remote of ["2026.12.3", "2026.12.2"]) {
+    fake.api.checkForUpdates = async () => {
+      fake.calls.push("check");
+      return { updateInfo: { version: remote } };
+    };
+    const answer = await updater.check({ manual: false });
+    assert.equal(answer.ok, true);
+    assert.equal(downloads(), stagedDownloads, `remote ${remote} must not download`);
+    assert.equal(updater.getState().status, STATUS.READY, remote);
+    assert.equal(updater.getState().availableVersion, "2026.12.3", remote);
+  }
+
+  fake.api.checkForUpdates = async () => {
+    fake.calls.push("check");
+    return { updateInfo: { version: "2026.12.4" } };
+  };
+  fake.api.downloadUpdate = async () => {
+    fake.calls.push("download");
+    fake.api.emit("update-downloaded", { version: "2026.12.4" });
+  };
+  await updater.check({ manual: false });
+  stop();
+  assert.equal(downloads(), stagedDownloads + 1, "a newer staged version downloads");
+  assert.equal(updater.getState().status, STATUS.READY);
+  assert.equal(updater.getState().availableVersion, "2026.12.4");
+  assert.equal(statuses.includes(STATUS.CHECKING), false);
+});
+
+test("an install that starts during a check owns the state", async (t) => {
+  const h = harness(t);
+  const { updater, fake } = h.make("2026.12.2");
+  await updater.check({ manual: true });
+  assert.equal(updater.getState().status, STATUS.READY);
+  const downloads = () => fake.calls.filter((call) => call === "download").length;
+  const stagedDownloads = downloads();
+
+  let releaseCheck;
+  const gate = new Promise((resolve) => { releaseCheck = resolve; });
+  fake.api.checkForUpdates = async () => {
+    fake.calls.push("check");
+    await gate;
+    return { updateInfo: { version: "2026.12.3" } };
+  };
+  const background = updater.check({ manual: false });
+  await flush();
+  assert.equal(updater.getState().status, STATUS.READY);
+
+  const installing = updater.install({ confirmed: true });
+  await flush();
+  assert.equal(updater.getState().status, STATUS.INSTALLING);
+  releaseCheck();
+  const answer = await background;
+  assert.equal(answer.ok, false);
+  assert.match(answer.message, /already being installed/i);
+  assert.equal(updater.getState().status, STATUS.INSTALLING, "the check does not overwrite the install");
+  assert.equal(downloads(), stagedDownloads, "the abandoned check does not download");
+  await installing;
+  assert.equal(updater.getState().status, STATUS.INSTALLING);
+});
+
+test("restores the previous backup with the rename retry policy", async (t) => {
+  const h = harness(t);
+  const db = path.join(h.spaceHome, "db");
+  fs.mkdirSync(db, { recursive: true });
+  fs.writeFileSync(path.join(db, "neha.sqlite3"), "database");
+  const backup = path.join(h.userData, "space-db-backup");
+  fs.mkdirSync(backup, { recursive: true });
+  fs.writeFileSync(path.join(backup, "old.sqlite3"), "old database");
+
+  let renames = 0;
+  const flakyFs = {
+    ...fs,
+    renameSync(from, to) {
+      renames += 1;
+      // The first publish moves the old backup aside; the next five publish
+      // attempts stay locked; the rollback then succeeds on its third attempt.
+      if (renames >= 2 && renames <= 8) {
+        const error = new Error("resource busy");
+        error.code = "EBUSY";
+        throw error;
+      }
+      return fs.renameSync(from, to);
+    },
+  };
+  const sleeps = [];
+  const { updater, fake } = h.make("2026.12.2", {
+    deps: { fs: flakyFs, sleep: async (milliseconds) => sleeps.push(milliseconds) },
+  });
+  await updater.check({ manual: true });
+  const answer = await updater.install({ confirmed: true });
+  assert.equal(answer.ok, false);
+  assert.equal(answer.reason, "backup-failed");
+  assert.deepEqual(sleeps, [40, 80, 160, 320, 40, 80]);
+  assert.equal(fs.existsSync(path.join(h.userData, "space-db-backup.tmp")), false);
+  assert.equal(fs.existsSync(path.join(h.userData, "space-db-backup.old")), false);
+  assert.deepEqual(fs.readdirSync(backup), ["old.sqlite3"]);
+  assert.equal(fake.calls.some((call) => Array.isArray(call) && call[0] === "quitAndInstall"), false);
+});
+
+test("keeps the last recoverable backup when the rollback also stays locked", async (t) => {
+  const h = harness(t);
+  const db = path.join(h.spaceHome, "db");
+  fs.mkdirSync(db, { recursive: true });
+  fs.writeFileSync(path.join(db, "neha.sqlite3"), "database");
+  const backup = path.join(h.userData, "space-db-backup");
+  fs.mkdirSync(backup, { recursive: true });
+  fs.writeFileSync(path.join(backup, "old.sqlite3"), "old database");
+
+  let renames = 0;
+  const lockedFs = {
+    ...fs,
+    renameSync(from, to) {
+      renames += 1;
+      if (renames > 1) {
+        const error = new Error("resource busy");
+        error.code = "EPERM";
+        throw error;
+      }
+      return fs.renameSync(from, to);
+    },
+  };
+  const sleeps = [];
+  const { updater } = h.make("2026.12.2", {
+    deps: { fs: lockedFs, sleep: async (milliseconds) => sleeps.push(milliseconds) },
+  });
+  await updater.check({ manual: true });
+  const answer = await updater.install({ confirmed: true });
+  assert.equal(answer.ok, false);
+  assert.equal(answer.reason, "backup-failed");
+  assert.equal(sleeps.length, 8);
+  assert.equal(fs.existsSync(path.join(h.userData, "space-db-backup.tmp")), false);
+  assert.equal(fs.existsSync(backup), false);
+  assert.deepEqual(
+    fs.readdirSync(path.join(h.userData, "space-db-backup.old")),
+    ["old.sqlite3"],
+  );
+  assert.match(h.logs.join("\n"), /could not restore the previous Space database backup/);
 });
 
 test("a cleanup exception and a backup failure both leave the app quit-safe", async (t) => {

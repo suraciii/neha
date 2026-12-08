@@ -342,6 +342,19 @@ describe("DesktopUpdateFooter", () => {
     expect(view.container.textContent).toContain("Neha v2026.12.1 is ready");
   });
 
+  it("names an unsupported channel build without calling it nightly", async () => {
+    const shell = bridge({ ...idle, supported: false, reason: "unsupported" });
+    shell.api.check.mockResolvedValue({ ok: false, supported: false, reason: "unsupported" });
+    const view = render(() => <DesktopUpdateFooter />);
+    await waitFor(() => expect(view.container.textContent).toContain("Neha v0.2.0"));
+
+    fireEvent.click(button(view, "Check for updates"));
+    await waitFor(() =>
+      expect(view.container.textContent).toContain("This build does not support automatic updates"),
+    );
+    expect(view.container.textContent).not.toContain("Test builds");
+  });
+
   it("names a nightly build as a test build", async () => {
     const shell = bridge({ ...idle, supported: false, reason: "nightly" });
     shell.api.check.mockResolvedValue({ ok: false, supported: false, reason: "nightly" });

@@ -12,6 +12,7 @@ export type DesktopUpdateStatus =
 export type DesktopUpdateReason =
   | "development"
   | "nightly"
+  | "unsupported"
   | "cleanup-timeout"
   | "backup-failed"
   | "install-failed"

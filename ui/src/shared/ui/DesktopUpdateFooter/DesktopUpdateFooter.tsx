@@ -49,9 +49,14 @@ export default function DesktopUpdateFooter() {
 
   function statusText(current: DesktopUpdateState): string | null {
     if (!current.supported && current.manual) {
-      return current.reason === "nightly"
-        ? t("desktop.update.unsupportedTest")
-        : t("desktop.update.unsupported");
+      switch (current.reason) {
+        case "nightly":
+          return t("desktop.update.unsupportedTest");
+        case "development":
+          return t("desktop.update.unsupported");
+        default:
+          return t("desktop.update.unsupportedBuild");
+      }
     }
     switch (current.status) {
       case "checking":

@@ -2192,9 +2192,21 @@ if (!app.requestSingleInstanceLock()) {
     void (async () => {
       try {
         await quiesce();
-      } finally {
-        app.quit();
+      } catch (error) {
+        // Never quit over a service that is still running, and never leave the
+        // refusal as an unhandled rejection. Keep the app usable for a retry.
+        log("Neha could not stop its local services:", error?.message || String(error));
+        quitting = false;
+        userQuitting = false;
+        installMenu();
+        desktopUpdater?.start();
+        dialog.showErrorBox(
+          "Neha did not quit",
+          "Neha could not stop the Local Space or Local Computer. Quit again to retry, or stop them from the menu.",
+        );
+        return;
       }
+      app.quit();
     })();
   });
   app.on("will-quit", () => {

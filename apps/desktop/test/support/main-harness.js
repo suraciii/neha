@@ -1,0 +1,125 @@
+// Loads the desktop main process into a vm context for lifecycle tests.
+//
+// Kept outside the *.test.js files so a subprocess probe can reuse the same
+// harness: a regression that spins the event loop must fail a bounded parent
+// test instead of hanging the in-process test runner.
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { EventEmitter } = require("node:events");
+const { PassThrough } = require("node:stream");
+const vm = require("node:vm");
+
+const source = path.resolve(__dirname, "../../src");
+
+function flush() {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
+function loadMain(t, options = {}) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "neha-main-lifecycle-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const handlers = new Map();
+  const dialogs = [];
+  const errors = [];
+  let quitCalls = 0;
+  const electron = {
+    app: {
+      isPackaged: false,
+      getVersion: () => "0.0.0",
+      requestSingleInstanceLock: () => true,
+      on: (name, handler) => handlers.set(name, handler),
+      once: () => {},
+      removeListener: () => {},
+      whenReady: () => ({ then: () => ({ catch: () => {} }) }),
+      getPath: () => home,
+      setPath: () => {},
+      quit: () => {
+        let prevented = false;
+        handlers.get("before-quit")?.({ preventDefault: () => { prevented = true; } });
+        if (!prevented) quitCalls += 1;
+      },
+      exit: () => {},
+    },
+    BrowserWindow: class {},
+    WebContentsView: class {},
+    dialog: {
+      showErrorBox: (title, message) => errors.push({ title, message }),
+      showMessageBox: async (windowOrOptions, maybeOptions) => {
+        dialogs.push(maybeOptions ?? windowOrOptions);
+        return { response: 0 };
+      },
+    },
+    ipcMain: { handle: () => {} },
+    Menu: { buildFromTemplate: (value) => value, setApplicationMenu: () => {} },
+    net: { fetch: async () => new Response("Not found", { status: 404 }) },
+    protocol: { registerSchemesAsPrivileged: () => {}, handle: () => {} },
+    session: { defaultSession: {} },
+    shell: { openExternal: async () => {}, openPath: async () => {} },
+  };
+  const logs = {
+    configure: () => ({ info() {}, scope: () => ({ error() {} }) }),
+    redactText: String,
+    redactUrl: String,
+    logFile: () => path.join(home, "neha-desktop.log"),
+    tail: () => "",
+  };
+  const childProcess = options.childProcess ?? require("node:child_process");
+  const context = vm.createContext({
+    require(name) {
+      if (name === "electron") return electron;
+      if (name === "./logs") return logs;
+      if (name === "node:child_process") return childProcess;
+      if (name.startsWith("./")) return require(path.join(source, name.slice(2)));
+      return require(name);
+    },
+    __dirname: source,
+    process: {
+      env: { NEHA_DESKTOP_HOME: home },
+      platform: process.platform,
+      stdout: { write() {} },
+      stderr: { write() {} },
+    },
+    console: { error() {} },
+    URL,
+    Response,
+    AbortController,
+    AbortSignal,
+    TextDecoder,
+    Date,
+    setTimeout: options.timers?.setTimeout ?? setTimeout,
+    clearTimeout: options.timers?.clearTimeout ?? clearTimeout,
+    setInterval: options.timers?.setInterval ?? setInterval,
+    clearInterval: options.timers?.clearInterval ?? clearInterval,
+    setImmediate,
+  });
+  vm.runInContext(fs.readFileSync(path.join(source, "main.js"), "utf8"), context);
+  return {
+    context,
+    handlers,
+    dialogs,
+    errors,
+    home,
+    electron,
+    quitCalls: () => quitCalls,
+    cleanup() {
+      fs.rmSync(home, { recursive: true, force: true });
+    },
+  };
+}
+
+/** A spawned Local Computer with streams but no real process behind it. */
+function fakeComputerChild({ pid, exitCode = null } = {}) {
+  const child = new EventEmitter();
+  child.pid = pid;
+  child.exitCode = exitCode;
+  child.signalCode = null;
+  child.killed = false;
+  child.stdin = new PassThrough();
+  child.stdout = new PassThrough();
+  child.stderr = new PassThrough();
+  child.kill = () => { child.killed = true; };
+  return child;
+}
+
+module.exports = { fakeComputerChild, flush, loadMain };
