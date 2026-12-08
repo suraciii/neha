@@ -536,7 +536,7 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
                         </td>
                         <td data-label={t("host.admin.credits.col.status")}>
                           <div class="host__billing-badges">
-                            <span class="host__badge">
+                            <span class="host__badge badge">
                               {t(
                                 model.published
                                   ? "host.admin.models.published"
@@ -544,7 +544,9 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
                               )}
                             </span>
                             <Show when={model.is_default}>
-                              <span class="host__badge">{t("host.admin.models.default")}</span>
+                              <span class="host__badge badge">
+                                {t("host.admin.models.default")}
+                              </span>
                             </Show>
                           </div>
                         </td>

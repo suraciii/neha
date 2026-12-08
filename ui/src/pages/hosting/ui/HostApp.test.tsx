@@ -3092,6 +3092,9 @@ describe("HostApp administration", () => {
         false,
       ),
     );
+    expect(
+      rowByText(view.container, "GPT-4o mini").querySelector(".host__badge.badge"),
+    ).toBeTruthy();
 
     // Global emergency pause requires inline confirmation.
     flush(() =>
@@ -3152,6 +3155,8 @@ describe("HostApp administration", () => {
     );
     await waitFor(() => expect(view.container.textContent).toContain("Enterprise starter credit"));
     expect(view.container.textContent).toContain("+$100.00");
+    const ledgerBadge = view.container.querySelector(".host__ledger-item .host__badge.badge");
+    expect(ledgerBadge?.textContent?.trim()).toBe("Grant");
   });
 });
 

@@ -18,6 +18,19 @@ interface AdminCreditsTabProps {
   domain: string | undefined;
 }
 
+function creditGrantKindLabel(kind: string): string {
+  switch (kind) {
+    case "grant":
+      return t("host.admin.credits.grant");
+    case "revoke":
+      return t("host.admin.credits.revoke");
+    case "initial":
+      return t("host.admin.credits.kind.initial");
+    default:
+      return kind;
+  }
+}
+
 export default function AdminCreditsTab(props: AdminCreditsTabProps) {
   const [initialInput, setInitialInput] = createSignal("");
   const [initialError, setInitialError] = createSignal<string | null>(null);
@@ -324,7 +337,9 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
                                                   <span class="mono">
                                                     {formatSignedMicroUsd(grant.amount_micro_usd)}
                                                   </span>
-                                                  <span class="host__badge">{grant.kind}</span>
+                                                  <span class="host__badge badge">
+                                                    {creditGrantKindLabel(grant.kind)}
+                                                  </span>
                                                   <span class="host__muted">
                                                     {grant.note ?? "—"}
                                                   </span>

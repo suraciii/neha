@@ -2323,15 +2323,5 @@
 
   .chat__quota-dismiss {
     flex: none;
-    min-height: 28px;
-    padding: 0 var(--sp-2);
-    border-radius: var(--r-sm);
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-  }
-
-  .chat__quota-dismiss:hover {
-    background: var(--ink-hover-soft);
-    color: var(--ink);
   }
 }
