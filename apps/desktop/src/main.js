@@ -2086,6 +2086,17 @@ async function beginLocalComputerPairing(controller, origin, request) {
     cancelled: false,
     abort: new AbortController(),
   };
+  // Cleanup waits for this promise, so it must exist before the first request:
+  // a Stop during the initial POST would otherwise look like a stuck service.
+  let settled = false;
+  session.done = new Promise((resolve) => {
+    session.settle = () => {
+      if (settled) return;
+      settled = true;
+      pairingSessions.delete(session);
+      resolve();
+    };
+  });
   controller.connect = session;
   pairingSessions.add(session);
   installDriver(controller);
@@ -2098,9 +2109,10 @@ async function beginLocalComputerPairing(controller, origin, request) {
       token: session.token,
       pollSecret: session.pollSecret,
       fetchImpl: fetch,
+      signal: session.abort.signal,
     });
   } catch (error) {
-    pairingSessions.delete(session);
+    session.settle();
     if (controller.connect === session) controller.connect = undefined;
     controller.phase = "offline";
     installMenu();
@@ -2109,7 +2121,7 @@ async function beginLocalComputerPairing(controller, origin, request) {
   if (!sessionIsLive(session)) {
     session.cancelled = true;
     session.abort.abort();
-    pairingSessions.delete(session);
+    session.settle();
     if (controller.connect === session) controller.connect = undefined;
     controller.phase = "offline";
     installMenu();
@@ -2119,11 +2131,11 @@ async function beginLocalComputerPairing(controller, origin, request) {
   session.expiresIn = started.expiresIn;
   session.interval = started.interval;
   session.expiresAt = Date.now() + started.expiresIn * 1000;
-  session.done = waitForLocalComputerApproval(session).finally(() => {
-    pairingSessions.delete(session);
+  void waitForLocalComputerApproval(session).catch(() => {}).finally(() => {
     if (controller.connect === session) controller.connect = undefined;
     if (controller.phase === "pairing") controller.phase = "offline";
     installMenu();
+    session.settle();
   });
   // The approval is a background fact of the shell, not the answer to the IPC
   // call: the page needs the code at once to send its `computer_add`.

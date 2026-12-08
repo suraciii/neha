@@ -447,13 +447,15 @@ function pairingUrl(spaceUrl, suffix = "") {
  * approves. The request carries no session: a Hosted Space pairs a machine by
  * code, not by a credential the shell happens to hold.
  */
-async function startRemotePairing(spaceUrl, { machine, workspace, token, pollSecret, fetchImpl = fetch }) {
+async function startRemotePairing(spaceUrl, { machine, workspace, token, pollSecret, fetchImpl = fetch, signal }) {
   const started = await fetchImpl(pairingUrl(spaceUrl), {
     method: "POST",
     headers: { accept: "application/json", "content-type": "application/json" },
     body: JSON.stringify({ machine, workspace, token, poll_secret: pollSecret }),
     redirect: "error",
-    signal: AbortSignal.timeout(30_000),
+    // A Stop aborts the request at once; the transaction still settles, so a
+    // quit never has to wait for the Space's first answer.
+    signal: signal ?? AbortSignal.timeout(30_000),
   });
   const body = await pairingResponse(started, spaceUrl);
   if (!pairingDevice(body?.device)) {

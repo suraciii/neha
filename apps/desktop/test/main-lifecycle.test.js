@@ -560,6 +560,52 @@ test("quiesce waits for a stopped pairing write before reporting done", async (t
   assert.equal(vm.runInContext("cleanupDone", main.context), true);
 });
 
+test("quiesce aborts a pairing that is still on its first request", { timeout: 10000 }, async (t) => {
+  const main = loadMain(t, {
+    fetch: (url, options) =>
+      new Promise((resolve, reject) => {
+        options?.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+      }),
+  });
+  vm.runInContext("installDriver = () => {}", main.context);
+  main.context.__origin = "https://a.example.com";
+  main.context.__entry = {
+    key: main.context.__origin,
+    view: { webContents: { isDestroyed: () => true } },
+    waiting: 0,
+    lastUsed: 0,
+    url: `${main.context.__origin}/`,
+    origin: main.context.__origin,
+    online: true,
+  };
+  vm.runInContext(
+    "spaces.set(__entry.key, __entry); model = selection.withRemote(model, __entry.url);",
+    main.context,
+  );
+  const started = vm.runInContext(
+    `(() => {
+      const controller = computerController("https://a.example.com");
+      const origin = "https://a.example.com";
+      const request = { key: origin, controller, origin,
+        generation: controller.generation, cancelled: false };
+      controller.pairingRequest = request;
+      return beginLocalComputerPairing(controller, origin, request);
+    })()`,
+    main.context,
+  ).catch(() => null);
+  // Let the session register and issue its POST.
+  for (let attempt = 0; attempt < 5; attempt += 1) await flush();
+  assert.equal(vm.runInContext("pairingSessions.size", main.context), 1);
+  assert.ok(vm.runInContext("hasLocalServices()", main.context), "the POST counts as a service");
+
+  // Before this change the session had no `done` yet, so cleanup counted a
+  // service it could not wait for and quiesce gave up with an error.
+  await vm.runInContext("quiesce()", main.context);
+  await started;
+  assert.equal(vm.runInContext("pairingSessions.size", main.context), 0);
+  assert.equal(vm.runInContext("cleanupDone", main.context), true);
+});
+
 test("a Local Computer spawn error clears its handle so quiesce converges", { timeout: 10000 }, () => {
   assertQuiesceProbe("spawn-error");
 });
