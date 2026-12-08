@@ -52,16 +52,21 @@ def test_generated_wire_types_runs_ui_and_rust() -> None:
 
 
 def test_non_cluster_rust_skips_chaos_and_ui() -> None:
-    assert active(classify_paths(["crates/neha-computer/src/local.rs"])) == {
-        "docs",
-        "rust",
-        "platform",
-    }
-    assert active(classify_paths(["crates/neha-space/src/commands/bots.rs"])) == {
-        "docs",
-        "rust",
-        "platform",
-    }
+    for path in (
+        "crates/neha-computer/src/local.rs",
+        "crates/neha-space/src/commands/bots.rs",
+        "crates/neha-space/src/store/postgres.rs",
+        "crates/neha-space/src/entities/dto.rs",
+        "crates/neha-space/src/projection/mutate.rs",
+        "Cargo.lock",
+        "deny.toml",
+        ".config/nextest.toml",
+    ):
+        assert active(classify_paths([path])) == {
+            "docs",
+            "rust",
+            "platform",
+        }, path
 
 
 def test_cluster_rust_enables_chaos() -> None:
@@ -69,8 +74,11 @@ def test_cluster_rust_enables_chaos() -> None:
         "crates/neha-space/src/schema.rs",
         "crates/neha-space/src/postgres/lease.rs",
         "crates/neha-space/src/hosting/runtime.rs",
+        "crates/neha-space/src/server/startup.rs",
+        "crates/neha-space/src/workers.rs",
         "crates/neha-gateway/src/lib.rs",
         "crates/neha-app/tests/chaos/mod.rs",
+        "rust-toolchain.toml",
     ):
         assert active(classify_paths([path])) == {"docs", "rust", "chaos", "platform"}, path
 
@@ -88,7 +96,6 @@ def test_root_cargo_manifest_triggers_version_consumers() -> None:
     assert active(classify_paths(["Cargo.toml"])) == {
         "docs",
         "rust",
-        "chaos",
         "platform",
         "desktop",
         "android",
