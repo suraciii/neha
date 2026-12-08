@@ -133,6 +133,7 @@ public class MainActivity extends BridgeActivity {
         CookieManager.getInstance().flush();
         if (space != null && space.getVisibility() != View.GONE) space.onPause();
         if (auth != null) auth.onPause();
+        if (updater != null) updater.onPause();
     }
 
     @Override

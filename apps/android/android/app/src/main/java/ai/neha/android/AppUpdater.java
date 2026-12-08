@@ -81,7 +81,13 @@ final class AppUpdater {
     private boolean spaceVisible;
     private final UpdateDialogLifecycle dialogLifecycle = new UpdateDialogLifecycle();
     private boolean awaitingPermissionResult;
+    private volatile boolean foreground;
+    private volatile boolean leftForegroundSinceConfirm;
+    private volatile boolean sessionInFlight;
+    private volatile int currentSessionId = -1;
     private volatile boolean awaitingSystemConfirm;
+    private boolean installDialogDismissed;
+    private volatile Runnable changeListener;
     private AlertDialog dialog;
     private View dialogButtonPanel;
     private TextView dialogMessage;
@@ -129,6 +135,7 @@ final class AppUpdater {
     }
 
     void onResume() {
+        foreground = true;
         if (UpdatePolicy.shouldContinueAfterResume(awaitingPermissionResult, hasInstallPermission())) {
             awaitingPermissionResult = false;
             continueInstall();
@@ -137,18 +144,29 @@ final class AppUpdater {
         if (
             UpdatePolicy.shouldRecoverInstallAfterResume(
                 awaitingSystemConfirm,
-                state == UpdateState.INSTALLING,
+                leftForegroundSinceConfirm,
+                sessionInFlight,
+                state,
                 cached
             )
         ) {
             // Android may have blocked the background confirmation activity, so
-            // no terminal result will arrive; return to the Install action.
+            // no terminal result will arrive; return to the Install action. An
+            // explicit Close keeps its intent: the banner returns, no dialog.
+            boolean reopenDialog = !installDialogDismissed;
+            installDialogDismissed = false;
             awaitingSystemConfirm = false;
+            leftForegroundSinceConfirm = false;
             state = UpdateState.READY_TO_INSTALL;
             failure = null;
-            dialogLifecycle.request();
+            if (reopenDialog) dialogLifecycle.request();
             changed();
         }
+    }
+
+    void onPause() {
+        foreground = false;
+        if (awaitingSystemConfirm) leftForegroundSinceConfirm = true;
     }
 
     void onConfigurationChanged() {
@@ -167,14 +185,23 @@ final class AppUpdater {
     void destroy() {
         destroyed = true;
         awaitingPermissionResult = false;
+        sessionInFlight = false;
         awaitingSystemConfirm = false;
+        leftForegroundSinceConfirm = false;
+        installDialogDismissed = false;
+        currentSessionId = -1;
         main.removeCallbacks(automaticCheck);
         checkCallbacks.finishAll();
         downloadCancelled = true;
         disconnectInBackground(downloadConnection);
         io.shutdownNow();
+        changeListener = null;
         dismissDialog();
         if (active.get() == this) active.clear();
+    }
+
+    void setChangeListener(Runnable listener) {
+        changeListener = listener;
     }
 
     String currentVersion() {
@@ -465,6 +492,9 @@ final class AppUpdater {
             // including while a redirect is still being followed.
             if (cancellable) downloadConnection = connection;
             try {
+                // A cancel between the flag check above and this publication would
+                // otherwise leave getResponseCode() waiting for the read timeout.
+                if (cancellable && downloadCancelled) throw cancelConnection(connection);
                 connection.setConnectTimeout(NETWORK_TIMEOUT_MS);
                 connection.setReadTimeout(NETWORK_TIMEOUT_MS);
                 connection.setInstanceFollowRedirects(false);
@@ -478,30 +508,37 @@ final class AppUpdater {
                     || status == 307
                     || status == 308) {
                     String location = connection.getHeaderField("Location");
-                    connection.disconnect();
-                    if (downloadConnection == connection) downloadConnection = null;
+                    disconnectConnection(connection);
                     if (location == null) throw new IOException("Missing redirect");
                     current = new URL(current, location);
                     continue;
                 }
                 if (status != HttpURLConnection.HTTP_OK) {
-                    connection.disconnect();
-                    if (downloadConnection == connection) downloadConnection = null;
+                    disconnectConnection(connection);
                     throw new IOException("Update HTTP " + status);
                 }
-                if (cancellable && downloadCancelled) {
-                    connection.disconnect();
-                    if (downloadConnection == connection) downloadConnection = null;
-                    throw new DownloadCancelled();
-                }
+                if (cancellable && downloadCancelled) throw cancelConnection(connection);
                 return connection;
             } catch (IOException | RuntimeException refused) {
-                connection.disconnect();
-                if (downloadConnection == connection) downloadConnection = null;
+                disconnectConnection(connection);
                 throw refused;
             }
         }
         throw new IOException("Too many update redirects");
+    }
+
+    private DownloadCancelled cancelConnection(HttpURLConnection connection) {
+        disconnectConnection(connection);
+        return new DownloadCancelled();
+    }
+
+    private void disconnectConnection(HttpURLConnection connection) {
+        try {
+            connection.disconnect();
+        } catch (RuntimeException ignored) {
+            // The download thread may already have closed it.
+        }
+        if (downloadConnection == connection) downloadConnection = null;
     }
 
     private void restoreCache() {
@@ -605,19 +642,13 @@ final class AppUpdater {
             main.post(
                 () -> {
                     if (destroyed) return;
-                    cached = true;
+                    UpdatePolicy.DownloadOutcome outcome = UpdatePolicy.afterDownload(downloadCancelled, true);
+                    cached = outcome.cached;
                     progress = 100;
-                    if (UpdatePolicy.shouldAutoInstallAfterDownload(downloadCancelled)) {
-                        state = UpdateState.VERIFYING;
-                        changed();
-                        main.post(this::continueInstall);
-                    } else {
-                        // The verified rename finished before the cancel arrived, so
-                        // the APK stays cached and the User can choose Install.
-                        state = UpdateState.READY_TO_INSTALL;
-                        failure = null;
-                        changed();
-                    }
+                    state = outcome.state;
+                    failure = null;
+                    changed();
+                    if (outcome.state == UpdateState.VERIFYING) main.post(this::continueInstall);
                 }
             );
         } catch (DownloadCancelled cancelled) {
@@ -625,7 +656,10 @@ final class AppUpdater {
             main.post(
                 () -> {
                     if (destroyed) return;
-                    state = UpdateState.AVAILABLE;
+                    UpdatePolicy.DownloadOutcome outcome = UpdatePolicy.afterDownload(true, false);
+                    cached = outcome.cached;
+                    state = outcome.state;
+                    failure = null;
                     progress = 0;
                     changed();
                 }
@@ -643,7 +677,10 @@ final class AppUpdater {
                 main.post(
                     () -> {
                         if (destroyed) return;
-                        state = UpdateState.AVAILABLE;
+                        UpdatePolicy.DownloadOutcome outcome = UpdatePolicy.afterDownload(true, false);
+                        cached = outcome.cached;
+                        state = outcome.state;
+                        failure = null;
                         progress = 0;
                         changed();
                     }
@@ -679,11 +716,12 @@ final class AppUpdater {
 
     private void cancelDownload() {
         if (state != UpdateState.DOWNLOADING) return;
+        boolean firstCancel = !downloadCancelled;
         downloadCancelled = true;
         // disconnect() can wait on the downloading thread's connection lock, so it
         // never runs on the UI thread. The single-threaded io executor cannot
         // preempt its own blocked download, so a disposable daemon thread does it.
-        disconnectInBackground(downloadConnection);
+        if (firstCancel) disconnectInBackground(downloadConnection);
         dialogLifecycle.close();
         dismissDialog();
         renderBanner();
@@ -734,7 +772,11 @@ final class AppUpdater {
             return;
         }
         state = UpdateState.INSTALLING;
-        awaitingSystemConfirm = true;
+        sessionInFlight = true;
+        currentSessionId = -1;
+        awaitingSystemConfirm = false;
+        leftForegroundSinceConfirm = false;
+        installDialogDismissed = false;
         failure = null;
         dialogLifecycle.request();
         changed();
@@ -753,6 +795,7 @@ final class AppUpdater {
             params.setSize(manifest.size());
             if (Build.VERSION.SDK_INT >= 34) params.setRequestUpdateOwnership(true);
             sessionId = installer.createSession(params);
+            currentSessionId = sessionId;
             session = installer.openSession(sessionId);
             File apk = new File(cacheDirectory, UpdatePolicy.apkName(manifest.version()));
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
@@ -775,6 +818,7 @@ final class AppUpdater {
                 session.fsync(output);
             }
             Intent intent = new Intent(activity, UpdateInstallReceiver.class).setPackage(activity.getPackageName());
+            intent.putExtra(UpdateInstallReceiver.EXTRA_SESSION_ID, sessionId);
             // The system fills the receiver intent on Android 12 and later, so it
             // must be mutable there; older releases have no mutability flag.
             int resultFlags = android.app.PendingIntent.FLAG_UPDATE_CURRENT;
@@ -787,16 +831,31 @@ final class AppUpdater {
                 intent,
                 resultFlags
             );
+            if (
+                destroyed
+                    || state != UpdateState.INSTALLING
+                    || !UpdatePolicy.isCurrentInstallResult(sessionId, currentSessionId)
+            ) {
+                throw new InstallAbandoned();
+            }
             session.commit(result.getIntentSender());
             committed = true;
+            // The write and commit are done; the pending confirmation owns the
+            // install from here, so a Resume may recover a blocked prompt.
+            sessionInFlight = false;
         } catch (VerificationFailed invalid) {
             new File(cacheDirectory, UpdatePolicy.apkName(manifest.version())).delete();
             main.post(() -> installFailed(UpdateFailure.VERIFY));
+        } catch (InstallAbandoned abandoned) {
+            main.post(this::abortInstallWrite);
         } catch (FileNotFoundException missing) {
             main.post(
                 () -> {
                     if (destroyed) return;
+                    sessionInFlight = false;
+                    currentSessionId = -1;
                     awaitingSystemConfirm = false;
+                    leftForegroundSinceConfirm = false;
                     cached = false;
                     state = UpdateState.AVAILABLE;
                     failure = null;
@@ -832,10 +891,27 @@ final class AppUpdater {
     private void installFailed(UpdateFailure reason) {
         if (destroyed) return;
         if (reason == UpdateFailure.VERIFY) cached = false;
+        sessionInFlight = false;
+        currentSessionId = -1;
         awaitingSystemConfirm = false;
+        leftForegroundSinceConfirm = false;
         state = UpdateState.ERROR;
         failure = reason;
         changed();
+    }
+
+    /** Abandons a session whose write or commit no longer belongs to the current attempt. */
+    private void abortInstallWrite() {
+        sessionInFlight = false;
+        currentSessionId = -1;
+        if (destroyed) return;
+        if (state == UpdateState.INSTALLING) {
+            awaitingSystemConfirm = false;
+            leftForegroundSinceConfirm = false;
+            failure = null;
+            state = cached ? UpdateState.READY_TO_INSTALL : UpdateState.AVAILABLE;
+            changed();
+        }
     }
 
     private void openInstallSettings() {
@@ -862,40 +938,43 @@ final class AppUpdater {
         changed();
     }
 
-    static void deliverInstallResult(Context context, int status, Intent confirmation) {
+    /** Hands a receipt to the live updater; false means this process has none. */
+    static boolean deliverInstallResult(int sessionId, int status, Intent confirmation) {
         AppUpdater updater = active.get();
         if (updater != null) {
-            updater.onInstallResult(status, confirmation);
-            return;
+            updater.onInstallResult(sessionId, status, confirmation);
+            return true;
         }
-        if (status == PackageInstaller.STATUS_PENDING_USER_ACTION && confirmation != null) {
-            try {
-                confirmation.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                context.startActivity(confirmation);
-            } catch (RuntimeException ignored) {
-                // With no live activity there is no dialog to update.
-            }
-            return;
-        }
-        if (status == PackageInstaller.STATUS_SUCCESS || status == PackageInstaller.STATUS_FAILURE_CONFLICT) {
-            File directory = new File(context.getCacheDir(), "updates");
-            Thread cleanup = new Thread(() -> UpdatePolicy.prune(directory, null), "neha-update-cleanup");
-            cleanup.setDaemon(true);
-            cleanup.start();
-            context.getSharedPreferences(PREFS, 0).edit().remove(AVAILABLE_MANIFEST).apply();
-        }
+        return false;
     }
 
-    private void onInstallResult(int status, Intent confirmation) {
+    /** Backup cleanup for a finished install whose activity is already gone. */
+    static void clearInstallCache(Context context) {
+        File directory = new File(context.getCacheDir(), "updates");
+        UpdatePolicy.prune(directory, null);
+        context.getSharedPreferences(PREFS, 0).edit().remove(AVAILABLE_MANIFEST).apply();
+    }
+
+    private void onInstallResult(int sessionId, int status, Intent confirmation) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
-            main.post(() -> onInstallResult(status, confirmation));
+            main.post(() -> onInstallResult(sessionId, status, confirmation));
             return;
         }
         if (destroyed) return;
-        if (status != PackageInstaller.STATUS_PENDING_USER_ACTION) awaitingSystemConfirm = false;
+        if (!UpdatePolicy.isCurrentInstallResult(sessionId, currentSessionId)) {
+            // A receipt from an older session must not overwrite this attempt.
+            return;
+        }
         if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+            // The commit behind this receipt is already done.
+            sessionInFlight = false;
+            // The system window is now the active flow; an earlier dialog Close
+            // must not suppress the Install dialog after that window returns.
+            installDialogDismissed = false;
             if (confirmation == null) {
                 awaitingSystemConfirm = false;
+                leftForegroundSinceConfirm = false;
+                currentSessionId = -1;
                 state = UpdateState.ERROR;
                 failure = UpdateFailure.INSTALL;
                 changed();
@@ -904,14 +983,23 @@ final class AppUpdater {
             try {
                 confirmation.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 activity.startActivity(confirmation);
+                awaitingSystemConfirm = true;
+                leftForegroundSinceConfirm = !foreground;
             } catch (RuntimeException refused) {
                 awaitingSystemConfirm = false;
+                leftForegroundSinceConfirm = false;
+                currentSessionId = -1;
                 state = UpdateState.ERROR;
                 failure = UpdateFailure.INSTALL;
                 changed();
             }
             return;
         }
+        // A terminal result closes this session; later receipts for it are stale.
+        sessionInFlight = false;
+        awaitingSystemConfirm = false;
+        leftForegroundSinceConfirm = false;
+        currentSessionId = -1;
         if (status == PackageInstaller.STATUS_SUCCESS) {
             available = null;
             cached = false;
@@ -991,6 +1079,14 @@ final class AppUpdater {
         if (destroyed) return;
         renderBanner();
         renderDialog();
+        Runnable listener = changeListener;
+        if (listener != null) {
+            try {
+                listener.run();
+            } catch (RuntimeException ignored) {
+                // A closed bridge must not stop the updater.
+            }
+        }
     }
 
     private void renderBanner() {
@@ -1095,6 +1191,7 @@ final class AppUpdater {
                 } else if (state == UpdateState.PERMISSION_REQUIRED) {
                     cancelPermissionPrompt();
                 } else {
+                    if (state == UpdateState.INSTALLING) installDialogDismissed = true;
                     dialogLifecycle.close();
                     renderDialog();
                 }
@@ -1121,6 +1218,7 @@ final class AppUpdater {
     private void performAction(UpdateDialogSpec.Action action) {
         switch (action) {
             case CLOSE:
+                if (state == UpdateState.INSTALLING) installDialogDismissed = true;
                 dialogLifecycle.close();
                 renderDialog();
                 break;
@@ -1175,6 +1273,9 @@ final class AppUpdater {
     }
 
     private static final class StorageUnavailable extends IOException {
+    }
+
+    private static final class InstallAbandoned extends IOException {
     }
 
     private static final class DownloadCancelled extends IOException {

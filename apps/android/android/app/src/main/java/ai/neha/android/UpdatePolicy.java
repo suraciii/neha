@@ -76,22 +76,49 @@ final class UpdatePolicy {
      * Returns to Install when the system installer never reached a terminal result.
      *
      * <p>Android may block the confirmation activity of a background install. A
-     * resumed activity that still reports installing has a verified APK to offer again.
+     * resumed activity that still reports installing, left the foreground after the
+     * confirmation started, has no session write in flight, and still has the
+     * verified APK has something to offer again. A terminal receipt leaves the
+     * installing state, so it also fails this test.
      */
     static boolean shouldRecoverInstallAfterResume(
         boolean awaitingSystemConfirm,
-        boolean installing,
+        boolean leftForegroundSinceConfirm,
+        boolean sessionWriteInFlight,
+        UpdateState state,
         boolean verifiedCache
     ) {
-        return awaitingSystemConfirm && installing && verifiedCache;
+        return awaitingSystemConfirm
+            && leftForegroundSinceConfirm
+            && !sessionWriteInFlight
+            && state == UpdateState.INSTALLING
+            && verifiedCache;
+    }
+
+    /** A receipt applies only to the session this updater is currently running. */
+    static boolean isCurrentInstallResult(int receiptSessionId, int currentSessionId) {
+        return receiptSessionId >= 0 && receiptSessionId == currentSessionId;
+    }
+
+    /** The state and cache fact after a download stops, before the UI renders it. */
+    static final class DownloadOutcome {
+        final UpdateState state;
+        final boolean cached;
+
+        private DownloadOutcome(UpdateState state, boolean cached) {
+            this.state = state;
+            this.cached = cached;
+        }
     }
 
     /**
-     * After the verified rename, an uncancelled download continues to the installer;
-     * a cancellation stops at the verified APK so the User can choose Install.
+     * A verified rename is always cached; a cancel after it stops at Install. Before
+     * the rename there is no APK, so a cancellation returns to the available update.
      */
-    static boolean shouldAutoInstallAfterDownload(boolean downloadCancelled) {
-        return !downloadCancelled;
+    static DownloadOutcome afterDownload(boolean cancelled, boolean verifiedRenameFinished) {
+        if (!verifiedRenameFinished) return new DownloadOutcome(UpdateState.AVAILABLE, false);
+        if (cancelled) return new DownloadOutcome(UpdateState.READY_TO_INSTALL, true);
+        return new DownloadOutcome(UpdateState.VERIFYING, true);
     }
 
     /** Creates the update cache directory when Android reclaimed it. */

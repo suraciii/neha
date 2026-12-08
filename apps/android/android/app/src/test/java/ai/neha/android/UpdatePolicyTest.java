@@ -85,17 +85,54 @@ public class UpdatePolicyTest {
     }
 
     @Test
-    public void aResumedInstallingStateReturnsToInstallOnlyWithAVerifiedApk() {
-        assertTrue(UpdatePolicy.shouldRecoverInstallAfterResume(true, true, true));
-        assertFalse(UpdatePolicy.shouldRecoverInstallAfterResume(false, true, true));
-        assertFalse(UpdatePolicy.shouldRecoverInstallAfterResume(true, false, true));
-        assertFalse(UpdatePolicy.shouldRecoverInstallAfterResume(true, true, false));
+    public void resumeDuringTheSessionWriteDoesNotRecoverTheInstall() {
+        assertFalse(UpdatePolicy.shouldRecoverInstallAfterResume(false, true, true, UpdateState.INSTALLING, true));
+        // Defensive: even a stale awaiting flag cannot bypass the in-flight write.
+        assertFalse(UpdatePolicy.shouldRecoverInstallAfterResume(true, true, true, UpdateState.INSTALLING, true));
     }
 
     @Test
-    public void anUncancelledVerifiedDownloadContinuesToTheInstaller() {
-        assertTrue(UpdatePolicy.shouldAutoInstallAfterDownload(false));
-        assertFalse(UpdatePolicy.shouldAutoInstallAfterDownload(true));
+    public void resumeAfterLeavingTheSystemPromptReturnsToInstall() {
+        assertTrue(UpdatePolicy.shouldRecoverInstallAfterResume(true, true, false, UpdateState.INSTALLING, true));
+    }
+
+    @Test
+    public void resumeWithoutLeavingTheSystemPromptDoesNotRecover() {
+        assertFalse(UpdatePolicy.shouldRecoverInstallAfterResume(true, false, false, UpdateState.INSTALLING, true));
+    }
+
+    @Test
+    public void terminalInstallResultsDoNotRecoverTheInstall() {
+        // SUCCESS leaves IDLE, ABORTED leaves READY_TO_INSTALL, CONFLICT leaves ERROR;
+        // each clears awaitingSystemConfirm before the next resume.
+        assertFalse(UpdatePolicy.shouldRecoverInstallAfterResume(false, true, false, UpdateState.IDLE, true));
+        assertFalse(UpdatePolicy.shouldRecoverInstallAfterResume(false, true, false, UpdateState.READY_TO_INSTALL, true));
+        assertFalse(UpdatePolicy.shouldRecoverInstallAfterResume(false, true, false, UpdateState.ERROR, true));
+        assertFalse(UpdatePolicy.shouldRecoverInstallAfterResume(true, true, false, UpdateState.READY_TO_INSTALL, true));
+        assertFalse(UpdatePolicy.shouldRecoverInstallAfterResume(true, true, false, UpdateState.INSTALLING, false));
+    }
+
+    @Test
+    public void installReceiptsApplyOnlyToTheCurrentSession() {
+        assertTrue(UpdatePolicy.isCurrentInstallResult(7, 7));
+        assertFalse(UpdatePolicy.isCurrentInstallResult(7, 8));
+        assertFalse(UpdatePolicy.isCurrentInstallResult(-1, -1));
+        assertFalse(UpdatePolicy.isCurrentInstallResult(0, -1));
+    }
+
+    @Test
+    public void aDownloadOutcomeKeepsItsCacheAndInstallRoute() {
+        UpdatePolicy.DownloadOutcome cancelledBeforeRename = UpdatePolicy.afterDownload(true, false);
+        assertEquals(UpdateState.AVAILABLE, cancelledBeforeRename.state);
+        assertFalse(cancelledBeforeRename.cached);
+
+        UpdatePolicy.DownloadOutcome cancelledAfterRename = UpdatePolicy.afterDownload(true, true);
+        assertEquals(UpdateState.READY_TO_INSTALL, cancelledAfterRename.state);
+        assertTrue(cancelledAfterRename.cached);
+
+        UpdatePolicy.DownloadOutcome completed = UpdatePolicy.afterDownload(false, true);
+        assertEquals(UpdateState.VERIFYING, completed.state);
+        assertTrue(completed.cached);
     }
 
     @Test
