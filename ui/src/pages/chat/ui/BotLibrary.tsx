@@ -66,20 +66,20 @@ export default function BotLibrary(props: BotLibraryProps) {
       bot: props.bot.id,
       pages: props.pageEvents,
       files: props.fileEvents,
+      commands: props.commands,
     }),
-    ({ bot }) => {
+    ({ bot, commands }) => {
       if (bot !== shownBot) {
         shownBot = bot;
         setAnswer(null);
         setFilter("all");
         setPins(untrack(() => readPins(pinStorageKey(props.account.id, bot))));
       }
-      void load();
+      void load(bot, commands);
     },
   );
 
-  async function load() {
-    const bot = props.bot.id;
+  async function load(bot = props.bot.id, commands = props.commands) {
     const gen = ++generation;
     // A refresh keeps the rows it shows; only the first read has nothing to
     // draw while it waits. This read is the effect's own decision, not a
@@ -88,7 +88,7 @@ export default function BotLibrary(props: BotLibraryProps) {
     if (first) setStatus("loading");
     setError(null);
     try {
-      const next = await props.commands.command<PageLibraryView>("page_library", { bot });
+      const next = await commands.command<PageLibraryView>("page_library", { bot });
       if (gen !== generation || next.bot !== bot) return;
       setAnswer(next);
       setStatus("ready");

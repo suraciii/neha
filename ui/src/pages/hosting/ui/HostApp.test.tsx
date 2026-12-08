@@ -3,6 +3,7 @@ import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLocale } from "@/shared/i18n";
 import { dateTimeLabel } from "@/shared/lib/format";
+import { browserLocation } from "@/shared/lib/navigation";
 import HostApp from "./HostApp";
 
 interface TestAccount {
@@ -56,15 +57,9 @@ const emptyDepartureImpact = {
   groups_needing_successor: 0,
 };
 
-const locationDescriptor = Object.getOwnPropertyDescriptor(window, "location");
 const clipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, "clipboard");
 
 afterEach(() => {
-  if (locationDescriptor) {
-    Object.defineProperty(window, "location", locationDescriptor);
-  } else {
-    Reflect.deleteProperty(window, "location");
-  }
   if (clipboardDescriptor) {
     Object.defineProperty(navigator, "clipboard", clipboardDescriptor);
   } else {
@@ -95,20 +90,8 @@ function failure(
   });
 }
 
-function mockLocationAssign(): ReturnType<typeof vi.fn> {
-  const assign = vi.fn();
-  Object.defineProperty(window, "location", {
-    configurable: true,
-    value: {
-      href: window.location.href,
-      origin: window.location.origin,
-      pathname: window.location.pathname,
-      search: window.location.search,
-      hash: window.location.hash,
-      assign,
-    },
-  });
-  return assign;
+function mockLocationAssign() {
+  return vi.spyOn(browserLocation, "assign").mockImplementation(() => {});
 }
 
 function mockClipboard(): ReturnType<typeof vi.fn> {

@@ -135,8 +135,21 @@ check-specs: check-specs-tests
 check-specs-tests:
     python3 scripts/test_check_specs.py
 
+# Verify the CI path classifier's domain rules and fail-closed defaults.
+check-ci-changes:
+    python3 scripts/test_ci_changes.py
+
+# Documentation, Python, and CI classifier hygiene; needs no Rust, Node, or Java.
+checks-docs: check-python-cache check-python check-specs check-ci-changes
+
+# Rust static checks; fail-fast formatting and policy checks run before compiles.
+checks-rust: fmt deny check-postgres-build clippy wire-types doc
+
+# Fast Android shell checks (web syntax, Java 8 rules, release version contract).
+checks-android: android-lint check-android-release
+
 # The gate's fast half; none of it starts the sandbox or the S3 store.
-checks: check-python-cache check-python check-specs fmt check-postgres-build clippy wire-types deny doc ui-check desktop-check android-lint check-android-release test-deploy
+checks: checks-docs checks-rust ui-check desktop-check checks-android test-deploy
 
 # Check the container deployment's Supervisor request construction.
 test-deploy:

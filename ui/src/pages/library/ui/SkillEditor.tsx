@@ -36,7 +36,7 @@ export default function SkillEditor(props: SkillEditorProps) {
   const [scripts, setScripts] = createSignal<ScriptDraft[]>([]);
   const [editScripts, setEditScripts] = createSignal(false);
   const [saving, setSaving] = createSignal(false);
-  const errorId = `skill-edit-error-${props.skill.id}`;
+  const errorId = () => `skill-edit-error-${props.skill.id}`;
   let scriptSequence = 0;
   let initialized = false;
   let descriptionField: HTMLInputElement | undefined;
@@ -176,7 +176,7 @@ export default function SkillEditor(props: SkillEditorProps) {
               required
               disabled={props.busy || saving()}
               aria-invalid={props.error ? "true" : undefined}
-              aria-describedby={props.error ? errorId : undefined}
+              aria-describedby={props.error ? errorId() : undefined}
               ref={(field) => {
                 descriptionField = field;
               }}
@@ -192,7 +192,7 @@ export default function SkillEditor(props: SkillEditorProps) {
               rows={6}
               disabled={props.busy || saving()}
               aria-invalid={props.error ? "true" : undefined}
-              aria-describedby={props.error ? errorId : undefined}
+              aria-describedby={props.error ? errorId() : undefined}
               value={body()}
               onInput={(event) => setBody(event.currentTarget.value)}
             />
@@ -243,7 +243,7 @@ export default function SkillEditor(props: SkillEditorProps) {
                         required
                         disabled={props.busy || saving()}
                         aria-invalid={props.error ? "true" : undefined}
-                        aria-describedby={props.error ? errorId : undefined}
+                        aria-describedby={props.error ? errorId() : undefined}
                         value={script.name}
                         onInput={(event) =>
                           updateScript(script.id, "name", event.currentTarget.value)
@@ -293,7 +293,7 @@ export default function SkillEditor(props: SkillEditorProps) {
                           rows={3}
                           disabled={props.busy || saving()}
                           aria-invalid={props.error ? "true" : undefined}
-                          aria-describedby={props.error ? errorId : undefined}
+                          aria-describedby={props.error ? errorId() : undefined}
                           ref={(field) => {
                             scriptFields.set(script.id, field);
                           }}
@@ -350,7 +350,7 @@ export default function SkillEditor(props: SkillEditorProps) {
             <p
               class="banner banner--error"
               role="alert"
-              id={errorId}
+              id={errorId()}
               tabindex={-1}
               ref={(field) => {
                 alertField = field;

@@ -90,7 +90,24 @@ function VaultRow(props: {
   let opened: { form: VaultEditor["form"]; entry: string } | null = null;
 
   createEffect(
-    () => ({ form: form(), entry: entry(), id: entry().entry }),
+    () => {
+      const currentForm = form();
+      const currentEntry = entry();
+      if (currentForm !== "edit") return { form: currentForm, id: currentEntry.entry } as const;
+      // A Space written before a field answers no text; the editor starts
+      // empty rather than holding an absent value.
+      return {
+        form: currentForm,
+        id: currentEntry.entry,
+        label: currentEntry.label ?? "",
+        hint: currentEntry.hint ?? "",
+        everyBot: currentEntry.bots === "all",
+        chosen:
+          currentEntry.bots === "all"
+            ? props.bots.map((bot) => bot.id)
+            : chosenBots(currentEntry.bots),
+      } as const;
+    },
     (draft) => {
       if (draft.form === null) {
         opened = null;
@@ -105,15 +122,11 @@ function VaultRow(props: {
       // Switching editors starts from nothing: a value typed into another form
       // or row is not this form's draft.
       setValue("");
-      if (draft.form === "replace") return;
-      // A Space written before a field answers no text; the editor starts
-      // empty rather than holding an absent value.
-      setLabel(draft.entry.label ?? "");
-      setHint(draft.entry.hint ?? "");
-      setEveryBot(draft.entry.bots === "all");
-      setChosen(
-        draft.entry.bots === "all" ? props.bots.map((bot) => bot.id) : chosenBots(draft.entry.bots),
-      );
+      if (draft.form !== "edit") return;
+      setLabel(draft.label);
+      setHint(draft.hint);
+      setEveryBot(draft.everyBot);
+      setChosen(draft.chosen);
     },
   );
 

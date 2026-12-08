@@ -279,9 +279,7 @@ export default function AppCard(props: AppCardProps) {
 
   // Tells the Card the reader's theme and language when either changes while
   // the Card is open, so an open app does not stay in the previous one.
-  function tellHostContext() {
-    const language = cardLocale();
-    const theme = resolvedTheme();
+  function tellHostContext(language = cardLocale(), theme = resolvedTheme()) {
     if (!ready || (language === toldLocale && theme === toldTheme)) return;
     toldLocale = language;
     toldTheme = theme;
@@ -293,7 +291,7 @@ export default function AppCard(props: AppCardProps) {
   // The effect tracks both; it waits for the handshake through `ready`.
   createEffect(
     () => ({ language: cardLocale(), theme: resolvedTheme() }),
-    () => tellHostContext(),
+    ({ language, theme }) => tellHostContext(language, theme),
   );
 
   // Answers the Card's initialize request. The Host offers the Card no tools

@@ -63,16 +63,16 @@ export default function PageViewer(props: PageViewerProps) {
   const [deleting, setDeleting] = createSignal(false);
 
   createEffect(
-    () => ({ page: props.page, events: props.pageEvents }),
-    () => {
+    () => ({ page: props.page, events: props.pageEvents, commands: props.commands }),
+    ({ page, commands }) => {
       const gen = ++generation;
-      props.commands
-        .command<PageView>("page_show", { page: props.page })
+      commands
+        .command<PageView>("page_show", { page })
         .then((next) => {
           if (gen !== generation) return;
           // Only the Page this viewer opened is shown; a mismatched answer is
           // no answer at all.
-          if (next.id !== props.page) {
+          if (next.id !== page) {
             if (shown) {
               props.onClose();
               return;
@@ -114,14 +114,14 @@ export default function PageViewer(props: PageViewerProps) {
     () => sharing(),
     (open) => {
       if (!open) return;
-      onCleanup(holdFocusIn({ panel: () => shareDialog, fallback: () => shareClose }));
+      return holdFocusIn({ panel: () => shareDialog, fallback: () => shareClose });
     },
   );
   createEffect(
     () => confirmingDelete(),
     (open) => {
       if (!open) return;
-      onCleanup(holdFocusIn({ panel: () => deleteDialog, fallback: () => deleteClose }));
+      return holdFocusIn({ panel: () => deleteDialog, fallback: () => deleteClose });
     },
   );
 

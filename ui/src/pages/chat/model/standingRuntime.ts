@@ -2,7 +2,7 @@
 // Bot's Standing Work tab. The Space owns the record; this module owns the open
 // panel's rows, history, and the generations that keep a stale answer out.
 
-import type { StoreSetter } from "solid-js";
+import { type StoreSetter, untrack } from "solid-js";
 import type { Commands, RecordEvent, StandingWorkFireView, StandingWorkView } from "@/shared/api";
 import {
   applyStandingWorkEvent,
@@ -51,7 +51,9 @@ export function createStandingWorkRuntime({
       patch({ supported: false, loaded: true, loading: false, rows: [], botId: bot });
       return;
     }
-    if (!force && chatState.standing.loaded && chatState.standing.botId === bot) return;
+    if (!force && untrack(() => chatState.standing.loaded && chatState.standing.botId === bot)) {
+      return;
+    }
     const read = ++reads;
     stale = false;
     patch({ supported: true, botId: bot, loading: true, error: null });

@@ -2,6 +2,7 @@
 
 import { type Accessor, createSignal, type Setter } from "solid-js";
 import { t } from "@/shared/i18n";
+import { browserLocation } from "@/shared/lib/navigation";
 import { call } from "./hostApi";
 import type {
   AdminSpace,
@@ -138,7 +139,7 @@ export function createSpaceActions(deps: SpaceActionDeps) {
   function open(space: Space) {
     void deps.withBusy(async () => {
       const value = await call<{ url: string }>("POST", `/api/host/spaces/${space.id}/enter`);
-      window.location.assign(value.url);
+      browserLocation.assign(value.url);
     });
   }
 

@@ -510,52 +510,49 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
                         </Show>
                       </Match>
                       <Match when={detail()}>
-                        {(held) => {
-                          const current = held();
-                          return (
-                            <details class="package-detail__skill">
-                              <summary>{t("plugins.skills.details")}</summary>
-                              <p class="package-detail__body">{current.body}</p>
-                              <Show when={current.references.length > 0}>
-                                <div class="fact">
-                                  <span class="fact__label">{t("plugins.skills.references")}</span>
-                                  <ul class="package-detail__files">
-                                    <For each={current.references}>
-                                      {(file) => <li class="mono">{file.name}</li>}
-                                    </For>
-                                  </ul>
-                                </div>
-                              </Show>
-                              <Show when={current.assets.length > 0}>
-                                <div class="fact">
-                                  <span class="fact__label">{t("plugins.skills.assets")}</span>
-                                  <ul class="package-detail__files">
-                                    <For each={current.assets}>
-                                      {(file) => <li class="mono">{file.name}</li>}
-                                    </For>
-                                  </ul>
-                                </div>
-                              </Show>
-                              <Show when={current.scripts.length > 0}>
-                                <div class="package-detail__scripts">
-                                  <span class="field__label">{t("plugins.skills.scripts")}</span>
-                                  <Show when={current.truncated}>
-                                    <p class="muted">{t("plugins.skills.truncated")}</p>
-                                  </Show>
-                                  <For each={current.scripts}>
-                                    {(script) => (
-                                      <SkillScriptView
-                                        skill={current.skill}
-                                        script={script}
-                                        onLoad={props.onLoadScript}
-                                      />
-                                    )}
+                        {(held) => (
+                          <details class="package-detail__skill">
+                            <summary>{t("plugins.skills.details")}</summary>
+                            <p class="package-detail__body">{held().body}</p>
+                            <Show when={held().references.length > 0}>
+                              <div class="fact">
+                                <span class="fact__label">{t("plugins.skills.references")}</span>
+                                <ul class="package-detail__files">
+                                  <For each={held().references}>
+                                    {(file) => <li class="mono">{file.name}</li>}
                                   </For>
-                                </div>
-                              </Show>
-                            </details>
-                          );
-                        }}
+                                </ul>
+                              </div>
+                            </Show>
+                            <Show when={held().assets.length > 0}>
+                              <div class="fact">
+                                <span class="fact__label">{t("plugins.skills.assets")}</span>
+                                <ul class="package-detail__files">
+                                  <For each={held().assets}>
+                                    {(file) => <li class="mono">{file.name}</li>}
+                                  </For>
+                                </ul>
+                              </div>
+                            </Show>
+                            <Show when={held().scripts.length > 0}>
+                              <div class="package-detail__scripts">
+                                <span class="field__label">{t("plugins.skills.scripts")}</span>
+                                <Show when={held().truncated}>
+                                  <p class="muted">{t("plugins.skills.truncated")}</p>
+                                </Show>
+                                <For each={held().scripts}>
+                                  {(script) => (
+                                    <SkillScriptView
+                                      skill={held().skill}
+                                      script={script}
+                                      onLoad={props.onLoadScript}
+                                    />
+                                  )}
+                                </For>
+                              </div>
+                            </Show>
+                          </details>
+                        )}
                       </Match>
                     </Switch>
                   </div>

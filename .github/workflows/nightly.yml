@@ -20,6 +20,7 @@ jobs:
   changes:
     name: Check for changes
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     outputs:
       changed: ${{ steps.compare.outputs.changed }}
     steps:
@@ -42,7 +43,7 @@ jobs:
     needs: changes
     if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.changed == 'true'
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
@@ -50,14 +51,15 @@ jobs:
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Restore Cargo cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # rust-cache does not hash the workspace root manifest; hash it so a
-          # profile change starts a new cache. The job id keeps this family
-          # apart from CI's Windows check.
-          key: ${{ hashFiles('Cargo.toml') }}
+          # Bump `release-profile-v*` when [profile.release] in Cargo.toml
+          # changes. The job id keeps this family apart from CI's Windows check.
+          key: release-profile-v1
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install pnpm
@@ -69,6 +71,7 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
+          package-manager-cache: false
 
       - name: Test the Windows runtime
         run: cargo test --locked -p neha-computer --test it --all-features
@@ -295,11 +298,13 @@ jobs:
       CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Restore Cargo cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: ${{ hashFiles('Cargo.toml') }}
+          key: release-profile-v1
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install pnpm
@@ -311,6 +316,7 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
+          package-manager-cache: false
 
       - name: Install the UI
         run: pnpm --dir ui install --frozen-lockfile
@@ -576,6 +582,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Compute the Nightly version
         id: nightly
@@ -598,6 +606,7 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
+          package-manager-cache: false
 
       - name: Install the Android SDK packages
         run: |

@@ -690,10 +690,12 @@ impl Hosting {
             .begin()
             .await
             .map_err(|error| HostingError::Message(error.to_string()))?;
-        let elected: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(734_220_101)")
-            .fetch_one(&mut *transaction)
-            .await
-            .map_err(|error| HostingError::Message(error.to_string()))?;
+        let elected: bool = sqlx::query_scalar(
+            "SELECT pg_try_advisory_xact_lock(734_220_101, hashtext(COALESCE(current_schema(), '')))",
+        )
+        .fetch_one(&mut *transaction)
+        .await
+        .map_err(|error| HostingError::Message(error.to_string()))?;
         if !elected {
             return Ok(());
         }

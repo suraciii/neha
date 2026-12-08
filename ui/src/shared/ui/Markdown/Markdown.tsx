@@ -11,6 +11,7 @@ import type {
   TableRow,
 } from "mdast";
 import {
+  type Accessor,
   createContext,
   createMemo,
   createSignal,
@@ -31,7 +32,7 @@ interface MarkdownProps {
   text: string;
 }
 
-const LinkDefinitions = createContext<Map<string, string>>(new Map());
+const LinkDefinitions = createContext<Accessor<Map<string, string>>>(() => new Map());
 
 /**
  * Renders a Bot Message's text as the supported GFM subset. The renderer walks
@@ -50,7 +51,7 @@ export default function Markdown(props: MarkdownProps) {
       </Match>
       <Match when={parsed()?.rich === true}>
         <div class="chat__text chat__text--markdown">
-          <LinkDefinitions value={parsed()?.definitions ?? new Map()}>
+          <LinkDefinitions value={() => parsed()?.definitions ?? new Map()}>
             {renderBlocks(parsed()?.tree.children ?? [])}
           </LinkDefinitions>
         </div>
@@ -226,7 +227,7 @@ function ListItemBlock(props: {
 
 function LinkReferenceBlock(props: { node: LinkReference; children: JSX.Element }) {
   const definitions = useContext(LinkDefinitions);
-  const url = () => definitions.get(props.node.identifier.toUpperCase());
+  const url = () => definitions().get(props.node.identifier.toUpperCase());
   return (
     <Show when={url()} fallback={<span>{props.children}</span>}>
       <MarkdownLink url={url() ?? ""}>{props.children}</MarkdownLink>

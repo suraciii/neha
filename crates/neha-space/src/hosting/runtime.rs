@@ -52,13 +52,14 @@ impl DrainPolicy {
 }
 
 impl Hosting {
-    /// Runs one cross-process singleton maintenance round.
-    pub(super) async fn maintenance_round(self: &Arc<Self>) -> Result<(), HostingError> {
+    /// Runs one cross-process singleton maintenance round and reports whether
+    /// this Pod acquired the maintenance lock and ran it.
+    pub(super) async fn maintenance_round(self: &Arc<Self>) -> Result<bool, HostingError> {
         if self.role == Role::Host {
-            return Ok(());
+            return Ok(false);
         }
         let Some(_lease) = self.store.try_maintenance_lock().await? else {
-            return Ok(());
+            return Ok(false);
         };
         self.auth_state
             .sweep()
@@ -67,7 +68,7 @@ impl Hosting {
         self.retry_pending_worker_cleanups().await?;
         self.retry_pending_member_cleanups().await?;
         self.purge_expired_spaces().await?;
-        Ok(())
+        Ok(true)
     }
 
     /// Creates one Space and its owner Membership.

@@ -5,11 +5,10 @@ import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Account, Chat, Group } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
+import { browserLocation } from "@/shared/lib/navigation";
 import { closeShortcutLayer, forgetShortcutLayers } from "@/shared/lib/shortcuts";
 import { space } from "@/test/fakeSpace";
 import Roster from "./Roster";
-
-const locationDescriptor = Object.getOwnPropertyDescriptor(window, "location");
 
 const account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" } as Account;
 
@@ -87,12 +86,9 @@ function chip(view: ReturnType<typeof render>): HTMLButtonElement {
 // The browser's replacement for a navigation jsdom cannot do: the test reads
 // where the page tried to go.
 function hostedLocation(hostname = "work.neha.test") {
-  const assign = vi.fn();
-  Object.defineProperty(window, "location", {
-    configurable: true,
-    value: { hostname, host: hostname, assign },
-  });
-  return assign;
+  vi.spyOn(browserLocation, "hostname").mockReturnValue(hostname);
+  vi.spyOn(browserLocation, "host").mockReturnValue(hostname);
+  return vi.spyOn(browserLocation, "assign").mockImplementation(() => {});
 }
 
 // A roster on a Hosted Space: its deployment root, the directory's name, and
@@ -130,7 +126,6 @@ function menuItem(view: ReturnType<typeof render>, label: string): HTMLElement {
 afterEach(() => {
   cleanup();
   forgetShortcutLayers();
-  if (locationDescriptor) Object.defineProperty(window, "location", locationDescriptor);
   delete (window as { nehaDesktop?: unknown }).nehaDesktop;
   flush(() => setLocale("en-US"));
   vi.restoreAllMocks();

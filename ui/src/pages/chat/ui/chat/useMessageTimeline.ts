@@ -193,17 +193,19 @@ export function createMessageTimeline(
   // not answer for the one picked. The cards arrive with the Chat's reads, so
   // the ask also waits for their count.
   createEffect(
-    () => ({
-      card: props.focus,
-      ready: props.conversationLoaded,
-      count:
+    () => {
+      const card = props.focus;
+      const ready = props.conversationLoaded;
+      const count =
         status.approvalCards().length +
         props.credentials.length +
-        Object.keys(props.questions).length,
-    }),
-    ({ card: wanted, ready }) => {
+        Object.keys(props.questions).length;
+      const at =
+        card && ready ? status.waiting().findIndex((approval) => approval.approval === card) : -1;
+      return { card, ready, count, at };
+    },
+    ({ card: wanted, ready, at }) => {
       if (!wanted || !ready) return;
-      const at = status.waiting().findIndex((approval) => approval.approval === wanted);
       if (at !== -1) {
         setCurrentAt(at);
         setCurrentId(wanted);

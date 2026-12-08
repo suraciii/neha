@@ -29,12 +29,14 @@ interface TaskFormSheetProps {
 // Promotion never writes the root text: the command names the existing Message
 // and carries its optional fields in the same atomic create.
 export default function TaskFormSheet(props: TaskFormSheetProps) {
-  const [text, setText] = createSignal(
+  // Callers pass an immutable open-sheet snapshot for `task` / `rootMessage`,
+  // so writable derived signals initialize cleanly without clobbering edits.
+  const [text, setText] = createSignal(() =>
     props.mode === "create" ? (props.rootMessage?.text ?? "") : "",
   );
-  const [assignee, setAssignee] = createSignal(props.task?.assignee ?? "");
-  const [tags, setTags] = createSignal(props.task?.tags.join(", ") ?? "");
-  const [needs, setNeeds] = createSignal<string[]>(props.task?.needs ?? []);
+  const [assignee, setAssignee] = createSignal(() => props.task?.assignee ?? "");
+  const [tags, setTags] = createSignal(() => props.task?.tags.join(", ") ?? "");
+  const [needs, setNeeds] = createSignal<string[]>(() => props.task?.needs ?? []);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const [titleError, setTitleError] = createSignal<string | null>(null);

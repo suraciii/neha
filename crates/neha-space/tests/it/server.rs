@@ -2838,7 +2838,7 @@ async fn connect_computer_with_origin(
     socket
 }
 
-/// Returns the next frame the Space sends a Computer, skipping heartbeats.
+/// Returns the next frame the Space sends a Computer, answering heartbeats.
 async fn next_host_frame(socket: &mut Socket) -> HostFrame {
     loop {
         let message = socket.next().await.unwrap().unwrap();
@@ -2846,7 +2846,15 @@ async fn next_host_frame(socket: &mut Socket) -> HostFrame {
             continue;
         };
         let frame: HostFrame = serde_json::from_str(text.as_str()).unwrap();
-        if frame != HostFrame::Ping && frame != HostFrame::Welcome {
+        if frame == HostFrame::Ping {
+            let _ = socket
+                .send(Message::Text(
+                    serde_json::to_string(&DeviceFrame::Pong).unwrap().into(),
+                ))
+                .await;
+            continue;
+        }
+        if frame != HostFrame::Welcome {
             return frame;
         }
     }

@@ -4624,9 +4624,11 @@ impl HostBackendInternal for PostgresHostStore {
     ) -> BoxFuture<'_, Result<Option<HostMaintenanceLock>, HostError>> {
         Box::pin(async {
             let mut transaction = self.control_pool.begin().await?;
-            let acquired: bool = pg_query_scalar("SELECT pg_try_advisory_xact_lock(734_220_099)")
-                .fetch_one(&mut *transaction)
-                .await?;
+            let acquired: bool = pg_query_scalar(
+                "SELECT pg_try_advisory_xact_lock(734_220_099, hashtext(COALESCE(current_schema(), '')))",
+            )
+            .fetch_one(&mut *transaction)
+            .await?;
             if acquired {
                 Ok(Some(HostMaintenanceLock::Postgres {
                     _lease: transaction,

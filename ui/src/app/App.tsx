@@ -149,13 +149,19 @@ export default function App() {
   // preference. A command's answer is applied only when no newer change (a
   // streamed event, another command, or a local save) landed while it ran.
   function beginInFlightMode(): { version: number; before: InFlightMode } {
-    return { version: ++inFlightModeVersion, before: settingsState.inFlightMode };
+    return {
+      version: ++inFlightModeVersion,
+      before: untrack(() => settingsState.inFlightMode),
+    };
   }
   function settleInFlightMode(
     token: { version: number; before: InFlightMode },
     mode: InFlightMode,
   ) {
-    if (token.version !== inFlightModeVersion || settingsState.inFlightMode !== token.before) {
+    if (
+      token.version !== inFlightModeVersion ||
+      untrack(() => settingsState.inFlightMode) !== token.before
+    ) {
       return;
     }
     updateSettings({ inFlightMode: mode });
@@ -915,7 +921,7 @@ export default function App() {
                               onMemoryRemove={(memory) => removeMemory(memory)}
                               standing={chatState.standing}
                               onStandingLoad={() => {
-                                const bot = chatState.pageBot;
+                                const bot = untrack(() => chatState.pageBot);
                                 if (bot) void chatRuntime.loadStandingWork(bot.id);
                               }}
                               onStandingHistory={(work) =>

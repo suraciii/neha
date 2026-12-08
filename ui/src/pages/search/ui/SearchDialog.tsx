@@ -407,13 +407,14 @@ export default function SearchDialog(props: SearchDialogProps) {
                                   }
                                 >
                                   {(name) => {
-                                    const known = props.bots.find((bot) => bot.name === name());
+                                    const known = () =>
+                                      props.bots.find((bot) => bot.name === name());
                                     return (
                                       <BotAvatar
                                         name={name()}
-                                        shape={known?.picture?.shape}
-                                        colour={known?.picture?.colour}
-                                        value={known?.picture?.value ?? undefined}
+                                        shape={known()?.picture?.shape}
+                                        colour={known()?.picture?.colour}
+                                        value={known()?.picture?.value ?? undefined}
                                         size="sm"
                                       />
                                     );

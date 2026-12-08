@@ -9,6 +9,7 @@ import { createEffect, createSignal, createTrackedEffect, onSettled, Show } from
 import { spaceInitial } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import { readInvitationLink } from "@/shared/lib/domain";
+import { browserLocation } from "@/shared/lib/navigation";
 import { openShortcutLayer, type ShortcutLayer } from "@/shared/lib/shortcuts";
 import Icon from "@/shared/ui/Icon";
 
@@ -36,10 +37,10 @@ export default function HostedSpaceChip(props: HostedSpaceChipProps) {
 
   // The directory's name, or the host until its answer lands. The host is the
   // one fact this origin always knows.
-  const name = () => props.name ?? location.hostname;
+  const name = () => props.name ?? browserLocation.hostname();
   // The address line keeps the port a development deployment uses; production
   // serves each Space on its own hostname, where the two are equal.
-  const host = () => location.host;
+  const host = () => browserLocation.host();
   // The deployment the invitation must belong to, in the reader's words.
   const domain = () => {
     try {
@@ -127,7 +128,7 @@ export default function HostedSpaceChip(props: HostedSpaceChipProps) {
     }
     setError(null);
     setOpen(false);
-    location.assign(link.url);
+    browserLocation.assign(link.url);
   }
 
   // Arrow keys move between the menu's actions, never out of its text field.

@@ -49,6 +49,8 @@ tracing-opentelemetry = { version = "0.34", default-features = false, features =
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
+# Bump the CI profile cache keys (`test-profile-v*` / `release-profile-v*`)
+# in `.github/workflows/` when changing optimization settings below.
 [profile.release]
 lto = "thin"
 codegen-units = 1

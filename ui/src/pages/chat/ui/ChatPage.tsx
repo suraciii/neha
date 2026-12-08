@@ -168,10 +168,10 @@ export default function ChatPage(props: ChatPageProps) {
   // later read fails rather than mistaking this machine for a remote browser.
   createEffect(
     () =>
-      `${props.chat.activeComputer?.id ?? ""}/${props.chat.activeComputer?.kind ?? ""}/${props.chat.activeComputer?.screen === true}/${props.chat.activeComputer?.online === true}`,
-    () => {
+      `${props.chat.activeComputer?.id ?? ""}\0${props.chat.activeComputer?.kind ?? ""}\0${props.chat.activeComputer?.screen === true}\0${props.chat.activeComputer?.online === true}`,
+    (key) => {
       const read = ++localComputerRead;
-      const computer = props.chat.activeComputer?.id;
+      const computer = key.slice(0, key.indexOf("\0"));
       if (!computer) return;
       void readLocalComputerId(computer).then((id) => {
         if (read === localComputerRead && id !== undefined) setPairing({ computer, localId: id });
@@ -240,10 +240,10 @@ export default function ChatPage(props: ChatPageProps) {
       if (computerCanControl(computer, props.chat.activeBot, props.account().id, localId)) {
         return null;
       }
-      return { run, request, localId };
+      return { run, request, localId, cancel: props.cancelTakeover };
     },
     (request) => {
-      if (request) void props.cancelTakeover(request.run, request.request, request.localId);
+      if (request) void request.cancel(request.run, request.request, request.localId);
     },
   );
   // A failed status means the workspace was never read in this session: a

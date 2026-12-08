@@ -68,13 +68,13 @@ export default function ThreadView(props: ThreadViewProps) {
     return t("group.threads.status.idle");
   };
 
-  async function load(thread: string) {
+  async function load(thread: string, conversation = props.group.id, commands = props.commands) {
     const current = ++generation;
     setLoading(true);
     setError(null);
     try {
-      const answer = await props.commands.command<Message[]>("conversation_read", {
-        conversation: props.group.id,
+      const answer = await commands.command<Message[]>("conversation_read", {
+        conversation,
         thread,
       });
       if (current !== generation) return;
@@ -97,10 +97,17 @@ export default function ThreadView(props: ThreadViewProps) {
   }
 
   createEffect(
-    () => props.thread,
-    (thread) => {
+    () => `${props.group.id}\0${props.thread}`,
+    (key) => {
+      const split = key.indexOf("\0");
+      const group = key.slice(0, split);
+      const thread = key.slice(split + 1);
       setMessages([]);
-      void load(thread);
+      void load(
+        thread,
+        group,
+        untrack(() => props.commands),
+      );
     },
   );
   // The Group record remains authoritative while this Thread is open. A new
@@ -114,7 +121,7 @@ export default function ThreadView(props: ThreadViewProps) {
         return;
       }
       reloadPending = false;
-      void load(untrack(() => props.thread));
+      void untrack(() => load(props.thread, props.group.id, props.commands));
     },
   );
   onCleanup(() => {

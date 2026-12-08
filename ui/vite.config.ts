@@ -63,6 +63,7 @@ export default defineConfig({
   },
   test: {
     environment: "jsdom",
+    pool: "vmForks",
     include: ["src/**/*.test.{ts,tsx}"],
   },
 });

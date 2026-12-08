@@ -437,3 +437,35 @@ mod protected_input {
         assert!(result.is_err());
     }
 }
+
+#[cfg(test)]
+mod platform_permissions {
+    #[tokio::test]
+    async fn local_apps_reports_only_its_platform_permissions() {
+        let permissions = super::LocalApps::default().permissions().await;
+        let kinds: &[&str] = if cfg!(target_os = "linux") {
+            &["atspi", "portal_screencast"]
+        } else if cfg!(target_os = "macos") {
+            &["accessibility", "screen_recording"]
+        } else {
+            &[]
+        };
+        assert_eq!(
+            permissions
+                .iter()
+                .map(|permission| permission.kind.as_str())
+                .collect::<Vec<_>>(),
+            kinds
+        );
+        for permission in permissions {
+            if matches!(
+                permission.kind.as_str(),
+                "accessibility" | "screen_recording"
+            ) {
+                assert!(matches!(permission.state.as_str(), "granted" | "denied"));
+            } else {
+                assert_eq!(permission.state, "unknown");
+            }
+        }
+    }
+}

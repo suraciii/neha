@@ -401,10 +401,10 @@ export default function ChatHeader(props: ChatHeaderProps) {
           ?.querySelector<HTMLButtonElement>('[role="menuitem"]:not([disabled])')
           ?.focus(),
       );
-      onCleanup(() => {
+      return () => {
         document.removeEventListener("pointerdown", onPointer, true);
         document.removeEventListener("keydown", onKey);
-      });
+      };
     },
   );
   const available = () => props.chat?.bot_usable !== false;

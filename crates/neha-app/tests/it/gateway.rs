@@ -1,7 +1,7 @@
 //! Real Gateway process tests with PostgreSQL and isolated mock Pod processes.
 
 use std::io::Write as _;
-use std::net::{Ipv6Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
@@ -322,31 +322,44 @@ async fn a_real_cluster_space_use_handshake_crosses_the_gateway() {
         let _ = axum::serve(s3_listener, app).await;
     });
 
-    let gateway_port = free_dual_stack_port();
-    let host_port = free_dual_stack_port();
-    let space_port = free_dual_stack_port();
+    let (public_port, public_v6, public_v4) = bind_dual_stack_loopback().await;
     let host_home = directory.path().join("host-home");
     let space_home = directory.path().join("space-home");
     write_cluster_config(&host_home, &format!("http://{s3_addr}"));
     write_cluster_config(&space_home, &format!("http://{s3_addr}"));
+
+    let host_log = directory.path().join("host.log");
+    let host_err = directory.path().join("host.err");
+    let mut host = ChildGuard(
+        cluster_command("host", public_port, &host_home, &runtime_url, &gateway_url)
+            .arg("--port")
+            .arg("0")
+            .stdout(Stdio::from(std::fs::File::create(&host_log).unwrap()))
+            .stderr(Stdio::from(std::fs::File::create(&host_err).unwrap()))
+            .spawn()
+            .unwrap(),
+    );
+    let host_addr = wait_for_process(
+        &host_log,
+        &host_err,
+        &mut host.0,
+        "Neha is listening on http://",
+    )
+    .await;
 
     let gateway_log = directory.path().join("gateway.log");
     let gateway_err = directory.path().join("gateway.err");
     let mut gateway = ChildGuard(
         cluster_command(
             "gateway",
-            gateway_port,
+            public_port,
             &host_home,
             &runtime_url,
             &gateway_url,
-            None,
         )
         .arg("--port")
-        .arg(gateway_port.to_string())
-        .env(
-            "NEHA_GATEWAY_ROOT_UPSTREAMS",
-            format!("http://[::1]:{host_port}"),
-        )
+        .arg("0")
+        .env("NEHA_GATEWAY_ROOT_UPSTREAMS", format!("http://{host_addr}"))
         .env("NEHA_GATEWAY_SECRET", "gateway-test-secret")
         .env("NEHA_GATEWAY_TRUSTED_PROXIES", "::1/128,127.0.0.1/32")
         .stdout(Stdio::from(std::fs::File::create(&gateway_log).unwrap()))
@@ -354,83 +367,48 @@ async fn a_real_cluster_space_use_handshake_crosses_the_gateway() {
         .spawn()
         .unwrap(),
     );
-    wait_for_process(
+    let gateway_addr = wait_for_process(
         &gateway_log,
+        &gateway_err,
         &mut gateway.0,
-        "Neha Gateway is listening on http://[::1]:",
+        "Neha Gateway is listening on http://",
     )
     .await;
-    let ipv4 = tokio::net::TcpListener::bind(("127.0.0.1", gateway_port))
-        .await
-        .unwrap();
-    let loopback_bridge = tokio::spawn(async move {
-        loop {
-            let (mut client, _) = ipv4.accept().await.unwrap();
-            tokio::spawn(async move {
-                if let Ok(mut backend) = tokio::net::TcpStream::connect(SocketAddr::new(
-                    Ipv6Addr::LOCALHOST.into(),
-                    gateway_port,
-                ))
-                .await
-                {
-                    let _ = tokio::io::copy_bidirectional(&mut client, &mut backend).await;
-                }
-            });
-        }
-    });
-
-    let host_log = directory.path().join("host.log");
-    let host_err = directory.path().join("host.err");
-    let mut host = ChildGuard(
-        cluster_command(
-            "host",
-            gateway_port,
-            &host_home,
-            &runtime_url,
-            &gateway_url,
-            None,
-        )
-        .arg("--port")
-        .arg(host_port.to_string())
-        .stdout(Stdio::from(std::fs::File::create(&host_log).unwrap()))
-        .stderr(Stdio::from(std::fs::File::create(&host_err).unwrap()))
-        .spawn()
-        .unwrap(),
-    );
-    wait_for_process(&host_log, &mut host.0, "Neha is listening on http://[::1]:").await;
+    let v6_forwarder = spawn_tcp_forwarder(public_v6, gateway_addr);
+    let v4_forwarder = spawn_tcp_forwarder(public_v4, gateway_addr);
 
     let space_log = directory.path().join("space.log");
     let space_err = directory.path().join("space.err");
     let mut space = ChildGuard(
         cluster_command(
             "space",
-            gateway_port,
+            public_port,
             &space_home,
             &runtime_url,
             &gateway_url,
-            Some(&format!("[::1]:{space_port}")),
         )
         .arg("--port")
-        .arg(space_port.to_string())
+        .arg("0")
         .stdout(Stdio::from(std::fs::File::create(&space_log).unwrap()))
         .stderr(Stdio::from(std::fs::File::create(&space_err).unwrap()))
         .spawn()
         .unwrap(),
     );
-    wait_for_process(
+    let space_addr = wait_for_process(
         &space_log,
+        &space_err,
         &mut space.0,
-        "Neha is listening on http://[::1]:",
+        "Neha is listening on http://",
     )
     .await;
 
     let token = wait_for_operator_token(&host_home).await;
-    let root = format!("http://localhost:{gateway_port}");
-    let direct_root = format!("http://[::1]:{gateway_port}");
+    let root = format!("http://localhost:{public_port}");
+    let direct_root = format!("http://[::1]:{public_port}");
     let client = reqwest::Client::new();
     let setup = client
         .post(format!("{direct_root}/api/host/setup"))
-        .header("host", format!("localhost:{gateway_port}"))
+        .header("host", format!("localhost:{public_port}"))
         .header("origin", &root)
         .json(&serde_json::json!({
             "token": token,
@@ -460,7 +438,7 @@ async fn a_real_cluster_space_use_handshake_crosses_the_gateway() {
     let account: serde_json::Value = setup.json().await.unwrap();
     let created = client
         .post(format!("{direct_root}/api/host/spaces"))
-        .header("host", format!("localhost:{gateway_port}"))
+        .header("host", format!("localhost:{public_port}"))
         .header("origin", &root)
         .header("cookie", &cookie)
         .json(&serde_json::json!({"name": "Home", "address": "home"}))
@@ -472,8 +450,8 @@ async fn a_real_cluster_space_use_handshake_crosses_the_gateway() {
         "create: {}",
         created.text().await.unwrap()
     );
-    let space: serde_json::Value = created.json().await.unwrap();
-    let space_id = space["space"]["id"].as_str().unwrap().to_owned();
+    let space_body: serde_json::Value = created.json().await.unwrap();
+    let space_id = space_body["space"]["id"].as_str().unwrap().to_owned();
     let mut transaction = admin.begin().await.unwrap();
     sqlx::query("SELECT set_config('neha.space_id', $1, true)")
         .bind(&space_id)
@@ -529,7 +507,7 @@ async fn a_real_cluster_space_use_handshake_crosses_the_gateway() {
         .fetch_one(&admin)
         .await
         .unwrap();
-    assert_eq!(pod_addr, format!("[::1]:{space_port}"));
+    assert_eq!(pod_addr, space_addr.to_string());
     let mut transaction = admin.begin().await.unwrap();
     sqlx::query("SELECT set_config('neha.space_id', $1, true)")
         .bind(&space_id)
@@ -561,7 +539,8 @@ async fn a_real_cluster_space_use_handshake_crosses_the_gateway() {
     drop(space);
     drop(host);
     drop(gateway);
-    loopback_bridge.abort();
+    v6_forwarder.abort();
+    v4_forwarder.abort();
     s3.abort();
     drop(pool);
 }
@@ -575,16 +554,33 @@ fn role_url(base: &str, schema: &str, username: &str, password: &str) -> String 
     url.to_string()
 }
 
-fn free_dual_stack_port() -> u16 {
+async fn bind_dual_stack_loopback() -> (u16, tokio::net::TcpListener, tokio::net::TcpListener) {
     for _ in 0..128 {
-        let listener = std::net::TcpListener::bind("[::1]:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
-        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
-            return port;
+        let ipv6 = tokio::net::TcpListener::bind("[::1]:0").await.unwrap();
+        let port = ipv6.local_addr().unwrap().port();
+        if let Ok(ipv4) = tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
+            return (port, ipv6, ipv4);
         }
     }
     panic!("no port is free on both loopback address families")
+}
+
+fn spawn_tcp_forwarder(
+    listener: tokio::net::TcpListener,
+    target: SocketAddr,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut client, _)) = listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                if let Ok(mut backend) = tokio::net::TcpStream::connect(target).await {
+                    let _ = tokio::io::copy_bidirectional(&mut client, &mut backend).await;
+                }
+            });
+        }
+    })
 }
 
 fn write_cluster_config(home: &Path, endpoint: &str) {
@@ -602,7 +598,6 @@ fn cluster_command(
     home: &Path,
     runtime_url: &str,
     gateway_database_url: &str,
-    pod_addr: Option<&str>,
 ) -> Command {
     let mut command = Command::new(BIN);
     command
@@ -633,9 +628,6 @@ fn cluster_command(
         .env("AWS_ACCESS_KEY_ID", "test")
         .env("AWS_SECRET_ACCESS_KEY", "test")
         .env("NO_PROXY", "localhost,home.localhost,::1");
-    if let Some(pod_addr) = pod_addr {
-        command.env("NEHA_POD_ADDR", pod_addr);
-    }
     if role == "space" {
         command.env("NEHA_WORKERS_DISABLED", "true");
     }
@@ -654,26 +646,39 @@ async fn wait_for_operator_token(home: &Path) -> String {
     panic!("operator token was not written");
 }
 
-async fn wait_for_process(path: &Path, child: &mut Child, marker: &str) {
+async fn wait_for_process(
+    stdout_path: &Path,
+    stderr_path: &Path,
+    child: &mut Child,
+    marker: &str,
+) -> SocketAddr {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     while tokio::time::Instant::now() < deadline {
-        if let Ok(text) = std::fs::read_to_string(path)
-            && text.contains(marker)
+        if let Ok(text) = std::fs::read_to_string(stdout_path)
+            && let Some(addr) = parse_listening_addr(&text, marker)
         {
-            return;
+            return addr;
         }
         if let Some(status) = child.try_wait().unwrap() {
             panic!(
-                "process exited with {status}: {}",
-                std::fs::read_to_string(path).unwrap()
+                "process exited with {status}\nstdout:\n{}\nstderr:\n{}",
+                std::fs::read_to_string(stdout_path).unwrap_or_default(),
+                std::fs::read_to_string(stderr_path).unwrap_or_default(),
             );
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     panic!(
-        "process did not become ready: {}",
-        std::fs::read_to_string(path).unwrap()
+        "process did not become ready\nstdout:\n{}\nstderr:\n{}",
+        std::fs::read_to_string(stdout_path).unwrap_or_default(),
+        std::fs::read_to_string(stderr_path).unwrap_or_default(),
     );
+}
+
+fn parse_listening_addr(text: &str, marker: &str) -> Option<SocketAddr> {
+    let rest = text.split_once(marker)?.1;
+    let line = rest.split_once('\n')?.0.trim();
+    line.parse::<SocketAddr>().ok()
 }
 
 async fn ensure_gateway_role(url: &str) {

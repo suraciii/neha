@@ -119,9 +119,9 @@ export default function AddedView(props: AddedViewProps) {
     skill.library === "space" ? props.isAdmin : bots().some((bot) => bot.id === skill.bot);
 
   createEffect(
-    () => [props.capabilityRevision, editing()] as const,
-    ([, skill], previous) => {
-      if (skill !== null) void props.onLoadSkill(skill, previous !== undefined);
+    () => [props.capabilityRevision, editing(), props.onLoadSkill] as const,
+    ([, skill, loadSkill], previous) => {
+      if (skill !== null) void loadSkill(skill, previous !== undefined);
     },
   );
 

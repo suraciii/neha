@@ -9,6 +9,7 @@ import {
 } from "solid-js";
 import { t } from "@/shared/i18n";
 import { holdFocusIn } from "@/shared/lib/focusTrap";
+import { browserLocation } from "@/shared/lib/navigation";
 import { closeShortcutLayer } from "@/shared/lib/shortcuts";
 import Brand from "@/shared/ui/Brand";
 import Icon from "@/shared/ui/Icon";
@@ -749,7 +750,7 @@ export default function HostApp() {
           "POST",
           `/api/host/spaces/${encodeURIComponent(target.id)}/enter`,
         );
-        window.location.assign(answer.url);
+        browserLocation.assign(answer.url);
       } catch (reason) {
         setError(reason instanceof Error ? reason.message : t("host.error.generic"));
         clearSpaceReturn();

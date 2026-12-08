@@ -8,10 +8,14 @@ unset CARGO_TARGET_DIR
 
 old_ref=${NEHA_TEST_OLD_REF:-f11667dff7e08955c10dfbcada571e2dabfc0a47}
 old_target=target/chaos-old
+old_build=target/chaos-old-build
 old_source=target/chaos-old-source
 old_binary=$root/$old_target/debug/neha
 
 if [[ -z ${NEHA_TEST_OLD_BINARY:-} ]]; then
+  if ! git cat-file -e "$old_ref^{commit}" 2>/dev/null; then
+    git fetch --no-tags --depth=1 origin "$old_ref"
+  fi
   current_schema=$(sed -n 's/^pub const SCHEMA_VERSION: i64 = \([0-9][0-9]*\);/\1/p' \
     crates/neha-space/src/schema.rs)
   old_schema=$(git show "$old_ref:crates/neha-space/src/schema.rs" |
@@ -26,14 +30,18 @@ if [[ -z ${NEHA_TEST_OLD_BINARY:-} ]]; then
     exit 1
   fi
   if [[ ! -x "$old_binary" || ! -f "$old_target/ref" || $(<"$old_target/ref") != "$old_ref" ]]; then
-    [[ "$old_target" == target/chaos-old && "$old_source" == target/chaos-old-source ]]
-    rm -rf -- "$old_target" "$old_source"
-    mkdir -p "$old_source" "$old_target"
+    [[ "$old_target" == target/chaos-old && "$old_build" == target/chaos-old-build && "$old_source" == target/chaos-old-source ]]
+    rm -rf -- "$old_target" "$old_build" "$old_source"
+    mkdir -p "$old_source" "$old_build" "$old_target/debug"
     git archive "$old_ref" | tar -x -C "$old_source"
-    CARGO_TARGET_DIR="$root/$old_target" cargo build --locked \
+    # Build in a throwaway target directory and keep only the finished binary in
+    # target/chaos-old so CI caches one executable instead of hundreds of MiB of
+    # intermediate .rlib artifacts.
+    CARGO_TARGET_DIR="$root/$old_build" cargo build --locked \
       --manifest-path "$old_source/Cargo.toml" -p neha-app --features postgres --bin neha
+    mv "$root/$old_build/debug/neha" "$old_binary"
     printf '%s\n' "$old_ref" > "$old_target/ref"
-    rm -rf -- "$old_source"
+    rm -rf -- "$old_build" "$old_source"
   fi
 else
   old_binary=$NEHA_TEST_OLD_BINARY
