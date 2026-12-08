@@ -644,6 +644,14 @@ class ResetTests(unittest.TestCase):
         finally:
             outside.cleanup()
 
+    def test_repeated_slashes_keep_the_valid_computer(self) -> None:
+        status, body = self.request(
+            "POST",
+            f"/v1//workers//{self.computer}//reset",
+            {"X-Neha-Epoch": "7"},
+        )
+        self.assertEqual((status, body), (202, {"generation": 1}))
+
     def test_reset_status_reports_none_running_and_complete(self) -> None:
         status, body = self.request("GET", f"/v1/workers/{self.computer}/reset")
         self.assertEqual((status, body), (200, {"state": "none", "generation": 0}))
@@ -1243,30 +1251,7 @@ class StartupTests(unittest.TestCase):
             ):
                 self.assertEqual(supervisor.main(), 0)
             version.assert_not_called()
-
-    def test_a_bind_mode_startup_accepts_old_docker_apis(self) -> None:
-        for api_version in ("1.43", "1.44"):
-            with self.subTest(api_version=api_version):
-                with tempfile.TemporaryDirectory() as root:
-                    server = mock.Mock()
-                    server.serve_forever.side_effect = KeyboardInterrupt
-                    with (
-                        mock.patch.object(
-                            supervisor, "HOST_DATA_DIR", PurePosixPath(root)
-                        ),
-                        mock.patch.object(supervisor, "WORKSPACES_VOLUME", ""),
-                        mock.patch.object(supervisor, "SPACES_VOLUME", ""),
-                        mock.patch.object(
-                            supervisor,
-                            "docker_version",
-                            return_value={"ApiVersion": api_version},
-                        ) as version,
-                        mock.patch.object(
-                            supervisor, "ThreadingHTTPServer", return_value=server
-                        ),
-                    ):
-                        self.assertEqual(supervisor.main(), 0)
-                    version.assert_not_called()
+        self.assertEqual(supervisor.api_version(), "v1.43")
 
     def test_each_mount_mode_selects_its_docker_api_version(self) -> None:
         response = mock.Mock(status=200)
@@ -1314,21 +1299,27 @@ class StartupTests(unittest.TestCase):
                 server.assert_not_called()
 
     def test_a_volume_mode_startup_refuses_an_unreadable_docker_version(self) -> None:
-        server = mock.Mock()
-        with (
-            mock.patch.object(supervisor, "WORKSPACES_VOLUME", "neha-workspaces"),
-            mock.patch.object(supervisor, "SPACES_VOLUME", "neha-spaces"),
-            mock.patch.object(
-                supervisor,
-                "docker_version",
-                side_effect=supervisor.DockerError("the socket is unavailable"),
-            ),
-            mock.patch.object(
-                supervisor, "ThreadingHTTPServer", return_value=server
-            ),
+        for error in (
+            supervisor.DockerError("the daemon answered 500"),
+            ConnectionRefusedError(111, "connection refused"),
+            FileNotFoundError("/var/run/docker.sock"),
         ):
-            self.assertEqual(supervisor.main(), 2)
-        server.assert_not_called()
+            with self.subTest(error=type(error).__name__):
+                server = mock.Mock()
+                with (
+                    mock.patch.object(
+                        supervisor, "WORKSPACES_VOLUME", "neha-workspaces"
+                    ),
+                    mock.patch.object(supervisor, "SPACES_VOLUME", "neha-spaces"),
+                    mock.patch.object(
+                        supervisor, "docker_version", side_effect=error
+                    ),
+                    mock.patch.object(
+                        supervisor, "ThreadingHTTPServer", return_value=server
+                    ),
+                ):
+                    self.assertEqual(supervisor.main(), 2)
+                server.assert_not_called()
 
     def test_a_volume_mode_startup_requires_two_distinct_volumes(self) -> None:
         server = mock.Mock()

@@ -255,7 +255,7 @@ mcp.neha.local {
 
 `internal: true` leaves `mcp-edge` and `mcp-internal` without a default route. The TLS proxy has no published port, so only the Space on `mcp-edge` reaches its 443 listener, and only the proxy reaches the MCP server on `mcp-internal`. Workers are on none of these networks.
 
-If the MCP server itself needs the internet, it joins `mcp-egress` (a separate bridge network with outbound NAT) in addition to `mcp-internal`. Do **not** attach it to `workers` or `internal`: that would put a plaintext MCP backend on the same network as ordinary Workers and bypass the TLS proxy. `mcp-egress` gives the MCP server a route off the host but no ingress; nothing else joins it.
+If the MCP server itself needs the internet, it joins `mcp-egress` (a separate bridge network with outbound NAT) in addition to `mcp-internal`. Do **not** attach it to any network the Workers, the Space, or the public Caddy join: that would put a plaintext MCP backend beside ordinary Workers and bypass the TLS proxy. `mcp-egress` gives the MCP server a route off the host but no ingress; nothing else joins it.
 
 The proxy's root CA is created on its first run inside the `mcp_proxy_data` volume. Start it first, export the root, and build a bundle that keeps the Space image's public roots and adds the proxy's:
 
@@ -273,13 +273,19 @@ cat ./mcp-proxy-root.crt >> ./ca-bundle.pem
 docker compose -f compose.yml -f compose.macos.yml -f compose.mcp.yml up -d
 ```
 
-Verify that the Space's network reaches the proxy, the CA is trusted, and the proxy reaches the MCP server. A 4xx HTTP answer is fine; a TLS error is not. The Space image has no HTTP client, so use a throwaway one on `mcp-edge`:
+Verify that the Space's network reaches the proxy, the CA is trusted, and the proxy reaches the MCP server. The check prints the HTTP status: a 2xx, 3xx, or 4xx answer means TLS and routing worked, while a 5xx or no status at all is a failure. The Space image has no HTTP client, so use a throwaway one on `mcp-edge`:
 
 ```bash
-docker run --rm --network neha-mcp-edge \
+status=$(docker run --rm --network neha-mcp-edge \
   -v "$PWD/ca-bundle.pem:/etc/neha/ca-bundle.pem:ro" \
-  curlimages/curl -s -o /dev/null --cacert /etc/neha/ca-bundle.pem \
-  https://mcp.neha.local/
+  curlimages/curl -s -o /dev/null -w '%{http_code}' \
+  --cacert /etc/neha/ca-bundle.pem https://mcp.neha.local/)
+echo "MCP proxy HTTP $status"
+case "$status" in
+  2??|3??|4??) ;;
+  5??) echo "the MCP backend failed with HTTP $status" >&2; exit 1 ;;
+  *) echo "TLS or connection failure (no HTTP status)" >&2; exit 1 ;;
+esac
 ```
 
 Verify that the proxy has **no external ingress**. Its port bindings must be empty, and only Caddy's 80 and 443 may be published on the host:
@@ -312,7 +318,19 @@ docker run --rm --network neha-workers --entrypoint sh neha-worker:dev \
 # not visible from a Worker
 ```
 
-From another machine, a request for the MCP hostname must not answer as the MCP server: nothing publishes the proxy, and the public Caddy has no MCP site in this pattern. For example, `curl --max-time 3 https://mcp.neha.local/` fails or reaches Caddy's default answer instead of the MCP server.
+From another machine, request the MCP hostname at the deployment host's public address, with the address pinned and a known CA bundle supplied, so a DNS failure or a missing trust store is not mistaken for isolation:
+
+```bash
+# Replace with the deployment host's public IPv4 address and the CA that signs
+# its public certificate (the OS bundle for a public name).
+PUBLIC_IP=<deployment-host-public-ip>
+curl -sS --max-time 3 \
+  --resolve "mcp.neha.local:443:$PUBLIC_IP" \
+  --cacert /etc/ssl/certs/ca-certificates.crt \
+  -o /dev/null -w '%{http_code}\n' https://mcp.neha.local/
+```
+
+The expected result is a Caddy 4xx (often `421`) or a TLS handshake error because the public Caddy has no MCP site; the request must never reach the MCP server. A DNS or generic connection failure at this point is not evidence either way—the authoritative check is the empty `HostConfig.PortBindings` above.
 
 In the Space, configure the MCP server's address as the exact streamable-http URL, such as `https://mcp.neha.local/mcp`. Never disable certificate verification (`NODE_TLS_REJECT_UNAUTHORIZED=0`, `curl -k`, or a Caddy site without TLS) to make a private deployment work: trust the deployment's CA on the machines that use it instead. If you remove the `mcp_proxy_data` volume, the proxy creates a new root; export and trust it again.
 

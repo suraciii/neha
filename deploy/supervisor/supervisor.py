@@ -1079,7 +1079,7 @@ def main() -> int:
         # rather than expose one Computer's files to another.
         try:
             version = docker_version()
-        except DockerError as error:
+        except (DockerError, OSError, http.client.HTTPException) as error:
             print(
                 f"supervisor: the Docker API version could not be read: {error}",
                 file=sys.stderr,
