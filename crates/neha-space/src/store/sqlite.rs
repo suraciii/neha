@@ -766,6 +766,13 @@ impl SqliteStore {
             sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'table'")
                 .fetch_all(&mut *connection)
                 .await?;
+        if let Some(missing) = crate::projection::ProjectionTable::missing_core(|name| {
+            tables.iter().any(|known| known == name)
+        }) {
+            return Err(corrupt(format!(
+                "the projection table {missing} is missing; this Space must be restored or rebuilt"
+            )));
+        }
         let file_scopes_present = tables.iter().any(|table| table == "proj_file_scopes");
         let mut metadata = ProjectionMetadata {
             last_seq,

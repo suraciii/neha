@@ -142,6 +142,25 @@ impl ProjectionTable {
         matches!(self, Self::Actions | Self::PageVersions)
     }
 
+    /// Whether a projection read may tolerate this table's absence.
+    ///
+    /// The File-scope table arrived in a later additive expansion, so a
+    /// legacy database can miss it and rebuild it. Every core projection table
+    /// is part of the baseline and a missing one is corruption, not a fresh
+    /// Space.
+    pub(crate) const fn is_optional(self) -> bool {
+        matches!(self, Self::FileScopes)
+    }
+
+    /// Returns the first core projection table `known` does not contain.
+    pub(crate) fn missing_core(known: impl Fn(&str) -> bool) -> Option<&'static str> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|table| !table.is_optional() && !known(table.name()))
+            .map(Self::name)
+    }
+
     pub(crate) const fn primary_key(self) -> &'static [&'static str] {
         match self {
             Self::Messages => &["message_id"],

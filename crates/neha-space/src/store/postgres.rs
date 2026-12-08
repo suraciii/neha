@@ -1051,6 +1051,13 @@ impl PostgresStore {
         )
         .fetch_all(&mut *transaction)
         .await?;
+        if let Some(missing) = crate::projection::ProjectionTable::missing_core(|name| {
+            tables.iter().any(|known| known == name)
+        }) {
+            return Err(corrupt(format!(
+                "the projection table {missing} is missing; this Space must be restored or rebuilt"
+            )));
+        }
         let file_scopes_present = tables.iter().any(|table| table == "proj_file_scopes");
         let mut metadata = ProjectionMetadata {
             last_seq,

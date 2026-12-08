@@ -1068,6 +1068,44 @@ async fn sqlite_empty_v38_without_file_scopes_reads_untrusted_metadata() {
 }
 
 #[tokio::test]
+async fn sqlite_missing_core_projection_table_refuses_open_and_cannot_sign() {
+    let (directory, home, record, projected) = sqlite_fixture().await;
+    close_sqlite(record, projected).await;
+    let pool = sqlite_pool(&directory).await;
+    sqlx::query("DROP TABLE proj_questions")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut connection = pool.acquire().await.unwrap();
+    let error = crate::store::sqlite::SqliteStore::read_projection_metadata(&mut connection)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("proj_questions"), "{error}");
+    drop(connection);
+
+    // The empty Space must not be certified Fresh over a missing core table,
+    // so no serve and no manifest 3 signature is possible.
+    let record = Arc::new(Store::open(&home).await.unwrap());
+    let error = match ProjectedStore::open(Arc::clone(&record)).await {
+        Ok(_) => panic!("a missing core projection table was served"),
+        Err(error) => error,
+    };
+    assert!(error.to_string().contains("proj_questions"), "{error}");
+    let markers: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM meta WHERE key = 'projection_seq'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(markers, 0, "a refused open must not sign a manifest");
+    pool.close().await;
+    Arc::try_unwrap(record)
+        .ok()
+        .expect("the refused record is no longer shared")
+        .close()
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn sqlite_old_writer_manifest_two_cannot_be_resigned_without_rebuild() {
     let (directory, home, record, projected) = sqlite_fixture().await;
     let (_chat, _file, drafts) = file_corpus();
@@ -1424,6 +1462,51 @@ async fn postgres_manifest_two_rebuilds_both_file_projections() {
         .close()
         .await
         .unwrap();
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn postgres_missing_core_projection_table_refuses_serve_and_startup() {
+    let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        return;
+    };
+    let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let admin = crate::postgres::test_admin_pool(&url, &schema)
+        .await
+        .unwrap();
+    let space = Id::new();
+    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+    let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+    sqlx::query("DROP TABLE proj_questions")
+        .execute(&admin)
+        .await
+        .unwrap();
+    drop(projected);
+
+    let error = record.projection_metadata().await.unwrap_err();
+    assert!(error.to_string().contains("proj_questions"), "{error}");
+    let error = match ProjectedStore::open(Arc::clone(&record)).await {
+        Ok(_) => panic!("a missing core projection table was served"),
+        Err(error) => error,
+    };
+    assert!(error.to_string().contains("proj_questions"), "{error}");
+    Arc::try_unwrap(record)
+        .ok()
+        .expect("the record is no longer shared")
+        .close()
+        .await
+        .unwrap();
+
+    // A fresh startup has no owner URL, so admission must refuse the corrupt
+    // schema before any Space is served.
+    let refused = Store::open_postgres((*pool).clone(), space).await;
+    let error = match refused {
+        Ok(_) => panic!("startup accepted a missing core projection table"),
+        Err(error) => error,
+    };
+    assert!(error.to_string().contains("expand"), "{error}");
+    admin.close().await;
+    pool.close().await;
 }
 
 #[cfg(feature = "postgres")]
