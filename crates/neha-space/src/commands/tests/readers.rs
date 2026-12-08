@@ -22,7 +22,7 @@ use crate::identity::{Account, Session};
 use crate::server::ApiError;
 use crate::state::{ActionView, RunStatus};
 use crate::store::read::RunListQuery;
-use crate::store::{AppendRequest, StoreError, StoreReader};
+use crate::store::{AppendRequest, ProjectedStore, Store, StoreError, StoreReader};
 
 const PASSWORD: &str = "correct horse battery staple";
 const DAY: i64 = 24 * 60 * 60 * 1_000_000;
@@ -223,7 +223,7 @@ impl Fixture {
         }
     }
 
-    async fn set_standing_firing_seq(&self, work: Id, scheduled_at: i64, seq: Option<i64>) {
+    async fn set_standing_firing_details(&self, work: Id, scheduled_at: i64) {
         match self {
             Self::Sqlite { home, .. } => {
                 let options = sqlx::sqlite::SqliteConnectOptions::new()
@@ -232,23 +232,26 @@ impl Fixture {
                 let mut connection = sqlx::SqliteConnection::connect_with(&options)
                     .await
                     .unwrap();
-                sqlx::query("UPDATE proj_standing_firings SET seq = ? WHERE work_id = ? AND scheduled_at = ?")
-                    .bind(seq)
-                    .bind(work.to_string())
-                    .bind(scheduled_at)
-                    .execute(&mut connection)
-                    .await
-                    .unwrap();
+                sqlx::query(
+                    "UPDATE proj_standing_firings \
+                     SET run_status = 'failed', run_error = 'private run failure' \
+                     WHERE work_id = ? AND scheduled_at = ?",
+                )
+                .bind(work.to_string())
+                .bind(scheduled_at)
+                .execute(&mut connection)
+                .await
+                .unwrap();
             }
             #[cfg(feature = "postgres")]
             Self::Postgres { _pool, space, .. } => {
                 crate::postgres::space_raw_query(
                     *space,
-                    "UPDATE proj_standing_firings SET seq = $2 \
-                     WHERE space_id = $1 AND work_id = $3 AND scheduled_at = $4",
+                    "UPDATE proj_standing_firings \
+                     SET run_status = 'failed', run_error = 'private run failure' \
+                     WHERE space_id = $1 AND work_id = $2 AND scheduled_at = $3",
                 )
                 .bind(*space.as_uuid())
-                .bind(seq)
                 .bind(work.to_string())
                 .bind(scheduled_at)
                 .execute(&**_pool)
@@ -290,43 +293,6 @@ impl Fixture {
                 .execute(&**_pool)
                 .await
                 .unwrap();
-            }
-        }
-    }
-
-    async fn standing_firing_seqs(&self, work: Id) -> Vec<(i64, Option<i64>)> {
-        match self {
-            Self::Sqlite { home, .. } => {
-                let options = sqlx::sqlite::SqliteConnectOptions::new()
-                    .filename(home.db_path())
-                    .create_if_missing(false);
-                let mut connection = sqlx::SqliteConnection::connect_with(&options)
-                    .await
-                    .unwrap();
-                sqlx::query_as(
-                    "SELECT scheduled_at, seq FROM proj_standing_firings \
-                     WHERE work_id = ? ORDER BY scheduled_at",
-                )
-                .bind(work.to_string())
-                .fetch_all(&mut connection)
-                .await
-                .unwrap()
-            }
-            #[cfg(feature = "postgres")]
-            Self::Postgres { _pool, space, .. } => {
-                let rows = crate::postgres::space_raw_query(
-                    *space,
-                    "SELECT scheduled_at, seq FROM proj_standing_firings \
-                     WHERE space_id = $1 AND work_id = $2 ORDER BY scheduled_at",
-                )
-                .bind(*space.as_uuid())
-                .bind(work.to_string())
-                .fetch_all(&**_pool)
-                .await
-                .unwrap();
-                rows.iter()
-                    .map(|row| (row.get("scheduled_at"), row.get("seq")))
-                    .collect()
             }
         }
     }
@@ -724,6 +690,160 @@ impl Fixture {
     }
 }
 
+/// Storage-only fixture: no server, worker, or scheduler can consume test Runs.
+enum ProjectionFixture {
+    Sqlite {
+        _directory: tempfile::TempDir,
+        home: Home,
+        projected: Arc<ProjectedStore>,
+    },
+    #[cfg(feature = "postgres")]
+    Postgres {
+        _directory: tempfile::TempDir,
+        projected: Arc<ProjectedStore>,
+        _pool: Arc<sqlx::PgPool>,
+        space: Id,
+    },
+}
+
+impl ProjectionFixture {
+    async fn sqlite() -> Self {
+        let directory = tempfile::tempdir().unwrap();
+        let home = Home::open(directory.path().join("space")).unwrap();
+        let record = Arc::new(Store::open(&home).await.unwrap());
+        let projected = ProjectedStore::open(record).await.unwrap();
+        Self::Sqlite {
+            _directory: directory,
+            home,
+            projected,
+        }
+    }
+
+    #[cfg(feature = "postgres")]
+    async fn postgres() -> Option<Self> {
+        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+            return None;
+        };
+        let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let space = Id::new();
+        let record = Arc::new(Store::from_backend(
+            Arc::new(
+                crate::store::postgres::PostgresStore::open((*pool).clone(), space)
+                    .await
+                    .unwrap(),
+            ),
+            None,
+        ));
+        let projected = ProjectedStore::open(record).await.unwrap();
+        Some(Self::Postgres {
+            _directory: directory,
+            projected,
+            _pool: pool,
+            space,
+        })
+    }
+
+    fn projected(&self) -> &Arc<ProjectedStore> {
+        match self {
+            Self::Sqlite { projected, .. } => projected,
+            #[cfg(feature = "postgres")]
+            Self::Postgres { projected, .. } => projected,
+        }
+    }
+
+    fn reader(&self) -> StoreReader {
+        self.projected().record().reader()
+    }
+
+    async fn append(&self, request: AppendRequest) -> Vec<Event> {
+        self.projected().append(request).await.unwrap().events
+    }
+
+    async fn set_standing_firing_seq(&self, work: Id, scheduled_at: i64, seq: Option<i64>) {
+        match self {
+            Self::Sqlite { home, .. } => {
+                let options = sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(home.db_path())
+                    .create_if_missing(false);
+                let mut connection = sqlx::SqliteConnection::connect_with(&options)
+                    .await
+                    .unwrap();
+                sqlx::query(
+                    "UPDATE proj_standing_firings SET seq = ? \
+                     WHERE work_id = ? AND scheduled_at = ?",
+                )
+                .bind(seq)
+                .bind(work.to_string())
+                .bind(scheduled_at)
+                .execute(&mut connection)
+                .await
+                .unwrap();
+            }
+            #[cfg(feature = "postgres")]
+            Self::Postgres { _pool, space, .. } => {
+                crate::postgres::space_raw_query(
+                    *space,
+                    "UPDATE proj_standing_firings SET seq = $2 \
+                     WHERE space_id = $1 AND work_id = $3 AND scheduled_at = $4",
+                )
+                .bind(*space.as_uuid())
+                .bind(seq)
+                .bind(work.to_string())
+                .bind(scheduled_at)
+                .execute(&**_pool)
+                .await
+                .unwrap();
+            }
+        }
+    }
+
+    async fn standing_firing_seqs(&self, work: Id) -> Vec<(i64, Option<i64>)> {
+        match self {
+            Self::Sqlite { home, .. } => {
+                let options = sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(home.db_path())
+                    .create_if_missing(false);
+                let mut connection = sqlx::SqliteConnection::connect_with(&options)
+                    .await
+                    .unwrap();
+                sqlx::query_as(
+                    "SELECT scheduled_at, seq FROM proj_standing_firings \
+                     WHERE work_id = ? ORDER BY scheduled_at",
+                )
+                .bind(work.to_string())
+                .fetch_all(&mut connection)
+                .await
+                .unwrap()
+            }
+            #[cfg(feature = "postgres")]
+            Self::Postgres { _pool, space, .. } => {
+                let rows = crate::postgres::space_raw_query(
+                    *space,
+                    "SELECT scheduled_at, seq FROM proj_standing_firings \
+                     WHERE space_id = $1 AND work_id = $2 ORDER BY scheduled_at",
+                )
+                .bind(*space.as_uuid())
+                .bind(work.to_string())
+                .fetch_all(&**_pool)
+                .await
+                .unwrap();
+                rows.iter()
+                    .map(|row| (row.get("scheduled_at"), row.get("seq")))
+                    .collect()
+            }
+        }
+    }
+
+    async fn shutdown(self) {
+        match self {
+            Self::Sqlite { projected, .. } => projected.checkpoint().await.unwrap(),
+            #[cfg(feature = "postgres")]
+            Self::Postgres { projected, .. } => projected.checkpoint().await.unwrap(),
+        }
+    }
+}
+
 struct User {
     account: Account,
     session: Session,
@@ -858,7 +978,7 @@ async fn base(fixture: &Fixture) -> Base {
     }
 }
 
-async fn add_standing_work(fixture: &Fixture, base: &Base) -> Id {
+async fn add_standing_work(fixture: &Fixture, base: &Base, conversation: Id) -> Id {
     let work = Id::new();
     fixture
         .append(
@@ -869,7 +989,7 @@ async fn add_standing_work(fixture: &Fixture, base: &Base) -> Id {
                     json!({
                         "work": work,
                         "bot": base.bot,
-                        "conversation": base.chat,
+                        "conversation": conversation,
                         "creator": base.owner.account.id,
                         "name": "History",
                         "trigger": {"kind": "schedule", "every_seconds": 300},
@@ -885,9 +1005,99 @@ async fn add_standing_work(fixture: &Fixture, base: &Base) -> Id {
     work
 }
 
-async fn append_standing_occurrence(
-    fixture: &Fixture,
-    base: &Base,
+struct ProjectionBase {
+    owner: Id,
+    bot: Id,
+    chat: Id,
+    message: Id,
+}
+
+async fn projection_base(fixture: &ProjectionFixture) -> ProjectionBase {
+    let owner = Id::new();
+    let bot = Id::new();
+    let computer = Id::new();
+    let chat = Id::new();
+    let message = Id::new();
+    fixture
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                "standing-history:setup".to_owned(),
+                vec![
+                    draft(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    draft(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({"computer": computer, "owner": owner,
+                               "kind": "hosted", "workspace": "/tmp/workspace"}),
+                    ),
+                    draft(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({"bot": bot, "owner": owner, "name": "Scout",
+                               "computer": computer, "chat": chat}),
+                    ),
+                    draft(
+                        EventKind::ChatCreated,
+                        Author::User(owner),
+                        json!({"chat": chat, "owner": owner, "bot": bot}),
+                    ),
+                    draft(
+                        EventKind::MessageAdded,
+                        Author::User(owner),
+                        json!({"message": message, "chat": chat, "text": "anchor"}),
+                    ),
+                ],
+            )
+            .with_at(Timestamp::from_microseconds(NOW_MICROS).unwrap()),
+        )
+        .await;
+    ProjectionBase {
+        owner,
+        bot,
+        chat,
+        message,
+    }
+}
+
+async fn add_projected_standing_work(fixture: &ProjectionFixture, base: &ProjectionBase) -> Id {
+    let work = Id::new();
+    fixture
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                "standing-history:add".to_owned(),
+                vec![
+                    draft(
+                        EventKind::StandingWorkAdded,
+                        Author::Bot(base.bot),
+                        json!({
+                            "work": work,
+                            "bot": base.bot,
+                            "conversation": base.chat,
+                            "creator": base.owner,
+                            "name": "History",
+                            "trigger": {"kind": "schedule", "every_seconds": 300},
+                            "prompt": "check",
+                            "time_zone": "UTC"
+                        }),
+                    )
+                    .acting(base.owner),
+                ],
+            )
+            .with_at(Timestamp::from_microseconds(NOW_MICROS).unwrap()),
+        )
+        .await;
+    work
+}
+
+async fn append_projected_standing_occurrence(
+    fixture: &ProjectionFixture,
+    base: &ProjectionBase,
     work: Id,
     run: Id,
     scheduled_at: i64,
@@ -896,61 +1106,204 @@ async fn append_standing_occurrence(
     let scheduled = Timestamp::from_microseconds(scheduled_at).unwrap();
     let events = fixture
         .append(
-            vec![
-                draft(
-                    EventKind::RunQueued,
-                    Author::Bot(base.bot),
-                    json!({
-                        "run": run,
-                        "chat": base.chat,
-                        "bot": base.bot,
-                        "command": Id::new(),
-                        "message": base.message,
-                        "settles_command": false,
-                        "origin": "standing_work",
-                        "standing_work": work,
-                        "standing_scheduled_at": scheduled
-                    }),
-                )
-                .acting(base.owner.account.id),
-                draft(
-                    EventKind::StandingWorkFired,
-                    Author::Bot(base.bot),
-                    json!({
-                        "work": work,
-                        "scheduled_at": scheduled,
-                        "outcome": {"kind": "started", "run": run}
-                    }),
-                )
-                .acting(base.owner.account.id),
-            ],
-            Some(Timestamp::from_microseconds(fired_at).unwrap()),
+            AppendRequest::new(
+                Id::new(),
+                "standing-history:fire".to_owned(),
+                vec![
+                    draft(
+                        EventKind::RunQueued,
+                        Author::Bot(base.bot),
+                        json!({
+                            "run": run,
+                            "chat": base.chat,
+                            "bot": base.bot,
+                            "command": Id::new(),
+                            "message": base.message,
+                            "settles_command": false,
+                            "origin": "standing_work",
+                            "standing_work": work,
+                            "standing_scheduled_at": scheduled
+                        }),
+                    )
+                    .acting(base.owner),
+                    draft(
+                        EventKind::StandingWorkFired,
+                        Author::Bot(base.bot),
+                        json!({
+                            "work": work,
+                            "scheduled_at": scheduled,
+                            "outcome": {"kind": "started", "run": run}
+                        }),
+                    )
+                    .acting(base.owner),
+                ],
+            )
+            .with_at(Timestamp::from_microseconds(fired_at).unwrap()),
         )
         .await;
     events.last().expect("the firing event").seq
 }
 
-async fn finish_standing_run(fixture: &Fixture, base: &Base, run: Id, finished_at: i64) {
+async fn finish_projected_standing_run(
+    fixture: &ProjectionFixture,
+    base: &ProjectionBase,
+    run: Id,
+    finished_at: i64,
+) {
     fixture
         .append(
-            vec![
-                draft(
-                    EventKind::RunFinished,
-                    Author::Bot(base.bot),
-                    json!({"run": run, "status": "succeeded", "reply": null,
-                       "usage": null, "error": null}),
-                )
-                .acting(base.owner.account.id),
-            ],
-            Some(Timestamp::from_microseconds(finished_at).unwrap()),
+            AppendRequest::new(
+                Id::new(),
+                "standing-history:finish".to_owned(),
+                vec![
+                    draft(
+                        EventKind::RunFinished,
+                        Author::Bot(base.bot),
+                        json!({"run": run, "status": "succeeded", "reply": null,
+                           "usage": null, "error": null}),
+                    )
+                    .acting(base.owner),
+                ],
+            )
+            .with_at(Timestamp::from_microseconds(finished_at).unwrap()),
         )
         .await;
 }
 
-async fn standing_history_contract(fixture: &Fixture) {
+async fn standing_history_projection_contract(fixture: &ProjectionFixture) {
+    let base = projection_base(fixture).await;
+    let work = add_projected_standing_work(fixture, &base).await;
+    let empty_work = add_projected_standing_work(fixture, &base).await;
+    assert!(
+        fixture
+            .reader()
+            .standing_history(empty_work, 20)
+            .await
+            .unwrap()
+            .expect("an empty projected history is complete")
+            .is_empty()
+    );
+
+    let first_run = Id::new();
+    let second_run = Id::new();
+    let first_scheduled = NOW_MICROS + 300_000_000;
+    let second_scheduled = NOW_MICROS + 600_000_000;
+    let first_fired = NOW_MICROS + 800_000_000;
+    let second_fired = NOW_MICROS + 700_000_000;
+    let first_seq = append_projected_standing_occurrence(
+        fixture,
+        &base,
+        work,
+        first_run,
+        first_scheduled,
+        first_fired,
+    )
+    .await;
+    let second_seq = append_projected_standing_occurrence(
+        fixture,
+        &base,
+        work,
+        second_run,
+        second_scheduled,
+        second_fired,
+    )
+    .await;
+    finish_projected_standing_run(fixture, &base, second_run, NOW_MICROS + 900_000_000).await;
+    finish_projected_standing_run(fixture, &base, first_run, NOW_MICROS + 1_000_000_000).await;
+
+    assert_eq!(
+        fixture.standing_firing_seqs(work).await,
+        vec![
+            (first_scheduled, Some(first_seq.as_i64())),
+            (second_scheduled, Some(second_seq.as_i64()))
+        ],
+        "status updates preserve each firing's original record sequence"
+    );
+    let projected = fixture
+        .reader()
+        .standing_history(work, 20)
+        .await
+        .unwrap()
+        .expect("new firing rows have record order");
+    assert_eq!(projected.len(), 2);
+    assert_eq!(
+        projected[0].outcome,
+        neha::record::StandingOutcome::Started {
+            run: second_run,
+            check: None
+        }
+    );
+    assert_eq!(projected[0].run_status, Some(RunStatus::Succeeded));
+    assert_eq!(projected[0].fired_at.as_microseconds(), second_fired);
+    assert_eq!(
+        projected[1].outcome,
+        neha::record::StandingOutcome::Started {
+            run: first_run,
+            check: None
+        }
+    );
+    assert_eq!(projected[1].run_status, Some(RunStatus::Succeeded));
+    assert_eq!(projected[1].fired_at.as_microseconds(), first_fired);
+    let newest = fixture
+        .reader()
+        .standing_history(work, 1)
+        .await
+        .unwrap()
+        .expect("a limited projected history is complete");
+    assert_eq!(newest.len(), 1);
+    assert_eq!(
+        newest[0].outcome,
+        neha::record::StandingOutcome::Started {
+            run: second_run,
+            check: None
+        }
+    );
+
+    fixture
+        .set_standing_firing_seq(work, first_scheduled, None)
+        .await;
+    assert!(
+        fixture
+            .reader()
+            .standing_history(work, 1)
+            .await
+            .unwrap()
+            .is_none(),
+        "one legacy row outside the limit still makes mixed ordering unsafe"
+    );
+}
+
+/// Writes no RunQueued/RunFinished, so a live server has no Run to consume.
+async fn append_command_standing_firing(
+    fixture: &Fixture,
+    base: &Base,
+    work: Id,
+    scheduled_at: i64,
+) {
+    let scheduled = Timestamp::from_microseconds(scheduled_at).unwrap();
+    fixture
+        .append(
+            vec![
+                draft(
+                    EventKind::StandingWorkFired,
+                    Author::Bot(base.bot),
+                    json!({
+                    "work": work,
+                    "scheduled_at": scheduled,
+                    "outcome": {"kind": "skipped", "reason": "paused"}
+                    }),
+                )
+                .acting(base.owner.account.id),
+            ],
+            Some(Timestamp::from_microseconds(NOW_MICROS).unwrap()),
+        )
+        .await;
+}
+
+async fn standing_history_command_contract(fixture: &Fixture) {
     let base = base(fixture).await;
-    let work = add_standing_work(fixture, &base).await;
-    let empty_work = add_standing_work(fixture, &base).await;
+    let work = add_standing_work(fixture, &base, base.chat).await;
+    let empty_work = add_standing_work(fixture, &base, base.chat).await;
     assert!(
         fixture
             .command_ok(
@@ -977,137 +1330,54 @@ async fn standing_history_contract(fixture: &Fixture) {
         .err()
         .expect("missing Standing Work is not found");
     assert_eq!(missing.code(), ErrorCode::NotFound);
-
-    let first_run = Id::new();
-    let second_run = Id::new();
-    let first_scheduled = NOW_MICROS + 300_000_000;
-    let second_scheduled = NOW_MICROS + 600_000_000;
-    let first_seq = append_standing_occurrence(
-        fixture,
-        &base,
-        work,
-        first_run,
-        first_scheduled,
-        first_scheduled,
-    )
-    .await;
-    let second_seq = append_standing_occurrence(
-        fixture,
-        &base,
-        work,
-        second_run,
-        second_scheduled,
-        second_scheduled,
-    )
-    .await;
-    finish_standing_run(fixture, &base, second_run, NOW_MICROS + 700_000_000).await;
-    finish_standing_run(fixture, &base, first_run, NOW_MICROS + 800_000_000).await;
-
-    assert_eq!(
-        fixture.standing_firing_seqs(work).await,
-        vec![
-            (first_scheduled, Some(first_seq.as_i64())),
-            (second_scheduled, Some(second_seq.as_i64()))
-        ],
-        "status updates preserve each firing's original record sequence"
-    );
-    let projected = fixture
-        .reader()
-        .standing_history(work, 20)
+    let forbidden = fixture
+        .command(
+            &base.member,
+            CommandCall::StandingWorkHistory { work, limit: None },
+        )
         .await
-        .unwrap()
-        .expect("new firing rows have record order");
-    assert_eq!(projected.len(), 2);
-    assert_eq!(
-        projected[0].outcome,
-        neha::record::StandingOutcome::Started {
-            run: second_run,
-            check: None
-        }
-    );
-    assert_eq!(projected[0].run_status, Some(RunStatus::Succeeded));
-    assert_eq!(
-        projected[1].outcome,
-        neha::record::StandingOutcome::Started {
-            run: first_run,
-            check: None
-        }
-    );
+        .err()
+        .expect("a private Chat reader cannot read Standing Work history");
+    assert_eq!(forbidden.code(), ErrorCode::NotFound);
 
-    let newest = fixture
+    let group_work = add_standing_work(fixture, &base, base.group).await;
+    let scheduled = NOW_MICROS + 300_000_000;
+    append_command_standing_firing(fixture, &base, group_work, scheduled).await;
+    fixture
+        .set_standing_firing_details(group_work, scheduled)
+        .await;
+    let owner_history = fixture
         .command_ok(
             &base.owner,
             CommandCall::StandingWorkHistory {
-                work,
-                limit: Some(1),
+                work: group_work,
+                limit: None,
             },
         )
         .await;
-    assert_eq!(newest.as_array().unwrap().len(), 1);
-    assert_eq!(newest[0]["outcome"]["run"], json!(second_run));
-    let clamped = fixture
+    assert_eq!(owner_history[0]["run_status"], "failed");
+    assert_eq!(owner_history[0]["run_error"], "private run failure");
+    let member_history = fixture
         .command_ok(
-            &base.owner,
+            &base.member,
             CommandCall::StandingWorkHistory {
-                work,
-                limit: Some(0),
+                work: group_work,
+                limit: None,
             },
         )
         .await;
-    assert_eq!(clamped.as_array().unwrap().len(), 1);
+    assert!(member_history[0].get("run_status").is_none());
+    assert!(member_history[0].get("run_error").is_none());
+    assert!(member_history[0]["outcome"].is_object());
 
-    // Hot order deliberately disagrees with record order. The command must
-    // still use SQL until a legacy row makes that ordering unknowable.
-    fixture
-        .running()
-        .test_fields()
-        .state
-        .write()
-        .unwrap()
-        .standing_firings
-        .get_mut(&work)
-        .unwrap()
-        .reverse();
-    let sql_first = fixture
-        .command_ok(
-            &base.owner,
-            CommandCall::StandingWorkHistory { work, limit: None },
-        )
-        .await;
-    assert_eq!(sql_first[0]["outcome"]["run"], json!(second_run));
-    assert_eq!(sql_first[1]["outcome"]["run"], json!(first_run));
-
-    fixture
-        .set_standing_firing_seq(work, first_scheduled, None)
-        .await;
-    assert!(
-        fixture
-            .reader()
-            .standing_history(work, 1)
-            .await
-            .unwrap()
-            .is_none(),
-        "one legacy row outside the limit still makes mixed ordering unsafe"
-    );
-    let fallback = fixture
-        .command_ok(
-            &base.owner,
-            CommandCall::StandingWorkHistory { work, limit: None },
-        )
-        .await;
-    assert_eq!(fallback[0]["outcome"]["run"], json!(first_run));
-    assert_eq!(fallback[1]["outcome"]["run"], json!(second_run));
-
-    fixture
-        .set_standing_firing_seq(work, first_scheduled, Some(first_seq.as_i64()))
-        .await;
-    fixture
-        .corrupt_standing_firing(work, second_scheduled)
-        .await;
+    fixture.corrupt_standing_firing(group_work, scheduled).await;
     let error = fixture
         .command(
             &base.owner,
-            CommandCall::StandingWorkHistory { work, limit: None },
+            CommandCall::StandingWorkHistory {
+                work: group_work,
+                limit: None,
+            },
         )
         .await
         .err()
@@ -3727,17 +3997,34 @@ async fn postgres_projection_usage_and_plugin_contract() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn sqlite_projection_standing_history_contract() {
-    let fixture = Fixture::sqlite().await;
-    standing_history_contract(&fixture).await;
+    let fixture = ProjectionFixture::sqlite().await;
+    standing_history_projection_contract(&fixture).await;
     fixture.shutdown().await;
 }
 
 #[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread")]
 async fn postgres_projection_standing_history_contract() {
+    let Some(fixture) = ProjectionFixture::postgres().await else {
+        return;
+    };
+    standing_history_projection_contract(&fixture).await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_standing_history_command_contract() {
+    let fixture = Fixture::sqlite().await;
+    standing_history_command_contract(&fixture).await;
+    fixture.shutdown().await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_standing_history_command_contract() {
     let Some(fixture) = Fixture::postgres().await else {
         return;
     };
-    standing_history_contract(&fixture).await;
+    standing_history_command_contract(&fixture).await;
     fixture.shutdown().await;
 }
