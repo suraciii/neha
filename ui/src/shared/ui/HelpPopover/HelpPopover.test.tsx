@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { closeShortcutLayer, shortcutLayerCount } from "@/shared/lib/shortcuts";
 import HelpPopover, { type HelpEntry } from "./HelpPopover";
 
 const entries: HelpEntry[] = [
@@ -53,8 +54,11 @@ describe("HelpPopover", () => {
     const button = trigger(view);
     flush(() => fireEvent.click(button));
     expect(dialog()).not.toBeNull();
+    // The shell's one Escape dispatcher closes the top layer; the popover must
+    // have registered itself as that layer.
+    expect(shortcutLayerCount()).toBeGreaterThan(0);
 
-    flush(() => fireEvent.keyDown(document, { key: "Escape" }));
+    flush(() => closeShortcutLayer());
 
     expect(dialog()).toBeNull();
     expect(button.getAttribute("aria-expanded")).toBe("false");

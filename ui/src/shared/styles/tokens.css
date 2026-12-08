@@ -138,7 +138,28 @@
     --r-xl: 14px;
     /* A Chat bubble is rounder than any card the client raises. */
     --r-bubble: 18px;
+    --r-card-phone: 16px;
+    --r-sheet: 20px;
+    --r-pill: 999px;
     --ease-soft: cubic-bezier(0.2, 0.7, 0.3, 1);
+
+    /* One control height per role: the four-step 4px grid plus the 34px Tab
+       pill. Every button, icon button, field, chip, and header uses one of
+       these instead of a local height. */
+    --h-badge: 24px;
+    --h-pill-bar: 28px;
+    --h-ctl-sm: 32px;
+    --h-tab: 34px;
+    --h-ctl-md: 40px;
+    --h-ctl-lg: 44px;
+    --h-head-chat: 52px;
+    --h-head-page: 56px;
+
+    /* Four stacking tiers, so no two overlay classes collide. */
+    --z-sticky: 10;
+    --z-overlay: 30;
+    --z-dialog: 40;
+    --z-portal: 120;
 
     /* The two content measures a management surface shares: one reading column
      for prose, forms, and details, and the wider measure for a list or a
@@ -215,7 +236,7 @@
     --success: #3fb950;
 
     /* The dark-theme steps for the same eleven die colours. */
-    --bav-c-black: #ffffff;
+    --bav-c-black: #d4d4d4;
     --bav-c-blue: #1884fc;
     --bav-c-brown: #a16b39;
     --bav-c-cyan: #13b8a3;

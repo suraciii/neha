@@ -38,9 +38,9 @@
     display: grid;
     place-items: center;
     flex: none;
-    width: 40px;
-    height: 40px;
-    min-height: 40px;
+    width: var(--h-ctl-sm);
+    height: var(--h-ctl-sm);
+    min-height: var(--h-ctl-sm);
     border: 0;
     border-radius: var(--r-sm);
     background: transparent;

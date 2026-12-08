@@ -111,6 +111,13 @@
     font-size: var(--text-sm);
   }
 
+  /* Before the first words, the body names what a search covers instead of
+   drawing an empty panel. */
+  .search__hint {
+    padding: 10px 8px;
+    color: var(--ink-4);
+  }
+
   .search__group + .search__group {
     margin-top: var(--sp-5);
   }

@@ -55,8 +55,8 @@
   .spaces__close {
     display: grid;
     place-items: center;
-    width: 28px;
-    height: 28px;
+    width: var(--h-ctl-sm);
+    height: var(--h-ctl-sm);
     border-radius: var(--r-sm);
     color: var(--ink-4);
     transition:
@@ -157,7 +157,7 @@
     align-items: center;
     gap: 9px;
     width: 100%;
-    min-height: 38px;
+    min-height: var(--h-ctl-md);
     padding: 6px 10px;
     border-radius: var(--r-md);
     color: var(--ink-2);

@@ -3,7 +3,7 @@
 // editor; the Space's default Model is the one value the section states at the
 // top. Adding a Provider is one action under the list, never a form that sits
 // open beside it.
-import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type {
   CatalogPreview,
   CatalogStatus,
@@ -26,9 +26,9 @@ import {
   modelFieldSource,
   sourceOf,
 } from "@/shared/lib/domain";
-import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
+import Popover from "@/shared/ui/Popover";
 import ProviderConnectForm, { type CustomProviderInput } from "@/shared/ui/ProviderConnectForm";
 import type { SettingsReadStatus } from "../model/store";
 import CatalogSection from "./settings/CatalogSection";
@@ -165,29 +165,17 @@ export default function ModelSection(props: ModelSectionProps) {
   let picker: HTMLDivElement | undefined;
   let search: HTMLInputElement | undefined;
 
-  // The default Model's chooser covers the section while it is open, so Escape
-  // closes it before it reaches the dialog that holds it.
-  let removePicker: (() => void) | null = null;
   function showPicker(open: boolean, restore = false) {
     if (open === picking()) return;
     setRestoreFocus(false);
     setPicking(open);
     if (open) {
       setQuery("");
-      removePicker = openShortcutLayer({
-        id: "model-picker",
-        close: () => showPicker(false, true),
-      });
       queueMicrotask(() => {
         if (picking()) search?.focus();
       });
-    } else {
-      removePicker?.();
-      removePicker = null;
-      if (restore) setRestoreFocus(true);
-    }
+    } else if (restore) setRestoreFocus(true);
   }
-  onCleanup(() => removePicker?.());
 
   createEffect(
     () => restoreFocus() && !picking() && !props.busy,
@@ -200,21 +188,6 @@ export default function ModelSection(props: ModelSectionProps) {
       });
     },
   );
-
-  // A press outside dismisses the chooser without taking the focus away from
-  // the control the User pressed. It also cancels a return that is waiting for
-  // an in-flight write to finish.
-  onSettled(() => {
-    const dismiss = (event: MouseEvent) => {
-      const target = event.target;
-      if (!(target instanceof Node)) return;
-      if (trigger?.contains(target) || picker?.contains(target)) return;
-      if (picking()) showPicker(false);
-      else if (restoreFocus()) setRestoreFocus(false);
-    };
-    document.addEventListener("mousedown", dismiss);
-    return () => document.removeEventListener("mousedown", dismiss);
-  });
 
   const defaultModel = createMemo(() => props.models.find((model) => model.is_default));
 
@@ -290,27 +263,27 @@ export default function ModelSection(props: ModelSectionProps) {
     );
   }
 
-  function pickerKeyDown(event: KeyboardEvent) {
+  function searchKeyDown(event: KeyboardEvent) {
     if (event.isComposing) return;
-    const target = event.target;
-    if (target instanceof HTMLInputElement && target.type === "search") {
-      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-        const radios = enabledRadios();
-        const next = event.key === "ArrowDown" ? radios[0] : radios.at(-1);
-        if (!next) return;
-        event.preventDefault();
-        next.focus();
-        return;
-      }
-      if (event.key === "Enter") {
-        const matches = filteredGroups().reduce((count, group) => count + group.models.length, 0);
-        const only = enabledRadios()[0];
-        if (matches !== 1 || !only) return;
-        event.preventDefault();
-        void makeDefault(only.value);
-      }
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      const radios = enabledRadios();
+      const next = event.key === "ArrowDown" ? radios[0] : radios.at(-1);
+      if (!next) return;
+      event.preventDefault();
+      next.focus();
       return;
     }
+    if (event.key !== "Enter") return;
+    const matches = filteredGroups().reduce((count, group) => count + group.models.length, 0);
+    const only = enabledRadios()[0];
+    if (matches !== 1 || !only) return;
+    event.preventDefault();
+    void makeDefault(only.value);
+  }
+
+  function radioKeyDown(event: KeyboardEvent) {
+    if (event.isComposing) return;
+    const target = event.target;
     if (!(target instanceof HTMLInputElement) || target.type !== "radio" || target.disabled) {
       return;
     }
@@ -356,15 +329,17 @@ export default function ModelSection(props: ModelSectionProps) {
           </span>
           <Icon name={picking() ? "chevron-up" : "chevron-down"} size="sm" />
         </button>
-        <Show when={picking()}>
-          <div
-            ref={picker}
-            class="model-picker"
-            role="dialog"
-            aria-label={t("settings.models.default.title")}
-            tabindex="-1"
-            onKeyDown={pickerKeyDown}
-          >
+        <Popover
+          anchor={trigger}
+          open={picking()}
+          onClose={() => showPicker(false, true)}
+          align="end"
+          maxWidth={460}
+          role="dialog"
+          label={t("settings.models.default.title")}
+          class="model-picker"
+        >
+          <div ref={picker} class="model-picker__body">
             <p class="model-picker__title">{t("settings.models.default.title")}</p>
             <input
               ref={search}
@@ -376,6 +351,7 @@ export default function ModelSection(props: ModelSectionProps) {
               autocomplete="off"
               value={query()}
               onInput={(event) => setQuery(event.currentTarget.value)}
+              onKeyDown={searchKeyDown}
             />
             <Show
               when={filteredGroups().length > 0}
@@ -409,6 +385,7 @@ export default function ModelSection(props: ModelSectionProps) {
                               checked={model.is_default}
                               disabled={!model.tools || props.busy}
                               onChange={() => void makeDefault(model.id)}
+                              onKeyDown={radioKeyDown}
                             />
                             <span class="model-picker__name">
                               <span>{model.display_name ?? model.name}</span>
@@ -426,7 +403,7 @@ export default function ModelSection(props: ModelSectionProps) {
               </div>
             </Show>
           </div>
-        </Show>
+        </Popover>
       </div>
 
       <Show when={!defaultModel() && props.models.length > 0}>

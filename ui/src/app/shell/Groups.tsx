@@ -1,11 +1,10 @@
 import { createSignal, For, onCleanup, onSettled, Show } from "solid-js";
 import type { Account, Bot, ChatStatus, Group, PlanProgress, Preview, User } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { holdFocusIn } from "@/shared/lib/focusTrap";
 import { timeOfDay } from "@/shared/lib/format";
-import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import Avatar from "@/shared/ui/Avatar";
 import BotAvatar from "@/shared/ui/BotAvatar";
+import DialogShell from "@/shared/ui/DialogShell";
 import Icon from "@/shared/ui/Icon";
 import MemberPictures from "@/shared/ui/MemberPictures";
 
@@ -88,7 +87,7 @@ export function GroupRow(props: GroupRowProps) {
         <span class="roster__top">
           <span class="roster__name">{props.group.name}</span>
           <Show when={props.group.everyone}>
-            <span class="roster__badge">{t("group.public")}</span>
+            <span class="roster__badge badge">{t("group.public")}</span>
           </Show>
           <Show when={time()}>{(at) => <span class="roster__time">{at()}</span>}</Show>
         </span>
@@ -131,16 +130,10 @@ export function NewGroupSheet(props: NewGroupSheetProps) {
   const [isPublic, setIsPublic] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
-  let panel: HTMLDivElement | undefined;
   let input: HTMLInputElement | undefined;
   const otherUsers = () => props.users.filter((known) => known.id !== props.account.id);
 
-  onSettled(() => {
-    input?.focus();
-    const remove = openShortcutLayer({ id: "new-group", close: props.onClose });
-    return () => remove();
-  });
-  onCleanup(holdFocusIn({ panel: () => panel, fallback: () => input }));
+  onSettled(() => input?.focus());
 
   function toggle(id: string, selected: string[], set: (next: string[]) => void) {
     set(selected.includes(id) ? selected.filter((known) => known !== id) : [...selected, id]);
@@ -158,106 +151,87 @@ export function NewGroupSheet(props: NewGroupSheetProps) {
   }
 
   return (
-    <div class="dialog-layer">
-      <div
-        class="dialog group-sheet"
-        ref={panel}
-        role="dialog"
-        aria-modal="true"
-        aria-label={t("group.new.title")}
-      >
-        <header class="dialog__head">
-          <h2 class="dialog__title">{t("group.new.title")}</h2>
-          <button
-            class="dialog__close"
-            type="button"
-            aria-label={t("group.new.close")}
-            disabled={busy()}
-            onClick={props.onClose}
-          >
-            <Icon name="x" size="sm" />
-          </button>
-        </header>
-        <form class="group-sheet__form" onSubmit={(event) => void submit(event)}>
-          <label class="field">
-            <span class="field__label">{t("group.new.name")}</span>
-            <input
-              class="input"
-              ref={input}
-              type="text"
-              value={name()}
-              placeholder={t("group.new.nameHint")}
-              onInput={(event) => setName(event.currentTarget.value)}
-            />
-          </label>
-          <label class="group-sheet__choice">
-            <input
-              type="checkbox"
-              checked={isPublic()}
-              onChange={(event) => setIsPublic(event.currentTarget.checked)}
-            />
-            <span>{t("group.new.public")}</span>
-          </label>
-          <Show when={otherUsers().length > 0}>
-            <fieldset class="group-sheet__members">
-              <legend class="group-sheet__legend">{t("group.new.users")}</legend>
-              <For each={otherUsers()}>
-                {(user) => (
-                  <label class="group-sheet__choice">
-                    <input
-                      type="checkbox"
-                      checked={users().includes(user.id)}
-                      onChange={() => toggle(user.id, users(), setUsers)}
-                    />
-                    <Avatar name={user.display_name} small />
-                    <span>{user.display_name}</span>
-                  </label>
-                )}
-              </For>
-            </fieldset>
-          </Show>
-          <fieldset class="group-sheet__members">
-            <legend class="group-sheet__legend">{t("group.new.bots")}</legend>
-            <For each={props.bots}>
-              {(bot) => (
-                <label class="group-sheet__choice">
-                  <input
-                    type="checkbox"
-                    checked={bots().includes(bot.id)}
-                    onChange={() => toggle(bot.id, bots(), setBots)}
-                  />
-                  <BotAvatar
-                    name={bot.name}
-                    shape={bot.picture?.shape}
-                    colour={bot.picture?.colour}
-                    value={bot.picture?.value ?? undefined}
-                  />
-                  <span>{bot.name}</span>
-                </label>
-              )}
-            </For>
-          </fieldset>
-          <Show when={error()}>
-            {(said) => (
-              <p class="roster__form-error" role="alert">
-                {said()}
-              </p>
+    <DialogShell
+      title={t("group.new.title")}
+      closeLabel={t("group.new.close")}
+      size="md"
+      class="group-sheet"
+      busy={busy()}
+      onClose={props.onClose}
+      onSubmit={(event) => void submit(event)}
+      footer={{
+        cancel: { label: t("common.cancel"), onClick: props.onClose, disabled: busy() },
+        confirm: {
+          label: busy() ? t("group.new.creating") : t("group.new.create"),
+          disabled: busy() || name().trim() === "",
+        },
+      }}
+    >
+      <label class="field">
+        <span class="field__label">{t("group.new.name")}</span>
+        <input
+          class="input"
+          ref={input}
+          type="text"
+          value={name()}
+          placeholder={t("group.new.nameHint")}
+          onInput={(event) => setName(event.currentTarget.value)}
+        />
+      </label>
+      <label class="group-sheet__choice">
+        <input
+          type="checkbox"
+          checked={isPublic()}
+          onChange={(event) => setIsPublic(event.currentTarget.checked)}
+        />
+        <span>{t("group.new.public")}</span>
+      </label>
+      <Show when={otherUsers().length > 0}>
+        <fieldset class="group-sheet__members">
+          <legend class="group-sheet__legend">{t("group.new.users")}</legend>
+          <For each={otherUsers()}>
+            {(user) => (
+              <label class="group-sheet__choice">
+                <input
+                  type="checkbox"
+                  checked={users().includes(user.id)}
+                  onChange={() => toggle(user.id, users(), setUsers)}
+                />
+                <Avatar name={user.display_name} small />
+                <span>{user.display_name}</span>
+              </label>
             )}
-          </Show>
-          <div class="group-sheet__actions">
-            <button class="btn btn--quiet" type="button" disabled={busy()} onClick={props.onClose}>
-              {t("common.cancel")}
-            </button>
-            <button
-              class="btn btn--primary"
-              type="submit"
-              disabled={busy() || name().trim() === ""}
-            >
-              {busy() ? t("group.new.creating") : t("group.new.create")}
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
+          </For>
+        </fieldset>
+      </Show>
+      <fieldset class="group-sheet__members">
+        <legend class="group-sheet__legend">{t("group.new.bots")}</legend>
+        <For each={props.bots}>
+          {(bot) => (
+            <label class="group-sheet__choice">
+              <input
+                type="checkbox"
+                checked={bots().includes(bot.id)}
+                onChange={() => toggle(bot.id, bots(), setBots)}
+              />
+              <BotAvatar
+                name={bot.name}
+                shape={bot.picture?.shape}
+                colour={bot.picture?.colour}
+                value={bot.picture?.value ?? undefined}
+              />
+              <span>{bot.name}</span>
+            </label>
+          )}
+        </For>
+      </fieldset>
+      <Show when={error()}>
+        {(said) => (
+          <p class="roster__form-error" role="alert">
+            {said()}
+          </p>
+        )}
+      </Show>
+    </DialogShell>
   );
 }

@@ -61,11 +61,8 @@
 
   .screen__state {
     flex: none;
-    padding: 1px 8px;
-    border-radius: 999px;
     background: var(--sunken);
     color: var(--ink-2);
-    font-size: var(--text-sm);
     font-variant-numeric: tabular-nums;
   }
 
@@ -134,10 +131,12 @@
   }
 
   /* The canvas holds the keyboard while the User controls the screen, so it
-   shows the focus ring a control shows. */
+   shows the focus ring a control shows. Only the keyboard earns the ring, and
+   it reads in the display's own white ink instead of the accent, which
+   vanishes on the black ground. */
 
-  .screen__view canvas:focus {
-    outline: 2px solid var(--accent);
+  .screen__view canvas:focus-visible {
+    outline: 2px solid var(--screen-ink);
     outline-offset: -2px;
   }
 

@@ -158,7 +158,7 @@ export default function TaskList(props: TaskListProps) {
                         <Show when={task.tags.length > 0}>
                           <span class="task-list__row-tags">
                             <For each={task.tags}>
-                              {(tag) => <span class="task-list__tag">{tag}</span>}
+                              {(tag) => <span class="task-list__tag badge">{tag}</span>}
                             </For>
                           </span>
                         </Show>

@@ -84,9 +84,9 @@ describe("the shared primitives", () => {
 
   it("draws the icon-only control as one square, not a tall rectangle", () => {
     const button = rule(styles, ".btn--icon-only");
-    expect(declaration(button, "width")).toBe("36px");
-    expect(declaration(button, "height")).toBe("36px");
-    expect(declaration(button, "min-height")).toBe("36px");
+    expect(declaration(button, "width")).toBe("var(--h-ctl-sm)");
+    expect(declaration(button, "height")).toBe("var(--h-ctl-sm)");
+    expect(declaration(button, "min-height")).toBe("var(--h-ctl-sm)");
     const phone = media(styles, PHONE, ".btn--icon-only");
     expect(declaration(phone, "min-width")).toBe("40px");
     expect(declaration(phone, "min-height")).toBe("40px");
@@ -94,7 +94,7 @@ describe("the shared primitives", () => {
 
   it("gives every FilterChip the same selected state", () => {
     const chip = rule(styles, ".chip--button");
-    expect(declaration(chip, "min-height")).toBe("32px");
+    expect(declaration(chip, "min-height")).toBe("var(--h-ctl-sm)");
     const selected = sharedRule(styles, ".chip--button.is-active");
     expect(declaration(selected, "background")).toBe("var(--accent-soft)");
     expect(declaration(selected, "border-color")).toBe("var(--line-strong)");
@@ -111,27 +111,33 @@ describe("the shared primitives", () => {
     expect(allCss).not.toContain(".plugin-filters .chip--button.is-active");
     expect(allCss).not.toMatch(/\.bot-library__filter\s*\{/);
     // A phone chip keeps its finger target.
-    expect(declaration(media(styles, PHONE, ".chip--button"), "min-height")).toBe("40px");
+    expect(declaration(media(styles, PHONE, ".chip--button"), "min-height")).toBe(
+      "var(--h-ctl-md)",
+    );
   });
 
   it("draws a Badge at the shared 24px step", () => {
     const badge = sharedRule(styles, ".badge");
-    expect(declaration(badge, "height")).toBe("24px");
+    expect(declaration(badge, "height")).toBe("var(--h-badge)");
     expect(declaration(badge, "padding")).toBe("0 8px");
-    expect(declaration(badge, "border-radius")).toBe("999px");
+    expect(declaration(badge, "border-radius")).toBe("var(--r-pill)");
     expect(declaration(badge, "font-size")).toBe("var(--text-sm)");
   });
 
-  it("keeps the status pills that live with their component at 24px too", () => {
-    const state = rule(taskCard, ".task-card__state");
-    expect(declaration(state, "height")).toBe("24px");
-    expect(declaration(state, "padding")).toBe("0 8px");
-    const status = sharedRule(standing, ".standing-work__status");
-    expect(declaration(status, "height")).toBe("24px");
-    expect(declaration(status, "padding")).toBe("0 8px");
-    const host = rule(styles, ".host__badge");
-    expect(declaration(host, "height")).toBe("24px");
-    expect(declaration(host, "padding")).toBe("0 var(--sp-2)");
+  it("sizes every status pill from the Badge primitive, never privately", () => {
+    // The component sheets keep their own colour and placement rules, but the
+    // 24px height is the Badge's alone now.
+    for (const [path, selector] of [
+      [taskCard, ".task-card__state"],
+      [standing, ".standing-work__status"],
+      [styles, ".host__badge"],
+    ] as const) {
+      const local = findRules(selector, { path })[0];
+      if (!local) throw new Error(`no ${selector}`);
+      expect(declValue(local, "height"), selector).toBeUndefined();
+      expect(declValue(local, "min-height"), selector).toBeUndefined();
+    }
+    expect(declaration(sharedRule(styles, ".badge"), "height")).toBe("var(--h-badge)");
   });
 
   it("tells connected and attention apart", () => {
@@ -156,7 +162,7 @@ describe("the shared primitives", () => {
 
   it("keeps one TabPill geometry and flips its count on the chosen pill", () => {
     const pill = rule(styles, ".tab-pill");
-    expect(declaration(pill, "min-height")).toBe("34px");
+    expect(declaration(pill, "min-height")).toBe("var(--h-tab)");
     expect(declaration(pill, "padding")).toBe("0 var(--sp-3)");
     expect(declaration(pill, "border-radius")).toBe("var(--r-sm)");
     expect(declaration(pill, "font-size")).toBe("var(--text-md)");
@@ -167,7 +173,7 @@ describe("the shared primitives", () => {
     expect(declaration(sharedRule(styles, ".tab-pill.is-active .chip__count"), "background")).toBe(
       "var(--raised)",
     );
-    expect(declaration(media(styles, PHONE, ".tab-pill"), "min-height")).toBe("40px");
+    expect(declaration(media(styles, PHONE, ".tab-pill"), "min-height")).toBe("var(--h-ctl-md)");
   });
 
   it("aligns the in-chat banner and the shared list columns", () => {

@@ -44,6 +44,11 @@ const KIND_LABELS: Record<SearchKind, MessageKey> = {
   group: "search.kind.group",
 };
 
+// The Space may group a result under a kind this build does not label. The
+// client's one neutral kind word keeps such a group from borrowing another
+// kind's name, "Group" above all.
+const NEUTRAL_KIND: MessageKey = "browse.category.other";
+
 /** What the surface asks the Space for besides the words. */
 export interface SearchFilters {
   bot: string | null;
@@ -206,8 +211,13 @@ export default function SearchDialog(props: SearchDialogProps) {
       if (author !== null) parts.push(author);
       const at = when(result.at);
       if (at !== null) parts.push(at);
-    } else {
+    } else if (kind === "bot" || kind === "group") {
       parts.push(kind === "bot" ? t("search.result.bot") : t("search.result.group"));
+      const at = when(result.at);
+      if (at !== null) parts.push(t("search.result.created", { when: at }));
+    } else {
+      // An unknown kind says only when the record holds the result; the row
+      // never claims to be a Bot or a Group.
       const at = when(result.at);
       if (at !== null) parts.push(t("search.result.created", { when: at }));
     }
@@ -216,7 +226,9 @@ export default function SearchDialog(props: SearchDialogProps) {
   }
 
   function kindLabel(kind: SearchKind): string {
-    return t(KIND_LABELS[kind]);
+    // The kind arrives from the Space: a newer Space may name a kind this
+    // build does not know, and the label falls back to the neutral word.
+    return t(Object.hasOwn(KIND_LABELS, kind) ? KIND_LABELS[kind] : NEUTRAL_KIND);
   }
 
   function groupsWithMatches(): SearchResults["groups"] {
@@ -331,6 +343,12 @@ export default function SearchDialog(props: SearchDialogProps) {
           aria-busy={loading() ? "true" : "false"}
           aria-label={t("search.results")}
         >
+          <Show when={!error() && !loading() && answer() === null && query().trim() === ""}>
+            <p class="search__state search__state-text search__hint">
+              {t("search.kind.message")} · {t("search.kind.file")} · {t("search.kind.bot")} ·{" "}
+              {t("search.kind.group")}
+            </p>
+          </Show>
           <Show when={error()}>
             {(said) => (
               <div class="search__state" role="alert">
@@ -380,7 +398,9 @@ export default function SearchDialog(props: SearchDialogProps) {
                                           ? "file"
                                           : group.kind === "group"
                                             ? "users"
-                                            : "message"
+                                            : group.kind === "message" || group.kind === "bot"
+                                              ? "message"
+                                              : "dot"
                                       }
                                       size="sm"
                                     />

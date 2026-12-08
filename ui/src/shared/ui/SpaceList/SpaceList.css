@@ -148,8 +148,8 @@
     display: grid;
     place-items: center;
     flex: none;
-    width: 26px;
-    height: 26px;
+    width: var(--h-ctl-sm);
+    height: var(--h-ctl-sm);
     border-radius: var(--r-sm);
     color: var(--ink-3);
     transition:

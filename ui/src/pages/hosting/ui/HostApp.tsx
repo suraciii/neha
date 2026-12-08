@@ -1,6 +1,15 @@
-import { createSignal, createUniqueId, For, onCleanup, onSettled, Show } from "solid-js";
+import {
+  createEffect,
+  createSignal,
+  createUniqueId,
+  For,
+  onCleanup,
+  onSettled,
+  Show,
+} from "solid-js";
 import { t } from "@/shared/i18n";
 import { holdFocusIn } from "@/shared/lib/focusTrap";
+import { closeShortcutLayer } from "@/shared/lib/shortcuts";
 import Brand from "@/shared/ui/Brand";
 import Icon from "@/shared/ui/Icon";
 import LocaleSwitch from "@/shared/ui/LocaleSwitch";
@@ -289,7 +298,7 @@ function SpaceInvitationsDialog(props: SpaceInvitationsDialogProps) {
                       <div class="host__space-invitation-main">
                         <div class="host__space-invitation-heading">
                           <strong class="mono">{invitation.id}</strong>
-                          <span class="host__badge">
+                          <span class="host__badge badge">
                             {spaceInvitationStatusLabel(invitation.status)}
                           </span>
                         </div>
@@ -952,6 +961,20 @@ export default function HostApp() {
     open,
     joinInvitation,
   };
+
+  // The Host entry has no signed-in route to own Escape, but its Space menu
+  // and its dialogs register shortcut layers all the same.
+  createEffect(
+    () => undefined,
+    () => {
+      const onKey = (event: KeyboardEvent) => {
+        if (event.key !== "Escape" || event.defaultPrevented) return;
+        if (closeShortcutLayer()) event.preventDefault();
+      };
+      document.addEventListener("keydown", onKey);
+      return () => document.removeEventListener("keydown", onKey);
+    },
+  );
 
   return (
     <div class="host">

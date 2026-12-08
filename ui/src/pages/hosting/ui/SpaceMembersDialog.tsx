@@ -265,7 +265,9 @@ export default function SpaceMembersDialog(props: SpaceMembersDialogProps) {
                         <div class="host__space-member-name">
                           <strong>{member.display_name}</strong>
                           <Show when={isOwner(member)}>
-                            <span class="host__badge">{t("host.space_members.role.owner")}</span>
+                            <span class="host__badge badge">
+                              {t("host.space_members.role.owner")}
+                            </span>
                           </Show>
                         </div>
                         <span class="host__space-member-email">{member.email}</span>

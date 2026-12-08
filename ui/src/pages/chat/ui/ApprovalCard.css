@@ -220,12 +220,6 @@
     font-variant-numeric: tabular-nums;
   }
 
-  .approval__stack .btn {
-    min-height: 32px;
-    padding: 0 10px;
-    font-size: var(--text-sm);
-  }
-
   @media (max-width: 900px) {
     /* A waiting card's controls meet the touch floor on a phone. */
     .approval__stack .btn {

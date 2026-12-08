@@ -33,6 +33,13 @@ vi.mock("@/shared/api", async (importOriginal) => ({
 
 useView();
 
+// A portaled dialog lives in the document, not the app's container.
+function groupSheet(): HTMLElement {
+  const sheet = document.querySelector<HTMLElement>(".group-sheet");
+  if (!sheet) throw new Error("no group sheet");
+  return sheet;
+}
+
 beforeEach(() => {
   localStorage.clear();
 });
@@ -120,7 +127,7 @@ describe("App Groups", () => {
     await waitFor(() => expect(view.container.querySelector(".roster__new")).toBeTruthy());
     // A Space with no Bot to list still offers New Group from the plus.
     chooseNew(view, "New Group");
-    const sheet = view.container.querySelector<HTMLElement>(".group-sheet");
+    const sheet = groupSheet();
     if (!sheet) throw new Error("no New Group sheet");
     expect(
       [...sheet.querySelectorAll(".group-sheet__legend")].some(
@@ -142,7 +149,7 @@ describe("App Groups", () => {
   it("creates a Group from the sheet and opens it", async () => {
     const view = await openChat();
     chooseNew(view, "New Group");
-    const sheet = view.container.querySelector<HTMLElement>(".group-sheet");
+    const sheet = groupSheet();
     if (!sheet) throw new Error("no New Group sheet");
     expect(sheet.getAttribute("role")).toBe("dialog");
     expect(sheet.getAttribute("aria-modal")).toBe("true");
@@ -173,7 +180,7 @@ describe("App Groups", () => {
       { name: "Launch crew", users: ["u2"], bots: ["b1"], public: true },
     ]);
     expect(rosterRow(view, "Launch crew").textContent).toContain("Public");
-    await waitFor(() => expect(view.container.querySelector(".group-sheet")).toBeNull());
+    await waitFor(() => expect(document.querySelector(".group-sheet")).toBeNull());
   });
 
   it("sends resolved all-Bots addresses and carries every queued Run", async () => {
@@ -496,7 +503,7 @@ describe("App Groups", () => {
     const trigger = element<HTMLButtonElement>(view, ".chat__name--group");
     trigger.focus();
     flush(() => fireEvent.click(trigger));
-    const sheet = view.container.querySelector<HTMLElement>(".group-sheet");
+    const sheet = groupSheet();
     if (!sheet) throw new Error("no Group members sheet");
     // Threads is a page-level quiet action, not a control wedged into the head.
     expect(sheet.querySelector(".dialog__head .btn")).toBeNull();
@@ -538,6 +545,9 @@ describe("App Groups", () => {
       'button[aria-label="Close Group members"]',
     );
     if (!close) throw new Error("no close Group members control");
+    // The revoke write has finished when its button re-enables; only then can
+    // the sheet be dismissed.
+    await waitFor(() => expect(close.disabled).toBe(false));
     flush(() => fireEvent.click(close));
     await waitFor(() => expect(document.activeElement).toBe(trigger));
   });
@@ -545,7 +555,7 @@ describe("App Groups", () => {
   it("renders member roles and keeps Bot and Everyone grants within their roles", async () => {
     const view = await openGroup([], { ...groupFixture(), everyone: "post" });
     flush(() => fireEvent.click(element(view, ".chat__name--group")));
-    const sheet = view.container.querySelector<HTMLElement>(".group-sheet");
+    const sheet = groupSheet();
     if (!sheet) throw new Error("no Group members sheet");
     const row = (name: string) =>
       [...sheet.querySelectorAll<HTMLElement>(".group-members__row")].find((known) =>
@@ -1105,14 +1115,14 @@ describe("App Groups", () => {
     const push = vi.spyOn(history, "pushState");
     const back = vi.spyOn(history, "back");
     flush(() => fireEvent.click(element(view, ".chat__name--group")));
-    await waitFor(() => expect(view.container.querySelector(".group-sheet")).toBeTruthy());
+    await waitFor(() => expect(document.querySelector(".group-sheet")).toBeTruthy());
     expect(push).toHaveBeenCalledTimes(1);
-    const members = element(view, ".group-sheet");
+    const members = groupSheet();
     const threads = members.querySelector<HTMLButtonElement>(".group-members__links .link-btn");
     if (!threads) throw new Error("no Threads control in Members");
     flush(() => fireEvent.click(threads));
     await waitFor(() => expect(view.container.querySelector(".group-threads")).toBeTruthy());
-    await waitFor(() => expect(view.container.querySelector(".group-sheet")).toBeNull());
+    await waitFor(() => expect(document.querySelector(".group-sheet")).toBeNull());
     expect(push).toHaveBeenCalledTimes(1);
     expect(back).toHaveBeenCalledTimes(1);
     expect(history.state?.nehaOverlay).not.toEqual({ kind: "threads" });
@@ -1742,11 +1752,11 @@ describe("App Groups", () => {
     await waitFor(() => expect(view.container.querySelector(".app--detail")).toBeTruthy());
     const trigger = element<HTMLButtonElement>(view, ".chat__name--group");
     flush(() => fireEvent.click(trigger));
-    await waitFor(() => expect(view.container.querySelector(".group-sheet")).toBeTruthy());
+    await waitFor(() => expect(document.querySelector(".group-sheet")).toBeTruthy());
     expect(history.state?.nehaOverlay).toMatchObject({ kind: "members" });
 
     history.back();
-    await waitFor(() => expect(view.container.querySelector(".group-sheet")).toBeNull());
+    await waitFor(() => expect(document.querySelector(".group-sheet")).toBeNull());
     expect(element(view, ".chat__name--group").textContent).toContain("Launch");
     expect(history.state?.chat).toBe("g1");
   });
@@ -1756,12 +1766,20 @@ describe("App Groups", () => {
     mobile();
     await waitFor(() => expect(view.container.querySelector(".app--detail")).toBeTruthy());
     flush(() => fireEvent.click(element(view, ".chat__name--group")));
-    await waitFor(() => expect(view.container.querySelector(".group-sheet")).toBeTruthy());
+    await waitFor(() => expect(document.querySelector(".group-sheet")).toBeTruthy());
 
     flush(() =>
-      fireEvent.click(element(view, '.group-sheet button[aria-label="Close Group members"]')),
+      fireEvent.click(
+        (() => {
+          const close = groupSheet().querySelector<HTMLButtonElement>(
+            'button[aria-label="Close Group members"]',
+          );
+          if (!close) throw new Error("no close control");
+          return close;
+        })(),
+      ),
     );
-    await waitFor(() => expect(view.container.querySelector(".group-sheet")).toBeNull());
+    await waitFor(() => expect(document.querySelector(".group-sheet")).toBeNull());
     expect(element(view, ".chat__name--group").textContent).toContain("Launch");
     expect(history.state?.chat).toBe("g1");
   });

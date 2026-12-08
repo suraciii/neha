@@ -3,6 +3,7 @@ import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Account, Bot, Chat, Commands } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
+import { closeShortcutLayer, shortcutLayerCount } from "@/shared/lib/shortcuts";
 import ChatHeader from "./ChatHeader";
 import { createChatIdentity } from "./identity";
 import { createChatStatus } from "./status";
@@ -35,6 +36,17 @@ type HeaderProps = Parameters<typeof ChatHeader>[0];
 function element<T extends Element>(container: HTMLElement, selector: string): T {
   const found = container.querySelector<T>(selector);
   if (!found) throw new Error(`no ${selector} in the view`);
+  return found;
+}
+
+// The Subagent panel is portaled into the body, outside the rendered view.
+function panel(): HTMLElement | null {
+  return document.querySelector<HTMLElement>(".chat__background-panel");
+}
+
+function inPanel<T extends Element>(selector: string): T {
+  const found = panel()?.querySelector<T>(selector);
+  if (!found) throw new Error(`no ${selector} in the Subagent panel`);
   return found;
 }
 
@@ -168,12 +180,10 @@ describe("ChatHeader Subagent panel", () => {
       ],
     });
     flush(() => fireEvent.click(element<HTMLButtonElement>(view.container, ".chat__background")));
-    expect(view.container.querySelector("[data-subagent='s1'] .chat__agent-stop")).not.toBeNull();
-    expect(view.container.querySelector("[data-subagent='s2'] .chat__agent-stop")).toBeNull();
+    expect(inPanel("[data-subagent='s1'] .chat__agent-stop")).not.toBeNull();
+    expect(panel()?.querySelector("[data-subagent='s2'] .chat__agent-stop")).toBeNull();
     expect(view.command).not.toHaveBeenCalledWith("subagent_show", expect.anything());
-    fireEvent.click(
-      element<HTMLButtonElement>(view.container, "[data-subagent='s1'] .chat__agent-stop"),
-    );
+    fireEvent.click(inPanel<HTMLButtonElement>("[data-subagent='s1'] .chat__agent-stop"));
     await waitFor(() =>
       expect(view.command).toHaveBeenCalledWith("subagent_stop", { subagent: "s1" }),
     );
@@ -183,33 +193,26 @@ describe("ChatHeader Subagent panel", () => {
     const view = header();
     expect(view.container.querySelector(".chat__stop")).toBeNull();
     flush(() => fireEvent.click(element<HTMLButtonElement>(view.container, ".chat__background")));
-    await waitFor(() =>
-      expect(view.container.querySelectorAll(".chat__agent-stop")).toHaveLength(0),
-    );
+    await waitFor(() => expect(panel()).not.toBeNull());
+    await waitFor(() => expect(panel()?.querySelectorAll(".chat__agent-stop")).toHaveLength(0));
 
-    fireEvent.click(
-      element<HTMLButtonElement>(view.container, "[data-subagent='s1'] .chat__agent-summary"),
-    );
+    fireEvent.click(inPanel<HTMLButtonElement>("[data-subagent='s1'] .chat__agent-summary"));
     await waitFor(() =>
-      expect(view.container.querySelector(".chat__agent-detail")?.textContent).toContain(
+      expect(panel()?.querySelector(".chat__agent-detail")?.textContent).toContain(
         "Found the answer",
       ),
     );
-    const detail = view.container.querySelector(".chat__agent-detail")?.textContent ?? "";
+    const detail = panel()?.querySelector(".chat__agent-detail")?.textContent ?? "";
     expect(detail).toContain("sub1");
     expect(detail).toContain("Steps4");
     expect(detail).toContain("Plan entries2");
     expect(view.command).toHaveBeenCalledWith("subagent_show", { subagent: "s1" });
 
-    fireEvent.click(
-      element<HTMLButtonElement>(view.container, "[data-subagent='s2'] .chat__agent-summary"),
-    );
+    fireEvent.click(inPanel<HTMLButtonElement>("[data-subagent='s2'] .chat__agent-summary"));
     await waitFor(() =>
-      expect(view.container.querySelector("[data-subagent='s2'] .chat__agent-stop")).not.toBeNull(),
+      expect(panel()?.querySelector("[data-subagent='s2'] .chat__agent-stop")).not.toBeNull(),
     );
-    fireEvent.click(
-      element<HTMLButtonElement>(view.container, "[data-subagent='s2'] .chat__agent-stop"),
-    );
+    fireEvent.click(inPanel<HTMLButtonElement>("[data-subagent='s2'] .chat__agent-stop"));
     await waitFor(() =>
       expect(view.command).toHaveBeenCalledWith("subagent_stop", { subagent: "s2" }),
     );
@@ -223,16 +226,13 @@ describe("ChatHeader Subagent panel", () => {
       detailActing: "u1",
     });
     flush(() => fireEvent.click(element<HTMLButtonElement>(view.container, ".chat__background")));
-    expect(view.container.querySelector(".chat__agent-stop")).toBeNull();
-    fireEvent.click(
-      element<HTMLButtonElement>(view.container, "[data-subagent='s1'] .chat__agent-summary"),
-    );
+    expect(panel()).not.toBeNull();
+    expect(panel()?.querySelector(".chat__agent-stop")).toBeNull();
+    fireEvent.click(inPanel<HTMLButtonElement>("[data-subagent='s1'] .chat__agent-summary"));
     await waitFor(() =>
-      expect(view.container.querySelector(".chat__agent-heading")?.textContent).toContain(
-        "Research",
-      ),
+      expect(panel()?.querySelector(".chat__agent-heading")?.textContent).toContain("Research"),
     );
-    const detail = view.container.querySelector(".chat__agent-detail")?.textContent ?? "";
+    const detail = panel()?.querySelector(".chat__agent-detail")?.textContent ?? "";
     expect(detail).not.toContain("sub1");
     expect(detail).not.toContain("Found the answer");
   });
@@ -240,11 +240,9 @@ describe("ChatHeader Subagent panel", () => {
   it("shows the Acting User's failure reason", async () => {
     const view = header({ detailError: "The tool refused" });
     flush(() => fireEvent.click(element<HTMLButtonElement>(view.container, ".chat__background")));
-    fireEvent.click(
-      element<HTMLButtonElement>(view.container, "[data-subagent='s1'] .chat__agent-summary"),
-    );
+    fireEvent.click(inPanel<HTMLButtonElement>("[data-subagent='s1'] .chat__agent-summary"));
     await waitFor(() =>
-      expect(view.container.querySelector(".chat__agent-output--error")?.textContent).toContain(
+      expect(panel()?.querySelector(".chat__agent-output--error")?.textContent).toContain(
         "The tool refused",
       ),
     );
@@ -254,16 +252,28 @@ describe("ChatHeader Subagent panel", () => {
     const view = header();
     const trigger = element<HTMLButtonElement>(view.container, ".chat__background");
     flush(() => fireEvent.click(trigger));
-    expect(view.container.querySelector(".chat__background-panel")).not.toBeNull();
+    const portaled = panel();
+    expect(portaled).not.toBeNull();
+    // The portal keeps the panel outside the header, so a clipped ancestor
+    // cannot cut the Subagent list again.
+    expect(portaled?.closest(".chat__head")).toBeNull();
+    expect(view.container.querySelector(".chat__head .chat__background-panel")).toBeNull();
+    expect(trigger.getAttribute("aria-controls")).toBe(portaled?.id);
+    expect(portaled?.getAttribute("aria-label")).toBe(t("chat.subagent.title"));
+    expect(shortcutLayerCount()).toBeGreaterThan(0);
     flush(() => fireEvent.pointerDown(document.body));
-    expect(view.container.querySelector(".chat__background-panel")).toBeNull();
+    expect(panel()).toBeNull();
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
 
     flush(() => fireEvent.click(trigger));
-    flush(() => fireEvent.keyDown(document, { key: "Escape" }));
-    expect(view.container.querySelector(".chat__background-panel")).toBeNull();
+    expect(panel()).not.toBeNull();
+    // The shell's one Escape dispatcher closes the top layer; the popover must
+    // have registered itself as that layer.
+    flush(() => closeShortcutLayer());
+    expect(panel()).toBeNull();
 
     flush(() => fireEvent.click(trigger));
     flush(() => view.setConversationId("h2"));
-    expect(view.container.querySelector(".chat__background-panel")).toBeNull();
+    expect(panel()).toBeNull();
   });
 });

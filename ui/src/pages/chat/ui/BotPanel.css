@@ -267,9 +267,9 @@
     display: grid;
     place-items: center;
     flex: none;
-    width: 34px;
-    height: 34px;
-    border-radius: 8px;
+    width: var(--h-ctl-sm);
+    height: var(--h-ctl-sm);
+    border-radius: var(--r-sm);
     color: var(--ink-4);
   }
 
@@ -417,21 +417,34 @@
     color: var(--ink-4);
   }
 
+  /* The chooser is one portaled popover under the value that opened it: the
+     Bot page's own overflow never clips it, and the viewport clamps it. */
+
   .bot-model__picker {
-    position: absolute;
-    top: calc(100% + 6px);
-    inset-inline-start: 0;
-    z-index: 20;
+    width: min(470px, calc(100vw - 24px));
+    overflow: hidden;
+  }
+
+  .bot-model__body {
+    display: flex;
+    flex-direction: column;
+    max-height: min(360px, calc(100vh - 48px));
+  }
+
+  .bot-model__panes {
     display: grid;
     grid-template-columns: minmax(0, 1fr) 158px;
     grid-template-rows: minmax(0, 1fr);
-    width: 470px;
-    max-width: 100%;
-    max-height: 360px;
-    overflow: hidden;
-    border-radius: var(--r-lg);
-    background: var(--raised);
-    box-shadow: var(--shadow-pop);
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+
+  .bot-model__foot {
+    display: flex;
+    flex: none;
+    justify-content: flex-end;
+    padding: 6px 8px;
+    border-top: 1px solid var(--line);
   }
 
   .bot-model__pane {
@@ -450,6 +463,15 @@
     color: var(--ink-4);
     font-size: var(--text-sm);
     font-weight: 500;
+  }
+
+  /* A short field under the pane's heading narrows the Model list before the
+     reader steps into it. */
+
+  .bot-model__search {
+    flex: none;
+    height: 32px;
+    margin: 0 10px 4px;
   }
 
   .bot-model__list {
@@ -739,7 +761,7 @@
   @media (max-width: 560px) {
     /* The chooser keeps both choices side by side on a phone; the levels take
      less of the width so the Model names and their abilities still read. */
-    .bot-model__picker {
+    .bot-model__panes {
       grid-template-columns: minmax(0, 1fr) 128px;
     }
     /* A row puts its abilities under the Model's name rather than squeezing the
@@ -773,7 +795,8 @@
 
   @media (max-width: 900px) {
     .bot-model__trigger,
-    .bot-model__row {
+    .bot-model__row,
+    .bot-model__search {
       min-height: 40px;
     }
   }

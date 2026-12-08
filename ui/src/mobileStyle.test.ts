@@ -433,8 +433,9 @@ describe("the phone roster", () => {
     expect(declaration(media(styles, PHONE, ".roster__row .bav"), "--bav-ground")).toBe(
       "var(--raised)",
     );
-    // The New Bot dialog is the phone's bottom sheet.
-    expect(declaration(media(styles, PHONE, ".dialog.roster-create"), "align-self")).toBe("end");
+    // Every medium dialog (the New Bot form among them) is the phone's bottom
+    // sheet through the DialogShell measure.
+    expect(declaration(media(styles, PHONE, ".dialog--md", true), "align-self")).toBe("end");
     // A shared Bot's owner badge shares the row's line with the time, so on
     // the narrowest phone it keeps to the room the name can spare.
     expect(declaration(media(styles, SMALL, ".roster__badge"), "max-width")).toBe("40%");
@@ -736,7 +737,9 @@ describe("the phone sheets", () => {
     );
     expect(panel).toContain('class="page__identity"');
     // The Library's filters and pins keep a finger's target under the tabs.
-    expect(declaration(media(styles, PHONE, ".chip--button"), "min-height")).toBe("40px");
+    expect(declaration(media(styles, PHONE, ".chip--button"), "min-height")).toBe(
+      "var(--h-ctl-md)",
+    );
     expect(declaration(media(styles, PHONE, ".bot-library__item"), "min-height")).toBe("44px");
     expect(declaration(media(styles, PHONE, ".bot-library__pin"), "width")).toBe("44px");
   });

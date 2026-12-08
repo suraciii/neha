@@ -145,7 +145,7 @@ describe("the Chat's Computer panel", () => {
 describe("the Bot details panel", () => {
   it("keeps the head compact with a small semibold name", () => {
     const head = rule(styles, ".page__head");
-    expect(declaration(head, "min-height")).toBe("56px");
+    expect(declaration(head, "min-height")).toBe("var(--h-head-page)");
     expect(declaration(head, "padding")).toBe("8px 20px");
     const name = rule(styles, ".bot-panel .page__titles h1");
     expect(declaration(name, "font-size")).toBe("var(--text-lg)");
@@ -298,10 +298,10 @@ describe("the Search surface", () => {
 });
 
 describe("the New Bot dialog and the account popover", () => {
-  it("centres the New Bot dialog with the ink primary", () => {
-    const form = rule(styles, ".dialog.roster-create");
-    expect(declaration(form, "width")).toBe("min(100%, 480px)");
-    expect(declaration(form, "align-self")).toBe("center");
+  it("gives the New Bot form the medium dialog measure and the ink primary", () => {
+    const form = rule(styles, ".dialog--md");
+    expect(declaration(form, "width")).toBe("min(100%, 520px)");
+    expect(declaration(form, "height")).toBe("auto");
     expect(declaration(rule(styles, ".dialog"), "border-radius")).toBe("var(--r-xl)");
     expect(declaration(rule(styles, ".dialog"), "box-shadow")).toBe("var(--dialog-shadow)");
     expect(body(form)).not.toMatch(/(?:^|;)\s*border:/);
@@ -428,7 +428,7 @@ describe("both themes", () => {
         ],
       ],
       ["Search", styles, [".search__row", ".search__row-meta"]],
-      ["New Bot", styles, [".dialog.roster-create"]],
+      ["New Bot", styles, [".dialog--md"]],
       ["Account menu", styles, [".roster__menu"]],
       ["App Card", styles, [".app-card", ".card-placeholder"]],
     ] as const;
@@ -452,7 +452,8 @@ describe("management contract details", () => {
   it("uses the shared measures and compact controls", () => {
     expect(declaration(rule(styles, ".settings__pane"), "max-width")).toBe("var(--measure-read)");
     expect(declaration(rule(styles, ".search__select"), "height")).toBe("32px");
-    expect(declaration(rule(styles, ".inline-confirm__actions .btn"), "min-height")).toBe("40px");
+    // One standard button height serves every row action now; no local patch.
+    expect(declaration(rule(styles, ".btn"), "min-height")).toBe("var(--h-ctl-md)");
     expect(body(rule(styles, ".inline-confirm--neutral"))).toContain("var(--line)");
   });
 });

@@ -13,6 +13,7 @@ import { dateTimeLabel } from "@/shared/lib/format";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
 import MemberPictures from "@/shared/ui/MemberPictures";
+import Popover from "@/shared/ui/Popover";
 import { computerCanControl, localComputerCanWatch } from "../../model/computer";
 import type { GroupView } from "../../model/groupView";
 import type { createNotificationMuteToggle } from "../../model/notifications";
@@ -268,7 +269,6 @@ export function SubagentPanel(props: {
 }) {
   const panelId = createUniqueId();
   const [open, setOpen] = createSignal(false);
-  let wrap: HTMLDivElement | undefined;
   let trigger: HTMLButtonElement | undefined;
   let conversationKey: string | undefined;
   const count = () =>
@@ -294,33 +294,19 @@ export function SubagentPanel(props: {
       if (length === 0) setOpen(false);
     },
   );
-  createEffect(
-    () => open(),
-    (shown) => {
-      if (!shown) return;
-      const close = (returnFocus: boolean) => {
-        setOpen(false);
-        if (returnFocus) queueMicrotask(() => trigger?.focus());
-      };
-      const onPointer = (event: PointerEvent) => {
-        if (wrap !== undefined && !wrap.contains(event.target as Node)) close(false);
-      };
-      const onKey = (event: KeyboardEvent) => {
-        if (event.key !== "Escape") return;
-        event.preventDefault();
-        close(true);
-      };
-      document.addEventListener("pointerdown", onPointer, true);
-      document.addEventListener("keydown", onKey);
-      return () => {
-        document.removeEventListener("pointerdown", onPointer, true);
-        document.removeEventListener("keydown", onKey);
-      };
-    },
-  );
+
+  // The Popover owns the placement, Escape, and the outside press. Closing
+  // gives the keyboard back to the trigger only while the panel holds it, so
+  // a press on another control keeps the focus that control just took.
+  function close() {
+    const panel = document.getElementById(panelId);
+    const restore = panel?.contains(document.activeElement) === true;
+    setOpen(false);
+    if (restore) queueMicrotask(() => trigger?.focus());
+  }
 
   return (
-    <div class="chat__background-wrap" ref={wrap}>
+    <div class="chat__background-wrap">
       <button
         class="chat__background"
         type="button"
@@ -336,16 +322,25 @@ export function SubagentPanel(props: {
           </Show>
         </span>
       </button>
-      <Show when={open()}>
-        <section class="chat__background-panel" id={panelId} aria-label={t("chat.subagent.title")}>
-          <SubagentList
-            items={props.items}
-            commands={props.commands}
-            accountId={props.accountId}
-            onChanged={props.onChanged}
-          />
-        </section>
-      </Show>
+      <Popover
+        anchor={trigger}
+        open={open()}
+        onClose={close}
+        align="end"
+        minWidth={180}
+        maxWidth={280}
+        role="dialog"
+        label={t("chat.subagent.title")}
+        id={panelId}
+        class="chat__background-panel"
+      >
+        <SubagentList
+          items={props.items}
+          commands={props.commands}
+          accountId={props.accountId}
+          onChanged={props.onChanged}
+        />
+      </Popover>
     </div>
   );
 }

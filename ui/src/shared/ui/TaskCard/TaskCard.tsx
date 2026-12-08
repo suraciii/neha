@@ -54,7 +54,7 @@ export default function TaskCard(props: TaskCardProps) {
   return (
     <article class="task-card" data-task={props.task.task}>
       <header class="task-card__head">
-        <span class={`task-card__state task-card__state--${props.task.state}`}>
+        <span class={`task-card__state task-card__state--${props.task.state} badge`}>
           {t(`task.state.${props.task.state}` as MessageKey)}
         </span>
         <Show when={props.onOpen} fallback={<h3 class="task-card__title">{title()}</h3>}>
@@ -86,7 +86,9 @@ export default function TaskCard(props: TaskCardProps) {
           <span class="task-card__label-title">{t("task.tags")}</span>
           <Show when={props.task.tags.length > 0} fallback={<span>{t("task.noTags")}</span>}>
             <span class="task-card__tags">
-              <For each={props.task.tags}>{(tag) => <span class="task-card__tag">{tag}</span>}</For>
+              <For each={props.task.tags}>
+                {(tag) => <span class="task-card__tag badge">{tag}</span>}
+              </For>
             </span>
           </Show>
         </div>

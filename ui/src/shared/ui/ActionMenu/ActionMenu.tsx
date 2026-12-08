@@ -1,11 +1,11 @@
-import { Portal } from "@solidjs/web";
-import { createEffect, createSignal, createUniqueId, For, onCleanup, Show } from "solid-js";
-import Icon from "@/shared/ui/Icon";
+import { createEffect, createSignal, createUniqueId, For, Show } from "solid-js";
+import Icon, { type IconName } from "@/shared/ui/Icon";
+import Popover from "@/shared/ui/Popover";
 
 export interface ActionMenuItem {
   label: string;
   ariaLabel?: string;
-  icon?: string;
+  icon?: IconName;
   danger?: boolean;
   disabled?: boolean;
   onSelect: () => void;
@@ -24,25 +24,7 @@ export default function ActionMenu(props: {
   const [open, setOpen] = createSignal(false);
   const id = createUniqueId();
   let trigger: HTMLButtonElement | undefined;
-  let panel: HTMLDivElement | undefined;
-
-  function place() {
-    if (!trigger || !panel) return;
-    const anchor = trigger.getBoundingClientRect();
-    const bounds = panel.getBoundingClientRect();
-    const gutter = 8;
-    const left = Math.min(
-      Math.max(gutter, anchor.right - bounds.width),
-      Math.max(gutter, window.innerWidth - bounds.width - gutter),
-    );
-    const above = anchor.top - bounds.height - 4;
-    const top =
-      above >= gutter
-        ? above
-        : Math.min(anchor.bottom + 4, window.innerHeight - bounds.height - gutter);
-    panel.style.left = `${left}px`;
-    panel.style.top = `${Math.max(gutter, top)}px`;
-  }
+  let list: HTMLDivElement | undefined;
 
   function close(restore = false) {
     if (!open()) return;
@@ -52,7 +34,7 @@ export default function ActionMenu(props: {
 
   function enabledItems(): HTMLButtonElement[] {
     return Array.from(
-      panel?.querySelectorAll<HTMLButtonElement>("[role='menuitem']:not(:disabled)") ?? [],
+      list?.querySelectorAll<HTMLButtonElement>("[role='menuitem']:not(:disabled)") ?? [],
     );
   }
 
@@ -60,16 +42,12 @@ export default function ActionMenu(props: {
     enabledItems()[index]?.focus();
   }
 
+  // Escape is the popover's layer; this handler only walks the menu and lets
+  // Tab leave it.
   function onKeyDown(event: KeyboardEvent) {
     if (!open()) return;
     const items = enabledItems();
     const current = items.indexOf(document.activeElement as HTMLButtonElement);
-    if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      close(true);
-      return;
-    }
     if (items.length === 0) return;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
@@ -91,26 +69,14 @@ export default function ActionMenu(props: {
     () => open(),
     (opened) => {
       if (!opened) return;
-      place();
+      // The menu takes the keyboard on open, so a row action is one press and
+      // then one arrow or Enter away.
       queueMicrotask(() => {
-        if (enabledItems().length > 0) focusItem(0);
-        else trigger?.focus();
+        const items = enabledItems();
+        (items[0] ?? trigger)?.focus();
       });
-      const dismiss = (event: PointerEvent) => {
-        if (panel?.contains(event.target as Node) || trigger?.contains(event.target as Node))
-          return;
-        close();
-      };
-      document.addEventListener("pointerdown", dismiss);
-      window.addEventListener("resize", place);
-      return () => {
-        document.removeEventListener("pointerdown", dismiss);
-        window.removeEventListener("resize", place);
-      };
     },
   );
-
-  onCleanup(() => close());
 
   return (
     <>
@@ -134,37 +100,36 @@ export default function ActionMenu(props: {
       >
         <Icon name="more" size="sm" />
       </button>
-      <Show when={open()}>
-        <Portal mount={trigger?.closest<HTMLElement>(".dialog") ?? document.body}>
-          <div
-            ref={panel}
-            class="action-menu"
-            id={id}
-            role="menu"
-            aria-label={props.label}
-            onKeyDown={onKeyDown}
-          >
-            <For each={props.items}>
-              {(item) => (
-                <button
-                  class={`action-menu__item${item.danger ? " action-menu__item--danger" : ""}`}
-                  type="button"
-                  role="menuitem"
-                  aria-label={item.ariaLabel}
-                  disabled={item.disabled}
-                  onClick={() => {
-                    close(true);
-                    item.onSelect();
-                  }}
-                >
-                  <Show when={item.icon}>{(icon) => <Icon name={icon()} size="sm" />}</Show>
-                  {item.label}
-                </button>
-              )}
-            </For>
-          </div>
-        </Portal>
-      </Show>
+      <Popover
+        anchor={trigger}
+        open={open()}
+        onClose={() => close(true)}
+        align="end"
+        minWidth={180}
+        maxWidth={280}
+        class="action-menu"
+      >
+        <div ref={list} id={id} role="menu" aria-label={props.label} onKeyDown={onKeyDown}>
+          <For each={props.items}>
+            {(item) => (
+              <button
+                class={`action-menu__item${item.danger ? " action-menu__item--danger" : ""}`}
+                type="button"
+                role="menuitem"
+                aria-label={item.ariaLabel}
+                disabled={item.disabled}
+                onClick={() => {
+                  close(true);
+                  item.onSelect();
+                }}
+              >
+                <Show when={item.icon}>{(icon) => <Icon name={icon()} size="sm" />}</Show>
+                {item.label}
+              </button>
+            )}
+          </For>
+        </div>
+      </Popover>
     </>
   );
 }

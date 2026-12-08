@@ -4,13 +4,13 @@ import { locale, type MessageKey, setLocale, t } from "@/shared/i18n";
 import { runDetailsEnabled, setRunDetailsEnabled } from "@/shared/lib/runDetails";
 import { setTheme, type ThemePreference, themePreference } from "@/shared/lib/theme";
 import CheckRow from "@/shared/ui/CheckRow";
-import Icon from "@/shared/ui/Icon";
+import Icon, { type IconName } from "@/shared/ui/Icon";
 
 const SENDING_CHOICES: {
   value: InFlightMode;
   label: MessageKey;
   hint: MessageKey;
-  icon: string;
+  icon: IconName;
 }[] = [
   {
     value: "steer",
@@ -30,7 +30,7 @@ const THEME_CHOICES: {
   value: ThemePreference;
   label: MessageKey;
   hint?: MessageKey;
-  icon: string;
+  icon: IconName;
 }[] = [
   {
     value: "system",

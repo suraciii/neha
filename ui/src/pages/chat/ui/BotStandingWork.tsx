@@ -106,7 +106,7 @@ function StandingFiring(props: { firing: StandingWorkFireView; timeZone: string 
   return (
     <li class="standing-work__firing">
       <div class="standing-work__firing-head">
-        <span class={`standing-work__outcome standing-work__outcome--${outcome().kind}`}>
+        <span class={`standing-work__outcome standing-work__outcome--${outcome().kind} badge`}>
           {outcome().label}
         </span>
         <time datetime={props.firing.fired_at}>
@@ -218,7 +218,9 @@ function StandingWorkRow(props: StandingWorkRowProps) {
     <article class="standing-work__row" data-standing-work={props.work.work}>
       <div class="standing-work__head">
         <h3>{props.work.name}</h3>
-        <span class={`standing-work__status standing-work__status--${statusOf(props.work).kind}`}>
+        <span
+          class={`standing-work__status standing-work__status--${statusOf(props.work).kind} badge`}
+        >
           {statusOf(props.work).label}
         </span>
       </div>

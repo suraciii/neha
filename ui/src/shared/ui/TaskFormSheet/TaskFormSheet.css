@@ -1,15 +1,7 @@
 @layer primitives {
-  .task-form {
-    width: min(100%, 560px);
-    height: min(100%, 720px);
-  }
-
-  .task-form__body {
+  .task-form .dialog__body {
     display: grid;
     gap: var(--sp-4);
-    min-height: 0;
-    overflow-y: auto;
-    padding: var(--sp-4) var(--sp-5) var(--sp-5);
   }
 
   .task-form__text {
@@ -54,21 +46,5 @@
   .task-form__choice input {
     flex: none;
     accent-color: var(--accent);
-  }
-
-  .task-form__actions {
-    display: flex;
-    justify-content: flex-end;
-    gap: var(--sp-2);
-    margin-top: auto;
-    padding-top: var(--sp-3);
-  }
-
-  @media (max-width: 900px) {
-    .task-form {
-      width: 100%;
-      height: 100%;
-      border-radius: 0;
-    }
   }
 }

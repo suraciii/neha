@@ -1519,6 +1519,24 @@ describe("HostApp Space deletion", () => {
     expect(view.container.querySelector('[role="dialog"]')).toBeNull();
   });
 
+  it("closes the Space actions menu with Escape through the Host's dispatcher", async () => {
+    mockHostApi({ account, quota: 1, spaces: [space] });
+    const view = render(() => <HostApp />);
+    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+    const row = spaceRowByText(view.container, space.name);
+    const trigger = required(
+      row.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]'),
+      "the actions trigger is missing",
+    );
+    flush(() => fireEvent.click(trigger));
+    expect(document.querySelector(".action-menu")).toBeTruthy();
+
+    // The Host entry has no signed-in route; its own dispatcher must deliver
+    // Escape to the shared shortcut layer the menu registered.
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(document.querySelector(".action-menu")).toBeNull());
+  });
+
   it("opens on the name field and returns focus after Cancel and Escape", async () => {
     mockHostApi({ account, quota: 1, spaces: [space] });
     const view = render(() => <HostApp />);

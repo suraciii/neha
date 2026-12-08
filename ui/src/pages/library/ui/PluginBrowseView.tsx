@@ -43,7 +43,9 @@ function matches(entry: IndexEntryView, needle: string): boolean {
 }
 
 function builtin(data: PackageBrowseView | null, entry: IndexEntryView): boolean {
-  return data?.indexes[entry.index]?.url === "builtin://official";
+  // An older Space may answer the browse view without its indexes; the entry
+  // then has no built-in source rather than a failing read.
+  return (data?.indexes?.[entry.index]?.url ?? null) === "builtin://official";
 }
 
 // Discover searches the names, descriptions, and keywords the indexes state.
@@ -247,121 +249,129 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
       </div>
 
       <Show when={props.data}>
-        {(data) => (
-          <>
-            <Show when={hasRemote()}>
-              {/* biome-ignore lint/a11y/useSemanticElements: these are filter chips, not a form fieldset. */}
-              <div
-                class="chips plugin-filters"
-                role="group"
-                aria-label={t("plugins.filters.source")}
-              >
-                <button
-                  class={`chip chip--button${source() === "all" ? " is-active" : ""}`}
-                  type="button"
-                  aria-pressed={source() === "all" ? "true" : "false"}
-                  onClick={() => change({ source: "all" })}
+        {(data) => {
+          // The browse view states the indexes it read and the packages they
+          // offer. A Space written before either field answers none, and the
+          // section shows the empty state it already has instead of reading
+          // `.length` off nothing.
+          const indexes = () => data().indexes ?? [];
+          const packages = () => data().packages ?? [];
+          return (
+            <>
+              <Show when={hasRemote()}>
+                {/* biome-ignore lint/a11y/useSemanticElements: these are filter chips, not a form fieldset. */}
+                <div
+                  class="chips plugin-filters"
+                  role="group"
+                  aria-label={t("plugins.filters.source")}
                 >
-                  {t("plugins.source.all")}
-                </button>
-                <button
-                  class={`chip chip--button${source() === "builtin" ? " is-active" : ""}`}
-                  type="button"
-                  aria-pressed={source() === "builtin" ? "true" : "false"}
-                  onClick={() => change({ source: "builtin" })}
+                  <button
+                    class={`chip chip--button${source() === "all" ? " is-active" : ""}`}
+                    type="button"
+                    aria-pressed={source() === "all" ? "true" : "false"}
+                    onClick={() => change({ source: "all" })}
+                  >
+                    {t("plugins.source.all")}
+                  </button>
+                  <button
+                    class={`chip chip--button${source() === "builtin" ? " is-active" : ""}`}
+                    type="button"
+                    aria-pressed={source() === "builtin" ? "true" : "false"}
+                    onClick={() => change({ source: "builtin" })}
+                  >
+                    {t("plugins.source.builtin")}
+                  </button>
+                  <button
+                    class={`chip chip--button${source() === "remote" ? " is-active" : ""}`}
+                    type="button"
+                    aria-pressed={source() === "remote" ? "true" : "false"}
+                    onClick={() => change({ source: "remote" })}
+                  >
+                    {t("plugins.source.remote")}
+                  </button>
+                </div>
+              </Show>
+              <Show when={categories().length > 0}>
+                {/* biome-ignore lint/a11y/useSemanticElements: these are filter chips, not a form fieldset. */}
+                <div
+                  class="chips plugin-filters"
+                  role="group"
+                  aria-label={t("plugins.filters.category")}
                 >
-                  {t("plugins.source.builtin")}
-                </button>
-                <button
-                  class={`chip chip--button${source() === "remote" ? " is-active" : ""}`}
-                  type="button"
-                  aria-pressed={source() === "remote" ? "true" : "false"}
-                  onClick={() => change({ source: "remote" })}
-                >
-                  {t("plugins.source.remote")}
-                </button>
-              </div>
-            </Show>
-            <Show when={categories().length > 0}>
-              {/* biome-ignore lint/a11y/useSemanticElements: these are filter chips, not a form fieldset. */}
-              <div
-                class="chips plugin-filters"
-                role="group"
-                aria-label={t("plugins.filters.category")}
-              >
-                <button
-                  class={`chip chip--button${category() === "all" ? " is-active" : ""}`}
-                  type="button"
-                  aria-pressed={category() === "all" ? "true" : "false"}
-                  onClick={() => change({ category: "all" })}
-                >
-                  {t("plugins.category.all")}
-                </button>
-                <For each={categories()}>
-                  {(choice) => (
-                    <button
-                      class={`chip chip--button${category() === choice.value ? " is-active" : ""}`}
-                      type="button"
-                      aria-pressed={category() === choice.value ? "true" : "false"}
-                      onClick={() => change({ category: choice.value })}
-                    >
-                      {choice.label}
-                    </button>
-                  )}
-                </For>
-              </div>
-            </Show>
+                  <button
+                    class={`chip chip--button${category() === "all" ? " is-active" : ""}`}
+                    type="button"
+                    aria-pressed={category() === "all" ? "true" : "false"}
+                    onClick={() => change({ category: "all" })}
+                  >
+                    {t("plugins.category.all")}
+                  </button>
+                  <For each={categories()}>
+                    {(choice) => (
+                      <button
+                        class={`chip chip--button${category() === choice.value ? " is-active" : ""}`}
+                        type="button"
+                        aria-pressed={category() === choice.value ? "true" : "false"}
+                        onClick={() => change({ category: choice.value })}
+                      >
+                        {choice.label}
+                      </button>
+                    )}
+                  </For>
+                </div>
+              </Show>
 
-            <Show when={unavailable().length > 0}>
-              <div class="browse__indexes">
-                <For each={unavailable()}>
-                  {(index) => (
-                    <p class="browse__index-warning">
-                      <Icon name="alert" size="sm" />
-                      <span>
-                        <span>{t("browse.index.unavailable")}</span>{" "}
-                        <span class="mono browse__index-url">{index.url}</span>
-                        <Show when={index.error}>{(error) => <span> {error()}</span>}</Show>
-                      </span>
-                    </p>
-                  )}
-                </For>
-              </div>
-            </Show>
+              <Show when={unavailable().length > 0}>
+                <div class="browse__indexes">
+                  <For each={unavailable()}>
+                    {(index) => (
+                      <p class="browse__index-warning">
+                        <Icon name="alert" size="sm" />
+                        <span>
+                          <span>{t("browse.index.unavailable")}</span>{" "}
+                          <span class="mono browse__index-url">{index.url}</span>
+                          <Show when={index.error}>{(error) => <span> {error()}</span>}</Show>
+                        </span>
+                      </p>
+                    )}
+                  </For>
+                </div>
+              </Show>
 
-            <Show when={data().truncated}>
-              <p class="browse__truncated">{t("browse.truncated")}</p>
-            </Show>
-            <Show when={data().indexes.length === 0}>
-              <p class="muted browse__empty">{t("browse.empty.indexes")}</p>
-            </Show>
-            <Show when={data().indexes.length > 0 && data().packages.length === 0}>
-              <p class="muted browse__empty">{t("browse.empty")}</p>
-            </Show>
-            <Show when={data().packages.length > 0 && shown().length === 0}>
-              <p class="muted browse__empty">
-                {t("browse.empty.search", { query: query().trim() })}
-              </p>
-            </Show>
+              <Show when={data().truncated}>
+                <p class="browse__truncated">{t("browse.truncated")}</p>
+              </Show>
+              <Show when={indexes().length === 0}>
+                <p class="muted browse__empty">{t("browse.empty.indexes")}</p>
+              </Show>
+              <Show when={indexes().length > 0 && packages().length === 0}>
+                <p class="muted browse__empty">{t("browse.empty")}</p>
+              </Show>
+              <Show when={packages().length > 0 && shown().length === 0}>
+                <p class="muted browse__empty">
+                  {t("browse.empty.search", { query: query().trim() })}
+                </p>
+              </Show>
 
-            <For each={groups()}>
-              {(group) => (
-                <section
-                  class="library__group browse__group"
-                  data-browse-category={group.value}
-                  aria-label={group.label}
-                >
-                  <div class="library-section__head">
-                    <h2>{group.label}</h2>
-                  </div>
-                  <div class="plugin-grid">
-                    <For each={group.entries}>{(entry) => entryCard(entry)}</For>
-                  </div>
-                </section>
-              )}
-            </For>
-          </>
-        )}
+              <For each={groups()}>
+                {(group) => (
+                  <section
+                    class="library__group browse__group"
+                    data-browse-category={group.value}
+                    aria-label={group.label}
+                  >
+                    <div class="library-section__head">
+                      <h2>{group.label}</h2>
+                    </div>
+                    <div class="plugin-grid">
+                      <For each={group.entries}>{(entry) => entryCard(entry)}</For>
+                    </div>
+                  </section>
+                )}
+              </For>
+            </>
+          );
+        }}
       </Show>
       <Show when={props.data === null && props.loading}>
         <p class="muted library__loading">{t("library.loading")}</p>
