@@ -3044,3 +3044,131 @@ async fn sqlite_file_projection_log_matches_batched_and_split_add_delete() {
         assert!(state.files.get(chat_b, file).is_none());
     }
 }
+
+#[tokio::test]
+async fn sqlite_repeated_scope_cleanup_does_not_erase_a_later_file_write() {
+    let owner = Id::new();
+    let file = Id::new();
+    let (chat_a, chat_b) = (Id::new(), Id::new());
+    let (bot_a, bot_b) = (Id::new(), Id::new());
+    let (computer_a, computer_b) = (Id::new(), Id::new());
+    let setup = || {
+        vec![
+            EventDraft::new(
+                EventKind::UserJoined,
+                Author::User(owner),
+                json!({"display_name":"Owner","is_admin":true}),
+            ),
+            EventDraft::new(
+                EventKind::ComputerCreated,
+                Author::User(owner),
+                json!({"computer":computer_a,"owner":owner,"kind":"hosted","workspace":"/tmp/a"}),
+            ),
+            EventDraft::new(
+                EventKind::BotCreated,
+                Author::User(owner),
+                json!({"bot":bot_a,"owner":owner,"name":"A","computer":computer_a,"chat":chat_a}),
+            ),
+            EventDraft::new(
+                EventKind::ChatCreated,
+                Author::User(owner),
+                json!({"chat":chat_a,"owner":owner,"bot":bot_a}),
+            ),
+            EventDraft::new(
+                EventKind::ComputerCreated,
+                Author::User(owner),
+                json!({"computer":computer_b,"owner":owner,"kind":"hosted","workspace":"/tmp/b"}),
+            ),
+            EventDraft::new(
+                EventKind::BotCreated,
+                Author::User(owner),
+                json!({"bot":bot_b,"owner":owner,"name":"B","computer":computer_b,"chat":chat_b}),
+            ),
+            EventDraft::new(
+                EventKind::ChatCreated,
+                Author::User(owner),
+                json!({"chat":chat_b,"owner":owner,"bot":bot_b}),
+            ),
+            EventDraft::new(
+                EventKind::FileAdded,
+                Author::User(owner),
+                json!({"file":file,"chat":chat_a,"name":"A.csv","media_type":"text/csv","size":1,"sha256":"a".repeat(64)}),
+            ),
+        ]
+    };
+    let delete_a = || {
+        EventDraft::new(
+            EventKind::BotDeleted,
+            Author::User(owner),
+            json!({"bot":bot_a,"deleted_by":owner,"groups":[]}),
+        )
+    };
+    let events = || {
+        vec![
+            delete_a(),
+            EventDraft::new(
+                EventKind::FileAdded,
+                Author::User(owner),
+                json!({"file":file,"chat":chat_b,"name":"B.csv","media_type":"text/csv","size":1,"sha256":"b".repeat(64)}),
+            ),
+            EventDraft::new(
+                EventKind::BotCreated,
+                Author::User(owner),
+                json!({"bot":bot_a,"owner":owner,"name":"A","computer":computer_a,"chat":chat_a}),
+            ),
+            EventDraft::new(
+                EventKind::ChatCreated,
+                Author::User(owner),
+                json!({"chat":chat_a,"owner":owner,"bot":bot_a}),
+            ),
+            delete_a(),
+        ]
+    };
+
+    let (batch_dir, _, batch) = sqlite_store().await;
+    let (split_dir, _, split) = sqlite_store().await;
+    for projected in [&batch, &split] {
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "projection:repeat-cleanup-setup".to_owned(),
+                setup(),
+            ))
+            .await
+            .unwrap();
+    }
+    batch
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:repeat-cleanup-batch".to_owned(),
+            events(),
+        ))
+        .await
+        .unwrap();
+    for (index, event) in events().into_iter().enumerate() {
+        split
+            .append(AppendRequest::new(
+                Id::new(),
+                format!("projection:repeat-cleanup-split-{index}"),
+                vec![event],
+            ))
+            .await
+            .unwrap();
+    }
+
+    for (directory, projected) in [(&batch_dir, &batch), (&split_dir, &split)] {
+        let pool = pool(directory).await;
+        assert_eq!(count(&pool, "proj_files").await, 1);
+        let row = sqlx::query("SELECT chat_id, name FROM proj_files WHERE file_id = ?")
+            .bind(file.to_string())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(row.get::<String, _>("chat_id"), chat_b.to_string());
+        assert_eq!(row.get::<String, _>("name"), "B.csv");
+        let shared = projected.shared_state();
+        let state = shared.read().unwrap();
+        assert!(state.files.get(chat_a, file).is_none());
+        assert!(state.files.get(chat_b, file).is_some());
+    }
+}

@@ -499,6 +499,7 @@ impl<'a, T: HistoryEntity, H: EntityKind<Key = HistoryKey>> HistoryOverlay<'a, T
                     #[cfg(test)]
                     overlay::probes::record_history_scope_id();
                     match self.changes.get(key) {
+                        Some(HistoryChange::Delete) => continue,
                         Some(HistoryChange::Upsert(value) | HistoryChange::Recreate(value))
                             if value.history_scope() != *scope =>
                         {
@@ -703,20 +704,24 @@ mod tests {
     }
 
     #[test]
-    fn projection_log_does_not_let_older_cleanup_replace_a_newer_write() {
-        let chat = Id::new();
+    fn projection_log_repeated_cleanup_does_not_replace_a_later_write() {
+        let chat_a = Id::new();
+        let chat_b = Id::new();
         let id = Id::new();
-        let files = HistoryCollection::from_complete([file(id, chat, 1, "first")]);
+        let files = HistoryCollection::from_complete([file(id, chat_a, 1, "first")]);
         let mut overlay = HistoryOverlay::<FileView, super::super::access::Files>::new(&files);
-        let updated = file(id, chat, 5, "updated");
-        overlay.push(updated.clone());
         overlay
-            .remove_scopes(&HashSet::from([chat]), seq(4))
+            .remove_scopes(&HashSet::from([chat_a]), seq(2))
+            .unwrap();
+        let written = file(id, chat_b, 3, "written");
+        overlay.push(written.clone());
+        overlay
+            .remove_scopes(&HashSet::from([chat_a]), seq(4))
             .unwrap();
 
         let projection = overlay.into_delta().projection.remove(&id).unwrap();
-        assert_eq!(projection.seq, seq(5));
-        assert_eq!(projection.value, Some(updated));
+        assert_eq!(projection.seq, seq(3));
+        assert_eq!(projection.value, Some(written));
     }
 
     #[test]
