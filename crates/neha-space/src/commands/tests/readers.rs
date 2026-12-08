@@ -482,6 +482,43 @@ impl Fixture {
             .await
             .unwrap();
         assert!(rows.is_empty(), "another Space's row leaked: {rows:?}");
+        assert!(
+            self.reader()
+                .message_by_id(foreign_message)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let foreign_task = Id::new();
+        crate::postgres::space_raw_query(
+            foreign_space,
+            "INSERT INTO proj_tasks \
+             (space_id, task_id, group_id, root_message_id, thread_id, owner_id, state, \
+              created, changed_seq, tags_json, needs_json) \
+             VALUES ($1, $2, $3, $4, $4, $5, 'ready', 0, 1, '[]', '[]')",
+        )
+        .bind(*foreign_space.as_uuid())
+        .bind(foreign_task.to_string())
+        .bind(foreign_chat.to_string())
+        .bind(foreign_message.to_string())
+        .bind(Id::new().to_string())
+        .execute(&**_pool)
+        .await
+        .unwrap();
+        assert!(
+            self.reader()
+                .tasks_for_groups(&[foreign_chat], false)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            self.reader()
+                .task_by_id(foreign_task)
+                .await
+                .unwrap()
+                .is_none()
+        );
         let rows = self
             .reader()
             .search_messages("foreign", &[foreign_chat], false, None, None, 21)
@@ -497,6 +534,13 @@ impl Fixture {
             .await
             .unwrap();
         assert!(files.is_empty(), "another Space's File leaked: {files:?}");
+        assert!(
+            self.reader()
+                .file_by_id(foreign_file)
+                .await
+                .unwrap()
+                .is_none()
+        );
         let foreign_run = Id::new();
         let foreign_bot = Id::new();
         let foreign_acting = Id::new();
@@ -726,6 +770,507 @@ async fn http_get(fixture: &Fixture, user: &User, path: &str) -> reqwest::Respon
         .send()
         .await
         .unwrap()
+}
+
+async fn bot_file_get(fixture: &Fixture, token: &str, file: Id) -> reqwest::Response {
+    reqwest::Client::new()
+        .get(format!("{}/api/bot/files/{file}", fixture.running().url()))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+}
+
+async fn create_task(
+    fixture: &Fixture,
+    base: &Base,
+    text: &str,
+    tags: Vec<String>,
+    needs: Vec<Id>,
+) -> Id {
+    serde_json::from_value(
+        fixture
+            .command_ok(
+                &base.owner,
+                CommandCall::TaskCreate {
+                    group: base.group,
+                    text: text.to_owned(),
+                    assignee: None,
+                    tags,
+                    needs,
+                },
+            )
+            .await["task"]
+            .clone(),
+    )
+    .unwrap()
+}
+
+async fn change_task_state(
+    fixture: &Fixture,
+    base: &Base,
+    task: Id,
+    state: neha::record::TaskState,
+) {
+    let run = Id::new();
+    let mut drafts = vec![draft(
+        EventKind::TaskStateChanged,
+        Author::User(base.owner.account.id),
+        json!({"task": task, "state": "claimed", "run": run, "bot": base.bot,
+               "by": base.owner.account.id, "reason": null}),
+    )];
+    if state != neha::record::TaskState::Claimed {
+        let (run, bot) = if state == neha::record::TaskState::Blocked {
+            (Some(run), Some(base.bot))
+        } else {
+            (None, None)
+        };
+        drafts.push(draft(
+            EventKind::TaskStateChanged,
+            Author::User(base.owner.account.id),
+            json!({"task": task, "state": state, "run": run, "bot": bot,
+                   "by": base.owner.account.id, "reason": null}),
+        ));
+    }
+    fixture.append(drafts, None).await;
+}
+
+async fn board_readers_contract(fixture: &Fixture) {
+    let base = base(fixture).await;
+    let root = Id::new();
+    let reply = Id::new();
+    fixture
+        .append(
+            vec![
+                draft(
+                    EventKind::MessageAdded,
+                    Author::User(base.owner.account.id),
+                    json!({"message": root, "chat": base.group, "text": "promote me"}),
+                ),
+                draft(
+                    EventKind::MessageAdded,
+                    Author::User(base.owner.account.id),
+                    json!({"message": reply, "chat": base.group, "text": "reply",
+                           "reply_to": root}),
+                ),
+            ],
+            None,
+        )
+        .await;
+    let old_reply_to = {
+        let mut state = fixture.running().test_fields().state.write().unwrap();
+        let message = state
+            .messages
+            .iter_mut()
+            .find(|message| message.id == root)
+            .unwrap();
+        let old = message.reply_to;
+        message.reply_to = Some(reply);
+        old
+    };
+    let promoted: Id = serde_json::from_value(
+        fixture
+            .command_ok(
+                &base.owner,
+                CommandCall::TaskPromote {
+                    message: root,
+                    assignee: None,
+                    tags: vec!["ops".to_owned()],
+                    needs: Vec::new(),
+                },
+            )
+            .await["task"]
+            .clone(),
+    )
+    .unwrap();
+    {
+        let mut state = fixture.running().test_fields().state.write().unwrap();
+        state
+            .messages
+            .iter_mut()
+            .find(|message| message.id == root)
+            .unwrap()
+            .reply_to = old_reply_to;
+    }
+    assert!(
+        fixture
+            .command(
+                &base.owner,
+                CommandCall::TaskPromote {
+                    message: reply,
+                    assignee: None,
+                    tags: Vec::new(),
+                    needs: Vec::new(),
+                },
+            )
+            .await
+            .is_err()
+    );
+
+    // SQL supplies the Task row; Hot remains the presence and ACL fence.
+    {
+        let mut state = fixture.running().test_fields().state.write().unwrap();
+        let task = state.tasks.get_mut(&promoted).unwrap();
+        task.tags = vec!["hot-only".to_owned()];
+        task.state = neha::record::TaskState::Blocked;
+    }
+    let listed = fixture
+        .command_ok(
+            &base.owner,
+            CommandCall::TaskList {
+                group: Some(base.group),
+                board: None,
+            },
+        )
+        .await;
+    let projected = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|task| task["task"] == json!(promoted))
+        .unwrap();
+    assert_eq!(projected["tags"], json!(["ops"]));
+    assert_eq!(projected["state"], "ready");
+    let shown = fixture
+        .command_ok(&base.owner, CommandCall::TaskShow { task: promoted })
+        .await;
+    assert_eq!(shown["tags"], json!(["ops"]));
+    assert_eq!(shown["state"], "ready");
+    assert_eq!(shown["root_message"], json!(root));
+    assert_eq!(shown["thread"], json!(root));
+    let bot_list = {
+        let running = fixture.running();
+        let context = running.command_context();
+        crate::commands::board::list_from_bot(
+            context.store,
+            running.test_fields().state,
+            base.group,
+            base.owner.account.id,
+        )
+        .await
+        .unwrap()
+    };
+    assert_eq!(bot_list[0]["tags"], json!(["ops"]));
+    assert_eq!(bot_list[0]["state"], "ready");
+    let projected_task = fixture
+        .reader()
+        .task_by_id(promoted)
+        .await
+        .unwrap()
+        .unwrap();
+    {
+        let mut state = fixture.running().test_fields().state.write().unwrap();
+        state.tasks.remove(&promoted);
+    }
+    assert!(
+        fixture
+            .command_ok(
+                &base.owner,
+                CommandCall::TaskList {
+                    group: Some(base.group),
+                    board: None,
+                },
+            )
+            .await
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        fixture
+            .command(&base.owner, CommandCall::TaskShow { task: promoted },)
+            .await
+            .is_err()
+    );
+    {
+        let mut state = fixture.running().test_fields().state.write().unwrap();
+        state.tasks.insert(promoted, projected_task);
+    }
+
+    let ready = create_task(fixture, &base, "ready", vec!["ops".to_owned()], Vec::new()).await;
+    let waiting = create_task(
+        fixture,
+        &base,
+        "waiting",
+        vec!["other".to_owned()],
+        vec![ready],
+    )
+    .await;
+    let blocked = create_task(
+        fixture,
+        &base,
+        "blocked",
+        vec!["ops".to_owned()],
+        Vec::new(),
+    )
+    .await;
+    let completed = create_task(
+        fixture,
+        &base,
+        "completed",
+        vec!["ops".to_owned()],
+        Vec::new(),
+    )
+    .await;
+    let failed = create_task(fixture, &base, "failed", vec!["ops".to_owned()], Vec::new()).await;
+    let claimed = create_task(
+        fixture,
+        &base,
+        "claimed",
+        vec!["ops".to_owned()],
+        Vec::new(),
+    )
+    .await;
+    change_task_state(fixture, &base, blocked, neha::record::TaskState::Blocked).await;
+    change_task_state(
+        fixture,
+        &base,
+        completed,
+        neha::record::TaskState::Completed,
+    )
+    .await;
+    change_task_state(fixture, &base, failed, neha::record::TaskState::Failed).await;
+    change_task_state(fixture, &base, claimed, neha::record::TaskState::Claimed).await;
+    let canceled = create_task(
+        fixture,
+        &base,
+        "canceled",
+        vec!["ops".to_owned()],
+        Vec::new(),
+    )
+    .await;
+    fixture
+        .command_ok(&base.owner, CommandCall::TaskCancel { task: canceled })
+        .await;
+
+    let mut ready_ids = fixture
+        .reader()
+        .tasks_for_groups(&[base.group], true)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|task| task.task)
+        .collect::<Vec<_>>();
+    ready_ids.sort_unstable();
+    let mut expected = vec![promoted, ready];
+    expected.sort_unstable();
+    assert_eq!(ready_ids, expected);
+    assert!(!ready_ids.contains(&waiting));
+    for terminal in [blocked, completed, failed, claimed, canceled] {
+        assert!(!ready_ids.contains(&terminal));
+    }
+
+    let all = fixture
+        .command_ok(
+            &base.owner,
+            CommandCall::TaskList {
+                group: Some(base.group),
+                board: None,
+            },
+        )
+        .await;
+    let mut expected_tasks = fixture
+        .reader()
+        .tasks_for_groups(&[base.group], false)
+        .await
+        .unwrap();
+    expected_tasks.sort_by_key(|task| (task.created, task.task));
+    assert_eq!(
+        all.as_array()
+            .unwrap()
+            .iter()
+            .map(|task| task["task"].clone())
+            .collect::<Vec<_>>(),
+        expected_tasks
+            .into_iter()
+            .map(|task| json!(task.task))
+            .collect::<Vec<_>>()
+    );
+
+    let board: Id = serde_json::from_value(
+        fixture
+            .command_ok(
+                &base.owner,
+                CommandCall::BoardCreate {
+                    name: "Ops".to_owned(),
+                    claimants: vec![base.bot],
+                    tags: vec!["ops".to_owned()],
+                },
+            )
+            .await["board"]
+            .clone(),
+    )
+    .unwrap();
+    let active = fixture
+        .running()
+        .queue_run_for_test(base.bot, base.chat, base.owner.account.id);
+    fixture
+        .command_ok(
+            &base.owner,
+            CommandCall::GroupBoardSet {
+                group: base.group,
+                board: Some(board),
+            },
+        )
+        .await;
+    for task in &ready_ids {
+        assert!(
+            fixture
+                .reader()
+                .task_by_id(*task)
+                .await
+                .unwrap()
+                .unwrap()
+                .active_run
+                .is_none(),
+            "an active Hot Run keeps every ready Task unclaimed"
+        );
+    }
+    let by_board = fixture
+        .command_ok(
+            &base.member,
+            CommandCall::TaskList {
+                group: None,
+                board: Some(board),
+            },
+        )
+        .await;
+    let by_board = by_board.as_array().unwrap();
+    assert_eq!(by_board.len(), 7);
+    assert!(
+        by_board
+            .iter()
+            .all(|task| task["tags"].as_array().unwrap().contains(&json!("ops")))
+    );
+    assert!(by_board.iter().any(|task| task["task"] == json!(completed)));
+    assert!(by_board.iter().any(|task| task["task"] == json!(canceled)));
+
+    fixture.running().finish_run_for_test(active);
+    let context = fixture.running().command_context();
+    let queued = crate::commands::schedule_group(
+        context.store,
+        context.state,
+        context.groups,
+        context.runs,
+        base.group,
+    )
+    .await
+    .unwrap();
+    assert_eq!(queued, vec![base.bot]);
+    let first = ready_ids[0];
+    let after = fixture.reader().task_by_id(first).await.unwrap().unwrap();
+    assert_eq!(after.state, neha::record::TaskState::Claimed);
+    assert!(after.active_run.is_some());
+    let second = ready_ids[1];
+    let after = fixture.reader().task_by_id(second).await.unwrap().unwrap();
+    assert_eq!(after.state, neha::record::TaskState::Ready);
+    assert!(after.active_run.is_none());
+}
+
+async fn bot_file_download_contract(fixture: &Fixture) {
+    let base = base(fixture).await;
+    let private_file = add_file(
+        fixture,
+        &base,
+        base.chat,
+        Author::User(base.owner.account.id),
+        "private.bin",
+        b"private bytes",
+    )
+    .await;
+    let group_file = add_file(
+        fixture,
+        &base,
+        base.group,
+        Author::Bot(base.bot),
+        "group.bin",
+        b"group bytes",
+    )
+    .await;
+    let private_run =
+        fixture
+            .running()
+            .queue_run_for_test(base.bot, base.chat, base.owner.account.id);
+    let private_token = fixture
+        .running()
+        .issue_bot_token_for_test(crate::state::BotToken {
+            subagent: None,
+            bot: base.bot,
+            chat: base.chat,
+            run: private_run,
+            acting: base.owner.account.id,
+            expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+        });
+    let response = bot_file_get(fixture, &private_token, private_file).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.bytes().await.unwrap(), b"private bytes".as_slice());
+    assert_eq!(
+        bot_file_get(fixture, &private_token, group_file)
+            .await
+            .status(),
+        StatusCode::NOT_FOUND,
+        "a Bot token cannot cross token.chat"
+    );
+    assert_eq!(
+        bot_file_get(fixture, &private_token, Id::new())
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        http_get(fixture, &base.owner, &format!("/api/files/{private_file}"))
+            .await
+            .status(),
+        StatusCode::OK,
+        "the User File route stays on its existing SQL read"
+    );
+
+    let group_run =
+        fixture
+            .running()
+            .queue_run_for_test(base.bot, base.group, base.owner.account.id);
+    let group_token = fixture
+        .running()
+        .issue_bot_token_for_test(crate::state::BotToken {
+            subagent: None,
+            bot: base.bot,
+            chat: base.group,
+            run: group_run,
+            acting: base.owner.account.id,
+            expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+        });
+    let response = bot_file_get(fixture, &group_token, group_file).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.bytes().await.unwrap(), b"group bytes".as_slice());
+    fixture.running().finish_run_for_test(group_run);
+    fixture
+        .command_ok(&base.owner, CommandCall::GroupDelete { group: base.group })
+        .await;
+    assert_eq!(
+        http_get(fixture, &base.member, &format!("/api/files/{group_file}"))
+            .await
+            .status(),
+        StatusCode::NOT_FOUND,
+        "a deleted Group closes the retained File's Hot ACL"
+    );
+
+    fixture.running().finish_run_for_test(private_run);
+    fixture
+        .command_ok(&base.owner, CommandCall::BotDelete { bot: base.bot })
+        .await;
+    assert_eq!(
+        bot_file_get(fixture, &private_token, private_file)
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        http_get(fixture, &base.owner, &format!("/api/files/{private_file}"))
+            .await
+            .status(),
+        StatusCode::NOT_FOUND,
+        "deleting the Bot removes its private Chat and File"
+    );
 }
 
 async fn content_contract(fixture: &Fixture) {
@@ -1697,6 +2242,42 @@ async fn postgres_projection_content_readers_contract() {
         return;
     };
     content_contract(&fixture).await;
+    fixture.assert_wrong_space_is_invisible(Id::new()).await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_projection_board_readers_contract() {
+    let fixture = Fixture::sqlite().await;
+    board_readers_contract(&fixture).await;
+    fixture.shutdown().await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_projection_board_readers_contract() {
+    let Some(fixture) = Fixture::postgres().await else {
+        return;
+    };
+    board_readers_contract(&fixture).await;
+    fixture.assert_wrong_space_is_invisible(Id::new()).await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_projection_bot_file_download_contract() {
+    let fixture = Fixture::sqlite().await;
+    bot_file_download_contract(&fixture).await;
+    fixture.shutdown().await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_projection_bot_file_download_contract() {
+    let Some(fixture) = Fixture::postgres().await else {
+        return;
+    };
+    bot_file_download_contract(&fixture).await;
     fixture.assert_wrong_space_is_invisible(Id::new()).await;
     fixture.shutdown().await;
 }

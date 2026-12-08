@@ -532,16 +532,35 @@ pub(super) async fn bot_file_download(
     PathParams(id): PathParams<String>,
 ) -> Result<Response, ApiError> {
     let token = bot_bearer(&server, &headers).await?;
-    let file = {
+    let id = id
+        .parse()
+        .map_err(|_| ApiError::not_found("no such File"))?;
+    let file = server
+        .store
+        .reader()
+        .file_by_id(id)
+        .await
+        .map_err(|_| ApiError::internal("the File could not be read"))?
+        .ok_or_else(|| ApiError::not_found("no such File"))?;
+    {
         let state = server
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        id.parse()
-            .ok()
-            .and_then(|id| state.file_of(token.chat, id).cloned())
-    }
-    .ok_or_else(|| ApiError::not_found("no such File"))?;
+        let allowed = if state.groups.contains_key(&token.chat) {
+            state
+                .bot_role(token.chat, token.bot)
+                .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
+                && state.can_use_bot(token.bot, token.acting).is_some()
+        } else {
+            state
+                .reads_chat(token.chat, token.acting)
+                .is_some_and(|chat| chat.bot == token.bot)
+        };
+        if file.chat != token.chat || !allowed {
+            return Err(ApiError::not_found("no such File"));
+        }
+    };
     let disposition = file_disposition(&file.name, "attachment");
     blob_response(
         &server.blobs,

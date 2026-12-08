@@ -540,6 +540,9 @@ pub(crate) const V38_SUBAGENT_THREAD_INDEX: &str = "CREATE INDEX IF NOT EXISTS p
 /// Supports the latest matching quiet check without sorting a Work's history.
 pub(crate) const V38_STANDING_BASELINE_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_runs_standing_baseline ON proj_runs(standing_work_id, standing_scheduled_at DESC, seq DESC) WHERE quiet = 1 AND status IN ('succeeded', 'failed')";
 
+/// Supports the Board scheduler's ready Task scan without terminal history.
+pub(crate) const V38_TASK_READY_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_tasks_group_ready ON proj_tasks(group_id, task_id) WHERE state = 'ready' AND active_run_id IS NULL";
+
 /// Additive columns applied to an already expanded schema 37 database.
 const V37_RUN_COLUMN_STATEMENTS: [&str; 6] = [
     "ALTER TABLE proj_runs ADD COLUMN subagent TEXT",
@@ -745,6 +748,7 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
     }
     ensure_v37_search_index(connection).await?;
     ensure_v37_search_normalization(connection).await?;
+    ensure_v38_task_index(connection).await?;
     // A restored or partially-created database may predate the projection
     // table; it has no Subagent columns to add yet.
     let present: i64 = sqlx::query_scalar(
@@ -839,6 +843,23 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
     .all(|column| columns.iter().any(|known| known == column))
     {
         sqlx::query(V38_SUBAGENT_THREAD_INDEX)
+            .execute(&mut *connection)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Adds the ready Task index once an expanded legacy projection has its columns.
+async fn ensure_v38_task_index(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
+    let columns: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_tasks')")
+            .fetch_all(&mut *connection)
+            .await?;
+    if ["group_id", "task_id", "state", "active_run_id"]
+        .iter()
+        .all(|column| columns.iter().any(|known| known == column))
+    {
+        sqlx::query(V38_TASK_READY_INDEX)
             .execute(&mut *connection)
             .await?;
     }

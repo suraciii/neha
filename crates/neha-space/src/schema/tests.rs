@@ -175,6 +175,87 @@ async fn the_event_kind_index_is_created_idempotently() {
 }
 
 #[tokio::test]
+async fn the_task_ready_index_is_fresh_expanded_and_legacy_guarded() {
+    let mut connection = connection().await;
+    migrate(&mut connection).await.unwrap();
+    let count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master \
+         WHERE type = 'index' AND name = 'proj_tasks_group_ready'",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(count, 1, "a fresh schema has the ready Task index");
+
+    sqlx::query("DROP INDEX proj_tasks_group_ready")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    migrate(&mut connection).await.unwrap();
+    migrate(&mut connection).await.unwrap();
+    let count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master \
+         WHERE type = 'index' AND name = 'proj_tasks_group_ready'",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(
+        count, 1,
+        "an expanded current schema is repaired idempotently"
+    );
+
+    sqlx::query("DROP INDEX proj_tasks_group_ready")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("DROP INDEX proj_tasks_active_run")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("ALTER TABLE proj_tasks DROP COLUMN active_run_id")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    migrate(&mut connection).await.unwrap();
+    let count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master \
+         WHERE type = 'index' AND name = 'proj_tasks_group_ready'",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(
+        count, 0,
+        "a legacy projection has no active_run_id to index"
+    );
+
+    sqlx::query("ALTER TABLE proj_tasks ADD COLUMN active_run_id TEXT")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    migrate(&mut connection).await.unwrap();
+    migrate(&mut connection).await.unwrap();
+    let definition: String = sqlx::query_scalar(
+        "SELECT sql FROM sqlite_master \
+         WHERE type = 'index' AND name = 'proj_tasks_group_ready'",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    let predicate = definition.to_ascii_uppercase();
+    assert!(predicate.contains("STATE = 'READY'"), "{definition}");
+    assert!(predicate.contains("ACTIVE_RUN_ID IS NULL"), "{definition}");
+    let columns: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM pragma_index_info('proj_tasks_group_ready') ORDER BY seqno",
+    )
+    .fetch_all(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(columns, ["group_id", "task_id"]);
+}
+
+#[tokio::test]
 async fn the_message_carrier_index_waits_for_legacy_columns_and_is_idempotent() {
     let mut connection = connection().await;
     migrate(&mut connection).await.unwrap();

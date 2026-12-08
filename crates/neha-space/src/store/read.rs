@@ -24,11 +24,11 @@ use sqlx::Row;
 use crate::entities::{ActionDto, ENTITY_DTO_VERSION, EntityKindName};
 use crate::model::Usage;
 use crate::projection::{
-    ActionRow, CompactionRow, FileRow, MessageRow, PageRow, RunRow, ThreadRow,
+    ActionRow, CompactionRow, FileRow, MessageRow, PageRow, RunRow, TaskRow, ThreadRow,
 };
 use crate::state::{
     ActionView, BotUsage, ChatStatus, CompactionView, FileView, MessageView, RunView, State,
-    ThreadView,
+    TaskView, ThreadView,
 };
 
 use super::{StoreError, StoredRunMetadata, thinking_level_from_text};
@@ -443,6 +443,16 @@ pub(crate) enum ReadRequest {
         chat: Id,
         after: Seq,
     },
+    Tasks {
+        groups: Vec<Id>,
+        ready_only: bool,
+    },
+    Task {
+        task: Id,
+    },
+    Message {
+        message: Id,
+    },
     Run {
         run: Id,
     },
@@ -500,6 +510,9 @@ pub(crate) enum ReadResponse {
     Messages(Vec<MessageView>),
     Threads(Vec<ThreadSnapshot>),
     Files(Vec<FileView>),
+    Tasks(Vec<TaskView>),
+    Task(Box<Option<TaskView>>),
+    Message(Box<Option<MessageView>>),
     Run(Box<Option<RunView>>),
     RunIdentity(Box<Option<RunIdentity>>),
     Runs(RunSnapshotBatch),
@@ -544,6 +557,27 @@ impl ReadResponse {
         match self {
             Self::Files(rows) => Ok(rows),
             _ => Err(Self::wrong_response("files")),
+        }
+    }
+
+    pub(crate) fn tasks(self) -> Result<Vec<TaskView>, StoreError> {
+        match self {
+            Self::Tasks(rows) => Ok(rows),
+            _ => Err(Self::wrong_response("tasks")),
+        }
+    }
+
+    pub(crate) fn task(self) -> Result<Option<TaskView>, StoreError> {
+        match self {
+            Self::Task(task) => Ok(*task),
+            _ => Err(Self::wrong_response("task")),
+        }
+    }
+
+    pub(crate) fn message(self) -> Result<Option<MessageView>, StoreError> {
+        match self {
+            Self::Message(message) => Ok(*message),
+            _ => Err(Self::wrong_response("message")),
         }
     }
 
@@ -673,6 +707,7 @@ pub(crate) const MESSAGE_COLUMNS: &str = "message_id, chat_id, thread_id, run_id
 pub(crate) const THREAD_COLUMNS: &str = "thread_id, group_id, author, preview, card_kind, file_id, created, created_seq, reply_count, latest_json, participants_json, last_activity, last_activity_seq, last_run_status";
 pub(crate) const FILE_COLUMNS: &str =
     "file_id, chat_id, name, name_folded, media_type, sha256, size, author, acting_id, at, seq";
+pub(crate) const TASK_COLUMNS: &str = "task_id, group_id, root_message_id, thread_id, owner_id, assignee_id, state, active_run_id, claimed_by_id, created, changed_seq, tags_json, needs_json";
 pub(crate) const RUN_COLUMNS: &str = "run_id, chat_id, thread_id, bot_id, acting_id, command_id, message_id, origin, quiet, standing_work_id, standing_scheduled_at, standing_command, standing_interval, standing_generation, standing_manual, status, started_at, started_seq, seq, usage_seq, reply_id, error, approval_id, vault_request_id, question_id, cwd, cwd_writable, computer_id, access_json, usage_uncached_input, usage_cache_read, usage_cache_write, usage_output, usage_reasoning, steps_json, actions_json, plan_json, waiting_json, subagent, subagent_title, subagent_parent, input, result, delivered";
 pub(crate) const ACTION_COLUMNS: &str = "action_id, run_id, step, seq, tool, arguments_json, server_id, skill_id, script, script_sha256, finished, status, output, shell_json, truncated, omitted_bytes, error, image_sha256";
 pub(crate) const PAGE_COLUMNS: &str = "page_id, chat_id, owner_id, bot_id, title, access, read_only, current_version, media_type, size, sha256, created, updated, seq";
@@ -1211,6 +1246,23 @@ impl_projection_row!(
     seq
 );
 impl_projection_row!(
+    TaskRow,
+    sqlx::sqlite::SqliteRow,
+    task_id,
+    group_id,
+    root_message_id,
+    thread_id,
+    owner_id,
+    assignee_id,
+    state,
+    active_run_id,
+    claimed_by_id,
+    created,
+    changed_seq,
+    tags_json,
+    needs_json
+);
+impl_projection_row!(
     CompactionRow,
     sqlx::sqlite::SqliteRow,
     chat_id,
@@ -1248,6 +1300,24 @@ impl_projection_row!(
     acting_id,
     at,
     seq
+);
+#[cfg(feature = "postgres")]
+impl_projection_row!(
+    TaskRow,
+    sqlx::postgres::PgRow,
+    task_id,
+    group_id,
+    root_message_id,
+    thread_id,
+    owner_id,
+    assignee_id,
+    state,
+    active_run_id,
+    claimed_by_id,
+    created,
+    changed_seq,
+    tags_json,
+    needs_json
 );
 impl_projection_row!(
     RunRow,
@@ -1780,6 +1850,26 @@ impl FileRow {
             acting: optional_id(self.acting_id)?,
             at: timestamp(self.at)?,
             seq: seq(self.seq)?,
+        })
+    }
+}
+
+impl TaskRow {
+    pub(crate) fn into_view(self) -> Result<TaskView, StoreError> {
+        Ok(TaskView {
+            task: id(self.task_id)?,
+            group: id(self.group_id)?,
+            root_message: id(self.root_message_id)?,
+            thread: id(self.thread_id)?,
+            owner: id(self.owner_id)?,
+            assignee: optional_id(self.assignee_id)?,
+            tags: json(&self.tags_json)?,
+            needs: json(&self.needs_json)?,
+            state: scalar(self.state)?,
+            active_run: optional_id(self.active_run_id)?,
+            claimed_by: optional_id(self.claimed_by_id)?,
+            created: timestamp(self.created)?,
+            changed_seq: seq(self.changed_seq)?,
         })
     }
 }

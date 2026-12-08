@@ -905,6 +905,43 @@ impl StoreReader {
             .files()
     }
 
+    /// Reads the Tasks of the named Groups in one projection snapshot.
+    pub(crate) async fn tasks_for_groups(
+        &self,
+        groups: &[Id],
+        ready_only: bool,
+    ) -> Result<Vec<crate::state::TaskView>, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::Tasks {
+                groups: groups.to_vec(),
+                ready_only,
+            })
+            .await?
+            .tasks()
+    }
+
+    /// Reads one Task from its projection row.
+    pub(crate) async fn task_by_id(
+        &self,
+        task: Id,
+    ) -> Result<Option<crate::state::TaskView>, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::Task { task })
+            .await?
+            .task()
+    }
+
+    /// Reads one Message from its projection row.
+    pub(crate) async fn message_by_id(
+        &self,
+        message: Id,
+    ) -> Result<Option<MessageView>, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::Message { message })
+            .await?
+            .message()
+    }
+
     /// Reads one terminal Run from its projection row.
     ///
     /// Active Runs must come from Hot state: the projection cannot represent
