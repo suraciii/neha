@@ -2112,13 +2112,17 @@ async function beginLocalComputerPairing(controller, origin, request) {
       signal: session.abort.signal,
     });
   } catch (error) {
+    // Snapshot before this catch clears the handle: `sessionIsLive` compares
+    // `controller.connect` with the session, so it turns false as soon as the
+    // handle is gone and would misread every error as a cancellation.
+    const stopped = session.cancelled || !sessionIsLive(session);
     session.settle();
     if (controller.connect === session) controller.connect = undefined;
     controller.phase = "offline";
     installMenu();
     // A User's Stop aborts this request; the page must hear the cancellable
     // terminal state, not a failure. A request that timed out is a failure.
-    if (session.cancelled || !sessionIsLive(session)) throw stalePairing();
+    if (stopped) throw stalePairing();
     throw error;
   }
   if (!sessionIsLive(session)) {

@@ -560,6 +560,44 @@ test("quiesce waits for a stopped pairing write before reporting done", async (t
   assert.equal(vm.runInContext("cleanupDone", main.context), true);
 });
 
+test("a first request that fails on its own is not reported as cancelled", { timeout: 10000 }, async (t) => {
+  const main = loadMain(t, {
+    fetch: () => Promise.reject(Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" })),
+  });
+  vm.runInContext("installDriver = () => {}", main.context);
+  main.context.__origin = "https://b.example.com";
+  main.context.__entry = {
+    key: main.context.__origin,
+    view: { webContents: { isDestroyed: () => true } },
+    waiting: 0,
+    lastUsed: 0,
+    url: `${main.context.__origin}/`,
+    origin: main.context.__origin,
+    online: true,
+  };
+  vm.runInContext(
+    "spaces.set(__entry.key, __entry); model = selection.withRemote(model, __entry.url);",
+    main.context,
+  );
+  const started = vm.runInContext(
+    `(() => {
+      const controller = computerController("https://b.example.com");
+      const origin = "https://b.example.com";
+      const request = { key: origin, controller, origin,
+        generation: controller.generation, cancelled: false };
+      controller.pairingRequest = request;
+      return beginLocalComputerPairing(controller, origin, request);
+    })()`,
+    main.context,
+  );
+  let failure = null;
+  await started.catch((error) => { failure = error; });
+  assert.notEqual(failure?.code, "PAIRING_ABORTED",
+    "a network failure is reported as one, not as a User cancellation");
+  assert.equal(failure?.code, "ECONNREFUSED");
+  assert.equal(vm.runInContext("pairingSessions.size", main.context), 0);
+});
+
 test("quiesce aborts a pairing that is still on its first request", { timeout: 10000 }, async (t) => {
   const main = loadMain(t, {
     fetch: (url, options) =>
