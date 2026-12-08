@@ -467,8 +467,11 @@ describe("the phone sign-in page", () => {
 
     const head = media("pages/auth/ui/AuthView.css", PHONE, ".auth__head");
     expect(declaration(head, "flex")).toBe("none");
-    expect(declaration(head, "padding")).toBe(
-      "14px calc(16px + var(--safe-right)) 14px calc(16px + var(--safe-left))",
+    // The bar keeps the device's top inset: the controls never sit under a
+    // status bar or notch.
+    const headPadding = declaration(head, "padding").replace(/\s+/g, " ");
+    expect(headPadding).toBe(
+      "calc(14px + var(--safe-top)) calc(16px + var(--safe-right)) 14px calc(16px + var(--safe-left))",
     );
     // The full-width bar and its hairline are the shared entry-head rule; the
     // phone override only moves the gutter into the bar itself.
@@ -686,6 +689,20 @@ describe("the phone sheets", () => {
     expect(body(sectionTitle)).not.toMatch(/display:\s*none/);
     expect(declaration(sectionTitle, "position")).toBe("absolute");
     expect(declaration(sectionTitle, "clip")).toBe("rect(0 0 0 0)");
+  });
+
+  it("keeps the phone Back and Close circles above the generic icon rule", () => {
+    // Both controls are IconButtons on a phone; the generic `.icon-btn`
+    // rule follows the same specificity, so the circle must be declared
+    // after it or the composed control computes 40px with square corners.
+    const css = readAllSheets()
+      .find((sheet) => sheet.path === "shared/styles/primitives.css")
+      ?.root.toString();
+    if (!css) throw new Error("no primitives sheet");
+    const icon = css.indexOf(".icon-btn {", css.indexOf("@media (max-width: 900px)"));
+    const circle = css.indexOf(".page__back,\n    .dialog__close {", icon);
+    expect(icon).toBeGreaterThanOrEqual(0);
+    expect(circle).toBeGreaterThan(icon);
   });
 
   it("draws the page Back and the dialog Close as one floating phone circle", () => {

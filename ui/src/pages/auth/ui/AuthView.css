@@ -55,7 +55,10 @@
     }
     .auth__head {
       flex: none;
-      padding: 14px calc(16px + var(--safe-right)) 14px calc(16px + var(--safe-left));
+      /* The bar is the page's first surface: its own top padding adds the
+         device's safe area so the controls clear the status bar. */
+      padding: calc(14px + var(--safe-top)) calc(16px + var(--safe-right)) 14px
+        calc(16px + var(--safe-left));
     }
     .auth__main {
       flex: 1;

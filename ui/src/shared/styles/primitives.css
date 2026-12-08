@@ -552,15 +552,6 @@
     color: var(--ink);
   }
 
-  /* Share and Delete are the standard dialog in a compact measure, not a second
-   shell: one head, one body of hairline rows, and one action foot. */
-
-  .dialog.page-share {
-    width: min(100%, 480px);
-    height: auto;
-    max-height: min(100%, 640px);
-  }
-
   /* ---------------------------------------------------------- management --- */
 
   /* The Bot page and the Settings surface: one header, then the panels that hold
@@ -1447,15 +1438,6 @@
     .btn {
       min-height: 40px;
     }
-    .page__back,
-    .dialog__close {
-      width: 44px;
-      height: 44px;
-      border: 1px solid var(--line);
-      border-radius: 50%;
-      background: var(--raised);
-      color: var(--ink);
-    }
     .page__head {
       gap: 10px;
       padding-inline: var(--sp-3);
@@ -2080,6 +2062,18 @@
     .icon-btn--circle {
       width: var(--h-ctl-lg);
       height: var(--h-ctl-lg);
+    }
+
+    /* The page Back and every dialog Close are the one navigation circle:
+       after the generic icon rule so the circle wins the cascade. */
+    .page__back,
+    .dialog__close {
+      width: 44px;
+      height: 44px;
+      border: 1px solid var(--line);
+      border-radius: 50%;
+      background: var(--raised);
+      color: var(--ink);
     }
 
     .segmented {

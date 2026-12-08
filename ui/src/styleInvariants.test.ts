@@ -104,7 +104,11 @@ function targetsClass(selector: string, name: string): boolean {
   return targetClasses(selector).includes(name);
 }
 
-const BADGE_TOKEN = /(?:^|[-_])(?:badge|status|state|tag|pill)$/i;
+// A compound names a badge family member when badge/status/state/tag/pill is
+// a whole class-name segment, anywhere in the last compound: `.badge`,
+// `.status-pill`, `.tag-count`, `.pill` and `.badge--default` all match,
+// while `.statusland` does not.
+const BADGE_NAME = /(?:^|[-_])(?:badge|status|state|tag|pill)(?:$|[-_])/i;
 
 // The private badge classes Step 1 unified. They stay listed by name so a
 // component that cannot rename them today still cannot re-invent their size.
@@ -136,7 +140,7 @@ const CONTROL_SELECTORS = new Set([
 function badgeTargets(selector: string): string[] {
   return targetClasses(selector).filter(
     (name) =>
-      (BADGE_TOKEN.test(name) || PRIVATE_BADGE_NAMES.has(name)) && !CONTROL_SELECTORS.has(name),
+      (BADGE_NAME.test(name) || PRIVATE_BADGE_NAMES.has(name)) && !CONTROL_SELECTORS.has(name),
   );
 }
 
@@ -153,14 +157,26 @@ function hasVisuallyHiddenShape(declarations: Declaration[]): boolean {
 }
 
 function isDotShape(declarations: Declaration[]): boolean {
-  const width = declarations.find((declaration) => declaration.prop === "width")?.value;
-  const height = declarations.find((declaration) => declaration.prop === "height")?.value;
+  const read = (property: string): string | undefined =>
+    declarations.find((declaration) => declaration.prop === property)?.value;
+  const width = read("width");
+  const height = read("height");
   if (width === undefined || height === undefined) return false;
-  const small = (value: string): boolean => {
-    const px = value.match(/^(\d*\.?\d+)px$/);
-    return px !== null && Number(px[1]) < 13;
+  const small = (value: string | undefined): boolean => {
+    const px = value?.match(/^(\d*\.?\d+)px$/);
+    return px !== null && px !== undefined && Number(px[1]) < 13;
   };
-  return small(width) && small(height);
+  // A min-height above the dot line, or a horizontal padding that widens the
+  // box into a label, makes the shape a pill whatever its width says. A
+  // flex-basis is not a height: it sets the track the dot sits in.
+  const minHeight = read("min-height");
+  const padded = declarations.some(
+    (declaration) =>
+      /^(?:padding|padding-inline|padding-left|padding-right)$/.test(declaration.prop) &&
+      declaration.value.trim() !== "0",
+  );
+  if (minHeight !== undefined && !small(minHeight)) return false;
+  return small(width) && small(height) && !padded;
 }
 
 describe("the stylesheet invariants", () => {
@@ -219,26 +235,30 @@ describe("the stylesheet invariants", () => {
       declaration.prop === "box-shadow" && declaration.value !== "none";
     // Two rules split across a base block and a media block still land on one
     // element, so the choice is aggregated per selector within a file.
-    const bySelector = new Map<string, FlatRule[]>();
+    // One element may be styled by several rules, and a comma list names
+    // several elements: aggregate per (file, selector arm) so a border on
+    // one arm and a shadow on another arm of the same list cannot slip past.
+    const bySelector = new Map<string, { path: string; selector: string; entries: FlatRule[] }>();
     for (const entry of flat) {
-      const key = `${entry.path}\u0000${entry.selectors.join(", ")}`;
-      const known = bySelector.get(key);
-      if (known) known.push(entry);
-      else bySelector.set(key, [entry]);
+      for (const arm of entry.selectors) {
+        const key = `${entry.path}\u0000${arm}`;
+        const known = bySelector.get(key);
+        if (known) known.entries.push(entry);
+        else bySelector.set(key, { path: entry.path, selector: arm, entries: [entry] });
+      }
     }
     const findings: string[] = [];
-    for (const entries of bySelector.values()) {
+    for (const { path, selector, entries } of bySelector.values()) {
       const first = entries[0];
       if (!first) continue;
-      const exempt = entries.every((entry) =>
-        entry.selectors.every(
-          (selector) => /:focus-visible/.test(selector) || selector.includes(".bav__dot"),
-        ),
-      );
-      if (exempt) continue;
-      const border = entries.some((entry) => entry.declarations.some(isBorder));
-      const shadow = entries.some((entry) => entry.declarations.some(isShadow));
-      if (border && shadow) findings.push(`${first.path} :: ${first.selectors.join(", ")}`);
+      // The arm itself is the subject: a focus ring or the dot cutout is
+      // exempt only for the arms that name them.
+      if (/:focus-visible/.test(selector) || selector.includes(".bav__dot")) continue;
+      // Only the declarations of rules that actually carry this arm count.
+      const own = entries.filter((entry) => entry.selectors.includes(selector));
+      const border = own.some((entry) => entry.declarations.some(isBorder));
+      const shadow = own.some((entry) => entry.declarations.some(isShadow));
+      if (border && shadow) findings.push(`${path} :: ${selector}`);
     }
     // The portaled surface draws a shadow only; a border would add a second
     // edge on top of the shadow the primitive already owns.
@@ -289,10 +309,11 @@ describe("the stylesheet invariants", () => {
     const findings: string[] = [];
     for (const entry of flat) {
       if (entry.path === "shared/styles/primitives.css") continue;
-      const selector = entry.selectors.join(", ");
-      if (!entry.selectors.some((one) => badgeTargets(one).length > 0)) continue;
+      const arms = entry.selectors.filter((one) => badgeTargets(one).length > 0);
+      if (arms.length === 0) continue;
       if (hasVisuallyHiddenShape(entry.declarations)) continue;
       if (isDotShape(entry.declarations)) continue;
+      const selector = arms.join(", ");
       for (const declaration of entry.declarations) {
         if (/^(?:min-)?height$/.test(declaration.prop)) {
           findings.push(`${entry.path} :: ${selector} ${declaration.prop}`);
@@ -347,11 +368,17 @@ describe("the stylesheet invariants", () => {
           continue;
         }
         if (node.type === "atrule" && node.name === "layer") {
-          // A bare statement (`@layer a, b;`) declares the order; a block opens
-          // one tier. Both name only the tiers reset/tokens/... define.
-          for (const name of node.params.split(",").map((part) => part.trim())) {
-            if (name.length > 0 && !DECLARED_LAYERS.has(name)) {
-              findings.push(`${sheet.path}: @layer ${name}`);
+          const names = node.params
+            .split(",")
+            .map((part) => part.trim())
+            .filter((name) => name.length > 0);
+          const opensBlock = node.nodes !== undefined && node.nodes !== null;
+          if (opensBlock && names.length !== 1) {
+            // An anonymous or multi-name block creates tiers outside the six.
+            findings.push(`${sheet.path}: @layer ${node.params || "(anonymous)"} {`);
+          } else {
+            for (const name of names) {
+              if (!DECLARED_LAYERS.has(name)) findings.push(`${sheet.path}: @layer ${name}`);
             }
           }
           continue;

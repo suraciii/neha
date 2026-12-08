@@ -128,6 +128,16 @@ describe("the shared primitives", () => {
     expect(declaration(badge, "max-width")).toBe("100%");
   });
 
+  it("sizes the three dialog measures once, with no surface override", () => {
+    // Share is the medium measure and Delete the compact one; no page class
+    // may pin its own width over the shell's step.
+    expect(declaration(rule(styles, ".dialog--sm"), "width")).toBe("min(100%, 440px)");
+    expect(declaration(rule(styles, ".dialog--md"), "width")).toBe("min(100%, 520px)");
+    expect(declaration(rule(styles, ".dialog--lg"), "width")).toBe("min(100%, 1000px)");
+    expect(findRules(".dialog.page-share", { path: styles })).toEqual([]);
+    expect(findRules(".dialog.page-viewer__confirm", { path: styles })).toEqual([]);
+  });
+
   it("sizes the page Back and dialog Close from the one 32px control step", () => {
     // The desktop square the two heads share; the phone's floating 44px circle
     // lives in the single narrow-viewport band and is pinned by mobileStyle.

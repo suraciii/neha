@@ -1108,7 +1108,9 @@
     opacity: 0;
     pointer-events: none;
     transition: opacity 140ms var(--ease-soft);
-    z-index: 1;
+    /* The bar floats over the turn's content while the stream scrolls: the
+       in-flow sticky tier, below every overlay. */
+    z-index: var(--z-sticky);
   }
 
   /* On a User turn the name sits at the end and the bar takes the empty start. */
