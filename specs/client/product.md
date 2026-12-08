@@ -74,7 +74,9 @@ In a multi-Space Deployment, a Space Owner can delete a Space from Your Spaces a
 
 The `/admin` Spaces view lists active, disabled, and deleted Spaces with their deletion time. A deleted Space offers Restore after a confirmation that says old Sessions, Space invitations, handoffs, Local Computer pairings, and Worker tokens end.
 
-An Operator opens `/admin` for Invitations, Accounts, and Spaces. The Accounts and Spaces views show metadata only and MAY disable or resume an Account or Space after confirmation. An Operator's own row and another Operator's row offer no disable action.
+An Operator opens `/admin` for Invitations, Accounts, Spaces, Models, and Credits. The Accounts and Spaces views show metadata only and MAY disable or resume an Account or Space after confirmation. An Operator's own row and another Operator's row offer no disable action.
+
+The `/admin` Models view manages Deployment Providers, published Models, authoritative prices, the Deployment default Model, and the global hosted-Model pause switch. The Credits view shows actual spend, total committed remaining balance, and per-Space credit grants, revocations, suspensions, and one-time initial credit policy.
 
 ## The desktop entry
 
@@ -660,7 +662,7 @@ While a Run works, the Chat shows one collapsible activity row for that Run. The
 
 A Run with a [Plan](../bot/product.md#plan) shows its state in the title row, with a progress bar and the count of done lines, such as `3 / 7`. A Run with no Plan shows the state, the step, and the tools in use in its title row, and no progress bar.
 
-Expanding the row shows the Plan's entries with their states, then the tools the Run used. When any [Usage](../../CONTEXT.md) counter is nonzero, the expansion shows all five counters as token counts, not money. The Usage section is absent when all five are zero.
+Expanding the row shows the Plan's entries with their states, then the tools the Run used. When any [Usage](../../CONTEXT.md) counter is nonzero, the expansion shows all five token counters and the recorded cost. The Usage section is absent when all five are zero.
 
 An action appears when it starts and updates with its result when it completes. A failed Run expands the row and shows its reason. The row never shows raw arguments.
 
@@ -733,7 +735,7 @@ A row states its label and its value, or the control that changes it; some rows 
 | Library | What the Bot made for the reader: its Pages and the Files it delivered, with filters, pins, and time groups |
 | Automations | The Bot's Automations the reader can read: name, `When to run`, next run time, state, recent 20 Firings with `started`, `skipped`, or `checked` outcomes, and the controls the reader MAY use |
 
-The Activity tab shows the Bot's Usage in three groups. Each group shows the five [Usage](../../CONTEXT.md) counters as token counts.
+The Activity tab shows the signed-in User's Usage on this Bot in three groups. Each group shows the five [Usage](../../CONTEXT.md) counters and the recorded cost.
 
 | Group | Runs it covers |
 | --- | --- |
@@ -769,7 +771,7 @@ The owner chooses the Bot's Model and thinking level in Info, and clears each ba
 
 When the Bot follows the Space's default thinking level, Info shows the level the Space resolved, such as `Space default · runs at Low`. If the Model no longer accepts that level, the panel names the nearest available level and leaves the Bot's choice unchanged.
 
-The Model picker lists every connected Model, including catalog Models. A row marks a Model that cannot read images, is deprecated, or has metadata unavailable. A Model that cannot call tools remains visible and cannot be chosen.
+The Model picker lists connected Models grouped by source when more than one source exists: Deployment hosted Models (with remaining Space credit), Space Providers, and the owner's Personal Providers (private Bots only). A row marks a Model that cannot read images, is deprecated, or has metadata unavailable. A Model that cannot call tools remains visible and cannot be chosen.
 
 Without one of its own, the Bot uses the Space's default, which an Admin sets in Settings. [Model](../model/product.md#choosing) covers the choice.
 
@@ -876,17 +878,20 @@ The dialog groups its sections under Personal and Space. Personal appears first.
 | Group | Section | What it holds | Who changes it |
 | --- | --- | --- | --- |
 | Personal | [Preferences](#preferences) | Language, Appearance, Sending, and Run details | The signed-in User |
+| Personal | [Usage](#personal-usage) | Personal spend, cache savings, tokens, Runs, and Space monthly quota status | The signed-in User (read-only) |
+| Personal | [Personal Models](#personal-models) | The signed-in User's Personal Providers and pricing overrides | The signed-in User |
 | Personal | [Notifications](#notifications) | The whole-Space mute and this device's push setting | The signed-in User |
 | Personal | [Vault](#vault) | The signed-in User's Vault entries | The entry's owner |
 | Personal | [Personal Computers](#personal-computers) | The Computers the User added or created | Each Computer's owner |
 | Personal | [Account](#account) | Identity and Account security, inline in SingleOrigin and linked to the root Account view in Subdomain | The signed-in User |
-| Space | [General](#general) | First Bot and the Automation pause | The Space Owner or an Admin |
-| Space | [Models](#models) | Providers, the default Model, thinking levels, and the Catalog | An Admin |
+| Space | [General](#general) | First Bot, Automation pause, and Personal Providers policy | The Space Owner or an Admin |
+| Space | [Models](#models) | Deployment hosted Models, Space Providers, pricing overrides, default Model, and Catalog | An Admin |
+| Space | [Usage & Limits](#space-usage-and-limits) | Space spend, Deployment credit balance, and monthly Member quotas | Space Owner (all); Admin (Members) |
 | Space | [Space Computers](#space-computers) | Hosted Computer quotas and Space Hosted Computers | The Space Owner or an Admin |
 | Space | [Members](#members) | Users, roles, removal, and Operator Authenticator reset | The Space Owner; an Admin removes only a Member |
 | Space | [Invitations](#invitations) | Pending Space invitations in every Space | The Space Owner or an Admin |
 
-Every User reads Preferences, Notifications, Vault, Account, General, Models, and Members. Only the Space Owner and Admins read Space Computers and Invitations.
+Every User reads Preferences, Usage, Personal Models (when enabled in multi-Member Spaces), Notifications, Vault, Account, General, Models, and Members. Only the Space Owner and Admins read Usage & Limits, Space Computers, and Invitations. Single-Member Spaces hide multi-Member quota controls and Personal Models separation.
 
 On a wide viewport the list marks the selected section and shows that section on the right. It shows the section the User chose last while the page lives, and Personal → Preferences when the page has none. The narrow sheet opens on its list.
 
@@ -1052,15 +1057,31 @@ The User signs one Session out there, or signs out everywhere after an inline co
 
 The User changes their password there with the current password and a new one typed twice. The Control Plane ends the Account's other Sessions, and the panel says so while the current client stays signed in.
 
+### Personal Usage
+
+The Personal Usage section shows four summary metrics for the selected time range (`today`, `7d`, `month`, `30d`, `all`): total cost, cache savings, total tokens, and Run count.
+
+When the Space sets a monthly quota or Deployment credit balance, the section shows the User's current-month progress and next UTC reset time.
+
+It shows daily spend trends and breakdowns by Model, Bot, and call kind, separating Space-provided Models from Personal Models and noting any unpriced calls.
+
+When a User's remaining monthly quota or the Space's remaining Deployment credit falls below 20 percent, the Chat header area displays one dismissible quiet banner.
+
+### Personal Models
+
+When Personal Providers are enabled in a multi-Member Space, Personal Models lets the signed-in User connect, refresh, price, and remove their own Personal Providers. Personal Models are visible only to their owner and available only on private Bots.
+
 ### General
 
 The General section holds Space-wide policies and emergency controls. Every User reads it; only the Space Owner or an Admin changes it.
 
-The Space Owner or an Admin sets First Bot there, which decides whether a User receives the initial Bot; it is on by default. [Space settings](../space/product.md#settings) covers the setting.
+The Space Owner or an Admin sets First Bot, toggles Personal Providers for Members, and pauses or resumes all Automations there. [Space settings](../space/product.md#settings) covers those controls.
 
-The Space Owner or an Admin also pauses or resumes all Automations there. Every User reads whether Automations are running or paused, and only those roles change it. [Runaway controls](../space/product.md#runaway-controls) owns the effect on Firings.
+### Space Usage and Limits
 
-These controls remain writable by the Space Owner or an Admin in every Deployment.
+Only the Space Owner and Admins read Space Usage and Limits. It shows Space-provided spend (Deployment hosted and Space Providers), Deployment credit balance when present, and unpriced Space Model warnings.
+
+The Space Owner sets the default monthly Member limit and overrides any User. An Admin overrides Members only. No Personal Provider usage or spend ever appears here.
 
 ### Models
 
@@ -1082,7 +1103,9 @@ The manual Model path remains available. It sends a sparse declaration; Advanced
 
 Switching modes clears the API key, and a saved API key is never displayed again.
 
-For spending and rate limits, the Models section states that Users configure them with the Provider. It links to [Provider costs and limits](../../docs/usage.md#provider-costs-and-limits) and provides no controls for them.
+When the Space has Deployment hosted Models, the Models section lists them above Space Providers with their read-only prices and the Space's remaining Deployment credit.
+
+The Models section notes that Personal and Space costs are estimated from Catalog or configured rates, and links to [Usage, billing, and quotas](../../docs/usage.md).
 
 Remove asks first, and its confirmation says that the Provider's Models and saved key go with it and that Bots using them fail their next request. [Model](../model/product.md#providers) covers connecting one.
 
@@ -1104,7 +1127,7 @@ Closing the picker returns focus to the Default Model control. Escape closes the
 
 Each Model row starts collapsed and shows its display name when that differs from its identifier. It also shows its source, default marker, deprecated mark, and `metadata unavailable` mark when any of its fields uses the conservative fallback.
 
-Every Model, including a catalog Model, expands into a read-only resolved view that an Admin can edit. The editor shows context limit, max output, image support, tools, and thinking. Each field states its resolved value and source: catalog, endpoint, fallback, or custom.
+Every Model, including a catalog Model, expands into a read-only resolved view that an Admin can edit. The editor shows context limit, max output, image support, tools, thinking, and pricing (`input`, `output`, and advanced cache rates). Each field states its resolved value and source: catalog, endpoint, fallback, or custom.
 
 **Override** opens one field and sends `model_set` with only that field changed. **Reset** sends `model_reset` with that field and restores the value and source it inherits.
 

@@ -3799,6 +3799,430 @@ fn corrupt(reason: impl Into<String>) -> StoreError {
     StoreError::Corrupt(reason.into())
 }
 
+impl PostgresStore {
+    async fn record_usage_inner(
+        &self,
+        row: crate::billing::UsageRecordRow,
+    ) -> Result<(), StoreError> {
+        let _write = self.write_lock.lock().await;
+        let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
+        let (mut tx, _) = self.begin_write().await?;
+        let q = space_raw_query(
+            self.space_id,
+            "INSERT INTO usage_records (\
+             space_id, id, idempotency_key, created_at, month_key, day_key, acting_user_id, \
+             bot_id, bot_name, run_id, call_kind, provider_scope, provider_id, provider_name, \
+             model_name, uncached_input, cache_read, cache_write, output, reasoning, \
+             cost_micro_usd, cache_savings_micro_usd, pricing_status, deployment_synced\
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24) \
+             ON CONFLICT(space_id, idempotency_key) DO NOTHING",
+        )
+        .bind(self.space_id.as_uuid())
+        .bind(row.id.to_string())
+        .bind(&row.idempotency_key)
+        .bind(row.created_at)
+        .bind(&row.month_key)
+        .bind(&row.day_key)
+        .bind(row.acting_user_id.to_string())
+        .bind(row.bot_id.map(|id| id.to_string()))
+        .bind(row.bot_name.as_deref())
+        .bind(row.run_id.map(|id| id.to_string()))
+        .bind(row.call_kind.as_str())
+        .bind(row.provider_scope.as_str())
+        .bind(row.provider_id.to_string())
+        .bind(&row.provider_name)
+        .bind(&row.model_name)
+        .bind(i64::try_from(row.usage.uncached_input).unwrap_or(i64::MAX))
+        .bind(i64::try_from(row.usage.cache_read).unwrap_or(i64::MAX))
+        .bind(i64::try_from(row.usage.cache_write).unwrap_or(i64::MAX))
+        .bind(i64::try_from(row.usage.output).unwrap_or(i64::MAX))
+        .bind(i64::try_from(row.usage.reasoning).unwrap_or(i64::MAX))
+        .bind(i64::try_from(row.cost_micro_usd).unwrap_or(i64::MAX))
+        .bind(i64::try_from(row.cache_savings_micro_usd).unwrap_or(i64::MAX))
+        .bind(row.pricing_status.as_str())
+        .bind(i32::from(row.deployment_synced));
+        q.execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    async fn usage_records_inner(
+        &self,
+        acting_user: Option<Id>,
+        since_micros: Option<i64>,
+        exclude_personal: bool,
+    ) -> Result<Vec<crate::billing::UsageRecordRow>, StoreError> {
+        let mut sql = String::from(
+            "SELECT id, idempotency_key, created_at, month_key, day_key, acting_user_id, \
+             bot_id, bot_name, run_id, call_kind, provider_scope, provider_id, provider_name, \
+             model_name, uncached_input, cache_read, cache_write, output, reasoning, \
+             cost_micro_usd, cache_savings_micro_usd, pricing_status, deployment_synced \
+             FROM usage_records WHERE space_id = $1",
+        );
+        let mut idx = 2usize;
+        if acting_user.is_some() {
+            sql.push_str(&format!(" AND acting_user_id = ${idx}"));
+            idx += 1;
+        }
+        if since_micros.is_some() {
+            sql.push_str(&format!(" AND created_at >= ${idx}"));
+        }
+        if exclude_personal {
+            sql.push_str(" AND provider_scope IN ('space', 'deployment')");
+        }
+        sql.push_str(" ORDER BY created_at ASC, id ASC");
+        let mut query = space_raw_query(self.space_id, &sql).bind(self.space_id.as_uuid());
+        if let Some(user) = acting_user {
+            query = query.bind(user.to_string());
+        }
+        if let Some(since) = since_micros {
+            query = query.bind(since);
+        }
+        let rows = query.fetch_all(&self.pool).await?;
+        rows.into_iter().map(decode_pg_usage_row).collect()
+    }
+
+    async fn member_month_space_spend_inner(
+        &self,
+        user: Id,
+        month_key: String,
+    ) -> Result<u64, StoreError> {
+        let total: i64 = space_raw_query_scalar(
+            self.space_id,
+            "SELECT COALESCE(SUM(cost_micro_usd), 0)::BIGINT FROM usage_records \
+             WHERE space_id = $1 AND month_key = $2 AND acting_user_id = $3 \
+             AND provider_scope IN ('space', 'deployment')",
+        )
+        .bind(self.space_id.as_uuid())
+        .bind(month_key)
+        .bind(user.to_string())
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(u64::try_from(total.max(0)).unwrap_or(0))
+    }
+
+    async fn all_members_month_space_spend_inner(
+        &self,
+        month_key: String,
+    ) -> Result<HashMap<Id, u64>, StoreError> {
+        let rows = space_raw_query(
+            self.space_id,
+            "SELECT acting_user_id, COALESCE(SUM(cost_micro_usd), 0)::BIGINT AS total \
+             FROM usage_records \
+             WHERE space_id = $1 AND month_key = $2 AND provider_scope IN ('space', 'deployment') \
+             GROUP BY acting_user_id",
+        )
+        .bind(self.space_id.as_uuid())
+        .bind(month_key)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut totals = HashMap::new();
+        for row in rows {
+            let user_text: String = row.try_get("acting_user_id")?;
+            let user = user_text
+                .parse::<Id>()
+                .map_err(|_| corrupt("usage acting_user_id"))?;
+            let total: i64 = row.try_get("total")?;
+            totals.insert(user, u64::try_from(total.max(0)).unwrap_or(0));
+        }
+        Ok(totals)
+    }
+
+    async fn run_costs_inner(
+        &self,
+        runs: Vec<Id>,
+    ) -> Result<HashMap<Id, crate::billing::RunCostTotals>, StoreError> {
+        let mut totals = HashMap::new();
+        for batch in runs.chunks(500) {
+            let placeholders = (0..batch.len())
+                .map(|i| format!("${}", i + 2))
+                .collect::<Vec<_>>()
+                .join(",");
+            let mut query = space_raw_query(
+                self.space_id,
+                &format!(
+                    "SELECT run_id, COALESCE(SUM(cost_micro_usd), 0)::BIGINT AS cost, \
+                     COALESCE(SUM(cache_savings_micro_usd), 0)::BIGINT AS savings, \
+                     SUM(CASE WHEN pricing_status = 'unpriced' THEN 1 ELSE 0 END)::BIGINT AS unpriced, \
+                     MIN(provider_scope) AS scope \
+                     FROM usage_records WHERE space_id = $1 AND run_id IN ({placeholders}) GROUP BY run_id"
+                ),
+            )
+            .bind(self.space_id.as_uuid());
+            for run in batch {
+                query = query.bind(run.to_string());
+            }
+            for row in query.fetch_all(&self.pool).await? {
+                let run_text: String = row.try_get("run_id")?;
+                let run = run_text
+                    .parse::<Id>()
+                    .map_err(|_| corrupt("usage run_id"))?;
+                let cost: i64 = row.try_get("cost")?;
+                let savings: i64 = row.try_get("savings")?;
+                let unpriced: i64 = row.try_get("unpriced")?;
+                let scope_text: Option<String> = row.try_get("scope")?;
+                totals.insert(
+                    run,
+                    crate::billing::RunCostTotals {
+                        cost_micro_usd: u64::try_from(cost.max(0)).unwrap_or(0),
+                        cache_savings_micro_usd: u64::try_from(savings.max(0)).unwrap_or(0),
+                        unpriced_calls: u64::try_from(unpriced.max(0)).unwrap_or(0),
+                        provider_scope: scope_text
+                            .as_deref()
+                            .and_then(neha::usage::ProviderScope::parse),
+                    },
+                );
+            }
+        }
+        Ok(totals)
+    }
+
+    async fn quota_policy_inner(&self) -> Result<crate::billing::StoredQuotaPolicy, StoreError> {
+        let row = space_raw_query(
+            self.space_id,
+            "SELECT default_monthly_limit_micro_usd, default_deployment_model, updated_at, updated_by \
+             FROM space_quota_policy WHERE space_id = $1 AND policy_key = 'default'",
+        )
+        .bind(self.space_id.as_uuid())
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(row) = row else {
+            return Ok(crate::billing::StoredQuotaPolicy::default());
+        };
+        let limit: Option<i64> = row.try_get("default_monthly_limit_micro_usd")?;
+        let dep_model: Option<String> = row.try_get("default_deployment_model")?;
+        let updated_at: i64 = row.try_get("updated_at")?;
+        let updated_by: Option<String> = row.try_get("updated_by")?;
+        Ok(crate::billing::StoredQuotaPolicy {
+            default_monthly_limit_micro_usd: limit.and_then(|v| u64::try_from(v).ok()),
+            default_deployment_model: dep_model
+                .map(|s| s.parse::<Id>())
+                .transpose()
+                .map_err(|_| corrupt("quota default_deployment_model"))?,
+            updated_at,
+            updated_by: updated_by
+                .map(|s| s.parse::<Id>())
+                .transpose()
+                .map_err(|_| corrupt("quota updated_by"))?,
+        })
+    }
+
+    async fn set_quota_policy_inner(
+        &self,
+        policy: crate::billing::StoredQuotaPolicy,
+    ) -> Result<(), StoreError> {
+        let _write = self.write_lock.lock().await;
+        let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
+        let (mut tx, _) = self.begin_write().await?;
+        space_raw_query(
+            self.space_id,
+            "INSERT INTO space_quota_policy (\
+             space_id, policy_key, default_monthly_limit_micro_usd, default_deployment_model, updated_at, updated_by\
+             ) VALUES ($1, 'default', $2, $3, $4, $5) \
+             ON CONFLICT(space_id, policy_key) DO UPDATE SET \
+             default_monthly_limit_micro_usd = EXCLUDED.default_monthly_limit_micro_usd, \
+             default_deployment_model = EXCLUDED.default_deployment_model, \
+             updated_at = EXCLUDED.updated_at, \
+             updated_by = EXCLUDED.updated_by",
+        )
+        .bind(self.space_id.as_uuid())
+        .bind(
+            policy
+                .default_monthly_limit_micro_usd
+                .map(|v| i64::try_from(v).unwrap_or(i64::MAX)),
+        )
+        .bind(policy.default_deployment_model.map(|id| id.to_string()))
+        .bind(policy.updated_at)
+        .bind(policy.updated_by.map(|id| id.to_string()))
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    async fn member_quotas_inner(
+        &self,
+    ) -> Result<Vec<crate::billing::StoredMemberQuota>, StoreError> {
+        let rows = space_raw_query(
+            self.space_id,
+            "SELECT user_id, mode, monthly_limit_micro_usd, updated_at, updated_by \
+             FROM space_member_quotas WHERE space_id = $1 ORDER BY user_id ASC",
+        )
+        .bind(self.space_id.as_uuid())
+        .fetch_all(&self.pool)
+        .await?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            let user_text: String = row.try_get("user_id")?;
+            let mode_text: String = row.try_get("mode")?;
+            let limit: Option<i64> = row.try_get("monthly_limit_micro_usd")?;
+            let updated_at: i64 = row.try_get("updated_at")?;
+            let updated_by_text: String = row.try_get("updated_by")?;
+            let mode = match mode_text.as_str() {
+                "unlimited" => neha::surface::MemberQuotaMode::Unlimited,
+                "custom" => neha::surface::MemberQuotaMode::Custom,
+                _ => neha::surface::MemberQuotaMode::Default,
+            };
+            out.push(crate::billing::StoredMemberQuota {
+                user_id: user_text
+                    .parse::<Id>()
+                    .map_err(|_| corrupt("member quota user_id"))?,
+                mode,
+                monthly_limit_micro_usd: limit.and_then(|v| u64::try_from(v).ok()),
+                updated_at,
+                updated_by: updated_by_text
+                    .parse::<Id>()
+                    .map_err(|_| corrupt("member quota updated_by"))?,
+            });
+        }
+        Ok(out)
+    }
+
+    async fn set_member_quota_inner(
+        &self,
+        quota: crate::billing::StoredMemberQuota,
+    ) -> Result<(), StoreError> {
+        let _write = self.write_lock.lock().await;
+        let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
+        let (mut tx, _) = self.begin_write().await?;
+        let mode_str = match quota.mode {
+            neha::surface::MemberQuotaMode::Default => "default",
+            neha::surface::MemberQuotaMode::Unlimited => "unlimited",
+            neha::surface::MemberQuotaMode::Custom => "custom",
+        };
+        space_raw_query(
+            self.space_id,
+            "INSERT INTO space_member_quotas (\
+             space_id, user_id, mode, monthly_limit_micro_usd, updated_at, updated_by\
+             ) VALUES ($1, $2, $3, $4, $5, $6) \
+             ON CONFLICT(space_id, user_id) DO UPDATE SET \
+             mode = EXCLUDED.mode, \
+             monthly_limit_micro_usd = EXCLUDED.monthly_limit_micro_usd, \
+             updated_at = EXCLUDED.updated_at, \
+             updated_by = EXCLUDED.updated_by",
+        )
+        .bind(self.space_id.as_uuid())
+        .bind(quota.user_id.to_string())
+        .bind(mode_str)
+        .bind(
+            quota
+                .monthly_limit_micro_usd
+                .map(|v| i64::try_from(v).unwrap_or(i64::MAX)),
+        )
+        .bind(quota.updated_at)
+        .bind(quota.updated_by.to_string())
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    async fn delete_member_quota_inner(&self, user: Id) -> Result<(), StoreError> {
+        let _write = self.write_lock.lock().await;
+        let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
+        let (mut tx, _) = self.begin_write().await?;
+        space_raw_query(
+            self.space_id,
+            "DELETE FROM space_member_quotas WHERE space_id = $1 AND user_id = $2",
+        )
+        .bind(self.space_id.as_uuid())
+        .bind(user.to_string())
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    async fn unsynced_deployment_usage_inner(
+        &self,
+    ) -> Result<Vec<crate::billing::UsageRecordRow>, StoreError> {
+        let rows = space_raw_query(
+            self.space_id,
+            "SELECT id, idempotency_key, created_at, month_key, day_key, acting_user_id, \
+             bot_id, bot_name, run_id, call_kind, provider_scope, provider_id, provider_name, \
+             model_name, uncached_input, cache_read, cache_write, output, reasoning, \
+             cost_micro_usd, cache_savings_micro_usd, pricing_status, deployment_synced \
+             FROM usage_records WHERE space_id = $1 AND provider_scope = 'deployment' AND deployment_synced = 0 \
+             ORDER BY created_at ASC",
+        )
+        .bind(self.space_id.as_uuid())
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter().map(decode_pg_usage_row).collect()
+    }
+
+    async fn mark_deployment_usage_synced_inner(&self, id: Id) -> Result<(), StoreError> {
+        let _write = self.write_lock.lock().await;
+        let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
+        let (mut tx, _) = self.begin_write().await?;
+        space_raw_query(
+            self.space_id,
+            "UPDATE usage_records SET deployment_synced = 1 WHERE space_id = $1 AND id = $2",
+        )
+        .bind(self.space_id.as_uuid())
+        .bind(id.to_string())
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+}
+
+fn decode_pg_usage_row(
+    row: sqlx::postgres::PgRow,
+) -> Result<crate::billing::UsageRecordRow, StoreError> {
+    let id: String = row.try_get("id")?;
+    let acting: String = row.try_get("acting_user_id")?;
+    let bot: Option<String> = row.try_get("bot_id")?;
+    let run: Option<String> = row.try_get("run_id")?;
+    let provider: String = row.try_get("provider_id")?;
+    let call_kind: String = row.try_get("call_kind")?;
+    let scope: String = row.try_get("provider_scope")?;
+    let pricing_status: String = row.try_get("pricing_status")?;
+    Ok(crate::billing::UsageRecordRow {
+        id: id.parse().map_err(|_| corrupt("usage id"))?,
+        idempotency_key: row.try_get("idempotency_key")?,
+        created_at: row.try_get("created_at")?,
+        month_key: row.try_get("month_key")?,
+        day_key: row.try_get("day_key")?,
+        acting_user_id: acting
+            .parse()
+            .map_err(|_| corrupt("usage acting_user_id"))?,
+        bot_id: bot
+            .map(|s| s.parse())
+            .transpose()
+            .map_err(|_| corrupt("usage bot_id"))?,
+        bot_name: row.try_get("bot_name")?,
+        run_id: run
+            .map(|s| s.parse())
+            .transpose()
+            .map_err(|_| corrupt("usage run_id"))?,
+        call_kind: neha::usage::UsageCallKind::parse(&call_kind)
+            .ok_or_else(|| corrupt("usage call_kind"))?,
+        provider_scope: neha::usage::ProviderScope::parse(&scope)
+            .ok_or_else(|| corrupt("usage provider_scope"))?,
+        provider_id: provider.parse().map_err(|_| corrupt("usage provider_id"))?,
+        provider_name: row.try_get("provider_name")?,
+        model_name: row.try_get("model_name")?,
+        usage: neha::usage::Usage {
+            uncached_input: u64::try_from(row.try_get::<i64, _>("uncached_input")?.max(0))
+                .unwrap_or(0),
+            cache_read: u64::try_from(row.try_get::<i64, _>("cache_read")?.max(0)).unwrap_or(0),
+            cache_write: u64::try_from(row.try_get::<i64, _>("cache_write")?.max(0)).unwrap_or(0),
+            output: u64::try_from(row.try_get::<i64, _>("output")?.max(0)).unwrap_or(0),
+            reasoning: u64::try_from(row.try_get::<i64, _>("reasoning")?.max(0)).unwrap_or(0),
+        },
+        cost_micro_usd: u64::try_from(row.try_get::<i64, _>("cost_micro_usd")?.max(0)).unwrap_or(0),
+        cache_savings_micro_usd: u64::try_from(
+            row.try_get::<i64, _>("cache_savings_micro_usd")?.max(0),
+        )
+        .unwrap_or(0),
+        pricing_status: neha::usage::PricingStatus::parse(&pricing_status)
+            .ok_or_else(|| corrupt("usage pricing_status"))?,
+        deployment_synced: row.try_get::<i32, _>("deployment_synced")? != 0,
+    })
+}
+
 impl RecordBackend for PostgresStore {
     fn reader(&self) -> Arc<dyn ReadBackend> {
         Arc::new(PostgresReader {
@@ -3992,6 +4416,70 @@ impl RecordBackend for PostgresStore {
         runs: &'a [Id],
     ) -> BoxFuture<'a, Result<HashMap<Id, StoredRunMetadata>, StoreError>> {
         Box::pin(self.run_metadata(runs))
+    }
+    fn record_usage(
+        &self,
+        row: crate::billing::UsageRecordRow,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(self.record_usage_inner(row))
+    }
+    fn usage_records(
+        &self,
+        acting_user: Option<Id>,
+        since_micros: Option<i64>,
+        exclude_personal: bool,
+    ) -> BoxFuture<'_, Result<Vec<crate::billing::UsageRecordRow>, StoreError>> {
+        Box::pin(self.usage_records_inner(acting_user, since_micros, exclude_personal))
+    }
+    fn member_month_space_spend(
+        &self,
+        user: Id,
+        month_key: String,
+    ) -> BoxFuture<'_, Result<u64, StoreError>> {
+        Box::pin(self.member_month_space_spend_inner(user, month_key))
+    }
+    fn all_members_month_space_spend(
+        &self,
+        month_key: String,
+    ) -> BoxFuture<'_, Result<HashMap<Id, u64>, StoreError>> {
+        Box::pin(self.all_members_month_space_spend_inner(month_key))
+    }
+    fn run_costs(
+        &self,
+        runs: Vec<Id>,
+    ) -> BoxFuture<'_, Result<HashMap<Id, crate::billing::RunCostTotals>, StoreError>> {
+        Box::pin(self.run_costs_inner(runs))
+    }
+    fn quota_policy(&self) -> BoxFuture<'_, Result<crate::billing::StoredQuotaPolicy, StoreError>> {
+        Box::pin(self.quota_policy_inner())
+    }
+    fn set_quota_policy(
+        &self,
+        policy: crate::billing::StoredQuotaPolicy,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(self.set_quota_policy_inner(policy))
+    }
+    fn member_quotas(
+        &self,
+    ) -> BoxFuture<'_, Result<Vec<crate::billing::StoredMemberQuota>, StoreError>> {
+        Box::pin(self.member_quotas_inner())
+    }
+    fn set_member_quota(
+        &self,
+        quota: crate::billing::StoredMemberQuota,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(self.set_member_quota_inner(quota))
+    }
+    fn delete_member_quota(&self, user: Id) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(self.delete_member_quota_inner(user))
+    }
+    fn unsynced_deployment_usage(
+        &self,
+    ) -> BoxFuture<'_, Result<Vec<crate::billing::UsageRecordRow>, StoreError>> {
+        Box::pin(self.unsynced_deployment_usage_inner())
+    }
+    fn mark_deployment_usage_synced(&self, id: Id) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(self.mark_deployment_usage_synced_inner(id))
     }
 
     fn claim_command(

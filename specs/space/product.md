@@ -122,6 +122,8 @@ The Operator sets the unattended request period in the Space's configuration. It
 
 The Space Owner or an Admin sets the Space's Hosted Computer quotas, per User and per Space. The Operator's defaults apply until one does.
 
+An Admin MAY enable or disable Personal Providers for the Space; Personal Providers are enabled by default.
+
 ## Model providers
 
 An Admin connects the Space's model providers. [Model](../model/product.md) covers connecting one, what a Model can do, and how a Bot chooses.
@@ -163,12 +165,27 @@ An Admin can pause all Automations in [Settings → General](../client/product.m
 
 A Subagent Run uses the stricter of the global Run limit and its own. The Operator sets the Subagent limits through `[limits].max_concurrent_subagents`, `[limits].max_subagent_depth` (only `1`), `[limits].max_subagent_deliveries`, `[limits].subagent_wall_clock`, and `[limits].subagent_max_actions`. [Bot](../bot/product.md#subagents) owns when a Bot spawns one.
 
-Neha shows Provider-reported [Usage](../../CONTEXT.md) as token counts. It stores no Model price table and estimates no amount.
+## Usage, billing, and quotas
 
-- Neha sets no budget alert or per-User Model quota.
-- Neha does not proxy a Provider's rate limits.
+Every Model call, including compaction and failed attempts that report tokens, writes an immutable usage ledger row attributed to the Run's Acting User. Historical ledger entries stay intact when Bots, Providers, or Members are removed.
 
-The Operator configures spending and rate limits with each Provider.
+### Space Member quotas
+
+The Space Owner MAY set a default UTC calendar-month spending limit covering all Space-provided Models (Space Providers and Deployment Models). The Space Owner MAY override any User's monthly limit (`custom`, `$0`, or `unlimited`); an Admin MAY override Members only.
+
+Personal Models NEVER consume Space Member quotas or Deployment credits.
+
+Neha checks quotas before a Run starts and before every subsequent Model step. A refusal names the triggered limit and reset time without auto-retrying Board Tasks.
+
+When a Space enforces Member quotas while unpriced Space Models exist, Space Settings MUST warn Admins and link to price configuration.
+
+### Deployment credit balances
+
+On a multi-Space Deployment, the Operator MAY configure Deployment Providers, published Models with authoritative prices, and per-Space dollar credit balances (`granted`, `spent`, `remaining`).
+
+The Operator MAY grant or revoke credits with an audit note, suspend a Space's hosted access, pause all hosted Models globally, or configure a default initial credit granted at most once per Account.
+
+Deleting a Space freezes its remaining Deployment credit during seven-day retention and never refunds it on recreation. Control Plane usage ledgers record billing metadata only and MUST NOT store chat content or Bot names.
 
 ## Notifications
 

@@ -207,6 +207,8 @@ struct ResponsesUsage {
     input_tokens_details: Option<ResponsesInputDetails>,
     #[serde(default)]
     output_tokens_details: Option<ResponsesOutputDetails>,
+    #[serde(default)]
+    cost: Option<f64>,
 }
 
 /// The cached portion of the input OpenAI Responses reports.
@@ -371,6 +373,7 @@ async fn read_responses_stream(
     let mut arguments: std::collections::BTreeMap<String, String> =
         std::collections::BTreeMap::new();
     let mut usage = Usage::default();
+    let mut reported_cost_micro_usd: Option<u64> = None;
     let mut completed = false;
     let mut incomplete: Option<String> = None;
     let mut output: Option<Vec<Value>> = None;
@@ -419,9 +422,12 @@ async fn read_responses_stream(
                     return Err(ModelError::Protocol);
                 };
                 if let Some(reported) = report.get("usage") {
-                    usage = serde_json::from_value::<ResponsesUsage>(reported.clone())
-                        .map_err(|_| ModelError::Protocol)?
-                        .normalize();
+                    let parsed = serde_json::from_value::<ResponsesUsage>(reported.clone())
+                        .map_err(|_| ModelError::Protocol)?;
+                    if let Some(cost) = parsed.cost.and_then(neha::usage::usd_f64_to_micro_usd) {
+                        reported_cost_micro_usd = Some(cost);
+                    }
+                    usage = parsed.normalize();
                 }
                 if let Some(raw) = report.get("output").and_then(Value::as_array) {
                     output = Some(raw.clone());
@@ -489,6 +495,7 @@ async fn read_responses_stream(
         reasoning,
         tool_calls,
         usage,
+        reported_cost_micro_usd,
         continuation,
     })
 }

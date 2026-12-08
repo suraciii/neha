@@ -922,6 +922,7 @@ pub(super) async fn user_transfer(
 }
 
 /// Changes the Space's settings; only the Space Owner or an Admin may.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn space_update(
     context: &CommandContext<'_>,
     account: &Account,
@@ -929,6 +930,7 @@ pub(super) async fn space_update(
     fingerprint: String,
     welcome_bot: bool,
     standing_work_paused: bool,
+    allow_personal_providers: Option<bool>,
 ) -> Result<Outcome, ApiError> {
     // Role changes take this lock too, so an Admin's demotion cannot land
     // between the check and the append: the projection must accept what the
@@ -946,17 +948,26 @@ pub(super) async fn space_update(
         account,
         "only the Space Owner or an Admin changes the Space's settings",
     )?;
-    let draft = EventDraft::new(
-        EventKind::SpaceUpdated,
-        Author::User(account.id),
-        json!({
-            "welcome_bot": welcome_bot,
-            "standing_work_paused": standing_work_paused
-        }),
-    );
+    let allow_personal = match allow_personal_providers {
+        Some(value) => value,
+        None => context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?
+            .allow_personal_providers(),
+    };
+    let mut payload = json!({
+        "welcome_bot": welcome_bot,
+        "standing_work_paused": standing_work_paused,
+    });
+    if allow_personal_providers.is_some() {
+        payload["allow_personal_providers"] = json!(allow_personal);
+    }
+    let draft = EventDraft::new(EventKind::SpaceUpdated, Author::User(account.id), payload);
     let result = json!({
         "welcome_bot": welcome_bot,
         "standing_work_paused": standing_work_paused,
+        "allow_personal_providers": allow_personal,
         "user": account.id
     });
     let appended = context
@@ -1059,15 +1070,26 @@ pub(super) async fn space_settings(context: &CommandContext<'_>) -> Result<Outco
         None => (false, None, None),
     };
 
+    let deployment = super::providers::load_deployment_catalog(context.auth_mode).await;
+    let policy = context.store.quota_policy().await.unwrap_or_default();
+
     read(context.state, |state| {
-        let default_thinking = state
-            .models
-            .values()
-            .find(|model| model.is_default && model.thinks)
+        let effective_default_id =
+            super::providers::effective_space_default_model_id(state, &policy, deployment.as_ref());
+        let default_model = effective_default_id.and_then(|id| {
+            state.models.get(&id).or_else(|| {
+                deployment
+                    .as_ref()
+                    .and_then(|catalog| catalog.models.iter().find(|model| model.id == id))
+            })
+        });
+        let default_thinking = default_model
+            .filter(|model| model.thinks)
             .and_then(|model| super::selected_default_thinking(model, state.default_thinking));
         Ok(json!({
             "welcome_bot": state.welcome_bot(),
             "standing_work_paused": state.standing_work_paused,
+            "allow_personal_providers": state.allow_personal_providers(),
             "default_thinking": default_thinking,
             "default_thinking_preference": state.default_thinking,
             "hosted": hosted,

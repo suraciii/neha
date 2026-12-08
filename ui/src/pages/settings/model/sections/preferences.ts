@@ -45,6 +45,28 @@ export function createPreferencesSection(deps: PreferencesSectionDeps) {
       patch({
         welcomeBot: answer.welcome_bot,
         standingWorkPaused: answer.standing_work_paused,
+        allowPersonalProviders: answer.allow_personal_providers ?? state.allowPersonalProviders,
+        managing: false,
+      });
+      return true;
+    } catch (reason) {
+      patch({ manageError: reason, managing: false });
+      return false;
+    }
+  }
+
+  async function setAllowPersonalProviders(value: boolean): Promise<boolean> {
+    patch({ managing: true, manageError: null });
+    try {
+      const answer = await commands.command<SpaceSettings>("space_update", {
+        welcome_bot: state.welcomeBot,
+        standing_work_paused: state.standingWorkPaused,
+        allow_personal_providers: value,
+      });
+      patch({
+        welcomeBot: answer.welcome_bot,
+        standingWorkPaused: answer.standing_work_paused,
+        allowPersonalProviders: answer.allow_personal_providers ?? value,
         managing: false,
       });
       return true;
@@ -58,5 +80,6 @@ export function createPreferencesSection(deps: PreferencesSectionDeps) {
     refreshSendingPreference,
     setInFlightMode,
     setStandingWorkPaused,
+    setAllowPersonalProviders,
   };
 }

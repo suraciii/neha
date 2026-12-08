@@ -1,0 +1,276 @@
+//! Operator Deployment hosted Models and Space Credits state & HTTP actions.
+
+import { createSignal } from "solid-js";
+import { t } from "@/shared/i18n";
+import { call } from "./hostApi";
+import type {
+  AdminAddProviderInput,
+  AdminCatalogVendor,
+  AdminCreditsOverview,
+  AdminModelView,
+  AdminProviderView,
+  AdminSpaceCreditDetail,
+  AdminSpaceCreditRow,
+  AdminUpdateModelInput,
+  HostDeploymentConfig,
+} from "./hostTypes";
+
+export interface AdminBillingDeps {
+  busy: () => boolean;
+  withBusy: <T>(action: () => Promise<T>) => Promise<T | undefined>;
+  setNotice: (message: string | null) => void;
+  setError: (message: string | null) => void;
+}
+
+export function createAdminBillingActions(deps: AdminBillingDeps) {
+  const [deploymentConfig, setDeploymentConfig] = createSignal<HostDeploymentConfig | null>(null);
+  const [catalogVendors, setCatalogVendors] = createSignal<AdminCatalogVendor[]>([]);
+  const [adminProviders, setAdminProviders] = createSignal<AdminProviderView[]>([]);
+  const [adminModels, setAdminModels] = createSignal<AdminModelView[]>([]);
+  const [creditsOverview, setCreditsOverview] = createSignal<AdminCreditsOverview | null>(null);
+  const [creditDetails, setCreditDetails] = createSignal<Record<string, AdminSpaceCreditDetail>>(
+    {},
+  );
+  const [expandedCreditSpace, setExpandedCreditSpace] = createSignal<string | null>(null);
+  const [loadingModels, setLoadingModels] = createSignal(false);
+  const [loadingCredits, setLoadingCredits] = createSignal(false);
+  const [armedGlobalPause, setArmedGlobalPause] = createSignal(false);
+  const [armedRemoveProvider, setArmedRemoveProvider] = createSignal<string | null>(null);
+  const [armedSuspendCredit, setArmedSuspendCredit] = createSignal<string | null>(null);
+
+  async function loadAdminModels() {
+    setLoadingModels(true);
+    try {
+      const [providersAnswer, modelsAnswer, catalogAnswer] = await Promise.all([
+        call<{ config: HostDeploymentConfig; providers: AdminProviderView[] }>(
+          "GET",
+          "/api/host/admin/providers",
+        ),
+        call<{ config: HostDeploymentConfig; models: AdminModelView[] }>(
+          "GET",
+          "/api/host/admin/models",
+        ),
+        call<{ vendors: AdminCatalogVendor[] }>("GET", "/api/host/admin/catalog").catch(() => ({
+          vendors: [] as AdminCatalogVendor[],
+        })),
+      ]);
+      setDeploymentConfig(modelsAnswer.config ?? providersAnswer.config);
+      setAdminProviders(providersAnswer.providers);
+      setAdminModels(modelsAnswer.models);
+      setCatalogVendors(catalogAnswer.vendors);
+    } catch (reason) {
+      deps.setError(reason instanceof Error ? reason.message : t("host.error.generic"));
+    } finally {
+      setLoadingModels(false);
+    }
+  }
+
+  async function loadAdminCredits() {
+    setLoadingCredits(true);
+    try {
+      const overview = await call<AdminCreditsOverview>("GET", "/api/host/admin/credits");
+      setCreditsOverview(overview);
+      setDeploymentConfig(overview.config);
+    } catch (reason) {
+      deps.setError(reason instanceof Error ? reason.message : t("host.error.generic"));
+    } finally {
+      setLoadingCredits(false);
+    }
+  }
+
+  async function loadCreditDetail(spaceId: string) {
+    try {
+      const detail = await call<AdminSpaceCreditDetail>(
+        "GET",
+        `/api/host/admin/credits/${encodeURIComponent(spaceId)}`,
+      );
+      setCreditDetails((current) => ({ ...current, [spaceId]: detail }));
+    } catch (reason) {
+      deps.setError(reason instanceof Error ? reason.message : t("host.error.generic"));
+    }
+  }
+
+  async function toggleLedger(spaceId: string) {
+    if (expandedCreditSpace() === spaceId) {
+      setExpandedCreditSpace(null);
+      return;
+    }
+    setExpandedCreditSpace(spaceId);
+    await loadCreditDetail(spaceId);
+  }
+
+  async function toggleGlobalPause(): Promise<void> {
+    if (deps.busy()) return;
+    if (!armedGlobalPause()) {
+      setArmedGlobalPause(true);
+      return;
+    }
+    const paused = !(deploymentConfig()?.managed_models_paused ?? false);
+    await deps.withBusy(async () => {
+      const answer = await call<{ config: HostDeploymentConfig }>(
+        "PATCH",
+        "/api/host/admin/billing/config",
+        { managed_models_paused: paused },
+      );
+      setArmedGlobalPause(false);
+      setDeploymentConfig(answer.config);
+      setCreditsOverview((current) => (current ? { ...current, config: answer.config } : current));
+      deps.setNotice(t(paused ? "host.admin.models.paused" : "host.admin.models.active"));
+    });
+  }
+
+  async function saveInitialCredit(microUsd: number): Promise<boolean> {
+    if (deps.busy()) return false;
+    let saved = false;
+    await deps.withBusy(async () => {
+      const answer = await call<{ config: HostDeploymentConfig }>(
+        "PATCH",
+        "/api/host/admin/billing/config",
+        { default_initial_credit_micro_usd: microUsd },
+      );
+      setDeploymentConfig(answer.config);
+      setCreditsOverview((current) => (current ? { ...current, config: answer.config } : current));
+      deps.setNotice(t("host.admin.credits.saveInitial"));
+      saved = true;
+    });
+    return saved;
+  }
+
+  async function addProvider(input: AdminAddProviderInput): Promise<boolean> {
+    if (deps.busy()) return false;
+    let added = false;
+    await deps.withBusy(async () => {
+      await call<{ provider: AdminProviderView; models: AdminModelView[] }>(
+        "POST",
+        "/api/host/admin/providers",
+        input,
+      );
+      await loadAdminModels();
+      deps.setNotice(t("host.admin.models.providerConnect"));
+      added = true;
+    });
+    return added;
+  }
+
+  async function removeProvider(provider: AdminProviderView): Promise<void> {
+    if (deps.busy()) return;
+    if (armedRemoveProvider() !== provider.id) {
+      setArmedRemoveProvider(provider.id);
+      return;
+    }
+    await deps.withBusy(async () => {
+      await call("DELETE", `/api/host/admin/providers/${encodeURIComponent(provider.id)}`);
+      setArmedRemoveProvider(null);
+      await loadAdminModels();
+      deps.setNotice(provider.name);
+    });
+  }
+
+  async function updateModel(modelId: string, patch: AdminUpdateModelInput): Promise<boolean> {
+    if (deps.busy()) return false;
+    let updated = false;
+    await deps.withBusy(async () => {
+      await call<{ model: AdminModelView }>(
+        "PATCH",
+        `/api/host/admin/models/${encodeURIComponent(modelId)}`,
+        patch,
+      );
+      await loadAdminModels();
+      updated = true;
+    });
+    return updated;
+  }
+
+  async function adjustCredit(
+    spaceId: string,
+    kind: "grant" | "revoke",
+    amountMicroUsd: number,
+    note: string,
+  ): Promise<boolean> {
+    if (deps.busy()) return false;
+    let done = false;
+    await deps.withBusy(async () => {
+      await call("POST", `/api/host/admin/credits/${encodeURIComponent(spaceId)}/${kind}`, {
+        amount_micro_usd: amountMicroUsd,
+        ...(note.trim() === "" ? {} : { note: note.trim() }),
+      });
+      await loadAdminCredits();
+      if (expandedCreditSpace() === spaceId) {
+        await loadCreditDetail(spaceId);
+      }
+      deps.setNotice(
+        t(kind === "grant" ? "host.admin.credits.grant" : "host.admin.credits.revoke"),
+      );
+      done = true;
+    });
+    return done;
+  }
+
+  async function toggleSuspendCredit(row: AdminSpaceCreditRow): Promise<void> {
+    if (deps.busy() || row.space_status === "deleted") return;
+    if (armedSuspendCredit() !== row.space_id) {
+      setArmedSuspendCredit(row.space_id);
+      return;
+    }
+    const nextSuspended = !row.suspended;
+    await deps.withBusy(async () => {
+      await call("PATCH", `/api/host/admin/credits/${encodeURIComponent(row.space_id)}`, {
+        suspended: nextSuspended,
+      });
+      setArmedSuspendCredit(null);
+      await loadAdminCredits();
+      deps.setNotice(
+        t(nextSuspended ? "host.admin.credits.suspended" : "host.admin.credits.resume"),
+      );
+    });
+  }
+
+  function disarmBilling() {
+    setArmedGlobalPause(false);
+    setArmedRemoveProvider(null);
+    setArmedSuspendCredit(null);
+  }
+
+  function resetAdminBilling() {
+    setDeploymentConfig(null);
+    setCatalogVendors([]);
+    setAdminProviders([]);
+    setAdminModels([]);
+    setCreditsOverview(null);
+    setCreditDetails({});
+    setExpandedCreditSpace(null);
+    disarmBilling();
+  }
+
+  return {
+    deploymentConfig,
+    catalogVendors,
+    adminProviders,
+    adminModels,
+    creditsOverview,
+    creditDetails,
+    expandedCreditSpace,
+    loadingModels,
+    loadingCredits,
+    armedGlobalPause,
+    setArmedGlobalPause,
+    armedRemoveProvider,
+    setArmedRemoveProvider,
+    armedSuspendCredit,
+    setArmedSuspendCredit,
+    loadAdminModels,
+    loadAdminCredits,
+    toggleLedger,
+    toggleGlobalPause,
+    saveInitialCredit,
+    addProvider,
+    removeProvider,
+    updateModel,
+    adjustCredit,
+    toggleSuspendCredit,
+    disarmBilling,
+    resetAdminBilling,
+  };
+}
+
+export type AdminBillingController = ReturnType<typeof createAdminBillingActions>;

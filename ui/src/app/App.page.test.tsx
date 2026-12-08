@@ -61,6 +61,22 @@ function recordRequests(): string[] {
   return requests;
 }
 
+// The Page viewer's Share and Delete dialogs are DialogShells, so they render
+// in the document portal rather than inside the Chat's view container.
+function portal<T extends Element>(selector: string): T {
+  const found = document.querySelector<T>(selector);
+  if (!found) throw new Error(`no ${selector} in the portal`);
+  return found;
+}
+
+function portalButton(text: string): HTMLButtonElement {
+  const found = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find(
+    (known) => known.textContent?.trim() === text,
+  );
+  if (!found) throw new Error(`no ${text} button in the portal`);
+  return found;
+}
+
 describe("the Page Card", () => {
   it("shows the current title and version, and never loads the HTML", async () => {
     const requests = recordRequests();
@@ -245,8 +261,8 @@ describe("the owner's Page controls", () => {
     const view = await openPageViewer();
     const sharePanel = async (): Promise<HTMLElement> => {
       flush(() => fireEvent.click(button(view, "Share")));
-      await waitFor(() => expect(element(view, ".page-share")).toBeTruthy());
-      return element(view, ".page-share");
+      await waitFor(() => expect(portal(".page-share")).toBeTruthy());
+      return portal(".page-share");
     };
 
     // The three choices are the whole access surface: no public link and no
@@ -257,33 +273,33 @@ describe("the owner's Page controls", () => {
     expect(panel.textContent).toContain("Space");
     expect(panel.textContent).not.toContain("Link");
     expect(panel.textContent).not.toContain("Group");
-    expect(element<HTMLInputElement>(view, 'input[value="owner_only"]').checked).toBe(true);
+    expect(portal<HTMLInputElement>('input[value="owner_only"]').checked).toBe(true);
 
     // People lists the Space's other Users and never the owner or a Group.
-    flush(() => fireEvent.click(element(view, 'input[value="people"]')));
-    await waitFor(() => expect(element(view, 'input[name="page_person_u2"]')).toBeTruthy());
-    expect(view.container.querySelector('input[name="page_person_u1"]')).toBeNull();
-    flush(() => fireEvent.click(element(view, 'input[name="page_person_u2"]')));
-    flush(() => fireEvent.click(button(view, "Save")));
+    flush(() => fireEvent.click(portal('input[value="people"]')));
+    await waitFor(() => expect(portal('input[name="page_person_u2"]')).toBeTruthy());
+    expect(document.querySelector('input[name="page_person_u1"]')).toBeNull();
+    flush(() => fireEvent.click(portal('input[name="page_person_u2"]')));
+    flush(() => fireEvent.click(portalButton("Save")));
     await waitFor(() =>
       expect(space.pageSharings.at(-1)?.access).toEqual({
         kind: "people",
         users: ["u2"],
       }),
     );
-    await waitFor(() => expect(view.container.querySelector(".page-share")).toBeNull());
+    await waitFor(() => expect(document.querySelector(".page-share")).toBeNull());
     expect(element(view, ".page-viewer__meta").textContent).toContain("Shared");
 
     // The whole Space reads it.
     await sharePanel();
-    flush(() => fireEvent.click(element(view, 'input[value="space"]')));
-    flush(() => fireEvent.click(button(view, "Save")));
+    flush(() => fireEvent.click(portal('input[value="space"]')));
+    flush(() => fireEvent.click(portalButton("Save")));
     await waitFor(() => expect(space.pageSharings.at(-1)?.access).toEqual({ kind: "space" }));
 
     // Private takes the share back.
     await sharePanel();
-    flush(() => fireEvent.click(element(view, 'input[value="owner_only"]')));
-    flush(() => fireEvent.click(button(view, "Save")));
+    flush(() => fireEvent.click(portal('input[value="owner_only"]')));
+    flush(() => fireEvent.click(portalButton("Save")));
     await waitFor(() =>
       expect(space.pageSharings.at(-1)?.access).toEqual({
         kind: "owner_only",
@@ -297,9 +313,9 @@ describe("the owner's Page controls", () => {
   it("deletes the Page after confirmation, and its Card turns generic", async () => {
     const view = await openPageViewer();
     flush(() => fireEvent.click(button(view, "Delete")));
-    await waitFor(() => expect(element(view, ".page-viewer__confirm")).toBeTruthy());
-    expect(element(view, ".page-viewer__confirm").textContent).toContain("Delete this page?");
-    flush(() => fireEvent.click(button(view, "Delete page")));
+    await waitFor(() => expect(portal(".page-viewer__confirm")).toBeTruthy());
+    expect(portal(".page-viewer__confirm").textContent).toContain("Delete this page?");
+    flush(() => fireEvent.click(portalButton("Delete page")));
 
     await waitFor(() => expect(view.container.querySelector(".page-viewer")).toBeNull());
     expect(space.pageDeletes).toEqual(["pg1"]);
@@ -315,32 +331,30 @@ describe("the owner's Page controls", () => {
     const shareButton = button(view, "Share");
     shareButton.focus();
     flush(() => fireEvent.click(shareButton));
-    await waitFor(() => expect(element(view, ".dialog.page-share")).toBeTruthy());
-    const share = element(view, ".dialog.page-share");
+    await waitFor(() => expect(portal(".dialog.page-share")).toBeTruthy());
+    const share = portal(".dialog.page-share");
     // Opening the dialog puts the keyboard inside it.
     await waitFor(() => expect(document.activeElement).toBe(share.querySelector(".dialog__close")));
     expect(share.querySelector(".dialog__head .dialog__title")?.textContent).toBe(
       "Who can read this page",
     );
     expect(
-      [...share.querySelectorAll<HTMLButtonElement>(".page-share__foot .btn")].map((known) =>
+      [...share.querySelectorAll<HTMLButtonElement>(".dialog__foot .btn")].map((known) =>
         known.textContent?.trim(),
       ),
     ).toEqual(["Cancel", "Save"]);
     // Escape closes the dialog and puts focus back on the control that opened it.
     flush(() => fireEvent.keyDown(document, { key: "Escape" }));
-    await waitFor(() => expect(view.container.querySelector(".page-share")).toBeNull());
+    await waitFor(() => expect(document.querySelector(".page-share")).toBeNull());
     expect(document.activeElement).toBe(shareButton);
 
     flush(() => fireEvent.click(button(view, "Delete")));
-    await waitFor(() => expect(element(view, ".dialog.page-viewer__confirm")).toBeTruthy());
-    const confirm = element(view, ".page-viewer__confirm");
-    expect(confirm.getAttribute("aria-describedby")).toBe(
-      element(view, ".page-viewer__confirm-text").id,
-    );
+    await waitFor(() => expect(portal(".dialog.page-viewer__confirm")).toBeTruthy());
+    const confirm = portal(".page-viewer__confirm");
+    expect(confirm.getAttribute("aria-describedby")).toBe(portal(".page-viewer__confirm-text").id);
     expect(
-      [...confirm.querySelectorAll<HTMLButtonElement>(".page-viewer__confirm-actions .btn")].map(
-        (known) => known.textContent?.trim(),
+      [...confirm.querySelectorAll<HTMLButtonElement>(".dialog__foot .btn")].map((known) =>
+        known.textContent?.trim(),
       ),
     ).toEqual(["Cancel", "Delete page"]);
   });

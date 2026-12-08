@@ -4,15 +4,20 @@ import type { JSX } from "@solidjs/web";
 import { For, Show } from "solid-js";
 import { t } from "@/shared/i18n";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
+import type { AdminBillingController } from "../model/adminBillingActions";
 import { invitationTime, statusLabel } from "../model/hostFormat";
 import type { AdminAccount, AdminSpace, AdminTab } from "../model/hostTypes";
+import AdminCreditsTab from "./AdminCreditsTab";
+import AdminModelsTab from "./AdminModelsTab";
 
-const adminTabs: AdminTab[] = ["invitations", "accounts", "spaces"];
+const adminTabs: AdminTab[] = ["invitations", "accounts", "spaces", "models", "credits"];
 
 const adminTabKeys = {
   invitations: "host.admin.tabs.invitations",
   accounts: "host.admin.tabs.accounts",
   spaces: "host.admin.tabs.spaces",
+  models: "host.admin.tabs.models",
+  credits: "host.admin.tabs.credits",
 } as const;
 
 export interface AdminViewProps {
@@ -32,6 +37,7 @@ export interface AdminViewProps {
   toggleSpace: (value: AdminSpace) => Promise<void>;
   restoreSpace: (value: AdminSpace) => Promise<void>;
   invitationControls: (space: boolean) => JSX.Element;
+  billing: AdminBillingController;
 }
 
 export default function AdminView(props: AdminViewProps) {
@@ -359,6 +365,13 @@ export default function AdminView(props: AdminViewProps) {
             </Show>
           </section>
         </div>
+      </Show>
+      <Show when={props.adminTab === "models"}>
+        <AdminModelsTab billing={props.billing} busy={props.busy} />
+      </Show>
+
+      <Show when={props.adminTab === "credits"}>
+        <AdminCreditsTab billing={props.billing} busy={props.busy} domain={props.domain} />
       </Show>
     </section>
   );

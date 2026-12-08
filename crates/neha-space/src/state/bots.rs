@@ -275,6 +275,12 @@ impl State {
         self.welcome_bot_setting.unwrap_or(true)
     }
 
+    /// Returns whether Members may configure Personal Providers in this Space.
+    #[must_use]
+    pub fn allow_personal_providers(&self) -> bool {
+        self.allow_personal_providers_setting.unwrap_or(true)
+    }
+
     /// Returns whether a run can still act, so a credential is issued for it.
     ///
     /// A run that has not started yet can, because the environment is minted

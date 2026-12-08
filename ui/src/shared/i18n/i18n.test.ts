@@ -234,34 +234,70 @@ describe("i18n", () => {
 
   it("keeps the Chinese catalog out of whole English sentences", () => {
     // The catalog's Chinese values name the product's terms in Chinese. A value
-    // that is still an English sentence means a translation was missed; the
-    // narrow allowlist holds the product words that stay in Latin script, and
-    // the key list holds values that are protocol names, units, or formats.
+    // that is still an English sentence means a translation was missed, and an
+    // ordinary UI word mixed into a Chinese sentence is a half-done
+    // translation: every Latin word that survives the literals below must be a
+    // product or technical term on this list.
     const productWords = new Set([
-      "API",
-      "Bot",
-      "Bots",
-      "Chinese",
-      "English",
-      "ID",
-      "MCP",
+      // Product and deployment terms.
       "Neha",
-      "OAuth",
-      "Operator",
-      "Passkey",
-      "Passkeys",
       "Space",
       "Spaces",
+      "Bot",
+      "Bots",
+      "Workspace",
+      "Workspaces",
+      "Operator",
       "Subagent",
+      "Subagents",
+      "Shell",
+      "shell",
+      // Protocols, formats, and machine data.
+      "API",
+      "AT-SPI",
+      "CLI",
+      "HTML",
+      "HTTP",
+      "HTTPS",
+      "ID",
+      "IP",
+      "JSON",
+      "MCP",
+      "Markdown",
+      "OAuth",
+      "Passkey",
+      "Passkeys",
+      "QR",
+      "SSH",
       "Token",
       "Tokens",
+      "UI",
       "URL",
-      "Workspace",
+      "URLs",
+      "VNC",
+      "Web",
+      // Platform and integration names, and example names in copy.
+      "Android",
+      "Docker",
+      "English",
+      "Grace",
+      "Linux",
+      "Linear",
+      "macOS",
+      "Notion",
+      "Sentry",
+      "Windows",
+      "iOS",
+      // Keys, units, and label ranges.
+      "Enter",
+      "Shift",
       "ms",
       "s",
+      "KB",
       "MB",
       "GB",
-      "KB",
+      "USD",
+      "UTC",
     ]);
     const englishOnlyKeys = new Set([
       "bot.folders.placeholder",
@@ -282,20 +318,34 @@ describe("i18n", () => {
       ["settings.protocol.chat_completions", "Chat Completions"],
       ["settings.protocol.openai_responses", "OpenAI Responses"],
     ]);
+    // Strip the literals that are data rather than copy: placeholders, code
+    // spans, addresses, the deployment's file name, letter ranges, and the
+    // `v` that prefixes a version placeholder.
+    const withoutLiterals = (value: string): string =>
+      value
+        .replace(/\bv(?=\{[^}]*\})/g, " ")
+        .replace(/\{[^}]*\}/g, " ")
+        .replace(/`[^`]*`/g, " ")
+        .replace(/https?:\/\/\S+/g, " ")
+        .replace(/~\/[\w./~-]+/g, " ")
+        .replace(/\boperator-token\b/g, " ")
+        .replace(/\b\d+M\b/g, " ")
+        .replace(/\b[A-Za-z]-[A-Za-z]\b/g, " ");
+    const LATIN_WORD = /[A-Za-z][A-Za-z’']*(?:-[A-Za-z][A-Za-z’']*)*/g;
     for (const [key, value] of Object.entries(catalogs["zh-CN"])) {
       const protocol = protocolLabels.get(key);
       if (protocol !== undefined) {
         expect(value, key).toBe(protocol);
         continue;
       }
-      const withoutPlaceholders = value.replace(/\{[^}]*\}/g, " ");
-      if (/[\u3400-\u9fff]/.test(withoutPlaceholders)) continue;
-      const words = withoutPlaceholders.match(/[A-Za-z][A-Za-z’']*/g) ?? [];
+      const withoutPlaceholders = withoutLiterals(value);
+      const words = withoutPlaceholders.match(LATIN_WORD) ?? [];
       if (words.length === 0) continue;
       // A format/path key may stay Latin, but a sentence is never a format:
       // two adjacent words outside the product vocabulary are a missed
       // translation, even when the key is allowlisted.
       if (
+        !/[\u3400-\u9fff]/.test(withoutPlaceholders) &&
         englishOnlyKeys.has(key) &&
         !/\b[A-Za-z]{2,}\s+[A-Za-z]{2,}\b/.test(withoutPlaceholders)
       ) {

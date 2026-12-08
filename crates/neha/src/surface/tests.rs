@@ -279,6 +279,7 @@ fn provider_add_carries_its_models() {
         thinking: None,
         vendor: None,
         discover: false,
+        personal: false,
     });
 
     let text = serde_json::to_string(&command).unwrap();
@@ -294,6 +295,7 @@ fn provider_connect_names_its_vendor_and_overrides() {
         base_url: Some("http://127.0.0.1:9000/v1".to_owned()),
         protocol: Some(ProviderProtocol::OpenAiResponses),
         thinking: Some(ThinkingLevel::High),
+        personal: false,
     });
     let text = serde_json::to_string(&command).unwrap();
     assert!(text.contains("\"name\":\"provider_connect\""), "{text}");

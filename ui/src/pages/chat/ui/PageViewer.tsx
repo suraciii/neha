@@ -10,6 +10,7 @@ import { t } from "@/shared/i18n";
 import { holdFocusIn } from "@/shared/lib/focusTrap";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import { createNarrowViewport } from "@/shared/lib/viewport";
+import DialogShell from "@/shared/ui/DialogShell";
 import Icon from "@/shared/ui/Icon";
 import PageHeader from "@/shared/ui/PageHeader";
 import { pageContentUrl } from "../model/pages";
@@ -42,12 +43,6 @@ export default function PageViewer(props: PageViewerProps) {
 
   let root: HTMLDivElement | undefined;
   let titleInput: HTMLInputElement | undefined;
-  let shareClose: HTMLButtonElement | undefined;
-  let deleteClose: HTMLButtonElement | undefined;
-  let shareDialog: HTMLElement | undefined;
-  let deleteDialog: HTMLElement | undefined;
-  let shareReturn: HTMLElement | null = null;
-  let deleteReturn: HTMLElement | null = null;
 
   const [renaming, setRenaming] = createSignal(false);
   const [titleDraft, setTitleDraft] = createSignal("");
@@ -135,27 +130,12 @@ export default function PageViewer(props: PageViewerProps) {
   // must stay keyboard-reachable.
   const modal = createNarrowViewport();
   createEffect(
-    () => modal(),
-    (narrow) => {
-      if (!narrow) return;
+    // A sharing or delete dialog is a modal of its own: while one is open the
+    // DialogShell holds the keyboard, and the viewer must not pull it back.
+    () => modal() && !sharing() && !confirmingDelete(),
+    (held) => {
+      if (!held) return;
       return holdFocusIn({ panel: () => root, fallback: back });
-    },
-  );
-
-  // A sharing or delete dialog is a modal of its own: the keyboard stays inside
-  // it until it closes, then returns to the control that opened it.
-  createEffect(
-    () => sharing(),
-    (open) => {
-      if (!open) return;
-      return holdFocusIn({ panel: () => shareDialog, fallback: () => shareClose });
-    },
-  );
-  createEffect(
-    () => confirmingDelete(),
-    (open) => {
-      if (!open) return;
-      return holdFocusIn({ panel: () => deleteDialog, fallback: () => deleteClose });
     },
   );
 
@@ -197,16 +177,8 @@ export default function PageViewer(props: PageViewerProps) {
       cancelRename();
       return;
     }
-    if (sharing()) {
-      // The Space is writing the choice: Escape waits for the answer, so a
-      // dismissed surface can never hide an applied sharing change.
-      if (!savingShare()) closeShare();
-      return;
-    }
-    if (confirmingDelete()) {
-      if (!deleting()) closeDelete();
-      return;
-    }
+    // An open Share or Delete dialog registers its own layer above this one,
+    // so this Escape only ever closes the viewer itself.
     props.onClose();
   }
 
@@ -252,19 +224,14 @@ export default function PageViewer(props: PageViewerProps) {
   function beginShare() {
     const current = view();
     if (current === null) return;
-    shareReturn = document.activeElement as HTMLElement | null;
     setShareKind(current.access.kind);
     setShareUsers(current.access.kind === "people" ? [...current.access.users] : []);
     setShareError(null);
     setSharing(true);
-    queueMicrotask(() => shareClose?.focus());
   }
 
   function closeShare() {
     setSharing(false);
-    const target = shareReturn;
-    shareReturn = null;
-    queueMicrotask(() => target?.focus());
   }
 
   function togglePerson(id: string) {
@@ -305,17 +272,12 @@ export default function PageViewer(props: PageViewerProps) {
 
   function beginDelete() {
     if (view() === null) return;
-    deleteReturn = document.activeElement as HTMLElement | null;
     setDeleteError(null);
     setConfirmingDelete(true);
-    queueMicrotask(() => deleteClose?.focus());
   }
 
   function closeDelete() {
     setConfirmingDelete(false);
-    const target = deleteReturn;
-    deleteReturn = null;
-    queueMicrotask(() => target?.focus());
   }
 
   async function deletePage() {
@@ -464,173 +426,133 @@ export default function PageViewer(props: PageViewerProps) {
         </Show>
 
         <Show when={sharing()}>
-          <div class="page-viewer__sheet">
-            <section
-              class="dialog page-share"
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="page-share-title"
-              ref={shareDialog}
-            >
-              <header class="dialog__head">
-                <h2 class="dialog__title" id="page-share-title">
-                  {t("page.share.title")}
-                </h2>
-                <button
-                  class="dialog__close"
-                  type="button"
-                  ref={shareClose}
-                  aria-label={t("common.close")}
-                  onClick={closeShare}
-                >
-                  <Icon name="x" size="sm" />
-                </button>
-              </header>
-              <div class="page-share__body">
-                <div class="page-share__choices">
-                  <label class="page-share__choice">
-                    <input
-                      type="radio"
-                      name="page_access"
-                      value="owner_only"
-                      checked={shareKind() === "owner_only"}
-                      disabled={savingShare()}
-                      onChange={() => setShareKind("owner_only")}
-                    />
-                    <span class="page-share__label">{t("page.share.owner_only")}</span>
-                    <span class="page-share__hint">{t("page.share.owner_only.hint")}</span>
-                  </label>
-                  <label class="page-share__choice">
-                    <input
-                      type="radio"
-                      name="page_access"
-                      value="people"
-                      checked={shareKind() === "people"}
-                      disabled={savingShare()}
-                      onChange={() => setShareKind("people")}
-                    />
-                    <span class="page-share__label">{t("page.share.people")}</span>
-                    <span class="page-share__hint">{t("page.share.people.hint")}</span>
-                  </label>
-                  <label class="page-share__choice">
-                    <input
-                      type="radio"
-                      name="page_access"
-                      value="space"
-                      checked={shareKind() === "space"}
-                      disabled={savingShare()}
-                      onChange={() => setShareKind("space")}
-                    />
-                    <span class="page-share__label">{t("page.share.space")}</span>
-                    <span class="page-share__hint">{t("page.share.space.hint")}</span>
-                  </label>
-                </div>
-                <Show when={shareKind() === "people"}>
-                  <Show
-                    when={people().length > 0}
-                    fallback={<p class="rows__empty">{t("page.share.people.empty")}</p>}
-                  >
-                    <div class="page-share__people">
-                      <span class="field__label">{t("page.share.people.pick")}</span>
-                      <For each={people()}>
-                        {(user) => (
-                          <label class="check">
-                            <input
-                              type="checkbox"
-                              name={`page_person_${user.id}`}
-                              checked={shareUsers().includes(user.id)}
-                              disabled={savingShare()}
-                              onChange={() => togglePerson(user.id)}
-                            />
-                            <span>{user.display_name}</span>
-                          </label>
-                        )}
-                      </For>
-                    </div>
-                  </Show>
-                </Show>
-                <Show when={shareError()}>
-                  <p class="banner banner--error page-share__error" role="alert">
-                    {shareError()}
-                  </p>
-                </Show>
+          <DialogShell
+            size="md"
+            class="page-share"
+            title={t("page.share.title")}
+            closeLabel={t("common.close")}
+            busy={savingShare()}
+            onClose={closeShare}
+            footer={{
+              cancel: {
+                label: t("common.cancel"),
+                onClick: closeShare,
+                disabled: savingShare(),
+              },
+              confirm: {
+                label: savingShare() ? t("common.working") : t("common.save"),
+                disabled: savingShare() || !shareValid(),
+                onClick: () => void saveSharing(),
+              },
+            }}
+          >
+            <div class="page-share__body">
+              <div class="page-share__choices">
+                <label class="page-share__choice">
+                  <input
+                    type="radio"
+                    name="page_access"
+                    value="owner_only"
+                    checked={shareKind() === "owner_only"}
+                    disabled={savingShare()}
+                    onChange={() => setShareKind("owner_only")}
+                  />
+                  <span class="page-share__label">{t("page.share.owner_only")}</span>
+                  <span class="page-share__hint">{t("page.share.owner_only.hint")}</span>
+                </label>
+                <label class="page-share__choice">
+                  <input
+                    type="radio"
+                    name="page_access"
+                    value="people"
+                    checked={shareKind() === "people"}
+                    disabled={savingShare()}
+                    onChange={() => setShareKind("people")}
+                  />
+                  <span class="page-share__label">{t("page.share.people")}</span>
+                  <span class="page-share__hint">{t("page.share.people.hint")}</span>
+                </label>
+                <label class="page-share__choice">
+                  <input
+                    type="radio"
+                    name="page_access"
+                    value="space"
+                    checked={shareKind() === "space"}
+                    disabled={savingShare()}
+                    onChange={() => setShareKind("space")}
+                  />
+                  <span class="page-share__label">{t("page.share.space")}</span>
+                  <span class="page-share__hint">{t("page.share.space.hint")}</span>
+                </label>
               </div>
-              <div class="page-share__foot">
-                <button
-                  class="btn btn--quiet"
-                  type="button"
-                  disabled={savingShare()}
-                  onClick={closeShare}
+              <Show when={shareKind() === "people"}>
+                <Show
+                  when={people().length > 0}
+                  fallback={<p class="rows__empty">{t("page.share.people.empty")}</p>}
                 >
-                  {t("common.cancel")}
-                </button>
-                <button
-                  class="btn btn--primary"
-                  type="button"
-                  disabled={savingShare() || !shareValid()}
-                  onClick={() => void saveSharing()}
-                >
-                  {savingShare() ? t("common.working") : t("common.save")}
-                </button>
-              </div>
-            </section>
-          </div>
+                  <div class="page-share__people">
+                    <span class="field__label">{t("page.share.people.pick")}</span>
+                    <For each={people()}>
+                      {(user) => (
+                        <label class="check">
+                          <input
+                            type="checkbox"
+                            name={`page_person_${user.id}`}
+                            checked={shareUsers().includes(user.id)}
+                            disabled={savingShare()}
+                            onChange={() => togglePerson(user.id)}
+                          />
+                          <span>{user.display_name}</span>
+                        </label>
+                      )}
+                    </For>
+                  </div>
+                </Show>
+              </Show>
+              <Show when={shareError()}>
+                <p class="banner banner--error page-share__error" role="alert">
+                  {shareError()}
+                </p>
+              </Show>
+            </div>
+          </DialogShell>
         </Show>
 
         <Show when={confirmingDelete()}>
-          <div class="page-viewer__sheet">
-            <section
-              class="dialog page-viewer__confirm"
-              role="alertdialog"
-              aria-modal="true"
-              aria-labelledby="page-delete-title"
-              aria-describedby="page-delete-text"
-              ref={deleteDialog}
-            >
-              <header class="dialog__head">
-                <h2 class="dialog__title" id="page-delete-title">
-                  {t("page.delete.action")}
-                </h2>
-                <button
-                  class="dialog__close"
-                  type="button"
-                  ref={deleteClose}
-                  aria-label={t("common.close")}
-                  onClick={closeDelete}
-                >
-                  <Icon name="x" size="sm" />
-                </button>
-              </header>
-              <div class="page-delete__body">
-                <p class="page-viewer__confirm-text" id="page-delete-text">
-                  {t("page.delete.confirm")}
+          <DialogShell
+            size="sm"
+            class="page-viewer__confirm"
+            role="alertdialog"
+            describedBy="page-delete-text"
+            title={t("page.delete.action")}
+            closeLabel={t("common.close")}
+            busy={deleting()}
+            onClose={closeDelete}
+            footer={{
+              cancel: {
+                label: t("common.cancel"),
+                onClick: closeDelete,
+                disabled: deleting(),
+              },
+              confirm: {
+                label: deleting() ? t("common.working") : t("page.delete.action"),
+                tone: "danger",
+                disabled: deleting(),
+                onClick: () => void deletePage(),
+              },
+            }}
+          >
+            <div class="page-delete__body">
+              <p class="page-viewer__confirm-text" id="page-delete-text">
+                {t("page.delete.confirm")}
+              </p>
+              <Show when={deleteError()}>
+                <p class="banner banner--error" role="alert">
+                  {deleteError()}
                 </p>
-                <Show when={deleteError()}>
-                  <p class="banner banner--error" role="alert">
-                    {deleteError()}
-                  </p>
-                </Show>
-              </div>
-              <div class="page-viewer__confirm-actions">
-                <button
-                  class="btn btn--quiet"
-                  type="button"
-                  disabled={deleting()}
-                  onClick={closeDelete}
-                >
-                  {t("common.cancel")}
-                </button>
-                <button
-                  class="btn btn--danger"
-                  type="button"
-                  disabled={deleting()}
-                  onClick={() => void deletePage()}
-                >
-                  {deleting() ? t("common.working") : t("page.delete.action")}
-                </button>
-              </div>
-            </section>
-          </div>
+              </Show>
+            </div>
+          </DialogShell>
         </Show>
       </div>
     </div>

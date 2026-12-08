@@ -1,56 +1,51 @@
-# Usage and Run limits
+# Usage, billing, and quotas
 
-Neha records the token counts a Provider reports. It shows those counts as Usage, not as an amount of money.
+Neha records normalized token Usage, cost, and cache savings for every Model call, attributed to each Run's Acting User.
 
-## See Usage
+## Three Provider scopes
 
-Open a Bot's details panel and choose **Activity**. Expand a Run in its Chat to see that Run's Usage.
+Every Provider belongs to one of three scopes:
 
-The Bot's Activity tab shows three groups:
+- **Personal**: configured by a User under Settings → Personal → Models for their own private Bots. Paid by that User, invisible to other Members and Admins, and exempt from Space quotas.
+- **Space**: configured by an Admin under Settings → Space → Models for everyone in the Space. Subject to Space monthly Member quotas.
+- **Deployment**: configured by a multi-Space Deployment Operator in `/admin` and funded per Space through a dollar credit balance. Subject to both the Space's Deployment credit balance and Space monthly Member quotas.
 
-| Group | Runs included |
-| --- | --- |
-| All retained Runs | Every Run for the Bot still in the Space's Record |
-| Last 7 days | Retained Runs that started in the last seven days |
-| Last 30 days | Retained Runs that started in the last thirty days |
+## See your Usage and cost
 
-Each group uses the same five counters:
+Open **Settings → Personal → Usage** to inspect your own spend, cache savings, token totals, Run count, daily trend, and breakdowns by Model, Bot, and call kind. You can also run `neha usage me` in the CLI.
 
-| Counter | What it counts |
-| --- | --- |
-| Uncached input | Input tokens that were not cached |
-| Cache read | Input tokens read from the Provider's cache |
-| Cache write | Input tokens written to the Provider's cache |
-| Output | Output tokens |
-| Reasoning | Output tokens reported as reasoning |
+Expanding a Run's Activity row, opening Run details, or opening **Bot Details → Activity** shows your own cost and token counters for those Runs.
 
-These are token counts. For one Run, the Usage section appears only when at least one counter is nonzero. When all five are zero, the section is absent.
+Costs for Personal and Space Providers are estimates derived from the built-in Catalog price table, explicit Model overrides, or native cost values reported by compatible gateways. Deployment hosted Model charges are authoritative debits against the Space's credit balance.
 
-Totals cover only Runs still retained in the Space's Record. The Activity tab shows `Coverage since <time>` from the earliest retained Run for the Bot. With no retained Run, the Usage area is empty.
+Models without a Catalog price or manual override are marked unpriced: their tokens are still counted, while their monetary amount is reported separately rather than treated as `$0.00`.
 
-Chat or Group compaction changes what the Model reads. It does not delete Runs or their Usage.
+## Space Member quotas
 
-## Why there is no amount
+In multi-Member Spaces, the Space Owner and Admins manage team spend in **Settings → Space → Usage & Limits** (or with `neha quota`).
 
-Neha stores no Model price table and estimates no amount. Read actual charges in the Provider's invoice or dashboard.
+- **Default monthly limit**: set by the Space Owner and inherited by every Member on a UTC calendar month cycle.
+- **Per-Member overrides**: the Space Owner may customize any User's monthly limit (`custom`, `$0`, or `unlimited`); an Admin may customize Members.
+- **Scope**: Member limits govern all Space-provided Models (Space and Deployment) and never block Personal Models.
+- **Enforcement**: Neha checks quotas before a Run starts and before every subsequent Model step. Automations skip due Firings with `quota_exceeded` instead of triggering failure auto-pause, and Board Tasks mark `failed` instead of looping.
 
-## Provider costs and limits
+If the Space has unpriced Space Models while a Member quota is active, Settings → Space → Usage & Limits warns Admins so they can configure prices or mark those Models free (`$0`).
 
-Open the Provider's dashboard or administration console to configure spending limits, budget alerts, and rate limits. For a custom endpoint, ask the operator of that endpoint.
+## Deployment hosted credits
 
-Settings → Model links to this section and provides no controls for these Provider settings. Neha sets no per-User Model quota and does not proxy Provider rate limits.
+In a multi-Space Deployment, the Operator configures Deployment Providers, published Models, and authoritative prices in `/admin` (or with `neha operator`).
+
+Each Space has a single dollar credit balance (`granted`, `spent`, `remaining`). The Operator can grant or revoke credits with an audit note, suspend a Space's hosted access, set a one-time default initial credit per Account, or pause all Deployment hosted Models globally.
 
 ## Run limits
 
-Every Run stops before its next Action when it reaches either limit. The source Chat or Group states which limit applied, the observed value, and the configured limit. Other Runs continue.
-
-An Automation Watcher's check is the exception: it stays silent, so the reason appears on the Run and in the Automation's Firing history instead of a Message.
+Every Run stops before its next Action when it reaches its wall-clock or Action limit. The source Chat or Group states which limit applied, the observed value, and the configured limit.
 
 | Limit | Every Run default | Automation default |
 | --- | --- | --- |
 | Wall-clock time | 24 hours | 1 hour |
 | Actions | 2,000 | 200 |
 
-Automations use the same controls with tighter defaults. The Operator sets all values in the [limits configuration](deploying.md#work-limits).
+Automations use tighter defaults. The Operator sets all values in the [limits configuration](deploying.md#work-limits).
 
-An Admin can pause all Automations in Settings. Due Firings are skipped with the reason while paused. Resuming schedules from the resume time and does not replay missed Firings in a burst.
+An Admin can pause all Automations in Settings. Due Firings are skipped while paused, and resuming schedules from the resume time without replaying missed Firings.

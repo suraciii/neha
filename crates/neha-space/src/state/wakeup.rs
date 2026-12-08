@@ -606,7 +606,9 @@ impl WakeupState {
                     || matches!(
                         data.outcome,
                         StandingOutcome::Skipped {
-                            reason: StandingSkipReason::Paused | StandingSkipReason::BotUnavailable
+                            reason: StandingSkipReason::Paused
+                                | StandingSkipReason::BotUnavailable
+                                | StandingSkipReason::QuotaExceeded
                         }
                     );
                 let started = match data.outcome {

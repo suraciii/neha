@@ -24,7 +24,8 @@ export default function PageHeader(props: {
         <IconButton
           icon="chevron-left"
           label={props.backLabel}
-          shape="circle"
+          class="page__back"
+          shape="square"
           onClick={props.onBack}
         />
         <div class="page__titles">

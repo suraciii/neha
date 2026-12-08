@@ -204,6 +204,8 @@ pub(crate) struct SpaceSettingsDto {
     #[serde(default)]
     pub(crate) standing_work_paused: bool,
     #[serde(default)]
+    pub(crate) allow_personal_providers_setting: Option<bool>,
+    #[serde(default)]
     pub(crate) desktop_quotas: Option<(u32, u32)>,
     #[serde(default)]
     pub(crate) user_order: Vec<Id>,
@@ -307,6 +309,8 @@ copy_dto!(ProviderDto, ProviderView {
     vendor: Option<String> = "Default::default",
     metadata_vendor: Option<String> = "Default::default",
     discovery_mode: Option<neha::surface::ProviderDiscoveryMode> = "Default::default",
+    owner: Option<Id> = "Default::default",
+    scope: neha::usage::ProviderScope = "Default::default",
 });
 
 copy_dto!(ModelDto, ModelView {
@@ -327,6 +331,8 @@ copy_dto!(ModelDto, ModelView {
     release_date: Option<String> = "Default::default",
     metadata_unavailable: Option<bool> = "Default::default",
     field_sources: Option<neha::surface::ModelFieldSources> = "Default::default",
+    pricing: Option<neha::usage::ModelPricing> = "Default::default",
+    scope: neha::usage::ProviderScope = "Default::default",
     is_default: bool = "Default::default",
 });
 

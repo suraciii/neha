@@ -93,6 +93,7 @@ pub(super) async fn chat_completions(
     let mut calls: std::collections::BTreeMap<u32, ChatToolCall> =
         std::collections::BTreeMap::new();
     let mut usage = Usage::default();
+    let mut reported_cost_micro_usd: Option<u64> = None;
     let mut finished = false;
     let mut finish_failure: Option<ModelError> = None;
     while let Some(event) = events.next().await {
@@ -176,6 +177,9 @@ pub(super) async fn chat_completions(
             }
         }
         if let Some(reported) = chunk.usage {
+            if let Some(cost) = reported.cost.and_then(neha::usage::usd_f64_to_micro_usd) {
+                reported_cost_micro_usd = Some(cost);
+            }
             usage = reported.normalize();
         }
     }
@@ -211,6 +215,7 @@ pub(super) async fn chat_completions(
         reasoning,
         tool_calls,
         usage,
+        reported_cost_micro_usd,
         continuation: None,
     })
 }
@@ -424,6 +429,8 @@ struct ReportedUsage {
     prompt_tokens_details: PromptDetails,
     #[serde(default)]
     completion_tokens_details: CompletionDetails,
+    #[serde(default)]
+    cost: Option<f64>,
 }
 
 #[derive(Deserialize, Default)]

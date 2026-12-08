@@ -469,7 +469,7 @@ describe("SettingsDialog section boundaries", () => {
     });
     expect(view.container.querySelector('[name="welcome_bot"]')).toBeNull();
     expect(view.container.querySelector('[name="automations_running"]')).toBeNull();
-    expect(view.container.querySelectorAll(".chip")).toHaveLength(2);
+    expect(view.container.querySelectorAll(".chip")).toHaveLength(3);
     expect(view.container.textContent).toContain("Loading…");
   });
 
@@ -513,7 +513,7 @@ describe("SettingsDialog section boundaries", () => {
     expect(view.container.querySelector('[name="automations_running"]')).toBeNull();
     expect(
       Array.from(view.container.querySelectorAll(".chip")).map((chip) => chip.textContent),
-    ).toEqual(["On", "Running"]);
+    ).toEqual(["On", "Running", "On"]);
     expect(view.container.textContent).not.toContain("Loading…");
 
     flush(() => view.setStatus("ready"));
@@ -529,7 +529,7 @@ describe("SettingsDialog section boundaries", () => {
     expect(view.container.querySelector('[name="automations_running"]')).toBeNull();
     expect(
       Array.from(view.container.querySelectorAll(".chip")).map((chip) => chip.textContent),
-    ).toEqual(["On", "Running"]);
+    ).toEqual(["On", "Running", "On"]);
     expect(button(view.container, "Try again")).toBeTruthy();
   });
 
@@ -670,11 +670,10 @@ describe("SettingsDialog section boundaries", () => {
     const view = renderDialog("models");
     const note = view.container.querySelector(".settings-models__usage");
     expect(note?.textContent).toContain(
-      "Model spending and rate limits are configured with the Provider.",
+      "Usage and estimated costs are tracked from each Model's per-million-token pricing.",
     );
-    expect(note?.textContent).toContain("Neha stores no prices and estimates no amount.");
     const link = note?.querySelector("a");
-    expect(link?.textContent).toBe("Provider costs and limits");
+    expect(link?.textContent).toBe("Usage, pricing, and limits");
     expect(link?.getAttribute("href")).toBe(
       "https://github.com/suraciii/neha/blob/main/docs/usage.md#provider-costs-and-limits",
     );
@@ -682,9 +681,8 @@ describe("SettingsDialog section boundaries", () => {
     expect(link?.getAttribute("rel")).toBe("noopener noreferrer");
 
     flush(() => setLocale("zh-CN"));
-    expect(note?.textContent).toContain("模型的花费与限流在模型提供商侧配置");
-    expect(note?.textContent).toContain("Space 不保存价格，也不估算金额");
-    expect(link?.textContent).toBe("模型提供商花费与限流");
+    expect(note?.textContent).toContain("用量与估算费用按模型的每 1M Token 价格记录");
+    expect(link?.textContent).toBe("用量、价格与限额");
   });
 
   it("removes folded catalog controls from the dialog's focus order", () => {
@@ -917,5 +915,134 @@ describe("SettingsDialog section boundaries", () => {
     expect(field(view.container, "current_password").value).toBe("current");
     expect(field(view.container, "new_password").value).toBe("next");
     expect(field(view.container, "new_password_again").value).toBe("next");
+  });
+
+  it("hides Personal Models and Usage & Limits in a single-Member Space unless the user owns one", () => {
+    const soloUser = users.slice(0, 1);
+    const solo = renderDialog("preferences", {
+      state: { users: soloUser },
+    });
+    expect(solo.container.querySelector('[data-section="usage"]')).toBeTruthy();
+    expect(solo.container.querySelector('[data-section="personal-models"]')).toBeNull();
+    expect(solo.container.querySelector('[data-section="space-usage"]')).toBeNull();
+
+    cleanup();
+    const withPersonal = renderDialog("preferences", {
+      state: {
+        users: soloUser,
+        allowPersonalProviders: false,
+        providers: [
+          {
+            id: "pp1",
+            protocol: "chat_completions",
+            base_url: "https://api.openai.com/v1",
+            vendor: "openai",
+            owner: "u1",
+            scope: "personal",
+          },
+        ],
+      },
+    });
+    expect(withPersonal.container.querySelector('[data-section="personal-models"]')).toBeTruthy();
+  });
+
+  it("enforces Owner vs Admin quota editing boundaries in Space Usage & Limits", async () => {
+    const onSetDefault = vi.fn(async () => true);
+    const onSetMember = vi.fn(async () => true);
+    const adminAccount: Account = {
+      id: "u2",
+      display_name: "Grace",
+      is_admin: true,
+      role: "admin",
+    };
+    const emptyUsage = {
+      uncached_input: 0,
+      cache_read: 0,
+      cache_write: 0,
+      output: 0,
+      reasoning: 0,
+    };
+    const quotaConfig = {
+      month_key: "2026-12",
+      resets_at: "2027-01-01T00:00:00Z",
+      default_monthly_limit_micro_usd: 25_000_000,
+      unpriced_space_models: [],
+      deployment_credit: {
+        granted_micro_usd: 100_000_000,
+        spent_micro_usd: 12_500_000,
+        remaining_micro_usd: 87_500_000,
+        suspended: false,
+        global_paused: false,
+        low_credit: false,
+        exhausted: false,
+      },
+      members: [
+        {
+          user_id: "u1",
+          display_name: "Ada",
+          role: "owner" as const,
+          month_spent_micro_usd: 5_000_000,
+          period_spent_micro_usd: 5_000_000,
+          space_cost_micro_usd: 5_000_000,
+          deployment_cost_micro_usd: 0,
+          usage: emptyUsage,
+          calls: 3,
+          mode: "unlimited" as const,
+          effective_limit_micro_usd: undefined,
+          exhausted: false,
+        },
+        {
+          user_id: "u3",
+          display_name: "Linus",
+          role: "member" as const,
+          month_spent_micro_usd: 2_000_000,
+          period_spent_micro_usd: 2_000_000,
+          space_cost_micro_usd: 2_000_000,
+          deployment_cost_micro_usd: 0,
+          usage: emptyUsage,
+          calls: 2,
+          mode: "default" as const,
+          effective_limit_micro_usd: 25_000_000,
+          exhausted: false,
+        },
+      ],
+    };
+
+    const view = renderDialog("space-usage", {
+      state: {
+        account: adminAccount,
+        users: [
+          { id: "u1", display_name: "Ada", role: "owner", authenticator: false },
+          { id: "u2", display_name: "Grace", role: "admin", authenticator: false },
+          { id: "u3", display_name: "Linus", role: "member", authenticator: false },
+        ],
+        spaceQuotaStatus: "ready",
+        spaceQuota: quotaConfig,
+      },
+      actions: {
+        onSetSpaceQuotaDefault: onSetDefault,
+        onSetSpaceQuotaMember: onSetMember,
+      },
+    });
+
+    expect(view.container.textContent).toContain("$87.50");
+    // Admin cannot edit the Owner's quota row, only the Member's.
+    const rows = Array.from(view.container.querySelectorAll<HTMLTableRowElement>("tbody tr"));
+    const ownerRow = rows.find((row) => row.textContent?.includes("Ada"));
+    const memberRow = rows.find((row) => row.textContent?.includes("Linus"));
+    if (!ownerRow || !memberRow) throw new Error("missing quota rows");
+    expect(ownerRow.querySelector("button")).toBeNull();
+    fireEvent.click(button(memberRow, "Edit"));
+    flush();
+
+    const memberMode = memberRow.querySelector<HTMLSelectElement>('[name="member_quota_mode_u3"]');
+    expect(memberMode).toBeTruthy();
+    if (!memberMode) throw new Error("missing member quota select");
+    fireEvent.change(memberMode, { target: { value: "custom" } });
+    flush();
+    const customInput = field(view.container, "member_quota_usd_u3");
+    type(customInput, "15");
+    fireEvent.click(button(memberRow, "Save"));
+    await waitFor(() => expect(onSetMember).toHaveBeenCalledWith("u3", "custom", 15_000_000));
   });
 });

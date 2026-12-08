@@ -8,6 +8,7 @@
 //! directory through `SpaceBackend` and never reads its Vault or File bytes.
 
 pub mod address;
+mod billing;
 mod control;
 mod directory;
 mod key;
@@ -51,11 +52,19 @@ use crate::space_backend::{SpaceBackend, SpaceBackendError, SqliteSpaceBackend};
 
 pub(crate) use transport::SharedTransport;
 
+pub use billing::{
+    AdminAddProviderRequest, AdminBillingConfigPatch, AdminCatalogVendor, AdminCreditsOverview,
+    AdminDailyUsage, AdminModelDeclaration, AdminModelUsageRow, AdminModelView, AdminProviderView,
+    AdminSpaceCreditDetail, AdminSpaceCreditRow, AdminSpaceUsageRow, AdminUpdateModelRequest,
+    AdminUsageSummary,
+};
 pub use store::{
     DATABASE_FILE as HOST_DATABASE_FILE, DeviceApproval, DeviceLoginPreview, DeviceLoginStart,
-    DeviceLoginState, HostAccount, HostError, HostInvitation, HostSession, HostSpace,
-    HostSpaceInvitation, HostSpaceInvitationSummary, HostSpaceMember, HostStore,
-    SCHEMA_VERSION as HOST_SCHEMA_VERSION, SessionRevocation, SpaceInvitationStatus, SpaceLeave,
+    DeviceLoginState, HostAccount, HostDeploymentConfig, HostError, HostInvitation,
+    HostModelRecord, HostProviderRecord, HostSession, HostSpace, HostSpaceCreditGrant,
+    HostSpaceCreditRecord, HostSpaceInvitation, HostSpaceInvitationSummary, HostSpaceMember,
+    HostStore, SCHEMA_VERSION as HOST_SCHEMA_VERSION, SessionRevocation, SpaceInvitationStatus,
+    SpaceLeave,
 };
 
 use address::validate;
@@ -359,6 +368,7 @@ pub struct Hosting {
     default_space_lock: tokio::sync::Mutex<()>,
     mail_http: reqwest::Client,
     shared_transport: Arc<SharedTransport>,
+    catalog: crate::model::catalog::CatalogStore,
     workers_disabled: bool,
     unfreeze_timeout: Duration,
     max_spaces: Option<u32>,
@@ -684,6 +694,7 @@ impl Hosting {
         let passkeys = security::passkeys(&config.origin, Arc::clone(&auth_state));
         let authenticators =
             crate::authenticator::Challenges::with_backend(Arc::clone(&auth_state), "host");
+        let security = policy.security;
         Arc::new(Self {
             policy,
             storage: config.storage.clone(),
@@ -712,6 +723,11 @@ impl Hosting {
             default_space_lock: tokio::sync::Mutex::new(()),
             mail_http,
             shared_transport,
+            catalog: crate::model::catalog::CatalogStore::with_cache(
+                &crate::config::CatalogConfig::default(),
+                crate::model::catalog::CatalogCache::Memory,
+                security,
+            ),
             workers_disabled: false,
             unfreeze_timeout: Duration::from_secs(10),
             max_spaces: None,
@@ -979,6 +995,7 @@ impl Hosting {
         let passkeys = security::passkeys(&config.origin, Arc::clone(&auth_state));
         let authenticators =
             crate::authenticator::Challenges::with_backend(Arc::clone(&auth_state), "host");
+        let security = policy.security;
         let hosting = Arc::new(Self {
             policy,
             storage,
@@ -1007,6 +1024,11 @@ impl Hosting {
             default_space_lock: tokio::sync::Mutex::new(()),
             mail_http,
             shared_transport,
+            catalog: crate::model::catalog::CatalogStore::with_cache(
+                &crate::config::CatalogConfig::default(),
+                crate::model::catalog::CatalogCache::Memory,
+                security,
+            ),
             workers_disabled,
             unfreeze_timeout: Duration::from_secs(10),
             max_spaces,
@@ -1195,6 +1217,7 @@ impl Hosting {
         let passkeys = security::passkeys(&config.origin, Arc::clone(&auth_state));
         let authenticators =
             crate::authenticator::Challenges::with_backend(Arc::clone(&auth_state), "host");
+        let security = policy.security;
         let hosting = Arc::new(Self {
             policy,
             storage: config.storage.clone(),
@@ -1223,6 +1246,11 @@ impl Hosting {
             default_space_lock: tokio::sync::Mutex::new(()),
             mail_http,
             shared_transport,
+            catalog: crate::model::catalog::CatalogStore::with_cache(
+                &crate::config::CatalogConfig::default(),
+                crate::model::catalog::CatalogCache::Memory,
+                security,
+            ),
             workers_disabled,
             unfreeze_timeout: Duration::from_secs(2),
             max_spaces: None,

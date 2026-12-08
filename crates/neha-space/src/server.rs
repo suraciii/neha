@@ -82,6 +82,9 @@ use files::{
 };
 pub(crate) use guard::add_space_security_headers;
 use guard::{guard, matched_route, trace_request};
+pub(crate) use models::{
+    DelegatedModels, DeploymentModelCatalog, DeploymentModelRuntime, DeploymentUsageDebit,
+};
 #[cfg(any(test, feature = "test-support"))]
 use pairing::MAX_PAIRING_FIELD_BYTES;
 pub use pairing::PairingAttempts;
@@ -135,6 +138,7 @@ mod directory;
 pub(crate) mod fanout;
 mod files;
 mod guard;
+mod models;
 mod pairing;
 mod proxy;
 mod push;

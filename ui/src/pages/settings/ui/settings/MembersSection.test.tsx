@@ -78,7 +78,7 @@ describe("MembersSection", () => {
     const onRemove = vi.fn(async () => "removed" as const);
     const view = renderSection({ onRemoveImpact, onRemove });
 
-    flush(() => fireEvent.click(view.getByRole("button", { name: "Remove from Space" })));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Remove from Space Grace" })));
     await waitFor(() => expect(view.getByRole("button", { name: "Confirm remove" })).toBeTruthy());
     expect(onRemoveImpact).toHaveBeenCalledWith("u2");
     expect(onRemove).not.toHaveBeenCalled();
@@ -107,7 +107,7 @@ describe("MembersSection", () => {
       canManage: false,
     });
     expect(view.queryByRole("button", { name: "Make Admin" })).toBeNull();
-    expect(view.queryByRole("button", { name: "Remove from Space" })).toBeNull();
+    expect(view.queryByRole("button", { name: "Remove from Space Grace" })).toBeNull();
     expect(view.getByRole("button", { name: "Leave Space" })).toBeTruthy();
   });
 

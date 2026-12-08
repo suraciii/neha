@@ -3,17 +3,34 @@
 // both choices, split into the Models on the left and the levels the chosen
 // Model accepts on the right, because a level means nothing without its Model.
 import { createMemo, createSignal, For, Show } from "solid-js";
-import type { Model, Provider, ThinkingLevel } from "@/shared/api";
+import type { Model, Provider, ProviderScope, ThinkingLevel } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { deprecated, metadataUnavailable } from "@/shared/lib/domain";
+import { formatModelRate } from "@/shared/lib/usage";
 import Icon from "@/shared/ui/Icon";
 import Popover from "@/shared/ui/Popover";
+
+const SCOPE_ORDER: ProviderScope[] = ["deployment", "space", "personal"];
+
+function scopeRank(scope?: ProviderScope): number {
+  const rank = SCOPE_ORDER.indexOf(scope ?? "space");
+  return rank === -1 ? 1 : rank;
+}
+
+function scopeLabel(scope: ProviderScope): string {
+  if (scope === "deployment") return t("bot.model.scope.deployment");
+  if (scope === "personal") return t("bot.model.scope.personal");
+  return t("bot.model.scope.space");
+}
 
 interface BotModelPickerProps {
   // The Models the Space offers, in the order the catalog lists them.
   models: Model[];
   // The Providers those Models belong to, so the list can group by Provider.
   providers: Provider[];
+  // Whether this Bot is strictly private (owner_only and not in any Group).
+  // Personal Models are disabled when false.
+  privateBot?: boolean;
   // The Bot's own Model and thinking level. Empty follows the Space's default.
   model: string;
   // The name of the Model the Bot holds when the Space no longer lists it.
@@ -52,11 +69,14 @@ function tokenCount(tokens: number): string {
 
 // What one Model can do, in the gray words beside its name in the chooser.
 function abilities(model: Model): string {
-  return [
+  const parts = [
     t("bot.model.context", { limit: tokenCount(model.context_limit) }),
     model.reads_images ? t("bot.model.meta.images") : t("bot.model.meta.noImages"),
     model.tools ? t("bot.model.meta.tools") : t("bot.model.meta.noTools"),
-  ].join(" · ");
+  ];
+  const rate = formatModelRate(model.pricing);
+  if (rate) parts.push(rate);
+  return parts.join(" · ");
 }
 
 export default function BotModelPicker(props: BotModelPickerProps) {
@@ -89,13 +109,18 @@ export default function BotModelPicker(props: BotModelPickerProps) {
     queueMicrotask(() => search?.focus());
   }
 
-  // The Models grouped by the Provider that offers them, in the order the
-  // catalog lists them. The search narrows a group to the Models whose name or
-  // identifier holds the typed words; the follow-default row is not a Model and
-  // stays above the list.
+  // The Models grouped by scope (when more than one scope is available) and
+  // Provider, in catalog order. The search narrows a group to the Models whose
+  // name or identifier holds the typed words; the follow-default row is not a
+  // Model and stays above the list.
+  const multiScope = createMemo(() => {
+    const scopes = new Set(props.models.map((model) => model.scope ?? "space"));
+    return scopes.size > 1;
+  });
+
   const groups = createMemo(() => {
     const needle = query().trim().toLowerCase();
-    const grouped: { provider: string; models: Model[] }[] = [];
+    const grouped: { provider: string; scope: ProviderScope; models: Model[] }[] = [];
     for (const model of props.models) {
       if (
         needle !== "" &&
@@ -105,15 +130,24 @@ export default function BotModelPicker(props: BotModelPickerProps) {
       ) {
         continue;
       }
-      let group = grouped.find((known) => known.provider === model.provider);
+      const scope: ProviderScope = model.scope ?? "space";
+      let group = grouped.find(
+        (known) => known.provider === model.provider && known.scope === scope,
+      );
       if (group === undefined) {
-        group = { provider: model.provider, models: [] };
+        group = { provider: model.provider, scope, models: [] };
         grouped.push(group);
       }
       group.models.push(model);
     }
+    if (multiScope()) {
+      grouped.sort((left, right) => scopeRank(left.scope) - scopeRank(right.scope));
+    }
     return grouped;
   });
+
+  const personalBlocked = (model: Model) =>
+    (model.scope ?? "space") === "personal" && props.privateBot === false;
 
   const noMatch = () => query().trim() !== "" && groups().length === 0;
 
@@ -239,8 +273,16 @@ export default function BotModelPicker(props: BotModelPickerProps) {
                 </Show>
                 <div class="bot-model__separator" />
                 <For each={groups()}>
-                  {(group) => (
+                  {(group, index) => (
                     <>
+                      <Show
+                        when={
+                          multiScope() &&
+                          (index() === 0 || groups()[index() - 1]?.scope !== group.scope)
+                        }
+                      >
+                        <p class="bot-model__scope">{scopeLabel(group.scope)}</p>
+                      </Show>
                       <p class="bot-model__group">
                         {providerName(props.providers, group.provider)}
                       </p>
@@ -248,7 +290,13 @@ export default function BotModelPicker(props: BotModelPickerProps) {
                         {(model) => (
                           <label
                             class="bot-model__row"
-                            title={model.tools ? undefined : t("bot.model.noTools")}
+                            title={
+                              personalBlocked(model)
+                                ? t("bot.model.personalPrivateOnly")
+                                : model.tools
+                                  ? undefined
+                                  : t("bot.model.noTools")
+                            }
                           >
                             <input
                               class="bot-model__radio"
@@ -256,7 +304,7 @@ export default function BotModelPicker(props: BotModelPickerProps) {
                               name="bot_model"
                               value={model.id}
                               checked={props.model === model.id}
-                              disabled={props.busy || !model.tools}
+                              disabled={props.busy || !model.tools || personalBlocked(model)}
                               onChange={() => chooseModel(model.id)}
                               onKeyDown={onPickerKeyDown}
                             />
@@ -268,6 +316,9 @@ export default function BotModelPicker(props: BotModelPickerProps) {
                             </span>
                             <span class="bot-model__meta">{abilities(model)}</span>
                             <span class="bot-model__marks">
+                              <Show when={personalBlocked(model)}>
+                                <span class="badge">{t("bot.model.personalPrivateOnly")}</span>
+                              </Show>
                               <Show when={deprecated(model)}>
                                 <span class="badge badge--warning">{t("model.deprecated")}</span>
                               </Show>

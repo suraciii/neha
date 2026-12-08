@@ -32,7 +32,7 @@ use crate::runs::{
     ContinuePlan, Finished, McpCatalog, RecordedToolNames, RecoveryInput, RecoveryPlan, RunQueue,
     RunRecoveryPlanner, fail_resume, fail_run, finish_recovered_final,
     history_messages_from_snapshot, load_history_snapshot, load_resume_continuation, plan_resume,
-    prepare_recovery_snapshot, replay_pictures, resume_pending, screens_offered,
+    prepare_recovery_snapshot, replay_pictures, resume_pending_with_billing, screens_offered,
     subagent_history_from_snapshot,
 };
 use crate::secrets::Secrets;
@@ -104,7 +104,16 @@ pub(crate) async fn resume_run(
         ));
     }
     if run.quiet {
-        let pending = resume_pending(state, secrets, run).await?;
+        let record = store.record();
+        let pending = resume_pending_with_billing(
+            Some(record.as_ref()),
+            state,
+            secrets,
+            &plane.auth_mode,
+            deps.expiry.clock().now(),
+            run,
+        )
+        .await?;
         return finish_quiet_run(deps, pending).await;
     }
     let (resumable, recovering) = {
@@ -117,7 +126,16 @@ pub(crate) async fn resume_run(
         // offer and the adapter must name the same Model.
         let pending = {
             let _commit = provider_commit.lock().await;
-            resume_pending(state, secrets, run).await
+            let record = store.record();
+            resume_pending_with_billing(
+                Some(record.as_ref()),
+                state,
+                secrets,
+                &plane.auth_mode,
+                deps.expiry.clock().now(),
+                run,
+            )
+            .await
         };
         let pending = match pending {
             Ok(pending) => pending,
@@ -177,6 +195,7 @@ pub(crate) async fn resume_run(
                 recovery: None,
                 attempted: std::sync::Arc::new(AtomicBool::new(false)),
                 offered,
+                meter: None,
             },
         )
         .await;
@@ -196,7 +215,16 @@ pub(crate) async fn resume_run(
     // Model, so a missing Model is only an error for a run that continues.
     let pending = {
         let _commit = provider_commit.lock().await;
-        resume_pending(state, secrets, run).await
+        let record = store.record();
+        resume_pending_with_billing(
+            Some(record.as_ref()),
+            state,
+            secrets,
+            &plane.auth_mode,
+            deps.expiry.clock().now(),
+            run,
+        )
+        .await
     };
     let screens_for_run = pending
         .as_ref()
@@ -369,6 +397,7 @@ pub(crate) async fn resume_run(
                         // resumed loop uses the same one instead of discovering
                         // again.
                         offered: recovered_offered,
+                        meter: None,
                     },
                 )
                 .await;

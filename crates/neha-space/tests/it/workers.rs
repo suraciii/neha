@@ -776,6 +776,7 @@ async fn a_worker_is_created_and_started_on_demand() {
             thinking: None,
             vendor: None,
             discover: false,
+            personal: false,
         }),
     )
     .await;
@@ -1428,6 +1429,7 @@ async fn the_manager_wakes_a_queued_run_after_reset_recovery() {
             thinking: None,
             vendor: None,
             discover: false,
+            personal: false,
         }),
     )
     .await;

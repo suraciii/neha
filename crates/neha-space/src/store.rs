@@ -17,6 +17,7 @@ use neha::seq::Seq;
 use neha::surface::ThinkingLevel;
 use thiserror::Error;
 
+use crate::billing::{RunCostTotals, StoredMemberQuota, StoredQuotaPolicy, UsageRecordRow};
 use crate::commit::CommitPlan;
 use crate::home::Home;
 #[cfg(feature = "postgres")]
@@ -756,6 +757,33 @@ pub(crate) trait RecordBackend: ReadBackend + Send + Sync {
         &'a self,
         runs: &'a [Id],
     ) -> BoxFuture<'a, Result<HashMap<Id, StoredRunMetadata>, StoreError>>;
+    fn record_usage(&self, row: UsageRecordRow) -> BoxFuture<'_, Result<(), StoreError>>;
+    fn usage_records(
+        &self,
+        acting_user: Option<Id>,
+        since_micros: Option<i64>,
+        exclude_personal: bool,
+    ) -> BoxFuture<'_, Result<Vec<UsageRecordRow>, StoreError>>;
+    fn member_month_space_spend(
+        &self,
+        user: Id,
+        month_key: String,
+    ) -> BoxFuture<'_, Result<u64, StoreError>>;
+    fn all_members_month_space_spend(
+        &self,
+        month_key: String,
+    ) -> BoxFuture<'_, Result<HashMap<Id, u64>, StoreError>>;
+    fn run_costs(
+        &self,
+        runs: Vec<Id>,
+    ) -> BoxFuture<'_, Result<HashMap<Id, RunCostTotals>, StoreError>>;
+    fn quota_policy(&self) -> BoxFuture<'_, Result<StoredQuotaPolicy, StoreError>>;
+    fn set_quota_policy(&self, policy: StoredQuotaPolicy) -> BoxFuture<'_, Result<(), StoreError>>;
+    fn member_quotas(&self) -> BoxFuture<'_, Result<Vec<StoredMemberQuota>, StoreError>>;
+    fn set_member_quota(&self, quota: StoredMemberQuota) -> BoxFuture<'_, Result<(), StoreError>>;
+    fn delete_member_quota(&self, user: Id) -> BoxFuture<'_, Result<(), StoreError>>;
+    fn unsynced_deployment_usage(&self) -> BoxFuture<'_, Result<Vec<UsageRecordRow>, StoreError>>;
+    fn mark_deployment_usage_synced(&self, id: Id) -> BoxFuture<'_, Result<(), StoreError>>;
     fn claim_command(
         &self,
         command: Id,
@@ -1696,6 +1724,87 @@ impl Store {
         self.backend
             .write_snapshot(state, seq, next_wakeup_at)
             .await
+    }
+
+    /// Persists one immutable usage billing row idempotently.
+    pub async fn record_usage(&self, row: &UsageRecordRow) -> Result<(), StoreError> {
+        self.backend.record_usage(row.clone()).await
+    }
+
+    /// Reads immutable usage ledger rows filtered by Acting User, time bound, and scope.
+    pub async fn usage_records(
+        &self,
+        acting_user: Option<Id>,
+        since_micros: Option<i64>,
+        exclude_personal: bool,
+    ) -> Result<Vec<UsageRecordRow>, StoreError> {
+        self.backend
+            .usage_records(acting_user, since_micros, exclude_personal)
+            .await
+    }
+
+    /// Sums one Member's Space-provided (Space + Deployment) spend in `month_key`.
+    pub async fn member_month_space_spend(
+        &self,
+        user: Id,
+        month_key: &str,
+    ) -> Result<u64, StoreError> {
+        self.backend
+            .member_month_space_spend(user, month_key.to_owned())
+            .await
+    }
+
+    /// Sums every Member's Space-provided spend in `month_key`.
+    pub async fn all_members_month_space_spend(
+        &self,
+        month_key: &str,
+    ) -> Result<HashMap<Id, u64>, StoreError> {
+        self.backend
+            .all_members_month_space_spend(month_key.to_owned())
+            .await
+    }
+
+    /// Sums recorded ledger cost and scope for each requested Run id.
+    pub async fn run_costs(&self, runs: &[Id]) -> Result<HashMap<Id, RunCostTotals>, StoreError> {
+        if runs.is_empty() {
+            return Ok(HashMap::new());
+        }
+        self.backend.run_costs(runs.to_vec()).await
+    }
+
+    /// Reads the Space's monthly Member quota policy and optional Deployment default.
+    pub async fn quota_policy(&self) -> Result<StoredQuotaPolicy, StoreError> {
+        self.backend.quota_policy().await
+    }
+
+    /// Saves the Space's monthly Member quota policy and optional Deployment default.
+    pub async fn set_quota_policy(&self, policy: &StoredQuotaPolicy) -> Result<(), StoreError> {
+        self.backend.set_quota_policy(policy.clone()).await
+    }
+
+    /// Lists all per-Member monthly quota overrides.
+    pub async fn member_quotas(&self) -> Result<Vec<StoredMemberQuota>, StoreError> {
+        self.backend.member_quotas().await
+    }
+
+    /// Upserts one Member's monthly quota override.
+    pub async fn set_member_quota(&self, quota: &StoredMemberQuota) -> Result<(), StoreError> {
+        self.backend.set_member_quota(quota.clone()).await
+    }
+
+    /// Removes one Member's override so they inherit the Space default.
+    pub async fn delete_member_quota(&self, user: Id) -> Result<(), StoreError> {
+        self.backend.delete_member_quota(user).await
+    }
+
+    /// Lists Deployment ledger rows whose Control Plane debit has not yet confirmed.
+    pub async fn unsynced_deployment_usage(&self) -> Result<Vec<UsageRecordRow>, StoreError> {
+        self.backend.unsynced_deployment_usage().await
+    }
+
+    /// Marks one Deployment ledger row synced after the Control Plane confirms its debit.
+    pub async fn mark_deployment_usage_synced(&self, id: Id) -> Result<(), StoreError> {
+        self.backend.mark_deployment_usage_synced(id).await
     }
 
     /// Releases this Store's ownership proof after its runtime unloaded.

@@ -248,6 +248,9 @@ where
     let was_paused = state.standing_work_paused();
     state.set_welcome_bot_setting(Some(data.welcome_bot));
     state.set_standing_work_paused(data.standing_work_paused);
+    if let Some(allow) = data.allow_personal_providers {
+        state.set_allow_personal_providers_setting(Some(allow));
+    }
     if was_paused && !data.standing_work_paused {
         let now = event.at;
         state.update_standing_work_where(

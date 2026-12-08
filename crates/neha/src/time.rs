@@ -47,6 +47,55 @@ impl Timestamp {
             .to_string()
     }
 
+    /// Returns the UTC calendar month key, `YYYY-MM`.
+    #[must_use]
+    pub fn utc_month_key(self) -> String {
+        self.0
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+            .strftime("%Y-%m")
+            .to_string()
+    }
+
+    /// Returns `00:00:00Z` on this instant's UTC calendar day.
+    #[must_use]
+    pub fn utc_day_start(self) -> Self {
+        let date = self.0.to_zoned_datetime(jiff::tz::TimeZone::UTC).date();
+        let dt = date.at(0, 0, 0, 0);
+        jiff::tz::TimeZone::UTC
+            .to_timestamp(dt)
+            .map(Self)
+            .unwrap_or(Self::UNIX_EPOCH)
+    }
+
+    /// Returns `00:00:00Z` on the first day of this instant's UTC calendar month.
+    #[must_use]
+    pub fn utc_month_start(self) -> Self {
+        let date = self.0.to_zoned_datetime(jiff::tz::TimeZone::UTC).date();
+        let first = jiff::civil::Date::new(date.year(), date.month(), 1).unwrap_or(date);
+        let dt = first.at(0, 0, 0, 0);
+        jiff::tz::TimeZone::UTC
+            .to_timestamp(dt)
+            .map(Self)
+            .unwrap_or(Self::UNIX_EPOCH)
+    }
+
+    /// Returns `00:00:00Z` on the first day of the next UTC calendar month.
+    #[must_use]
+    pub fn utc_next_month_start(self) -> Self {
+        let date = self.0.to_zoned_datetime(jiff::tz::TimeZone::UTC).date();
+        let (year, month) = if date.month() == 12 {
+            (date.year().saturating_add(1), 1)
+        } else {
+            (date.year(), date.month() + 1)
+        };
+        let next = jiff::civil::Date::new(year, month, 1).unwrap_or(date);
+        let dt = next.at(0, 0, 0, 0);
+        jiff::tz::TimeZone::UTC
+            .to_timestamp(dt)
+            .map(Self)
+            .unwrap_or(Self::UNIX_EPOCH)
+    }
+
     fn truncate(value: jiff::Timestamp) -> Self {
         jiff::Timestamp::from_microsecond(value.as_microsecond())
             .ok()

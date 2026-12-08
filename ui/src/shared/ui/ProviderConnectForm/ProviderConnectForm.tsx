@@ -24,6 +24,7 @@ export interface ProviderConnectInput {
   baseUrl: string | null;
   protocol: ProviderProtocol | null;
   thinking: ThinkingLevel | null;
+  personal?: boolean;
 }
 
 export interface CustomProviderInput {
@@ -37,6 +38,7 @@ export interface CustomProviderInput {
   // A discovery picker connects the chosen names through the same resolved
   // endpoint snapshot the preview showed.
   selectedModels?: string[];
+  personal?: boolean;
 }
 
 // Settings and first run send the same sparse connection shape. Keeping the
@@ -49,6 +51,7 @@ export function customProviderArguments(input: CustomProviderInput): ProviderAdd
     api_key: input.apiKey,
     models: [],
   };
+  if (input.personal) args.personal = true;
   if (input.metadataVendor) args.metadata_vendor = input.metadataVendor;
   if (input.selectedModels && input.selectedModels.length > 0) {
     args.discover = true;
@@ -61,7 +64,7 @@ export function customProviderArguments(input: CustomProviderInput): ProviderAdd
     declaration.overrides = overrides;
   }
   args.declarations = [declaration];
-  args.default_model = input.model;
+  if (!input.personal) args.default_model = input.model;
   return args;
 }
 

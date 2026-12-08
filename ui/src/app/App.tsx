@@ -69,7 +69,7 @@ import { messageFor } from "@/shared/lib/errors";
 import { browserLocation } from "@/shared/lib/navigation";
 import { runDetailsEnabled } from "@/shared/lib/runDetails";
 import { shortcutLayerCount } from "@/shared/lib/shortcuts";
-import TerminalApprovalPage from "@/shared/terminal/TerminalApprovalPage";
+import { TerminalApprovalPage } from "@/shared/terminal";
 
 // A failed surface must not take the shell with it: the roster and the rest of
 // the client stay mounted while the main area offers Retry and Close. Retry
@@ -1190,6 +1190,16 @@ export default function App() {
                                 notificationBusy={notificationBusy}
                                 onNotificationMute={setNotificationMuted}
                                 groupIds={chatState.groups.map((group) => group.id)}
+                                inGroup={
+                                  chatState.pageBot !== null &&
+                                  chatState.groups.some((group) =>
+                                    group.members.some(
+                                      (entry) =>
+                                        entry.member.kind === "bot" &&
+                                        entry.member.id === chatState.pageBot?.id,
+                                    ),
+                                  )
+                                }
                                 onOpenRun={runDetails.open}
                               />
                             </Show>
@@ -1197,6 +1207,7 @@ export default function App() {
                               account={account}
                               inFlightMode={settingsState.inFlightMode}
                               users={chatState.users}
+                              models={shellState.models}
                               commands={commands}
                               pageEvents={pageEvents()}
                               taskEvents={taskEvents()}
@@ -1316,7 +1327,11 @@ export default function App() {
                             setState={setSettingsState}
                             account={account}
                             setAccount={(next) => updateShell({ account: next })}
-                            chat={{ computers: chatState.computers, bots: chatState.bots }}
+                            chat={{
+                              computers: chatState.computers,
+                              bots: chatState.bots,
+                              users: chatState.users,
+                            }}
                             shell={{ providers: shellState.providers, models: shellState.models }}
                             setComputers={(list) => updateChat({ computers: list })}
                             setProvidersModels={(providers, models) =>

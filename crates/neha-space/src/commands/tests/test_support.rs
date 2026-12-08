@@ -247,6 +247,8 @@ pub(super) fn pending(state: &State, bot: Id, chat: Id, acting: Id) -> PendingRu
             release_date: None,
             metadata_unavailable: None,
             field_sources: None,
+            pricing: None,
+            scope: neha::usage::ProviderScope::Space,
             is_default: false,
         },
         provider: ProviderView {
@@ -256,6 +258,8 @@ pub(super) fn pending(state: &State, bot: Id, chat: Id, acting: Id) -> PendingRu
             vendor: None,
             metadata_vendor: None,
             discovery_mode: None,
+            owner: None,
+            scope: neha::usage::ProviderScope::Space,
         },
         api_key: "key".to_owned(),
         thinking: None,

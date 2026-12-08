@@ -795,6 +795,7 @@ async fn a_space_can_turn_off_the_first_bot() {
         CommandCall::SpaceUpdate {
             welcome_bot: false,
             standing_work_paused: false,
+            allow_personal_providers: None,
         },
     )
     .await;
@@ -843,6 +844,7 @@ async fn a_space_can_turn_off_the_first_bot() {
         CommandCall::SpaceUpdate {
             welcome_bot: true,
             standing_work_paused: false,
+            allow_personal_providers: None,
         },
     )
     .await;
@@ -855,6 +857,7 @@ async fn a_space_can_turn_off_the_first_bot() {
         CommandCall::SpaceUpdate {
             welcome_bot: true,
             standing_work_paused: false,
+            allow_personal_providers: None,
         },
     )
     .await;
@@ -883,6 +886,7 @@ async fn a_space_settings_update_replays_its_recorded_result() {
     let update = CommandCall::SpaceUpdate {
         welcome_bot: false,
         standing_work_paused: false,
+        allow_personal_providers: None,
     };
 
     let first = try_command(&mut owner, command_id, update.clone())
@@ -936,6 +940,7 @@ async fn a_member_sees_a_space_settings_change() {
         CommandCall::SpaceUpdate {
             welcome_bot: false,
             standing_work_paused: false,
+            allow_personal_providers: None,
         },
     )
     .await;

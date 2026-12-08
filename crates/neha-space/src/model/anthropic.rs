@@ -662,6 +662,7 @@ async fn read_anthropic_stream(
         reasoning,
         tool_calls,
         usage,
+        reported_cost_micro_usd: None,
         continuation,
     })
 }

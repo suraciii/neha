@@ -6,9 +6,13 @@ import type {
   CatalogVendor,
   DeploymentConfig,
   InFlightMode,
+  QuotaStatusResult,
   Session,
   SpaceInvitation,
   SpaceMember,
+  SpaceQuotaGetResult,
+  UsagePeriod,
+  UsageSummaryResult,
   User,
   VaultEntry,
 } from "@/shared/api";
@@ -63,6 +67,18 @@ export interface SettingsState {
   welcomeBot: boolean;
   // Whether an Admin paused all Standing Work for every User in this Space.
   standingWorkPaused: boolean;
+  // Whether the Space allows Members to configure Personal Providers.
+  allowPersonalProviders: boolean;
+  // Usage & quota reads owned by the Settings dialog.
+  usagePeriod: UsagePeriod;
+  myUsage: UsageSummaryResult | null;
+  myUsageStatus: SettingsReadStatus;
+  spaceUsagePeriod: UsagePeriod;
+  spaceUsage: UsageSummaryResult | null;
+  spaceUsageStatus: SettingsReadStatus;
+  spaceQuota: SpaceQuotaGetResult | null;
+  spaceQuotaStatus: SettingsReadStatus;
+  quotaStatus: QuotaStatusResult | null;
   // Whether a read has supplied the Space's actual policy values. The initial
   // booleans are placeholders and must not be shown as confirmed state.
   spaceSettingsLoaded: boolean;
@@ -105,6 +121,16 @@ export function emptySettingsState(): SettingsState {
     invitations: [],
     welcomeBot: true,
     standingWorkPaused: false,
+    allowPersonalProviders: true,
+    usagePeriod: "month",
+    myUsage: null,
+    myUsageStatus: "idle",
+    spaceUsagePeriod: "month",
+    spaceUsage: null,
+    spaceUsageStatus: "idle",
+    spaceQuota: null,
+    spaceQuotaStatus: "idle",
+    quotaStatus: null,
     spaceSettingsLoaded: false,
     inFlightMode: "steer",
     computersCapability: {

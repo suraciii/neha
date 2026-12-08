@@ -300,6 +300,7 @@ async fn turning_first_bot_off_offers_nothing() {
         CommandCall::SpaceUpdate {
             welcome_bot: false,
             standing_work_paused: false,
+            allow_personal_providers: None,
         },
     )
     .await;

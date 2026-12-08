@@ -1,0 +1,712 @@
+//! PostgreSQL storage for Control Plane Deployment Providers, Models, Space Credits,
+//! anti-abuse one-time initial grants, and Deployment usage debits.
+
+use neha::id::Id;
+use neha::time::Timestamp;
+use neha::usage::Usage;
+use sqlx::Row;
+
+use crate::postgres::{pg_query, pg_query_scalar};
+
+use super::{HostError, PostgresHostStore};
+use crate::hosting::store::{
+    HostDeploymentConfig, HostDeploymentUsageRow, HostModelRecord, HostProviderRecord,
+    HostSpaceCreditGrant, HostSpaceCreditRecord,
+};
+use crate::server::DeploymentUsageDebit;
+
+fn parse_id_col(raw: String) -> Result<Id, sqlx::Error> {
+    raw.parse().map_err(|_| sqlx::Error::RowNotFound)
+}
+
+fn provider_from_row(row: &sqlx::postgres::PgRow) -> Result<HostProviderRecord, sqlx::Error> {
+    Ok(HostProviderRecord {
+        id: parse_id_col(row.try_get("id")?)?,
+        name: row.try_get("name")?,
+        protocol: row.try_get("protocol")?,
+        base_url: row.try_get("base_url")?,
+        vendor: row.try_get("vendor")?,
+        sealed_api_key: row.try_get("sealed_api_key")?,
+        enabled: row.try_get::<i64, _>("enabled")? != 0,
+        created_at: row.try_get("created_at")?,
+        updated_at: row.try_get("updated_at")?,
+    })
+}
+
+fn model_from_row(row: &sqlx::postgres::PgRow) -> Result<HostModelRecord, sqlx::Error> {
+    let thinking_json: Option<String> = row.try_get("thinking_json")?;
+    let pricing_json: Option<String> = row.try_get("pricing_json")?;
+    Ok(HostModelRecord {
+        id: parse_id_col(row.try_get("id")?)?,
+        provider_id: parse_id_col(row.try_get("provider_id")?)?,
+        name: row.try_get("name")?,
+        display_name: row.try_get("display_name")?,
+        context_limit: u32::try_from(row.try_get::<i64, _>("context_limit")?).unwrap_or(0),
+        max_output: u32::try_from(row.try_get::<i64, _>("max_output")?).unwrap_or(0),
+        reads_images: row.try_get::<i64, _>("reads_images")? != 0,
+        tools: row.try_get::<i64, _>("tools")? != 0,
+        thinking: thinking_json.and_then(|raw| serde_json::from_str(&raw).ok()),
+        pricing: pricing_json.and_then(|raw| serde_json::from_str(&raw).ok()),
+        published: row.try_get::<i64, _>("published")? != 0,
+        created_at: row.try_get("created_at")?,
+        updated_at: row.try_get("updated_at")?,
+    })
+}
+
+fn credit_from_row(row: &sqlx::postgres::PgRow) -> Result<HostSpaceCreditRecord, sqlx::Error> {
+    Ok(HostSpaceCreditRecord {
+        space_id: parse_id_col(row.try_get("space_id")?)?,
+        granted_micro_usd: u64::try_from(row.try_get::<i64, _>("granted_micro_usd")?).unwrap_or(0),
+        spent_micro_usd: u64::try_from(row.try_get::<i64, _>("spent_micro_usd")?).unwrap_or(0),
+        suspended: row.try_get::<i64, _>("suspended")? != 0,
+        updated_at: row.try_get("updated_at")?,
+    })
+}
+
+fn grant_from_row(row: &sqlx::postgres::PgRow) -> Result<HostSpaceCreditGrant, sqlx::Error> {
+    let created_by: Option<String> = row.try_get("created_by")?;
+    Ok(HostSpaceCreditGrant {
+        id: parse_id_col(row.try_get("id")?)?,
+        space_id: parse_id_col(row.try_get("space_id")?)?,
+        kind: row.try_get("kind")?,
+        amount_micro_usd: row.try_get("amount_micro_usd")?,
+        note: row.try_get("note")?,
+        created_by: created_by.map(parse_id_col).transpose()?,
+        created_at: row.try_get("created_at")?,
+    })
+}
+
+fn usage_from_row(row: &sqlx::postgres::PgRow) -> Result<HostDeploymentUsageRow, sqlx::Error> {
+    let model_id: Option<String> = row.try_get("model_id")?;
+    Ok(HostDeploymentUsageRow {
+        id: parse_id_col(row.try_get("id")?)?,
+        idempotency_key: row.try_get("idempotency_key")?,
+        space_id: parse_id_col(row.try_get("space_id")?)?,
+        provider_id: parse_id_col(row.try_get("provider_id")?)?,
+        model_id: model_id.map(parse_id_col).transpose()?,
+        model_name: row.try_get("model_name")?,
+        usage: Usage {
+            uncached_input: u64::try_from(row.try_get::<i64, _>("uncached_input")?).unwrap_or(0),
+            cache_read: u64::try_from(row.try_get::<i64, _>("cache_read")?).unwrap_or(0),
+            cache_write: u64::try_from(row.try_get::<i64, _>("cache_write")?).unwrap_or(0),
+            output: u64::try_from(row.try_get::<i64, _>("output")?).unwrap_or(0),
+            reasoning: u64::try_from(row.try_get::<i64, _>("reasoning")?).unwrap_or(0),
+        },
+        cost_micro_usd: u64::try_from(row.try_get::<i64, _>("cost_micro_usd")?).unwrap_or(0),
+        cache_savings_micro_usd: u64::try_from(row.try_get::<i64, _>("cache_savings_micro_usd")?)
+            .unwrap_or(0),
+        created_at: row.try_get("created_at")?,
+        month_key: row.try_get("month_key")?,
+        day_key: row.try_get("day_key")?,
+    })
+}
+
+impl PostgresHostStore {
+    pub async fn deployment_config(&self) -> Result<HostDeploymentConfig, HostError> {
+        let row = pg_query(
+            "SELECT managed_models_paused, default_initial_credit_micro_usd, \
+                    default_model_id, updated_at \
+             FROM host_deployment_config WHERE config_key = 'default'",
+        )
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(row) = row else {
+            return Ok(HostDeploymentConfig::default());
+        };
+        let default_model_id: Option<String> = row.try_get("default_model_id")?;
+        Ok(HostDeploymentConfig {
+            managed_models_paused: row.try_get::<i64, _>("managed_models_paused")? != 0,
+            default_initial_credit_micro_usd: u64::try_from(
+                row.try_get::<i64, _>("default_initial_credit_micro_usd")?,
+            )
+            .unwrap_or(0),
+            default_model_id: default_model_id.map(parse_id_col).transpose()?,
+            updated_at: row.try_get("updated_at")?,
+        })
+    }
+
+    pub async fn set_deployment_config(
+        &self,
+        config: &HostDeploymentConfig,
+    ) -> Result<(), HostError> {
+        pg_query(
+            "INSERT INTO host_deployment_config \
+             (config_key, managed_models_paused, default_initial_credit_micro_usd, \
+              default_model_id, updated_at) \
+             VALUES ('default', $1, $2, $3, $4) \
+             ON CONFLICT(config_key) DO UPDATE SET \
+                managed_models_paused = EXCLUDED.managed_models_paused, \
+                default_initial_credit_micro_usd = EXCLUDED.default_initial_credit_micro_usd, \
+                default_model_id = EXCLUDED.default_model_id, \
+                updated_at = EXCLUDED.updated_at",
+        )
+        .bind(i64::from(config.managed_models_paused))
+        .bind(i64::try_from(config.default_initial_credit_micro_usd).unwrap_or(i64::MAX))
+        .bind(config.default_model_id.map(|id| id.to_string()))
+        .bind(config.updated_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn list_host_providers(&self) -> Result<Vec<HostProviderRecord>, HostError> {
+        let rows = pg_query(
+            "SELECT id, name, protocol, base_url, vendor, sealed_api_key, enabled, \
+                    created_at, updated_at \
+             FROM host_providers ORDER BY created_at ASC, id ASC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(provider_from_row)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    pub async fn host_provider(&self, id: Id) -> Result<Option<HostProviderRecord>, HostError> {
+        let row = pg_query(
+            "SELECT id, name, protocol, base_url, vendor, sealed_api_key, enabled, \
+                    created_at, updated_at \
+             FROM host_providers WHERE id = $1",
+        )
+        .bind(id.to_string())
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref()
+            .map(provider_from_row)
+            .transpose()
+            .map_err(Into::into)
+    }
+
+    pub async fn insert_host_provider_with_models(
+        &self,
+        provider: &HostProviderRecord,
+        models: &[HostModelRecord],
+    ) -> Result<(), HostError> {
+        let mut transaction = self.pool.begin().await?;
+        pg_query(
+            "INSERT INTO host_providers \
+             (id, name, protocol, base_url, vendor, sealed_api_key, enabled, created_at, updated_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+        )
+        .bind(provider.id.to_string())
+        .bind(&provider.name)
+        .bind(&provider.protocol)
+        .bind(&provider.base_url)
+        .bind(&provider.vendor)
+        .bind(&provider.sealed_api_key)
+        .bind(i64::from(provider.enabled))
+        .bind(provider.created_at)
+        .bind(provider.updated_at)
+        .execute(&mut *transaction)
+        .await?;
+        for model in models {
+            let thinking_json = model
+                .thinking
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()
+                .map_err(|e| HostError::Invalid(e.to_string()))?;
+            let pricing_json = model
+                .pricing
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()
+                .map_err(|e| HostError::Invalid(e.to_string()))?;
+            pg_query(
+                "INSERT INTO host_models \
+                 (id, provider_id, name, display_name, context_limit, max_output, \
+                  reads_images, tools, thinking_json, pricing_json, published, \
+                  created_at, updated_at) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+            )
+            .bind(model.id.to_string())
+            .bind(model.provider_id.to_string())
+            .bind(&model.name)
+            .bind(&model.display_name)
+            .bind(i64::from(model.context_limit))
+            .bind(i64::from(model.max_output))
+            .bind(i64::from(model.reads_images))
+            .bind(i64::from(model.tools))
+            .bind(thinking_json)
+            .bind(pricing_json)
+            .bind(i64::from(model.published))
+            .bind(model.created_at)
+            .bind(model.updated_at)
+            .execute(&mut *transaction)
+            .await?;
+        }
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    pub async fn delete_host_provider(&self, id: Id) -> Result<bool, HostError> {
+        let mut transaction = self.pool.begin().await?;
+        let provider_str = id.to_string();
+        pg_query(
+            "UPDATE host_deployment_config SET default_model_id = NULL \
+             WHERE config_key = 'default' AND default_model_id IN \
+               (SELECT id FROM host_models WHERE provider_id = $1)",
+        )
+        .bind(&provider_str)
+        .execute(&mut *transaction)
+        .await?;
+        pg_query("DELETE FROM host_models WHERE provider_id = $1")
+            .bind(&provider_str)
+            .execute(&mut *transaction)
+            .await?;
+        let deleted = pg_query("DELETE FROM host_providers WHERE id = $1")
+            .bind(&provider_str)
+            .execute(&mut *transaction)
+            .await?;
+        transaction.commit().await?;
+        Ok(deleted.rows_affected() > 0)
+    }
+
+    pub async fn list_host_models(
+        &self,
+        provider_id: Option<Id>,
+    ) -> Result<Vec<HostModelRecord>, HostError> {
+        let rows = if let Some(provider_id) = provider_id {
+            pg_query(
+                "SELECT id, provider_id, name, display_name, context_limit, max_output, \
+                        reads_images, tools, thinking_json, pricing_json, published, \
+                        created_at, updated_at \
+                 FROM host_models WHERE provider_id = $1 ORDER BY name ASC, id ASC",
+            )
+            .bind(provider_id.to_string())
+            .fetch_all(&self.pool)
+            .await?
+        } else {
+            pg_query(
+                "SELECT id, provider_id, name, display_name, context_limit, max_output, \
+                        reads_images, tools, thinking_json, pricing_json, published, \
+                        created_at, updated_at \
+                 FROM host_models ORDER BY provider_id ASC, name ASC, id ASC",
+            )
+            .fetch_all(&self.pool)
+            .await?
+        };
+        rows.iter()
+            .map(model_from_row)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    pub async fn host_model(&self, id: Id) -> Result<Option<HostModelRecord>, HostError> {
+        let row = pg_query(
+            "SELECT id, provider_id, name, display_name, context_limit, max_output, \
+                    reads_images, tools, thinking_json, pricing_json, published, \
+                    created_at, updated_at \
+             FROM host_models WHERE id = $1",
+        )
+        .bind(id.to_string())
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref()
+            .map(model_from_row)
+            .transpose()
+            .map_err(Into::into)
+    }
+
+    pub async fn update_host_model(&self, model: &HostModelRecord) -> Result<bool, HostError> {
+        let thinking_json = model
+            .thinking
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|e| HostError::Invalid(e.to_string()))?;
+        let pricing_json = model
+            .pricing
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|e| HostError::Invalid(e.to_string()))?;
+        let updated = pg_query(
+            "UPDATE host_models SET \
+                display_name = $1, context_limit = $2, max_output = $3, \
+                reads_images = $4, tools = $5, thinking_json = $6, pricing_json = $7, \
+                published = $8, updated_at = $9 \
+             WHERE id = $10",
+        )
+        .bind(&model.display_name)
+        .bind(i64::from(model.context_limit))
+        .bind(i64::from(model.max_output))
+        .bind(i64::from(model.reads_images))
+        .bind(i64::from(model.tools))
+        .bind(thinking_json)
+        .bind(pricing_json)
+        .bind(i64::from(model.published))
+        .bind(model.updated_at)
+        .bind(model.id.to_string())
+        .execute(&self.pool)
+        .await?;
+        Ok(updated.rows_affected() > 0)
+    }
+
+    pub async fn space_credit(
+        &self,
+        space_id: Id,
+    ) -> Result<Option<HostSpaceCreditRecord>, HostError> {
+        let row = pg_query(
+            "SELECT space_id, granted_micro_usd, spent_micro_usd, suspended, updated_at \
+             FROM host_space_credits WHERE space_id = $1",
+        )
+        .bind(space_id.to_string())
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref()
+            .map(credit_from_row)
+            .transpose()
+            .map_err(Into::into)
+    }
+
+    pub async fn list_space_credits(&self) -> Result<Vec<HostSpaceCreditRecord>, HostError> {
+        let rows = pg_query(
+            "SELECT space_id, granted_micro_usd, spent_micro_usd, suspended, updated_at \
+             FROM host_space_credits ORDER BY updated_at DESC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(credit_from_row)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    pub async fn list_space_credit_grants(
+        &self,
+        space_id: Id,
+    ) -> Result<Vec<HostSpaceCreditGrant>, HostError> {
+        let rows = pg_query(
+            "SELECT id, space_id, kind, amount_micro_usd, note, created_by, created_at \
+             FROM host_space_credit_grants WHERE space_id = $1 \
+             ORDER BY created_at DESC, id DESC",
+        )
+        .bind(space_id.to_string())
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(grant_from_row)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    pub async fn grant_space_credit(
+        &self,
+        space_id: Id,
+        amount_micro_usd: u64,
+        note: Option<&str>,
+        created_by: Id,
+    ) -> Result<HostSpaceCreditRecord, HostError> {
+        if amount_micro_usd == 0 {
+            return Err(HostError::Invalid(
+                "grant amount must be positive".to_owned(),
+            ));
+        }
+        let now = Timestamp::now().as_microseconds();
+        let amount_i64 = i64::try_from(amount_micro_usd)
+            .map_err(|_| HostError::Invalid("grant amount is out of range".to_owned()))?;
+        let mut transaction = self.pool.begin().await?;
+        let space_str = space_id.to_string();
+        let current_granted: Option<i64> = pg_query_scalar(
+            "SELECT granted_micro_usd FROM host_space_credits WHERE space_id = $1 FOR UPDATE",
+        )
+        .bind(&space_str)
+        .fetch_optional(&mut *transaction)
+        .await?;
+        if let Some(existing) = current_granted
+            && existing.checked_add(amount_i64).is_none()
+        {
+            return Err(HostError::Invalid(
+                "grant amount exceeds maximum credit balance".to_owned(),
+            ));
+        }
+        pg_query(
+            "INSERT INTO host_space_credits \
+             (space_id, granted_micro_usd, spent_micro_usd, suspended, updated_at) \
+             VALUES ($1, $2, 0, 0, $3) \
+             ON CONFLICT(space_id) DO UPDATE SET \
+                granted_micro_usd = host_space_credits.granted_micro_usd + EXCLUDED.granted_micro_usd, \
+                updated_at = EXCLUDED.updated_at",
+        )
+        .bind(&space_str)
+        .bind(amount_i64)
+        .bind(now)
+        .execute(&mut *transaction)
+        .await?;
+        pg_query(
+            "INSERT INTO host_space_credit_grants \
+             (id, space_id, kind, amount_micro_usd, note, created_by, created_at) \
+             VALUES ($1, $2, 'grant', $3, $4, $5, $6)",
+        )
+        .bind(Id::new().to_string())
+        .bind(&space_str)
+        .bind(amount_i64)
+        .bind(note)
+        .bind(created_by.to_string())
+        .bind(now)
+        .execute(&mut *transaction)
+        .await?;
+        let row = pg_query(
+            "SELECT space_id, granted_micro_usd, spent_micro_usd, suspended, updated_at \
+             FROM host_space_credits WHERE space_id = $1",
+        )
+        .bind(&space_str)
+        .fetch_one(&mut *transaction)
+        .await?;
+        let record = credit_from_row(&row)?;
+        transaction.commit().await?;
+        Ok(record)
+    }
+
+    pub async fn revoke_space_credit(
+        &self,
+        space_id: Id,
+        amount_micro_usd: u64,
+        note: Option<&str>,
+        created_by: Id,
+    ) -> Result<HostSpaceCreditRecord, HostError> {
+        if amount_micro_usd == 0 {
+            return Err(HostError::Invalid(
+                "revoke amount must be positive".to_owned(),
+            ));
+        }
+        let now = Timestamp::now().as_microseconds();
+        let amount_i64 = i64::try_from(amount_micro_usd)
+            .map_err(|_| HostError::Invalid("revoke amount is out of range".to_owned()))?;
+        let mut transaction = self.pool.begin().await?;
+        let space_str = space_id.to_string();
+        let current = pg_query(
+            "SELECT space_id, granted_micro_usd, spent_micro_usd, suspended, updated_at \
+             FROM host_space_credits WHERE space_id = $1 FOR UPDATE",
+        )
+        .bind(&space_str)
+        .fetch_optional(&mut *transaction)
+        .await?;
+        let Some(current) = current else {
+            return Err(HostError::InsufficientCredit);
+        };
+        let current = credit_from_row(&current)?;
+        let remaining = current
+            .granted_micro_usd
+            .saturating_sub(current.spent_micro_usd);
+        if amount_micro_usd > remaining {
+            return Err(HostError::InsufficientCredit);
+        }
+        let new_granted = current.granted_micro_usd - amount_micro_usd;
+        pg_query(
+            "UPDATE host_space_credits SET granted_micro_usd = $1, updated_at = $2 WHERE space_id = $3",
+        )
+        .bind(i64::try_from(new_granted).unwrap_or(i64::MAX))
+        .bind(now)
+        .bind(&space_str)
+        .execute(&mut *transaction)
+        .await?;
+        pg_query(
+            "INSERT INTO host_space_credit_grants \
+             (id, space_id, kind, amount_micro_usd, note, created_by, created_at) \
+             VALUES ($1, $2, 'revoke', $3, $4, $5, $6)",
+        )
+        .bind(Id::new().to_string())
+        .bind(&space_str)
+        .bind(-amount_i64)
+        .bind(note)
+        .bind(created_by.to_string())
+        .bind(now)
+        .execute(&mut *transaction)
+        .await?;
+        let record = HostSpaceCreditRecord {
+            space_id,
+            granted_micro_usd: new_granted,
+            spent_micro_usd: current.spent_micro_usd,
+            suspended: current.suspended,
+            updated_at: now,
+        };
+        transaction.commit().await?;
+        Ok(record)
+    }
+
+    pub async fn set_space_credit_suspended(
+        &self,
+        space_id: Id,
+        suspended: bool,
+    ) -> Result<HostSpaceCreditRecord, HostError> {
+        let now = Timestamp::now().as_microseconds();
+        let space_str = space_id.to_string();
+        let mut transaction = self.pool.begin().await?;
+        pg_query(
+            "INSERT INTO host_space_credits \
+             (space_id, granted_micro_usd, spent_micro_usd, suspended, updated_at) \
+             VALUES ($1, 0, 0, $2, $3) \
+             ON CONFLICT(space_id) DO UPDATE SET \
+                suspended = EXCLUDED.suspended, \
+                updated_at = EXCLUDED.updated_at",
+        )
+        .bind(&space_str)
+        .bind(i64::from(suspended))
+        .bind(now)
+        .execute(&mut *transaction)
+        .await?;
+        let row = pg_query(
+            "SELECT space_id, granted_micro_usd, spent_micro_usd, suspended, updated_at \
+             FROM host_space_credits WHERE space_id = $1",
+        )
+        .bind(&space_str)
+        .fetch_one(&mut *transaction)
+        .await?;
+        let record = credit_from_row(&row)?;
+        transaction.commit().await?;
+        Ok(record)
+    }
+
+    pub async fn grant_initial_credit_once(
+        &self,
+        account_id: Id,
+        space_id: Id,
+    ) -> Result<bool, HostError> {
+        let now = Timestamp::now().as_microseconds();
+        let mut transaction = self.pool.begin().await?;
+        let amount_opt: Option<i64> = pg_query_scalar(
+            "SELECT default_initial_credit_micro_usd \
+             FROM host_deployment_config WHERE config_key = 'default'",
+        )
+        .fetch_optional(&mut *transaction)
+        .await?;
+        let amount = amount_opt.unwrap_or(0);
+        if amount <= 0 {
+            transaction.commit().await?;
+            return Ok(false);
+        }
+        let account_str = account_id.to_string();
+        let space_str = space_id.to_string();
+        let claimed = pg_query(
+            "INSERT INTO host_account_initial_credits \
+             (account_id, first_space_id, granted_micro_usd, granted_at) \
+             VALUES ($1, $2, $3, $4) ON CONFLICT(account_id) DO NOTHING",
+        )
+        .bind(&account_str)
+        .bind(&space_str)
+        .bind(amount)
+        .bind(now)
+        .execute(&mut *transaction)
+        .await?;
+        if claimed.rows_affected() == 0 {
+            transaction.commit().await?;
+            return Ok(false);
+        }
+        pg_query(
+            "INSERT INTO host_space_credits \
+             (space_id, granted_micro_usd, spent_micro_usd, suspended, updated_at) \
+             VALUES ($1, $2, 0, 0, $3) \
+             ON CONFLICT(space_id) DO UPDATE SET \
+                granted_micro_usd = host_space_credits.granted_micro_usd + EXCLUDED.granted_micro_usd, \
+                updated_at = EXCLUDED.updated_at",
+        )
+        .bind(&space_str)
+        .bind(amount)
+        .bind(now)
+        .execute(&mut *transaction)
+        .await?;
+        pg_query(
+            "INSERT INTO host_space_credit_grants \
+             (id, space_id, kind, amount_micro_usd, note, created_by, created_at) \
+             VALUES ($1, $2, 'initial', $3, 'Initial welcome credit', NULL, $4)",
+        )
+        .bind(Id::new().to_string())
+        .bind(&space_str)
+        .bind(amount)
+        .bind(now)
+        .execute(&mut *transaction)
+        .await?;
+        transaction.commit().await?;
+        Ok(true)
+    }
+
+    pub async fn record_deployment_usage(
+        &self,
+        debit: &DeploymentUsageDebit,
+    ) -> Result<bool, HostError> {
+        let mut transaction = self.pool.begin().await?;
+        let inserted = pg_query(
+            "INSERT INTO host_deployment_usage \
+             (id, idempotency_key, space_id, provider_id, model_id, model_name, \
+              uncached_input, cache_read, cache_write, output, reasoning, \
+              cost_micro_usd, cache_savings_micro_usd, created_at, month_key, day_key) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) \
+             ON CONFLICT(idempotency_key) DO NOTHING",
+        )
+        .bind(Id::new().to_string())
+        .bind(&debit.idempotency_key)
+        .bind(debit.space_id.to_string())
+        .bind(debit.provider_id.to_string())
+        .bind(debit.model_id.map(|id| id.to_string()))
+        .bind(&debit.model_name)
+        .bind(i64::try_from(debit.usage.uncached_input).unwrap_or(i64::MAX))
+        .bind(i64::try_from(debit.usage.cache_read).unwrap_or(i64::MAX))
+        .bind(i64::try_from(debit.usage.cache_write).unwrap_or(i64::MAX))
+        .bind(i64::try_from(debit.usage.output).unwrap_or(i64::MAX))
+        .bind(i64::try_from(debit.usage.reasoning).unwrap_or(i64::MAX))
+        .bind(i64::try_from(debit.cost_micro_usd).unwrap_or(i64::MAX))
+        .bind(i64::try_from(debit.cache_savings_micro_usd).unwrap_or(i64::MAX))
+        .bind(debit.created_at)
+        .bind(&debit.month_key)
+        .bind(&debit.day_key)
+        .execute(&mut *transaction)
+        .await?;
+        if inserted.rows_affected() == 0 {
+            transaction.commit().await?;
+            return Ok(false);
+        }
+        let cost = i64::try_from(debit.cost_micro_usd).unwrap_or(i64::MAX);
+        pg_query(
+            "INSERT INTO host_space_credits \
+             (space_id, granted_micro_usd, spent_micro_usd, suspended, updated_at) \
+             VALUES ($1, 0, $2, 0, $3) \
+             ON CONFLICT(space_id) DO UPDATE SET \
+                spent_micro_usd = host_space_credits.spent_micro_usd + EXCLUDED.spent_micro_usd, \
+                updated_at = EXCLUDED.updated_at",
+        )
+        .bind(debit.space_id.to_string())
+        .bind(cost)
+        .bind(debit.created_at)
+        .execute(&mut *transaction)
+        .await?;
+        transaction.commit().await?;
+        Ok(true)
+    }
+
+    pub async fn list_deployment_usage(
+        &self,
+        since_micros: Option<i64>,
+        space_id: Option<Id>,
+    ) -> Result<Vec<HostDeploymentUsageRow>, HostError> {
+        let mut sql = String::from(
+            "SELECT id, idempotency_key, space_id, provider_id, model_id, model_name, \
+                    uncached_input, cache_read, cache_write, output, reasoning, \
+                    cost_micro_usd, cache_savings_micro_usd, created_at, month_key, day_key \
+             FROM host_deployment_usage WHERE 1=1",
+        );
+        let mut idx = 1usize;
+        if since_micros.is_some() {
+            sql.push_str(&format!(" AND created_at >= ${idx}"));
+            idx += 1;
+        }
+        if space_id.is_some() {
+            sql.push_str(&format!(" AND space_id = ${idx}"));
+        }
+        sql.push_str(" ORDER BY created_at DESC, id DESC");
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).persistent(false);
+        if let Some(since) = since_micros {
+            query = query.bind(since);
+        }
+        if let Some(space_id) = space_id {
+            query = query.bind(space_id.to_string());
+        }
+        let rows = query.fetch_all(&self.pool).await?;
+        rows.iter()
+            .map(usage_from_row)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+}

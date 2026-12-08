@@ -22,6 +22,7 @@ use super::{
     normalize_username, space_invitation_token,
 };
 
+mod billing;
 mod security;
 
 /// The PostgreSQL Hosting backend.
@@ -4591,6 +4592,116 @@ impl HostBackend for PostgresHostStore {
     }
     fn sealed_address<'a>(&'a self, address: &'a str) -> BoxFuture<'a, Result<bool, HostError>> {
         Box::pin(self.sealed_address(address))
+    }
+    fn deployment_config(&self) -> BoxFuture<'_, Result<super::HostDeploymentConfig, HostError>> {
+        Box::pin(self.deployment_config())
+    }
+    fn set_deployment_config<'a>(
+        &'a self,
+        config: &'a super::HostDeploymentConfig,
+    ) -> BoxFuture<'a, Result<(), HostError>> {
+        Box::pin(self.set_deployment_config(config))
+    }
+    fn list_host_providers(
+        &self,
+    ) -> BoxFuture<'_, Result<Vec<super::HostProviderRecord>, HostError>> {
+        Box::pin(self.list_host_providers())
+    }
+    fn host_provider(
+        &self,
+        id: Id,
+    ) -> BoxFuture<'_, Result<Option<super::HostProviderRecord>, HostError>> {
+        Box::pin(self.host_provider(id))
+    }
+    fn insert_host_provider_with_models<'a>(
+        &'a self,
+        provider: &'a super::HostProviderRecord,
+        models: &'a [super::HostModelRecord],
+    ) -> BoxFuture<'a, Result<(), HostError>> {
+        Box::pin(self.insert_host_provider_with_models(provider, models))
+    }
+    fn delete_host_provider(&self, id: Id) -> BoxFuture<'_, Result<bool, HostError>> {
+        Box::pin(self.delete_host_provider(id))
+    }
+    fn list_host_models(
+        &self,
+        provider_id: Option<Id>,
+    ) -> BoxFuture<'_, Result<Vec<super::HostModelRecord>, HostError>> {
+        Box::pin(self.list_host_models(provider_id))
+    }
+    fn host_model(
+        &self,
+        id: Id,
+    ) -> BoxFuture<'_, Result<Option<super::HostModelRecord>, HostError>> {
+        Box::pin(self.host_model(id))
+    }
+    fn update_host_model<'a>(
+        &'a self,
+        model: &'a super::HostModelRecord,
+    ) -> BoxFuture<'a, Result<bool, HostError>> {
+        Box::pin(self.update_host_model(model))
+    }
+    fn space_credit(
+        &self,
+        space_id: Id,
+    ) -> BoxFuture<'_, Result<Option<super::HostSpaceCreditRecord>, HostError>> {
+        Box::pin(self.space_credit(space_id))
+    }
+    fn list_space_credits(
+        &self,
+    ) -> BoxFuture<'_, Result<Vec<super::HostSpaceCreditRecord>, HostError>> {
+        Box::pin(self.list_space_credits())
+    }
+    fn list_space_credit_grants(
+        &self,
+        space_id: Id,
+    ) -> BoxFuture<'_, Result<Vec<super::HostSpaceCreditGrant>, HostError>> {
+        Box::pin(self.list_space_credit_grants(space_id))
+    }
+    fn grant_space_credit<'a>(
+        &'a self,
+        space_id: Id,
+        amount_micro_usd: u64,
+        note: Option<&'a str>,
+        created_by: Id,
+    ) -> BoxFuture<'a, Result<super::HostSpaceCreditRecord, HostError>> {
+        Box::pin(self.grant_space_credit(space_id, amount_micro_usd, note, created_by))
+    }
+    fn revoke_space_credit<'a>(
+        &'a self,
+        space_id: Id,
+        amount_micro_usd: u64,
+        note: Option<&'a str>,
+        created_by: Id,
+    ) -> BoxFuture<'a, Result<super::HostSpaceCreditRecord, HostError>> {
+        Box::pin(self.revoke_space_credit(space_id, amount_micro_usd, note, created_by))
+    }
+    fn set_space_credit_suspended(
+        &self,
+        space_id: Id,
+        suspended: bool,
+    ) -> BoxFuture<'_, Result<super::HostSpaceCreditRecord, HostError>> {
+        Box::pin(self.set_space_credit_suspended(space_id, suspended))
+    }
+    fn grant_initial_credit_once(
+        &self,
+        account_id: Id,
+        space_id: Id,
+    ) -> BoxFuture<'_, Result<bool, HostError>> {
+        Box::pin(self.grant_initial_credit_once(account_id, space_id))
+    }
+    fn record_deployment_usage<'a>(
+        &'a self,
+        debit: &'a crate::server::DeploymentUsageDebit,
+    ) -> BoxFuture<'a, Result<bool, HostError>> {
+        Box::pin(self.record_deployment_usage(debit))
+    }
+    fn list_deployment_usage(
+        &self,
+        since_micros: Option<i64>,
+        space_id: Option<Id>,
+    ) -> BoxFuture<'_, Result<Vec<super::HostDeploymentUsageRow>, HostError>> {
+        Box::pin(self.list_deployment_usage(since_micros, space_id))
     }
 }
 

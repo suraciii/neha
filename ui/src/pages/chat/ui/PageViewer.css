@@ -462,27 +462,15 @@
     font-size: var(--text-base);
   }
 
-  /* A share or delete panel over the Page: the Page stays mounted underneath,
-   so a cancel returns to the same document. */
-
-  .page-viewer__sheet {
-    position: absolute;
-    inset: 0;
-    z-index: 2;
-    display: grid;
-    place-items: center;
-    padding: var(--sp-5);
-    background: var(--scrim);
-  }
+  /* A share or delete panel over the Page is the standard DialogShell: the
+   Page stays mounted underneath, so a cancel returns to the same document.
+   Its body holds the choices and the write's error; the shell owns the
+   padding, the head, and the foot. */
 
   .page-share__body {
     display: flex;
-    flex: 1;
     flex-direction: column;
     gap: var(--sp-4);
-    min-height: 0;
-    padding: var(--sp-4) var(--sp-5);
-    overflow-y: auto;
   }
 
   .page-share__choices {
@@ -524,20 +512,9 @@
     gap: var(--sp-2);
   }
 
-  .page-share__foot,
-  .page-viewer__confirm-actions {
-    display: flex;
-    flex: none;
-    justify-content: flex-end;
-    gap: var(--sp-2);
-    padding: var(--sp-3) var(--sp-5);
-    border-top: 1px solid var(--line);
-  }
-
   .page-delete__body {
     display: grid;
     gap: var(--sp-3);
-    padding: var(--sp-4) var(--sp-5);
   }
 
   .page-viewer__confirm-text {
@@ -553,8 +530,11 @@
     }
 
     .page-viewer__head {
-      padding-right: calc(12px + var(--safe-right));
-      padding-left: calc(12px + var(--safe-left));
+      /* The floating 44px Back circle draws its ring outside itself: the phone
+       head leaves the ring its room above the viewport's top edge, and keeps
+       the notch and the side insets clear. */
+      padding: calc(12px + var(--safe-top)) calc(12px + var(--safe-right)) 8px
+        calc(12px + var(--safe-left));
     }
 
     .page-viewer__action {
@@ -575,10 +555,6 @@
 
     .page-viewer__title-input {
       flex-basis: 100%;
-    }
-
-    .page-viewer__sheet {
-      padding: var(--sp-3);
     }
   }
 

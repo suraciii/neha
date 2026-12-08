@@ -160,6 +160,9 @@ fn command_is_read_only(command: &CommandCall) -> bool {
             | CommandCall::UserList
             | CommandCall::InvitationList
             | CommandCall::SessionList
+            | CommandCall::UsageSummary(_)
+            | CommandCall::QuotaStatus
+            | CommandCall::SpaceQuotaGet
     )
 }
 

@@ -523,6 +523,7 @@ fn group_provider_add(base_url: String) -> CommandCall {
         thinking: None,
         vendor: None,
         discover: false,
+        personal: false,
     })
 }
 

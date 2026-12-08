@@ -3,7 +3,7 @@ import type { PathStyle } from "./folder";
 import type { Role } from "./identity";
 import type { ActionStatus, ApprovalReason, ApprovalScope, Author, BotAccess, CardData, Caution, ComputerSharing, GroupBotSubscription, GroupMemberRef, GroupRole, Handoff, MemoryKind, MemoryScope, MemorySourceKind, PlanEntry, QuestionDecision, QuestionInput, RuleEffect, RunOrigin, RunStatus, RunWaitReason, StandingOutcome, StandingTrigger, TakeoverAnswer, TaskState } from "./record";
 import type { BotPicture, BotResponseMode, ModelFieldSources, ModelOverrides, ModelSource, ProviderDiscoveryMode, RunSummary, Thinking, ThinkingLevel } from "./surface";
-import type { Usage } from "./usage";
+import type { ModelPricing, ProviderScope, Usage } from "./usage";
 
 /**
  * One action of a run.
@@ -342,7 +342,23 @@ last_30_days: Usage,
 /**
  * The earliest retained Run start for this Bot, when it has one.
  */
-since: string | null, };
+since: string | null, 
+/**
+ * Total recorded cost in micro-USD for this Bot.
+ */
+total_cost_micro_usd: number, 
+/**
+ * Last-7-days recorded cost in micro-USD.
+ */
+last_7_days_cost_micro_usd: number, 
+/**
+ * Last-30-days recorded cost in micro-USD.
+ */
+last_30_days_cost_micro_usd: number, 
+/**
+ * Total recorded cache savings in micro-USD.
+ */
+cache_savings_micro_usd: number, };
 
 /**
  * A Bot.
@@ -1001,6 +1017,14 @@ metadata_unavailable?: boolean | null,
  */
 field_sources?: ModelFieldSources | null, 
 /**
+ * Resolved per-million-token pricing in micro-USD, when known.
+ */
+pricing?: ModelPricing | null, 
+/**
+ * Who owns and pays for the Provider supplying this Model.
+ */
+scope: ProviderScope, 
+/**
  * Whether it is the Space's default.
  */
 is_default: boolean, };
@@ -1062,7 +1086,15 @@ metadata_vendor?: string | null,
 /**
  * How it learned its Models.
  */
-discovery_mode?: ProviderDiscoveryMode | null, };
+discovery_mode?: ProviderDiscoveryMode | null, 
+/**
+ * The User who owns this Provider when it is a Personal Provider.
+ */
+owner?: string | null, 
+/**
+ * Who owns and pays for this Provider (`personal`, `space`, or `deployment`).
+ */
+scope: ProviderScope, };
 
 /**
  * One Question a Bot asked the acting User.

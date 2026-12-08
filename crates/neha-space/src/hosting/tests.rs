@@ -24,6 +24,7 @@ use super::{
 };
 
 mod admin;
+mod billing;
 mod identity;
 mod invitations;
 mod membership;

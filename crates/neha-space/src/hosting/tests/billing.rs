@@ -1,0 +1,488 @@
+//! Control Plane Deployment hosted Providers, published Models, Space credit
+//! balances, anti-abuse one-time Account initial credit, and delegated metering.
+
+use neha::usage::{ModelPricing, ProviderScope, Usage};
+
+use crate::server::{DelegatedModels, DeploymentUsageDebit};
+
+use super::*;
+
+#[tokio::test]
+async fn deployment_providers_space_credits_metering_and_initial_credit_anti_abuse() {
+    let fixture = Fixture::start_multi().await;
+    let root_cookie = fixture.set_up().await;
+    let (_member, member_cookie) = fixture.account_cookie("builder@example.com", 4).await;
+
+    // 1. Non-Operator cannot access Operator billing endpoints.
+    for path in [
+        "/api/host/admin/providers",
+        "/api/host/admin/models",
+        "/api/host/admin/credits",
+        "/api/host/admin/usage",
+    ] {
+        let resp = fixture.get(path, DOMAIN, Some(&member_cookie)).await;
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{path}");
+    }
+
+    // 2. Operator cannot publish an unpriced Deployment Model.
+    let unpriced = fixture
+        .post(
+            "/api/host/admin/providers",
+            DOMAIN,
+            Some(&root_cookie),
+            json!({
+                "name": "Bad Hosted",
+                "protocol": "chat_completions",
+                "base_url": "https://api.example.com/v1",
+                "api_key": "sk-operator-secret",
+                "models": [
+                    { "name": "no-price-model", "published": true }
+                ]
+            }),
+        )
+        .await;
+    assert_eq!(unpriced.status(), StatusCode::BAD_REQUEST);
+
+    // 3. Operator adds a Deployment Provider with one priced published Model and one $0 free Model.
+    let added = fixture
+        .post(
+            "/api/host/admin/providers",
+            DOMAIN,
+            Some(&root_cookie),
+            json!({
+                "name": "Hosted OpenAI",
+                "protocol": "chat_completions",
+                "base_url": "https://api.openai.com/v1",
+                "api_key": "sk-operator-secret-key",
+                "models": [
+                    {
+                        "name": "hosted-pro",
+                        "display_name": "Hosted Pro",
+                        "context_limit": 128000,
+                        "max_output": 8192,
+                        "tools": true,
+                        "pricing": {
+                            "input": 2000000,
+                            "output": 8000000
+                        },
+                        "published": true
+                    },
+                    {
+                        "name": "hosted-free",
+                        "tools": true,
+                        "pricing": {
+                            "input": 0,
+                            "output": 0
+                        },
+                        "published": true
+                    }
+                ]
+            }),
+        )
+        .await;
+    assert_eq!(added.status(), StatusCode::OK);
+    let added_json: Value = added.json().await.expect("provider response");
+    let provider_id: Id = added_json["provider"]["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let models = added_json["models"].as_array().unwrap();
+    assert_eq!(models.len(), 2);
+    let pro_model_id: Id = models.iter().find(|m| m["name"] == "hosted-pro").unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    // First published tool-capable Model became the Deployment recommended default.
+    assert_eq!(
+        models.iter().find(|m| m["name"] == "hosted-pro").unwrap()["is_default"],
+        json!(true)
+    );
+    // API key is never returned in admin list responses.
+    let listed_providers = fixture
+        .get("/api/host/admin/providers", DOMAIN, Some(&root_cookie))
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert!(
+        !listed_providers
+            .to_string()
+            .contains("sk-operator-secret-key")
+    );
+
+    // 4. Operator sets one-time Account initial credit to $5.00 (5_000_000 micro-USD).
+    let cfg = fixture
+        .patch(
+            "/api/host/admin/billing/config",
+            DOMAIN,
+            Some(&root_cookie),
+            json!({ "default_initial_credit_micro_usd": 5_000_000 }),
+        )
+        .await;
+    assert_eq!(cfg.status(), StatusCode::OK);
+
+    // 5. Member creates Space A -> receives $5.00 initial credit automatically.
+    let space_a = fixture
+        .post(
+            "/api/host/spaces",
+            DOMAIN,
+            Some(&member_cookie),
+            json!({ "name": "Alpha" }),
+        )
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    let space_a_id: Id = space_a["space"]["id"].as_str().unwrap().parse().unwrap();
+    let detail_a = fixture
+        .get(
+            &format!("/api/host/admin/credits/{space_a_id}"),
+            DOMAIN,
+            Some(&root_cookie),
+        )
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(detail_a["space"]["granted_micro_usd"], json!(5_000_000));
+    assert_eq!(detail_a["space"]["remaining_micro_usd"], json!(5_000_000));
+    assert_eq!(detail_a["grants"].as_array().unwrap().len(), 1);
+
+    // 6. Anti-abuse: Member deletes Space A and creates Space B -> Space B gets $0!
+    let deleted = fixture
+        .post(
+            &format!("/api/host/spaces/{space_a_id}/delete"),
+            DOMAIN,
+            Some(&member_cookie),
+            json!({ "name": "Alpha" }),
+        )
+        .await;
+    assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+
+    let space_b = fixture
+        .post(
+            "/api/host/spaces",
+            DOMAIN,
+            Some(&member_cookie),
+            json!({ "name": "Beta" }),
+        )
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    let space_b_id: Id = space_b["space"]["id"].as_str().unwrap().parse().unwrap();
+    let detail_b = fixture
+        .get(
+            &format!("/api/host/admin/credits/{space_b_id}"),
+            DOMAIN,
+            Some(&root_cookie),
+        )
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(detail_b["space"]["granted_micro_usd"], json!(0));
+    assert_eq!(detail_b["space"]["remaining_micro_usd"], json!(0));
+
+    // Credits overview separates deleted Space A's frozen balance from active exposure.
+    let overview = fixture
+        .get("/api/host/admin/credits", DOMAIN, Some(&root_cookie))
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(overview["active_remaining_exposure_micro_usd"], json!(0));
+    assert_eq!(
+        overview["deleted_frozen_remaining_micro_usd"],
+        json!(5_000_000)
+    );
+
+    // 7. Operator grants $100.00 to Space B with an audit note and verifies revoke guard.
+    let grant = fixture
+        .post(
+            &format!("/api/host/admin/credits/{space_b_id}/grant"),
+            DOMAIN,
+            Some(&root_cookie),
+            json!({ "amount_usd": "100", "note": "Team Q1 allowance" }),
+        )
+        .await;
+    assert_eq!(grant.status(), StatusCode::OK);
+    let over_revoke = fixture
+        .post(
+            &format!("/api/host/admin/credits/{space_b_id}/revoke"),
+            DOMAIN,
+            Some(&root_cookie),
+            json!({ "amount_usd": "150", "note": "too much" }),
+        )
+        .await;
+    assert_eq!(over_revoke.status(), StatusCode::BAD_REQUEST);
+
+    // 8. Space B sees the Deployment hosted Model with scope=deployment,
+    //    and its sealed API key lives strictly in Control Plane (never Space secrets).
+    let server = fixture
+        ._running
+        .space_server_for_test(space_b_id)
+        .expect("Space B is open");
+    let owner_local = server
+        .identity
+        .owner_account()
+        .await
+        .unwrap()
+        .expect("local Owner");
+    let listed_models = execute_test_command(&server, &owner_local, CommandCall::ModelList)
+        .await
+        .expect("model_list");
+    let pro_entry = listed_models
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == json!(pro_model_id))
+        .expect("Deployment hosted model visible in Space");
+    assert_eq!(pro_entry["scope"], json!(ProviderScope::Deployment));
+    assert_eq!(pro_entry["is_default"], json!(true));
+    assert!(
+        server.secrets.provider_key(provider_id).await.is_err(),
+        "Deployment Provider key must NEVER be stored in Space secrets"
+    );
+
+    // Primary Bot auto-provisions out of the box when the Space is funded!
+    let primary = crate::commands::ensure_primary_bot(&server.command_context(), &owner_local)
+        .await
+        .expect("ensure_primary_bot");
+    assert!(
+        primary.is_some(),
+        "funded Space with Deployment default model should create Neha primary Bot"
+    );
+
+    // Delegated runtime resolves the sealed key transiently in memory.
+    let hosting = Arc::clone(&fixture._running.hosting);
+    let runtime = hosting
+        .resolve_runtime(space_b_id, pro_model_id)
+        .await
+        .expect("resolve_runtime")
+        .expect("published model resolves");
+    assert_eq!(runtime.api_key, "sk-operator-secret-key");
+    assert_eq!(
+        runtime.model.pricing,
+        Some(ModelPricing {
+            input: 2_000_000,
+            output: 8_000_000,
+            cache_read: None,
+            cache_write: None,
+            reasoning: None,
+            context_over_200k: None,
+        })
+    );
+
+    // 9. Idempotent debit metering: sending the same idempotency_key twice only debits once!
+    let now = neha::time::Timestamp::now();
+    let debit = DeploymentUsageDebit {
+        idempotency_key: format!("{space_b_id}:{}:chat:1", Id::new()),
+        space_id: space_b_id,
+        provider_id,
+        model_id: Some(pro_model_id),
+        model_name: "hosted-pro".to_owned(),
+        usage: Usage {
+            uncached_input: 500_000,
+            output: 250_000,
+            ..Usage::default()
+        },
+        cost_micro_usd: 3_000_000, // $3.00
+        cache_savings_micro_usd: 0,
+        created_at: now.as_microseconds(),
+        month_key: now.utc_month_key(),
+        day_key: now.date(),
+    };
+    hosting
+        .record_debit(debit.clone())
+        .await
+        .expect("first debit");
+    hosting
+        .record_debit(debit)
+        .await
+        .expect("idempotent duplicate debit");
+
+    let quota_status = execute_test_command(&server, &owner_local, CommandCall::QuotaStatus)
+        .await
+        .expect("quota_status");
+    assert_eq!(
+        quota_status["deployment_credit"]["granted_micro_usd"],
+        json!(100_000_000)
+    );
+    assert_eq!(
+        quota_status["deployment_credit"]["spent_micro_usd"],
+        json!(3_000_000)
+    );
+    assert_eq!(
+        quota_status["deployment_credit"]["remaining_micro_usd"],
+        json!(97_000_000)
+    );
+
+    // Admin usage analytics reports the $3.00 spend and $97.00 remaining exposure.
+    let admin_usage = fixture
+        .get(
+            "/api/host/admin/usage?period=month",
+            DOMAIN,
+            Some(&root_cookie),
+        )
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(admin_usage["total_cost_micro_usd"], json!(3_000_000));
+    assert_eq!(
+        admin_usage["active_remaining_exposure_micro_usd"],
+        json!(97_000_000)
+    );
+    assert_eq!(admin_usage["calls"], json!(1));
+
+    // 10. Global pause kill switch & Space suspend both refuse Deployment Model pre-flight checks.
+    let paused = fixture
+        .patch(
+            "/api/host/admin/billing/config",
+            DOMAIN,
+            Some(&root_cookie),
+            json!({ "managed_models_paused": true }),
+        )
+        .await;
+    assert_eq!(paused.status(), StatusCode::OK);
+    let record = server.store.record();
+    let delegated_ref: Arc<dyn DelegatedModels> = Arc::clone(&hosting) as Arc<dyn DelegatedModels>;
+    let check = crate::billing::check_quota_allowed(
+        record.as_ref(),
+        Some(&delegated_ref),
+        Some(space_b_id),
+        ProviderScope::Deployment,
+        owner_local.id,
+        neha::time::Timestamp::now(),
+    )
+    .await;
+    assert!(check.is_err(), "global pause must block Deployment calls");
+
+    // Unpause, then suspend Space B specifically -> still refused.
+    fixture
+        .patch(
+            "/api/host/admin/billing/config",
+            DOMAIN,
+            Some(&root_cookie),
+            json!({ "managed_models_paused": false }),
+        )
+        .await;
+    let suspended = fixture
+        .patch(
+            &format!("/api/host/admin/credits/{space_b_id}"),
+            DOMAIN,
+            Some(&root_cookie),
+            json!({ "suspended": true }),
+        )
+        .await;
+    assert_eq!(suspended.status(), StatusCode::OK);
+    let check = crate::billing::check_quota_allowed(
+        record.as_ref(),
+        Some(&delegated_ref),
+        Some(space_b_id),
+        ProviderScope::Deployment,
+        owner_local.id,
+        neha::time::Timestamp::now(),
+    )
+    .await;
+    assert!(check.is_err(), "Space suspend must block Deployment calls");
+
+    // Resume Space B -> allowed again!
+    fixture
+        .patch(
+            &format!("/api/host/admin/credits/{space_b_id}"),
+            DOMAIN,
+            Some(&root_cookie),
+            json!({ "suspended": false }),
+        )
+        .await;
+    let check = crate::billing::check_quota_allowed(
+        record.as_ref(),
+        Some(&delegated_ref),
+        Some(space_b_id),
+        ProviderScope::Deployment,
+        owner_local.id,
+        neha::time::Timestamp::now(),
+    )
+    .await;
+    assert!(check.is_ok(), "resumed funded Space must be allowed");
+
+    // 11. Unfunded Space (`$0` credit) catalog reports `funded = false, ever_funded = false`,
+    //     so it does NOT adopt the Deployment default Model automatically, whereas a funded
+    //     Space reports `funded = true, ever_funded = true`. A suspended or paused funded Space
+    //     reports `funded = false, ever_funded = true` so preflight still resolves Deployment
+    //     scope and returns the actionable quota refusal instead of "no default Model".
+    let funded_catalog = hosting.catalog(space_b_id).await.expect("funded catalog");
+    assert!(funded_catalog.funded);
+    assert!(funded_catalog.ever_funded);
+    assert!(funded_catalog.default_model_id.is_some());
+    let unfunded_space_id = Id::new();
+    let unfunded_catalog = hosting
+        .catalog(unfunded_space_id)
+        .await
+        .expect("unfunded catalog");
+    assert!(
+        !unfunded_catalog.funded && !unfunded_catalog.ever_funded,
+        "Space with $0 credit must be neither funded nor ever_funded"
+    );
+    fixture
+        .patch(
+            &format!("/api/host/admin/credits/{space_b_id}"),
+            DOMAIN,
+            Some(&root_cookie),
+            json!({ "suspended": true }),
+        )
+        .await;
+    let suspended_catalog = hosting
+        .catalog(space_b_id)
+        .await
+        .expect("suspended catalog");
+    assert!(
+        !suspended_catalog.funded && suspended_catalog.ever_funded,
+        "suspended hosted Space must keep ever_funded = true for Deployment quota preflight"
+    );
+    fixture
+        .patch(
+            &format!("/api/host/admin/credits/{space_b_id}"),
+            DOMAIN,
+            Some(&root_cookie),
+            json!({ "suspended": false }),
+        )
+        .await;
+
+    // 12. Setting `tools = false` on the active Deployment default Model is refused
+    //     BEFORE persisting any concurrent changes to the DB.
+    let bad_patch = fixture
+        .patch(
+            &format!("/api/host/admin/models/{pro_model_id}"),
+            DOMAIN,
+            Some(&root_cookie),
+            json!({
+                "tools": false,
+                "pricing": { "input": 99_000_000, "output": 99_000_000 }
+            }),
+        )
+        .await;
+    assert_eq!(bad_patch.status(), StatusCode::BAD_REQUEST);
+    let models_after_bad = fixture
+        .get("/api/host/admin/models", DOMAIN, Some(&root_cookie))
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    let unchanged = models_after_bad["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == json!(pro_model_id))
+        .unwrap();
+    assert_eq!(unchanged["tools"], json!(true));
+    assert_ne!(
+        unchanged["pricing"]["input"],
+        json!(99_000_000),
+        "rejected PATCH must not half-persist pricing changes"
+    );
+}

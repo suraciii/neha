@@ -142,6 +142,8 @@ pub enum AuthMode {
         auth: Arc<dyn DelegatedAuth>,
         /// The Space-scoped Settings directory.
         directory: Arc<dyn crate::server::SpaceDirectory>,
+        /// Deployment hosted Models and Space credit accounting seam.
+        models: Option<Arc<dyn crate::server::DelegatedModels>>,
     },
 }
 
@@ -161,7 +163,22 @@ impl AuthMode {
                 space_id,
                 auth,
                 directory: _,
+                models: _,
             } => Some((space_id, auth)),
+        }
+    }
+
+    /// Returns the parsed Space identifier and Deployment Models seam, when configured.
+    #[must_use]
+    pub fn delegated_models(&self) -> Option<(Id, &Arc<dyn crate::server::DelegatedModels>)> {
+        match self {
+            Self::Local => None,
+            Self::Delegated {
+                space_id, models, ..
+            } => {
+                let parsed = space_id.parse::<Id>().ok()?;
+                models.as_ref().map(|models| (parsed, models))
+            }
         }
     }
 

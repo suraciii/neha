@@ -30,6 +30,12 @@ export default function Popover(props: {
     const anchor = props.anchor;
     if (!element || !anchor) return;
     const box = anchor.getBoundingClientRect();
+    // Apply the viewport cap before measuring: a first-frame wider panel would
+    // otherwise flash at the wrong place and re-wrap one frame later.
+    element.style.maxWidth = `${Math.min(
+      props.maxWidth ?? Number.POSITIVE_INFINITY,
+      window.innerWidth - gutter * 2,
+    )}px`;
     const rect = element.getBoundingClientRect();
     const width = rect.width;
     const lift = props.align === "end" ? box.right - width : box.left;
@@ -58,10 +64,6 @@ export default function Popover(props: {
     const owner = props.anchor?.closest<HTMLElement>("[data-focus-owner]");
     if (owner?.dataset.focusOwner) element.dataset.focusOwner = owner.dataset.focusOwner;
     else delete element.dataset.focusOwner;
-    element.style.maxWidth = `${Math.min(
-      props.maxWidth ?? Number.POSITIVE_INFINITY,
-      window.innerWidth - gutter * 2,
-    )}px`;
     element.style.left = `${left}px`;
     element.style.top = `${Math.max(gutter, Math.min(top, window.innerHeight - rect.height - gutter))}px`;
   }
@@ -87,13 +89,13 @@ export default function Popover(props: {
       };
       document.addEventListener("pointerdown", dismiss);
       window.addEventListener("resize", place);
-      window.addEventListener("scroll", place, true);
+      window.addEventListener("scroll", place, { capture: true, passive: true });
       const release = openShortcutLayer({ id: "popover", close: props.onClose });
       return () => {
         observer?.disconnect();
         document.removeEventListener("pointerdown", dismiss);
         window.removeEventListener("resize", place);
-        window.removeEventListener("scroll", place, true);
+        window.removeEventListener("scroll", place, { capture: true });
         release();
       };
     },

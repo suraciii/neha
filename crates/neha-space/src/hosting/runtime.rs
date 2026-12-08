@@ -148,6 +148,20 @@ impl Hosting {
                     return Err(error.into());
                 }
                 spaces.insert(id, runtime);
+                drop(spaces);
+                if !single_default
+                    && self.config.multi_space
+                    && let Err(error) = self.store.grant_initial_credit_once(owner.id, id).await
+                {
+                    tracing::warn!(
+                        target: "neha::hosting",
+                        event = "hosting.billing.initial_credit_failed",
+                        space = %id,
+                        owner = %owner.id,
+                        error = %error,
+                        "could not grant one-time initial Deployment credit to the new Space"
+                    );
+                }
                 let mut space = space;
                 space.status = "active".to_owned();
                 Ok(space)
@@ -191,6 +205,21 @@ impl Hosting {
             ));
         }
         self.store.activate_space(space.id).await?;
+        if self.config.multi_space
+            && let Err(error) = self
+                .store
+                .grant_initial_credit_once(owner.id, space.id)
+                .await
+        {
+            tracing::warn!(
+                target: "neha::hosting",
+                event = "hosting.billing.initial_credit_failed",
+                space = %space.id,
+                owner = %owner.id,
+                error = %error,
+                "could not grant one-time initial Deployment credit to the cold Space"
+            );
+        }
         Ok(())
     }
 
@@ -865,6 +894,10 @@ impl Hosting {
         let cluster_node = self.cluster_node.clone();
         #[cfg(not(feature = "postgres"))]
         let cluster_node = None;
+        let delegated_models = self
+            .config
+            .multi_space
+            .then(|| Arc::clone(self) as Arc<dyn crate::server::DelegatedModels>);
         #[cfg(feature = "test-support")]
         let server = if let Some((pool, control)) = &self.cluster_test_pool {
             SpaceServer::open_delegated_with_cluster_for_test(
@@ -877,6 +910,7 @@ impl Hosting {
                 space.id.to_string(),
                 Arc::clone(self) as Arc<dyn DelegatedAuth>,
                 self.directory(),
+                delegated_models.clone(),
                 cluster_node,
                 self.policy.clone(),
                 pool.clone(),
@@ -896,6 +930,7 @@ impl Hosting {
                 space.id.to_string(),
                 Arc::clone(self) as Arc<dyn DelegatedAuth>,
                 self.directory(),
+                delegated_models.clone(),
                 cluster_node,
                 self.policy.clone(),
                 Arc::clone(&self.shared_transport),
@@ -914,6 +949,7 @@ impl Hosting {
             space.id.to_string(),
             Arc::clone(self) as Arc<dyn DelegatedAuth>,
             self.directory(),
+            delegated_models,
             cluster_node,
             self.policy.clone(),
             Arc::clone(&self.shared_transport),

@@ -79,9 +79,9 @@ export function DepartureImpactPreview(props: DepartureImpactPreviewProps) {
         </p>
       </Show>
       <Show when={!props.loading() && props.failed()}>
-        <div class="host__space-members__error">
+        <div class="banner banner--error">
           <p role="alert">{t("host.departure_impact.unavailable")}</p>
-          <button class="btn btn--quiet" type="button" onClick={props.onRetry}>
+          <button class="banner__retry" type="button" onClick={props.onRetry}>
             {t("common.retry")}
           </button>
         </div>

@@ -151,6 +151,7 @@ interface Overrides {
   error?: string | null;
   readFailed?: boolean;
   onRetryWorkspace?: () => void;
+  commands?: Commands;
 }
 
 type ChatViewProps = Parameters<typeof ChatView>[0];
@@ -167,7 +168,7 @@ function view(overrides: Overrides = {}) {
     account: overrides.account ?? account,
     group: overrides.group ?? null,
     users: [],
-    commands,
+    commands: overrides.commands ?? commands,
     pageEvents: 0,
     bot: overrides.bot ?? bot,
     chat: overrides.chat ?? null,
@@ -1358,5 +1359,36 @@ describe("ChatView", () => {
     } as Chat;
     const screen = view({ chat });
     expect(screen.getByText("Research · Working")).toBeTruthy();
+  });
+
+  it("shows a dismissible low-quota banner in Chat when monthly quota is below 20%", async () => {
+    const commands = {
+      command: vi.fn(async (name: string) => {
+        if (name === "quota_status") {
+          return {
+            member: {
+              month_key: "2026-12",
+              spent_micro_usd: 9_000_000,
+              limit_micro_usd: 10_000_000,
+              mode: "default",
+              resets_at: "2027-01-01T00:00:00Z",
+              low_quota: true,
+              exhausted: false,
+            },
+            allow_personal_providers: true,
+          };
+        }
+        return {};
+      }),
+    } as unknown as Commands;
+
+    const screen = view({ commands });
+    await waitFor(() =>
+      expect(screen.container.querySelector(".chat__quota-banner")?.textContent).toContain("$9.00"),
+    );
+    const dismiss = screen.container.querySelector<HTMLButtonElement>(".chat__quota-dismiss");
+    expect(dismiss).toBeTruthy();
+    if (dismiss) fireEvent.click(dismiss);
+    await waitFor(() => expect(screen.container.querySelector(".chat__quota-banner")).toBeNull());
   });
 });

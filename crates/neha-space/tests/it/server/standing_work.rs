@@ -526,6 +526,7 @@ async fn an_admin_global_pause_records_skipped_and_resumes_from_now() {
         CommandCall::SpaceUpdate {
             welcome_bot: false,
             standing_work_paused: true,
+            allow_personal_providers: None,
         },
     )
     .await;
@@ -564,6 +565,7 @@ async fn an_admin_global_pause_records_skipped_and_resumes_from_now() {
         CommandCall::SpaceUpdate {
             welcome_bot: false,
             standing_work_paused: false,
+            allow_personal_providers: None,
         },
     )
     .await;

@@ -76,6 +76,7 @@ import type {
   TaskView,
   ThreadSummary,
   UserView,
+  BotUsage as WireBotUsage,
   CreatedInvitation as WireCreatedInvitation,
   QuestionView as WireQuestionView,
 } from "@/generated/state";
@@ -129,7 +130,31 @@ import type {
   VaultUpdate,
   MessageSendResult as WireMessageSendResult,
 } from "@/generated/surface";
-import type { Usage } from "@/generated/usage";
+import type {
+  BotUsageRow,
+  DailyUsagePoint,
+  MemberQuotaMode,
+  MemberQuotaStatus,
+  MemberUsageRow,
+  ModelPricing,
+  ModelUsageRow,
+  OriginUsageRow,
+  PricingStatus,
+  ProviderScope,
+  QuotaStatusResult,
+  SpaceCreditSummary,
+  SpaceQuotaDefaultSet,
+  SpaceQuotaGetResult,
+  SpaceQuotaMemberSet,
+  TierPricing,
+  UnpricedModelHint,
+  Usage,
+  UsageCallKind,
+  UsagePeriod,
+  UsageQueryScope,
+  UsageSummaryRequest,
+  UsageSummaryResult,
+} from "@/generated/usage";
 
 export { PROTOCOL_VERSION } from "@/generated/surface";
 
@@ -143,6 +168,7 @@ export type {
   BotAccess,
   BotPicture,
   BotTombstone,
+  BotUsageRow,
   CatalogRefresh as CatalogRefreshResult,
   CatalogStatus,
   Caution,
@@ -151,6 +177,7 @@ export type {
   CommandCall,
   ComputerSharing,
   ComputerView as Computer,
+  DailyUsagePoint,
   ErrorCode,
   EventKind,
   FileSummary,
@@ -162,6 +189,9 @@ export type {
   IndexEntryView,
   InFlightMode,
   InvitationView as Invitation,
+  MemberQuotaMode,
+  MemberQuotaStatus,
+  MemberUsageRow,
   MemoryKind,
   MemoryScope,
   MemorySourceKind,
@@ -169,10 +199,12 @@ export type {
   ModelDeclaration,
   ModelOverrideField,
   ModelOverrides,
+  ModelPricing,
   ModelSet,
   ModelSource,
-  ModelView as Model,
+  ModelUsageRow,
   NotificationScope,
+  OriginUsageRow,
   PackageBrowseView,
   PackageIndexView,
   PackageView,
@@ -184,12 +216,14 @@ export type {
   PlanEntry,
   PlanState,
   PlatformPermission,
+  PricingStatus,
   ProviderAdd,
   ProviderDiscoveryMode,
   ProviderProtocol,
-  ProviderView as Provider,
+  ProviderScope,
   QuestionDecision,
   QuestionInput,
+  QuotaStatusResult,
   Role,
   RunItemDetail,
   RunItemDetailResult,
@@ -211,6 +245,10 @@ export type {
   SearchResults,
   ServerFrame,
   SessionView as Session,
+  SpaceCreditSummary,
+  SpaceQuotaDefaultSet,
+  SpaceQuotaGetResult,
+  SpaceQuotaMemberSet,
   StandingOutcome,
   StandingTrigger,
   StandingWorkFireView,
@@ -224,16 +262,38 @@ export type {
   ThinkingLevel,
   ThinkingOverride,
   ThreadSummary,
+  TierPricing,
   TraceAction,
   TraceDirection,
   TraceReasoning,
   TraceStep,
   TraceText,
+  UnpricedModelHint,
   Usage,
+  UsageCallKind,
+  UsagePeriod,
+  UsageQueryScope,
+  UsageSummaryRequest,
+  UsageSummaryResult,
   UserView as User,
   VaultBots,
   VaultKind,
   VaultUpdate,
+};
+
+export type Provider = Omit<ProviderView, "scope"> & { scope?: ProviderScope };
+export type Model = Omit<ModelView, "scope"> & { scope?: ProviderScope };
+export type BotUsage = Omit<
+  WireBotUsage,
+  | "total_cost_micro_usd"
+  | "last_7_days_cost_micro_usd"
+  | "last_30_days_cost_micro_usd"
+  | "cache_savings_micro_usd"
+> & {
+  total_cost_micro_usd?: number;
+  last_7_days_cost_micro_usd?: number;
+  last_30_days_cost_micro_usd?: number;
+  cache_savings_micro_usd?: number;
 };
 
 export type SkillUpdateInput = SkillUpdate;
@@ -241,7 +301,7 @@ export type SkillUpdateInput = SkillUpdate;
 // The read-only answers of `catalog_show` and `provider_preview`. The Space
 // builds these JSON values directly; each Model carries the same resolved
 // fields as a stored Model without a record identity.
-export type PreviewModel = Omit<ModelView, "id" | "provider" | "is_default"> & {
+export type PreviewModel = Omit<Model, "id" | "provider" | "is_default"> & {
   source: ModelSource;
 };
 
@@ -273,6 +333,7 @@ export interface SpaceSettings {
   space_id?: string | null;
   welcome_bot: boolean;
   standing_work_paused: boolean;
+  allow_personal_providers?: boolean;
   default_thinking?: ThinkingLevel | null;
   default_thinking_preference?: ThinkingLevel | null;
 }
@@ -459,12 +520,13 @@ export interface McpSignInState {
 // Chat with it or null. The Bot's own `chat` is always the owner's Chat; the
 // client opens a Chat with `chat_open`, which answers the caller's own.
 export type ResponseMode = BotResponseMode;
-export type Bot = Omit<BotView, "response_mode"> & {
+export type Bot = Omit<BotView, "response_mode" | "usage"> & {
   viewer_chat?: string | null;
   // `bot_list` marks the Bot the caller resolves as Primary.
   primary?: boolean;
   // Added by the Group response-mode contract; older records default to mentions.
   response_mode?: ResponseMode;
+  usage: BotUsage;
 };
 export type Chat = ChatView & {
   // `chat_list` carries the Bot identity so a retained Chat stays readable

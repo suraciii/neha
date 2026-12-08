@@ -223,11 +223,7 @@ export default function AccountPasskeys(props: {
 
   return (
     <div class="panel__form settings-account__block">
-      <div class="row">
-        <div class="row__text">
-          <h3 class="panel__subtitle">{t("settings.account.passkeys")}</h3>
-        </div>
-      </div>
+      <h3 class="panel__subtitle">{t("settings.account.passkeys")}</h3>
       <div class="row">
         <label class="row__text">
           <span class="field__label">{t("settings.account.passkeys.nameLabel")}</span>

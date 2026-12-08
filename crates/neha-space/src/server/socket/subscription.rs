@@ -601,6 +601,40 @@ pub(crate) fn project_event(
     // The catalog-first metadata was added to Provider events after the base
     // vocabulary. A reader that did not name the capability still decodes the
     // shape it published; the current client reads these fields.
+    if !capabilities.contains(neha::surface::MODEL_PRICING_CAPABILITY)
+        && kind == EventKind::SpaceUpdated
+    {
+        data.remove("allow_personal_providers");
+    }
+    if !capabilities.contains(neha::surface::MODEL_PRICING_CAPABILITY)
+        && matches!(
+            kind,
+            EventKind::ProviderAdded
+                | EventKind::ProviderModelsUpdated
+                | EventKind::ProviderKeyReplaced
+                | EventKind::ProviderRemoved
+        )
+    {
+        data.remove("owner");
+        if let Some(models) = data.get_mut("models").and_then(Value::as_array_mut) {
+            for model in models {
+                if let Some(model) = model.as_object_mut() {
+                    model.remove("pricing");
+                    if let Some(overrides) =
+                        model.get_mut("overrides").and_then(Value::as_object_mut)
+                    {
+                        overrides.remove("pricing");
+                    }
+                    if let Some(sources) = model
+                        .get_mut("field_sources")
+                        .and_then(Value::as_object_mut)
+                    {
+                        sources.remove("pricing");
+                    }
+                }
+            }
+        }
+    }
     if !capabilities.contains(MODEL_METADATA_CAPABILITY)
         && matches!(
             kind,
@@ -2357,11 +2391,13 @@ fn kind_default_visibility(
         | EventKind::UserUpdated
         | EventKind::UserTransferred
         | EventKind::SpaceUpdated
-        | EventKind::SpaceQuotasUpdated
-        | EventKind::ProviderAdded
+        | EventKind::SpaceQuotasUpdated => true,
+        // Space Providers are every Member's; Personal Providers belong to
+        // their owner alone (never broadcast to other Members or Admins).
+        EventKind::ProviderAdded
         | EventKind::ProviderModelsUpdated
         | EventKind::ProviderKeyReplaced
-        | EventKind::ProviderRemoved => true,
+        | EventKind::ProviderRemoved => event.data.get("owner").is_none_or(Value::is_null),
         // The pending invitation belongs to the Space Owner and the Admins, so
         // only they learn that another Admin changed it.
         EventKind::InvitationChanged => administers,

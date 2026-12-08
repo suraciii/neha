@@ -215,6 +215,10 @@ export default function MembersSection(
                     <InlineConfirm
                       armed={armedRemove() === member.local_user_id}
                       label={t("settings.members.remove")}
+                      ariaLabel={t("settings.rowAction", {
+                        action: t("settings.members.remove"),
+                        name: member.display_name,
+                      })}
                       confirmLabel={t("settings.members.remove.confirm")}
                       hint={
                         removeImpact()
@@ -263,7 +267,7 @@ export default function MembersSection(
           <p class="rows__empty">{t("settings.people.empty")}</p>
         </Show>
         <Show when={owns() && transferTo()}>
-          <div class="panel__foot panel__foot--end">
+          <div class="panel__foot panel__foot--end settings-members__transfer">
             <label class="field">
               <span class="field__label">{t("settings.people.transfer")}</span>
               <select

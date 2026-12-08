@@ -347,19 +347,6 @@ function NewBotForm(props: {
     </>
   );
 
-  const actions = () => (
-    <>
-      <div class="roster__form-actions">
-        <button class="btn btn--quiet" type="button" disabled={sending()} onClick={cancel}>
-          {t("common.cancel")}
-        </button>
-        <button class="btn btn--primary" type="submit" disabled={sending()}>
-          {t("setup.bot.create")}
-        </button>
-      </div>
-    </>
-  );
-
   return (
     <DialogShell
       title={t("bots.new.title")}

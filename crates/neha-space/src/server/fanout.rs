@@ -328,13 +328,17 @@ pub(crate) fn candidate_accounts(event: &Event, state: &State) -> Option<HashSet
         | EventKind::UserTransferred
         | EventKind::SpaceUpdated
         | EventKind::SpaceQuotasUpdated
-        | EventKind::ProviderAdded
-        | EventKind::ProviderModelsUpdated
-        | EventKind::ProviderKeyReplaced
-        | EventKind::ProviderRemoved
         | EventKind::BotDeleted
         | EventKind::BotAccessChanged
         | EventKind::PluginRemoved => return None,
+        EventKind::ProviderAdded
+        | EventKind::ProviderModelsUpdated
+        | EventKind::ProviderKeyReplaced
+        | EventKind::ProviderRemoved
+            if event.data.get("owner").is_none_or(Value::is_null) =>
+        {
+            return None;
+        }
         EventKind::InvitationChanged
         | EventKind::PluginInstalled
         | EventKind::PluginUpdated
@@ -464,6 +468,10 @@ pub(crate) fn candidate_accounts(event: &Event, state: &State) -> Option<HashSet
         | EventKind::McpServerAdded
         | EventKind::McpServerUpdated
         | EventKind::McpServerRemoved
+        | EventKind::ProviderAdded
+        | EventKind::ProviderModelsUpdated
+        | EventKind::ProviderKeyReplaced
+        | EventKind::ProviderRemoved
         | EventKind::BotMcpEnabled
         | EventKind::BotMcpDisabled
         | EventKind::MemoryAdded

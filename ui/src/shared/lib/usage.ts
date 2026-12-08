@@ -1,4 +1,6 @@
-import type { Usage } from "@/shared/api";
+import type { ModelPricing, Usage } from "@/shared/api";
+
+export const MICRO_USD_PER_USD = 1_000_000;
 
 // The contract's order. Every Usage surface reads this list, so a counter cannot
 // move between the Run's card and the Bot's totals without changing both.
@@ -31,4 +33,68 @@ export function usageFrom(value: unknown): Usage | null {
 // leave the Usage section out of its expanded card.
 export function hasUsage(value: Usage | null | undefined): value is Usage {
   return value != null && USAGE_COUNTERS.some((counter) => value[counter] !== 0);
+}
+
+/** Formats non-negative micro-USD as `$X.XX` (or `$X.XXXX` for sub-cent amounts). */
+export function formatMicroUsd(microUsd: number): string {
+  const safe = Number.isFinite(microUsd) && microUsd > 0 ? Math.round(microUsd) : 0;
+  const usd = safe / MICRO_USD_PER_USD;
+  if (safe === 0) return "$0.00";
+  if (safe < 10_000) return `$${usd.toFixed(4)}`;
+  return `$${usd.toFixed(2)}`;
+}
+
+/** Formats a signed micro-USD delta (e.g. `+$100.00` or `-$25.00`). */
+export function formatSignedMicroUsd(deltaMicroUsd: number): string {
+  if (deltaMicroUsd < 0) return `-${formatMicroUsd(Math.abs(deltaMicroUsd))}`;
+  return `+${formatMicroUsd(deltaMicroUsd)}`;
+}
+
+/** Formats micro-USD as a clean decimal input value (e.g. `2.5` or `0.15`). */
+export function microUsdToInput(microUsd: number | null | undefined): string {
+  if (microUsd == null || !Number.isFinite(microUsd)) return "";
+  const usd = microUsd / MICRO_USD_PER_USD;
+  return Number(usd.toFixed(6)).toString();
+}
+
+/** Parses a non-negative decimal USD string into exact integer micro-USD, or null if invalid. */
+export function parseUsdInputToMicroUsd(raw: string): number | null {
+  const trimmed = raw.trim().replace(/^\$/, "");
+  if (trimmed === "") return null;
+  if (!/^\d+(?:\.\d{0,6})?$/.test(trimmed)) return null;
+  const [wholeRaw, fracRaw = ""] = trimmed.split(".");
+  const whole = Number.parseInt(wholeRaw ?? "0", 10);
+  const frac = Number.parseInt(fracRaw.padEnd(6, "0"), 10);
+  const total = whole * MICRO_USD_PER_USD + frac;
+  return Number.isSafeInteger(total) && total >= 0 ? total : null;
+}
+
+/** True when a Model's pricing is explicitly `$0 / $0` free. */
+export function pricingIsFree(pricing: ModelPricing | null | undefined): boolean {
+  return (
+    pricing != null &&
+    pricing.input === 0 &&
+    pricing.output === 0 &&
+    (pricing.cache_read ?? 0) === 0 &&
+    (pricing.cache_write ?? 0) === 0 &&
+    (pricing.reasoning ?? 0) === 0
+  );
+}
+
+/** Formats a Model's input/output per-1M rate concisely (e.g. `$2.50 / $10.00`). */
+export function formatModelRate(pricing: ModelPricing | null | undefined): string | null {
+  if (!pricing) return null;
+  if (pricingIsFree(pricing)) return "$0";
+  const rate = (micro: number) => {
+    const usd = micro / MICRO_USD_PER_USD;
+    if (micro === 0) return "$0";
+    if (micro % 10_000 === 0) return `$${usd.toFixed(2)}`;
+    return `$${Number(usd.toFixed(4))}`;
+  };
+  return `${rate(pricing.input)} / ${rate(pricing.output)}`;
+}
+
+/** Total budgeted tokens across the normalized five counters. */
+export function totalTokens(usage: Usage): number {
+  return usage.uncached_input + usage.cache_read + usage.cache_write + usage.output;
 }

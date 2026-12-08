@@ -47,8 +47,8 @@ const BASELINE_V36_TABLE_NAMES: [&str; 24] = [
 /// The tables an issued PostgreSQL v36 baseline already contains.
 pub(crate) const BASELINE_V36_TABLES: &[&str] = &BASELINE_V36_TABLE_NAMES;
 
-const fn all_space_tables() -> [&'static str; 42] {
-    let mut tables = [""; 42];
+const fn all_space_tables() -> [&'static str; 45] {
+    let mut tables = [""; 45];
     let mut index = 0;
     while index < BASELINE_V36_TABLE_NAMES.len() {
         tables[index] = BASELINE_V36_TABLE_NAMES[index];
@@ -179,6 +179,14 @@ const V38_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS run_metadata (space_id UUID NOT NULL, run TEXT NOT NULL, model_name TEXT NOT NULL, thinking_level TEXT, PRIMARY KEY(space_id, run))",
     "CREATE TABLE IF NOT EXISTS proj_file_scopes (space_id UUID NOT NULL, chat_id TEXT NOT NULL, file_id TEXT NOT NULL, name TEXT NOT NULL, name_folded TEXT NOT NULL, media_type TEXT NOT NULL, sha256 TEXT NOT NULL, size BIGINT NOT NULL, author TEXT NOT NULL, acting_id TEXT, at BIGINT NOT NULL, seq BIGINT NOT NULL, PRIMARY KEY(space_id, chat_id, file_id))",
     "CREATE INDEX IF NOT EXISTS proj_file_scopes_file ON proj_file_scopes(space_id, file_id)",
+    "CREATE TABLE IF NOT EXISTS usage_records (space_id UUID NOT NULL, id TEXT NOT NULL, idempotency_key TEXT NOT NULL, created_at BIGINT NOT NULL, month_key TEXT NOT NULL, day_key TEXT NOT NULL, acting_user_id TEXT NOT NULL, bot_id TEXT, bot_name TEXT, run_id TEXT, call_kind TEXT NOT NULL, provider_scope TEXT NOT NULL, provider_id TEXT NOT NULL, provider_name TEXT NOT NULL, model_name TEXT NOT NULL, uncached_input BIGINT NOT NULL, cache_read BIGINT NOT NULL, cache_write BIGINT NOT NULL, output BIGINT NOT NULL, reasoning BIGINT NOT NULL, cost_micro_usd BIGINT NOT NULL, cache_savings_micro_usd BIGINT NOT NULL, pricing_status TEXT NOT NULL, deployment_synced INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(space_id, id))",
+    "CREATE UNIQUE INDEX IF NOT EXISTS usage_records_idempotency ON usage_records(space_id, idempotency_key)",
+    "CREATE INDEX IF NOT EXISTS usage_records_month_user_scope ON usage_records(space_id, month_key, acting_user_id, provider_scope)",
+    "CREATE INDEX IF NOT EXISTS usage_records_user_created ON usage_records(space_id, acting_user_id, created_at DESC)",
+    "CREATE INDEX IF NOT EXISTS usage_records_scope_created ON usage_records(space_id, provider_scope, created_at DESC)",
+    "CREATE INDEX IF NOT EXISTS usage_records_run ON usage_records(space_id, run_id)",
+    "CREATE TABLE IF NOT EXISTS space_quota_policy (space_id UUID NOT NULL, policy_key TEXT NOT NULL, default_monthly_limit_micro_usd BIGINT, default_deployment_model TEXT, updated_at BIGINT NOT NULL, updated_by TEXT, PRIMARY KEY(space_id, policy_key))",
+    "CREATE TABLE IF NOT EXISTS space_member_quotas (space_id UUID NOT NULL, user_id TEXT NOT NULL, mode TEXT NOT NULL, monthly_limit_micro_usd BIGINT, updated_at BIGINT NOT NULL, updated_by TEXT NOT NULL, PRIMARY KEY(space_id, user_id))",
 ];
 
 const V38_RUN_SEQ_INDEX: &str =
@@ -247,6 +255,17 @@ const HOST_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS host_authenticators (account_id TEXT PRIMARY KEY, sealed_seed BYTEA NOT NULL, confirmed BIGINT NOT NULL DEFAULT 0, last_step BIGINT, updated_at BIGINT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS host_device_logins (device_id TEXT PRIMARY KEY, code_hash BYTEA NOT NULL UNIQUE, poll_hash BYTEA NOT NULL, token_hash BYTEA NOT NULL, client_name TEXT NOT NULL, status TEXT NOT NULL, account_id TEXT, expires_at BIGINT NOT NULL, created_at BIGINT NOT NULL)",
     "CREATE INDEX IF NOT EXISTS host_device_logins_code_hash ON host_device_logins(code_hash)",
+    "CREATE TABLE IF NOT EXISTS host_deployment_config (config_key TEXT PRIMARY KEY, managed_models_paused BIGINT NOT NULL DEFAULT 0, default_initial_credit_micro_usd BIGINT NOT NULL DEFAULT 0, default_model_id TEXT, updated_at BIGINT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS host_providers (id TEXT PRIMARY KEY, name TEXT NOT NULL, protocol TEXT NOT NULL, base_url TEXT NOT NULL, vendor TEXT, sealed_api_key BYTEA NOT NULL, enabled BIGINT NOT NULL DEFAULT 1, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS host_models (id TEXT PRIMARY KEY, provider_id TEXT NOT NULL, name TEXT NOT NULL, display_name TEXT, context_limit BIGINT NOT NULL, max_output BIGINT NOT NULL, reads_images BIGINT NOT NULL, tools BIGINT NOT NULL, thinking_json TEXT, pricing_json TEXT, published BIGINT NOT NULL DEFAULT 0, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS host_models_provider_name ON host_models(provider_id, name)",
+    "CREATE TABLE IF NOT EXISTS host_space_credits (space_id TEXT PRIMARY KEY, granted_micro_usd BIGINT NOT NULL DEFAULT 0, spent_micro_usd BIGINT NOT NULL DEFAULT 0, suspended BIGINT NOT NULL DEFAULT 0, updated_at BIGINT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS host_account_initial_credits (account_id TEXT PRIMARY KEY, first_space_id TEXT NOT NULL, granted_micro_usd BIGINT NOT NULL, granted_at BIGINT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS host_space_credit_grants (id TEXT PRIMARY KEY, space_id TEXT NOT NULL, kind TEXT NOT NULL, amount_micro_usd BIGINT NOT NULL, note TEXT, created_by TEXT, created_at BIGINT NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS host_space_credit_grants_space ON host_space_credit_grants(space_id, created_at DESC)",
+    "CREATE TABLE IF NOT EXISTS host_deployment_usage (id TEXT PRIMARY KEY, idempotency_key TEXT NOT NULL UNIQUE, space_id TEXT NOT NULL, provider_id TEXT NOT NULL, model_id TEXT, model_name TEXT NOT NULL, uncached_input BIGINT NOT NULL, cache_read BIGINT NOT NULL, cache_write BIGINT NOT NULL, output BIGINT NOT NULL, reasoning BIGINT NOT NULL, cost_micro_usd BIGINT NOT NULL, cache_savings_micro_usd BIGINT NOT NULL, created_at BIGINT NOT NULL, month_key TEXT NOT NULL, day_key TEXT NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS host_deployment_usage_space_created ON host_deployment_usage(space_id, created_at DESC)",
+    "CREATE INDEX IF NOT EXISTS host_deployment_usage_created ON host_deployment_usage(created_at DESC)",
 ];
 
 /// Additive Host schema 11 objects applied to an expanded v10 baseline.
@@ -266,13 +285,24 @@ const HOST_V11_SCHEMA: [&str; 6] = [
     "ALTER TABLE space_invitations ADD COLUMN IF NOT EXISTS label TEXT",
 ];
 
-/// Additive Host schema 12 security tables applied to an expanded v11 baseline.
-const HOST_V12_SCHEMA: [&str; 5] = [
+/// Additive Host schema 12 security and Deployment billing tables applied to an expanded v11 baseline.
+const HOST_V12_SCHEMA: [&str; 16] = [
     "CREATE TABLE IF NOT EXISTS host_passkeys (credential_id BYTEA PRIMARY KEY, account_id TEXT NOT NULL, passkey_json TEXT NOT NULL, name TEXT, created_at BIGINT NOT NULL)",
     "CREATE INDEX IF NOT EXISTS host_passkeys_account ON host_passkeys(account_id)",
     "CREATE TABLE IF NOT EXISTS host_authenticators (account_id TEXT PRIMARY KEY, sealed_seed BYTEA NOT NULL, confirmed BIGINT NOT NULL DEFAULT 0, last_step BIGINT, updated_at BIGINT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS host_device_logins (device_id TEXT PRIMARY KEY, code_hash BYTEA NOT NULL UNIQUE, poll_hash BYTEA NOT NULL, token_hash BYTEA NOT NULL, client_name TEXT NOT NULL, status TEXT NOT NULL, account_id TEXT, expires_at BIGINT NOT NULL, created_at BIGINT NOT NULL)",
     "CREATE INDEX IF NOT EXISTS host_device_logins_code_hash ON host_device_logins(code_hash)",
+    "CREATE TABLE IF NOT EXISTS host_deployment_config (config_key TEXT PRIMARY KEY, managed_models_paused BIGINT NOT NULL DEFAULT 0, default_initial_credit_micro_usd BIGINT NOT NULL DEFAULT 0, default_model_id TEXT, updated_at BIGINT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS host_providers (id TEXT PRIMARY KEY, name TEXT NOT NULL, protocol TEXT NOT NULL, base_url TEXT NOT NULL, vendor TEXT, sealed_api_key BYTEA NOT NULL, enabled BIGINT NOT NULL DEFAULT 1, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS host_models (id TEXT PRIMARY KEY, provider_id TEXT NOT NULL, name TEXT NOT NULL, display_name TEXT, context_limit BIGINT NOT NULL, max_output BIGINT NOT NULL, reads_images BIGINT NOT NULL, tools BIGINT NOT NULL, thinking_json TEXT, pricing_json TEXT, published BIGINT NOT NULL DEFAULT 0, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS host_models_provider_name ON host_models(provider_id, name)",
+    "CREATE TABLE IF NOT EXISTS host_space_credits (space_id TEXT PRIMARY KEY, granted_micro_usd BIGINT NOT NULL DEFAULT 0, spent_micro_usd BIGINT NOT NULL DEFAULT 0, suspended BIGINT NOT NULL DEFAULT 0, updated_at BIGINT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS host_account_initial_credits (account_id TEXT PRIMARY KEY, first_space_id TEXT NOT NULL, granted_micro_usd BIGINT NOT NULL, granted_at BIGINT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS host_space_credit_grants (id TEXT PRIMARY KEY, space_id TEXT NOT NULL, kind TEXT NOT NULL, amount_micro_usd BIGINT NOT NULL, note TEXT, created_by TEXT, created_at BIGINT NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS host_space_credit_grants_space ON host_space_credit_grants(space_id, created_at DESC)",
+    "CREATE TABLE IF NOT EXISTS host_deployment_usage (id TEXT PRIMARY KEY, idempotency_key TEXT NOT NULL UNIQUE, space_id TEXT NOT NULL, provider_id TEXT NOT NULL, model_id TEXT, model_name TEXT NOT NULL, uncached_input BIGINT NOT NULL, cache_read BIGINT NOT NULL, cache_write BIGINT NOT NULL, output BIGINT NOT NULL, reasoning BIGINT NOT NULL, cost_micro_usd BIGINT NOT NULL, cache_savings_micro_usd BIGINT NOT NULL, created_at BIGINT NOT NULL, month_key TEXT NOT NULL, day_key TEXT NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS host_deployment_usage_space_created ON host_deployment_usage(space_id, created_at DESC)",
+    "CREATE INDEX IF NOT EXISTS host_deployment_usage_created ON host_deployment_usage(created_at DESC)",
 ];
 
 static FRESH_BASELINE_SQL: LazyLock<String> = LazyLock::new(|| {
@@ -479,11 +509,14 @@ pub(crate) async fn host_v12_schema_present(
                  FROM pg_catalog.pg_class c \
                  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
                  WHERE n.nspname = current_schema() \
-                   AND c.relname IN ('host_passkeys', 'host_authenticators', 'host_device_logins') \
+                   AND c.relname IN ('host_passkeys', 'host_authenticators', 'host_device_logins', \
+                                     'host_deployment_config', 'host_providers', 'host_models', \
+                                     'host_space_credits', 'host_account_initial_credits', \
+                                     'host_space_credit_grants', 'host_deployment_usage') \
                    AND c.relkind IN ('r', 'p', 'v', 'f') \
                    AND (pg_catalog.pg_has_role(c.relowner, 'USAGE') \
                         OR pg_catalog.has_table_privilege(c.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER') \
-                        OR pg_catalog.has_any_column_privilege(c.oid, 'SELECT, INSERT, UPDATE, REFERENCES'))) = 3 \
+                        OR pg_catalog.has_any_column_privilege(c.oid, 'SELECT, INSERT, UPDATE, REFERENCES'))) = 10 \
           AND EXISTS(SELECT 1 \
                      FROM pg_catalog.pg_class c \
                      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
@@ -1252,9 +1285,9 @@ mod tests {
         assert!(SPACE_TABLES.contains(&"space_next_wakeups"));
         assert!(!SPACE_TABLES.contains(&"cluster_nodes"));
         assert_eq!(&SPACE_TABLES[24..38], V37_TABLES);
-        assert_eq!(&SPACE_TABLES[38..40], V38_TABLES);
+        assert_eq!(&SPACE_TABLES[38..38 + V38_TABLES.len()], V38_TABLES);
         assert_eq!(
-            &SPACE_TABLES[40..SPACE_TABLES.len() - 1],
+            &SPACE_TABLES[38 + V38_TABLES.len()..SPACE_TABLES.len() - 1],
             V38_PROJECTION_TABLES
         );
         assert!(
@@ -2195,6 +2228,13 @@ mod tests {
         .await
         .unwrap();
         for statement in [
+            "DROP TABLE IF EXISTS host_deployment_usage",
+            "DROP TABLE IF EXISTS host_space_credit_grants",
+            "DROP TABLE IF EXISTS host_account_initial_credits",
+            "DROP TABLE IF EXISTS host_space_credits",
+            "DROP TABLE IF EXISTS host_models",
+            "DROP TABLE IF EXISTS host_providers",
+            "DROP TABLE IF EXISTS host_deployment_config",
             "DROP TABLE IF EXISTS host_device_logins",
             "DROP TABLE IF EXISTS host_authenticators",
             "DROP TABLE IF EXISTS host_passkeys",
@@ -2247,7 +2287,10 @@ mod tests {
         // the same privileges before opening the restricted pool.
         sqlx::query(
             "GRANT SELECT, INSERT, UPDATE, DELETE \
-             ON host_passkeys, host_authenticators, host_device_logins TO neha_runtime",
+             ON host_passkeys, host_authenticators, host_device_logins, \
+                host_deployment_config, host_providers, host_models, \
+                host_space_credits, host_account_initial_credits, \
+                host_space_credit_grants, host_deployment_usage TO neha_runtime",
         )
         .execute(&mut *connection)
         .await
@@ -2324,6 +2367,13 @@ mod tests {
             .await
             .unwrap();
         for statement in [
+            "DROP TABLE IF EXISTS host_deployment_usage",
+            "DROP TABLE IF EXISTS host_space_credit_grants",
+            "DROP TABLE IF EXISTS host_account_initial_credits",
+            "DROP TABLE IF EXISTS host_space_credits",
+            "DROP TABLE IF EXISTS host_models",
+            "DROP TABLE IF EXISTS host_providers",
+            "DROP TABLE IF EXISTS host_deployment_config",
             "DROP TABLE IF EXISTS host_device_logins",
             "DROP TABLE IF EXISTS host_authenticators",
             "DROP TABLE IF EXISTS host_passkeys",
@@ -2365,6 +2415,13 @@ mod tests {
             .await
             .unwrap();
         for statement in [
+            "DROP TABLE IF EXISTS host_deployment_usage",
+            "DROP TABLE IF EXISTS host_space_credit_grants",
+            "DROP TABLE IF EXISTS host_account_initial_credits",
+            "DROP TABLE IF EXISTS host_space_credits",
+            "DROP TABLE IF EXISTS host_models",
+            "DROP TABLE IF EXISTS host_providers",
+            "DROP TABLE IF EXISTS host_deployment_config",
             "DROP TABLE IF EXISTS host_device_logins",
             "DROP TABLE IF EXISTS host_authenticators",
             "DROP TABLE IF EXISTS host_passkeys",
@@ -2400,7 +2457,10 @@ mod tests {
             .unwrap();
         sqlx::query(
             "GRANT SELECT, INSERT, UPDATE, DELETE \
-             ON host_passkeys, host_authenticators, host_device_logins TO neha_runtime",
+             ON host_passkeys, host_authenticators, host_device_logins, \
+                host_deployment_config, host_providers, host_models, \
+                host_space_credits, host_account_initial_credits, \
+                host_space_credit_grants, host_deployment_usage TO neha_runtime",
         )
         .execute(&mut *connection)
         .await

@@ -817,7 +817,11 @@ async fn bot_usage_groups_each_runs_steps_by_its_start_time() {
             "total": {"uncached_input": 0, "cache_read": 0, "cache_write": 0, "output": 0, "reasoning": 0},
             "last_7_days": {"uncached_input": 0, "cache_read": 0, "cache_write": 0, "output": 0, "reasoning": 0},
             "last_30_days": {"uncached_input": 0, "cache_read": 0, "cache_write": 0, "output": 0, "reasoning": 0},
-            "since": null
+            "since": null,
+            "total_cost_micro_usd": 0,
+            "last_7_days_cost_micro_usd": 0,
+            "last_30_days_cost_micro_usd": 0,
+            "cache_savings_micro_usd": 0
         })
     );
 

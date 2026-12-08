@@ -709,13 +709,6 @@
     transform: translateX(1px);
   }
 
-  .chat__dot {
-    width: 2px;
-    height: 2px;
-    border-radius: 50%;
-    background: var(--ink-4);
-  }
-
   /* The header's marks and controls stay compact: the reference's header is one
    quiet line, not a bar of filled pills. */
 
@@ -1115,7 +1108,9 @@
     opacity: 0;
     pointer-events: none;
     transition: opacity 140ms var(--ease-soft);
-    z-index: 1;
+    /* The bar floats over the turn's content while the stream scrolls: the
+       in-flow sticky tier, below every overlay. */
+    z-index: var(--z-sticky);
   }
 
   /* On a User turn the name sits at the end and the bar takes the empty start. */
@@ -1586,7 +1581,7 @@
 
   .mention {
     position: absolute;
-    z-index: 20;
+    z-index: var(--z-overlay);
     bottom: calc(100% + 8px);
     inset-inline: 0;
     max-height: min(320px, 50vh);
@@ -1691,6 +1686,7 @@
     }
 
     .chat__group-view-button {
+      flex: 1 1 0;
       height: 40px;
       min-height: 40px;
     }
@@ -2272,12 +2268,6 @@
       margin-top: 2px;
     }
 
-    /* The switch fills its row instead of leaving an empty track at either
-     end of the three labels. */
-    .chat__group-view-button {
-      flex: 1 1 0;
-    }
-
     /* A phone's header has room for the picture and the name, then glyph
      controls: the words stay on the controls' accessible names. */
     /* A phone hides the Working pill only when Stop already carries the
@@ -2315,5 +2305,33 @@
     .chat__bubble {
       max-width: 86%;
     }
+  }
+
+  .chat__quota-banner {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    border-color: var(--line);
+    background: var(--raised);
+    color: var(--ink-2);
+  }
+
+  .chat__quota-text {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .chat__quota-dismiss {
+    flex: none;
+    min-height: 28px;
+    padding: 0 var(--sp-2);
+    border-radius: var(--r-sm);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+  }
+
+  .chat__quota-dismiss:hover {
+    background: var(--ink-hover-soft);
+    color: var(--ink);
   }
 }

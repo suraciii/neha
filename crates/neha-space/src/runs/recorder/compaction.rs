@@ -1,5 +1,7 @@
 //! The private Model calls and projection helpers a compaction uses.
 
+use std::sync::Arc;
+
 use neha::id::Id;
 use neha::record::Author;
 use neha::seq::Seq;
@@ -64,6 +66,8 @@ pub(crate) struct Compactor<'a> {
     pub(crate) model_max_output: u32,
     /// The Run budget checked before every private Provider attempt.
     pub(crate) budget: Option<&'a (dyn Fn() -> Result<(), String> + Send + Sync + 'a)>,
+    /// Usage meter that gates and bills every compaction call.
+    pub(crate) meter: Option<Arc<dyn crate::billing::UsageMeter>>,
 }
 
 impl<'a> Compactor<'a> {
@@ -83,6 +87,7 @@ impl<'a> Compactor<'a> {
             reads_images: pending.model.reads_images,
             model_max_output: pending.model.max_output,
             budget: None,
+            meter: None,
         }
     }
 
@@ -96,8 +101,15 @@ impl<'a> Compactor<'a> {
         self
     }
 
+    /// Attaches a usage meter so every compaction call is quota-gated and billed.
+    #[must_use]
+    pub(crate) fn with_usage_meter(mut self, meter: Arc<dyn crate::billing::UsageMeter>) -> Self {
+        self.meter = Some(meter);
+        self
+    }
+
     fn space_model(&self) -> SpaceModel<'_> {
-        let model = SpaceModel::new(
+        let mut model = SpaceModel::new(
             self.client,
             &self.base_url,
             &self.api_key,
@@ -108,10 +120,12 @@ impl<'a> Compactor<'a> {
         )
         .with_reads_images(self.reads_images);
         if let Some(guard) = self.budget {
-            model.with_budget_guard(guard)
-        } else {
-            model
+            model = model.with_budget_guard(guard);
         }
+        if let Some(meter) = &self.meter {
+            model = model.with_usage_meter(Arc::clone(meter));
+        }
+        model
     }
 
     async fn complete(

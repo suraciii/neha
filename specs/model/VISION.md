@@ -2,44 +2,40 @@
 
 ## Why
 
-A user signs up for an API key, pastes it, and their Bot works. Another runs their own OpenAI-compatible server, pastes its address, and picks a model from the list. A third gives their writer a cheap model and their researcher a strong one with high thinking.
+A user signs up for an API key, pastes it, and their Bot works. A team shares Space keys and sets monthly spending limits per Member. A Deployment Operator supplies hosted Models with per-Space credit balances so new Spaces work immediately without pasting keys.
 
-A Bot thinks with a model, and Neha provides none. Connecting a provider has to take one paste, and choosing a model has to be possible per Bot, because the cheap and the strong both have a place.
+A Bot thinks with a Model, and Neha separates who supplies the Model from who uses it. Personal keys stay private, Space keys stay bounded, and Deployment keys never leave the Control Plane.
 
 ## What
 
-A Provider is a source of Models: a known vendor reached with an API key, or an OpenAI-compatible server reached with its address.
+A Provider supplies Models in one of three scopes: Personal for one User's private Bots, Space for every Member of a Space, or Deployment for Operator-hosted Models metered to Spaces by credit balance.
 
-An Admin of a Space connects its Providers. Every Bot on the Space can use their Models.
+A Model states its capabilities and optional pricing: context and output limits, image input, tool calling, thinking levels, and per-million-token prices.
 
-A Model has capabilities: its context and output limits, whether it reads images, whether it calls tools, and whether and how it thinks.
-
-The Space has a default Model. A Bot can choose its own Model and thinking level.
+Every Model call records normalized Usage, cost, and cache savings attributed to the Run's Acting User.
 
 ## Why this way
 
-Neha provides no model because the model is the user's choice and the user's cost; a Space that runs on the user's own infrastructure takes the user's own keys.
+Three Provider scopes match who pays for inference: the individual User, the Space team, or the Deployment Operator.
 
-An OpenAI-compatible address is the one universal case: whatever a user runs, it speaks it, so nothing else needs a special path.
+Keeping Deployment Provider credentials on the Control Plane prevents Space exports or Space Admins from extracting Operator keys.
 
-Per-Provider protocol and headers live under Advanced because most users never need them and the few who do cannot work without them.
+Resolving pricing from the built-in Catalog with explicit overrides keeps standard Models zero-config while letting Admins and Operators price custom endpoints accurately.
 
-Capabilities are recorded per Model because a Bot that works a screen needs a model that reads images, and a Model that cannot call tools cannot act. The picker has to say so before the work fails.
-
-A Space default with a per-Bot choice keeps the floor flat and the ceiling high: most Bots never think about it, and the ones that need to can.
+Recording immutable usage snapshots at call time ensures price updates, Bot deletions, or Member departures never alter historical spend or quotas.
 
 ## Principles
 
-- **Neha provides no model.** A Space thinks with the Models its Admin connects.
-- **One paste to connect.** A known vendor takes an API key; a self-hosted server takes an OpenAI-compatible address, and its Models are found on their own.
-- **Every Model states what it can do.** Images, thinking, and context limit are known before a Bot is given work.
-- **A Space default, a Bot's choice.** Every Bot uses the Space's default Model unless its owner chooses another and a thinking level.
+- **Clear ownership of inference.** Every Provider is Personal, Space, or Deployment, and billing follows that owner.
+- **One paste to connect.** Known vendors inherit Catalog capabilities and pricing; custom endpoints support discovery and explicit overrides.
+- **Cost follows the Acting User.** Every Run, Subagent, Automation, Board Task, and compaction call bills the Acting User.
+- **Progressive simplicity.** Single-User Spaces hide multi-Member quota controls, and single-Space Deployments hide Deployment credit distribution.
 
 ## What this enables
 
-- A user with a key and nothing else.
-- A user with their own server and no key at all.
-- A cheap model for a writer and a strong one for a researcher, on the same Space.
+- A User paying with their own Personal API key on private Bots without consuming Space quota.
+- A Space Admin bounding monthly Member spend on Space-provided Models.
+- A Deployment Operator granting a Space a fixed dollar credit balance to use hosted Models out of the box.
 
 ## User stories
 

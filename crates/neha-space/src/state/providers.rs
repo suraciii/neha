@@ -93,6 +93,7 @@ fn resolved_thinking(
 fn recorded_model(
     model: neha::record::ModelData,
     provider: Id,
+    scope: neha::usage::ProviderScope,
     protocol: Option<neha::surface::ProviderProtocol>,
     default: Option<Id>,
     source: neha::surface::ModelSource,
@@ -124,6 +125,8 @@ fn recorded_model(
         release_date: model.release_date,
         metadata_unavailable: model.metadata_unavailable,
         field_sources: model.field_sources,
+        pricing: model.pricing,
+        scope,
         is_default: default == Some(model.id),
     }
 }
@@ -136,6 +139,11 @@ pub(super) fn apply_added<S: StateAccess>(
     let protocol = recorded_protocol(&data.protocol);
     let catalog_vendor = data.vendor.clone();
     let metadata_vendor = data.metadata_vendor.clone();
+    let scope = if data.owner.is_some() {
+        neha::usage::ProviderScope::Personal
+    } else {
+        neha::usage::ProviderScope::Space
+    };
     // Absence is the legacy shape: a reader that predates the field infers
     // discovery from it, and the writer keeps it absent for compatibility.
     let discovery_mode = data.discovery_mode;
@@ -148,12 +156,19 @@ pub(super) fn apply_added<S: StateAccess>(
             vendor: data.vendor,
             metadata_vendor,
             discovery_mode,
+            owner: data.owner,
+            scope,
         },
     );
-    if data.default_model.is_some() {
+    if data.owner.is_none() && data.default_model.is_some() {
         state.update_models(|_, model| model.is_default = false);
         state.set_default_thinking(data.thinking);
     }
+    let default_id = if data.owner.is_none() {
+        data.default_model
+    } else {
+        None
+    };
     for model in data.models {
         let source = model
             .source
@@ -165,7 +180,7 @@ pub(super) fn apply_added<S: StateAccess>(
                 },
                 None => neha::surface::ModelSource::Legacy,
             });
-        let view = recorded_model(model, data.provider, protocol, data.default_model, source);
+        let view = recorded_model(model, data.provider, scope, protocol, default_id, source);
         state.insert_model(view.id, view);
     }
     Ok(())
@@ -203,9 +218,18 @@ pub(super) fn apply_models_updated<S: StateAccess>(
     for id in &old {
         state.remove_model(id);
     }
-    if data.default_model.is_some() {
+    let provider_scope = state
+        .provider(&data.provider)
+        .map_or(neha::usage::ProviderScope::Space, |p| p.scope);
+    let is_personal = provider_scope == neha::usage::ProviderScope::Personal;
+    if !is_personal && data.default_model.is_some() {
         state.update_models(|_, model| model.is_default = false);
     }
+    let default_id = if is_personal {
+        None
+    } else {
+        data.default_model
+    };
     let protocol = state
         .provider(&data.provider)
         .and_then(|provider| recorded_protocol(&provider.protocol));
@@ -223,7 +247,14 @@ pub(super) fn apply_models_updated<S: StateAccess>(
                 },
                 None => neha::surface::ModelSource::Legacy,
             });
-        let view = recorded_model(model, data.provider, protocol, data.default_model, source);
+        let view = recorded_model(
+            model,
+            data.provider,
+            provider_scope,
+            protocol,
+            default_id,
+            source,
+        );
         state.insert_model(view.id, view);
     }
     Ok(())
@@ -250,9 +281,11 @@ pub(super) fn apply_removed<S: StateAccess>(
 }
 
 impl State {
-    /// Returns the Space's default Model.
+    /// Returns the Space's default Model (never a Personal Model).
     #[must_use]
     pub fn default_model(&self) -> Option<&ModelView> {
-        self.models.values().find(|model| model.is_default)
+        self.models
+            .values()
+            .find(|model| model.is_default && model.scope != neha::usage::ProviderScope::Personal)
     }
 }

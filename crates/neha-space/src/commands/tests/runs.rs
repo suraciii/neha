@@ -1961,6 +1961,8 @@ fn screen_tools_need_a_worker_and_a_model_that_reads_images() {
         release_date: None,
         metadata_unavailable: None,
         field_sources: None,
+        pricing: None,
+        scope: neha::usage::ProviderScope::Space,
         is_default: false,
     };
     let computer = |kind: &str| ComputerView {
@@ -3657,6 +3659,7 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
             reads_images: true,
             model_max_output: 100,
             budget: None,
+            meter: None,
         },
     };
     let action = Id::new();

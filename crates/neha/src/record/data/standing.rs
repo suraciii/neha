@@ -366,6 +366,8 @@ pub enum StandingSkipReason {
     AccountDisabled,
     /// The creator can no longer use the Bot in the source Chat.
     BotUnavailable,
+    /// The creator's monthly Space quota or the Space's Deployment credit is exhausted.
+    QuotaExceeded,
 }
 
 /// What became of one due Standing Work.
