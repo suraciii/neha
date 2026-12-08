@@ -4803,6 +4803,117 @@ async fn a_failed_subagent_delivery_names_the_id_and_reason() {
 }
 
 #[tokio::test]
+async fn recorder_deliveries_match_the_hot_pending_subagents() {
+    use neha_loop::Recorder as _;
+
+    let (space, owner, bot, chat, parent) = vault_recorder_space().await;
+    let (child, consumed, running) = (Id::new(), Id::new(), Id::new());
+    let mut drafts = Vec::new();
+    for (run, status) in [
+        (child, "succeeded"),
+        (consumed, "succeeded"),
+        (running, "running"),
+    ] {
+        let acting = owner;
+        let (command, message, subagent) = (Id::new(), Id::new(), Id::new());
+        drafts.push(
+            EventDraft::new(
+                EventKind::RunQueued,
+                Author::Bot(bot),
+                json!({
+                    "run": run,
+                    "chat": chat,
+                    "bot": bot,
+                    "command": command,
+                    "message": message,
+                    "settles_command": false,
+                    "origin": "subagent",
+                    "subagent": subagent,
+                    "subagent_title": "Research",
+                    "subagent_parent": parent,
+                    "input": "Find X",
+                }),
+            )
+            .acting(acting),
+        );
+        drafts.push(
+            EventDraft::new(
+                EventKind::RunStarted,
+                Author::Bot(bot),
+                json!({
+                    "run": run,
+                    "chat": chat,
+                    "bot": bot,
+                    "command": command,
+                    "message": message,
+                }),
+            )
+            .acting(acting),
+        );
+        if status != "running" {
+            drafts.push(
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "status": status,
+                        "reply": null,
+                        "usage": neha::usage::Usage::default(),
+                        "error": null,
+                    }),
+                )
+                .acting(acting),
+            );
+        }
+    }
+    space
+        .record(Id::new(), "recorder:deliveries", drafts, json!({}))
+        .await;
+    // The parent consumes one delivery, so only the other terminal child of
+    // its own acting User is still pending.
+    space
+        .record(
+            Id::new(),
+            "recorder:consume-delivery",
+            vec![
+                EventDraft::new(
+                    EventKind::RunReply,
+                    Author::Bot(bot),
+                    json!({
+                        "run": parent,
+                        "step": 1,
+                        "content": "consumed",
+                        "calls": [],
+                        "consumed_deliveries": [consumed],
+                        "usage": null,
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+
+    let model = crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap();
+    let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, parent), Vec::new());
+    let read = recorder.deliveries().await.unwrap();
+    let hot = space
+        .state
+        .read()
+        .unwrap()
+        .unconsumed_deliveries(parent)
+        .iter()
+        .map(|run| run.id)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        read.iter().map(|delivery| delivery.run).collect::<Vec<_>>(),
+        hot
+    );
+    assert_eq!(hot, [child]);
+}
+
+#[tokio::test]
 async fn stopping_a_waiting_subagent_releases_its_first_use_claim() {
     use neha_loop::Recorder as _;
 

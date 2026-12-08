@@ -111,6 +111,7 @@ use crate::screens::Screens;
 use crate::secrets::Secrets;
 use crate::server::ApiError;
 use crate::state::{RunStatus, RunView};
+use crate::store::read::PendingDeliveryQuery;
 use crate::store::{AppendRequest, ProjectedStore};
 
 /// How long a queued Run waits before retrying a failed start query.
@@ -2102,21 +2103,43 @@ fn next_queued(
 /// The pump calls this on every main-lane pass; a crash between a child's end
 /// and its delivery append is healed by the next start's wake.
 async fn reconcile_deliveries(deps: &RunDeps, bot: Id) -> Result<(), ApiError> {
-    let children = {
-        let state = deps
-            .state
-            .read()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        state.unconsumed_subagent_runs(bot)
-    };
+    let children = deps
+        .store
+        .reader()
+        .pending_deliveries(PendingDeliveryQuery {
+            bot,
+            chat: None,
+            acting: None,
+            thread: None,
+        })
+        .await
+        .map_err(crate::commit::store_error)?;
     let mut seen = std::collections::HashSet::new();
     for child in children {
-        let thread = {
+        // Hot stays the authority for a Run's end and delivery. The projection
+        // names the candidates, so a Run this pass cannot see yet is skipped
+        // and healed by the next wake instead of being enqueued twice.
+        let (child, thread) = {
             let state = deps
                 .state
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
-            message_thread(&state, child.message, child.chat)
+            let Some(child) = state.runs.get(&child.id) else {
+                continue;
+            };
+            if child.bot != bot
+                || child.subagent.is_none()
+                || child.delivered
+                || !matches!(
+                    child.status,
+                    RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled
+                )
+            {
+                continue;
+            }
+            let child = child.clone();
+            let thread = message_thread(&state, child.message, child.chat);
+            (child, thread)
         };
         if !seen.insert((child.chat, child.acting, thread)) {
             continue;

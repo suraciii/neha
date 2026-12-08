@@ -256,6 +256,72 @@ async fn the_task_ready_index_is_fresh_expanded_and_legacy_guarded() {
 }
 
 #[tokio::test]
+async fn the_runtime_run_indexes_are_fresh_expanded_and_legacy_guarded() {
+    let mut connection = connection().await;
+    migrate(&mut connection).await.unwrap();
+    for (index, predicate) in [
+        ("proj_runs_active_bot", "SUBAGENT IS NULL"),
+        ("proj_runs_pending_delivery", "DELIVERED = 0"),
+    ] {
+        let definition: String =
+            sqlx::query_scalar("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?")
+                .bind(index)
+                .fetch_one(&mut connection)
+                .await
+                .unwrap();
+        let columns: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT name FROM pragma_index_info('{index}') ORDER BY seqno"
+        )))
+        .fetch_all(&mut connection)
+        .await
+        .unwrap();
+        assert_eq!(columns, ["bot_id", "seq"], "a fresh schema has {index}");
+        assert!(
+            definition.to_ascii_uppercase().contains(predicate),
+            "{index} keeps its partial predicate: {definition}"
+        );
+    }
+
+    // An expanded current schema repairs a dropped index idempotently.
+    for index in ["proj_runs_active_bot", "proj_runs_pending_delivery"] {
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP INDEX {index}")))
+            .execute(&mut connection)
+            .await
+            .unwrap();
+    }
+    migrate(&mut connection).await.unwrap();
+    migrate(&mut connection).await.unwrap();
+    for index in ["proj_runs_active_bot", "proj_runs_pending_delivery"] {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?",
+        )
+        .bind(index)
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+        assert_eq!(count, 1, "an expanded schema repairs {index}");
+    }
+
+    // A legacy restore without the projection table has no Runs to index.
+    sqlx::query("DROP TABLE proj_runs")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    migrate(&mut connection).await.unwrap();
+    migrate(&mut connection).await.unwrap();
+    for index in ["proj_runs_active_bot", "proj_runs_pending_delivery"] {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?",
+        )
+        .bind(index)
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+        assert_eq!(count, 0, "a legacy restore has no proj_runs to index");
+    }
+}
+
+#[tokio::test]
 async fn the_file_scope_projection_is_fresh_expanded_and_marker_resetting() {
     let mut connection = connection().await;
     migrate(&mut connection).await.unwrap();
@@ -648,6 +714,14 @@ async fn opening_a_version_thirty_seven_database_adds_expanded_run_columns() {
         .execute(&mut connection)
         .await
         .unwrap();
+    sqlx::query("DROP INDEX IF EXISTS proj_runs_active_bot")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("DROP INDEX IF EXISTS proj_runs_pending_delivery")
+        .execute(&mut connection)
+        .await
+        .unwrap();
     for column in [
         "standing_manual",
         "standing_generation",
@@ -689,7 +763,12 @@ async fn opening_a_version_thirty_seven_database_adds_expanded_run_columns() {
     .await
     .unwrap();
     assert!(history_index.is_some());
-    for index in ["proj_runs_history", "proj_runs_subagent_thread"] {
+    for index in [
+        "proj_runs_history",
+        "proj_runs_subagent_thread",
+        "proj_runs_active_bot",
+        "proj_runs_pending_delivery",
+    ] {
         let definition: Option<String> =
             sqlx::query_scalar("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?")
                 .bind(index)

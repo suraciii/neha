@@ -331,6 +331,57 @@ impl super::StoreReader {
             .await?
             .thread_activity()
     }
+
+    /// Reads the finished, unread Subagent Runs one runtime scope still owns.
+    pub(crate) async fn pending_deliveries(
+        &self,
+        query: PendingDeliveryQuery,
+    ) -> Result<Vec<RunView>, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::PendingDeliveries(query))
+            .await?
+            .pending_deliveries()
+    }
+
+    /// Reads the Task identifiers a finishing Run owns and readies.
+    pub(crate) async fn completion_task_ids(
+        &self,
+        run: Id,
+    ) -> Result<CompletionTaskIds, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::CompletionTasks { run })
+            .await?
+            .completion_tasks()
+    }
+
+    /// Reads the pending Question identifiers of one Conversation.
+    pub(crate) async fn pending_question_ids(&self, chat: Id) -> Result<Vec<Id>, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::PendingQuestionIds { chat })
+            .await?
+            .pending_question_ids()
+    }
+
+    /// Reads how many Runs of one Bot hold its queue or work.
+    pub(crate) async fn active_run_count(&self, bot: Id) -> Result<u64, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::ActiveRunCount { bot })
+            .await?
+            .active_run_count()
+    }
+
+    /// Reads how many automatic handoffs one Thread recorded since its last
+    /// User Message.
+    pub(crate) async fn thread_handoff_count(
+        &self,
+        chat: Id,
+        thread: Option<Id>,
+    ) -> Result<u64, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::ThreadHandoffCount { chat, thread })
+            .await?
+            .thread_handoff_count()
+    }
 }
 
 /// A test-only pause after the Message query of one history snapshot.
@@ -488,6 +539,33 @@ pub(crate) struct ThreadActivityRequest {
     pub(crate) max_seq: Seq,
 }
 
+/// The Subagent deliveries one runtime caller still has to read.
+///
+/// A Run reads the finished Subagents of its own Conversation, Bot, and acting
+/// User; the queue reconciles every finished Subagent of one Bot. The scoped
+/// fields narrow the read to one Thread or one Bot, without reading Hot Runs.
+#[derive(Clone, Debug)]
+pub(crate) struct PendingDeliveryQuery {
+    pub(crate) bot: Id,
+    pub(crate) chat: Option<Id>,
+    pub(crate) acting: Option<Id>,
+    /// `None` reads every Thread, `Some(None)` the Chat-level anchor, and
+    /// `Some(Some(thread))` one Group Thread.
+    pub(crate) thread: Option<Option<Id>>,
+}
+
+/// The Board Tasks one finishing Run owns and readies.
+///
+/// The caller point-reads each identifier from Hot, which stays the authority
+/// for the row's fields and rechecks its state before writing a transition.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct CompletionTaskIds {
+    /// The Task whose `active_run_id` names the finishing Run.
+    pub(crate) active: Option<Id>,
+    /// The waiting Tasks the finishing Task readies.
+    pub(crate) dependents: Vec<Id>,
+}
+
 /// The projection rows one batch of push notifications needs.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct PushNotificationRequest {
@@ -633,6 +711,20 @@ pub(crate) enum ReadRequest {
     },
     StandingBaseline(StandingBaselineRequest),
     PushNotifications(PushNotificationRequest),
+    PendingDeliveries(PendingDeliveryQuery),
+    CompletionTasks {
+        run: Id,
+    },
+    PendingQuestionIds {
+        chat: Id,
+    },
+    ActiveRunCount {
+        bot: Id,
+    },
+    ThreadHandoffCount {
+        chat: Id,
+        thread: Option<Id>,
+    },
     RunStatusCounts,
     Metrics,
 }
@@ -675,6 +767,11 @@ pub(crate) enum ReadResponse {
     StandingHistory(Option<Vec<StandingWorkFireView>>),
     StandingBaseline(Option<neha_computer::ShellOutput>),
     PushNotifications(PushNotifications),
+    PendingDeliveries(Vec<RunView>),
+    CompletionTasks(CompletionTaskIds),
+    PendingQuestionIds(Vec<Id>),
+    ActiveRunCount(u64),
+    ThreadHandoffCount(u64),
     RunStatusCounts(RunStatusCounts),
     Metrics(ProjectionMetrics),
 }
@@ -846,6 +943,41 @@ impl ReadResponse {
         match self {
             Self::PushNotifications(rows) => Ok(rows),
             _ => Err(Self::wrong_response("push notifications")),
+        }
+    }
+
+    pub(crate) fn pending_deliveries(self) -> Result<Vec<RunView>, StoreError> {
+        match self {
+            Self::PendingDeliveries(runs) => Ok(runs),
+            _ => Err(Self::wrong_response("pending deliveries")),
+        }
+    }
+
+    pub(crate) fn completion_tasks(self) -> Result<CompletionTaskIds, StoreError> {
+        match self {
+            Self::CompletionTasks(tasks) => Ok(tasks),
+            _ => Err(Self::wrong_response("completion Tasks")),
+        }
+    }
+
+    pub(crate) fn pending_question_ids(self) -> Result<Vec<Id>, StoreError> {
+        match self {
+            Self::PendingQuestionIds(questions) => Ok(questions),
+            _ => Err(Self::wrong_response("pending Questions")),
+        }
+    }
+
+    pub(crate) fn active_run_count(self) -> Result<u64, StoreError> {
+        match self {
+            Self::ActiveRunCount(count) => Ok(count),
+            _ => Err(Self::wrong_response("active Run count")),
+        }
+    }
+
+    pub(crate) fn thread_handoff_count(self) -> Result<u64, StoreError> {
+        match self {
+            Self::ThreadHandoffCount(count) => Ok(count),
+            _ => Err(Self::wrong_response("Thread handoff count")),
         }
     }
 
@@ -1752,6 +1884,10 @@ fn boolean(value: i64) -> Result<bool, StoreError> {
 
 fn count(value: i64) -> Result<u32, StoreError> {
     u32::try_from(value).map_err(|_| corrupt("projection count is out of range"))
+}
+
+pub(crate) fn total(value: i64) -> Result<u64, StoreError> {
+    u64::try_from(value).map_err(|_| corrupt("projection count is negative"))
 }
 
 fn bytes(value: i64) -> Result<u64, StoreError> {

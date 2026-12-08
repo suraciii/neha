@@ -313,7 +313,8 @@ pub(crate) async fn finish_recovered_final(
     if !silent {
         drafts.push(reply.expect("a non-silent completion has a Message").1);
     }
-    for task in completion_task_drafts(state, run.id, run.bot, run.acting, succeeded)? {
+    for task in completion_task_drafts(store, state, run.id, run.bot, run.acting, succeeded).await?
+    {
         drafts.push(task);
     }
     drafts.push(
@@ -467,7 +468,8 @@ pub(crate) async fn finish_completion(
             let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
             pending.allow_silent || state.run_may_finish_silently(pending.run)
         };
-    let (drafts, result) = completion_drafts(state, pending, text, usage, succeeded, silent)?;
+    let (drafts, result) =
+        completion_drafts(store, state, pending, text, usage, succeeded, silent).await?;
     let completion = append(
         store,
         state,
@@ -483,7 +485,8 @@ pub(crate) async fn finish_completion(
     Ok(Finished::Completed(completion.events))
 }
 
-fn completion_drafts(
+async fn completion_drafts(
+    store: &ProjectedStore,
     state: crate::state::StateRef<'_>,
     pending: &PendingRun,
     text: String,
@@ -518,12 +521,15 @@ fn completion_drafts(
         drafts.push(reply.expect("a non-silent completion has a Message").1);
     }
     for task in completion_task_drafts(
+        store,
         state,
         pending.run,
         pending.bot.id,
         pending.acting,
         succeeded,
-    )? {
+    )
+    .await?
+    {
         drafts.push(task);
     }
     drafts.push(
@@ -554,18 +560,28 @@ fn completion_drafts(
 }
 
 /// Records the Task transitions that belong to a finishing Board Run.
-fn completion_task_drafts(
+///
+/// The project finds the Run's Task and the waiting Tasks it readies without
+/// walking the Hot Task map; each identifier is then point-read from Hot,
+/// which stays the authority for the row's fields and state.
+async fn completion_task_drafts(
+    store: &ProjectedStore,
     state: crate::state::StateRef<'_>,
     run: Id,
     bot: Id,
     acting: Id,
     succeeded: bool,
 ) -> Result<Vec<EventDraft>, ApiError> {
+    let ids = store
+        .reader()
+        .completion_task_ids(run)
+        .await
+        .map_err(store_error)?;
     let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
-    let Some(task) = state
-        .tasks
-        .values()
-        .find(|task| task.active_run == Some(run))
+    let Some(task) = ids
+        .active
+        .and_then(|task| state.tasks.get(&task))
+        .filter(|task| task.active_run == Some(run))
     else {
         return Ok(Vec::new());
     };
@@ -589,18 +605,22 @@ fn completion_task_drafts(
         .acting(acting),
     ];
     if succeeded {
-        for dependent in state.tasks.values().filter(|dependent| {
-            dependent.group == task.group
-                && dependent.state == neha::record::TaskState::Waiting
-                && dependent.needs.contains(&task.task)
-                && dependent.needs.iter().all(|need| {
-                    *need == task.task
-                        || state
-                            .tasks
-                            .get(need)
-                            .is_some_and(|need| need.state == neha::record::TaskState::Completed)
-                })
-        }) {
+        for dependent in ids
+            .dependents
+            .iter()
+            .filter_map(|dependent| state.tasks.get(dependent))
+            .filter(|dependent| {
+                dependent.group == task.group
+                    && dependent.state == neha::record::TaskState::Waiting
+                    && dependent.needs.contains(&task.task)
+                    && dependent.needs.iter().all(|need| {
+                        *need == task.task
+                            || state.tasks.get(need).is_some_and(|need| {
+                                need.state == neha::record::TaskState::Completed
+                            })
+                    })
+            })
+        {
             drafts.push(
                 EventDraft::new(
                     EventKind::TaskStateChanged,

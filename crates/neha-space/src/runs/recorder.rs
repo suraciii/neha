@@ -46,7 +46,7 @@ use crate::runs::history::{self, HistoryScope, answer as answer_history};
 use crate::runs::prompt_for;
 use crate::state::SharedRuntime;
 use crate::state::{RuleView, RunStatus, State, VaultRequestView};
-use crate::store::read::HistorySnapshot;
+use crate::store::read::{HistoryRequest, HistorySnapshot, PendingDeliveryQuery};
 use crate::store::{
     AppendRequest, ContinuationWrite, ReasoningRow, ReasoningWrite, RunMetadataWrite, Store,
     VaultValueWrite,
@@ -57,8 +57,8 @@ mod compaction;
 mod mcp;
 use approval::ApprovalPlan;
 pub(crate) use compaction::{
-    Compactor, FlushedNote, KEPT_TEXT_PERCENT, bot_replied_since, snapshot_bot_replied_since,
-    summary_message, summary_up_to_at,
+    Compactor, FlushedNote, KEPT_TEXT_PERCENT, snapshot_bot_replied_since, summary_message,
+    summary_up_to_at,
 };
 pub(crate) use mcp::{ExposedMcpTool, McpCatalog, mcp_call_identity_matches};
 
@@ -900,19 +900,46 @@ impl Recorder for RunRecorder<'_> {
     }
 
     async fn deliveries(&mut self) -> Result<Vec<neha_loop::Delivery>, LoopError> {
-        let state = self
+        // The Run's own scope is a point read; the finished Subagents are read
+        // from the projection so a long-lived Space never scans its Hot Runs.
+        let scope = {
+            let state = self
+                .log
+                .state
+                .read()
+                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+            let Some(run) = state.runs.get(&self.log.run) else {
+                return Ok(Vec::new());
+            };
+            if run.subagent.is_some() {
+                return Ok(Vec::new());
+            }
+            let thread = state
+                .message(run.message, run.chat)
+                .and_then(|message| message.thread_id);
+            PendingDeliveryQuery {
+                bot: run.bot,
+                chat: Some(run.chat),
+                acting: Some(run.acting),
+                thread: Some(thread),
+            }
+        };
+        let runs = self
             .log
-            .state
-            .read()
-            .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
-        let mut deliveries = Vec::new();
-        for run in state.unconsumed_deliveries(self.log.run) {
-            deliveries.push(neha_loop::Delivery {
+            .store
+            .reader()
+            .pending_deliveries(scope)
+            .await
+            .map_err(|error| {
+                LoopError::Record(format!("the deliveries cannot be read: {error}"))
+            })?;
+        Ok(runs
+            .into_iter()
+            .map(|run| neha_loop::Delivery {
                 run: run.id,
                 text: super::prompt::delivery_text(&run),
-            });
-        }
-        Ok(deliveries)
+            })
+            .collect())
     }
 
     async fn step(
@@ -1718,7 +1745,10 @@ impl Recorder for RunRecorder<'_> {
         if self.log.attempted.swap(true, Ordering::SeqCst) {
             return Ok(None);
         }
-        let (prior, visible, bot_replied, thread) = {
+        // One projection snapshot holds the Run's Chat history and its earlier
+        // summary, the same rows a request rebuilds from; no Hot Message
+        // collection is traversed and no State lock is held across the read.
+        let (request, thread) = {
             let state = self
                 .log
                 .state
@@ -1728,35 +1758,42 @@ impl Recorder for RunRecorder<'_> {
                 .runs
                 .get(&self.log.run)
                 .ok_or_else(|| LoopError::Record("the run is gone".to_owned()))?;
-            let cutoff = run.started.unwrap_or(run.seq);
-            let thread = state
-                .message(run.message, run.chat)
-                .and_then(|message| message.thread_id);
-            let prior = (if state.groups.contains_key(&run.chat) {
-                thread.and_then(|thread| state.thread_compaction(run.chat, thread, run.bot))
-            } else {
-                state.compaction(run.chat)
-            })
-            .filter(|view| view.bot == run.bot && view.up_to_seq < cutoff)
-            .cloned();
-            let after = prior.as_ref().map_or(Seq::ZERO, |view| view.up_to_seq);
-            let visible: Vec<(Seq, neha::time::Timestamp)> = state
-                .messages
-                .iter()
-                .filter(|message| {
-                    message.chat == run.chat
-                        && message.seq > after
-                        && message.seq <= cutoff
-                        && (!state.groups.contains_key(&run.chat) || message.thread_id == thread)
-                })
-                .filter(|message| crate::state::speaks_to_the_model(message))
-                .map(|message| (message.seq, message.at))
-                .collect();
-            let bot_replied = prior
-                .as_ref()
-                .is_none_or(|view| bot_replied_since(&state, run.chat, thread, view.seq, cutoff));
-            (prior, visible, bot_replied, thread)
+            let request = HistoryRequest::for_run(run, &state);
+            let thread = request.thread;
+            (request, thread)
         };
+        let snapshot = self
+            .log
+            .store
+            .reader()
+            .history_snapshot(request)
+            .await
+            .map_err(|error| {
+                LoopError::Record(format!("the compaction history cannot be read: {error}"))
+            })?;
+        let (chat, cutoff, group, bot) =
+            (snapshot.chat, snapshot.cutoff, snapshot.group, snapshot.bot);
+        let prior = snapshot
+            .compactions
+            .iter()
+            .find(|view| view.bot == bot && view.thread == thread && view.up_to_seq < cutoff)
+            .cloned();
+        let after = prior.as_ref().map_or(Seq::ZERO, |view| view.up_to_seq);
+        let visible: Vec<(Seq, neha::time::Timestamp)> = snapshot
+            .messages
+            .iter()
+            .filter(|message| {
+                message.chat == chat
+                    && message.seq > after
+                    && message.seq <= cutoff
+                    && (!group || message.thread_id == thread)
+            })
+            .filter(|message| crate::state::speaks_to_the_model(message))
+            .map(|message| (message.seq, message.at))
+            .collect();
+        let bot_replied = prior.as_ref().is_none_or(|view| {
+            snapshot_bot_replied_since(&snapshot, chat, thread, view.seq, cutoff)
+        });
         if !bot_replied {
             return Ok(None);
         }
