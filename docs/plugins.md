@@ -185,7 +185,7 @@ A Plugin can declare what the client shows under `extensions["ai.neha"]` in
     "ai.neha": {
       "icon": "assets/icon.png",
       "preview": "assets/preview.webp",
-      "engines": { "neha": "^0.1.0" }
+      "engines": { "neha": ">=2026.12.1" }
     }
   }
 }
@@ -201,11 +201,12 @@ at most 2048 bytes and an HTTP or HTTPS address; a longer one is reported and
 left out rather than clipped into an address the Plugin never declared.
 
 `engines.neha` is a SemVer range in Cargo's comparator form: a comma-separated
-list such as `^0.1`, `>=0.1, <1`, or `*`, and a bare version is a caret range.
-The npm `||` and hyphen forms are not accepted; a range the Space cannot read is
-ignored and reported. The Space compares the range with its own version and
-refuses to install a Plugin outside it, so `^0.1.0` does not accept
-`0.1.0-alpha.1`.
+list such as `>=2026.12.1`, `^0.1`, or `*`, and a bare version is a caret range.
+Neha uses CalVer, so declare a lower bound such as `>=2026.12.1`; a caret range
+would exclude `2027.1.1`. The npm `||` and hyphen forms are not accepted; a range
+the Space cannot read is ignored and reported. The Space compares the range with
+its own version and refuses to install a Plugin outside it, so `>=2026.12.1`
+does not accept `2026.12.1-alpha.1`.
 
 `neha plugin show <plugin-id>` prints an installed Plugin's page: its name,
 description, version, author, homepage, source, commit, digest, the Neha

@@ -48,7 +48,7 @@ and trace identifiers, and is the one a log pipeline reads.
 ## Read one line
 
 ```json
-{"timestamp":"2026-11-28T21:07:55.123456Z","level":"INFO","target":"neha::space","event":"space.start","message":"the Space is serving","service":"neha-space","service_version":"0.1.0","deployment_environment":"production","version":"0.1.0","schema_version":16,"protocol_version":4,"addr":"127.0.0.1:7337","public_origin":"","storage_kind":"local","worker_mode":false,"ui":false}
+{"timestamp":"2026-11-28T21:07:55.123456Z","level":"INFO","target":"neha::space","event":"space.start","message":"the Space is serving","service":"neha-space","service_version":"2026.12.1","deployment_environment":"production","version":"2026.12.1","schema_version":16,"protocol_version":4,"addr":"127.0.0.1:7337","public_origin":"","storage_kind":"local","worker_mode":false,"ui":false}
 ```
 
 The `event` name is the stable part. The `message` is for a person and may

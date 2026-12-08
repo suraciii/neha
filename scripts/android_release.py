@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Validate Neha release versions and Android update manifests.
 
-This file is the authority for the deterministic Android versionCode and the
-android-latest.json wire contract. APK size and SHA-256 always come from the APK
-bytes; callers cannot supply them.
+This file is the authority for CalVer release versions, the deterministic
+Android versionCode, the nightly version, and the android-latest.json wire
+contract. APK size and SHA-256 always come from the APK bytes; callers cannot
+supply them.
 
 Run with: python3 scripts/android_release.py --help
 """
@@ -13,6 +14,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import sys
 import tempfile
@@ -23,10 +25,19 @@ from typing import Any
 ROOT = Path(__file__).resolve().parent.parent
 VERSION_PATTERN = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 TAG_PATTERN = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
-APK_PATTERN = re.compile(r"Neha-(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-release\.apk")
+APK_PATTERN = re.compile(
+    r"Neha-(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-release\.apk"
+)
 SHA256_PATTERN = re.compile(r"[0-9a-f]{64}")
+SHA_PATTERN = re.compile(r"[0-9A-Fa-f]{7,40}")
+PACKAGE_NAME = "ai.neha.android"
+MIN_YEAR = 2026
+MAX_YEAR = 21_474
+MAX_MONTH = 12
+MAX_RELEASE = 999
 MAX_APK_BYTES = 128 * 1024 * 1024
 MAX_VERSION_CODE = 2_147_483_647
+MAX_RUN_NUMBER = 65_535
 MANIFEST_FIELDS = {"version", "versionCode", "minSdk", "apk", "size", "sha256"}
 
 
@@ -35,24 +46,32 @@ class ReleaseError(ValueError):
 
 
 def parse_version(value: str, *, label: str = "version") -> tuple[int, int, int]:
-    if not isinstance(value, str) or VERSION_PATTERN.fullmatch(value) is None:
+    """Read one Stable CalVer version and reject anything outside its range."""
+    match = VERSION_PATTERN.fullmatch(value) if isinstance(value, str) else None
+    if match is None:
         raise ReleaseError(
-            f"{label} {value!r} is not canonical MAJOR.MINOR.PATCH; "
+            f"{label} {value!r} is not canonical CalVer YYYY.M.N; "
             "use three decimal components without leading zeros or a prefix"
         )
-    major, minor, patch = (int(part) for part in value.split("."))
-    return major, minor, patch
+    year, month, release = (int(part) for part in value.split("."))
+    if not MIN_YEAR <= year <= MAX_YEAR:
+        raise ReleaseError(
+            f"{label} {value!r} is outside CalVer; "
+            f"YYYY must be between {MIN_YEAR} and {MAX_YEAR}"
+        )
+    if not 1 <= month <= MAX_MONTH:
+        raise ReleaseError(f"{label} {value!r} is outside CalVer; M must be 1 to 12")
+    if not 1 <= release <= MAX_RELEASE:
+        raise ReleaseError(
+            f"{label} {value!r} is outside CalVer; N must be 1 to {MAX_RELEASE}"
+        )
+    return year, month, release
 
 
 def version_code(version: str) -> int:
-    """Return MAJOR * 10_000_000 + MINOR * 10_000 + PATCH."""
-    major, minor, patch = parse_version(version)
-    if minor >= 1_000 or patch >= 10_000:
-        raise ReleaseError(
-            f"version {version!r} makes the Android versionCode ambiguous; "
-            "MINOR must be below 1,000 and PATCH below 10,000"
-        )
-    return major * 10_000_000 + minor * 10_000 + patch
+    """Return YYYY * 100_000 + M * 1_000 + N."""
+    year, month, release = parse_version(version)
+    return year * 100_000 + month * 1_000 + release
 
 
 def validate_version_code(value: Any, *, version: str | None = None) -> int:
@@ -76,6 +95,103 @@ def validate_min_sdk(value: Any) -> int:
     return value
 
 
+def nightly_version(
+    run_number: str | None = None,
+    sha: str | None = None,
+) -> tuple[str, int]:
+    """Return the Nightly version and its Android versionCode."""
+    run_number = (
+        os.environ.get("GITHUB_RUN_NUMBER") if run_number is None else run_number
+    )
+    sha = os.environ.get("GITHUB_SHA") if sha is None else sha
+    if run_number is None or run_number == "":
+        return "0.0.0-ci.local", 0
+    if re.fullmatch(r"[1-9][0-9]*", run_number) is None:
+        raise ReleaseError(
+            f"GITHUB_RUN_NUMBER {run_number!r} is not a positive integer without "
+            "leading zeros"
+        )
+    number = int(run_number)
+    if not 1 <= number <= MAX_RUN_NUMBER:
+        raise ReleaseError(
+            f"GITHUB_RUN_NUMBER must be between 1 and {MAX_RUN_NUMBER}; got {number}"
+        )
+    if sha is None or SHA_PATTERN.fullmatch(sha) is None:
+        raise ReleaseError(
+            f"GITHUB_SHA {sha!r} is not a 7 to 40 character hexadecimal commit; "
+            "a Nightly version needs its first seven characters"
+        )
+    return f"0.0.{number}-ci.g{sha[:7].lower()}", number
+
+
+def is_newest(version: str, released: list[str]) -> bool:
+    """Whether `version` is newer than every published Stable version."""
+    current = parse_version(version, label="version")
+    for value in released:
+        match = TAG_PATTERN.fullmatch(value) if isinstance(value, str) else None
+        if match is None:
+            continue
+        candidate = tuple(int(part) for part in match.groups())
+        if candidate >= current:
+            return False
+    return True
+
+
+def read_badging(path: Path) -> tuple[str, int, str, int]:
+    """Read the package identity and minSdk from `aapt2 dump badging` output."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as error:
+        raise ReleaseError(f"cannot read badging {path}: {error}") from error
+    package = re.search(
+        r"^package: name='([^']+)' versionCode='([0-9]+)' versionName='([^']+)'",
+        text,
+        re.MULTILINE,
+    )
+    if package is None:
+        raise ReleaseError(f"badging {path} has no package identity line")
+    sdk = re.search(r"^sdkVersion:'([0-9]+)'", text, re.MULTILINE)
+    if sdk is None:
+        raise ReleaseError(f"badging {path} has no sdkVersion line")
+    return package.group(1), int(package.group(2)), package.group(3), int(sdk.group(1))
+
+
+def validate_badging(
+    path: Path,
+    *,
+    version: str | None = None,
+    version_code_value: int | None = None,
+    min_sdk: int | None = None,
+) -> None:
+    name, code, version_name, sdk = read_badging(path)
+    if name != PACKAGE_NAME:
+        raise ReleaseError(
+            f"APK package name {name!r} does not match {PACKAGE_NAME!r}"
+        )
+    if version is not None and version_name != version:
+        raise ReleaseError(
+            f"APK versionName {version_name!r} does not match {version!r}"
+        )
+    if version is not None:
+        expected = version_code(version)
+        if code != expected:
+            raise ReleaseError(
+                f"APK versionCode {code} does not match {version!r}; expected {expected}"
+            )
+    elif version_code_value is not None:
+        validate_version_code(code)
+        if code != version_code_value:
+            raise ReleaseError(
+                f"APK versionCode {code} does not match {version_code_value}"
+            )
+    else:
+        validate_version_code(code)
+    if min_sdk is not None and sdk != min_sdk:
+        raise ReleaseError(
+            f"APK sdkVersion {sdk} does not match minSdk {min_sdk} from variables.gradle"
+        )
+
+
 def workspace_version(cargo: Path) -> str:
     try:
         with cargo.open("rb") as source:
@@ -94,9 +210,10 @@ def validate_release(tag: str, cargo: Path) -> tuple[str, int]:
     match = TAG_PATTERN.fullmatch(tag) if isinstance(tag, str) else None
     if match is None:
         raise ReleaseError(
-            f"tag {tag!r} is not a Stable release tag; use vMAJOR.MINOR.PATCH"
+            f"tag {tag!r} is not a Stable release tag; use vYYYY.M.N"
         )
     version = tag[1:]
+    parse_version(version, label=f"tag {tag!r}")
     expected = workspace_version(cargo)
     if version != expected:
         raise ReleaseError(
@@ -166,7 +283,7 @@ def validate_manifest(
     if match is None:
         raise ReleaseError(
             f"manifest apk {apk_name!r} is not an approved release filename; "
-            "use Neha-MAJOR.MINOR.PATCH-release.apk"
+            "use Neha-YYYY.M.N-release.apk without leading zeros"
         )
     embedded_version = ".".join(match.groups())
     if embedded_version != manifest["version"]:
@@ -236,13 +353,17 @@ def write_manifest(path: Path, manifest: dict[str, Any]) -> None:
 
 
 def self_check() -> None:
-    if version_code("0.2.0") != 20000 or version_code("0.2.1") != 20001:
+    if version_code("2026.12.1") != 202_612_001:
         raise ReleaseError("the Android versionCode formula changed")
+    if version_code("2026.12.999") >= version_code("2027.1.1"):
+        raise ReleaseError("the Android versionCode is not strictly increasing")
+    if nightly_version("412", "fe3c569a1b2c3d4e5f") != ("0.0.412-ci.gfe3c569", 412):
+        raise ReleaseError("the Nightly version format changed")
     with tempfile.TemporaryDirectory(prefix="neha-android-release-") as directory:
         apk = Path(directory) / "app-release.apk"
         apk.write_bytes(b"Neha Android release contract fixture\n")
-        manifest = build_manifest("0.2.1", 24, apk)
-        validate_manifest(manifest, apk, version="0.2.1", min_sdk=24)
+        manifest = build_manifest("2026.12.1", 24, apk)
+        validate_manifest(manifest, apk, version="2026.12.1", min_sdk=24)
         for field, value in (("url", "https://example.invalid/update.apk"), ("sha256", "0" * 64)):
             invalid = dict(manifest)
             invalid[field] = value
@@ -260,9 +381,25 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
 
     version = commands.add_parser("version", help="validate a release tag against Cargo.toml")
-    version.add_argument("--tag", required=True, help="Stable tag, for example v0.2.0")
+    version.add_argument("--tag", required=True, help="Stable tag, for example v2026.12.1")
     version.add_argument("--cargo", type=Path, default=ROOT / "Cargo.toml")
     version.add_argument("--github-output", type=Path, help="also append workflow outputs")
+
+    nightly = commands.add_parser("nightly", help="compute the Nightly version for CI")
+    nightly.add_argument("--github-output", type=Path, help="append version and version_code")
+
+    latest = commands.add_parser(
+        "latest",
+        help="say whether a Stable version is newer than every published one",
+    )
+    latest.add_argument("--version", required=True, help="version without the v prefix")
+    latest.add_argument(
+        "--released",
+        nargs="*",
+        default=None,
+        help="published Stable tags; read one per line from standard input when omitted",
+    )
+    latest.add_argument("--github-output", type=Path, help="append the latest flag")
 
     manifest = commands.add_parser("manifest", help="generate android-latest.json from an APK")
     manifest.add_argument("--apk", type=Path, required=True)
@@ -275,6 +412,17 @@ def main(argv: list[str] | None = None) -> int:
     check.add_argument("--apk", type=Path, required=True)
     check.add_argument("--version", required=True)
     check.add_argument("--min-sdk", type=int, required=True)
+
+    badging = commands.add_parser(
+        "check-badging",
+        help="validate an APK's package identity and minSdk against aapt2 badging",
+    )
+    badging.add_argument("--badging", type=Path, required=True)
+    badging.add_argument(
+        "--version",
+        help="Stable version to compare with versionName; omit for a Nightly APK",
+    )
+    badging.add_argument("--min-sdk", type=int, required=True)
 
     commands.add_parser("self-check", help="check the version and manifest contract in memory")
     arguments = parser.parse_args(argv)
@@ -289,6 +437,22 @@ def main(argv: list[str] | None = None) -> int:
                     output.write(f"version={release_version}\n")
                     output.write(f"version_code={code}\n")
             print(json.dumps(result))
+        elif arguments.command == "nightly":
+            nightly_name, code = nightly_version()
+            if arguments.github_output:
+                with arguments.github_output.open("a", encoding="utf-8") as output:
+                    output.write(f"version={nightly_name}\n")
+                    output.write(f"version_code={code}\n")
+            print(json.dumps({"version": nightly_name, "versionCode": code}))
+        elif arguments.command == "latest":
+            released = arguments.released
+            if released is None:
+                released = [line.strip() for line in sys.stdin if line.strip()]
+            newest = is_newest(arguments.version, released)
+            if arguments.github_output:
+                with arguments.github_output.open("a", encoding="utf-8") as output:
+                    output.write(f"latest={'true' if newest else 'false'}\n")
+            print("true" if newest else "false")
         elif arguments.command == "manifest":
             document = build_manifest(arguments.version, arguments.min_sdk, arguments.apk)
             write_manifest(arguments.output, document)
@@ -302,6 +466,14 @@ def main(argv: list[str] | None = None) -> int:
                 min_sdk=arguments.min_sdk,
             )
             print(f"ok: {arguments.manifest} matches {arguments.apk}")
+        elif arguments.command == "check-badging":
+            validate_badging(
+                arguments.badging,
+                version=arguments.version,
+                min_sdk=arguments.min_sdk,
+            )
+            named = f"Neha {arguments.version}" if arguments.version else "an APK"
+            print(f"ok: {arguments.badging} names {named}")
         else:
             self_check()
     except ReleaseError as error:

@@ -75,10 +75,10 @@ export function assertBinaryArchitecture(output, arch, label = "sidecar") {
 /**
  * Resolves the package version for a macOS build.
  *
- * Explicit `--version` wins, and Nightly builds already carry `-nightly.<n>`.
- * An ad-hoc local preview without either gets `-preview` so the shell's update
- * checker treats it as a test build rather than trying to run Squirrel.Mac on
- * an unsigned bundle.
+ * Explicit `--version` wins, and Nightly builds already carry
+ * `0.0.<run>-ci.g<sha7>`. An ad-hoc local preview without either gets
+ * `-preview` so the shell's update checker treats it as a test build rather
+ * than trying to run Squirrel.Mac on an unsigned bundle.
  */
 export function resolveMacVersion(workspaceVersion, options, signing, env = process.env) {
   if (options.version) return options.version;
@@ -206,7 +206,7 @@ export function assertPublishable(publish, signing, version) {
     throw new Error("publishing a macOS release requires signing and notarization credentials");
   }
   if (typeof version !== "string" || !semver.test(version)) {
-    throw new Error(`publishing a macOS release requires a Stable X.Y.Z version, got ${version}`);
+    throw new Error(`publishing a macOS release requires a Stable YYYY.M.N version, got ${version}`);
   }
 }
 

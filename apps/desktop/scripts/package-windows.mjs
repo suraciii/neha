@@ -43,7 +43,7 @@ function run(command, args, extraEnv = {}) {
 const version = packageVersion(path.join(repo, "Cargo.toml"));
 console.log(`Packaging Neha ${version}`);
 
-run("cargo", ["build", "--release", "--target", target, "-p", "neha-app"]);
+run("cargo", ["build", "--locked", "--release", "--target", target, "-p", "neha-app"]);
 run(process.platform === "win32" ? "pnpm.cmd" : "pnpm", ["--dir", path.join(repo, "ui"), "build"]);
 
 const sidecar = path.join(repo, "target", target, "release", process.platform === "win32" ? "neha.exe" : "neha.exe");
