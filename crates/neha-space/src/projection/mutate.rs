@@ -860,6 +860,7 @@ fn collect_standing_firings(
                     fired_at: fired
                         .map_or(firing.fired_at, |event| event.at)
                         .as_microseconds(),
+                    seq: fired.map(|event| event.seq.as_i64()),
                     outcome_json: text(&firing.outcome)?,
                     run_id: id(outcome_run(&firing.outcome)),
                     run_status: firing

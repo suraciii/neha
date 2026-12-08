@@ -27,8 +27,8 @@ use crate::projection::{
     ActionRow, CompactionRow, FileRow, MessageRow, PageRow, RunRow, TaskRow, ThreadRow,
 };
 use crate::state::{
-    ActionView, BotUsage, ChatStatus, CompactionView, FileView, MessageView, RunView, State,
-    TaskView, ThreadView,
+    ActionView, BotUsage, ChatStatus, CompactionView, FileView, MessageView, RunView,
+    StandingWorkFireView, State, TaskView, ThreadView,
 };
 
 use super::{StoreError, StoredRunMetadata, thinking_level_from_text};
@@ -267,6 +267,21 @@ impl HistorySnapshot {
 }
 
 impl super::StoreReader {
+    /// Reads one Standing Work's projected firings, newest first.
+    ///
+    /// `None` means at least one legacy row has no record sequence, so the
+    /// caller must use Hot history rather than mix unknown and known ordering.
+    pub(crate) async fn standing_history(
+        &self,
+        work: Id,
+        limit: usize,
+    ) -> Result<Option<Vec<StandingWorkFireView>>, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::StandingHistory { work, limit })
+            .await?
+            .standing_history()
+    }
+
     /// Reads every projected row one prompt or recovery history needs in a
     /// single repeatable-read transaction.
     pub(crate) async fn history_snapshot(
@@ -486,6 +501,10 @@ pub(crate) enum ReadRequest {
     SearchMessages(MessageSearch),
     SearchFiles(FileSearch),
     HistorySnapshot(HistoryRequest),
+    StandingHistory {
+        work: Id,
+        limit: usize,
+    },
     StandingBaseline(StandingBaselineRequest),
     PushNotifications(PushNotificationRequest),
     RunStatusCounts,
@@ -526,6 +545,7 @@ pub(crate) enum ReadResponse {
     SearchMessages(Vec<MessageView>),
     SearchFiles(Vec<FileSearchMatch>),
     HistorySnapshot(HistorySnapshot),
+    StandingHistory(Option<Vec<StandingWorkFireView>>),
     StandingBaseline(Option<neha_computer::ShellOutput>),
     PushNotifications(PushNotifications),
     RunStatusCounts(RunStatusCounts),
@@ -669,6 +689,13 @@ impl ReadResponse {
         match self {
             Self::HistorySnapshot(snapshot) => Ok(snapshot),
             _ => Err(Self::wrong_response("history snapshot")),
+        }
+    }
+
+    pub(crate) fn standing_history(self) -> Result<Option<Vec<StandingWorkFireView>>, StoreError> {
+        match self {
+            Self::StandingHistory(history) => Ok(history),
+            _ => Err(Self::wrong_response("Standing Work history")),
         }
     }
 
@@ -1522,6 +1549,36 @@ impl_projection_row!(
     reasoning
 );
 
+/// The Standing Work firing columns needed to rebuild its public history view.
+#[derive(Debug)]
+pub(crate) struct StandingHistoryRow {
+    pub(crate) scheduled_at: i64,
+    pub(crate) fired_at: i64,
+    pub(crate) outcome_json: String,
+    pub(crate) run_status: Option<String>,
+    pub(crate) run_error: Option<String>,
+}
+
+impl_projection_row!(
+    StandingHistoryRow,
+    sqlx::sqlite::SqliteRow,
+    scheduled_at,
+    fired_at,
+    outcome_json,
+    run_status,
+    run_error
+);
+#[cfg(feature = "postgres")]
+impl_projection_row!(
+    StandingHistoryRow,
+    sqlx::postgres::PgRow,
+    scheduled_at,
+    fired_at,
+    outcome_json,
+    run_status,
+    run_error
+);
+
 fn corrupt(reason: impl Into<String>) -> StoreError {
     StoreError::Corrupt(reason.into())
 }
@@ -1883,6 +1940,18 @@ impl CompactionRow {
             up_to_seq: seq(self.up_to_seq)?,
             summary: self.summary,
             seq: seq(self.seq)?,
+        })
+    }
+}
+
+impl StandingHistoryRow {
+    pub(crate) fn into_view(self) -> Result<StandingWorkFireView, StoreError> {
+        Ok(StandingWorkFireView {
+            scheduled_at: timestamp(self.scheduled_at)?,
+            fired_at: timestamp(self.fired_at)?,
+            outcome: json(&self.outcome_json)?,
+            run_status: self.run_status.map(scalar).transpose()?,
+            run_error: self.run_error,
         })
     }
 }
