@@ -111,6 +111,11 @@ struct ParityIds {
     child_run: Id,
     subagent: Id,
     screenshot_run: Id,
+    cascade_run: Id,
+    cascade_action: Id,
+    member_run: Id,
+    member_action: Id,
+    root: Id,
     vault: [Id; 3],
     replacement_vault: Id,
 }
@@ -213,6 +218,11 @@ fn parity_corpus() -> (Vec<Vec<EventDraft>>, ParityIds) {
     let child_run = Id::new();
     let subagent = Id::new();
     let screenshot_run = Id::new();
+    let cascade_run = Id::new();
+    let cascade_action = Id::new();
+    let member_run = Id::new();
+    let member_action = Id::new();
+    let member_message = Id::new();
     let legacy_run = Id::new();
     let work = Id::new();
     let task = Id::new();
@@ -228,6 +238,11 @@ fn parity_corpus() -> (Vec<Vec<EventDraft>>, ParityIds) {
         child_run,
         subagent,
         screenshot_run,
+        cascade_run,
+        cascade_action,
+        member_run,
+        member_action,
+        root,
         vault,
         replacement_vault,
     };
@@ -612,6 +627,86 @@ fn parity_corpus() -> (Vec<Vec<EventDraft>>, ParityIds) {
         .acting(owner),
     ];
 
+    // Two Runs the cascades remove across a batch boundary: one in the
+    // removed User's own Chat and one in a Group whose Bot is deleted. Both
+    // are active here, so the scoped delete has an active_run entity and
+    // tuple children to remove.
+    let member_command = Id::new();
+    let cascade_command = Id::new();
+    let removal = vec![
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(member),
+            json!({"message":member_message,"chat":member_chat,"text":"Private run"}),
+        ),
+        EventDraft::new(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            json!({
+                "run":member_run,"chat":member_chat,"bot":bot,
+                "command":member_command,"message":member_message,
+            }),
+        )
+        .acting(member),
+        EventDraft::new(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            json!({
+                "run":member_run,"chat":member_chat,"bot":bot,
+                "command":member_command,"message":member_message,
+            }),
+        )
+        .acting(member),
+        EventDraft::new(
+            EventKind::RunStep,
+            Author::Bot(bot),
+            json!({"run":member_run,"step":1,"tool_calls":1}),
+        )
+        .acting(member),
+        EventDraft::new(
+            EventKind::ActionStarted,
+            Author::Bot(bot),
+            json!({
+                "run":member_run,"step":1,"action":member_action,
+                "tool":"screenshot","arguments":{},
+            }),
+        )
+        .acting(member),
+        EventDraft::new(
+            EventKind::RunQueued,
+            Author::Bot(approval_a),
+            json!({
+                "run":cascade_run,"chat":group,"bot":approval_a,
+                "command":cascade_command,"message":root,
+            }),
+        )
+        .acting(owner),
+        EventDraft::new(
+            EventKind::RunStarted,
+            Author::Bot(approval_a),
+            json!({
+                "run":cascade_run,"chat":group,"bot":approval_a,
+                "command":cascade_command,"message":root,
+            }),
+        )
+        .acting(owner),
+        EventDraft::new(
+            EventKind::RunStep,
+            Author::Bot(approval_a),
+            json!({"run":cascade_run,"step":1,"tool_calls":1}),
+        )
+        .acting(owner),
+        EventDraft::new(
+            EventKind::ActionStarted,
+            Author::Bot(approval_a),
+            json!({
+                "run":cascade_run,"step":1,"action":cascade_action,
+                "tool":"screenshot","arguments":{},
+            }),
+        )
+        .acting(owner),
+    ];
+
     let mut cascades = vec![
         EventDraft::new(
             EventKind::PageArchived,
@@ -638,6 +733,17 @@ fn parity_corpus() -> (Vec<Vec<EventDraft>>, ParityIds) {
             Author::User(member),
             json!({"bot":archivist_bot,"deleted_by":member,"groups":[]}),
         ),
+        // The Bot cannot be deleted while its Run is active, so the delete
+        // ends it here. The Run tombstone never reaches a per-ID mutation:
+        // the scoped delete below removes the rows it wrote while active.
+        EventDraft::new(
+            EventKind::RunFinished,
+            Author::Bot(approval_a),
+            json!({
+                "run":cascade_run,"status":"cancelled","usage":null,"reply":null,
+            }),
+        )
+        .acting(owner),
         EventDraft::new(
             EventKind::BotDeleted,
             Author::User(owner),
@@ -700,6 +806,7 @@ fn parity_corpus() -> (Vec<Vec<EventDraft>>, ParityIds) {
             legacy,
             approvals,
             vault_replacement,
+            removal,
             cascades,
         ],
         ids,
@@ -812,6 +919,80 @@ async fn sqlite_incremental_projection_rows_match_full_rebuild_for_complex_corpu
         .close()
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn sqlite_run_scope_cascades_match_a_rebuild_and_leave_no_orphans() {
+    let (directory, _home, record, projected) = sqlite_fixture().await;
+    let ids = append_parity_corpus(&projected).await;
+    let pool = sqlite_pool(&directory).await;
+    for (run, action) in [
+        (ids.cascade_run, ids.cascade_action),
+        (ids.member_run, ids.member_action),
+    ] {
+        let runs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM proj_runs WHERE run_id = ?")
+            .bind(run.to_string())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(runs, 0, "a scoped cascade leaves no run row");
+        let actions: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM proj_run_actions WHERE run_id = ?")
+                .bind(run.to_string())
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(actions, 0, "a scoped cascade leaves no action row");
+        let entities: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM space_entities \
+             WHERE (kind = 'active_run' AND entity_id = ?) \
+                OR (kind = 'run_action' AND entity_id = ?)",
+        )
+        .bind(run.to_string())
+        .bind(action.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(entities, 0, "a scoped cascade leaves no run entity");
+        let children: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM space_entities \
+             WHERE kind IN \
+               ('run_step','run_reply','run_steer','run_answer','reply_seq','wait_skip') \
+               AND entity_id LIKE ?",
+        )
+        .bind(format!("[\"{run}\",%"))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(children, 0, "a scoped cascade leaves no run child entity");
+    }
+    let orphan_actions: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM proj_run_actions a \
+         WHERE NOT EXISTS (SELECT 1 FROM proj_runs r WHERE r.run_id = a.run_id)",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(orphan_actions, 0, "an action outlived its run");
+    let status: String =
+        sqlx::query_scalar("SELECT last_run_status FROM proj_threads WHERE thread_id = ?")
+            .bind(ids.root.to_string())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        status, "waiting",
+        "a removed Run must not hold the Thread's last status"
+    );
+    let incremental = sqlite_dump(&pool).await;
+    drop(projected);
+    record.rebuild_projections().await.unwrap();
+    let rebuilt = sqlite_dump(&pool).await;
+    assert_eq!(
+        incremental, rebuilt,
+        "a scoped cascade rebuilds to the same rows"
+    );
+    pool.close().await;
 }
 
 #[tokio::test]
@@ -1162,6 +1343,100 @@ async fn sqlite_old_writer_manifest_two_cannot_be_resigned_without_rebuild() {
 }
 
 #[cfg(feature = "postgres")]
+async fn assert_postgres_run_scope_rows_are_gone(pool: &sqlx::PgPool, space: Id, ids: &ParityIds) {
+    use crate::postgres::space_raw_query_scalar;
+
+    for (run, action) in [
+        (ids.cascade_run, ids.cascade_action),
+        (ids.member_run, ids.member_action),
+    ] {
+        let runs: i64 = space_raw_query_scalar(
+            space,
+            "SELECT COUNT(*) FROM proj_runs WHERE space_id = $1 AND run_id = $2",
+        )
+        .bind(*space.as_uuid())
+        .bind(run.to_string())
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(runs, 0, "a scoped cascade leaves no run row");
+        let actions: i64 = space_raw_query_scalar(
+            space,
+            "SELECT COUNT(*) FROM proj_run_actions WHERE space_id = $1 AND run_id = $2",
+        )
+        .bind(*space.as_uuid())
+        .bind(run.to_string())
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(actions, 0, "a scoped cascade leaves no action row");
+        let entities: i64 = space_raw_query_scalar(
+            space,
+            "SELECT \
+               (SELECT COUNT(*) FROM space_entities \
+                WHERE space_id = $1 AND kind = 'active_run' AND entity_id = $2) + \
+               (SELECT COUNT(*) FROM space_entities \
+                WHERE space_id = $1 AND kind = 'run_action' AND entity_id = $3)",
+        )
+        .bind(*space.as_uuid())
+        .bind(run.to_string())
+        .bind(action.to_string())
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(entities, 0, "a scoped cascade leaves no run entity");
+        let children: i64 = space_raw_query_scalar(
+            space,
+            "SELECT COUNT(*) FROM space_entities \
+             WHERE space_id = $1 AND kind = ANY($2) AND entity_id LIKE $3",
+        )
+        .bind(*space.as_uuid())
+        .bind(
+            [
+                "run_step",
+                "run_reply",
+                "run_steer",
+                "run_answer",
+                "reply_seq",
+                "wait_skip",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+        )
+        .bind(format!("[\"{run}\",%"))
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(children, 0, "a scoped cascade leaves no run child entity");
+    }
+    let orphan_actions: i64 = space_raw_query_scalar(
+        space,
+        "SELECT COUNT(*) FROM proj_run_actions a \
+         WHERE a.space_id = $1 \
+           AND NOT EXISTS (SELECT 1 FROM proj_runs r \
+                           WHERE r.space_id = $1 AND r.run_id = a.run_id)",
+    )
+    .bind(*space.as_uuid())
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(orphan_actions, 0, "an action outlived its run");
+    let status: String = space_raw_query_scalar(
+        space,
+        "SELECT last_run_status FROM proj_threads WHERE space_id = $1 AND thread_id = $2",
+    )
+    .bind(*space.as_uuid())
+    .bind(ids.root.to_string())
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        status, "waiting",
+        "a removed Run must not hold the Thread's last status"
+    );
+}
+
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn postgres_incremental_projection_rows_match_full_rebuild_for_complex_corpus() {
     let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
@@ -1171,7 +1446,8 @@ async fn postgres_incremental_projection_rows_match_full_rebuild_for_complex_cor
     let space = Id::new();
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
     let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
-    append_parity_corpus(&projected).await;
+    let ids = append_parity_corpus(&projected).await;
+    assert_postgres_run_scope_rows_are_gone(&pool, space, &ids).await;
     let incremental = postgres_dump(&pool, space).await;
     drop(projected);
     record.rebuild_projections().await.unwrap();

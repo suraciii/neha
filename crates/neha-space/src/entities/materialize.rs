@@ -3,11 +3,12 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use neha::id::Id;
-use neha::record::RunStatus;
+use neha::record::{Event, RunStatus};
 use neha::seq::Seq;
 use serde_json::Value;
 use thiserror::Error;
 
+use crate::projection::{RunScope, RunScopeError};
 use crate::state::{
     ApprovalView, Change, OrderDelta, QuestionView, RunView, State, StateCollections, StateDelta,
     VaultRequestView, VecDelta,
@@ -31,6 +32,8 @@ pub(crate) enum EntityMaterializeError {
     Dto(#[from] EntityDtoError),
     #[error("entity JSON could not be built: {0}")]
     Json(String),
+    #[error(transparent)]
+    Scope(#[from] RunScopeError),
 }
 
 /// The backend-independent entity planner.
@@ -68,7 +71,9 @@ impl EntityMaterializer {
     pub(crate) fn mutations(
         delta: &StateDelta,
         state: &State,
+        events: &[Event],
     ) -> Result<Vec<EntityMutation>, EntityMaterializeError> {
+        let scopes = crate::projection::run_scopes(events, |owner| state.owned_chats(&owner))?;
         let mut output = MutationBuilder::default();
         collect_settings(delta, state, &mut output)?;
         collect_simple_maps(delta, &mut output)?;
@@ -76,7 +81,8 @@ impl EntityMaterializer {
         collect_vec_entities(delta, state, &mut output)?;
         collect_set_entities(delta, &mut output)?;
         collect_run_children(delta, state, &mut output)?;
-        collect_runs(delta, state, &mut output)?;
+        collect_runs(delta, state, &scopes, &mut output)?;
+        collect_run_scope_deletes(&scopes, &mut output);
         collect_pending_and_run_references(delta, state, &mut output)?;
         Ok(output.finish())
     }
@@ -86,6 +92,7 @@ impl EntityMaterializer {
 struct MutationBuilder {
     rows: BTreeMap<(EntityKindName, String), EntityMutation>,
     run_deletes: BTreeMap<Id, EntityMutation>,
+    run_scope_deletes: Vec<EntityMutation>,
 }
 
 impl MutationBuilder {
@@ -177,11 +184,29 @@ impl MutationBuilder {
         Ok(())
     }
 
+    fn delete_run_scope(&mut self, scope: &RunScope) {
+        self.run_scope_deletes.push(EntityMutation {
+            kind: EntityKindName::ActiveRun,
+            entity_id: scope.key(),
+            dto_version: ENTITY_DTO_VERSION,
+            change: EntityChange::DeleteRunScope {
+                scope: scope.clone(),
+            },
+        });
+    }
+
     fn finish(self) -> Vec<EntityMutation> {
-        self.run_deletes
-            .into_values()
+        self.run_scope_deletes
+            .into_iter()
+            .chain(self.run_deletes.into_values())
             .chain(self.rows.into_values())
             .collect()
+    }
+}
+
+fn collect_run_scope_deletes(scopes: &[RunScope], output: &mut MutationBuilder) {
+    for scope in scopes {
+        output.delete_run_scope(scope);
     }
 }
 
@@ -1156,6 +1181,7 @@ fn answer_exists<K: Eq + std::hash::Hash, V: Clone>(
 fn collect_runs(
     delta: &StateDelta,
     state: &State,
+    scopes: &[RunScope],
     output: &mut MutationBuilder,
 ) -> Result<(), EntityMaterializeError> {
     let touched = delta
@@ -1210,6 +1236,11 @@ fn collect_runs(
                 let Some(run) = state.runs.get(&id) else {
                     continue;
                 };
+                // The scoped delete removes this Run and its tuple children
+                // from `space_entities`; a per-Run delete would repeat it.
+                if scopes.iter().any(|scope| scope.covers(run.bot, run.chat)) {
+                    continue;
+                }
                 (run, false, true)
             }
             None => {

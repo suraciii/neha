@@ -34,19 +34,24 @@ pub(crate) enum ProjectionMaterializeError {
         seq: Seq,
         message: String,
     },
+    #[error(transparent)]
+    Scope(#[from] RunScopeError),
 }
 
 pub(crate) struct ProjectionPlanner;
 
 /// The point-only State surface the projection planner is allowed to use.
-/// Deliberately exposing no collection iterators makes full-history scans
-/// unrepresentable and lets tests count every base access.
+/// Deliberately exposing no history iterators makes full-history scans
+/// unrepresentable and lets tests count every base access. `owned_chats` is
+/// the one collection scan: Chats stay resident so a cascade can name the
+/// private Chats a removed User owned without reading the Runs they hold.
 pub(crate) trait ProjectionBase {
     fn run(&self, id: &Id) -> Option<&RunView>;
     fn screenshot_generation(&self, id: &Id) -> Option<&u64>;
     fn compaction(&self, key: &(Id, Option<Id>, Id)) -> Option<&CompactionView>;
     fn group_threads(&self, group: &Id) -> Option<&HashMap<Id, ThreadView>>;
     fn is_group(&self, group: &Id) -> bool;
+    fn owned_chats(&self, owner: &Id) -> Vec<Id>;
 }
 
 impl ProjectionBase for State {
@@ -69,6 +74,10 @@ impl ProjectionBase for State {
     fn is_group(&self, group: &Id) -> bool {
         self.groups.contains_key(group)
     }
+
+    fn owned_chats(&self, owner: &Id) -> Vec<Id> {
+        State::owned_chats(self, owner)
+    }
 }
 
 impl ProjectionPlanner {
@@ -79,10 +88,14 @@ impl ProjectionPlanner {
     ) -> Result<Vec<ProjectionMutation>, ProjectionMaterializeError> {
         let mut output = MutationSet::default();
         let mut event_rows = EventRows::from_events(events)?;
+        let scopes = run_scopes(events, |owner| base.owned_chats(&owner))?;
         collect_messages(delta, &mut output)?;
         collect_files(delta, &mut output)?;
         collect_pages(delta, events, &mut output)?;
-        collect_runs(base, delta, &mut event_rows, &mut output)?;
+        collect_runs(base, delta, &mut event_rows, &scopes, &mut output)?;
+        for scope in scopes {
+            output.delete(ProjectionMutation::RunScopeDelete { scope });
+        }
         collect_approvals_and_questions(delta, &mut output)?;
         collect_compactions(base, delta, &mut event_rows, &mut output)?;
         collect_tasks(delta, &mut output)?;
@@ -494,6 +507,7 @@ fn collect_runs(
     base: &dyn ProjectionBase,
     delta: &StateDelta,
     event_rows: &mut EventRows,
+    scopes: &[RunScope],
     output: &mut MutationSet,
 ) -> Result<(), ProjectionMaterializeError> {
     for (run_id, change) in &delta.runs.changes {
@@ -533,6 +547,17 @@ fn collect_runs(
                 }
             }
             Change::Delete { .. } => {
+                // Every Run tombstone in a batch comes from the BotDeleted or
+                // UserRemoved event that also produced these scopes. The
+                // scoped delete removes the rows and actions in one
+                // predicate, so a per-ID tombstone would only duplicate it.
+                //
+                // A batch with no removal event cannot carry a Run tombstone;
+                // the per-ID path stays for such a hand-built delta and for
+                // the historical behavior a writer test may replay.
+                if !scopes.is_empty() {
+                    continue;
+                }
                 let Some(run) = base.run(run_id) else {
                     continue;
                 };

@@ -16,8 +16,8 @@ use tempfile::tempdir;
 use crate::entities::{EntityKindName, EntityPayload};
 use crate::home::Home;
 use crate::state::{
-    ApprovalView, Change, MessageView, PageRecord, PageView, State, StateCollections, StateDelta,
-    Touch, VecAppend, VecBaseChange,
+    ApprovalView, Change, ChatStatus, ChatView, MessageView, PageRecord, PageView, State,
+    StateCollections, StateDelta, Touch, VecAppend, VecBaseChange,
 };
 use crate::store::{AppendRequest, ProjectedStore, Store};
 
@@ -650,6 +650,36 @@ async fn sqlite_recreated_run_id_replaces_old_actions_and_finished_history_remai
             .unwrap();
     assert!(actions_json.contains(&ids.new_action.to_string()));
     assert!(!actions_json.contains(&ids.old_action.to_string()));
+    // The scoped delete runs before the upserts, so the recreated Run's own
+    // entities survive while the old incarnation's action entity does not.
+    let entity = |kind: &'static str, id: Id| {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM space_entities WHERE kind = ? AND entity_id = ?",
+        )
+        .bind(kind)
+        .bind(id.to_string())
+    };
+    assert_eq!(
+        entity("active_run", ids.run)
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        entity("run_action", ids.new_action)
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        entity("run_action", ids.old_action)
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        0
+    );
     projected
         .append(AppendRequest::new(
             Id::new(),
@@ -804,6 +834,77 @@ async fn sqlite_page_and_bot_deletes_cascade_without_deleting_question_history()
         1,
         "question history is retained"
     );
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn sqlite_bot_scope_delete_leaves_one_hundred_thousand_unrelated_runs() {
+    let (directory, _record, projected) = sqlite_store().await;
+    let pool = pool(&directory).await;
+    let (setup, ids) = group_setup();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:scope-decoy-setup".to_owned(),
+            setup,
+        ))
+        .await
+        .unwrap();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:scope-decoy-finish".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(ids.bot),
+                    json!({
+                        "run":ids.run,"status":"cancelled","usage":null,"reply":null,
+                    }),
+                )
+                .acting(ids.owner),
+            ],
+        ))
+        .await
+        .unwrap();
+    // A per-Run delete would have to name each of these; the scope predicate
+    // must leave every unrelated row in place.
+    sqlx::query(
+        "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 100000) \
+         INSERT INTO proj_runs (\
+           run_id, chat_id, thread_id, bot_id, acting_id, command_id, message_id, \
+           origin, quiet, status, seq, usage_seq, cwd_writable, usage_uncached_input, \
+           usage_cache_read, usage_cache_write, usage_output, usage_reasoning, \
+           steps_json, actions_json, plan_json\
+         ) \
+         SELECT 'unrelated-' || x, 'unrelated-chat', NULL, 'unrelated-bot', \
+           'unrelated-acting', 'unrelated-command', 'unrelated-message', 'user', 0, \
+           'succeeded', x, 0, 0, 0, 0, 0, 0, 0, '[]', '[]', '[]' \
+         FROM n",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(count(&pool, "proj_runs").await, 100_001);
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:scope-decoy-delete".to_owned(),
+            vec![EventDraft::new(
+                EventKind::BotDeleted,
+                Author::User(ids.owner),
+                json!({"bot":ids.bot,"deleted_by":ids.owner,"groups":[ids.group]}),
+            )],
+        ))
+        .await
+        .unwrap();
+    let unrelated: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM proj_runs WHERE bot_id = 'unrelated-bot'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(unrelated, 100_000);
+    assert_eq!(count(&pool, "proj_runs").await, 100_000);
     pool.close().await;
 }
 
@@ -1088,11 +1189,13 @@ async fn sqlite_repeated_group_message_keeps_activity_and_thread_batched_or_spli
 struct CountingBase<'a> {
     state: &'a State,
     reads: Cell<usize>,
+    run_reads: Cell<usize>,
 }
 
 impl ProjectionBase for CountingBase<'_> {
     fn run(&self, id: &Id) -> Option<&crate::state::RunView> {
         self.reads.set(self.reads.get() + 1);
+        self.run_reads.set(self.run_reads.get() + 1);
         self.state.runs.get(id)
     }
 
@@ -1118,6 +1221,11 @@ impl ProjectionBase for CountingBase<'_> {
         self.reads.set(self.reads.get() + 1);
         self.state.groups.contains_key(group)
     }
+
+    fn owned_chats(&self, owner: &Id) -> Vec<Id> {
+        self.reads.set(self.reads.get() + 1);
+        self.state.owned_chats(owner)
+    }
 }
 
 #[test]
@@ -1138,6 +1246,7 @@ fn projection_planner_uses_constant_point_reads_with_large_base_history() {
     let counted = CountingBase {
         state: &base,
         reads: Cell::new(0),
+        run_reads: Cell::new(0),
     };
     let mutations = ProjectionPlanner::mutations(&counted, &StateDelta::default(), &[]).unwrap();
     assert!(mutations.is_empty());
@@ -1145,6 +1254,120 @@ fn projection_planner_uses_constant_point_reads_with_large_base_history() {
         counted.reads.get(),
         0,
         "an untouched batch needs no base reads"
+    );
+}
+
+fn recorded_event(kind: EventKind, sequence: Seq, data: serde_json::Value) -> neha::record::Event {
+    neha::record::Event {
+        seq: sequence,
+        kind,
+        version: neha::record::KIND_VERSION,
+        at: Timestamp::UNIX_EPOCH,
+        author: Author::User(Id::new()),
+        acting: None,
+        command: Some(Id::new()),
+        data,
+    }
+}
+
+fn owned_chat(id: Id, owner: Id) -> ChatView {
+    ChatView {
+        id,
+        owner,
+        bot: Id::new(),
+        status: ChatStatus::Idle,
+        active_run: None,
+        plan: None,
+        waiting: None,
+        background: None,
+    }
+}
+
+#[test]
+fn projection_planner_coalesces_a_bot_cascade_into_one_scope_delete() {
+    let bot = Id::new();
+    let mut delta = StateDelta::default();
+    // The reducer still emits one tombstone per Run; the derived scope must
+    // replace all of them with a single predicate and no Run view reads.
+    for _ in 0..100_000 {
+        delta.runs.changes.push((
+            Id::new(),
+            Change::Delete {
+                seq: Seq::from_i64(9).unwrap(),
+            },
+        ));
+    }
+    let base = State::default();
+    let counted = CountingBase {
+        state: &base,
+        reads: Cell::new(0),
+        run_reads: Cell::new(0),
+    };
+    let events = [recorded_event(
+        EventKind::BotDeleted,
+        Seq::from_i64(9).unwrap(),
+        json!({"bot":bot,"deleted_by":Id::new(),"groups":[]}),
+    )];
+    let mutations = ProjectionPlanner::mutations(&counted, &delta, &events).unwrap();
+    assert_eq!(
+        counted.run_reads.get(),
+        0,
+        "a Bot scope needs no base Run view"
+    );
+    assert_eq!(counted.reads.get(), 0);
+    assert!(
+        matches!(
+            mutations.as_slice(),
+            [ProjectionMutation::RunScopeDelete { scope }] if *scope == RunScope::Bot(bot)
+        ),
+        "{mutations:?}"
+    );
+}
+
+#[test]
+fn projection_planner_scopes_a_user_cascade_to_owned_chats() {
+    let owner = Id::new();
+    let user = Id::new();
+    let owned = Id::new();
+    let shared = Id::new();
+    let mut base = State::default();
+    base.chats.insert(owned, owned_chat(owned, user));
+    base.chats.insert(shared, owned_chat(shared, owner));
+    let mut delta = StateDelta::default();
+    delta.runs.changes.push((
+        Id::new(),
+        Change::Delete {
+            seq: Seq::from_i64(9).unwrap(),
+        },
+    ));
+    let counted = CountingBase {
+        state: &base,
+        reads: Cell::new(0),
+        run_reads: Cell::new(0),
+    };
+    let events = [recorded_event(
+        EventKind::UserRemoved,
+        Seq::from_i64(9).unwrap(),
+        json!({"user":user,"owner":owner}),
+    )];
+    let mutations = ProjectionPlanner::mutations(&counted, &delta, &events).unwrap();
+    assert_eq!(
+        counted.run_reads.get(),
+        0,
+        "a User scope needs no base Run view"
+    );
+    assert_eq!(
+        counted.reads.get(),
+        1,
+        "only the Chat ownership index is read"
+    );
+    assert!(
+        matches!(
+            mutations.as_slice(),
+            [ProjectionMutation::RunScopeDelete { scope }]
+                if *scope == RunScope::Chats(vec![owned])
+        ),
+        "{mutations:?}"
     );
 }
 

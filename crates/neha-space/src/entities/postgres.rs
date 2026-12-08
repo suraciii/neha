@@ -2,30 +2,34 @@
 
 use neha::id::Id;
 use neha::seq::Seq;
+use sqlx::Row;
 use sqlx::postgres::PgConnection;
 
-use super::{EntityChange, EntityKindName, EntityMutation};
+use super::{EntityChange, EntityMutation, RUN_TUPLE_KINDS};
 use crate::postgres::space_raw_query;
+use crate::projection::RunScope;
 use crate::store::StoreError;
 
 const MAX_BATCH_ROWS: usize = 500;
 const MAX_BINDS: usize = 65_535;
 pub(crate) const RUN_CHILDREN_DELETE_SQL: &str = "DELETE FROM space_entities WHERE space_id = $1 AND kind = $2 \
      AND (entity_id COLLATE \"C\") >= $3 AND (entity_id COLLATE \"C\") < $4";
-const RUN_TUPLE_KINDS: [EntityKindName; 6] = [
-    EntityKindName::RunStep,
-    EntityKindName::RunReply,
-    EntityKindName::RunSteer,
-    EntityKindName::RunAnswer,
-    EntityKindName::ReplySeq,
-    EntityKindName::WaitSkip,
-];
+const RUN_SCOPE_PREFIX_DELETE_SQL: &str = "DELETE FROM space_entities \
+     USING unnest($3::text[], $4::text[]) AS ranges(prefix, upper) \
+     WHERE space_entities.space_id = $1 AND space_entities.kind = $2 \
+       AND (space_entities.entity_id COLLATE \"C\") >= ranges.prefix \
+       AND (space_entities.entity_id COLLATE \"C\") < ranges.upper";
 
 pub(crate) async fn write_entities(
     transaction: &mut PgConnection,
     space_id: Id,
     mutations: &[EntityMutation],
 ) -> Result<(), StoreError> {
+    for mutation in mutations {
+        if let EntityChange::DeleteRunScope { scope } = &mutation.change {
+            delete_run_scope(transaction, space_id, scope).await?;
+        }
+    }
     for mutation in mutations {
         if let EntityChange::DeleteRunChildren {
             run,
@@ -143,6 +147,83 @@ async fn delete_run_children(
         )
         .bind(*space_id.as_uuid())
         .bind(actions)
+        .execute(&mut *transaction)
+        .await?;
+    }
+    Ok(())
+}
+
+async fn delete_run_scope(
+    transaction: &mut PgConnection,
+    space_id: Id,
+    scope: &RunScope,
+) -> Result<(), StoreError> {
+    let runs: Vec<String> = match scope {
+        RunScope::Bot(bot) => space_raw_query(
+            space_id,
+            "SELECT run_id FROM proj_runs WHERE space_id = $1 AND bot_id = $2",
+        )
+        .bind(*space_id.as_uuid())
+        .bind(bot.to_string())
+        .fetch_all(&mut *transaction)
+        .await?
+        .iter()
+        .map(|row| row.get::<String, _>("run_id"))
+        .collect(),
+        RunScope::Chats(chats) => space_raw_query(
+            space_id,
+            "SELECT run_id FROM proj_runs WHERE space_id = $1 AND chat_id = ANY($2)",
+        )
+        .bind(*space_id.as_uuid())
+        .bind(chats.iter().map(Id::to_string).collect::<Vec<_>>())
+        .fetch_all(&mut *transaction)
+        .await?
+        .iter()
+        .map(|row| row.get::<String, _>("run_id"))
+        .collect(),
+    };
+    if runs.is_empty() {
+        return Ok(());
+    }
+    for chunk in runs.chunks(MAX_BATCH_ROWS) {
+        space_raw_query(
+            space_id,
+            "DELETE FROM space_entities WHERE space_id = $1 AND kind = 'active_run' \
+             AND entity_id = ANY($2)",
+        )
+        .bind(*space_id.as_uuid())
+        .bind(chunk.to_vec())
+        .execute(&mut *transaction)
+        .await?;
+    }
+    for kind in RUN_TUPLE_KINDS {
+        for chunk in runs.chunks(MAX_BATCH_ROWS) {
+            let prefixes = chunk
+                .iter()
+                .map(|run| format!("[\"{run}\","))
+                .collect::<Vec<_>>();
+            let uppers = chunk
+                .iter()
+                .map(|run| format!("[\"{run}\"-"))
+                .collect::<Vec<_>>();
+            space_raw_query(space_id, RUN_SCOPE_PREFIX_DELETE_SQL)
+                .bind(*space_id.as_uuid())
+                .bind(kind.as_str())
+                .bind(prefixes)
+                .bind(uppers)
+                .execute(&mut *transaction)
+                .await?;
+        }
+    }
+    for chunk in runs.chunks(MAX_BATCH_ROWS) {
+        space_raw_query(
+            space_id,
+            "DELETE FROM space_entities WHERE space_id = $1 AND kind = 'run_action' \
+             AND entity_id IN \
+             (SELECT action_id FROM proj_run_actions WHERE space_id = $1 AND run_id = ANY($2))",
+        )
+        .bind(*space_id.as_uuid())
+        .bind(chunk.to_vec())
         .execute(&mut *transaction)
         .await?;
     }

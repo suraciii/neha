@@ -83,6 +83,14 @@ pub(crate) async fn write_projections(
     space_id: Id,
     mutations: &[ProjectionMutation],
 ) -> Result<(), StoreError> {
+    // A scoped Run delete refreshes each Thread it emptied once. The rows it
+    // names must be read before the delete below removes them.
+    let mut thread_refreshes = BTreeSet::new();
+    for mutation in mutations {
+        if let ProjectionMutation::RunScopeDelete { scope } = mutation {
+            collect_run_scope_threads(transaction, space_id, scope, &mut thread_refreshes).await?;
+        }
+    }
     for child_first in [true, false] {
         for table in ProjectionTable::ALL {
             if table.child_first() != child_first {
@@ -110,7 +118,6 @@ pub(crate) async fn write_projections(
             upsert_rows(transaction, space_id, chunk).await?;
         }
     }
-    let mut thread_refreshes = BTreeSet::new();
     for mutation in mutations {
         match mutation {
             ProjectionMutation::ResolveRunThread {
@@ -334,6 +341,26 @@ async fn delete_one(
                 refresh_thread_status(transaction, space_id, *chat_id, thread).await?;
             }
         }
+        ProjectionMutation::RunScopeDelete { scope } => {
+            let (predicate, bind_scope) = run_scope_filter(scope);
+            let action_sql = format!(
+                "DELETE FROM proj_run_actions WHERE space_id = $1 AND run_id IN \
+                 (SELECT run_id FROM proj_runs WHERE space_id = $1 AND {predicate})"
+            );
+            bind_scope(
+                space_raw_query(space_id, &action_sql).bind(*space_id.as_uuid()),
+                scope,
+            )
+            .execute(&mut *transaction)
+            .await?;
+            let run_sql = format!("DELETE FROM proj_runs WHERE space_id = $1 AND {predicate}");
+            bind_scope(
+                space_raw_query(space_id, &run_sql).bind(*space_id.as_uuid()),
+                scope,
+            )
+            .execute(&mut *transaction)
+            .await?;
+        }
         _ => {
             let key = mutation.key();
             let predicates = key
@@ -362,6 +389,51 @@ async fn delete_one(
                 );
             }
             query.execute(&mut *transaction).await?;
+        }
+    }
+    Ok(())
+}
+
+/// States a Run scope as one PostgreSQL predicate plus its `$2` binding.
+fn run_scope_filter(scope: &RunScope) -> (&'static str, fn(PgQuery, &RunScope) -> PgQuery) {
+    match scope {
+        RunScope::Bot(_) => ("bot_id = $2", |query, scope| {
+            let RunScope::Bot(bot) = scope else {
+                unreachable!("a Bot scope binds its Bot")
+            };
+            query.bind(bot.to_string())
+        }),
+        RunScope::Chats(_) => ("chat_id = ANY($2)", |query, scope| {
+            let RunScope::Chats(chats) = scope else {
+                unreachable!("a Chat scope binds its Chats")
+            };
+            query.bind(chats.iter().map(Id::to_string).collect::<Vec<_>>())
+        }),
+    }
+}
+
+async fn collect_run_scope_threads(
+    transaction: &mut PgConnection,
+    space_id: Id,
+    scope: &RunScope,
+    refreshes: &mut BTreeSet<(Id, Id)>,
+) -> Result<(), StoreError> {
+    let (predicate, bind_scope) = run_scope_filter(scope);
+    let sql = format!(
+        "SELECT DISTINCT chat_id, thread_id FROM proj_runs \
+         WHERE space_id = $1 AND {predicate} AND thread_id IS NOT NULL AND subagent IS NULL"
+    );
+    let rows = bind_scope(
+        space_raw_query(space_id, &sql).bind(*space_id.as_uuid()),
+        scope,
+    )
+    .fetch_all(&mut *transaction)
+    .await?;
+    for row in rows {
+        let chat: String = row.try_get("chat_id")?;
+        let thread: String = row.try_get("thread_id")?;
+        if let (Ok(chat), Ok(thread)) = (chat.parse(), thread.parse()) {
+            refreshes.insert((chat, thread));
         }
     }
     Ok(())

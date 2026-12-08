@@ -35,8 +35,11 @@ pub(crate) use sqlite::write_projections as write_sqlite_projections;
 pub(crate) use sqlite::{invalidate_sqlite_marker, reset_sqlite_projections, write_sqlite_marker};
 
 use neha::id::Id;
+use neha::record::{Event, EventData, EventKind};
+use neha::seq::Seq;
 use serde::Serialize;
 use serde_json::Value;
+use thiserror::Error;
 
 use crate::search::fold_search_text;
 
@@ -254,6 +257,89 @@ impl ProjectionRowKey {
             parts: vec![ProjectionKey::Text(id.to_string())],
         }
     }
+}
+
+/// The Runs one cascade event removes, as a predicate the SQL writers apply
+/// without a Run view from Hot State.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum RunScope {
+    /// Every Run of one Bot: its private Chats and the Groups it works in.
+    Bot(Id),
+    /// Every Run in the listed private Chats of a removed User.
+    Chats(Vec<Id>),
+}
+
+impl RunScope {
+    /// Whether a Run of `bot` in `chat` belongs to this scope.
+    pub(crate) fn covers(&self, bot: Id, chat: Id) -> bool {
+        match self {
+            Self::Bot(scope) => *scope == bot,
+            Self::Chats(chats) => chats.contains(&chat),
+        }
+    }
+
+    /// A stable identity for coalescing the mutation and naming its entity
+    /// delete. Chats arrive sorted, so equal scopes name equal keys.
+    pub(crate) fn key(&self) -> String {
+        match self {
+            Self::Bot(bot) => format!("bot:{bot}"),
+            Self::Chats(chats) => format!(
+                "chats:{}",
+                chats
+                    .iter()
+                    .map(Id::to_string)
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+        }
+    }
+}
+
+/// A cascade event whose data could not be decoded into a Run scope.
+#[derive(Clone, Debug, PartialEq, Eq, Error)]
+#[error("event {kind:?} at sequence {seq} could not be scoped: {message}")]
+pub(crate) struct RunScopeError {
+    kind: EventKind,
+    seq: Seq,
+    message: String,
+}
+
+/// Derives the Run-deletion scopes of one event batch.
+///
+/// Only `BotDeleted` and `UserRemoved` remove Runs. The Runs themselves are
+/// never enumerated: a Bot scope is the Bot id, and a User scope is the
+/// private Chats `owned_chats` reports for that User, so a base State without
+/// resident Run views can still state the deletion completely.
+pub(crate) fn run_scopes(
+    events: &[Event],
+    mut owned_chats: impl FnMut(Id) -> Vec<Id>,
+) -> Result<Vec<RunScope>, RunScopeError> {
+    let mut scopes = Vec::new();
+    for event in events {
+        if !matches!(event.kind, EventKind::BotDeleted | EventKind::UserRemoved) {
+            continue;
+        }
+        match event.kind.decode(&event.data) {
+            Ok(EventData::BotDeleted(deleted)) => scopes.push(RunScope::Bot(deleted.bot)),
+            Ok(EventData::UserRemoved(removed)) => {
+                let mut chats = owned_chats(removed.user);
+                chats.sort_unstable();
+                chats.dedup();
+                if !chats.is_empty() {
+                    scopes.push(RunScope::Chats(chats));
+                }
+            }
+            Ok(_) => unreachable!("a decoded event keeps its own kind"),
+            Err(error) => {
+                return Err(RunScopeError {
+                    kind: event.kind,
+                    seq: event.seq,
+                    message: error.to_string(),
+                });
+            }
+        }
+    }
+    Ok(scopes)
 }
 
 /// One typed row. Field names and order exactly match the projection column catalog.
@@ -890,6 +976,11 @@ pub(crate) enum ProjectionMutation {
         actions: Vec<Id>,
         refresh_status: bool,
     },
+    /// Removes every Run a cascade event deletes, with its actions, using one
+    /// scoped predicate instead of one `RunDelete` per Run.
+    RunScopeDelete {
+        scope: RunScope,
+    },
     /// Resolves a run's thread from the already written message row by its
     /// primary key, without scanning the in-memory message history.
     ResolveRunThread {
@@ -937,6 +1028,7 @@ impl ProjectionMutation {
                 | Self::FileDelete(_)
                 | Self::FileScopeDelete { .. }
                 | Self::RunDelete { .. }
+                | Self::RunScopeDelete { .. }
                 | Self::RunActionsReconcile { .. }
                 | Self::PageVersionsDelete(_)
                 | Self::ApprovalDelete(_)
@@ -980,6 +1072,10 @@ impl ProjectionMutation {
             Self::RunDelete { run_id, .. } | Self::ResolveRunThread { run_id, .. } => {
                 ProjectionRowKey::text(ProjectionTable::Runs, *run_id)
             }
+            Self::RunScopeDelete { scope } => ProjectionRowKey {
+                table: ProjectionTable::Runs,
+                parts: vec![ProjectionKey::Reconcile(scope.key())],
+            },
             Self::RunActionsReconcile { run_id, .. } => ProjectionRowKey {
                 table: ProjectionTable::Actions,
                 parts: vec![ProjectionKey::Reconcile(run_id.to_string())],

@@ -10,6 +10,7 @@ use neha::vault::{VaultBots, VaultKind};
 use serde_json::{Value, json};
 
 use crate::commit::CommitPlan;
+use crate::projection::RunScope;
 use crate::state::WakeupState;
 use crate::state::{
     AccessView, ActionView, ApprovalView, BotView, ChatStatus, ComputerView, GroupView,
@@ -413,7 +414,7 @@ fn subagent_run_and_consumed_delivery_state_round_trip_through_materialization()
     overlay.insert_run(run.id, run.clone());
     overlay.reply_entry(run.id).push(reply);
     overlay.commit_event();
-    let mutations = EntityMaterializer::mutations(&overlay.into_delta(), &base).unwrap();
+    let mutations = EntityMaterializer::mutations(&overlay.into_delta(), &base, &[]).unwrap();
 
     let active = find(&mutations, EntityKindName::ActiveRun, &run.id.to_string());
     let EntityChange::Upsert { data_json, .. } = &active.change else {
@@ -902,7 +903,7 @@ fn materializer_coalesces_maps_and_rewrites_vec_suffix_ordinals() {
     overlay.insert_user(id, user(id));
     overlay.commit_event();
     let delta = overlay.into_delta();
-    let mutations = EntityMaterializer::mutations(&delta, &base).unwrap();
+    let mutations = EntityMaterializer::mutations(&delta, &base, &[]).unwrap();
     let mutation = find(&mutations, EntityKindName::User, &id.to_string());
     assert!(
         matches!(mutation.change, EntityChange::Upsert { updated_seq, .. } if updated_seq == seq(5))
@@ -918,7 +919,7 @@ fn materializer_coalesces_maps_and_rewrites_vec_suffix_ordinals() {
     overlay.remove_rule(&first.rule);
     overlay.commit_event();
     let delta = overlay.into_delta();
-    let mutations = EntityMaterializer::mutations(&delta, &base).unwrap();
+    let mutations = EntityMaterializer::mutations(&delta, &base, &[]).unwrap();
     assert!(matches!(
         find(&mutations, EntityKindName::Rule, &first.rule.to_string()).change,
         EntityChange::Delete { updated_seq } if updated_seq == seq(7)
@@ -973,7 +974,7 @@ fn vault_saved_replacement_ordinals_match_a_full_rebuild() {
         overlay.push_vault_entry(replacement.clone());
         overlay.commit_event();
         let delta = overlay.into_delta();
-        let mutations = EntityMaterializer::mutations(&delta, &base).unwrap();
+        let mutations = EntityMaterializer::mutations(&delta, &base, &[]).unwrap();
         let actual = mutations
             .iter()
             .filter_map(|mutation| {
@@ -1005,7 +1006,8 @@ fn vault_saved_replacement_ordinals_match_a_full_rebuild() {
                 .push('!');
         }
         overlay.commit_event();
-        let mutations = EntityMaterializer::mutations(&overlay.into_delta(), &rebuilt).unwrap();
+        let mutations =
+            EntityMaterializer::mutations(&overlay.into_delta(), &rebuilt, &[]).unwrap();
         let expected = mutations
             .iter()
             .filter_map(|mutation| {
@@ -1067,7 +1069,7 @@ fn active_run_screen_guard_fields_each_trigger_an_entity_update() {
             delta.runs.changes.is_empty(),
             "{touched} must not need a RunView touch"
         );
-        let mutations = EntityMaterializer::mutations(&delta, &base).unwrap();
+        let mutations = EntityMaterializer::mutations(&delta, &base, &[]).unwrap();
         let mutation = find(&mutations, EntityKindName::ActiveRun, &run.id.to_string());
         let EntityChange::Upsert { data_json, .. } = &mutation.change else {
             panic!("the active Run must be rewritten");
@@ -1124,7 +1126,7 @@ fn vec_suffix_rewrite_uses_the_latest_point_touch_and_matches_incremental_writes
     batch.begin_event(seq(2));
     batch.skill_mut(&second.id).unwrap().name = "second-updated".to_owned();
     batch.commit_event();
-    let batch_mutations = EntityMaterializer::mutations(&batch.into_delta(), &base).unwrap();
+    let batch_mutations = EntityMaterializer::mutations(&batch.into_delta(), &base, &[]).unwrap();
     let batch_row = find(
         &batch_mutations,
         EntityKindName::Skill,
@@ -1149,7 +1151,7 @@ fn vec_suffix_rewrite_uses_the_latest_point_touch_and_matches_incremental_writes
             overlay.commit_event();
             overlay.into_delta()
         };
-        incremental.extend(EntityMaterializer::mutations(&delta, &state).unwrap());
+        incremental.extend(EntityMaterializer::mutations(&delta, &state, &[]).unwrap());
         delta.apply_to(&mut state);
     }
     let incremental_row = incremental
@@ -1231,7 +1233,8 @@ fn batched_and_incremental_entity_rows_match_across_deletes_and_run_cascades() {
         apply_step(&mut batch, step);
         batch.commit_event();
     }
-    let batch_rows = normalize(&EntityMaterializer::mutations(&batch.into_delta(), &base).unwrap());
+    let batch_rows =
+        normalize(&EntityMaterializer::mutations(&batch.into_delta(), &base, &[]).unwrap());
 
     let mut state = base.clone();
     let mut incremental = Vec::new();
@@ -1243,7 +1246,7 @@ fn batched_and_incremental_entity_rows_match_across_deletes_and_run_cascades() {
             overlay.commit_event();
             overlay.into_delta()
         };
-        incremental.extend(EntityMaterializer::mutations(&delta, &state).unwrap());
+        incremental.extend(EntityMaterializer::mutations(&delta, &state, &[]).unwrap());
         delta.apply_to(&mut state);
     }
     assert_eq!(batch_rows, normalize(&incremental));
@@ -1272,7 +1275,7 @@ fn materializer_expands_active_runs_and_cascades_finished_children() {
     overlay.insert_wait_skip(run.id, run.steps[0].skipped.clone());
     overlay.commit_event();
     let delta = overlay.into_delta();
-    let mutations = EntityMaterializer::mutations(&delta, &base).unwrap();
+    let mutations = EntityMaterializer::mutations(&delta, &base, &[]).unwrap();
     for (kind, id) in [
         (EntityKindName::ActiveRun, run.id.to_string()),
         (
@@ -1316,7 +1319,7 @@ fn materializer_expands_active_runs_and_cascades_finished_children() {
     overlay.retain_reply_seqs(|(known, _), _| *known != run.id);
     overlay.commit_event();
     let delta = overlay.into_delta();
-    let mutations = EntityMaterializer::mutations(&delta, &base).unwrap();
+    let mutations = EntityMaterializer::mutations(&delta, &base, &[]).unwrap();
     assert!(mutations.iter().any(|mutation| {
         mutation.kind == EntityKindName::ActiveRun
             && mutation.entity_id == run.id.to_string()
@@ -1338,6 +1341,56 @@ fn materializer_expands_active_runs_and_cascades_finished_children() {
 }
 
 #[test]
+fn a_bot_cascade_scopes_run_child_deletion_and_suppresses_per_id_deletes() {
+    let owner = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let mut run = run(Id::new());
+    run.bot = bot;
+    run.chat = chat;
+    run.status = RunStatus::Cancelled;
+    let run_id = run.id;
+    let mut base = State::default();
+    base.runs.insert(run_id, run);
+    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    overlay.begin_event(seq(9));
+    overlay.remove_run(&run_id);
+    overlay.commit_event();
+    let events = vec![Event {
+        seq: seq(9),
+        kind: EventKind::BotDeleted,
+        version: KIND_VERSION,
+        at: Timestamp::UNIX_EPOCH,
+        author: Author::User(owner),
+        acting: None,
+        command: Some(Id::new()),
+        data: json!({"bot":bot,"deleted_by":owner,"groups":[]}),
+    }];
+    let mutations = EntityMaterializer::mutations(&overlay.into_delta(), &base, &events).unwrap();
+    assert_eq!(
+        mutations
+            .iter()
+            .filter(|mutation| matches!(
+                mutation.change,
+                EntityChange::DeleteRunScope {
+                    scope: RunScope::Bot(scope_bot),
+                } if scope_bot == bot
+            ))
+            .count(),
+        1,
+        "{mutations:#?}"
+    );
+    assert!(!mutations.iter().any(|mutation| matches!(
+        mutation.change,
+        EntityChange::DeleteRunChildren { run, .. } if run == run_id
+    )));
+    assert!(!mutations.iter().any(|mutation| {
+        mutation.entity_id == run_id.to_string()
+            && matches!(mutation.change, EntityChange::Delete { .. })
+    }));
+}
+
+#[test]
 fn subagent_answers_reuse_the_unique_run_answer_identity() {
     let run = run(Id::new());
     let key = (run.id, 1, "call-subagent".to_owned());
@@ -1349,7 +1402,7 @@ fn subagent_answers_reuse_the_unique_run_answer_identity() {
     overlay.insert_subagent_answer(key, "subagent".to_owned());
     overlay.commit_event();
 
-    let error = EntityMaterializer::mutations(&overlay.into_delta(), &base).unwrap_err();
+    let error = EntityMaterializer::mutations(&overlay.into_delta(), &base, &[]).unwrap_err();
     assert!(matches!(
         error,
         super::materialize::EntityMaterializeError::Duplicate { .. }
@@ -1373,7 +1426,8 @@ fn materializer_retains_only_pending_or_active_referenced_cards() {
     run_mut(&mut overlay, run.id).approval = None;
     overlay.approval_mut(&card.approval).unwrap().handoff = true;
     overlay.commit_event();
-    let mutations = EntityMaterializer::mutations(&overlay.clone().into_delta(), &base).unwrap();
+    let mutations =
+        EntityMaterializer::mutations(&overlay.clone().into_delta(), &base, &[]).unwrap();
     assert!(matches!(
         find(
             &mutations,
@@ -1390,7 +1444,7 @@ fn materializer_retains_only_pending_or_active_referenced_cards() {
     run_mut(&mut overlay, run.id).approval = None;
     overlay.approval_mut(&card.approval).unwrap().decided = Some(true);
     overlay.commit_event();
-    let mutations = EntityMaterializer::mutations(&overlay.into_delta(), &base).unwrap();
+    let mutations = EntityMaterializer::mutations(&overlay.into_delta(), &base, &[]).unwrap();
     assert!(matches!(
         find(&mutations, EntityKindName::Approval, &card.approval.to_string()).change,
         EntityChange::Delete { updated_seq } if updated_seq == seq(11)
@@ -1406,7 +1460,7 @@ fn materializer_rejects_duplicate_ids_and_keeps_group_history() {
     overlay.push_mcp(server.clone());
     overlay.push_mcp(server);
     overlay.commit_event();
-    let error = EntityMaterializer::mutations(&overlay.into_delta(), &base).unwrap_err();
+    let error = EntityMaterializer::mutations(&overlay.into_delta(), &base, &[]).unwrap_err();
     assert!(matches!(
         error,
         super::materialize::EntityMaterializeError::Duplicate { .. }
@@ -1455,7 +1509,7 @@ fn materializer_rejects_duplicate_ids_and_keeps_group_history() {
     overlay.remove_group(&group);
     overlay.remove_group_threads(group);
     overlay.commit_event();
-    let mutations = EntityMaterializer::mutations(&overlay.into_delta(), &base).unwrap();
+    let mutations = EntityMaterializer::mutations(&overlay.into_delta(), &base, &[]).unwrap();
     assert!(mutations.iter().any(|mutation| {
         mutation.kind == EntityKindName::Group
             && matches!(mutation.change, EntityChange::Delete { .. })
@@ -1516,7 +1570,9 @@ fn batched_and_incremental_plans_converge_to_the_same_entity_rows() {
                     (mutation.kind, mutation.entity_id.clone()),
                     (mutation.dto_version, data_json.clone(), *updated_seq),
                 )),
-                EntityChange::Delete { .. } | EntityChange::DeleteRunChildren { .. } => None,
+                EntityChange::Delete { .. }
+                | EntityChange::DeleteRunChildren { .. }
+                | EntityChange::DeleteRunScope { .. } => None,
             })
             .collect::<std::collections::BTreeMap<_, _>>()
     };

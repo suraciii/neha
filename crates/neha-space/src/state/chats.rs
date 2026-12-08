@@ -433,6 +433,21 @@ impl State {
             .find(|chat| chat.bot == bot && chat.owner == account)
     }
 
+    /// Returns the private Chats one User owns, in identifier order.
+    ///
+    /// A cascade states its Run deletion as these Chat ids instead of the
+    /// Runs themselves, so a base State without resident Run views can still
+    /// name every Run the removal takes.
+    pub(crate) fn owned_chats(&self, owner: &Id) -> Vec<Id> {
+        let mut chats = self
+            .chats
+            .iter()
+            .filter_map(|(id, chat)| (chat.owner == *owner).then_some(*id))
+            .collect::<Vec<_>>();
+        chats.sort_unstable();
+        chats
+    }
+
     /// Returns a File in a Conversation the User can read.
     #[must_use]
     pub fn owned_file(&self, file: Id, owner: Id) -> Option<&FileView> {

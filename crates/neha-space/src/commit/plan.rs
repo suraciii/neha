@@ -170,11 +170,9 @@ impl CommitPlan {
         }
         let next_wakeup_at = next_wakeup.next_wakeup_at(now);
         let state_delta = overlay.into_delta();
-        let mut entity_mutations =
-            EntityMaterializer::mutations(&state_delta, base).map_err(|error| {
-                CommitPlanError::Entity {
-                    message: error.to_string(),
-                }
+        let mut entity_mutations = EntityMaterializer::mutations(&state_delta, base, &events)
+            .map_err(|error| CommitPlanError::Entity {
+                message: error.to_string(),
             })?;
         if expected_seq == Seq::ZERO
             && !entity_mutations

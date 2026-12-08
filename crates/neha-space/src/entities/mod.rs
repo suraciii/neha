@@ -27,7 +27,7 @@ pub(crate) use postgres::RUN_CHILDREN_DELETE_SQL;
 pub(crate) use postgres::write_entities as write_postgres_entities;
 pub(crate) use sqlite::write_entities as write_sqlite_entities;
 
-use crate::projection::StoredEntityRow;
+use crate::projection::{RunScope, StoredEntityRow};
 use crate::state::State;
 
 /// One coalesced cache change. `kind` is always a catalog value, never
@@ -56,7 +56,23 @@ pub(crate) enum EntityChange {
         action_ids: Vec<Id>,
         updated_seq: Seq,
     },
+    /// Deletes every Run a cascade removes and its tuple-key children and
+    /// actions, resolved from the projection tables inside the same
+    /// transaction instead of from a Hot State Run view.
+    DeleteRunScope {
+        scope: RunScope,
+    },
 }
+
+/// The entity kinds keyed by a Run prefix, deleted with every Run.
+pub(crate) const RUN_TUPLE_KINDS: [EntityKindName; 6] = [
+    EntityKindName::RunStep,
+    EntityKindName::RunReply,
+    EntityKindName::RunSteer,
+    EntityKindName::RunAnswer,
+    EntityKindName::ReplySeq,
+    EntityKindName::WaitSkip,
+];
 
 /// Decodes the cached `page_acl` rows into the Hot authorization index.
 ///
