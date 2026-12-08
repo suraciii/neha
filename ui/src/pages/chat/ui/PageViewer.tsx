@@ -9,6 +9,7 @@ import type { Account, Commands, PageAccess, PageView, User } from "@/shared/api
 import { t } from "@/shared/i18n";
 import { holdFocusIn } from "@/shared/lib/focusTrap";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
+import { createNarrowViewport } from "@/shared/lib/viewport";
 import Icon from "@/shared/ui/Icon";
 import PageHeader from "@/shared/ui/PageHeader";
 import { pageContentUrl } from "../model/pages";
@@ -109,7 +110,16 @@ export default function PageViewer(props: PageViewerProps) {
     const remove = openShortcutLayer({ id: "page-viewer", close: closeTop });
     return () => remove();
   });
-  onCleanup(holdFocusIn({ panel: () => root, fallback: back }));
+  // Only a phone viewer is modal; on a wide screen the Roster beside `.main`
+  // must stay keyboard-reachable.
+  const modal = createNarrowViewport();
+  createEffect(
+    () => modal(),
+    (narrow) => {
+      if (!narrow) return;
+      return holdFocusIn({ panel: () => root, fallback: back });
+    },
+  );
 
   // A sharing or delete dialog is a modal of its own: the keyboard stays inside
   // it until it closes, then returns to the control that opened it.

@@ -200,7 +200,7 @@ describe("the phone Chat header", () => {
     // tightens them to the same 40px the state controls already use, so the
     // header stops outweighing the stream above it.
     const head = media(chat, SMALL, ".chat__head");
-    expect(declaration(head, "gap")).toBe("6px");
+    expect(declaration(head, "gap")).toBe("4px");
     expect(declaration(head, "padding")).toBe("6px var(--chat-gutter) 4px");
 
     const back = media(chat, SMALL, ".chat__back");
@@ -230,19 +230,9 @@ describe("the phone screen", () => {
     expect(declaration(wide, "border")).toBe("0");
     expect(declaration(wide, "background")).toBe("transparent");
     expect(declaration(rule(chat, ".chat__screen-long"), "display")).toBe("none");
-    expect(declaration(media(chat, PHONE, ".chat__screen"), "display")).toBe("inline-flex");
-    expect(declaration(media(chat, PHONE, ".chat__screen-long"), "display")).toBe("inline");
-    // The screen toggle joins the floating group rather than keeping the wide
-    // pill's 31px height, and it stops pushing the name pill apart.
-    const toggle = media(chat, PHONE, ".chat__screen", true);
-    expect(declaration(toggle, "height")).toBe("40px");
-    expect(declaration(toggle, "flex")).toBe("none");
-    expect(declaration(toggle, "border-radius")).toBe("999px");
-    expect(declaration(toggle, "background")).toBe("var(--raised)");
-    expect(declaration(media(chat, PHONE, ".chat__screen"), "margin-left")).toBe("0");
-    // A phone has room for the glyph, not the word.
-    expect(declaration(media(chat, SMALL, ".chat__screen", true), "width")).toBe("40px");
-    expect(declaration(media(chat, SMALL, ".chat__screen-long", true), "display")).toBe("none");
+    // The phone drops the chip from the header; the Computer panel's clickable
+    // preview is the Screen's entry there, which keeps the 320px line fitting.
+    expect(declaration(media(chat, SMALL, ".chat__screen"), "display")).toBe("none");
     expect(chatView).toContain("chat__screen");
     expect(chatView).toContain("chat__screen-long");
   });

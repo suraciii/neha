@@ -631,13 +631,15 @@ export default function Roster(props: RosterProps) {
 
   async function setPrimary(bot: Bot) {
     setBotPrimaryError(false);
+    const openedFor = botMenu();
     const saved = await props.onPrimaryBot?.(bot.id);
+    // The menu may have moved to another Bot while the write was in flight:
+    // only the menu that sent this request may show its refusal or close.
+    if (openedFor === null || botMenu() !== openedFor) return;
     if (saved === false) {
       setBotPrimaryError(true);
       return;
     }
-    // The slot the menu changed is saved: close the menu over the row it
-    // changed rather than leaving it open with nothing left to do.
     closeBotMenu();
   }
 

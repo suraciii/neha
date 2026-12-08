@@ -269,10 +269,12 @@ describe("the takeover Card", () => {
   it("names a screen another client holds instead of offering to take it", async () => {
     waitingRun("control");
     const view = await openChat();
-    await waitFor(() => expect(element(view, ".chat__attention")).toBeTruthy());
+    await waitFor(() => expect(element(view, ".composer__pending")).toBeTruthy());
 
     expect(card(view)).toBeNull();
-    expect(element(view, ".chat__attention").textContent).toContain("You have the screen");
+    // No Card means no jump target: the header does not offer a dead button,
+    // and the composer states the pause.
+    expect(view.container.querySelector(".chat__attention")).toBeNull();
     // The composer stays live, and says the Bot is paused while the User has
     // the screen.
     expect(element(view, ".composer__pending").textContent).toContain(
@@ -300,12 +302,13 @@ describe("the takeover Card", () => {
     const view = await openChat();
 
     record("neha.run.waiting", { run: "r1", reason: "control" });
-    await waitFor(() =>
-      expect(element(view, ".chat__attention").textContent).toContain("You have the screen"),
-    );
+    await waitFor(() => expect(element(view, ".composer__pending")).toBeTruthy());
+    // A control wait has no Card to jump to, so there is no Attention button.
+    expect(view.container.querySelector(".chat__attention")).toBeNull();
 
     record("neha.action.started", { run: "r1", step: 1, action: "act1", tool: "shell" });
-    await waitFor(() => expect(view.container.querySelector(".chat__attention")).toBeNull());
+    await waitFor(() => expect(view.container.querySelector(".composer__pending")).toBeNull());
+    expect(view.container.querySelector(".chat__attention")).toBeNull();
   });
 
   it("follows the state a stale answer returns instead of the pressed button", async () => {
@@ -395,9 +398,8 @@ describe("the takeover Card", () => {
     const view = await openChat();
 
     record("neha.run.waiting", { run: "r1", reason: "control" });
-    await waitFor(() =>
-      expect(element(view, ".chat__attention").textContent).toContain("You have the screen"),
-    );
+    await waitFor(() => expect(element(view, ".composer__pending")).toBeTruthy());
+    expect(view.container.querySelector(".chat__attention")).toBeNull();
 
     record(
       "neha.computer.control",

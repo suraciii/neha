@@ -238,7 +238,10 @@ export function createMessageTimeline(
   // The header's waiting pill takes the reader to the Card that asked. The
   // stream shows one waiting approval at a time, and the credential request
   // Cards stay in the stream, so the Card to bring into view is the live one.
-  function jumpToWait() {
+  // The one card the reader can answer now: a Question addressed to them, the
+  // open Approval, or a pending Credential request. Both the header's Attention
+  // pill and the jump use this answer, so the button never points at nothing.
+  function waitTarget(): string | null {
     const approval = current();
     const question = Object.values(props.questions).find(
       (known) =>
@@ -248,12 +251,21 @@ export function createMessageTimeline(
       (known) => known.saved !== true && known.declined !== true,
     );
     const wanted = question?.question ?? approval?.approval ?? request?.request ?? null;
+    // A takeover Card has no wire identifier of its own; its card is the jump.
+    if (wanted === null && status.takeover() !== null) return "\0takeover";
+    return wanted;
+  }
+
+  function jumpToWait() {
+    const wanted = waitTarget();
     if (wanted === null) return;
     queueMicrotask(() => {
       const card =
-        findAttribute("data-approval", wanted) ??
-        findAttribute("data-request", wanted) ??
-        findAttribute("data-question", wanted);
+        wanted === "\0takeover"
+          ? document.querySelector<HTMLElement>(".takeover")
+          : (findAttribute("data-approval", wanted) ??
+            findAttribute("data-request", wanted) ??
+            findAttribute("data-question", wanted));
       if (!card) return;
       if (typeof card.scrollIntoView === "function") card.scrollIntoView({ block: "center" });
       card.focus();
@@ -314,6 +326,7 @@ export function createMessageTimeline(
     current,
     show,
     jumpToWait,
+    hasWaitTarget: () => waitTarget() !== null,
     joinFoot,
   };
 }

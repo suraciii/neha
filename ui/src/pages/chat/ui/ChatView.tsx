@@ -617,6 +617,7 @@ export default function ChatView(props: ChatViewProps) {
           groupView={groupView()}
           onGroupView={chooseGroupView}
           onJumpToWait={timeline.jumpToWait}
+          canJumpToWait={timeline.hasWaitTarget}
           onOpenMembers={openMembers}
           onGroupAction={openGroupAction}
         />

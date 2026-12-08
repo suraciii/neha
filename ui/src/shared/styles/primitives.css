@@ -421,15 +421,16 @@
     box-shadow: 0 0 0 2px var(--mp-ground);
   }
 
-  .member-pictures--tiles > *,
-  .member-pictures--trio > *,
-  .member-pictures--pair > * {
+  /* Two classes so the composite beats the standalone Avatar/BotAvatar size. */
+  .member-pictures.member-pictures--tiles > *,
+  .member-pictures.member-pictures--trio > *,
+  .member-pictures.member-pictures--pair > * {
     width: var(--mp-cell);
     height: var(--mp-cell);
   }
 
-  .member-pictures--single > *,
-  .member-pictures--empty > * {
+  .member-pictures.member-pictures--single > *,
+  .member-pictures.member-pictures--empty > * {
     width: var(--mp-size);
     height: var(--mp-size);
   }

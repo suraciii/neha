@@ -75,6 +75,7 @@ function header(
     status?: ChatStatus;
     approvals?: Approval[];
     busy?: boolean;
+    canJump?: boolean;
   } = {},
 ) {
   const command = vi.fn(async (name: string, args?: { subagent?: string }) => {
@@ -121,6 +122,7 @@ function header(
     onBack: vi.fn(),
     onBot: vi.fn(),
     onJumpToWait: vi.fn(),
+    canJumpToWait: () => options.canJump ?? true,
     onOpenMembers: vi.fn(),
     onGroupAction: vi.fn(),
     groupView: "stream" as const,
@@ -155,6 +157,7 @@ function header(
         status={status}
         groupNotifications={groupNotifications}
         onJumpToWait={base.onJumpToWait}
+        canJumpToWait={base.canJumpToWait}
         onOpenMembers={base.onOpenMembers}
         onGroupAction={base.onGroupAction}
         groupView={base.groupView}
@@ -331,6 +334,17 @@ describe("ChatHeader state precedence", () => {
     const waiting = header({ status: "working", busy: true, approvals: [firstUse] });
     expect(waiting.container.querySelector(".chat__state")).toBeNull();
     expect(element(waiting.container, ".chat__attention")).toBeTruthy();
+  });
+
+  it("does not invent Attention when no card is answerable", () => {
+    const view = header({ status: "waiting", canJump: false });
+    expect(view.container.querySelector(".chat__attention")).toBeNull();
+  });
+
+  it("keeps a failed Run ahead of a pending card", () => {
+    const view = header({ status: "failed", approvals: [firstUse], canJump: true });
+    expect(element(view.container, ".chat__state--failed")).toBeTruthy();
+    expect(view.container.querySelector(".chat__attention")).toBeNull();
   });
 
   it("keeps the failed pill as the only state", () => {

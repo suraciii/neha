@@ -165,11 +165,18 @@ function plainText(tree: Root | undefined): string {
 }
 
 function footnoteDefinitions(tree: Root | undefined): FootnoteDefinition[] {
-  return (
-    tree?.children.filter(
-      (child): child is FootnoteDefinition => child.type === "footnoteDefinition",
-    ) ?? []
-  );
+  const found: FootnoteDefinition[] = [];
+  const walk = (node: Nodes): void => {
+    if (node.type === "footnoteDefinition") {
+      found.push(node);
+      return;
+    }
+    if ("children" in node) {
+      for (const child of node.children) walk(child);
+    }
+  };
+  for (const child of tree?.children ?? []) walk(child);
+  return found;
 }
 
 function listItemLabel(node: ListItemNode): string {

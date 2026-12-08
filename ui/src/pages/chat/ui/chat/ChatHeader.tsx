@@ -55,6 +55,7 @@ type ChatHeaderProps = Pick<
   status: ChatStatusView;
   groupNotifications: ReturnType<typeof createNotificationMuteToggle>;
   onJumpToWait: () => void;
+  canJumpToWait: () => boolean;
   onOpenMembers: () => void;
   onGroupAction: (action: GroupAction) => void;
   groupView: GroupView;
@@ -421,26 +422,22 @@ export default function ChatHeader(props: ChatHeaderProps) {
   const available = () => props.chat?.bot_usable !== false;
   // The Space's projection of the Chat's Run state. A failed Run keeps its own
   // terminal pill, so it never reads as work in progress here.
+  // Attention is a jump, so it appears only when the stream holds the card the
+  // reader can answer; a takeover or another member's Question waits without
+  // inventing a button. A failed Run outranks any pending card.
+  const pending = () =>
+    status.waitingForAnswer() ||
+    status.waiting().length > 0 ||
+    status.questionWaiting() ||
+    status.credentialWaiting() ||
+    status.takeover() !== null;
+  const actionableWait = () => !status.failed() && pending() && props.canJumpToWait();
   const projection = (): ChatStatus =>
-    status.waitingForAnswer()
-      ? "waiting"
-      : status.failed()
-        ? "failed"
-        : props.busy
-          ? "working"
-          : "idle";
-  // The header reads the client's one precedence for a Bot's state: an
-  // unanswered request (an Approval, Question, Credential, or Control request)
-  // outranks work in progress, which outranks idle. The Cards in the stream can
-  // arrive before the projection catches up, so the Cards enter the same answer.
+    actionableWait() ? "waiting" : status.failed() ? "failed" : props.busy ? "working" : "idle";
   const state = () =>
     botStateOf({
       status: projection(),
-      waiting:
-        status.waiting().length > 0 ||
-        status.questionWaiting() ||
-        status.credentialWaiting() ||
-        status.takeover() !== null,
+      waiting: actionableWait(),
     });
   const hosted = () => computerOffersScreen(props.computer);
   const localWatch = () =>

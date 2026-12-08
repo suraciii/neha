@@ -27,6 +27,7 @@ import { t } from "@/shared/i18n";
 import { holdFocusIn } from "@/shared/lib/focusTrap";
 import { dateTimeLabel, durationLabel, tokenCount } from "@/shared/lib/format";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
+import { createNarrowViewport } from "@/shared/lib/viewport";
 import Icon from "@/shared/ui/Icon";
 import FileLightbox from "./FileLightbox";
 import "./RunDetailsView.css";
@@ -628,7 +629,31 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
     const remove = openShortcutLayer({ id: "run-details", close: props.onClose });
     return () => remove();
   });
-  onCleanup(holdFocusIn({ panel: () => root, fallback: () => back }));
+  // A phone sheet is modal; the desktop reader covers only `.main`, so the
+  // Roster beside it keeps the keyboard.
+  const modal = createNarrowViewport();
+  createEffect(
+    () => modal(),
+    (narrow) => {
+      if (!narrow) return;
+      return holdFocusIn({ panel: () => root, fallback: () => back });
+    },
+  );
+  // Returning from a Subagent run remounts this reader: the child row that
+  // held focus is gone, so the stable Back control takes it back.
+  let shownRun: string | undefined;
+  createEffect(
+    () => props.run,
+    (run) => {
+      if (shownRun !== undefined && run !== shownRun) {
+        queueMicrotask(() => {
+          if (!root || root.contains(document.activeElement)) return;
+          back?.focus();
+        });
+      }
+      shownRun = run;
+    },
+  );
   onCleanup(() => {
     generation += 1;
   });
@@ -638,7 +663,7 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
       class="run-details"
       ref={root}
       role="dialog"
-      aria-modal="true"
+      aria-modal={modal() ? "true" : undefined}
       aria-labelledby={titleId}
       data-run-details={props.run}
     >

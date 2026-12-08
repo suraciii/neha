@@ -2115,8 +2115,19 @@
      three 44px circles were the loudest thing above the stream. The picture
      steps down with them, and the title keeps the same type. */
     .chat__head {
-      gap: 6px;
+      gap: 4px;
       padding: 6px var(--chat-gutter) 4px;
+    }
+
+    /* The Screen lives on the Computer panel's clickable preview, and a
+       running pill would repeat the Stop control: the busiest 320px line keeps
+       Back, the named identity floor, Subagent, Attention, and Stop. */
+    .chat__screen {
+      display: none;
+    }
+
+    .chat__head .chat__state:not(.chat__state--failed) {
+      display: none;
     }
 
     .chat__back {
@@ -2158,6 +2169,7 @@
       padding: 0;
       justify-content: center;
       gap: 0;
+      overflow: visible;
     }
 
     .chat__background-glyph {
@@ -2180,8 +2192,8 @@
 
     .chat__background-count {
       position: absolute;
-      top: -4px;
-      right: -4px;
+      top: 0;
+      right: 0;
       display: grid;
       min-width: 18px;
       height: 18px;

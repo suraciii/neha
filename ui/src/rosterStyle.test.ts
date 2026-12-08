@@ -167,6 +167,17 @@ describe("the roster's Group pictures", () => {
     expect(declaration(rule(primitives, ".member-pictures--sm"), "--mp-size")).toBe("26px");
   });
 
+  it("sizes every tile child above the standalone Avatar and BotAvatar", () => {
+    // A single class plus `> *` ties the Avatar's own class; the composite
+    // names both classes so its 15px cell always wins.
+    const tile = sharedRule(primitives, ".member-pictures.member-pictures--tiles > *");
+    expect(declaration(tile, "width")).toBe("var(--mp-cell)");
+    expect(declaration(tile, "height")).toBe("var(--mp-cell)");
+    expect(
+      declaration(sharedRule(primitives, ".member-pictures.member-pictures--single > *"), "width"),
+    ).toBe("var(--mp-size)");
+  });
+
   it("fills a 2x2 mosaic for three or four members", () => {
     // The mosaic and trio share one grid; findRules carries the grouped arm.
     const mosaic = findRules(".member-pictures--tiles", { path: primitives })[0];
