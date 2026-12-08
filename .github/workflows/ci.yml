@@ -585,23 +585,25 @@ jobs:
         with:
           persist-credentials: false
 
+      # Store the cached N-1 executable outside target/ so Swatinem/rust-cache's
+      # post-job cleanup of target/ does not delete it before actions/cache saves it.
       - name: Restore the real N-1 binary
         if: github.ref != 'refs/heads/main'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: target/chaos-old
-          key: chaos-old-bin-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.NEHA_TEST_OLD_REF }}-${{ hashFiles('rust-toolchain.toml') }}
+          path: ${{ runner.temp }}/chaos-old
+          key: chaos-old-bin-v3-${{ runner.os }}-${{ runner.arch }}-${{ env.NEHA_TEST_OLD_REF }}-${{ hashFiles('rust-toolchain.toml') }}
           restore-keys: |
-            chaos-old-bin-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.NEHA_TEST_OLD_REF }}-
+            chaos-old-bin-v3-${{ runner.os }}-${{ runner.arch }}-${{ env.NEHA_TEST_OLD_REF }}-
 
       - name: Cache the real N-1 binary
         if: github.ref == 'refs/heads/main'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: target/chaos-old
-          key: chaos-old-bin-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.NEHA_TEST_OLD_REF }}-${{ hashFiles('rust-toolchain.toml') }}
+          path: ${{ runner.temp }}/chaos-old
+          key: chaos-old-bin-v3-${{ runner.os }}-${{ runner.arch }}-${{ env.NEHA_TEST_OLD_REF }}-${{ hashFiles('rust-toolchain.toml') }}
           restore-keys: |
-            chaos-old-bin-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.NEHA_TEST_OLD_REF }}-
+            chaos-old-bin-v3-${{ runner.os }}-${{ runner.arch }}-${{ env.NEHA_TEST_OLD_REF }}-
 
       - name: Restore Cargo cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -621,6 +623,8 @@ jobs:
 
       - name: Run Cluster chaos with evidence
         env:
+          # Set on the step, not the job, so rust-cache's job-env hash stays stable.
+          NEHA_TEST_OLD_CACHE_DIR: ${{ runner.temp }}/chaos-old
           RUST_TEST_THREADS: '1'
         run: just verify "$RUNNER_TEMP/verification" test-chaos
 
