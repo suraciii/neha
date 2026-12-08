@@ -28,6 +28,7 @@ JAVA_SOURCES = (
     "UpdateDialogLifecycle.java",
 )
 JSON_CONFIGS = ("capacitor.config.json", "package.json")
+CHOOSER_TEST = ANDROID / "test" / "chooser.test.mjs"
 
 
 def run(*command: str) -> None:
@@ -45,6 +46,9 @@ def main() -> None:
         config = ANDROID / name
         with config.open(encoding="utf-8") as source:
             json.load(source)
+
+    if CHOOSER_TEST.exists():
+        run("node", "--test", str(CHOOSER_TEST.relative_to(ROOT)))
 
     with tempfile.TemporaryDirectory(prefix="neha-android-lint-") as output:
         sources = [str((JAVA_DIR / name).relative_to(ROOT)) for name in JAVA_SOURCES]

@@ -1,0 +1,157 @@
+// The chooser must follow native update state through the push event alone: the
+// user can cancel a download in the native dialog without any page visibility
+// change, and the footer has to leave "Downloading…" and enable Update/Install.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import vm from "node:vm";
+
+const ANDROID = dirname(dirname(fileURLToPath(import.meta.url)));
+const source = readFileSync(join(ANDROID, "www", "chooser.js"), "utf8");
+
+function element(tag = "div") {
+  const listeners = new Map();
+  return {
+    tag,
+    hidden: false,
+    disabled: false,
+    textContent: "",
+    value: "",
+    title: "",
+    className: "",
+    type: "",
+    children: [],
+    classList: { add() {}, remove() {}, toggle() {} },
+    addEventListener(type, listener) {
+      const entries = listeners.get(type) || [];
+      entries.push(listener);
+      listeners.set(type, entries);
+    },
+    append(...nodes) {
+      this.children.push(...nodes);
+    },
+    appendChild(node) {
+      this.children.push(node);
+    },
+    replaceChildren() {
+      this.children = [];
+    },
+    setAttribute() {},
+    removeAttribute() {},
+    remove() {},
+    focus() {},
+    scrollIntoView() {},
+    querySelector() {
+      return null;
+    },
+    querySelectorAll() {
+      return [];
+    },
+  };
+}
+
+function openChooser(initialUpdate) {
+  let update = initialUpdate;
+  const elements = new Map();
+  const listeners = new Map();
+  const intervals = [];
+  const document = {
+    hidden: false,
+    body: element("body"),
+    getElementById(id) {
+      if (!elements.has(id)) elements.set(id, element(id));
+      return elements.get(id);
+    },
+    createElement(tag) {
+      return element(tag);
+    },
+    addEventListener() {},
+  };
+  const plugin = {
+    state: async () => ({ origin: null, spaces: [], active: null, limit: 20 }),
+    updateState: async () => update,
+    addListener(event, listener) {
+      listeners.set(event, listener);
+      return Promise.resolve({ remove() {} });
+    },
+    checkUpdate: async () => update,
+    startUpdate: async () => {},
+  };
+  const sandbox = {
+    Capacitor: { Plugins: { NehaSpace: plugin } },
+    console,
+    document,
+    history: { replaceState() {} },
+    location: { href: "https://localhost/index.html" },
+    navigator: { language: "en-US", languages: ["en-US"] },
+    URL,
+    setInterval() {
+      intervals.push("timer");
+    },
+  };
+  sandbox.window = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(source, sandbox, { filename: "chooser.js" });
+  return {
+    element(id) {
+      return document.getElementById(id);
+    },
+    hasListener(event) {
+      return listeners.has(event);
+    },
+    update(next) {
+      update = next;
+    },
+    emit(event) {
+      const listener = listeners.get(event);
+      assert.ok(listener, `${event} listener is registered`);
+      listener();
+    },
+    intervals,
+  };
+}
+
+async function settle() {
+  for (let index = 0; index < 8; index++) await Promise.resolve();
+}
+
+test("the chooser follows native update events without polling or visibility changes", async () => {
+  const downloading = {
+    currentVersion: "2026.12.1",
+    channel: "stable",
+    status: "downloading",
+    supported: true,
+    availableVersion: "2026.12.2",
+    availableVersionCode: 202612002,
+    size: 8812544,
+    cached: false,
+  };
+  const chooser = openChooser(downloading);
+  await settle();
+
+  const footer = chooser.element("update-footer");
+  const action = chooser.element("update-action");
+  assert.equal(chooser.hasListener("updateChanged"), true);
+  assert.equal(footer.hidden, false);
+  assert.equal(action.textContent, "Downloading…");
+  assert.equal(action.disabled, true);
+
+  // The native side cancels the download and reports the available update; the
+  // page never becomes hidden and no timer runs.
+  chooser.update({ ...downloading, status: "available" });
+  chooser.emit("updateChanged");
+  await settle();
+  assert.equal(action.textContent, "Update to v2026.12.2 (8.4 MB)");
+  assert.equal(action.disabled, false);
+
+  // A verified APK that a later cancel kept cached offers Install.
+  chooser.update({ ...downloading, status: "ready_to_install", cached: true });
+  chooser.emit("updateChanged");
+  await settle();
+  assert.equal(action.textContent, "Install v2026.12.2");
+  assert.equal(action.disabled, false);
+
+  assert.deepEqual(chooser.intervals, []);
+});
