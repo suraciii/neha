@@ -65,6 +65,12 @@ pub(super) async fn run(command: Serve) -> Result<()> {
     if role == Role::Gateway {
         return run_gateway(port, stop).await;
     }
+    // The local `stdio` sandbox must deny this machine's Computer credentials
+    // even though they live outside the Space home. The Computer module owns
+    // the resolution, so `neha-space` never depends on `neha-app`; a partial
+    // resolution is carried through as incomplete, and a host-native stdio
+    // policy refuses to start rather than run with a narrower fence.
+    let private_roots = crate::computer::credential_private_roots();
     let ui = ui
         .or_else(|| std::env::var_os("NEHA_UI_DIR").map(std::path::PathBuf::from))
         .or_else(|| Some(std::path::PathBuf::from("ui/dist")).filter(|path| path.is_dir()));
@@ -148,7 +154,7 @@ pub(super) async fn run(command: Serve) -> Result<()> {
             Role::Space => neha_space::hosting::Role::Space,
             Role::Gateway => unreachable!("the Gateway role returned above"),
         };
-        let running = neha_space::hosting::Hosting::start_with_role(
+        let running = neha_space::hosting::Hosting::start_with_role_and_private_roots(
             neha_space::hosting::Config {
                 root,
                 storage,
@@ -161,6 +167,7 @@ pub(super) async fn run(command: Serve) -> Result<()> {
             },
             listener,
             hosting_role,
+            private_roots.clone(),
         )
         .await
         .context("the multi-Space deployment cannot start")?;
@@ -252,7 +259,7 @@ pub(super) async fn run(command: Serve) -> Result<()> {
             Role::Space => neha_space::hosting::Role::Space,
             Role::Gateway => unreachable!("the Gateway role returned above"),
         };
-        let running = neha_space::hosting::Hosting::start_with_role(
+        let running = neha_space::hosting::Hosting::start_with_role_and_private_roots(
             neha_space::hosting::Config {
                 root: home.root().to_path_buf(),
                 storage,
@@ -265,6 +272,7 @@ pub(super) async fn run(command: Serve) -> Result<()> {
             },
             listener,
             hosting_role,
+            private_roots.clone(),
         )
         .await
         .context("the single-Space deployment cannot start")?;
@@ -343,6 +351,7 @@ pub(super) async fn run(command: Serve) -> Result<()> {
             return Err(error).context("the Space cannot start");
         }
     };
+    let startup = startup.with_private_roots(private_roots);
     let has_ui = ui.is_some();
     let failure_home = home.clone();
     let running = match neha_space::start_with_ui_prepared(home, ui, startup).await {

@@ -55,6 +55,10 @@ One resolved `DeploymentPolicy` supplies each Deployment's `UxMode`, `AddressMod
 | `security.allow_process_master_key` | Always false; every Space owns one master key |
 | `max_spaces` | The Deployment's Space limit; single mode permits only its default Space |
 
+`security.allow_stdio_mcp` follows the Space's runtime boundary, not the presence of a Supervisor alone. A `Local Space` keeps its host-native `stdio` sandbox even when a Supervisor supplies its worker-backed Hosted Computers. A non-containerized Standalone Space allows `stdio` only when it has no Supervisor.
+
+A containerized Space (`NEHA_CONTAINERIZED=1`, which the Space image sets) refuses `stdio` even when its Workers are disabled. An existing container deployment thus never becomes allowed through a missing environment variable. Multi-Space and Cluster deployments refuse `stdio` unconditionally.
+
 ## The Command surface
 
 The Command surface is the set of commands a Space accepts and the Events it sends. Every browser client, CLI, and Bot's loop reaches a Space through it for Space work. One definition produces the Space's types and the clients' types.

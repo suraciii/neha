@@ -320,7 +320,7 @@ pub(super) fn vault_runtime<'a>(
         computer,
         state: &space.state,
         store: &space.store,
-        local: Some(&space.local),
+        local_plugins: Some(&space.local_plugins),
         blobs: &space.blobs,
         bot,
         run,

@@ -45,7 +45,7 @@ use crate::diagnostics::scrub_error;
 use crate::dispatch::send::message_send;
 pub(crate) use crate::dispatch::send::{HandoffDeps, HandoffRequest, bot_handoff_message};
 use crate::identity::{Account, Identity};
-use crate::local::LocalSandboxRoot;
+use crate::local::{LocalPluginRoot, LocalSandboxRoot};
 pub(crate) use crate::memory::{memory_entry_json, memory_limits_json, memory_used_json};
 #[cfg(test)]
 use crate::model::ModelClient;
@@ -347,8 +347,12 @@ pub struct CommandContext<'a> {
     pub(crate) runtime: &'a SharedRuntime,
     /// The configuration values this running Space uses.
     pub config: &'a SpaceConfig,
-    /// The path root for a process-local sandbox; absent for Worker-backed Spaces.
-    pub(crate) local: Option<&'a LocalSandboxRoot>,
+    /// The path root for a process-local Hosted Computer sandbox; absent for a
+    /// Worker-backed or containerized Space.
+    pub(crate) local_hosted: Option<&'a LocalSandboxRoot>,
+    /// The path root a `stdio` MCP server's data lives in; absent when this
+    /// deployment refuses `stdio` servers.
+    pub(crate) local_plugins: Option<&'a LocalPluginRoot>,
     /// The File store.
     pub blobs: &'a Blobs,
     /// The Provider keys.

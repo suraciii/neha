@@ -280,6 +280,29 @@ pub struct Startup {
     public_url: Option<String>,
     proxy: ProxyConfig,
     worker_config: Option<crate::workers::WorkerConfig>,
+    /// Credential directories outside the Space home that the `stdio`
+    /// sandbox must deny, resolved by the caller that knows them.
+    private_roots: crate::config::PrivateRoots,
+}
+
+impl Startup {
+    /// Adds private roots the Space's `stdio` sandbox must deny.
+    ///
+    /// The start resolves the Space's own roots. A caller adds locations it
+    /// alone knows how to resolve, such as this machine's Computer
+    /// configuration directory and CLI session credential.
+    #[must_use]
+    pub fn with_private_roots(mut self, private_roots: crate::config::PrivateRoots) -> Self {
+        self.private_roots = private_roots;
+        self
+    }
+
+    /// Returns the extra private roots this start carries, for tests.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn private_roots_for_test(&self) -> &[PathBuf] {
+        self.private_roots.roots()
+    }
 }
 
 impl SpaceServer {
@@ -623,6 +646,19 @@ pub mod test_support {
     /// Returns whether the real startup path selected the Worker runtime.
     pub fn worker_runtime_for_test(server: &SpaceServer) -> bool {
         server.worker_runtime.is_some()
+    }
+
+    /// Returns whether the resolved policy allows `stdio` MCP servers.
+    pub fn stdio_allowed_for_test(server: &SpaceServer) -> bool {
+        server.config.policy.security.allow_stdio_mcp
+    }
+
+    /// Returns which local roots the real startup path created.
+    pub fn local_roots_for_test(server: &SpaceServer) -> (bool, bool) {
+        (
+            server.local_hosted.is_some(),
+            server.local_plugins.is_some(),
+        )
     }
 
     /// Opens an independent PostgreSQL runtime for multi-owner tests.

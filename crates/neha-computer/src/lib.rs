@@ -39,6 +39,16 @@ pub mod screen_driver;
 #[cfg(windows)]
 pub mod win32;
 
+/// Darwin process-tree helpers shared with another crate's sandbox.
+///
+/// The stdio MCP sandbox starts a server in its own process group and keeps
+/// the tree that leaves that group observable, so it needs the same sampling
+/// and group-kill calls this crate uses for a Computer's shell.
+#[cfg(target_os = "macos")]
+pub mod darwin {
+    pub use crate::local::darwin_process::{Tree, kill_group};
+}
+
 pub use action::{
     Action, ActionResult, ActionStatus, ByteError, ComputerRuntime, ShellOutput, ToolOutput,
 };

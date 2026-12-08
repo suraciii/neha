@@ -228,6 +228,167 @@ async fn catalog_cache_follows_deployment_mode_at_public_entry() {
     }
 }
 
+/// The real startup entry separates Worker backing from containerization.
+///
+/// A Local Space keeps its host-native `stdio` sandbox when a Supervisor
+/// supplies its Hosted Computers; a containerized Space refuses `stdio` even
+/// with its Workers disabled; a disabled Worker subsystem leaves no in-process
+/// sandbox a Hosted Computer could use.
+#[tokio::test(flavor = "multi_thread")]
+async fn deployment_policy_separates_worker_backing_from_containerization() {
+    const CHILD: &str = "NEHA_TEST_POLICY_CHILD";
+    const CASE: &str = "NEHA_TEST_POLICY_CASE";
+    if let Ok(case) = std::env::var(CASE) {
+        let directory = tempfile::tempdir().unwrap();
+        // Resolve the home without preparing it: the startup entry, not this
+        // test, decides which local roots a deployment creates.
+        let home = neha_space::Home::resolve(directory.path()).unwrap();
+        let server = SpaceServer::open(home).await.unwrap();
+        let stdio = neha_space::test_support::server::stdio_allowed_for_test(&server);
+        let worker = neha_space::test_support::server::worker_runtime_for_test(&server);
+        let (hosted, plugins) = neha_space::test_support::server::local_roots_for_test(&server);
+        let workspaces = directory.path().join("workspaces");
+        let plugin_data = directory.path().join("plugin-data");
+        match case.as_str() {
+            "local" => {
+                assert!(!worker);
+                assert!(stdio);
+                assert!(hosted, "the process-local Hosted Computer root exists");
+                assert!(plugins);
+                assert!(workspaces.is_dir());
+                assert!(plugin_data.is_dir());
+            }
+            "local-supervisor" => {
+                assert!(worker);
+                assert!(stdio, "a Local Space keeps its host-native stdio sandbox");
+                assert!(!hosted, "the Supervisor owns the Workspace");
+                assert!(plugins);
+                assert!(!workspaces.exists());
+                assert!(plugin_data.is_dir());
+            }
+            "standalone-supervisor" => {
+                assert!(worker);
+                assert!(!stdio, "a Worker-backed Hosted Space refuses stdio servers");
+                assert!(!hosted);
+                assert!(!plugins);
+                assert!(!workspaces.exists());
+                assert!(!plugin_data.exists());
+            }
+            "standalone-disabled" => {
+                assert!(!worker);
+                assert!(stdio);
+                assert!(
+                    !hosted,
+                    "a disabled Worker subsystem leaves no in-process sandbox"
+                );
+                assert!(plugins);
+                assert!(!workspaces.exists());
+                assert!(plugin_data.is_dir());
+            }
+            "containerized-disabled" => {
+                assert!(!worker);
+                assert!(
+                    !stdio,
+                    "the container boundary refuses stdio even without Workers"
+                );
+                assert!(!hosted);
+                assert!(!plugins);
+                assert!(!workspaces.exists());
+                assert!(!plugin_data.exists());
+            }
+            other => panic!("unknown policy case: {other}"),
+        }
+        return;
+    }
+
+    for (case, mode, supervisor, disabled, containerized) in [
+        ("local", "local", false, false, false),
+        ("local-supervisor", "local", true, false, false),
+        ("standalone-supervisor", "standalone", true, false, false),
+        ("standalone-disabled", "standalone", false, true, false),
+        ("containerized-disabled", "standalone", false, true, true),
+    ] {
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "server::startup::deployment_policy_separates_worker_backing_from_containerization",
+            ])
+            .env(CHILD, "1")
+            .env(CASE, case)
+            .env("NEHA_DEPLOYMENT_MODE", mode);
+        if supervisor {
+            command
+                .env("NEHA_WORKER_SUPERVISOR_URL", "http://supervisor:8787")
+                .env("NEHA_WORKER_SUPERVISOR_TOKEN", "test-supervisor-token");
+        } else {
+            command
+                .env_remove("NEHA_WORKER_SUPERVISOR_URL")
+                .env_remove("NEHA_WORKER_SUPERVISOR_TOKEN");
+        }
+        if disabled {
+            command.env("NEHA_WORKERS_DISABLED", "true");
+        } else {
+            command.env_remove("NEHA_WORKERS_DISABLED");
+        }
+        if containerized {
+            command.env("NEHA_CONTAINERIZED", "1");
+        } else {
+            command.env_remove("NEHA_CONTAINERIZED");
+        }
+        let output = command.output().expect("the child test process starts");
+        assert!(
+            output.status.success(),
+            "policy case {case} failed: {}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+/// A Local deployment validates Worker settings too, so a conflicting pair
+/// fails before a listener or database opens.
+#[test]
+fn a_local_deployment_validates_worker_settings_at_public_entry() {
+    const CHILD: &str = "NEHA_TEST_LOCAL_WORKERS_CHILD";
+    const CASE: &str = "NEHA_TEST_LOCAL_WORKERS_CASE";
+    if let Ok(case) = std::env::var(CASE) {
+        let error = neha_space::validate_startup_config_with_resources(
+            neha_space::DeploymentMode::Local,
+            None,
+            true,
+        )
+        .expect_err("the Worker settings are invalid")
+        .to_string();
+        match case.as_str() {
+            "conflict" => assert!(error.contains("mutually exclusive"), "{error}"),
+            "value" => assert!(error.contains("NEHA_WORKERS_DISABLED"), "{error}"),
+            other => panic!("unknown Worker settings case: {other}"),
+        }
+        return;
+    }
+
+    for (case, disabled) in [("conflict", "true"), ("value", "maybe")] {
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "server::startup::a_local_deployment_validates_worker_settings_at_public_entry",
+            ])
+            .env(CHILD, "1")
+            .env(CASE, case)
+            .env("NEHA_WORKER_SUPERVISOR_URL", "http://supervisor:8787")
+            .env("NEHA_WORKERS_DISABLED", disabled);
+        let output = command.output().expect("the child test process starts");
+        assert!(
+            output.status.success(),
+            "Worker settings case {case} failed: {}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_public_tls_proxy_uses_its_https_origin_and_secure_cookie() {
     let dir = tempfile::tempdir().unwrap();

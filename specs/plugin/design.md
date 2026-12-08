@@ -135,9 +135,21 @@ An update preserves matching components' Vault credentials, Bot bindings, and Ap
 
 A `streamable-http` server runs elsewhere; the Space calls it over HTTPS, or over HTTP on loopback.
 
-A `stdio` server runs on the Space's machine in a sandbox that mounts the system read-only and the server's data directory read-write. On Linux that sandbox is bubblewrap. Only a Local Space or a non-containerized Standalone Space MAY install or run a `stdio` MCP server.
+A `stdio` server runs on the Space's machine in a sandbox. On Linux the bubblewrap sandbox mounts the system read-only and the server's data directory read-write. Only a Local Space or a non-containerized Standalone Space MAY install or run one.
 
 Multi-Space and Cluster deployments MUST refuse both installation and launch. A containerized Standalone deployment MUST refuse both.
+
+On macOS a `Local Space` runs a `stdio` server under Seatbelt (`sandbox-exec`) with a profile built for that server. The profile runs with the host account's ordinary permissions, then denies every private root outright: the Space's own home, a Hosted Deployment's root (`NEHA_HOME`), the Neha configuration directory, and the Computer configuration directory (`computer.json`).
+
+The Neha configuration directory holds the Local ticket and the CLI's session credential. The Computer configuration directory holds `computer.json` with the channel token, so a `stdio` server cannot use either to pair as the Owner or read another Space's credential.
+
+Unlike Linux's bubblewrap, the macOS profile does not make the whole system read-only: the package can still use the host account's files outside those private roots, which keeps `npx`/`uvx` caches working.
+
+The extracted package (`PLUGIN_ROOT`) is read-only, and the only writable places under those roots are the server's data directory (`PLUGIN_DATA`) and the launch's private temporary directory (`TMPDIR`). The Space's `PATH`, `HOME`, and canonical `TMPDIR` win over a package's values.
+
+It denies `process-info*` and `signal` against processes outside the sandbox, so a server cannot read the Space's process environment or credentials through another process. A data directory nested inside the Space's home gets metadata-only rules for each ancestor. The server's `NEHA_MCP_TOKEN` reaches it only through its environment.
+
+macOS process containment is best effort: the launch leads its own process group, a sampler records its descendants, and a stop scans once more before killing. A descendant that leaves the group and is reparented to `launchd` between scans can outlive the stop; Linux's bubblewrap `--die-with-parent` is the stronger kernel guarantee.
 
 An allowed `stdio` launch extracts the stored Plugin archive into a temporary directory before it starts the process. The launch's client owns that directory and removes it after the process exits. `${PLUGIN_ROOT}` names the extraction; `${PLUGIN_DATA}` continues to name the Plugin's persistent data directory.
 

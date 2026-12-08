@@ -1053,7 +1053,7 @@ fn preview_read(context: &CommandContext<'_>, read: ReadPackage) -> Result<Outco
     let name = read.package.manifest.name.clone();
     let published_root = planned_package_root();
     let published_data = context
-        .local
+        .local_plugins
         .map_or_else(PathBuf::new, |local| local.plugin_data_dir(&name));
     let plan = {
         let state = context
@@ -1586,7 +1586,7 @@ fn plan_install(
     // persistent data directory.
     let published_root = planned_package_root();
     let published_data = context
-        .local
+        .local_plugins
         .map_or_else(PathBuf::new, |local| local.plugin_data_dir(&prepared.name));
     let (replaced, old_servers, old_skills, plan) = {
         let state = context
@@ -1687,7 +1687,7 @@ async fn publish_package(
         )
     }) {
         let local = context
-            .local
+            .local_plugins
             .ok_or_else(|| ApiError::invalid_argument(crate::hosting::STDIO_REFUSAL))?;
         std::fs::create_dir_all(local.plugin_data_dir(&prepared.name))
             .map_err(|_| ApiError::internal("cannot create the package's data directory"))?;
