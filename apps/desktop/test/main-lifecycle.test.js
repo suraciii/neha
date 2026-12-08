@@ -222,7 +222,7 @@ test("before-quit waits for the same in-flight cleanup instead of quitting early
     return space;
   };
   vm.runInContext(
-    "driverTask = __driver; stopLocalComputer = __stopLocal; stopSpace = __stopSpace;",
+    "driverTask = __driver; stopAllLocalComputers = __stopLocal; stopSpace = __stopSpace;",
     main.context,
   );
 
@@ -257,7 +257,7 @@ test("an aborted install makes a stopped Local Space startable again", async (t)
     vm.runInContext("server = undefined", main.context);
   };
   vm.runInContext(
-    "stopLocalComputer = __stopLocal; stopSpace = __stopSpace; server = {};",
+    "stopAllLocalComputers = __stopLocal; stopSpace = __stopSpace; server = {};",
     main.context,
   );
   await vm.runInContext("cleanup()", main.context);
@@ -444,13 +444,16 @@ test("installation quiesces a Local Computer that starts during cleanup", async 
   await flush();
   assert.equal(child.killed, true);
   vm.runInContext("resumeLocalComputer()", main.context);
-  assert.equal(vm.runInContext("loginWatcher !== undefined", main.context), true);
+  assert.equal(
+    vm.runInContext('computerController("local").watcher !== undefined', main.context),
+    true,
+  );
 
   clock.advance(1_000);
   assert.equal((await installing).ok, true);
   assert.equal(installerCalls, 1);
   assert.equal(servicesAtInstall, false, "the installer starts only after the new watcher stops");
-  assert.equal(vm.runInContext("loginWatcher", main.context), undefined);
+  assert.equal(vm.runInContext('computerController("local").watcher', main.context), undefined);
   assert.equal(vm.runInContext("cleanupDone", main.context), true);
 });
 
@@ -554,7 +557,7 @@ test("a failed cleanup cancels the quit and allows a retry", { timeout: 10000 },
   main.context.__failingStop = async () => {
     throw new Error("the daemon did not stop");
   };
-  vm.runInContext("stopLocalComputer = __failingStop;", main.context);
+  vm.runInContext("stopAllLocalComputers = __failingStop;", main.context);
 
   let prevented = false;
   main.handlers.get("before-quit")({ preventDefault: () => { prevented = true; } });
@@ -568,7 +571,7 @@ test("a failed cleanup cancels the quit and allows a retry", { timeout: 10000 },
   assert.match(main.errors[0].title, /did not quit/i);
 
   main.context.__stopOk = async () => {};
-  vm.runInContext("stopLocalComputer = __stopOk;", main.context);
+  vm.runInContext("stopAllLocalComputers = __stopOk;", main.context);
   main.handlers.get("before-quit")({ preventDefault: () => { prevented = true; } });
   for (let attempt = 0; attempt < 50 && main.quitCalls() === 0; attempt += 1) await flush();
   assert.equal(main.quitCalls(), 1, "a retry after cleanup succeeds");

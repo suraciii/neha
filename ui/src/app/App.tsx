@@ -561,6 +561,27 @@ export default function App() {
     void boot();
   });
 
+  // A Local Computer pairing started from the native menu arrives here as its
+  // one-use code. This signed-in Space page owns the server approval, so the
+  // shell can finish the pairing without exposing its token or polling secret.
+  onSettled(() => {
+    const bridge = spacePageBridge();
+    if (!bridge?.onLocalComputerCode) return;
+    return bridge.onLocalComputerCode(({ code }) => {
+      if (typeof code !== "string" || code === "") return;
+      void commands
+        .command<Computer>("computer_add", { code })
+        .then(() => {
+          // An open Settings section reads the list again; it owns the
+          // permission wording for the Computer that just appeared.
+          window.dispatchEvent(new CustomEvent("neha-computers-changed"));
+        })
+        .catch((error) => {
+          console.warn("The Local Computer pairing could not be approved:", error);
+        });
+    });
+  });
+
   onCleanup(() => {
     computersGeneration += 1;
     chatRuntime.dispose();

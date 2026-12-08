@@ -134,13 +134,16 @@ A child-process timeout or backup failure MUST abort installation and restore `R
 A multi-Space Deployment root loads in a separate remote view. The root view is untrusted, gets no Space-list access, and creates no saved Space entry. A SingleOrigin Deployment uses its Space view for Control Plane pages and opens no root view.
 
 Only a trusted page reads or changes the saved Space list. A Space page loads
-over its own origin with the same sandbox and no Node integration. It gets five
-methods and never the list:
+over its own origin with the same sandbox and no Node integration. It gets
+exactly these eight methods and never the list:
 
 | Method | What the Space page gets |
 | --- | --- |
 | `openSpaces(rect)` | Opens the Spaces page beside the chip, whose rectangle `rect` is in CSS pixels |
 | `getSpaceLabel()` | Resolves the label of the Space on this computer |
+| `localComputerId(candidateId?)` | Resolves the Computer id only when a saved pairing names this same Space and, when given, the candidate |
+| `pairLocalComputer()` | Asks the main process to pair this machine with the Space this page shows, after a native confirmation. Resolves with the one-use code, never the pairing token or polling secret; `cancelled` means the User declined |
+| `onLocalComputerCode(callback)` | Calls back with the one-use code of a pairing started from the native menu, and returns a function that ends the subscription |
 | `onSpaceAttention(callback)` | Calls back with the number of Bots waiting in the other Spaces, and returns a function that ends the subscription |
 | `hostedRoot()` | Resolves the normalized deployment-root origin for this Space, or `null` when no same-deployment root can be derived |
 | `openYourSpaces()` | In a multi-Space Deployment, opens that root in the root view and resolves `{ok:true}` or `{ok:false,message?}`; in SingleOrigin, resolves `{ok:false}` |
@@ -148,6 +151,48 @@ methods and never the list:
 The shell exposes these methods only to a page whose origin belongs to a saved
 Space. A Space page learns no other Space's name or address. Until the saved
 list loads, `getSpaceLabel()` resolves the Space's host.
+
+### Local Computer pairing
+
+A Space page is untrusted content. It MUST NOT pair the machine as a Local
+Computer, or start or stop one, without the main process.
+
+`pairLocalComputer()` accepts no Space URL. The main process derives the Space
+from the view that called it and shows an operating-system confirmation naming
+that Space's origin and the Workspace path before it sends anything.
+
+A confirmation from the native **Local Computer** menu follows the same rule
+for the active Space. A declined confirmation sends no request and writes no
+pairing.
+
+The main process generates the pairing token and polling secret, keeps them in
+memory, and sends them only in the pairing request body to
+`<space>/api/computers/pair`.
+
+The renderer receives only the one-use code, which the signed-in Space approves
+through the command surface. The main process polls
+`<space>/api/computers/pair/<device>` until the Space approves the machine or
+the code expires.
+
+Pairings live in `<userData>/computer/computer.json`, version 2. Every write is
+atomic: a same-directory `0600` temporary file, flushed, and renamed into place.
+
+A Local Space's key is `http://neha-<hash>.localhost` with the changing port
+removed; every other Space keeps its whole origin. Before starting a Local
+Space's daemon, the shell atomically refreshes that record's `space_url` to the
+origin the new start serves.
+
+The Local Space keeps `<userData>/workspace`. A Hosted Space gets
+`<userData>/workspaces/<slug>`, a sibling root, never a directory below the
+Local Space's. The shell refuses two Workspaces that are equal or contain one
+another, comparing path segments rather than string prefixes.
+
+One controller per Space owns that Space's daemon, pairing request, login
+watcher, driver state, and status. The menu, tray, and updater read every
+controller.
+
+Removing a Space stops its controller and forgets its pairing entry without
+touching another Space. An update install quiesces every controller.
 
 The trusted Spaces picker also reads the deployment root it can open and opens
 that root in the root view. Its current Space's root comes first; a root the

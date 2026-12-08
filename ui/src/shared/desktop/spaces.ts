@@ -80,6 +80,13 @@ export interface SpacePageBridge {
   getSpaceLabel(): Promise<string>;
   // The paired Computer on this machine for this Space and candidate, if any.
   localComputerId?(candidateId?: string): Promise<string | null>;
+  // Pairs this machine with the Space this page shows, after a native
+  // confirmation. Resolves with only the one-use code; the renderer never sees
+  // the pairing token or the polling secret. `cancelled` means the User declined
+  // the confirmation. An older shell has no such method.
+  pairLocalComputer?(): Promise<LocalComputerPairResult>;
+  // A pairing started from the native menu delivers its one-use code here.
+  onLocalComputerCode?(callback: (payload: { code: string }) => void): () => void;
   // The clean deployment root the shell derives from this Space, or null when
   // this Space has no Your Spaces page.
   hostedRoot(): Promise<string | null>;
@@ -88,6 +95,14 @@ export interface SpacePageBridge {
   // The payload names how many waits the other Spaces hold; `label` rides along
   // when the shell changed the name this computer uses for the Space.
   onSpaceAttention(callback: (attention: { waiting: number; label?: string }) => void): () => void;
+}
+
+export interface LocalComputerPairResult {
+  ok: boolean;
+  code?: string;
+  expiresIn?: number;
+  cancelled?: boolean;
+  message?: string;
 }
 
 export type DesktopBridge = LauncherBridge | SpacePageBridge;

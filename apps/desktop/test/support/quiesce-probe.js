@@ -15,16 +15,19 @@ async function scenario(spawnFails) {
   });
   const main = loadMain({ after() {} }, { childProcess: { spawn: () => child } });
   try {
-    vm.runInContext(`runLocalComputer(${JSON.stringify(LOCAL_URL)})`, main.context);
-    assert.equal(vm.runInContext("localComputer", main.context), child);
+    vm.runInContext(
+      `runLocalComputer(computerController("local"), ${JSON.stringify(LOCAL_URL)})`,
+      main.context,
+    );
+    assert.equal(vm.runInContext('computerController("local").daemon', main.context), child);
     let ticks = 0;
     main.context.__tick = () => { ticks += 1; };
     vm.runInContext("setTimeout(__tick, 0)", main.context);
 
     if (spawnFails) {
       child.emit("error", new Error("spawn ENOENT"));
-      assert.equal(vm.runInContext("localComputer", main.context), undefined);
-      assert.equal(vm.runInContext("computerStatus", main.context), "Offline");
+      assert.equal(vm.runInContext('computerController("local").daemon', main.context), undefined);
+      assert.equal(vm.runInContext('computerController("local").status', main.context), "Offline");
       await vm.runInContext("quiesce()", main.context);
       assert.equal(vm.runInContext("hasLocalServices()", main.context), false);
       assert.equal(vm.runInContext("cleanupDone", main.context), true);
@@ -35,8 +38,8 @@ async function scenario(spawnFails) {
     // loop would spin here forever; the bounded loop yields for the timer.
     await vm.runInContext("quiesce()", main.context);
     assert.equal(ticks, 1, "a queued timer ran while quiesce waited");
-    assert.equal(vm.runInContext("localComputer", main.context), undefined);
-    assert.equal(vm.runInContext("computerStatus", main.context), "Offline");
+    assert.equal(vm.runInContext('computerController("local").daemon', main.context), undefined);
+    assert.equal(vm.runInContext('computerController("local").status', main.context), "Offline");
     assert.equal(vm.runInContext("hasLocalServices()", main.context), false);
     assert.equal(vm.runInContext("cleanupDone", main.context), true);
   } finally {
@@ -48,7 +51,10 @@ async function beforeQuit() {
   const child = fakeComputerChild({ pid: 4242, exitCode: 0 });
   const main = loadMain({ after() {} }, { childProcess: { spawn: () => child } });
   try {
-    vm.runInContext(`runLocalComputer(${JSON.stringify(LOCAL_URL)})`, main.context);
+    vm.runInContext(
+      `runLocalComputer(computerController("local"), ${JSON.stringify(LOCAL_URL)})`,
+      main.context,
+    );
     let ticks = 0;
     main.context.__tick = () => { ticks += 1; };
     vm.runInContext("setTimeout(__tick, 0)", main.context);

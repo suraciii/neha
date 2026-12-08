@@ -345,12 +345,14 @@ function readV2(body) {
         if (label) known.label = label;
         if (name) known.name = name;
         if (entry.catalog === true) known.catalog = true;
+        if (entry.localComputer === true) known.localComputer = true;
       } else {
         model.remotes.push({
           url,
           ...(label ? { label } : {}),
           ...(name ? { name } : {}),
           ...(entry.catalog === true ? { catalog: true } : {}),
+          ...(entry.localComputer === true ? { localComputer: true } : {}),
         });
       }
     }
@@ -397,6 +399,7 @@ function serialize(model) {
     ...(entry.label ? { label: entry.label } : {}),
     ...(entry.name ? { name: entry.name } : {}),
     ...(entry.catalog === true ? { catalog: true } : {}),
+    ...(entry.localComputer === true ? { localComputer: true } : {}),
   }));
   if (model.dismissed?.length) body.dismissed = model.dismissed;
   if (model.roots?.length) body.roots = model.roots;
@@ -439,6 +442,24 @@ function withoutRemote(model, key) {
   const last = model.last === key ? null : model.last;
   const dismissed = [...(model.dismissed ?? []).filter((value) => value !== key), key];
   return { ...model, remotes, dismissed, last };
+}
+
+/** Whether one saved Space is also paired as a Local Computer here. */
+function remoteLocalComputer(model, key) {
+  const entry = model.remotes.find((candidate) => originKey(candidate.url) === key);
+  return entry?.localComputer === true;
+}
+
+/** Records whether one saved Space is also paired as a Local Computer here. */
+function setRemoteLocalComputer(model, key, value) {
+  const remotes = model.remotes.map((entry) => {
+    if (originKey(entry.url) !== key) return entry;
+    const next = { ...entry };
+    if (value === true) next.localComputer = true;
+    else delete next.localComputer;
+    return next;
+  });
+  return { ...model, remotes };
 }
 
 /**
@@ -698,6 +719,8 @@ module.exports = {
   spaceEntries,
   spaceHost,
   spaceLabel,
+  remoteLocalComputer,
+  setRemoteLocalComputer,
   withLocal,
   withRemote,
   withoutRemote,

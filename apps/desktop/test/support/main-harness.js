@@ -20,8 +20,11 @@ function loadMain(t, options = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "neha-main-lifecycle-"));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const handlers = new Map();
+  const ipc = new Map();
   const dialogs = [];
   const errors = [];
+  let menu = null;
+  let dialogResponse = options.dialogResponse ?? 0;
   let quitCalls = 0;
   const electron = {
     app: {
@@ -46,12 +49,19 @@ function loadMain(t, options = {}) {
     dialog: {
       showErrorBox: (title, message) => errors.push({ title, message }),
       showMessageBox: async (windowOrOptions, maybeOptions) => {
-        dialogs.push(maybeOptions ?? windowOrOptions);
-        return { response: 0 };
+        const options = maybeOptions ?? windowOrOptions;
+        dialogs.push(options);
+        return {
+          response:
+            typeof dialogResponse === "function" ? dialogResponse(options) : dialogResponse,
+        };
       },
     },
-    ipcMain: { handle: () => {} },
-    Menu: { buildFromTemplate: (value) => value, setApplicationMenu: () => {} },
+    ipcMain: { handle: (name, handler) => ipc.set(name, handler) },
+    Menu: {
+      buildFromTemplate: (value) => value,
+      setApplicationMenu: (value) => { menu = value; },
+    },
     net: { fetch: async () => new Response("Not found", { status: 404 }) },
     protocol: { registerSchemesAsPrivileged: () => {}, handle: () => {} },
     session: { defaultSession: {} },
@@ -85,6 +95,7 @@ function loadMain(t, options = {}) {
     Response,
     AbortController,
     AbortSignal,
+    fetch: options.fetch ?? fetch,
     TextDecoder,
     Date,
     setTimeout: options.timers?.setTimeout ?? setTimeout,
@@ -97,9 +108,14 @@ function loadMain(t, options = {}) {
   return {
     context,
     handlers,
+    ipc,
     dialogs,
     errors,
     home,
+    menu: () => menu,
+    setDialogResponse(value) {
+      dialogResponse = value;
+    },
     electron,
     quitCalls: () => quitCalls,
     cleanup() {

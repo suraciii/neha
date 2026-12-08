@@ -9,6 +9,8 @@ const source = fs.readFileSync(path.join(__dirname, "../src/preload.js"), "utf8"
 function load(kind, protocol = "https:", platform = "darwin") {
   const exposed = {};
   const calls = [];
+  const listeners = new Map();
+  const removed = [];
   vm.runInNewContext(source, {
     require: () => ({
       contextBridge: {
@@ -19,14 +21,17 @@ function load(kind, protocol = "https:", platform = "darwin") {
           calls.push(args);
           return { ok: true };
         },
-        on: () => {},
-        removeListener: () => {},
+        on: (name, listener) => listeners.set(name, listener),
+        removeListener: (name, listener) => {
+          if (listeners.get(name) === listener) listeners.delete(name);
+          removed.push(name);
+        },
       },
     }),
     process: { argv: [`--neha-${kind}`], platform },
     window: { location: { protocol } },
   });
-  return { exposed, calls };
+  return { exposed, calls, listeners, removed };
 }
 
 test("a root page gets no Space list or desktop bridge", () => {
@@ -36,15 +41,25 @@ test("a root page gets no Space list or desktop bridge", () => {
 });
 
 test("a Space page can open its root but never receives the Space list", async () => {
-  const { exposed, calls } = load("space");
+  const { exposed, calls, listeners, removed } = load("space");
   assert.equal(exposed.nehaSpaces, undefined);
   assert.equal(exposed.nehaUpdater, undefined);
   await exposed.nehaDesktop.hostedRoot();
   assert.deepEqual(calls[0], ["desktop:hosted-root"]);
   assert.deepEqual(await exposed.nehaDesktop.localComputerId("p1"), { ok: true });
   assert.deepEqual(calls[1], ["desktop:local-computer-id", "p1"]);
+  assert.equal(typeof exposed.nehaDesktop.pairLocalComputer, "function");
+  assert.deepEqual(await exposed.nehaDesktop.pairLocalComputer(), { ok: true });
+  assert.deepEqual(calls[2], ["desktop:local-computer-connect"]);
+  assert.equal(typeof exposed.nehaDesktop.onLocalComputerCode, "function");
+  const codes = [];
+  const stop = exposed.nehaDesktop.onLocalComputerCode((payload) => codes.push(payload));
+  listeners.get("desktop:local-computer-code")({}, { code: "ABCD2345" });
+  assert.deepEqual(codes, [{ code: "ABCD2345" }]);
+  stop();
+  assert.deepEqual(removed, ["desktop:local-computer-code"]);
   assert.equal((await exposed.nehaDesktop.openYourSpaces()).ok, true);
-  assert.deepEqual(calls[2], ["desktop:open-your-spaces"]);
+  assert.deepEqual(calls[3], ["desktop:open-your-spaces"]);
   assert.equal(exposed.nehaDesktop.platform, undefined);
 });
 
