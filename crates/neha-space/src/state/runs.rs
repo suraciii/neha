@@ -136,6 +136,8 @@ where
     } else {
         // A record this version wrote before it queued runs holds only
         // the start event; it still creates the run it started.
+        let thread_id =
+            optional(state.message(data.message, data.chat))?.and_then(|message| message.thread_id);
         state.insert_run(
             data.run,
             RunView {
@@ -157,7 +159,7 @@ where
                 standing_instruction: None,
                 session_time_zone: None,
                 message: data.message,
-                thread_id: None,
+                thread_id,
                 subagent: data.subagent,
                 subagent_title: None,
                 subagent_parent: None,

@@ -383,6 +383,11 @@ async fn upsert_rows(
             if table == ProjectionTable::StandingFirings && *column == "seq" {
                 // Status-only updates do not repeat StandingWorkFired.
                 format!("seq = COALESCE(excluded.seq, {}.seq)", table.name())
+            } else if table == ProjectionTable::Runs && *column == "thread_id" {
+                // An older snapshot has no captured Thread. Keep the row's
+                // existing Thread instead of clearing it to NULL.
+                "thread_id = CASE WHEN excluded.thread_id IS NOT NULL THEN excluded.thread_id                  WHEN excluded.seq > proj_runs.seq THEN NULL                  ELSE proj_runs.thread_id END"
+                    .to_owned()
             } else {
                 format!("{column} = excluded.{column}")
             }

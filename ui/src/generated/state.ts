@@ -1262,6 +1262,13 @@ quiet: boolean,
  */
 message: string, 
 /**
+ * The Group Thread of that Message when the Run was queued.
+ *
+ * The Thread is captured at queue time: a later Message under the same
+ * identifier must not move a queued Run into another Thread.
+ */
+thread_id?: string | null, 
+/**
  * The Subagent this Run works for, when it is one.
  */
 subagent?: string | null, 

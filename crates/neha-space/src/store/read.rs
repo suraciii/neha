@@ -1985,7 +1985,7 @@ impl RunRow {
             session_time_zone: None,
             budget_deadline: None,
             message: id(self.message_id)?,
-            thread_id: None,
+            thread_id: optional_id(self.thread_id)?,
             subagent: optional_id(self.subagent)?,
             subagent_title: self.subagent_title,
             subagent_parent: optional_id(self.subagent_parent)?,
