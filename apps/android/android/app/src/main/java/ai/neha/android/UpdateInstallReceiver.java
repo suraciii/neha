@@ -54,13 +54,16 @@ public class UpdateInstallReceiver extends BroadcastReceiver {
         }
         if (status == PackageInstaller.STATUS_SUCCESS || status == PackageInstaller.STATUS_FAILURE_CONFLICT) {
             if (AppUpdater.finishCommittedReceipt(application, sessionId, status)) return;
+            String version = AppUpdater.clearCommittedInstallIfMatches(application, sessionId);
+            if (version == null) return;
             // Keep the process alive while the cache cleanup runs; a bare thread
-            // could be reclaimed before it finishes.
+            // could be reclaimed before it finishes. Only this receipt's version
+            // is removed, so another downloaded version survives.
             PendingResult pending = goAsync();
             Thread cleanup = new Thread(
                 () -> {
                     try {
-                        AppUpdater.clearInstallCache(application);
+                        AppUpdater.clearReceiptCache(application, version);
                     } finally {
                         pending.finish();
                     }

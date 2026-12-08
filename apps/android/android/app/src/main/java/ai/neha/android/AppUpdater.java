@@ -868,17 +868,17 @@ final class AppUpdater {
             // install from here, so a Resume may recover a blocked prompt.
             sessionInFlight = false;
         } catch (VerificationFailed invalid) {
-            clearPendingInstall();
+            clearPendingInstallFor(attemptId);
             new File(cacheDirectory, UpdatePolicy.apkName(manifest.version())).delete();
-            main.post(() -> installFailed(UpdateFailure.VERIFY));
+            main.post(() -> installFailed(UpdateFailure.VERIFY, attemptId));
         } catch (InstallAbandoned abandoned) {
-            clearPendingInstall();
-            main.post(this::abortInstallWrite);
+            clearPendingInstallFor(attemptId);
+            main.post(() -> abortInstallWrite(attemptId));
         } catch (InstallRecordUnavailable unavailable) {
-            clearPendingInstall();
-            main.post(() -> installFailed(UpdateFailure.INSTALL));
+            clearPendingInstallFor(attemptId);
+            main.post(() -> installFailed(UpdateFailure.INSTALL, attemptId));
         } catch (FileNotFoundException missing) {
-            clearPendingInstall();
+            clearPendingInstallFor(attemptId);
             main.post(
                 () -> {
                     if (destroyed) return;
@@ -898,8 +898,8 @@ final class AppUpdater {
                 }
             );
         } catch (IOException | RuntimeException | NoSuchAlgorithmException refused) {
-            clearPendingInstall();
-            main.post(() -> installFailed(UpdateFailure.INSTALL));
+            clearPendingInstallFor(attemptId);
+            main.post(() -> installFailed(UpdateFailure.INSTALL, attemptId));
         } finally {
             if (session != null) {
                 if (!committed) {
@@ -924,7 +924,7 @@ final class AppUpdater {
         }
     }
 
-    private void installFailed(UpdateFailure reason) {
+    private void installFailed(UpdateFailure reason, int attemptId) {
         if (destroyed) return;
         if (reason == UpdateFailure.VERIFY) cached = false;
         sessionInFlight = false;
@@ -935,7 +935,7 @@ final class AppUpdater {
             installDialogDismissed,
             UpdatePolicy.InstallDialogEvent.TERMINAL_RESULT
         );
-        clearPendingInstall();
+        clearPendingInstallFor(attemptId);
         state = UpdateState.ERROR;
         failure = reason;
         changed();
@@ -943,10 +943,10 @@ final class AppUpdater {
     }
 
     /** Abandons a session whose write or commit no longer belongs to the current attempt. */
-    private void abortInstallWrite() {
+    private void abortInstallWrite(int attemptId) {
         sessionInFlight = false;
         currentSessionId = -1;
-        clearPendingInstall();
+        clearPendingInstallFor(attemptId);
         if (destroyed) return;
         if (state == UpdateState.INSTALLING) {
             awaitingSystemConfirm = false;
@@ -983,24 +983,17 @@ final class AppUpdater {
     }
 
     private int newInstallSessionId() {
-        int persisted = preferences.getInt(PENDING_INSTALL_SESSION, 0);
+        InstallSessionRecord.Record record = InstallSessionRecord.read(installRecordStore(preferences));
+        int persisted = record == null ? 0 : record.sessionId;
         return Math.max(NEXT_INSTALL_SESSION.incrementAndGet(), persisted + 1);
     }
 
     private boolean persistPendingInstall(String version, int attemptId) {
-        for (int attempt = 0; attempt < 2; attempt++) {
-            boolean saved = preferences
-                .edit()
-                .putInt(PENDING_INSTALL_SESSION, attemptId)
-                .putString(PENDING_INSTALL_VERSION, version)
-                .commit();
-            if (saved) return true;
-        }
-        return false;
+        return InstallSessionRecord.persist(installRecordStore(preferences), attemptId, version);
     }
 
-    private void clearPendingInstall() {
-        preferences.edit().remove(PENDING_INSTALL_SESSION).remove(PENDING_INSTALL_VERSION).apply();
+    private void clearPendingInstallFor(int attemptId) {
+        InstallSessionRecord.clearIfMatches(installRecordStore(preferences), attemptId);
     }
 
     private static SharedPreferences installPreferences(Context context) {
@@ -1008,8 +1001,36 @@ final class AppUpdater {
         return (application == null ? context : application).getSharedPreferences(PREFS, 0);
     }
 
+    private static InstallSessionRecord.Store installRecordStore(SharedPreferences preferences) {
+        return new InstallSessionRecord.Store() {
+            @Override
+            public InstallSessionRecord.Record read() {
+                int sessionId = preferences.getInt(PENDING_INSTALL_SESSION, -1);
+                if (sessionId < 0) return null;
+                return new InstallSessionRecord.Record(sessionId, preferences.getString(PENDING_INSTALL_VERSION, null));
+            }
+
+            @Override
+            public boolean write(InstallSessionRecord.Record record) {
+                return preferences
+                    .edit()
+                    .putInt(PENDING_INSTALL_SESSION, record.sessionId)
+                    .putString(PENDING_INSTALL_VERSION, record.version)
+                    .commit();
+            }
+
+            @Override
+            public void clear() {
+                preferences.edit().remove(PENDING_INSTALL_SESSION).remove(PENDING_INSTALL_VERSION).apply();
+            }
+        };
+    }
+
     static int committedInstallSession(Context context) {
-        return installPreferences(context).getInt(PENDING_INSTALL_SESSION, -1);
+        InstallSessionRecord.Record record = InstallSessionRecord.read(
+            installRecordStore(installPreferences(context))
+        );
+        return record == null ? -1 : record.sessionId;
     }
 
     /**
@@ -1017,11 +1038,10 @@ final class AppUpdater {
      * Returns that session's manifest version so only its own cache can be removed.
      */
     static String clearCommittedInstallIfMatches(Context context, int sessionId) {
-        SharedPreferences preferences = installPreferences(context);
-        if (preferences.getInt(PENDING_INSTALL_SESSION, -1) != sessionId) return null;
-        String version = preferences.getString(PENDING_INSTALL_VERSION, null);
-        preferences.edit().remove(PENDING_INSTALL_SESSION).remove(PENDING_INSTALL_VERSION).apply();
-        return version;
+        return InstallSessionRecord.clearIfMatches(
+            installRecordStore(installPreferences(context)),
+            sessionId
+        );
     }
 
     /**
@@ -1067,13 +1087,6 @@ final class AppUpdater {
         return false;
     }
 
-    /** Backup cleanup for a finished install whose activity is already gone. */
-    static void clearInstallCache(Context context) {
-        File directory = new File(context.getCacheDir(), "updates");
-        UpdatePolicy.prune(directory, null);
-        installPreferences(context).edit().remove(AVAILABLE_MANIFEST).remove(PENDING_INSTALL_SESSION).remove(PENDING_INSTALL_VERSION).apply();
-    }
-
     private void onInstallResult(int sessionId, int status, Intent confirmation) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
             main.post(() -> onInstallResult(sessionId, status, confirmation));
@@ -1096,7 +1109,7 @@ final class AppUpdater {
                 awaitingSystemConfirm = false;
                 leftForegroundSinceConfirm = false;
                 currentSessionId = -1;
-                clearPendingInstall();
+                clearCommittedInstallIfMatches(activity.getApplicationContext(), sessionId);
                 state = UpdateState.ERROR;
                 failure = UpdateFailure.INSTALL;
                 changed();
@@ -1111,7 +1124,7 @@ final class AppUpdater {
                 awaitingSystemConfirm = false;
                 leftForegroundSinceConfirm = false;
                 currentSessionId = -1;
-                clearPendingInstall();
+                clearCommittedInstallIfMatches(activity.getApplicationContext(), sessionId);
                 state = UpdateState.ERROR;
                 failure = UpdateFailure.INSTALL;
                 changed();
@@ -1123,7 +1136,7 @@ final class AppUpdater {
         awaitingSystemConfirm = false;
         leftForegroundSinceConfirm = false;
         currentSessionId = -1;
-        clearPendingInstall();
+        clearCommittedInstallIfMatches(activity.getApplicationContext(), sessionId);
         installDialogDismissed = UpdatePolicy.installDialogDismissed(
             installDialogDismissed,
             UpdatePolicy.InstallDialogEvent.TERMINAL_RESULT
@@ -1178,7 +1191,8 @@ final class AppUpdater {
         );
         String receiptVersion = clearCommittedInstallIfMatches(activity.getApplicationContext(), sessionId);
         boolean owns = UpdatePolicy.committedReceiptOwnsLive(sessionId, currentSessionId, sessionInFlight)
-            && !isBusy();
+            && !isBusy()
+            && liveVersionMatchesReceipt(receiptVersion);
         if (
             action == UpdatePolicy.CommittedReceiptAction.END_SESSION
                 && (status == PackageInstaller.STATUS_SUCCESS || status == PackageInstaller.STATUS_FAILURE_CONFLICT)
@@ -1235,8 +1249,7 @@ final class AppUpdater {
             state = UpdateState.IDLE;
             failure = null;
             dialogLifecycle.close();
-            preferences.edit().remove(AVAILABLE_MANIFEST).apply();
-            pruneInBackground(null);
+            removeManifestIfReceiptVersion(receiptVersion);
             changed();
             return;
         }
@@ -1245,8 +1258,7 @@ final class AppUpdater {
             available = null;
             state = UpdateState.ERROR;
             failure = UpdateFailure.CONFLICT;
-            preferences.edit().remove(AVAILABLE_MANIFEST).apply();
-            pruneInBackground(null);
+            removeManifestIfReceiptVersion(receiptVersion);
             changed();
             return;
         }
@@ -1310,14 +1322,52 @@ final class AppUpdater {
     private void removeReceiptCache(String version) {
         if (version == null) return;
         try {
-            io.execute(
-                () -> {
-                    new File(cacheDirectory, UpdatePolicy.apkName(version)).delete();
-                    new File(cacheDirectory, UpdatePolicy.partName(version)).delete();
-                }
-            );
+            io.execute(() -> UpdatePolicy.pruneReceipt(cacheDirectory, version));
         } catch (RejectedExecutionException stopped) {
             // The updater is shutting down; Android reclaims this cache with the app.
+        }
+    }
+
+    /** Version cleanup for a receipt whose Activity is gone; other versions stay. */
+    static void clearReceiptCache(Context context, String version) {
+        if (version == null) return;
+        UpdatePolicy.pruneReceipt(new File(context.getCacheDir(), "updates"), version);
+        SharedPreferences preferences = installPreferences(context);
+        String saved = preferences.getString(AVAILABLE_MANIFEST, null);
+        if (saved == null) return;
+        try {
+            if (UpdatePolicy.manifestBelongsToReceipt(UpdateManifest.parse(saved).version(), version)) {
+                preferences.edit().remove(AVAILABLE_MANIFEST).apply();
+            }
+        } catch (IllegalArgumentException invalid) {
+            // An unreadable manifest is not proven to belong to this receipt.
+        }
+    }
+
+    private boolean liveVersionMatchesReceipt(String receiptVersion) {
+        if (receiptVersion == null) {
+            return available == null && preferences.getString(AVAILABLE_MANIFEST, null) == null;
+        }
+        if (available != null && !receiptVersion.equals(available.version())) return false;
+        String saved = preferences.getString(AVAILABLE_MANIFEST, null);
+        if (saved == null) return true;
+        try {
+            return UpdatePolicy.manifestBelongsToReceipt(UpdateManifest.parse(saved).version(), receiptVersion);
+        } catch (IllegalArgumentException invalid) {
+            return false;
+        }
+    }
+
+    private void removeManifestIfReceiptVersion(String receiptVersion) {
+        if (receiptVersion == null) return;
+        String saved = preferences.getString(AVAILABLE_MANIFEST, null);
+        if (saved == null) return;
+        try {
+            if (UpdatePolicy.manifestBelongsToReceipt(UpdateManifest.parse(saved).version(), receiptVersion)) {
+                preferences.edit().remove(AVAILABLE_MANIFEST).apply();
+            }
+        } catch (IllegalArgumentException invalid) {
+            // An unreadable manifest is not proven to belong to this receipt.
         }
     }
 

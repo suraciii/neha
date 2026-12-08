@@ -230,6 +230,35 @@ public class UpdatePolicyTest {
     }
 
     @Test
+    public void aReceiptOwnsOnlyItsOwnCacheVersionAndManifest() throws Exception {
+        File directory = Files.createTempDirectory("neha-receipt-cache").toFile();
+        try {
+            File receiptApk = new File(directory, "Neha-2026.12.1-release.apk");
+            File receiptPart = new File(directory, "Neha-2026.12.1-release.apk.part");
+            File otherApk = new File(directory, "Neha-2026.12.2-release.apk");
+            File otherPart = new File(directory, "Neha-2026.12.2-release.apk.part");
+            for (File file : new File[] { receiptApk, receiptPart, otherApk, otherPart }) {
+                assertTrue(file.createNewFile());
+            }
+
+            UpdatePolicy.pruneReceipt(directory, "2026.12.1");
+            assertFalse(receiptApk.exists());
+            assertFalse(receiptPart.exists());
+            // Another downloaded version and its partial file must survive.
+            assertTrue(otherApk.exists());
+            assertTrue(otherPart.exists());
+
+            assertTrue(UpdatePolicy.manifestBelongsToReceipt("2026.12.1", "2026.12.1"));
+            assertFalse(UpdatePolicy.manifestBelongsToReceipt("2026.12.2", "2026.12.1"));
+            assertFalse(UpdatePolicy.manifestBelongsToReceipt(null, "2026.12.1"));
+        } finally {
+            File[] files = directory.listFiles();
+            if (files != null) for (File file : files) file.delete();
+            directory.delete();
+        }
+    }
+
+    @Test
     public void automaticChecksWaitForBusyWorkAndOtherwiseUseTheCooldown() {
         long now = 9_000_000_000L;
         long last = now - UpdatePolicy.CHECK_COOLDOWN_MS;

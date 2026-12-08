@@ -279,4 +279,16 @@ final class UpdatePolicy {
             if (isPartName(name) || (isApkName(name) && !name.equals(keepApkName))) file.delete();
         }
     }
+
+    /** Removes only the receipt's own APK and partial file; other versions stay. */
+    static void pruneReceipt(File directory, String version) {
+        if (directory == null || version == null) return;
+        new File(directory, apkName(version)).delete();
+        new File(directory, partName(version)).delete();
+    }
+
+    /** A cached manifest may be cleared only when it names the receipt's version. */
+    static boolean manifestBelongsToReceipt(String manifestVersion, String receiptVersion) {
+        return receiptVersion != null && receiptVersion.equals(manifestVersion);
+    }
 }

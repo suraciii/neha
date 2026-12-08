@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parent.parent
 ANDROID = ROOT / "apps" / "android"
 JAVA_DIR = ANDROID / "android" / "app" / "src" / "main" / "java" / "ai" / "neha" / "android"
 JAVA_SOURCES = (
+    "InstallSessionRecord.java",
     "SpaceAddress.java",
     "SpaceList.java",
     "UpdateDialogSpec.java",
