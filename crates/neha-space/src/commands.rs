@@ -2598,7 +2598,12 @@ mod prompt_tests {
             },
         );
         let reply_id = reply.id;
-        state.messages = vec![root_message, reply, other_message, other_reply];
+        state.messages = crate::state::HistoryCollection::from_complete([
+            root_message,
+            reply,
+            other_message,
+            other_reply,
+        ]);
         let history = super::history_messages_for_run(
             &state,
             group,

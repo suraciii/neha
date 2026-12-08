@@ -170,7 +170,9 @@ where
         .filter_map(|(id, chat)| (chat.owner == user).then_some(*id))
         .collect::<std::collections::HashSet<_>>();
     state.retain_chats(|id, _| !chats.contains(id));
-    state.retain_messages(|message| !chats.contains(&message.chat));
+    state
+        .remove_messages_in_chats(&chats, event.seq)
+        .map_err(|error| error.to_string())?;
     state
         .remove_files_in_chats(&chats, event.seq)
         .map_err(|error| error.to_string())?;

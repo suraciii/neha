@@ -85,9 +85,7 @@ pub(crate) async fn message_send(
         context.state.read().ok().and_then(|state| {
             arguments.reply_to.and_then(|reply| {
                 state
-                    .messages
-                    .iter()
-                    .find(|message| message.id == reply && message.chat == arguments.chat)
+                    .message(reply, arguments.chat)
                     .and_then(|message| message.thread_id)
             })
         })
@@ -530,9 +528,7 @@ fn plan_send(
                             && (!is_group
                                 || intended_thread.is_some_and(|thread| {
                                     state
-                                        .messages
-                                        .iter()
-                                        .find(|message| message.id == run.message)
+                                        .message(run.message, run.chat)
                                         .is_some_and(|message| message.thread_id == Some(thread))
                                 }))
                     })
@@ -742,9 +738,7 @@ fn pending_question_candidates(
             let run = state.runs.get(&question.run)?;
             if group
                 && !state
-                    .messages
-                    .iter()
-                    .find(|message| message.id == run.message)
+                    .message(run.message, run.chat)
                     .is_some_and(|message| message.thread_id == thread)
             {
                 return None;
@@ -873,9 +867,7 @@ pub(crate) async fn bot_handoff_message(
             ));
         }
         let source = state
-            .messages
-            .iter()
-            .find(|message| message.id == run.message)
+            .message(run.message, run.chat)
             .cloned()
             .ok_or_else(|| ApiError::internal("the source Message is gone"))?;
         let (root, mut path, hop) = source.handoff.map_or_else(

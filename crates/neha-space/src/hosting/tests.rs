@@ -998,6 +998,7 @@ fn running_run(bot: Id, run_id: Id) -> crate::state::RunView {
         session_time_zone: None,
         budget_deadline: None,
         message: Id::new(),
+        thread_id: None,
         seq: Seq::from_i64(1).expect("a run cursor"),
         started: Some(Seq::from_i64(2).expect("a start cursor")),
         started_at: Some(neha::time::Timestamp::now()),

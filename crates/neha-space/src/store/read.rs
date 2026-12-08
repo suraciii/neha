@@ -115,9 +115,7 @@ impl HistoryRequest {
     pub(crate) fn for_run(run: &RunView, state: &State) -> Self {
         let group = state.groups.contains_key(&run.chat);
         let thread = state
-            .messages
-            .iter()
-            .find(|message| message.id == run.message)
+            .message(run.message, run.chat)
             .and_then(|message| message.thread_id);
         let replies = state.run_replies(run.id);
         Self {
@@ -210,7 +208,7 @@ impl HistorySnapshot {
         let files = messages
             .iter()
             .filter_map(|message| message.file)
-            .filter_map(|file| state.files.get(request.chat, file))
+            .filter_map(|file| state.files.get_keyed(&(file, request.chat)))
             .map(|file| ((file.id, file.chat), file.clone()))
             .collect();
         let compactions = state
@@ -246,9 +244,7 @@ impl HistorySnapshot {
                 && run.bot == request.bot
                 && run.acting == request.acting
                 && state
-                    .messages
-                    .iter()
-                    .find(|message| message.id == run.message)
+                    .message(run.message, run.chat)
                     .and_then(|message| message.thread_id)
                     == request.thread;
             if prior || catalog {
@@ -1989,6 +1985,7 @@ impl RunRow {
             session_time_zone: None,
             budget_deadline: None,
             message: id(self.message_id)?,
+            thread_id: optional_id(self.thread_id)?,
             subagent: optional_id(self.subagent)?,
             subagent_title: self.subagent_title,
             subagent_parent: optional_id(self.subagent_parent)?,

@@ -6,7 +6,7 @@ use neha::record::{
     TaskStateChanged, TaskUpdated,
 };
 
-use super::{BoardView, State, StateAccess, TaskView};
+use super::{BoardView, State, StateAccess, TaskView, required};
 
 /// Whether every dependency of one Task is complete.
 fn ready<S: StateAccess>(state: &S, task: &TaskView) -> bool {
@@ -79,10 +79,10 @@ where
     if state.task(&data.task).is_some() {
         return Err("a Task is created once".to_owned());
     }
-    let message = state
-        .messages()
-        .find(|message| message.id == data.root_message && message.chat == data.group)
-        .ok_or("a Task belongs to a root Message of its Group")?;
+    let message = required(
+        state.message(data.root_message, data.group),
+        "a Task belongs to a root Message of its Group",
+    )?;
     let thread = message.thread_id.unwrap_or(message.id);
     if data.state != TaskState::Waiting && data.state != TaskState::Ready {
         return Err("a Task starts waiting or ready".to_owned());

@@ -79,9 +79,7 @@ pub(crate) fn resolve_group_route(
         && let Some(reply) = arguments.reply_to
     {
         let replied = state
-            .messages
-            .iter()
-            .find(|message| message.id == reply && message.chat == group)
+            .message(reply, group)
             .expect("the Reply was checked before routing");
         if let Author::Bot(id) = replied.author
             && view
@@ -96,9 +94,7 @@ pub(crate) fn resolve_group_route(
     if bots.is_empty() && !all_bots && mentions.is_empty() {
         if let Some(reply) = arguments.reply_to {
             let thread = state
-                .messages
-                .iter()
-                .find(|message| message.id == reply && message.chat == group)
+                .message(reply, group)
                 .and_then(|message| message.thread_id);
             if let Some(thread) = thread
                 && let Some(view) = state.thread(group, thread)

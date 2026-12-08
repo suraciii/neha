@@ -91,7 +91,18 @@ async fn a_bot_page_save_writes_versions_and_one_card() {
         let view = state.reads_page(page, owner).unwrap();
         assert_eq!(view.current_version, 1);
         assert_eq!(state.messages.len(), 1);
-        assert_eq!(state.messages[0].card.as_ref().unwrap().kind, "page");
+        assert_eq!(
+            state
+                .messages
+                .iter()
+                .next()
+                .unwrap()
+                .card
+                .as_ref()
+                .unwrap()
+                .kind,
+            "page"
+        );
         view.sha256.clone()
     };
     assert!(!space.blobs.get(&digest).await.unwrap().is_empty());

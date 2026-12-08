@@ -30,7 +30,7 @@ where
     } else if !state.can_act_in_conversation(data.chat, data.bot, acting) {
         return Err("a queued Group run needs a member and its Bot Access".to_owned());
     }
-    if let Some(message) = optional(state.message(&data.message))?
+    if let Some(message) = optional(state.message(data.message, data.chat))?
         && let Some(handoff) = &message.handoff
         // A child Run and a delivery Run anchor to the Handoff Message for
         // their Thread, but they are not the Handoff's target: they carry
@@ -62,6 +62,8 @@ where
             state.push_standing_admission((data.run, event.at));
         }
     }
+    let thread_id =
+        optional(state.message(data.message, data.chat))?.and_then(|message| message.thread_id);
     state.insert_run(
         data.run,
         RunView {
@@ -83,6 +85,7 @@ where
             standing_instruction: data.standing_instruction,
             session_time_zone: data.session_time_zone,
             message: data.message,
+            thread_id,
             subagent: data.subagent,
             subagent_title: data.subagent_title,
             subagent_parent: data.subagent_parent,
@@ -133,6 +136,8 @@ where
     } else {
         // A record this version wrote before it queued runs holds only
         // the start event; it still creates the run it started.
+        let thread_id =
+            optional(state.message(data.message, data.chat))?.and_then(|message| message.thread_id);
         state.insert_run(
             data.run,
             RunView {
@@ -154,6 +159,7 @@ where
                 standing_instruction: None,
                 session_time_zone: None,
                 message: data.message,
+                thread_id,
                 subagent: data.subagent,
                 subagent_title: None,
                 subagent_parent: None,
@@ -510,7 +516,7 @@ pub(super) fn apply_reply<S: StateAccess>(
     }
     let (run_bot, run_chat, run_acting) = (run.bot, run.chat, run.acting);
     let parent_thread =
-        optional(state.message(&run.message))?.and_then(|message| message.thread_id);
+        optional(state.message(run.message, run_chat))?.and_then(|message| message.thread_id);
     let pair = run.computer.map(|computer| (computer, run_bot));
     // A reply consumes exactly the steered Messages the request read. The
     // record's own list decides the input a replay rebuilds, so a list that
@@ -573,8 +579,8 @@ pub(super) fn apply_reply<S: StateAccess>(
     }
     for child in &data.consumed_deliveries {
         let child_run = required(state.run(child), "a delivery must name an existing Run")?;
-        let child_thread =
-            optional(state.message(&child_run.message))?.and_then(|message| message.thread_id);
+        let child_thread = optional(state.message(child_run.message, child_run.chat))?
+            .and_then(|message| message.thread_id);
         if child_run.subagent.is_none()
             || child_run.bot != run_bot
             || child_run.chat != run_chat
@@ -623,7 +629,7 @@ where
         return Err("a steer names the User its Run acts for".to_owned());
     }
     let message = required(
-        state.message(&data.message),
+        state.message(data.message, run.chat),
         "a steer names a recorded Message",
     )?;
     if message.chat != run.chat || message.author != Author::User(sender) {
@@ -1103,9 +1109,7 @@ impl State {
         // A Group Thread is its own Conversation: a Subagent spawned in one
         // Thread is never delivered to a Run in another.
         let thread = self
-            .messages
-            .iter()
-            .find(|message| message.id == view.message)
+            .message(view.message, view.chat)
             .and_then(|message| message.thread_id);
         let mut deliveries: Vec<RunView> = self
             .runs
@@ -1116,9 +1120,7 @@ impl State {
                     && child.chat == view.chat
                     && child.acting == view.acting
                     && self
-                        .messages
-                        .iter()
-                        .find(|message| message.id == child.message)
+                        .message(child.message, child.chat)
                         .and_then(|message| message.thread_id)
                         == thread
                     && matches!(

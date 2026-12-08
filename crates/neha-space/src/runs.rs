@@ -2113,7 +2113,7 @@ async fn reconcile_deliveries(deps: &RunDeps, bot: Id) -> Result<(), ApiError> {
                 .state
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
-            message_thread(&state, child.message)
+            message_thread(&state, child.message, child.chat)
         };
         if !seen.insert((child.chat, child.acting, thread)) {
             continue;
@@ -2229,14 +2229,14 @@ fn delivery_needed(state: &crate::state::State, bot: Id, child: &RunView) -> boo
     if child.status == RunStatus::Cancelled {
         return false;
     }
-    let thread = message_thread(state, child.message);
+    let thread = message_thread(state, child.message, child.chat);
     let working = state.runs.values().any(|run| {
         run.bot == bot
             && run.chat == child.chat
             && run.acting == child.acting
             && run.subagent.is_none()
             && run.status == RunStatus::Running
-            && message_thread(state, run.message) == thread
+            && message_thread(state, run.message, run.chat) == thread
     });
     let queued = state.runs.values().any(|run| {
         run.origin == RunOrigin::SubagentDelivery
@@ -2244,7 +2244,7 @@ fn delivery_needed(state: &crate::state::State, bot: Id, child: &RunView) -> boo
             && run.chat == child.chat
             && run.acting == child.acting
             && matches!(run.status, RunStatus::Queued | RunStatus::Running)
-            && message_thread(state, run.message) == thread
+            && message_thread(state, run.message, run.chat) == thread
     });
     // A User Run already queued behind the parent reads the finished child
     // when it starts; a separate delivery Run would only duplicate it.
@@ -2254,18 +2254,14 @@ fn delivery_needed(state: &crate::state::State, bot: Id, child: &RunView) -> boo
             && run.chat == child.chat
             && run.acting == child.acting
             && run.status == RunStatus::Queued
-            && message_thread(state, run.message) == thread
+            && message_thread(state, run.message, run.chat) == thread
     });
     !working && !queued && !user_queued
 }
 
 /// Returns the Group Thread a Run's anchor Message belongs to.
-fn message_thread(state: &crate::state::State, message: Id) -> Option<Id> {
-    state
-        .messages
-        .iter()
-        .find(|view| view.id == message)
-        .and_then(|view| view.thread_id)
+fn message_thread(state: &crate::state::State, message: Id, chat: Id) -> Option<Id> {
+    state.message(message, chat).and_then(|view| view.thread_id)
 }
 
 /// Whether this Conversation has used its automatic wake-ups since the last
@@ -2276,7 +2272,7 @@ fn delivery_budget_exhausted(
     bot: Id,
     child: &RunView,
 ) -> bool {
-    let thread = message_thread(state, child.message);
+    let thread = message_thread(state, child.message, child.chat);
     let last_user = state
         .messages
         .iter()
@@ -2297,7 +2293,7 @@ fn delivery_budget_exhausted(
                 && run.chat == child.chat
                 && run.acting == child.acting
                 && run.seq > last_user
-                && message_thread(state, run.message) == thread
+                && message_thread(state, run.message, run.chat) == thread
         })
         .count();
     used >= deps.standing.limits.max_subagent_deliveries as usize

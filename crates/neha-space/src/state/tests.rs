@@ -59,6 +59,7 @@ mod computers;
 mod files;
 mod groups;
 mod mcp;
+mod messages;
 mod overlay;
 mod pages;
 mod plugins;
@@ -832,7 +833,7 @@ fn attendance_is_derived_from_the_source_message_author() {
         .unwrap();
     assert!(state.attended(&state.runs[&run]));
 
-    state.messages.clear();
+    state.messages = crate::state::HistoryCollection::default();
     state
         .apply(&acted_event(
             EventKind::MessageAdded,

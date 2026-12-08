@@ -1515,13 +1515,15 @@ async fn board_readers_contract(fixture: &Fixture) {
         .await;
     let old_reply_to = {
         let mut state = fixture.running().test_fields().state.write().unwrap();
-        let message = state
+        let mut message = state
             .messages
-            .iter_mut()
+            .iter()
             .find(|message| message.id == root)
+            .cloned()
             .unwrap();
         let old = message.reply_to;
         message.reply_to = Some(reply);
+        state.messages.push(message);
         old
     };
     let promoted: Id = serde_json::from_value(
@@ -1541,12 +1543,14 @@ async fn board_readers_contract(fixture: &Fixture) {
     .unwrap();
     {
         let mut state = fixture.running().test_fields().state.write().unwrap();
-        state
+        let mut message = state
             .messages
-            .iter_mut()
+            .iter()
             .find(|message| message.id == root)
-            .unwrap()
-            .reply_to = old_reply_to;
+            .cloned()
+            .unwrap();
+        message.reply_to = old_reply_to;
+        state.messages.push(message);
     }
     assert!(
         fixture

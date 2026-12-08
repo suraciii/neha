@@ -36,7 +36,7 @@ where
     let input = serde_json::to_value(&data.input)
         .map_err(|error| format!("a Question's input cannot be encoded: {error}"))?;
     let message = required(
-        state.message(&data.message),
+        state.message(data.message, data.chat),
         "a Question must name its Bot Message",
     )?;
     if message.chat != data.chat
@@ -129,7 +129,7 @@ where
     }
     if let Some(answer_id) = data.message {
         let answer = required(
-            state.message(&answer_id),
+            state.message(answer_id, question.chat),
             "a Question's answer Message must exist",
         )?;
         if answer.chat != question.chat
@@ -258,9 +258,7 @@ impl State {
                 Some(QuestionDecision::Answered { text, .. }) => Some(
                     question
                         .answer
-                        .and_then(|answer| {
-                            self.messages.iter().find(|message| message.id == answer)
-                        })
+                        .and_then(|answer| self.message(answer, question.chat))
                         .map(|message| self.model_text(message))
                         .unwrap_or_else(|| text.clone()),
                 ),

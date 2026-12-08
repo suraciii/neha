@@ -1307,6 +1307,12 @@ pub struct RunView {
     pub budget_deadline: Option<Timestamp>,
     /// The Message that started it.
     pub message: Id,
+    /// The Group Thread of that Message when the Run was queued.
+    ///
+    /// The Thread is captured at queue time: a later Message under the same
+    /// identifier must not move a queued Run into another Thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<Id>,
     /// The Subagent this Run works for, when it is one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagent: Option<Id>,
@@ -1936,8 +1942,11 @@ pub struct State {
     /// The runs each Chat follows, so its state is projected from an index
     /// instead of a scan of the record's runs.
     pub(crate) chat_runs: HashMap<Id, chats::ChatRuns>,
-    /// The Messages, in cursor order.
-    pub messages: Vec<MessageView>,
+    /// The Messages, keyed by ID and cursor and ordered by cursor.
+    ///
+    /// One Message ID may name several cursors in an old record, so a point
+    /// read names the Conversation and returns the earliest entry.
+    pub messages: HistoryCollection<MessageView>,
     /// The Files, keyed by ID and indexed in cursor and Conversation order.
     pub files: HistoryCollection<FileView>,
     /// The Pages, by identifier.
@@ -2256,9 +2265,7 @@ impl State {
         }) {
             if let Some(thread) = thread {
                 let anchor_thread = self
-                    .messages
-                    .iter()
-                    .find(|message| message.id == run.message)
+                    .message(run.message, run.chat)
                     .and_then(|message| message.thread_id);
                 if anchor_thread != Some(thread) {
                     continue;
@@ -2315,9 +2322,7 @@ impl State {
                 continue;
             }
             if self
-                .messages
-                .iter()
-                .find(|message| message.id == run.message)
+                .message(run.message, run.chat)
                 .is_none_or(|message| message.thread_id != Some(thread))
             {
                 continue;
@@ -2338,9 +2343,7 @@ impl State {
                 .values()
                 .filter(|run| run.chat == group && run.subagent.is_none())
                 .filter(|run| {
-                    self.messages
-                        .iter()
-                        .find(|message| message.id == run.message)
+                    self.message(run.message, run.chat)
                         .is_some_and(|message| message.thread_id == Some(thread))
                 })
                 .max_by_key(|run| run.seq);

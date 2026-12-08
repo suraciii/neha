@@ -740,6 +740,7 @@ pub(super) fn run_view(access: Option<AccessView>) -> crate::state::RunView {
         session_time_zone: None,
         budget_deadline: None,
         message: Id::new(),
+        thread_id: None,
         seq: Seq::from_i64(1).unwrap(),
         started: Some(Seq::from_i64(2).unwrap()),
         started_at: Some(neha::time::Timestamp::UNIX_EPOCH),

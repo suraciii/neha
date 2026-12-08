@@ -369,9 +369,7 @@ impl State {
         ) {
             return false;
         }
-        self.messages
-            .iter()
-            .find(|message| message.id == run.message)
+        self.message(run.message, run.chat)
             .is_some_and(|message| matches!(message.author, Author::User(_)))
     }
 
@@ -413,11 +411,7 @@ impl State {
                 thread: self
                     .runs
                     .get(&view.run)
-                    .and_then(|run| {
-                        self.messages
-                            .iter()
-                            .find(|message| message.id == run.message)
-                    })
+                    .and_then(|run| self.message(run.message, run.chat))
                     .map(|message| message.thread_id.unwrap_or(message.id)),
                 bot: view.bot,
                 computer: view.computer,
