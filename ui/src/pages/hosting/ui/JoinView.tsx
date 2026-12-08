@@ -8,8 +8,8 @@ export interface JoinViewProps {
   inviteLogin: boolean;
   login: (event: SubmitEvent) => void;
   setEmail: (value: string) => void;
-  account: { email: string; display_name?: string; space_quota?: number } | null;
-  config: { email_verification: boolean } | null;
+  account: { email: string | null; display_name?: string; space_quota?: number } | null;
+  config: { email_verification?: boolean } | null;
   busy: boolean;
   email: string;
   displayName: string;

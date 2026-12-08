@@ -40,10 +40,17 @@ export function createJoinFlow(deps: JoinFlowDeps) {
 
   function finishInvite(account: Account) {
     deps.setConfig((current) => ({
+      ...(current ?? {
+        initialized: true,
+        ux_mode: "multi",
+        address_mode: "subdomain",
+        require_email: true,
+        email_delivery: false,
+        passkey_enabled: false,
+        default_space_id: null,
+        root_origin: window.location.origin,
+      }),
       initialized: true,
-      domain: current?.domain ?? "",
-      origin: current?.origin ?? "",
-      email_verification: current?.email_verification ?? false,
       account,
     }));
     setPassword("");
@@ -112,6 +119,13 @@ export function createJoinFlow(deps: JoinFlowDeps) {
       deps.setNotice(answer.consumed ? t("host.join.accepted") : t("host.join.not_consumed"));
       await deps.loadAccountData(answer.account);
     });
+  }
+
+  function resumeAfterLogin(value: Account): void {
+    deps.setConfig((current) => (current ? { ...current, account: value } : current));
+    setPassword("");
+    deps.resetEmailVerification();
+    setInviteLogin(false);
   }
 
   function redeemInvitation(event: SubmitEvent) {
@@ -195,6 +209,7 @@ export function createJoinFlow(deps: JoinFlowDeps) {
     updateInviteEmail,
     sendInviteCode,
     acceptInvitation,
+    resumeAfterLogin,
     redeemInvitation,
   };
 }

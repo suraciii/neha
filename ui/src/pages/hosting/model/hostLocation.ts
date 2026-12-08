@@ -16,6 +16,28 @@ export function isResetLocation(): boolean {
   return window.location.pathname.replace(/\/+$/, "") === "/reset";
 }
 
+export function isLoginLocation(): boolean {
+  return window.location.pathname.replace(/\/+$/, "") === "/login";
+}
+
+export function isRegisterLocation(): boolean {
+  return window.location.pathname.replace(/\/+$/, "") === "/register";
+}
+
+export function isDeviceLocation(): boolean {
+  return window.location.pathname.replace(/\/+$/, "") === "/device";
+}
+
+export function isAccountLocation(): boolean {
+  return window.location.pathname.replace(/\/+$/, "") === "/account";
+}
+
+export function deviceCodeFromLocation(): string | null {
+  if (!isDeviceLocation()) return null;
+  const code = new URLSearchParams(window.location.search).get("code")?.trim() ?? "";
+  return code === "" ? null : code;
+}
+
 export function spaceReturnFromLocation(): string {
   const path = window.location.pathname.replace(/\/+$/, "") || "/";
   if (path !== "/" && path !== "/login") return "";
@@ -56,7 +78,11 @@ export function inviteTokenFromLocation(): string {
 }
 
 export function spaceInviteTokenFromLocation(): string {
-  return isSpaceInviteLocation() ? hashTokenFromLocation() : "";
+  const loginJoin =
+    isLoginLocation() && new URLSearchParams(window.location.search).get("join") === "1";
+  return isSpaceInviteLocation() || isRegisterLocation() || loginJoin
+    ? hashTokenFromLocation()
+    : "";
 }
 
 /**

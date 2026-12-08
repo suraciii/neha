@@ -1,278 +1,153 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { type Account, ApiError, api } from "@/shared/api";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { DeploymentConfig, HostAccount } from "@/shared/api";
+import { LoginView } from "@/shared/authentication";
 import { setLocale } from "@/shared/i18n";
-import AuthView from "./AuthView";
+import { passkeySupported } from "@/shared/lib/webauthn";
+
+vi.mock("@/shared/lib/webauthn", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/shared/lib/webauthn")>()),
+  passkeySupported: vi.fn(() => true),
+}));
+
+const account: HostAccount = {
+  id: "a1",
+  email: null,
+  username: "ada",
+  email_verified: false,
+  display_name: "Ada",
+  is_operator: true,
+  space_quota: 1,
+};
+
+const config: DeploymentConfig = {
+  initialized: true,
+  ux_mode: "single",
+  address_mode: "single_origin",
+  require_email: false,
+  email_delivery: false,
+  passkey_enabled: true,
+  default_space_id: "s1",
+  root_origin: "http://neha.test",
+};
+
+function answer(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+function fill(view: ReturnType<typeof render>, identifier: string, password: string) {
+  const inputs = view.container.querySelectorAll("input");
+  flush(() => fireEvent.input(inputs[0]!, { target: { value: identifier } }));
+  flush(() => fireEvent.input(inputs[1]!, { target: { value: password } }));
+  flush(() => fireEvent.submit(view.container.querySelector("form")!));
+}
+
+beforeEach(() => setLocale("en-US"));
 
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
-  setLocale("en-US");
   history.replaceState(null, "", "/");
 });
 
-describe("AuthView", () => {
-  const account: Account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" };
+describe("the shared sign-in view", () => {
+  it("uses the Local username and the Host cookie endpoint", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(answer(account));
+    const onAuthed = vi.fn();
+    const view = render(() => <LoginView config={config} onAuthed={onAuthed} />);
 
-  function answer(body: unknown, status = 200): Response {
-    return new Response(JSON.stringify(body), {
-      status,
-      headers: { "content-type": "application/json" },
-    });
-  }
+    expect(view.getByLabelText("Username")).toBeTruthy();
+    fill(view, "ada", "correct horse battery");
 
-  async function passwordStep(onAuthed: (account: Account) => void = () => undefined) {
+    await waitFor(() => expect(onAuthed).toHaveBeenCalledWith(account));
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "/api/host/login",
+      expect.objectContaining({
+        method: "POST",
+        credentials: "include",
+        body: JSON.stringify({ identifier: "ada", password: "correct horse battery" }),
+      }),
+    );
+    expect(fetchSpy.mock.calls.some(([path]) => String(path) === "/api/login")).toBe(false);
+  });
+
+  it("moves from password to the six-digit Authenticator step and back", async () => {
     const fetchSpy = vi
       .spyOn(globalThis, "fetch")
-      .mockResolvedValueOnce(answer({ mfa_required: true, challenge: "challenge-1" }));
-    const view = render(() => <AuthView mode="login" secret="" onAuthed={onAuthed} />);
-    const inputs = view.container.querySelectorAll("input");
-    flush(() => fireEvent.input(inputs[0]!, { target: { value: "Ada" } }));
-    flush(() => fireEvent.input(inputs[1]!, { target: { value: "correct horse battery" } }));
-    flush(() => fireEvent.submit(view.container.querySelector("form")!));
-    await waitFor(() =>
-      expect(view.container.querySelector(".auth__card h2")?.textContent).toBe(
-        "Enter the code from your Authenticator",
-      ),
-    );
-    return { view, fetchSpy };
-  }
-
-  it("opens the code step when the password asks for an Authenticator", async () => {
-    const { view, fetchSpy } = await passwordStep();
-    expect(view.container.querySelector(".auth__hint")?.textContent).toBe(
-      "Open your Authenticator app and enter the six-digit code.",
-    );
-    const input = view.container.querySelector<HTMLInputElement>('input[name="totp"]')!;
-    expect(input.inputMode).toBe("numeric");
-    expect(input.autocomplete).toBe("one-time-code");
-    expect(input.maxLength).toBe(6);
-    expect(view.container.querySelector('input[name="password"]')).toBeNull();
-    expect(fetchSpy).toHaveBeenCalledWith(
-      "/api/login",
-      expect.objectContaining({
-        credentials: "same-origin",
-        body: JSON.stringify({ display_name: "Ada", password: "correct horse battery" }),
-      }),
-    );
-    flush(() => fireEvent.click(buttonByText(view, "Back")));
-    expect(view.container.querySelector(".auth__card h2")?.textContent).toBe("Sign in to Neha");
-    expect(view.container.querySelector('input[name="password"]')).toBeTruthy();
-  });
-
-  it("signs in after the code, sending the challenge and six digits", async () => {
-    const onAuthed = vi.fn();
-    const fetchSecond = vi
-      .spyOn(globalThis, "fetch")
-      .mockResolvedValueOnce(answer({ mfa_required: true, challenge: "challenge-1" }))
+      .mockResolvedValueOnce(answer({ totp_required: true, challenge: "challenge-1" }))
       .mockResolvedValueOnce(answer(account));
-    const { view } = await passwordStep(onAuthed);
+    const onAuthed = vi.fn();
+    const view = render(() => <LoginView config={config} onAuthed={onAuthed} />);
+
+    fill(view, "ada", "correct horse battery");
+    await waitFor(() => expect(view.getByLabelText("Six-digit code")).toBeTruthy());
+    expect(view.container.querySelector('input[name="password"]')).toBeNull();
+    expect(view.getByRole("button", { name: "Resend code" })).toBeTruthy();
+
     flush(() =>
-      fireEvent.input(view.container.querySelector('input[name="totp"]')!, {
-        target: { value: "123456" },
-      }),
+      fireEvent.input(view.getByLabelText("Six-digit code"), { target: { value: "123456" } }),
     );
     flush(() => fireEvent.submit(view.container.querySelector("form")!));
     await waitFor(() => expect(onAuthed).toHaveBeenCalledWith(account));
-    expect(fetchSecond).toHaveBeenNthCalledWith(
+    expect(fetchSpy).toHaveBeenNthCalledWith(
       2,
-      "/api/login",
+      "/api/host/login/totp",
       expect.objectContaining({
-        credentials: "same-origin",
-        body: JSON.stringify({ display_name: "Ada", challenge: "challenge-1", totp: "123456" }),
+        credentials: "include",
+        body: JSON.stringify({ challenge: "challenge-1", code: "123456" }),
       }),
     );
+
+    cleanup();
+    fetchSpy.mockClear();
+    const backFetch = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(answer({ totp_required: true, challenge: "challenge-2" }));
+    const back = render(() => <LoginView config={config} onAuthed={onAuthed} />);
+    fill(back, "ada", "correct horse battery");
+    await waitFor(() => expect(back.getByRole("button", { name: "Back" })).toBeTruthy());
+    flush(() => fireEvent.click(back.getByRole("button", { name: "Back" })));
+    expect(back.getByLabelText("Password")).toBeTruthy();
+    expect(backFetch).toHaveBeenCalledOnce();
   });
 
-  it("keeps a pending device code in the address bar after sign-in", async () => {
-    history.replaceState(null, "", "/device?code=ABCD-2345");
-    vi.spyOn(api, "login").mockResolvedValue(account);
-    const onAuthed = vi.fn();
-    const view = render(() => (
-      <AuthView mode="login" secret="" deviceCode="ABCD-2345" onAuthed={onAuthed} />
-    ));
-    const inputs = view.container.querySelectorAll("input");
-    flush(() => fireEvent.input(inputs[0]!, { target: { value: "Ada" } }));
-    flush(() => fireEvent.input(inputs[1]!, { target: { value: "correct horse battery" } }));
-    flush(() => fireEvent.submit(view.container.querySelector("form")!));
-
-    await waitFor(() => expect(onAuthed).toHaveBeenCalledWith(account));
-    expect(view.container.querySelector('[role="status"]')?.textContent).toBe(
-      "Sign in to allow the terminal (code ABCD-2345)",
-    );
-    expect(location.pathname).toBe("/device");
-    expect(location.search).toBe("?code=ABCD-2345");
-  });
-
-  it("keeps the device entry route after sign-in without a code", async () => {
-    history.replaceState(null, "", "/device");
-    vi.spyOn(api, "login").mockResolvedValue(account);
-    const onAuthed = vi.fn();
-    const view = render(() => (
-      <AuthView mode="login" secret="" deviceCode={null} onAuthed={onAuthed} />
-    ));
-    const inputs = view.container.querySelectorAll("input");
-    flush(() => fireEvent.input(inputs[0]!, { target: { value: "Ada" } }));
-    flush(() => fireEvent.input(inputs[1]!, { target: { value: "correct horse battery" } }));
-    flush(() => fireEvent.submit(view.container.querySelector("form")!));
-
-    await waitFor(() => expect(onAuthed).toHaveBeenCalledWith(account));
-    expect(location.pathname).toBe("/device");
-    expect(location.search).toBe("");
-  });
-
-  it.each(["/", "/invite#secret"])(
-    "returns to the workspace after ordinary sign-in from %s",
-    async (path) => {
-      history.replaceState(null, "", path);
-      const invited = path.startsWith("/invite");
-      vi.spyOn(api, invited ? "join" : "login").mockResolvedValue(account);
-      const onAuthed = vi.fn();
-      const view = render(() => (
-        <AuthView mode={invited ? "join" : "login"} secret="secret" onAuthed={onAuthed} />
-      ));
-      const inputs = view.container.querySelectorAll("input");
-      flush(() => fireEvent.input(inputs[0]!, { target: { value: "Ada" } }));
-      flush(() => fireEvent.input(inputs[1]!, { target: { value: "correct horse battery" } }));
-      flush(() => fireEvent.submit(view.container.querySelector("form")!));
-
-      await waitFor(() => expect(onAuthed).toHaveBeenCalledWith(account));
-      expect(location.pathname).toBe("/");
-      expect(location.search).toBe("");
-      expect(location.hash).toBe("");
-    },
-  );
-
-  it("keeps the code step open and shows an inline error for a wrong code", async () => {
-    const { view, fetchSpy } = await passwordStep();
-    fetchSpy.mockResolvedValueOnce(
-      answer({ code: "unauthorized", message: "invalid credentials" }, 401),
-    );
-    flush(() =>
-      fireEvent.input(view.container.querySelector('input[name="totp"]')!, {
-        target: { value: "000000" },
-      }),
-    );
-    flush(() => fireEvent.submit(view.container.querySelector("form")!));
-    await waitFor(() =>
-      expect(view.container.querySelector('[role="alert"]')?.textContent).toBe(
-        "The code is not correct. Try again.",
-      ),
-    );
-    expect(view.container.querySelector('input[name="totp"]')).toBeTruthy();
-  });
-
-  it("returns to the password step with a note when the challenge is spent", async () => {
-    const { view, fetchSpy } = await passwordStep();
-    fetchSpy.mockResolvedValueOnce(
-      answer({ code: "challenge_expired", message: "the sign-in challenge is not usable" }, 401),
-    );
-    flush(() =>
-      fireEvent.input(view.container.querySelector('input[name="totp"]')!, {
-        target: { value: "123456" },
-      }),
-    );
-    flush(() => fireEvent.submit(view.container.querySelector("form")!));
-    await waitFor(() =>
-      expect(view.container.querySelector(".auth__hint")?.textContent).toBe(
-        "Use the account that already belongs to this Space.",
-      ),
-    );
-    expect(view.container.querySelector(".auth__card")?.textContent).toContain(
-      "The sign-in timed out. Enter your password again.",
-    );
-    expect(view.container.querySelector('input[name="totp"]')).toBeNull();
-    expect(view.container.querySelector('input[name="password"]')).toBeTruthy();
-  });
-
-  it("re-renders a sign-in error in the selected language", async () => {
-    vi.spyOn(api, "login").mockRejectedValue(
-      new ApiError(401, "unauthorized", "invalid credentials"),
-    );
-    setLocale("zh-CN");
-    const view = render(() => <AuthView mode="login" secret="" onAuthed={() => undefined} />);
-    const inputs = view.container.querySelectorAll("input");
-    fireEvent.input(inputs[0]!, { target: { value: "Ada" } });
-    fireEvent.input(inputs[1]!, { target: { value: "wrong password" } });
-    fireEvent.submit(view.container.querySelector("form")!);
-
-    await waitFor(() => {
-      expect(view.container.querySelector('[role="alert"]')?.textContent).toBe(
-        "显示名称或密码不正确。",
-      );
-    });
-
-    flush(() => fireEvent.click(view.container.querySelector(".locale-switch")!));
-    expect(view.container.querySelector('[role="alert"]')?.textContent).toBe(
-      "The display name or password is not correct.",
-    );
-  });
-
-  it("keeps the sign-in mark and tagline in the DOM with hidden floating decoration", () => {
-    const view = render(() => <AuthView mode="login" secret="" onAuthed={() => undefined} />);
-    // The phone composition is the same page: a mark, the tagline, the form,
-    // and the reference's Bot shapes as decoration.
-    expect(view.container.querySelector(".auth__intro .brand__word")?.textContent).toBe("Neha");
-    expect(view.container.querySelector(".auth__copy h1")?.textContent).toBe(
-      "Put work in the hands of a team you can see.",
-    );
-    const decor = view.container.querySelectorAll(".auth__decor");
-    expect(decor).toHaveLength(2);
-    for (const band of decor) {
-      expect(band.getAttribute("aria-hidden")).toBe("true");
-      expect(band.querySelectorAll(".bav")).toHaveLength(3);
-      expect(band.querySelector("button")).toBeNull();
-    }
-    // The top band hangs above the mark and the bottom band drops below the
-    // form: both sit outside the card, so no picture can cover its action.
-    const auth = view.container.querySelector(".auth");
-    const children = [...(auth?.children ?? [])];
-    const top = children.indexOf(view.container.querySelector(".auth__decor--top")!);
-    const intro = children.indexOf(view.container.querySelector(".auth__intro")!);
-    const card = children.indexOf(view.container.querySelector(".auth__card-wrap")!);
-    const bottom = children.indexOf(view.container.querySelector(".auth__decor--bottom")!);
-    expect(top).toBeGreaterThanOrEqual(0);
-    expect(top).toBeLessThan(intro);
-    expect(bottom).toBeGreaterThan(card);
-    // The form keeps one ink primary action, the pill the stylesheet draws.
-    const primary = view.container.querySelector(".auth__card .btn--primary.btn--wide");
-    expect(primary?.textContent).toBe("Sign in");
-    expect(view.container.querySelector(".auth__card .input")).toBeTruthy();
-  });
-
-  it("keeps the join page's words and the missing-link state readable", () => {
-    const joined = render(() => (
-      <AuthView mode="join" secret="secret" onAuthed={() => undefined} />
-    ));
-    expect(joined.container.querySelector(".auth__card h2")?.textContent).toBe("Join this Space");
-    expect(joined.container.querySelector(".auth__card .btn--wide")?.textContent).toBe(
-      "Join Space",
-    );
+  it("offers a passkey only when the deployment enables it", async () => {
+    const disabled = render(() => <LoginView config={{ ...config, passkey_enabled: false }} />);
+    expect(disabled.queryByRole("button", { name: "Use a passkey" })).toBeNull();
     cleanup();
 
-    const missing = render(() => (
-      <AuthView mode="missing-invite" secret="" onAuthed={() => undefined} />
-    ));
-    expect(missing.container.querySelector(".auth__card h2")?.textContent).toBe(
-      "Open the whole invitation link",
+    const enabled = render(() => <LoginView config={config} />);
+    flush(() => fireEvent.input(enabled.getByLabelText("Username"), { target: { value: "ada" } }));
+    expect(enabled.getByRole("button", { name: "Use a passkey" })).toBeTruthy();
+  });
+
+  it("explains when passkeys are enabled but this browser cannot use them", () => {
+    vi.mocked(passkeySupported).mockReturnValueOnce(false);
+    const view = render(() => <LoginView config={config} />);
+
+    expect(view.queryByRole("button", { name: "Use a passkey" })).toBeNull();
+    expect(view.getByText(/Passkeys are enabled for this Deployment/)).toBeTruthy();
+  });
+
+  it("does not reveal whether an Account exists and keeps return_to", async () => {
+    history.replaceState(null, "", "/login?return_to=%2Fdevice%3Fcode%3DABCD-2345");
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      answer({ code: "unauthorized", message: "private server detail" }, 401),
     );
-    expect(missing.container.querySelector(".auth form")).toBeNull();
-    expect(missing.container.querySelector(".auth__card")?.textContent).toContain(
-      "Paste the complete link",
+    const view = render(() => <LoginView config={config} returnTo="/device?code=ABCD-2345" />);
+
+    fill(view, "missing", "wrong password");
+
+    await waitFor(() =>
+      expect(view.getByRole("alert").textContent).toBe(
+        "The identifier or password is not correct.",
+      ),
     );
-    // The explanation sits under the title row, not beside the locale switch.
-    expect(missing.container.querySelector(".auth__card-head .auth__missing")).toBeNull();
-    expect(missing.container.querySelector(".auth__missing")?.textContent).toContain(
-      "Paste the complete link",
-    );
+    expect(view.container.textContent).not.toContain("private server detail");
+    expect(view.container.textContent).not.toContain("missing");
   });
 });
-
-function buttonByText(view: ReturnType<typeof render>, text: string): HTMLButtonElement {
-  const found = Array.from(view.container.querySelectorAll("button")).find(
-    (known) => known.textContent?.trim() === text,
-  );
-  if (!found) throw new Error(`no ${text} button`);
-  return found;
-}

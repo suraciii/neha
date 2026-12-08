@@ -9,7 +9,7 @@ import { resolve } from "node:path";
 import type { Rule } from "postcss";
 import { describe, expect, it } from "vitest";
 
-import { declarations, declValue, findRules, readAllSheets } from "@/test/cssAudit";
+import { declarations, declValue, findRules, mediaQueries, readAllSheets } from "@/test/cssAudit";
 
 const ui = process.cwd();
 
@@ -28,7 +28,12 @@ function exactRule(found: Rule[], selector: string): Rule {
 }
 
 function rule(path: string | undefined, selector: string): Rule {
-  return exactRule(findRules(selector, { path }), selector);
+  // A phone-only rule may reuse a base selector; the base contract is the
+  // unlayered-in-media one, so a media-scoped candidate never answers for it.
+  const found = findRules(selector, { path }).filter(
+    (candidate) => mediaQueries(candidate).length === 0,
+  );
+  return exactRule(found, selector);
 }
 
 function declaration(rule: Rule, property: string): string {
@@ -70,7 +75,7 @@ const spaceComputers = read(
   "settings",
   "SpaceComputersSection.tsx",
 );
-const authenticator = read("src", "pages", "settings", "ui", "AccountAuthenticator.tsx");
+const authenticator = read("src", "shared", "account", "AccountAuthenticator.tsx");
 const invitations = read("src", "pages", "settings", "ui", "settings", "InvitationsSection.tsx");
 const inlineConfirm = read("src", "shared", "ui", "InlineConfirm", "InlineConfirm.tsx");
 const search = read("src", "pages", "search", "ui", "SearchDialog.tsx");

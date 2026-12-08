@@ -1,0 +1,378 @@
+import { createSignal, Show } from "solid-js";
+import type { AuthenticatorStart, User } from "@/shared/api";
+import { t } from "@/shared/i18n";
+import Icon from "@/shared/ui/Icon";
+import QrCode from "./QrCode";
+
+interface AccountAuthenticatorProps {
+  userId: string;
+  users: User[];
+  busy: boolean;
+  error: string | null;
+  onStart: () => Promise<AuthenticatorStart | null>;
+  onConfirm: (code: string) => Promise<boolean>;
+  onRemove: (code: string) => Promise<boolean>;
+}
+
+// The Account section's Authenticator row. The directory is authoritative for
+// On/Off; the one-time enrollment survives only until it is confirmed or
+// dismissed. A wrong code keeps the form open, and a success clears both the
+// code and the secret that must never be shown again.
+export default function AccountAuthenticator(props: AccountAuthenticatorProps) {
+  const [enrollment, setEnrollment] = createSignal<AuthenticatorStart | null>(null);
+  const [removing, setRemoving] = createSignal(false);
+  const [code, setCode] = createSignal("");
+  const [error, setError] = createSignal<string | null>(null);
+  const [status, setStatus] = createSignal<string | null>(null);
+  const [copied, setCopied] = createSignal(false);
+  const [copyFailed, setCopyFailed] = createSignal(false);
+  let copyRequest = 0;
+  let addTrigger: HTMLButtonElement | undefined;
+  let removeTrigger: HTMLButtonElement | undefined;
+  let confirmInput: HTMLInputElement | undefined;
+  let removeInput: HTMLInputElement | undefined;
+  let dialog: HTMLElement | null = null;
+
+  const known = () => props.users.some((user) => user.id === props.userId);
+  const enabled = () =>
+    props.users.find((user) => user.id === props.userId)?.authenticator === true;
+  const validCode = () => /^\d{6}$/.test(code());
+
+  function clearDraft() {
+    copyRequest += 1;
+    setCode("");
+    setError(null);
+    setCopied(false);
+    setCopyFailed(false);
+  }
+
+  function focusCode(input: HTMLInputElement) {
+    queueMicrotask(() => {
+      if (input.isConnected) input.focus();
+    });
+  }
+
+  function focusDialogClose() {
+    const target = dialog?.isConnected ? dialog.querySelector<HTMLElement>(".dialog__close") : null;
+    if (target?.isConnected) target.focus();
+  }
+
+  function focusAddTrigger() {
+    queueMicrotask(() => {
+      if (addTrigger?.isConnected && !addTrigger.disabled) addTrigger.focus();
+      else focusDialogClose();
+    });
+  }
+
+  function focusRemoveTrigger() {
+    queueMicrotask(() => {
+      if (removeTrigger?.isConnected && !removeTrigger.disabled) removeTrigger.focus();
+      else focusDialogClose();
+    });
+  }
+
+  function focusConfirmInput() {
+    queueMicrotask(() => {
+      if (confirmInput?.isConnected) confirmInput.focus();
+    });
+  }
+
+  function focusRemoveInput() {
+    queueMicrotask(() => {
+      if (removeInput?.isConnected) removeInput.focus();
+    });
+  }
+
+  async function copySecret() {
+    const secret = enrollment()?.secret;
+    if (secret === undefined) return;
+    const request = ++copyRequest;
+    setCopied(false);
+    setCopyFailed(false);
+    try {
+      await navigator.clipboard.writeText(secret);
+      if (request !== copyRequest) return;
+      setCopied(true);
+    } catch {
+      if (request !== copyRequest) return;
+      // The key stays selectable for a browser that refuses the clipboard.
+      setCopyFailed(true);
+    }
+  }
+
+  async function start() {
+    if (props.busy || !known()) return;
+    dialog = addTrigger?.closest<HTMLElement>(".dialog") ?? dialog;
+    setStatus(null);
+    const answer = await props.onStart();
+    if (answer === null) {
+      focusAddTrigger();
+      return;
+    }
+    clearDraft();
+    setEnrollment(answer);
+  }
+
+  function cancelEnrollment() {
+    setEnrollment(null);
+    clearDraft();
+    focusAddTrigger();
+  }
+
+  async function confirm() {
+    if (props.busy || !validCode()) return;
+    setError(null);
+    if (!(await props.onConfirm(code()))) {
+      setError(props.error ?? t("error.generic"));
+      focusConfirmInput();
+      return;
+    }
+    setEnrollment(null);
+    clearDraft();
+    setStatus(t("settings.account.authenticator.enabled"));
+    // A successful enrollment replaces Add with Remove. That row action is the
+    // nearest surviving trigger; a removed Account pane falls back to Close.
+    queueMicrotask(() => {
+      if (removeTrigger?.isConnected && !removeTrigger.disabled) removeTrigger.focus();
+      else focusAddTrigger();
+    });
+  }
+
+  function beginRemove() {
+    dialog = removeTrigger?.closest<HTMLElement>(".dialog") ?? dialog;
+    clearDraft();
+    setStatus(null);
+    setRemoving(true);
+    focusRemoveInput();
+  }
+
+  function cancelRemove() {
+    setRemoving(false);
+    clearDraft();
+    focusRemoveTrigger();
+  }
+
+  function closeRemove() {
+    setRemoving(false);
+    clearDraft();
+  }
+
+  async function remove() {
+    if (props.busy || !validCode()) return;
+    setError(null);
+    if (!(await props.onRemove(code()))) {
+      setError(props.error ?? t("error.generic"));
+      focusRemoveInput();
+      return;
+    }
+    closeRemove();
+    setStatus(t("settings.account.authenticator.removed"));
+    focusAddTrigger();
+  }
+
+  return (
+    <Show
+      when={enrollment()}
+      fallback={
+        <div class="settings-account__block">
+          <div class="detail-row">
+            <div class="detail-row__head">
+              <span class="detail-row__label">{t("settings.account.authenticator.title")}</span>
+            </div>
+            <div class="detail-row__value">
+              <Show when={known()} fallback={<p class="rows__empty">{t("common.loading")}</p>}>
+                <Show
+                  when={enabled()}
+                  fallback={
+                    <button
+                      ref={addTrigger}
+                      class="btn btn--quiet"
+                      type="button"
+                      disabled={props.busy}
+                      onClick={() => void start()}
+                    >
+                      <Icon name="plus" size="sm" />
+                      {t("settings.account.authenticator.add")}
+                    </button>
+                  }
+                >
+                  <button
+                    ref={removeTrigger}
+                    class="btn btn--quiet"
+                    type="button"
+                    disabled={props.busy}
+                    onClick={beginRemove}
+                  >
+                    {t("settings.account.authenticator.remove")}
+                  </button>
+                </Show>
+              </Show>
+            </div>
+          </div>
+          <Show when={removing()}>
+            <form
+              class="panel__form"
+              onKeyDown={(event) => {
+                if (event.key !== "Escape") return;
+                event.preventDefault();
+                event.stopPropagation();
+                if (!props.busy) cancelRemove();
+              }}
+              onSubmit={(event) => {
+                event.preventDefault();
+                void remove();
+              }}
+            >
+              <label class="field">
+                <span class="field__label">{t("settings.account.authenticator.remove.code")}</span>
+                <input
+                  class="input mono"
+                  name="authenticator_remove_code"
+                  inputmode="numeric"
+                  autocomplete="one-time-code"
+                  pattern="[0-9]{6}"
+                  maxlength={6}
+                  required
+                  value={code()}
+                  ref={(element) => {
+                    removeInput = element;
+                    focusCode(element);
+                  }}
+                  onInput={(event) => {
+                    setCode(event.currentTarget.value);
+                    setError(null);
+                  }}
+                />
+              </label>
+              <Show when={error()}>
+                {(message) => (
+                  <p class="form__error" role="alert">
+                    {message()}
+                  </p>
+                )}
+              </Show>
+              <div class="invite__actions">
+                <button
+                  class="btn btn--quiet"
+                  type="button"
+                  disabled={props.busy}
+                  onClick={cancelRemove}
+                >
+                  {t("common.cancel")}
+                </button>
+                <button
+                  class="btn btn--primary"
+                  type="submit"
+                  disabled={props.busy || !validCode()}
+                >
+                  {t("settings.account.authenticator.confirm")}
+                </button>
+              </div>
+            </form>
+          </Show>
+          <Show when={status()}>
+            {(message) => (
+              <p class="panel__note" role="status">
+                {message()}
+              </p>
+            )}
+          </Show>
+        </div>
+      }
+    >
+      {(setup) => (
+        <section
+          class="invite settings-account__block"
+          aria-label={t("settings.account.authenticator.title")}
+        >
+          <form
+            class="invite__details"
+            onKeyDown={(event) => {
+              if (event.key !== "Escape") return;
+              event.preventDefault();
+              event.stopPropagation();
+              if (!props.busy) cancelEnrollment();
+            }}
+            onSubmit={(event) => {
+              event.preventDefault();
+              void confirm();
+            }}
+          >
+            <p class="panel__note">{t("settings.account.authenticator.setup")}</p>
+            <div class="field">
+              <span class="field__label">{t("settings.account.authenticator.secret")}</span>
+              <div class="invite__actions">
+                <code class="invite__link mono">{setup().secret}</code>
+                <button
+                  class="btn btn--quiet"
+                  type="button"
+                  disabled={props.busy}
+                  onClick={() => void copySecret()}
+                >
+                  <Icon name="copy" size="sm" />
+                  {copied()
+                    ? t("settings.account.authenticator.copied")
+                    : t("settings.account.authenticator.copy")}
+                </button>
+              </div>
+              <span class="field__hint">{t("settings.account.authenticator.once")}</span>
+            </div>
+            <Show when={copyFailed()}>
+              <p class="form__error" role="alert">
+                {t("settings.account.authenticator.copy.failed")}
+              </p>
+            </Show>
+            <label class="field">
+              <span class="field__label">{t("settings.account.authenticator.confirm.code")}</span>
+              <div class="detail-row__form">
+                <input
+                  class="input mono"
+                  name="authenticator_confirm_code"
+                  inputmode="numeric"
+                  autocomplete="one-time-code"
+                  pattern="[0-9]{6}"
+                  maxlength={6}
+                  required
+                  ref={(element) => {
+                    confirmInput = element;
+                    focusCode(element);
+                  }}
+                  value={code()}
+                  onInput={(event) => {
+                    setCode(event.currentTarget.value);
+                    setError(null);
+                  }}
+                />
+                <button
+                  class="btn btn--primary"
+                  type="submit"
+                  disabled={props.busy || !validCode()}
+                >
+                  {t("settings.account.authenticator.confirm")}
+                </button>
+              </div>
+            </label>
+            <Show when={error()}>
+              {(message) => (
+                <p class="form__error" role="alert">
+                  {message()}
+                </p>
+              )}
+            </Show>
+            <div class="invite__actions">
+              <button
+                class="btn btn--quiet"
+                type="button"
+                disabled={props.busy}
+                onClick={cancelEnrollment}
+              >
+                {t("common.cancel")}
+              </button>
+            </div>
+          </form>
+          <QrCode value={setup().uri} label={t("settings.account.authenticator.qr")} />
+        </section>
+      )}
+    </Show>
+  );
+}
