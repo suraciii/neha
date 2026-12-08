@@ -727,6 +727,18 @@ where
         previous
     }
 
+    /// Removes a key the caller knows exists in the full collection.
+    ///
+    /// A partial base may not carry the value, so [`Self::remove`] would drop
+    /// the change and applying the delta to the committed State would leave
+    /// the entry behind. This records the tombstone regardless, which is what
+    /// a cascade over an index that is complete when the base is not needs.
+    /// It returns nothing: the caller is deleting history it cannot use, so
+    /// it must not clone the removed value to answer a return nobody reads.
+    pub(crate) fn remove_known(&mut self, key: &K, seq: Seq) {
+        self.changes.insert(key.clone(), Change::delete(seq));
+    }
+
     pub(crate) fn entry(&mut self, key: K, seq: Seq) -> &mut V
     where
         V: Default,

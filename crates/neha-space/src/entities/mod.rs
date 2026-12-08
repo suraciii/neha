@@ -28,7 +28,7 @@ pub(crate) use postgres::write_entities as write_postgres_entities;
 pub(crate) use sqlite::write_entities as write_sqlite_entities;
 
 use crate::projection::StoredEntityRow;
-use crate::state::{PageAcl, State};
+use crate::state::State;
 
 /// One coalesced cache change. `kind` is always a catalog value, never
 /// caller-provided text.
@@ -62,7 +62,7 @@ pub(crate) enum EntityChange {
 ///
 /// This is deliberately a shadow hydration: callers compare it with replayed
 /// State and never replace the event-derived authority with these rows.
-pub(crate) fn hydrate_page_acls(rows: &[StoredEntityRow]) -> Result<HashMap<Id, PageAcl>, String> {
+fn hydrate_page_acls(rows: &[StoredEntityRow]) -> Result<HashMap<Id, PageAclShadow>, String> {
     let mut page_acls = HashMap::new();
     for row in rows
         .iter()
@@ -79,7 +79,7 @@ pub(crate) fn hydrate_page_acls(rows: &[StoredEntityRow]) -> Result<HashMap<Id, 
         };
         page_acls.insert(
             dto.page,
-            PageAcl {
+            PageAclShadow {
                 owner: dto.owner,
                 access: dto.access,
                 source_chat: dto.source_chat,
@@ -89,13 +89,33 @@ pub(crate) fn hydrate_page_acls(rows: &[StoredEntityRow]) -> Result<HashMap<Id, 
     Ok(page_acls)
 }
 
+/// The Page ACL facts the cache records, without the Hot-only Bot and archive
+/// flag that a Page record owns.
+#[derive(Clone, Debug, PartialEq)]
+struct PageAclShadow {
+    owner: Id,
+    access: neha::record::PageAccess,
+    source_chat: Id,
+}
+
 /// Fails closed unless cached Page ACLs exactly match replayed Hot State.
 pub(crate) fn verify_page_acl_parity(
     rows: &[StoredEntityRow],
     state: &State,
 ) -> Result<(), String> {
     let cached = hydrate_page_acls(rows)?;
-    if cached != state.page_acls {
+    // The cached row records only owner, access, and source chat. The Page's
+    // Bot and read-only flag are derived from the Page record and stay out of
+    // the shadow comparison.
+    let matching = cached.len() == state.page_acls.len()
+        && cached.iter().all(|(page, cached)| {
+            state.page_acls.get(page).is_some_and(|acl| {
+                acl.owner == cached.owner
+                    && acl.access == cached.access
+                    && acl.source_chat == cached.source_chat
+            })
+        });
+    if !matching {
         tracing::error!(
             target: "neha::startup",
             event = "projection.page_acl_parity",
@@ -112,6 +132,7 @@ pub(crate) fn verify_page_acl_parity(
 mod page_acl_tests {
     use super::*;
     use crate::entities::dto::PageAclDto;
+    use crate::state::PageAcl;
     use neha::record::PageAccess;
     use serde_json::json;
 
@@ -131,6 +152,16 @@ mod page_acl_tests {
         }
     }
 
+    fn hot_acl(shadow: &PageAclShadow) -> PageAcl {
+        PageAcl {
+            owner: shadow.owner,
+            access: shadow.access.clone(),
+            source_chat: shadow.source_chat,
+            bot: Id::new(),
+            read_only: false,
+        }
+    }
+
     #[test]
     fn page_acl_hydration_round_trips_and_matches_the_shadow() {
         assert!(EntityKindName::ALL.contains(&EntityKindName::PageAcl));
@@ -138,7 +169,10 @@ mod page_acl_tests {
         let rows = [row(page)];
         let hydrated = hydrate_page_acls(&rows).unwrap();
         let mut state = State::default();
-        state.page_acls = hydrated.clone();
+        state.page_acls = hydrated
+            .iter()
+            .map(|(page, shadow)| (*page, hot_acl(shadow)))
+            .collect();
         verify_page_acl_parity(&rows, &state).unwrap();
 
         let EntityPayload::PageAcl(dto) = EntityPayload::decode(
@@ -160,10 +194,22 @@ mod page_acl_tests {
         let page = Id::new();
         let good = row(page);
         let mut state = State::default();
-        state.page_acls = hydrate_page_acls(std::slice::from_ref(&good)).unwrap();
+        state.page_acls = hydrate_page_acls(std::slice::from_ref(&good))
+            .unwrap()
+            .iter()
+            .map(|(page, shadow)| (*page, hot_acl(shadow)))
+            .collect();
 
         assert!(verify_page_acl_parity(&[], &state).is_err());
         assert!(verify_page_acl_parity(std::slice::from_ref(&good), &State::default()).is_err());
+
+        // The Bot and archive flag live only in Hot State; parity stays green
+        // when they agree on the fields the cached row records.
+        let mut hot_only = state.clone();
+        let hot = hot_only.page_acls.get_mut(&page).unwrap();
+        hot.bot = Id::new();
+        hot.read_only = true;
+        verify_page_acl_parity(std::slice::from_ref(&good), &hot_only).unwrap();
 
         let mut bad_json = good.clone();
         bad_json.data_json = "{".to_owned();

@@ -150,6 +150,12 @@ pub fn encode(state: &State) -> Result<Vec<u8>, String> {
 }
 
 /// Decodes a snapshot and rejects an incompatible in-process layout.
+///
+/// The derived Page ACL index is not part of the serialized model, so it is
+/// rebuilt before the State is returned: a caller replays the record's tail on
+/// this State, and a Bot or User cascade reads the index to remove the Pages
+/// it owns. Rebuilding only after that tail would resurrect what the cascade
+/// deleted.
 pub fn decode(bytes: &[u8]) -> Result<State, String> {
     let mut document: SnapshotDocument = serde_cbor_2::from_slice(bytes)
         .map_err(|error| format!("the Space snapshot could not be decoded: {error}"))?;
@@ -203,6 +209,7 @@ pub fn decode(bytes: &[u8]) -> Result<State, String> {
     document.state.resume_notes = document.runtime.resume_notes;
     document.state.recovered_runs = document.runtime.recovered_runs;
     document.state.final_recovered_runs = document.runtime.final_recovered_runs;
+    document.state.rebuild_page_acls();
     Ok(document.state)
 }
 

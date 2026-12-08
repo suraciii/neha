@@ -45,6 +45,10 @@ fn deleting_a_bot_removes_its_standing_work() {
         ))
         .unwrap();
     assert!(!state.standing_work.contains_key(&work));
+    assert!(
+        !state.chat_runs.contains_key(&chat),
+        "a deleted Bot leaves no Chat Run guard behind"
+    );
 }
 
 #[test]
