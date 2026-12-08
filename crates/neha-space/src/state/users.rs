@@ -11,6 +11,8 @@ use neha::record::{
     UserRemoved, UserTransferred, UserUpdated,
 };
 
+use crate::projection::RunScope;
+
 use super::*;
 
 /// Adds the User named by the event's author.
@@ -77,6 +79,27 @@ where
         .any(|server| server.scope == neha::record::McpScope::User && server.user == Some(user))
     {
         return Err("a removed User still owns an MCP server".to_owned());
+    }
+    // Private Chats cannot outlive their owner, and the Runs queued in them
+    // leave the record with the Chats, so a partially loaded Run history must
+    // not commit a live Run it cannot see. `chat_runs` is the resident index
+    // that answers this without reading Run views. A complete resident history
+    // keeps its historical acceptance: the leave orchestration stops the
+    // departing User's Runs before it records the removal, and older records
+    // may carry one still active.
+    let mut chats = std::collections::HashSet::new();
+    let mut active = false;
+    for (chat, view) in state.chats_entries() {
+        if view.owner != user {
+            continue;
+        }
+        chats.insert(*chat);
+        active |= state
+            .chat_runs_index(chat)
+            .is_some_and(|index| index.has_active());
+    }
+    if active && state.preloaded_run_ids().is_some() {
+        return Err("a removed User cannot still have active Runs in their Chats".to_owned());
     }
     // The ACL index names the departing User's Pages without reading Page
     // bodies: private ones disappear and shared ones become the Space Owner's
@@ -149,12 +172,8 @@ where
     state.retain_computers(|id, _| !computers.contains(id));
     state.retain_computer_order(|id| !computers.contains(id));
 
-    // Private Chats cannot outlive their owner. Group history is deliberately
-    // untouched, including Messages left by the departing User.
-    let chats = state
-        .chats_entries()
-        .filter_map(|(id, chat)| (chat.owner == user).then_some(*id))
-        .collect::<std::collections::HashSet<_>>();
+    // Group history is deliberately untouched, including Messages left by the
+    // departing User.
     state.retain_chats(|id, _| !chats.contains(id));
     state
         .remove_messages_in_chats(&chats, event.seq)
@@ -162,13 +181,30 @@ where
     state
         .remove_files_in_chats(&chats, event.seq)
         .map_err(|error| error.to_string())?;
-    let removed_runs = state
-        .runs_entries()
-        .filter_map(|(id, run)| (chats.contains(&run.chat)).then_some(*id))
-        .collect::<std::collections::HashSet<_>>();
-    state.retain_runs(|id, _| !removed_runs.contains(id));
-    for run in removed_runs {
-        state.remove_run_usage(&run);
+    let mut scope_chats = chats.iter().copied().collect::<Vec<_>>();
+    scope_chats.sort_unstable();
+    let preloaded_runs = match state.preloaded_run_ids() {
+        Some(preloaded) => Some(
+            preloaded
+                .get(&RunScope::Chats(scope_chats))
+                .ok_or("the preload omitted the Run scope of a User removal")?
+                .clone(),
+        ),
+        None => None,
+    };
+    let typed_runs = preloaded_runs.is_some();
+    let removed_runs = match preloaded_runs {
+        Some(runs) => runs,
+        None => state
+            .runs_entries()
+            .filter_map(|(id, run)| chats.contains(&run.chat).then_some(*id))
+            .collect::<std::collections::BTreeSet<_>>(),
+    };
+    if typed_runs {
+        state.discard_runs(&removed_runs);
+    } else {
+        state.retain_runs(|id, _| !removed_runs.contains(id));
+        state.discard_run_state(&removed_runs);
     }
     for chat in chats {
         state.remove_chat_runs(&chat);

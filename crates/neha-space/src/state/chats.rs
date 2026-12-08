@@ -37,6 +37,15 @@ pub(crate) struct ChatRuns {
     pub(super) waiting: BTreeSet<(Seq, Id)>,
     /// The runs that are queued or working, oldest first.
     pub(super) working: BTreeSet<(Seq, Id)>,
+    /// The active Runs that work beside this Conversation, in no order.
+    ///
+    /// A quiet watcher and a Subagent Run never name their Conversation's
+    /// state, so they stay out of [`Self::waiting`] and [`Self::working`]. They
+    /// are still Runs of the Bot that started them, so the index remembers
+    /// them: a cascade that deletes that Bot must not miss them, and it may not
+    /// scan every Run view to find them.
+    #[serde(default)]
+    pub(super) beside: BTreeSet<Id>,
     /// Whether the latest event that ended a run in this Chat failed it.
     ///
     /// The flag follows the record's order, not a run's place in the queue:
@@ -64,6 +73,41 @@ impl ChatRuns {
                 self.failed = status == RunStatus::Failed;
             }
         }
+    }
+
+    /// Follows a Run that works beside its Conversation.
+    pub(crate) fn follow_beside(&mut self, run: Id, status: RunStatus) {
+        match status {
+            RunStatus::Queued | RunStatus::Running | RunStatus::Waiting => {
+                self.beside.insert(run);
+            }
+            RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled => {
+                self.beside.remove(&run);
+            }
+        }
+    }
+
+    /// Whether this Conversation still has any active Run.
+    pub(crate) fn has_active(&self) -> bool {
+        !self.waiting.is_empty() || !self.working.is_empty() || !self.beside.is_empty()
+    }
+
+    /// Whether one of the Runs a cascade removes is still active here.
+    pub(crate) fn has_active_in(&self, runs: &BTreeSet<Id>) -> bool {
+        self.waiting
+            .iter()
+            .chain(&self.working)
+            .any(|(_, run)| runs.contains(run))
+            || self.beside.iter().any(|run| runs.contains(run))
+    }
+
+    /// Drops any index entry a cascade removed, reporting whether it did.
+    pub(crate) fn remove_runs(&mut self, runs: &BTreeSet<Id>) -> bool {
+        let before = self.waiting.len() + self.working.len() + self.beside.len();
+        self.waiting.retain(|(_, run)| !runs.contains(run));
+        self.working.retain(|(_, run)| !runs.contains(run));
+        self.beside.retain(|run| !runs.contains(run));
+        before != self.waiting.len() + self.working.len() + self.beside.len()
     }
 }
 
@@ -422,6 +466,27 @@ impl State {
     #[cfg(test)]
     pub(super) fn project_chat_view(&mut self, chat: Id) -> Result<(), String> {
         StateAccess::project_chat_view(self, chat)
+    }
+
+    /// Rebuilds the beside-Run index a snapshot written before it existed
+    /// omits, from the Run views the snapshot still carries.
+    #[cfg(feature = "postgres")]
+    pub(crate) fn rebuild_beside_runs(&mut self) {
+        let beside = self
+            .runs
+            .values()
+            .filter(|run| run.quiet || run.subagent.is_some())
+            .filter(|run| {
+                matches!(
+                    run.status,
+                    RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
+                )
+            })
+            .map(|run| (run.chat, run.id))
+            .collect::<Vec<_>>();
+        for (chat, run) in beside {
+            self.chat_runs.entry(chat).or_default().beside.insert(run);
+        }
     }
 }
 

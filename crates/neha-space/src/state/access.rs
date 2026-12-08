@@ -8,7 +8,7 @@
 use neha::id::Id;
 use neha::record::{GroupRole, NotificationScope, PlanState, RunStatus};
 use neha::seq::Seq;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use super::VaultRequestView;
 use super::chats::ChatRuns;
@@ -18,6 +18,7 @@ use super::{
     ModelView, PageAcl, PageRecord, PlanProgress, ProviderView, RunReply, RunUsage, RunView, State,
     ThreadView, Usage, UserView,
 };
+use crate::projection::RunScope;
 use neha::time::Timestamp;
 
 /// A typed entity key that a reducer expected to have loaded.
@@ -409,18 +410,30 @@ pub(crate) trait StateAccess: StateCollections {
 
     /// Follows a Run in its Conversation projection.
     fn project_run_status(&mut self, run: Id, clears_failure: bool) -> Result<(), String> {
-        let Some(view) = optional(self.run(&run))? else {
-            return Ok(());
+        let (chat, seq, status, beside) = match optional(self.run(&run))? {
+            Some(view) => (
+                view.chat,
+                view.seq,
+                view.status,
+                view.quiet || view.subagent.is_some(),
+            ),
+            None => return Ok(()),
         };
-        if view.quiet {
+        if beside {
+            // A quiet watcher and a Subagent Run work beside the Conversation:
+            // neither sets its Working state or its Stop target. The index
+            // still remembers that they are active, so a cascade that removes
+            // their Bot can see them without reading a Run view.
+            if let Some(runs) = self.chat_runs_mut(&chat) {
+                runs.follow_beside(run, status);
+            } else if matches!(
+                status,
+                RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
+            ) {
+                self.chat_runs_entry(chat).follow_beside(run, status);
+            }
             return Ok(());
         }
-        // A Subagent Run works beside the Conversation, not in it: its status
-        // never sets the Chat's Working state or its Stop target.
-        if view.subagent.is_some() {
-            return Ok(());
-        }
-        let (chat, seq, status) = (view.chat, view.seq, view.status);
         let runs = self.chat_runs_entry(chat);
         if clears_failure {
             runs.failed = false;
@@ -526,6 +539,70 @@ pub(crate) trait StateAccess: StateCollections {
         self.screen_generation_entry(&self.screen_key(computer, bot))
             .copied()
             .unwrap_or(0)
+    }
+
+    /// The Runs one preload snapshot typed for each cascade scope.
+    ///
+    /// `None` means the caller reduced over the complete Run history and must
+    /// reach a cascade through [`StateCollections::runs`] instead. `Some` means
+    /// the reducer may not scan the Run map: the projection read named exactly
+    /// the Runs the batch's cascade events remove.
+    fn preloaded_run_ids(&self) -> Option<&BTreeMap<RunScope, BTreeSet<Id>>> {
+        None
+    }
+
+    /// The Runs of each preloaded Bot scope's own Bot.
+    ///
+    /// The guard reads these rather than the cascade scope: a Bot deletion
+    /// also removes a foreign Bot's Runs from the Bot's private Chats, but
+    /// only the Bot's own active Runs refuse it, exactly as with a complete
+    /// resident history.
+    fn preloaded_bot_run_ids(&self) -> Option<&BTreeMap<RunScope, BTreeSet<Id>>> {
+        None
+    }
+
+    /// Removes the Runs a preload snapshot typed for one cascade scope.
+    ///
+    /// The Base State may not carry a Run the projection still holds, so the
+    /// tombstone is recorded even for an absent key: the committed State must
+    /// never keep a Run the projection deleted.
+    fn discard_runs(&mut self, runs: &BTreeSet<Id>) {
+        for run in runs {
+            self.remove_run_known(run);
+        }
+        self.discard_run_state(runs);
+    }
+
+    /// Removes the per-Run state a Run deletion cannot outlive.
+    ///
+    /// Every collection here is keyed by a Run and belongs to the reducer's
+    /// working state, not the record: a Run the record lost leaves no usage,
+    /// reply, steer, plan list, answer, or handoff marker behind. The maps are
+    /// dead for every finished Run, so scanning one still costs only live work.
+    fn discard_run_state(&mut self, runs: &BTreeSet<Id>) {
+        for run in runs {
+            self.remove_run_usage(run);
+            self.remove_run_activity(run);
+            self.remove_run_steer(run);
+            self.remove_reply(run);
+            self.remove_wait_skip(run);
+            self.remove_handoff_since(run);
+            self.remove_run_observation(run);
+            self.remove_run_decision(run);
+            self.remove_resume_note(run);
+            self.remove_recovered_run(run);
+            self.remove_final_recovered_run(run);
+            self.remove_handoff_run(run);
+            self.remove_handoff_observed(run);
+            self.remove_observation_required(run);
+            self.remove_screen_run(run);
+            self.remove_app_control_run(run);
+        }
+        self.retain_vault_answers(|(run, _, _), _| !runs.contains(run));
+        self.retain_memory_answers(|(run, _, _), _| !runs.contains(run));
+        self.retain_subagent_answers(|(run, _, _), _| !runs.contains(run));
+        self.retain_plan_writes(|(run, _, _), _| !runs.contains(run));
+        self.retain_reply_seqs(|(run, _), _| !runs.contains(run));
     }
 }
 
@@ -955,6 +1032,13 @@ macro_rules! define_state_access {
         pub(crate) struct OverlayState<'a> {
             pub(crate) base: &'a State,
             pub(crate) read_set: ReadSet,
+            /// The Runs one preload snapshot typed for each cascade scope.
+            ///
+            /// A batch reduced over a partially loaded Run history may not
+            /// scan [`State::runs`] to find the Runs its cascades remove.
+            preloaded_run_ids: Option<&'a BTreeMap<RunScope, BTreeSet<Id>>>,
+            /// The Runs of each preloaded Bot scope's own Bot.
+            preloaded_bot_run_ids: Option<&'a BTreeMap<RunScope, BTreeSet<Id>>>,
             current_seq: Seq,
             checkpoint: Option<Box<OverlayState<'a>>>,
             $($field: super::overlay::OverlayMap<'a, $key, $value, $kind>,)*
@@ -985,6 +1069,8 @@ macro_rules! define_state_access {
                     $($cfield: super::overlay::OverlayScalar::default(),)*
                     group_threads: super::overlay::OverlayNestedMap::new(&base.group_threads),
                     read_set,
+                    preloaded_run_ids: None,
+                    preloaded_bot_run_ids: None,
                     current_seq: Seq::ZERO,
                     checkpoint: None,
                 }
@@ -1189,7 +1275,8 @@ define_state_access! {
         insert insert_primary_bot; remove remove_primary_bot; retain retain_primary_bots;
     };
     map chat_runs : ChatRunsIndex, Id => ChatRuns {
-        get chat_runs_index; insert insert_chat_runs; entry chat_runs_entry; remove remove_chat_runs;
+        get chat_runs_index; mut chat_runs_mut; entries chat_runs_entries;
+        insert insert_chat_runs; entry chat_runs_entry; remove remove_chat_runs;
     };
     map run_usage : RunUsageIndex, Id => RunUsage {
         get run_usage_ledger; entry run_usage_ledger_entry; remove remove_run_usage;
@@ -1265,7 +1352,7 @@ define_state_access! {
     } |key: &Id| ReadEntity::Page(*key);
     hmap runs : Runs, Id => RunView {
         get run; mut run_mut; iter runs; entries runs_entries;
-        insert insert_run; remove remove_run; retain retain_runs;
+        insert insert_run; remove remove_run; remove_known remove_run_known; retain retain_runs;
     } |key: &Id| ReadEntity::Run(*key);
     hmap vault_requests : VaultRequests, Id => VaultRequestView {
         get vault_request; mut vault_request_mut; iter vault_requests; entries vault_request_entries;
@@ -1337,8 +1424,8 @@ define_state_access! {
     set mcp_calls : McpCalls, (Id, Id, Id, String) {
         insert insert_mcp_call; retain retain_mcp_calls;
     };
-    set screen_runs : ScreenRuns, Id { insert insert_screen_run; };
-    set app_control_runs : AppControlRuns, Id { insert insert_app_control_run; };
+    set screen_runs : ScreenRuns, Id { insert insert_screen_run; remove remove_screen_run; };
+    set app_control_runs : AppControlRuns, Id { insert insert_app_control_run; remove remove_app_control_run; };
     set recovered_runs : RecoveredRuns, Id { insert insert_recovered_run; remove remove_recovered_run; };
     set final_recovered_runs : FinalRecoveredRuns, Id { remove remove_final_recovered_run; };
     set handoff_runs : HandoffRuns, Id { contains handoff_run_contains; insert insert_handoff_run; remove remove_handoff_run; };
@@ -1363,6 +1450,14 @@ impl StateAccess for State {
 }
 
 impl StateAccess for OverlayState<'_> {
+    fn preloaded_run_ids(&self) -> Option<&BTreeMap<RunScope, BTreeSet<Id>>> {
+        self.preloaded_run_ids
+    }
+
+    fn preloaded_bot_run_ids(&self) -> Option<&BTreeMap<RunScope, BTreeSet<Id>>> {
+        self.preloaded_bot_run_ids
+    }
+
     fn begin_event(&mut self, seq: Seq) {
         self.checkpoint = Some(Box::new(self.clone()));
         self.current_seq = seq;
@@ -1385,5 +1480,19 @@ impl<'a> OverlayState<'a> {
     /// historical File.
     pub(crate) fn use_preloaded_files(&mut self, files: &'a super::HistoryCollection<FileView>) {
         self.files = super::history::HistoryOverlay::new(files);
+    }
+
+    /// Restricts a batch's cascade reads to the Runs one projection snapshot
+    /// typed for its events, so the reducer never scans the Run history.
+    pub(crate) fn use_preloaded_run_ids(&mut self, run_ids: &'a BTreeMap<RunScope, BTreeSet<Id>>) {
+        self.preloaded_run_ids = Some(run_ids);
+    }
+
+    /// Restricts a Bot deletion's activity guard to the Runs of its own Bot.
+    pub(crate) fn use_preloaded_bot_run_ids(
+        &mut self,
+        bot_run_ids: &'a BTreeMap<RunScope, BTreeSet<Id>>,
+    ) {
+        self.preloaded_bot_run_ids = Some(bot_run_ids);
     }
 }
