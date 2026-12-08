@@ -10,6 +10,7 @@
     line-height: 1.72;
   }
 
+  html[lang="zh-CN"] .md-heading,
   html[lang="zh-CN"] .auth__lede,
   html[lang="zh-CN"] .auth__hint,
   html[lang="zh-CN"] .auth__copy h1,

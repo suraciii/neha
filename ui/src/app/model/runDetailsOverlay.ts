@@ -93,7 +93,9 @@ export function createRunDetailsOverlay({ isMobile }: { isMobile: () => boolean 
       if (recordedRun() !== null) {
         history.replaceState(markerState(previous.run), "");
       }
-      restoreFocus(previous.trigger);
+      // The parent reader remounts its own Back; the row that opened the
+      // child is gone, so Back is the stable target while a reader remains.
+      restoreFocus(null);
       return;
     }
     if (isMobile() && recordedRun() === run()) {

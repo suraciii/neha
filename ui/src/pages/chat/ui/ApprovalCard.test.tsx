@@ -177,7 +177,7 @@ describe("ApprovalCard", () => {
       lasting_scope: { server: { server: "docs" } },
     });
 
-    expect(element(screen.container, ".approval__head h3").textContent).toBe(
+    expect(element(screen.container, ".approval__head h2").textContent).toBe(
       "Allow Scout to use shell from an MCP server?",
     );
     expect(element(screen.container, ".approval__source").textContent).toBe("From an MCP server");
@@ -413,7 +413,7 @@ describe("ApprovalCard", () => {
     expect(element(screen.container, ".approval__outcome").textContent).toBe("Approval expired");
     expect(screen.container.querySelector(".approval__actions")).toBeNull();
     // The card keeps what it asked, so the reader knows what ended.
-    expect(element(screen.container, ".approval__head h3").textContent).toBe(
+    expect(element(screen.container, ".approval__head h2").textContent).toBe(
       "Allow Scout to run a command on your computer?",
     );
   });

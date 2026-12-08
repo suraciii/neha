@@ -23,7 +23,7 @@
   }
 
   .md-heading--4 {
-    font-size: var(--text-base);
+    font-size: var(--text-sm);
   }
 
   .md-list {
@@ -39,19 +39,28 @@
     margin: 2px 0;
   }
 
-  .md-li > .md-p {
-    margin: 0;
+  .md-li > .md-p:last-child {
+    margin-bottom: 0;
   }
 
   .md-li--task {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 0 8px;
+    align-items: start;
     list-style: none;
+  }
+
+  /* Everything after the checkbox is the item's text column: a paragraph's
+     continuation, a nested list, or any other block. */
+  .md-li--task > :not(.md-task-box) {
+    grid-column: 2;
   }
 
   .md-task-box {
     width: 14px;
     height: 14px;
-    margin: 0 6px 0 0;
-    vertical-align: -2px;
+    margin: 2px 0 0;
     accent-color: var(--ink);
   }
 
@@ -126,11 +135,12 @@
     color: var(--ink);
   }
 
-  .md-code__copy:focus-visible,
-  .md-code pre:focus-visible,
-  .md-table:focus-visible {
-    outline: 2px solid var(--attention);
-    outline-offset: 2px;
+  .md-code__copy[data-state="copied"] {
+    color: var(--success);
+  }
+
+  .md-code__copy[data-state="failed"] {
+    color: var(--danger);
   }
 
   .md-code pre {
@@ -144,6 +154,13 @@
   .md-code pre code {
     font: 13px / 1.55 var(--font-mono);
     white-space: pre;
+  }
+
+  /* The block clips its corner, so its rings are drawn inset. */
+  .md-code__copy:focus-visible,
+  .md-code pre:focus-visible {
+    outline: 2px solid var(--attention);
+    outline-offset: -2px;
   }
 
   .md-table {
@@ -167,24 +184,37 @@
     padding: 8px 10px;
     border-bottom: 1px solid var(--line);
     text-align: left;
-    white-space: nowrap;
   }
 
   .md-table th {
     color: var(--ink-3);
     font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .md-table td {
+    min-width: 80px;
+    max-width: 280px;
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 
   .md-table tr:last-child td {
     border-bottom: 0;
   }
 
-  .md-cell--center {
+  .md-table .md-cell--center {
     text-align: center;
   }
 
-  .md-cell--right {
+  .md-table .md-cell--right {
     text-align: right;
+  }
+
+  /* The table clips its corner too, but its own ring sits on the frame. */
+  .md-table:focus-visible {
+    outline: 2px solid var(--attention);
+    outline-offset: 2px;
   }
 
   .md-raw {
@@ -201,6 +231,24 @@
   .md-footnote {
     color: var(--ink-3);
     font-size: var(--text-sm);
+  }
+
+  .md-footnotes {
+    margin: 10px 0 0;
+    padding: 8px 0 0;
+    border-top: 1px solid var(--line);
+  }
+
+  .md-footnote-item {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 0 6px;
+    align-items: start;
+  }
+
+  .md-footnote-item > :not(.md-footnote) {
+    grid-column: 2;
+    margin: 0;
   }
 
   .md-sr {

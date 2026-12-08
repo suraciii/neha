@@ -114,6 +114,24 @@ describe("the turn's actions and the composer's mode", () => {
     expect(declaration(userBar, "right")).toBe("auto");
   });
 
+  it("keeps a Group turn's bar clear of a one-line bubble", () => {
+    // The bar floats at the end of the author line. The line reserves at least
+    // the bar's height (its 24px action targets plus the bar's 1px edges), so
+    // the bar never reaches a one-line bubble below it.
+    const bar = rule(view, ".chat__turn-actions");
+    expect(declaration(bar, "position")).toBe("absolute");
+    expect(declaration(bar, "top")).toBe("0");
+    const action = Number.parseFloat(declaration(rule(view, ".chat__turn-action"), "min-height"));
+    const line = Number.parseFloat(declaration(rule(view, ".chat__author-line"), "min-height"));
+    expect(line).toBeGreaterThanOrEqual(action + 2);
+    // The bar follows the bubble in the stream, so a phone's flow order puts it
+    // below the Message rather than between the author line and the bubble.
+    const body = component.indexOf('<div class="chat__body">');
+    const actions = component.indexOf('<div class="chat__turn-actions">');
+    expect(body).toBeGreaterThan(-1);
+    expect(actions).toBeGreaterThan(body);
+  });
+
   it("puts a Task card on the reading column and sizes its label column", () => {
     expect(declaration(rule(taskCard, ".task-card"), "width")).toBe(
       "min(100%, var(--measure-read))",
@@ -280,6 +298,26 @@ describe("the Chat conversation surface", () => {
     expect(declaration(toggle, "border")).toBe("0");
     expect(declaration(toggle, "background")).toBe("transparent");
     expect(declaration(rule(view, ".chat__screen-long"), "display")).toBe("none");
+    // Every pill in the line stands at the reference's 28px bar step, the
+    // Subagent pill included, so the controls sit flush with each other.
+    const background = rule(view, ".chat__background");
+    expect(declaration(background, "height")).toBe("var(--h-pill-bar)");
+    expect(declaration(background, "padding")).toBe("0 8px");
+    // The waiting pill is the one solid-ink control with inverse words and no
+    // edge in either theme.
+    const attention = rule(view, ".chat__attention");
+    expect(declaration(attention, "height")).toBe("28px");
+    expect(declaration(attention, "border")).toBe("none");
+    expect(declaration(attention, "background")).toBe("var(--ink)");
+    expect(declaration(attention, "color")).toBe("var(--attention-ink)");
+    // The Subagent pill's glyph and count badge are the phone's narrow shape:
+    // above the phone band the words say the same thing.
+    expect(declaration(ruleWith(view, ".chat__background-glyph", "display"), "display")).toBe(
+      "none",
+    );
+    expect(declaration(ruleWith(view, ".chat__background-count", "display"), "display")).toBe(
+      "none",
+    );
   });
 
   it("draws the Bot's picture and name as one quiet details control", () => {
@@ -382,5 +420,21 @@ describe("the Chat conversation surface", () => {
       expect(declaration(shell, "border"), `${name} border`).toBe("1px solid var(--line)");
       expect(declaration(shell, "border-radius"), `${name} corner`).toBe("var(--r-xl)");
     }
+  });
+
+  it("raises the compaction mark to the desktop control step", () => {
+    // The mark is a control: it keeps the 32px step rather than the height of
+    // its own text line.
+    expect(declaration(rule(view, ".chat__compacted"), "min-height")).toBe("32px");
+  });
+
+  it("lets a Question option grow with a wrapped answer", () => {
+    // A choice that wraps keeps its leading instead of clipping the second line
+    // against the control step, and never falls under the 40px target.
+    const option = rule(approvals, ".question__option");
+    expect(declaration(option, "height")).toBe("auto");
+    expect(declaration(option, "min-height")).toBe("var(--h-ctl-md)");
+    expect(declaration(option, "padding")).toBe("8px 12px");
+    expect(declaration(option, "line-height")).toBe("1.4");
   });
 });

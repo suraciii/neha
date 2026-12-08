@@ -46,6 +46,9 @@ interface ComputerPanelProps {
   localComputerId?: string | null;
   // Opens the Chat's existing screen surface. The Local connection is read-only.
   onWatch: () => void;
+  // Whether the Chat's Screen is open over the conversation. The static
+  // preview collapses while it is, so one Computer never shows two screens.
+  screenOpen?: boolean;
 }
 
 // The Chat's current state in the reader's language. A wait names the User it
@@ -104,6 +107,15 @@ export default function ComputerPanel(props: ComputerPanelProps) {
     return total === 0 ? 0 : Math.round((done / total) * 100);
   };
   const screenOffered = () => computerOffersScreen(props.computer);
+  // A Computer with a screen opens it from the preview frame; while the Screen
+  // is open the frame is gone rather than duplicated beside the conversation.
+  const preview = () => screenOffered() && props.screenOpen !== true;
+  const note = (): "screen" | "local" | "hosted" | null => {
+    if (screenOffered()) return preview() ? "screen" : null;
+    if (props.computer?.kind === "hosted") return "hosted";
+    if (props.computer?.kind === "local" && props.computer.screen === true) return "local";
+    return null;
+  };
   const localHere = () => localComputerIsHere(props.computer, props.localComputerId);
   const localViewing = () => props.computer?.supports_local_viewing === true;
   const localWatchable = () =>
@@ -130,6 +142,22 @@ export default function ComputerPanel(props: ComputerPanelProps) {
   const computerOnline = (): boolean =>
     desktopState() === "awake" || (desktopState() === null && props.computer?.online === true);
 
+  // What the clickable preview says it opens.
+  const previewText = (): string => {
+    if (desktopState() === "asleep") return t("computer.panel.desktopAsleep");
+    if (desktopState() === "starting") return t("computer.panel.desktopStarting");
+    return t("computer.panel.screen");
+  };
+  // The compact status row for a Computer that offers no screen to this client.
+  const compactText = (): string => {
+    if (props.computer?.kind === "local") {
+      if (props.computer.screen !== true) return t("computer.panel.localNoScreen");
+      return localHere() ? t("computer.panel.localScreenHere") : t("computer.panel.localScreen");
+    }
+    if (props.computer?.kind === "hosted") return t("computer.panel.noScreen");
+    return t("chat.loading");
+  };
+
   return (
     <aside class="computer" aria-labelledby="computer-panel-title">
       <div class="computer__head">
@@ -153,42 +181,37 @@ export default function ComputerPanel(props: ComputerPanelProps) {
         </Show>
       </div>
 
-      <div class={["computer__screen", { "computer__screen--compact": !screenOffered() }]}>
-        <Icon name="monitor" size="lg" />
-        <p class="computer__screen-text">
-          {screenOffered()
-            ? desktopState() === "asleep"
-              ? t("computer.panel.desktopAsleep")
-              : desktopState() === "starting"
-                ? t("computer.panel.desktopStarting")
-                : t("computer.panel.screen")
-            : props.computer?.kind === "local"
-              ? props.computer.screen === true
-                ? localHere()
-                  ? t("computer.panel.localScreenHere")
-                  : t("computer.panel.localScreen")
-                : t("computer.panel.localNoScreen")
-              : props.computer?.kind === "hosted"
-                ? t("computer.panel.noScreen")
-                : t("chat.loading")}
-        </p>
-      </div>
-      <Show
-        when={
-          screenOffered() ||
-          props.computer?.kind === "hosted" ||
-          (props.computer?.kind === "local" && props.computer.screen === true)
-        }
-      >
-        <p class="computer__note">
-          {screenOffered()
-            ? t("computer.panel.screenNote")
-            : props.computer?.kind === "local"
-              ? localViewing()
-                ? t("computer.panel.localScreenNote")
-                : t("computer.panel.localViewingUnavailable")
-              : t("computer.panel.noScreenNote")}
-        </p>
+      {/* The 16:10 frame is the Screen's own entry: choosing it opens the same
+          surface the Chat's Screen control does. */}
+      <Show when={preview()}>
+        <button
+          class="computer__screen computer__screen--button"
+          type="button"
+          onClick={props.onWatch}
+        >
+          <Icon name="monitor" size="lg" />
+          <span class="computer__screen-text">{previewText()}</span>
+        </button>
+      </Show>
+      {/* A Computer with no screen keeps the compact status row. */}
+      <Show when={!screenOffered()}>
+        <div class="computer__screen computer__screen--compact">
+          <Icon name="monitor" size="lg" />
+          <span class="computer__screen-text">{compactText()}</span>
+        </div>
+      </Show>
+      <Show when={note()}>
+        {(kind) => (
+          <p class="computer__note">
+            {kind() === "screen"
+              ? t("computer.panel.screenNote")
+              : kind() === "local"
+                ? localViewing()
+                  ? t("computer.panel.localScreenNote")
+                  : t("computer.panel.localViewingUnavailable")
+                : t("computer.panel.noScreenNote")}
+          </p>
+        )}
       </Show>
       <Show when={props.computer?.kind === "local" && props.computer.screen === true}>
         <Show when={viewers() > 0}>

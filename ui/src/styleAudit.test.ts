@@ -105,9 +105,11 @@ describe("the static style audit", () => {
   });
 
   it("keeps Run details on the phone sheet and its reading measure", () => {
-    expect(phoneValue("pages/chat/ui/RunDetailsView.css", ".run-details", "border-radius")).toBe(
-      "20px 20px 0 0",
-    );
+    // The sheet is the head over the scrim: the rounded corner belongs to the
+    // surface the reader sees, not to the full-viewport scrim behind it.
+    expect(
+      phoneValue("pages/chat/ui/RunDetailsView.css", ".run-details__head", "border-radius"),
+    ).toBe("20px 20px 0 0");
     const column = findRules(".run-details__column", {
       path: "pages/chat/ui/RunDetailsView.css",
     })[0];

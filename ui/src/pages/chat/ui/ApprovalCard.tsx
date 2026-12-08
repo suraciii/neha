@@ -252,7 +252,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
           size="sm"
         />
         <div class="approval__head-text">
-          <h3>{headline()}</h3>
+          <h2>{headline()}</h2>
           <Show when={server()}>
             <p class="approval__source">{t("approval.server")}</p>
           </Show>

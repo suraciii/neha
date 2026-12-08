@@ -7,6 +7,7 @@ import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 
 import type { Group } from "@/shared/api";
+import { ProtocolError } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { timeOfDay } from "@/shared/lib/format";
 import { serveFiles, space } from "@/test/fakeSpace";
@@ -15,6 +16,7 @@ import {
   drain,
   element,
   maybeButton,
+  mobile,
   openBotPanel,
   openChat,
   openSettingsSurface,
@@ -244,6 +246,8 @@ describe("App roster", () => {
     await waitFor(() =>
       expect(rosterRow(view, "Scout").querySelector("[data-primary-bot]")).toBeTruthy(),
     );
+    // Saving the slot closes the menu over the row it changed.
+    await waitFor(() => expect(view.container.querySelector("[data-bot-menu-panel]")).toBeNull());
 
     flush(() => fireEvent.contextMenu(rosterRow(view, "Scout"), { button: 2 }));
     expect(view.container.querySelector(`[data-primary-action="${space.bot.id}"]`)).toBeNull();
@@ -293,6 +297,67 @@ describe("App roster", () => {
     await drain();
   });
 
+  it("keeps the row menu open on a refused Primary Bot and clears it when the Chat changes", async () => {
+    space.chats = [space.chat, space.otherChat];
+    const view = await openChat();
+
+    // The Space refuses the change: the menu stays open and says so.
+    space.refuse.user_primary_bot_set = new ProtocolError("unavailable", "the Space is busy");
+    flush(() => fireEvent.contextMenu(rosterRow(view, "Quill"), { button: 2 }));
+    const set = element<HTMLButtonElement>(view, `[data-primary-action="${space.otherBot.id}"]`);
+    flush(() => fireEvent.click(set));
+    await waitFor(() =>
+      expect(
+        view.container.querySelector(".roster__row-menu-panel .field__error")?.textContent,
+      ).toBe("The Primary Bot could not be changed."),
+    );
+    expect(view.container.querySelector("[data-bot-menu-panel]")).toBeTruthy();
+
+    // Choosing another Chat clears the refusal: the next menu never shows the
+    // previous Chat's error.
+    space.refuse.user_primary_bot_set = undefined;
+    flush(() => fireEvent.click(rosterRow(view, "Scout")));
+    await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
+    flush(() => fireEvent.contextMenu(rosterRow(view, "Quill"), { button: 2 }));
+    expect(view.container.querySelector(".roster__row-menu-panel .field__error")).toBeNull();
+
+    // The retry saves, and the menu closes over the row it changed.
+    flush(() =>
+      fireEvent.click(
+        element<HTMLButtonElement>(view, `[data-primary-action="${space.otherBot.id}"]`),
+      ),
+    );
+    await waitFor(() => expect(view.container.querySelector("[data-bot-menu-panel]")).toBeNull());
+    await waitFor(() =>
+      expect(rosterRow(view, "Quill").querySelector("[data-primary-bot]")).toBeTruthy(),
+    );
+    await drain();
+  });
+
+  it("keeps a visible, bordered … row action on a phone", async () => {
+    mobile();
+    const view = renderApp();
+    await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
+
+    const more = rosterRow(view, "Scout").parentElement?.querySelector<HTMLButtonElement>(
+      ".roster__row-more",
+    );
+    if (!more) throw new Error("no phone row action");
+    expect(more.classList.contains("roster__row-more--always")).toBe(true);
+    expect(more.getAttribute("aria-label")).toBe("Actions for Scout");
+
+    // The action still opens the Bot's own menu on the phone.
+    flush(() => fireEvent.click(more));
+    await waitFor(() =>
+      expect(view.container.querySelector(`[data-bot-menu-panel="${space.bot.id}"]`)).toBeTruthy(),
+    );
+    expect(
+      view.container.querySelector(`[data-bot-menu-panel="${space.bot.id}"] [role="menuitem"]`)
+        ?.textContent,
+    ).toBe("Details");
+    await drain();
+  });
+
   it("lists Groups below Chats in one scrolling list without tab semantics", async () => {
     space.groups = [groupFixture()];
     const view = await openChat();
@@ -330,6 +395,55 @@ describe("App roster", () => {
       Element.prototype.scrollIntoView = hadScroll;
       history.replaceState({}, "", "/");
     }
+  });
+
+  it("draws a Group's members as one fixed composite on the Bot picture's axis", async () => {
+    space.chats = [space.chat, space.otherChat];
+    const group = groupFixture();
+    group.members = [
+      { member: { kind: "user", id: "u1" } },
+      { member: { kind: "user", id: "u2" } },
+      { member: { kind: "bot", id: space.bot.id } },
+      { member: { kind: "bot", id: space.otherBot.id } },
+    ];
+    space.groups = [group];
+    const view = await openChat();
+
+    // Four members fill the 2x2 mosaic: the Users by one initial each, so no
+    // two initials collide, and the Bots by their own d20 pictures.
+    const pictures = element(view, ".roster__row--group .member-pictures");
+    expect(pictures.classList.contains("member-pictures--tiles")).toBe(true);
+    expect(
+      [...pictures.querySelectorAll(":scope > .avatar")].map((tile) => tile.textContent),
+    ).toEqual(["A", "G"]);
+    expect(pictures.querySelectorAll(":scope > .bav")).toHaveLength(2);
+    // The Group's name keeps the row's room beside the bounded composite.
+    expect(rosterRow(view, "Launch").querySelector(".roster__name")?.textContent).toBe("Launch");
+
+    // The Chat header shows the same composite at the header picture's size.
+    flush(() => fireEvent.click(rosterRow(view, "Launch")));
+    await waitFor(() =>
+      expect(element(view, ".chat__name--group").textContent).toContain("Launch"),
+    );
+    const header = element(view, ".chat__name--group .member-pictures");
+    expect(header.classList.contains("member-pictures--sm")).toBe(true);
+    expect(header.classList.contains("member-pictures--tiles")).toBe(true);
+    await drain();
+  });
+
+  it("separates a two-member Group pair with the 2px cutout", async () => {
+    const pair = groupFixture();
+    pair.members = [{ member: { kind: "user", id: "u1" } }, { member: { kind: "user", id: "u2" } }];
+    space.groups = [pair];
+    const view = await openChat();
+
+    const pairPictures = element(view, ".roster__row--group .member-pictures");
+    expect(pairPictures.classList.contains("member-pictures--pair")).toBe(true);
+    expect(pairPictures.querySelectorAll(":scope > .avatar")).toHaveLength(2);
+    expect(
+      [...pairPictures.querySelectorAll(":scope > .avatar")].map((tile) => tile.textContent),
+    ).toEqual(["A", "G"]);
+    await drain();
   });
 
   it("keeps one line under the name: a state replaces the preview", async () => {

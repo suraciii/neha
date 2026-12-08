@@ -298,6 +298,15 @@ export default function App() {
       if (shouldClose) runDetails.close();
     },
   );
+  // Choosing another Chat or Group from the Roster is an explicit navigation
+  // under the reader: the old Run belongs to the conversation being left.
+  createEffect(
+    () => `${chatState.activeChat?.id ?? ""}\0${chatState.activeGroup?.id ?? ""}`,
+    (key, previous) => {
+      if (previous === undefined || key === previous) return;
+      runDetails.reset();
+    },
+  );
 
   // The library route is cross-page state; the Chat shell derives what that
   // view means for setup, the conversation, the Bot panel and the frame classes.
@@ -1038,17 +1047,20 @@ export default function App() {
                             onOpenTask={(task) => void openTask(task)}
                             onOpenRun={runDetails.open}
                           />
+                          {/* The reader covers the main area only, so the
+                              roster stays beside it as the app's one
+                              navigation. */}
+                          <Show when={runDetailsEnabled() && runDetails.run()} keyed>
+                            {(run) => (
+                              <RunDetailsView
+                                run={run}
+                                commands={commands}
+                                onClose={runDetails.close}
+                                onOpenRun={runDetails.open}
+                              />
+                            )}
+                          </Show>
                         </main>
-                        <Show when={runDetailsEnabled() && runDetails.run()} keyed>
-                          {(run) => (
-                            <RunDetailsView
-                              run={run}
-                              commands={commands}
-                              onClose={runDetails.close}
-                              onOpenRun={runDetails.open}
-                            />
-                          )}
-                        </Show>
                         <SearchPage
                           commands={commands}
                           account={account}

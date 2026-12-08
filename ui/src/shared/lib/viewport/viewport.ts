@@ -1,3 +1,24 @@
+import { createSignal, onCleanup } from "solid-js";
+
+// The client's phone boundary. A surface that covers only `.main` on a wide
+// screen must leave the Roster keyboard-reachable; on a phone it may be modal.
+// jsdom has no matchMedia, so tests default to wide.
+export const NARROW_QUERY = "(max-width: 900px)";
+
+export function createNarrowViewport(query = NARROW_QUERY) {
+  const media =
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia(query)
+      : null;
+  const [narrow, setNarrow] = createSignal(media?.matches ?? false);
+  if (media) {
+    const onChange = () => setNarrow(media.matches);
+    media.addEventListener("change", onChange);
+    onCleanup(() => media.removeEventListener("change", onChange));
+  }
+  return narrow;
+}
+
 // Keeps the app as tall as the part of the window a phone actually shows.
 //
 // A phone keyboard shrinks `visualViewport` without changing the layout

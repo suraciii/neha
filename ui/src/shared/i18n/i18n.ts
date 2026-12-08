@@ -1241,7 +1241,7 @@ const en = {
   "computer.panel.viewers.one": "Being watched by 1 person",
   "computer.panel.viewers.many": "Being watched by {count} people",
   "computer.panel.localNoScreen": "The local screen is unavailable.",
-  "computer.panel.screen": "The live screen opens from the Chat's Screen control.",
+  "computer.panel.screen": "Opens the Screen",
   "computer.panel.desktopAsleep": "The Desktop is asleep. Open the screen to wake it.",
   "computer.panel.desktopStarting": "The Desktop is starting.",
   "computer.panel.screenNote":
@@ -3465,7 +3465,7 @@ const zh: Record<MessageKey, string> = {
   "computer.panel.viewers.one": "正在被 1 人观看",
   "computer.panel.viewers.many": "正在被 {count} 人观看",
   "computer.panel.localNoScreen": "本机屏幕不可用。",
-  "computer.panel.screen": "在聊天的 Screen 里打开屏幕。",
+  "computer.panel.screen": "打开屏幕",
   "computer.panel.desktopAsleep": "桌面正在休眠。打开屏幕即可唤醒。",
   "computer.panel.desktopStarting": "桌面正在启动。",
   "computer.panel.screenNote": "看屏不打断 Bot；接管后 Bot 会停下，直到你按 I'm done。",

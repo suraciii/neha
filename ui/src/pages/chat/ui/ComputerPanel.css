@@ -82,6 +82,27 @@
     color: var(--ink-4);
   }
 
+  /* The preview is the Screen's own entry: a real control over the same 16:10
+   frame, quiet until hover or focus says it opens something. */
+
+  .computer__screen--button {
+    width: 100%;
+    cursor: pointer;
+    transition:
+      border-color 140ms var(--ease-soft),
+      color 140ms var(--ease-soft);
+  }
+
+  .computer__screen--button:hover {
+    border-color: var(--line-strong);
+    color: var(--ink);
+  }
+
+  .computer__screen--button:focus-visible {
+    outline: 2px solid var(--ink);
+    outline-offset: 2px;
+  }
+
   /* Reserve a preview frame only for a Computer that offers a screen. */
 
   .computer__screen--compact {

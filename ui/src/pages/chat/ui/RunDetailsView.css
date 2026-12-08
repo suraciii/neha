@@ -2,14 +2,17 @@
   /* Run details is a reading surface, not a card stack: one ground, one reading
    column, and hairlines between the Step, reasoning, and action rows. */
 
+  /* The reader covers the Chat's main area; on a wide viewport the roster
+   stays beside it, and a phone turns the same surface into a full-screen
+   sheet over a scrim. */
+
   .run-details {
-    position: fixed;
+    position: absolute;
     inset: 0;
-    z-index: 30;
+    z-index: var(--z-overlay);
     display: flex;
     flex-direction: column;
     min-height: 0;
-    height: var(--viewport-height, 100%);
     background: var(--bg);
     color: var(--ink);
   }
@@ -447,10 +450,12 @@
 
   @media (max-width: 900px) {
     .run-details {
-      top: 6px;
-      height: auto;
-      border-radius: 20px 20px 0 0;
-      background: var(--raised);
+      position: fixed;
+      inset: 0;
+      height: var(--viewport-height, 100%);
+      padding-top: 6px;
+      /* The Chat stays visible and dimmed behind the sheet's top edge. */
+      background: var(--scrim);
     }
 
     .run-details__head {
@@ -458,7 +463,8 @@
       padding: calc(8px + var(--safe-top)) calc(14px + var(--safe-right)) 4px
         calc(14px + var(--safe-left));
       border-bottom: 0;
-      background: transparent;
+      border-radius: 20px 20px 0 0;
+      background: var(--raised);
     }
 
     .run-details__back {
@@ -496,11 +502,7 @@
     }
 
     .run-details__toggle--action {
-      grid-template-columns: max-content minmax(0, 1fr) auto;
-    }
-
-    .run-details__toggle--action .run-details__chev {
-      display: none;
+      grid-template-columns: max-content minmax(0, 1fr) auto auto;
     }
 
     .run-details__tool {

@@ -276,6 +276,43 @@ describe("App Run details", () => {
     expect(document.activeElement).toBe(trigger);
   });
 
+  it("opens inside the main area so the roster stays beside the reader", async () => {
+    enable();
+    space.messages = [reply()];
+    space.runTraces.r1 = runTraceResult(runListItem());
+    space.extraBots.push(space.otherBot);
+    const view = await openChat();
+    flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".chat__run-entry")));
+    await waitFor(() => expect(view.container.querySelector(".run-details")).toBeTruthy());
+    // The reader covers the main area only; the roster is still the app's
+    // navigation and keeps the reader inside the Chat's column.
+    expect(element(view, ".main").contains(element(view, ".run-details"))).toBe(true);
+    expect(element(view, ".roster")).toBeTruthy();
+    expect(element(view, ".chat__run-entry")).toBeTruthy();
+    // The covered Chat is inert; the Roster beside the reader is not.
+    expect(element(view, ".main").querySelector("[inert]")).toBeTruthy();
+    expect(element(view, ".roster").hasAttribute("inert")).toBe(false);
+  });
+
+  it("dismisses the old reader when the Roster opens another Chat", async () => {
+    history.replaceState(null, "", "/");
+    enable();
+    space.messages = [reply()];
+    space.runTraces.r1 = runTraceResult(runListItem());
+    space.extraBots.push(space.otherBot);
+    const view = await openChat();
+    flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".chat__run-entry")));
+    await waitFor(() => expect(view.container.querySelector(".run-details")).toBeTruthy());
+
+    // Another Bot is an explicit navigation beneath the reader: its Run belongs
+    // to the Chat being left, so the reader leaves with it.
+    const other = rosterRow(view, "Quill");
+    if (!other) throw new Error("no other Bot row");
+    flush(() => fireEvent.click(other));
+    await waitFor(() => expect(view.container.querySelector(".run-details")).toBeNull());
+    expect(rosterRow(view, "Quill")?.classList.contains("is-active")).toBe(true);
+  });
+
   it("uses phone history for Back and Forward without losing the Bot panel", async () => {
     history.replaceState(null, "", "/");
     mobile();

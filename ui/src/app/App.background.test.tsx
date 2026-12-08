@@ -3,7 +3,7 @@ import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type { EventKind } from "@/shared/api";
 import { space } from "@/test/fakeSpace";
-import { element, openChat, useView, type View } from "@/test/view";
+import { element, openChat, renderApp, useView, type View } from "@/test/view";
 
 vi.mock("@/shared/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api")>()),
@@ -88,11 +88,12 @@ describe("Subagent background", () => {
     flush(() =>
       fireEvent.click(view.container.querySelector<HTMLButtonElement>(".chat__background")!),
     );
-    await waitFor(() =>
-      expect(document.querySelector(".chat__background-panel")?.textContent).toContain(
-        "Research · Working",
-      ),
-    );
+    await waitFor(() => {
+      const row = document.querySelector(".chat__background-panel [data-subagent='s1']");
+      expect(row?.querySelector(".chat__agent-title")?.textContent).toBe("Research");
+      // The row names its state; it carries no isolated dot before it.
+      expect(row?.querySelector(".chat__agent-status")?.textContent).toBe("Working");
+    });
 
     emit("neha.run.finished", 12, { run: "sub1", status: "succeeded" });
     await waitFor(() => expect(view.container.textContent).not.toContain("Research · Working"));
@@ -202,5 +203,21 @@ describe("Subagent background", () => {
     await waitFor(() => expect(view.container.textContent).not.toContain("Reloaded Research"));
     expectIdle(view);
     expect(element(view, ".chat__name-text").textContent).toBe(space.bot.name);
+  });
+});
+
+// A Chat whose Bot the reader can no longer use keeps its history and its
+// picture, but it offers no composer and no prompt to start a Message.
+describe("an unavailable Chat with no Messages", () => {
+  it("does not invite a Message the Chat cannot send", async () => {
+    space.bot.owner = "u2";
+    const view = renderApp();
+    await waitFor(() => expect(element(view, ".chat__unavailable")).toBeTruthy());
+    expect(view.container.querySelector("form.composer")).toBeNull();
+    const empty = element(view, ".chat__empty");
+    expect(empty.querySelector(".chat__empty-avatar .bav")).toBeTruthy();
+    expect(empty.textContent).not.toContain("Say hello");
+    expect(empty.querySelector(".chips")).toBeNull();
+    expect(empty.querySelector("h2")).toBeNull();
   });
 });

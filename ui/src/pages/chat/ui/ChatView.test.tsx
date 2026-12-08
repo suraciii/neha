@@ -782,7 +782,7 @@ describe("ChatView", () => {
 
     const row = element<HTMLElement>(screen.container, '[data-message="m1"]');
     expect(row.querySelector(".chat__bubble")).toBeNull();
-    expect(element(row, "[data-question] h3").textContent).toBe("Pick one");
+    expect(element(row, "[data-question] h2").textContent).toBe("Pick one");
 
     // A File keeps its own bubble: only the question's text is carried by the
     // Card.
@@ -889,7 +889,7 @@ describe("ChatView", () => {
 
     // One card, its place, and the way to the other one.
     expect(screen.container.querySelectorAll(".approval")).toHaveLength(1);
-    expect(element(screen.container, ".approval__head h3").textContent).toContain(
+    expect(element(screen.container, ".approval__head h2").textContent).toContain(
       "run a command on your computer",
     );
     expect(element(screen.container, ".approval__stack-place").textContent).toBe("1 of 2");
@@ -902,7 +902,7 @@ describe("ChatView", () => {
     )[1];
     if (!next) throw new Error("no Next approval control in the view");
     flush(() => fireEvent.click(next));
-    expect(element(screen.container, ".approval__head h3").textContent).toContain(
+    expect(element(screen.container, ".approval__head h2").textContent).toContain(
       "access your files",
     );
     expect(element(screen.container, ".approval__stack-place").textContent).toBe("2 of 2");
@@ -991,7 +991,7 @@ describe("ChatView", () => {
     });
 
     expect(element(screen.container, "[data-approval] .approval__tool").textContent).toBe("shell");
-    expect(element(screen.container, "[data-question] h3").textContent).toBe("Pick one");
+    expect(element(screen.container, "[data-question] h2").textContent).toBe("Pick one");
     expect(element(screen.container, "[data-request] .credential__purpose").textContent).toBe(
       "call the server",
     );

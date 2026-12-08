@@ -42,7 +42,7 @@ function card(view: View): string {
 }
 
 function headline(view: View): string {
-  return element(view, ".approval__head h3").textContent ?? "";
+  return element(view, ".approval__head h2").textContent ?? "";
 }
 
 function header(view: View): string {

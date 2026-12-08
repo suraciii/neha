@@ -309,6 +309,7 @@
    instead of opening a second overlay over it. */
 
   .thread-view {
+    container-type: inline-size;
     --chat-read: 100%;
     --chat-gutter: 16px;
     display: flex;
@@ -405,7 +406,8 @@
     gap: 6px;
     min-width: 0;
     max-width: 100%;
-    padding: 3px 8px;
+    height: var(--h-pill-bar);
+    padding: 0 8px;
     border: 1px solid var(--line);
     border-radius: 999px;
     background: var(--raised);
@@ -420,6 +422,14 @@
 
   .chat__background-panel {
     padding: 8px;
+  }
+
+  /* The glyph and the count badge are the Subagent pill's phone shape: above
+   the phone band the count and the latest Run read as words instead. */
+
+  .chat__background-glyph,
+  .chat__background-count {
+    display: none;
   }
 
   .chat__background-summary {
@@ -633,6 +643,13 @@
     flex: none;
   }
 
+  /* The header's picture carries a waiting dot on the Chat's white ground, so
+   the dot's cutout ring reads as ground rather than as the sidebar. */
+
+  .chat__avatar .bav {
+    --dot-cutout: var(--ground);
+  }
+
   /* The Bot's picture and name are one control: the picture, the name, and a
    quiet chevron read as a single line, and a press opens the Bot's details
    panel. The control keeps the heading's type so the header stays one quiet
@@ -709,10 +726,10 @@
     flex: none;
     height: 28px;
     padding: 0 9px;
-    border: 1px solid var(--attention-line);
+    border: none;
     border-radius: 999px;
-    background: var(--attention-soft);
-    color: var(--attention);
+    background: var(--ink);
+    color: var(--attention-ink);
     font-size: var(--text-sm);
     font-weight: 500;
     white-space: nowrap;
@@ -868,6 +885,7 @@
    activity row and the composer all share its width and its centre. */
 
   .chat__stream {
+    container-type: inline-size;
     position: relative;
     display: flex;
     flex: 1;
@@ -1034,6 +1052,10 @@
     display: flex;
     align-items: center;
     gap: var(--sp-2);
+    /* The turn's bar floats at the end of this line. The line reserves the
+     bar's height so the bar never reaches the bubble below it, even when the
+     Message is one short line. */
+    min-height: 26px;
   }
 
   .chat__author {
@@ -1086,7 +1108,7 @@
     flex-wrap: wrap;
     justify-content: flex-end;
     gap: 2px;
-    padding: 2px;
+    padding: 0 2px;
     border: 1px solid var(--line);
     border-radius: 999px;
     background: var(--raised);
@@ -1248,6 +1270,7 @@
     align-items: center;
     gap: var(--sp-3);
     width: 100%;
+    min-height: 32px;
     margin: 0;
     padding: 0;
     border: 0;
@@ -1605,10 +1628,6 @@
     font-size: var(--text-sm);
   }
 
-  .chat__name--group .member-pictures > * {
-    border-color: var(--bg);
-  }
-
   /* A File the composer picked, shown above the pill as a small chip. */
 
   .attachment {
@@ -1721,7 +1740,8 @@
     .chat__background {
       display: flex;
       max-width: none;
-      padding: 2px 7px;
+      height: 40px;
+      padding: 0 12px;
     }
 
     .chat__background-wrap {
@@ -1813,6 +1833,14 @@
       font-size: var(--text-sm);
     }
 
+    /* The Attention pill is the one filled control on the phone's quiet row:
+     solid ink with the inverse glyph, so the wait stays the loudest mark. */
+    .chat__attention {
+      border: 0;
+      background: var(--ink);
+      color: var(--attention-ink);
+    }
+
     /* The header wraps its floating controls: the screen toggle sits in the
      control group rather than pushing the name pill apart. */
     .chat__screen {
@@ -1841,6 +1869,24 @@
     .chat__group-more .icon {
       width: 15px;
       height: 15px;
+    }
+
+    /* The Group's overflow is a standard circle beside the floating pills,
+     not a bare glyph. */
+    .chat__group-more {
+      width: 40px;
+      height: 40px;
+      border: 1px solid var(--line);
+      border-radius: 50%;
+      background: var(--raised);
+      color: var(--ink-2);
+    }
+
+    .chat__group-more:hover,
+    .chat__group-more[aria-expanded="true"] {
+      border-color: var(--line-strong);
+      background: var(--sunken);
+      color: var(--ink);
     }
 
     .chat__state--failed {
@@ -2038,6 +2084,11 @@
       padding: 0 10px;
     }
 
+    /* The compaction mark is a control: a phone gives it a finger's height. */
+    .chat__compacted {
+      min-height: 40px;
+    }
+
     .chat__run-entry {
       position: static;
       padding: 0;
@@ -2064,7 +2115,8 @@
      three 44px circles were the loudest thing above the stream. The picture
      steps down with them, and the title keeps the same type. */
     .chat__head {
-      gap: 6px;
+      flex-wrap: wrap;
+      gap: 4px;
       padding: 6px var(--chat-gutter) 4px;
     }
 
@@ -2076,6 +2128,10 @@
     }
 
     .chat__identity {
+      /* The name pill keeps a readable floor at 390px and 320px: the header
+       gives up its other controls' room before it gives up the Bot's name. */
+      flex: 1 1 auto;
+      min-width: 112px;
       height: 40px;
     }
 
@@ -2087,6 +2143,59 @@
       min-height: 40px;
       gap: 6px;
       padding: 0 12px 0 5px;
+    }
+
+    /* The Subagent control keeps the count on a phone: one 40px circle of
+     glyph and count badge instead of a clipped sentence. */
+    .chat__background-wrap {
+      flex: none;
+      width: 40px;
+    }
+
+    .chat__background {
+      position: relative;
+      width: 40px;
+      min-width: 40px;
+      padding: 0;
+      justify-content: center;
+      gap: 0;
+      overflow: visible;
+    }
+
+    .chat__background-glyph {
+      display: inline-flex;
+    }
+
+    /* The words stay in the document for assistive technology, so the circle
+     keeps its name while the badge carries the count. */
+    .chat__background-label {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      margin: -1px;
+      padding: 0;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+      border: 0;
+    }
+
+    .chat__background-count {
+      position: absolute;
+      top: 0;
+      right: 0;
+      display: grid;
+      min-width: 18px;
+      height: 18px;
+      padding: 0 5px;
+      place-items: center;
+      border-radius: 999px;
+      background: var(--ink);
+      color: var(--attention-ink);
+      font-size: var(--text-sm);
+      font-weight: 500;
+      line-height: 1;
+      font-variant-numeric: tabular-nums;
     }
 
     /* One pill like the reference's composer: the + and the send circle live
@@ -2157,13 +2266,26 @@
      identity, state, Mute, Leave, and Stop controls at 320–360px. */
     .chat__group-view {
       order: 10;
+      width: 100%;
       flex-basis: 100%;
       justify-content: center;
       margin-top: 2px;
     }
 
+    /* The switch fills its row instead of leaving an empty track at either
+     end of the three labels. */
+    .chat__group-view-button {
+      flex: 1 1 0;
+    }
+
     /* A phone's header has room for the picture and the name, then glyph
      controls: the words stay on the controls' accessible names. */
+    /* A phone hides the Working pill only when Stop already carries the
+       same "work in progress" meaning; without Stop it stays. */
+    .chat__head--stoppable .chat__state:not(.chat__state--failed) {
+      display: none;
+    }
+
     .chat__attention,
     .chat__state,
     .chat__stop,

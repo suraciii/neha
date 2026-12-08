@@ -23,12 +23,12 @@ const question: QuestionView = {
   seq: "s1",
 };
 
-function view(overrides: Partial<QuestionView> = {}, viewer = "u1") {
+function view(overrides: Partial<QuestionView> = {}, viewer = "u1", text = "Which environment?") {
   const decide = vi.fn<(question: QuestionView, decision: QuestionDecision) => void>();
   const screen = render(() => (
     <QuestionCard
       question={{ ...question, ...overrides }}
-      text="Which environment?"
+      text={text}
       viewer={viewer}
       actingName="Ada"
       pending={false}
@@ -43,7 +43,8 @@ afterEach(cleanup);
 describe("QuestionCard", () => {
   it("shows the recorded question and lets only the acting User answer", () => {
     const mine = view();
-    expect(mine.container.querySelector("h3")?.textContent).toBe("Which environment?");
+    expect(mine.container.querySelector("h2")?.textContent).toBe("Which environment?");
+    expect(mine.container.querySelector("h3")).toBeNull();
     expect(mine.container.textContent).toContain("Choose one.");
     flush(() => fireEvent.click(mine.getByRole("button", { name: "Staging" })));
     expect(mine.getByRole("button", { name: "Staging" }).getAttribute("aria-pressed")).toBe("true");
@@ -66,6 +67,21 @@ describe("QuestionCard", () => {
     expect(other.queryByRole("button", { name: "Send" })).toBeNull();
     expect(other.queryByRole("textbox")).toBeNull();
     expect(other.container.textContent).toContain("Waiting for Ada to answer");
+  });
+
+  it("names the Question from its recorded words when the Message carries none", () => {
+    // A record can carry a Card without repeating the Question in the Message
+    // text: the Card names itself from the input it recorded.
+    const fallback = view({}, "u1", "   ");
+    expect(fallback.container.querySelector(".approval__head h2")?.textContent).toBe(
+      "Which environment?",
+    );
+
+    // With no words anywhere, the head renders no empty heading.
+    const bare = view({ input: { text: "", options: ["Staging"] } }, "u1", "");
+    expect(bare.container.querySelector(".approval__head h2")).toBeNull();
+    expect(bare.container.querySelector(".approval__head h3")).toBeNull();
+    expect(bare.getByRole("button", { name: "Staging" })).toBeTruthy();
   });
 
   it("sends Skip and shows terminal states without controls", () => {

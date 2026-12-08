@@ -607,6 +607,7 @@ export default function ChatPage(props: ChatPageProps) {
           localComputerId={localComputerId()}
           status={chatStatus()}
           activity={activity()}
+          screenOpen={!leavingChat() && screenOpen()}
           onWatch={() => {
             setScreenOpen(true);
             setTakeoverClaim(false);

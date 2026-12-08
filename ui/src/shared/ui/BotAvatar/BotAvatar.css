@@ -18,6 +18,11 @@
     /* The ground the picture stands on, so the state dot reads as a badge on it
    * rather than as part of the shape. The roster sets it per row. */
     --bav-ground: var(--raised);
+    /* The surface the dot's cutout ring is drawn in. It follows the ground the
+   * picture stands on until a surface whose fill differs from that ground names
+   * its own: the selected roster row spends --accent-soft, and the Chat header
+   * spends --ground. */
+    --dot-cutout: var(--bav-ground);
     position: relative;
     display: inline-grid;
     place-items: center;
@@ -120,9 +125,9 @@
     --bav-fill: var(--bav-c-yellow);
   }
 
-  /* The state dot. A wait, an unread answer, or a block adds it at the
- * picture's top-right corner. The one-pixel lift and the size step keep its
- * ring clear of the artwork at every roster size. */
+  /* The state dot. A wait, an unread answer, or a block adds it at the picture's
+ * top-right corner. A 2px cutout ring in the surface's own colour keeps a light
+ * die from swallowing the dot; the body itself carries no halo. */
 
   .bav__dot {
     position: absolute;
@@ -132,7 +137,7 @@
     height: var(--bav-dot);
     border-radius: 50%;
     background: var(--attention);
-    box-shadow: 0 0 0 1.5px var(--bav-ground);
+    box-shadow: 0 0 0 2px var(--dot-cutout, var(--sidebar));
   }
 
   .bav--unread .bav__dot {

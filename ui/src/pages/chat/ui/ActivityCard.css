@@ -5,7 +5,7 @@
 
   @media (max-width: 560px) {
     .activity__usage .usage-counts {
-      padding-right: 0;
+      padding-right: 12px;
       padding-left: 26px;
     }
   }
@@ -377,7 +377,9 @@
     .activity__reason,
     .activity__details {
       padding-left: 26px;
-      padding-right: 0;
+      /* The card keeps its own gutter on the text side: the phone's narrow
+       column had the words running into the border. */
+      padding-right: 12px;
     }
 
     .activity__progress {

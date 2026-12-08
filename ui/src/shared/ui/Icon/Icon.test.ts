@@ -28,6 +28,8 @@ describe("the typed Icon names", () => {
     const block = source.match(/export type IconName =([\s\S]*?);/)?.[1] ?? "";
     expect(block).not.toBe("");
     expect(block).not.toMatch(/\b(?:string|any)\b/);
+    // Every arm, including the first, is a quoted literal.
+    expect(block.trim()).toMatch(/^\|\s*"[^"]+"(?:\s*\|\s*"[^"]+")*$/);
 
     // Compile-time gate: a widened union makes `string extends IconName` true,
     // and the `T extends false` constraint then fails `tsc`.

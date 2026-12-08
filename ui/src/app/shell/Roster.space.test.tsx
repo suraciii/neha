@@ -417,6 +417,46 @@ describe("retained Chat rows", () => {
   });
 });
 
+describe("the roster's row action", () => {
+  it("keeps the … action visible on a phone and quiet on a wide viewport", () => {
+    const phone = render(() => <Roster {...base} bots={[space.bot]} chats={[space.chat]} mobile />);
+    const phoneRow = phone.container.querySelector<HTMLButtonElement>(
+      `[data-bot-row="${space.bot.id}"]`,
+    );
+    const phoneAction =
+      phoneRow?.parentElement?.querySelector<HTMLButtonElement>(".roster__row-more");
+    expect(phoneAction?.classList.contains("roster__row-more--always")).toBe(true);
+    expect(phoneAction?.getAttribute("aria-label")).toBe("Actions for Scout");
+
+    // The wide viewport reveals the same action on hover or keyboard focus, so
+    // it carries no phone-only class there.
+    const wide = render(() => <Roster {...base} bots={[space.bot]} chats={[space.chat]} />);
+    const wideAction = wide.container.querySelector<HTMLElement>(".roster__item .roster__row-more");
+    expect(wideAction?.classList.contains("roster__row-more--always")).toBe(false);
+  });
+});
+
+describe("the roster's Group pictures", () => {
+  it("keeps one placeholder of the composite's own size for an empty Group", () => {
+    const empty: Group = {
+      id: "g1",
+      owner: "u1",
+      name: "Ops",
+      created: "2026-01-01T00:00:00.000Z",
+      members: [],
+      status: "idle",
+      active_runs: [],
+    };
+    const view = render(() => <Roster {...base} groups={[empty]} />);
+    const pictures = view.container.querySelector<HTMLElement>(
+      ".roster__row--group .member-pictures",
+    );
+    if (!pictures) throw new Error("no Group pictures");
+    expect(pictures.classList.contains("member-pictures--empty")).toBe(true);
+    expect(pictures.querySelector(":scope > .avatar")?.textContent).toBe("O");
+  });
+});
+
 // The plus opens the New menu, and New Bot opens the same centred dialog on a
 // wide viewport and the same dialog as a bottom sheet on a phone.
 describe("the New menu", () => {

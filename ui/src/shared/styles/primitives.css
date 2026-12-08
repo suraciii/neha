@@ -372,39 +372,93 @@
     letter-spacing: -0.02em;
   }
 
-  /* A bounded stack of the Group's actual User and Bot members. */
+  /* A Group's member pictures are one fixed composite tile, the size of the Bot
+   * picture beside them, so a Group row scans on the same axis as a Bot row. The
+   * box never grows with the Group, so the name and its state keep the row's
+   * room. Three or more members fill a 2x2 mosaic (the third of three centres on
+   * the second row), two sit as a compact pair whose 2px cutout ring keeps them
+   * apart, one member fills the tile, and an empty Group keeps one placeholder of
+   * the same size. The pair's ring is the surface the pictures stand on, which
+   * each surface names in --mp-ground. */
 
   .member-pictures {
-    display: inline-flex;
-    align-items: center;
-    padding-inline-start: 6px;
+    --mp-size: 32px;
+    --mp-gap: 2px;
+    --mp-cell: calc((var(--mp-size) - var(--mp-gap)) / 2);
+    --mp-ground: var(--bg);
+    display: grid;
+    flex: none;
+    width: var(--mp-size);
+    height: var(--mp-size);
+    place-items: center;
   }
 
-  .member-pictures > * {
-    margin-inline-start: -6px;
-    border: 2px solid var(--sidebar);
-    border-radius: 50%;
+  /* The Group header's 26px picture matches the Bot picture it replaces. */
+
+  .member-pictures--sm {
+    --mp-size: 26px;
+  }
+
+  .member-pictures--tiles,
+  .member-pictures--trio {
+    grid-template-columns: repeat(2, var(--mp-cell));
+    grid-template-rows: repeat(2, var(--mp-cell));
+    gap: var(--mp-gap);
+  }
+
+  .member-pictures--trio > :nth-child(3) {
+    grid-column: 1 / -1;
+    justify-self: center;
+  }
+
+  .member-pictures--pair {
+    grid-template-columns: repeat(2, var(--mp-cell));
+    grid-template-rows: 1fr;
+    gap: var(--mp-gap);
+  }
+
+  .member-pictures--pair > * {
+    box-shadow: 0 0 0 2px var(--mp-ground);
+  }
+
+  /* Two classes so the composite beats the standalone Avatar/BotAvatar size. */
+  .member-pictures.member-pictures--tiles > *,
+  .member-pictures.member-pictures--trio > *,
+  .member-pictures.member-pictures--pair > * {
+    width: var(--mp-cell);
+    height: var(--mp-cell);
+  }
+
+  .member-pictures.member-pictures--single > *,
+  .member-pictures.member-pictures--empty > * {
+    width: var(--mp-size);
+    height: var(--mp-size);
   }
 
   .member-pictures .bav {
-    --bav-size: 24px;
+    border-radius: 50%;
+    overflow: hidden;
   }
 
   .member-pictures .avatar {
-    width: 24px;
-    height: 24px;
+    display: grid;
+    place-items: center;
+    overflow: hidden;
+    border-radius: 50%;
     font-size: var(--text-sm);
   }
 
-  .member-pictures__more {
-    display: grid;
-    place-items: center;
-    width: 24px;
-    height: 24px;
-    background: var(--sunken);
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-    font-weight: 500;
+  /* The empty Chat shows the Bot's d20 at 40px (48px on a phone), so a Group's
+   * empty state matches it instead of stacking thumbnails. */
+
+  .chat__empty-avatar .member-pictures {
+    --mp-size: 40px;
+  }
+
+  @media (max-width: 900px) {
+    .chat__empty-avatar .member-pictures {
+      --mp-size: 48px;
+    }
   }
 
   .dialog.group-action {
@@ -1476,9 +1530,6 @@
       background: var(--raised);
       color: var(--ink);
     }
-    .member-pictures > * {
-      border-color: var(--raised);
-    }
     .detail-row {
       grid-template-columns: minmax(0, 1fr);
       gap: var(--sp-2);
@@ -2021,6 +2072,11 @@
     min-height: 0;
     overflow-y: auto;
     padding: var(--sp-5);
+  }
+
+  /* A dialog body is a query container: a narrow one stacks its cards. */
+  .dialog__body {
+    container-type: inline-size;
   }
 
   .dialog__foot {

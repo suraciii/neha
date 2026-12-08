@@ -161,8 +161,13 @@ describe("RunDetailsView", () => {
     expect(h.view.container.textContent).toContain("printf tail");
     expect(h.view.container.textContent).toContain("12,480 tokens");
     const row = element<HTMLElement>(h.view.container, '[data-action="a2"]');
-    fireEvent.click(element<HTMLButtonElement>(row, "button"));
+    const toggle = element<HTMLButtonElement>(row, "button");
+    // The Step's chevron is drawn at every width: the phone used to hide it.
+    expect(toggle.querySelector(".run-details__chev")).toBeTruthy();
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(toggle);
     await waitFor(() => expect(row.querySelector(".run-details__action-body")).toBeTruthy());
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
     expect(row.textContent).toContain("exit 2");
     expect(row.textContent).toContain("128 B");
   });

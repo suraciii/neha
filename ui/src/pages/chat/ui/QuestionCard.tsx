@@ -28,6 +28,10 @@ export default function QuestionCard(props: QuestionCardProps) {
   const skipped = () =>
     props.question.expired !== true && props.question.decision?.kind === "skipped";
   const waiting = () => !answered() && !skipped() && !props.question.expired && !props.closed;
+  // The Card's head names the Question. A Message that carries no words of its
+  // own falls back to the Question's recorded input; with neither, the head
+  // renders no empty heading.
+  const heading = () => props.text.trim() || props.question.input.text.trim();
   const answer = (decision: QuestionDecision) => {
     if (!mine() || !waiting() || props.pending) return;
     props.onDecide(props.question, decision);
@@ -60,7 +64,9 @@ export default function QuestionCard(props: QuestionCardProps) {
     >
       <header class="approval__head">
         <div class="approval__head-text">
-          <h3>{props.text}</h3>
+          <Show when={heading()}>
+            <h2>{heading()}</h2>
+          </Show>
           {/* The supporting text explains how to answer; once the Question is
               answered, skipped, or closed it is no longer an instruction. */}
           <Show when={waiting() && props.question.input.detail}>

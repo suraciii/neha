@@ -1,0 +1,22 @@
+@layer pages {
+  /* The Thread header's state name carries the same tone the roster's state
+   * line does: a wait for the User is the attention ink, work in progress is
+   * quiet ink, an idle Thread recedes, and a failed Run spends the danger ink. */
+
+  .thread-view .thread-view__status--attention {
+    color: var(--attention);
+    font-weight: 500;
+  }
+
+  .thread-view .thread-view__status--running {
+    color: var(--ink-3);
+  }
+
+  .thread-view .thread-view__status--idle {
+    color: var(--ink-4);
+  }
+
+  .thread-view .thread-view__status--failed {
+    color: var(--danger);
+  }
+}

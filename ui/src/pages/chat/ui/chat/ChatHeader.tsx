@@ -7,8 +7,9 @@ import {
   onCleanup,
   Show,
 } from "solid-js";
-import { type Commands, computerOffersScreen, type RunStatus } from "@/shared/api";
+import { type ChatStatus, type Commands, computerOffersScreen, type RunStatus } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { botStateOf } from "@/shared/lib/botState";
 import { dateTimeLabel } from "@/shared/lib/format";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
@@ -54,6 +55,7 @@ type ChatHeaderProps = Pick<
   status: ChatStatusView;
   groupNotifications: ReturnType<typeof createNotificationMuteToggle>;
   onJumpToWait: () => void;
+  canJumpToWait: () => boolean;
   onOpenMembers: () => void;
   onGroupAction: (action: GroupAction) => void;
   groupView: GroupView;
@@ -143,7 +145,7 @@ function SubagentRow(props: {
           onClick={() => setExpanded((open) => !open)}
         >
           <span class="chat__agent-title">{title()}</span>{" "}
-          <span class="chat__agent-status">· {subagentStatus(props.item.status)}</span>
+          <span class="chat__agent-status">{subagentStatus(props.item.status)}</span>
         </button>
         <Show
           when={
@@ -315,11 +317,21 @@ export function SubagentPanel(props: {
         aria-controls={panelId}
         onClick={() => setOpen((shown) => !shown)}
       >
+        {/* A phone has room for a glyph and the count, not for the sentence:
+            the label below the 560px band is visually hidden but still names
+            the control for assistive technology. The glyph and the badge are
+            decoration for the same words. */}
+        <span class="chat__background-glyph" aria-hidden="true">
+          <Icon name="branch" size="sm" />
+        </span>
         <span class="chat__background-summary" aria-live="polite">
           <span class="chat__background-label">{count()}</span>
           <Show when={props.items.at(-1)}>
             {(item) => <span class="chat__background-item">{backgroundItem(item())}</span>}
           </Show>
+        </span>
+        <span class="chat__background-count" aria-hidden="true">
+          {props.items.length}
         </span>
       </button>
       <Popover
@@ -408,6 +420,24 @@ export default function ChatHeader(props: ChatHeaderProps) {
     },
   );
   const available = () => props.chat?.bot_usable !== false;
+  // The Space's projection of the Chat's Run state. A failed Run keeps its own
+  // terminal pill, so it never reads as work in progress here.
+  // Waiting is a state of its own: a pending Card, Question, Credential, or a
+  // takeover. A failed Run outranks it. The label is always shown; it is a
+  // button only when the stream holds the card it would jump to.
+  const pending = () =>
+    status.waitingForAnswer() ||
+    status.waiting().length > 0 ||
+    status.questionWaiting() ||
+    status.credentialWaiting() ||
+    status.takeover() !== null;
+  const projection = (): ChatStatus =>
+    status.failed() ? "failed" : pending() ? "waiting" : props.busy ? "working" : "idle";
+  const state = () =>
+    botStateOf({
+      status: projection(),
+      waiting: status.failed() ? false : pending(),
+    });
   const hosted = () => computerOffersScreen(props.computer);
   const localWatch = () =>
     localComputerCanWatch(props.computer, props.bot, props.account.id, props.localComputerId);
@@ -427,7 +457,11 @@ export default function ChatHeader(props: ChatHeaderProps) {
   };
 
   return (
-    <header class={`chat__head${props.group ? " chat__head--group" : ""}`}>
+    <header
+      class={`chat__head${props.group ? " chat__head--group" : ""}${
+        props.canStop ? " chat__head--stoppable" : ""
+      }`}
+    >
       <button class="chat__back" type="button" onClick={props.onBack} aria-label={t("chat.back")}>
         <Icon name="chevron-left" size="sm" />
       </button>
@@ -617,18 +651,29 @@ export default function ChatHeader(props: ChatHeaderProps) {
           </div>
         )}
       </Show>
-      <Show when={available() && status.waitingForAnswer()}>
-        <button
-          class="chat__attention"
-          type="button"
-          aria-label={status.attention().long}
-          title={status.attention().long}
-          onClick={props.onJumpToWait}
+      <Show when={available() && state().tone === "attention"}>
+        <Show
+          when={props.canJumpToWait()}
+          fallback={
+            <span class="chat__attention" role="status" aria-label={status.attention().long}>
+              <Icon name="alert" size="sm" />
+              <span class="chat__attention-long">{status.attention().long}</span>
+              <span class="chat__attention-short">{status.attention().short}</span>
+            </span>
+          }
         >
-          <Icon name="alert" size="sm" />
-          <span class="chat__attention-long">{status.attention().long}</span>
-          <span class="chat__attention-short">{status.attention().short}</span>
-        </button>
+          <button
+            class="chat__attention"
+            type="button"
+            aria-label={status.attention().long}
+            title={status.attention().long}
+            onClick={props.onJumpToWait}
+          >
+            <Icon name="alert" size="sm" />
+            <span class="chat__attention-long">{status.attention().long}</span>
+            <span class="chat__attention-short">{status.attention().short}</span>
+          </button>
+        </Show>
       </Show>
       <Show when={available() && props.bot && (hosted() || localWatch())}>
         <button
@@ -642,7 +687,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
           <span class="chat__screen-long">{screenLabel()}</span>
         </button>
       </Show>
-      <Show when={available() && props.busy && !status.waitingForAnswer() && !status.failed()}>
+      <Show when={available() && state().tone === "running"}>
         <span
           class="chat__state"
           role="status"

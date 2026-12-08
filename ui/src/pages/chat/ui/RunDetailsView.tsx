@@ -27,6 +27,7 @@ import { t } from "@/shared/i18n";
 import { holdFocusIn } from "@/shared/lib/focusTrap";
 import { dateTimeLabel, durationLabel, tokenCount } from "@/shared/lib/format";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
+import { createNarrowViewport } from "@/shared/lib/viewport";
 import Icon from "@/shared/ui/Icon";
 import FileLightbox from "./FileLightbox";
 import "./RunDetailsView.css";
@@ -626,9 +627,54 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
   onSettled(() => {
     back?.focus();
     const remove = openShortcutLayer({ id: "run-details", close: props.onClose });
-    return () => remove();
+    // `.main` is the reader's parent; its other children are the covered Chat
+    // and panels. The Roster is outside `.main` and stays reachable.
+    // Mark every covered sibling on the way up to `.main`: the Page viewer is
+    // nested in the Chat pane, so the Computer panel beside that pane is
+    // covered too. The Roster is outside `.main` and stays reachable.
+    const main = root?.closest(".main");
+    const covered: Element[] = [];
+    let node: Element | null = root ?? null;
+    while (node) {
+      const parent = node.parentElement;
+      if (!parent) break;
+      for (const sibling of [...parent.children]) {
+        if (sibling !== node) covered.push(sibling);
+      }
+      if (parent === main) break;
+      node = parent;
+    }
+    for (const element of covered) element.setAttribute("inert", "");
+    return () => {
+      remove();
+      for (const element of covered) element.removeAttribute("inert");
+    };
   });
-  onCleanup(holdFocusIn({ panel: () => root, fallback: () => back }));
+  // A phone sheet is modal; the desktop reader covers only `.main`, so the
+  // Roster beside it keeps the keyboard.
+  const modal = createNarrowViewport();
+  createEffect(
+    () => modal(),
+    (narrow) => {
+      if (!narrow) return;
+      return holdFocusIn({ panel: () => root, fallback: () => back });
+    },
+  );
+  // Returning from a Subagent run remounts this reader: the child row that
+  // held focus is gone, so the stable Back control takes it back.
+  let shownRun: string | undefined;
+  createEffect(
+    () => props.run,
+    (run) => {
+      if (shownRun !== undefined && run !== shownRun) {
+        queueMicrotask(() => {
+          if (!root || root.contains(document.activeElement)) return;
+          back?.focus();
+        });
+      }
+      shownRun = run;
+    },
+  );
   onCleanup(() => {
     generation += 1;
   });
@@ -638,7 +684,7 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
       class="run-details"
       ref={root}
       role="dialog"
-      aria-modal="true"
+      aria-modal={modal() ? "true" : undefined}
       aria-labelledby={titleId}
       data-run-details={props.run}
     >

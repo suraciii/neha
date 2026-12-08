@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Account, Bot, Chat, Commands } from "@/shared/api";
+import type { Account, Approval, Bot, Chat, ChatStatus, Commands } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
 import { closeShortcutLayer, shortcutLayerCount } from "@/shared/lib/shortcuts";
 import ChatHeader from "./ChatHeader";
@@ -31,6 +31,22 @@ const chat = {
   ],
 } as Chat;
 
+// The first action of a Bot on the User's own Computer: a waiting Card the
+// header must name even when the Chat's projection has not caught up.
+const firstUse: Approval = {
+  approval: "a1",
+  run: "r1",
+  bot: "b1",
+  chat: "h1",
+  action: "act1",
+  step: 1,
+  tool: "shell",
+  summary: "shell: printf hi > a.txt",
+  reason: "first_use_local",
+  rule: null,
+  path_style: "posix",
+};
+
 type HeaderProps = Parameters<typeof ChatHeader>[0];
 
 function element<T extends Element>(container: HTMLElement, selector: string): T {
@@ -56,6 +72,11 @@ function header(
     detailActing?: string;
     detailError?: string;
     background?: Chat["background"];
+    status?: ChatStatus;
+    approvals?: Approval[];
+    busy?: boolean;
+    canStop?: boolean;
+    canJump?: boolean;
   } = {},
 ) {
   const command = vi.fn(async (name: string, args?: { subagent?: string }) => {
@@ -93,8 +114,8 @@ function header(
     group: null,
     computer: null,
     localComputerId: null,
-    busy: false,
-    canStop: false,
+    busy: options.busy ?? false,
+    canStop: options.canStop ?? false,
     stopping: false,
     screenOpen: false,
     onStop: vi.fn(),
@@ -102,6 +123,7 @@ function header(
     onBack: vi.fn(),
     onBot: vi.fn(),
     onJumpToWait: vi.fn(),
+    canJumpToWait: () => options.canJump ?? true,
     onOpenMembers: vi.fn(),
     onGroupAction: vi.fn(),
     groupView: "stream" as const,
@@ -112,12 +134,12 @@ function header(
     get conversationId() {
       return conversationId();
     },
-    status: "idle" as const,
+    status: options.status ?? "idle",
     queue: null,
     waiting: null,
     waitingRun: null,
     groupWaitingOn: null,
-    approvals: [],
+    approvals: options.approvals ?? [],
     credentials: [],
     questions: {},
   };
@@ -136,6 +158,7 @@ function header(
         status={status}
         groupNotifications={groupNotifications}
         onJumpToWait={base.onJumpToWait}
+        canJumpToWait={base.canJumpToWait}
         onOpenMembers={base.onOpenMembers}
         onGroupAction={base.onGroupAction}
         groupView={base.groupView}
@@ -195,6 +218,8 @@ describe("ChatHeader Subagent panel", () => {
     flush(() => fireEvent.click(element<HTMLButtonElement>(view.container, ".chat__background")));
     await waitFor(() => expect(panel()).not.toBeNull());
     await waitFor(() => expect(panel()?.querySelectorAll(".chat__agent-stop")).toHaveLength(0));
+    // The row names its state; it carries no isolated dot of its own.
+    expect(inPanel<HTMLElement>(".chat__agent-status").textContent).toBe("Working");
 
     fireEvent.click(inPanel<HTMLButtonElement>("[data-subagent='s1'] .chat__agent-summary"));
     await waitFor(() =>
@@ -275,5 +300,61 @@ describe("ChatHeader Subagent panel", () => {
     flush(() => fireEvent.click(trigger));
     flush(() => view.setConversationId("h2"));
     expect(panel()).toBeNull();
+  });
+});
+
+describe("ChatHeader Subagent control", () => {
+  it("keeps a glyph and a count badge beside a spoken label", () => {
+    const view = header();
+    const trigger = element<HTMLButtonElement>(view.container, ".chat__background");
+    // The phone shape is one 40px control: a branch glyph and the count, both
+    // decoration for the words the control still carries.
+    const glyph = trigger.querySelector(".chat__background-glyph");
+    expect(glyph?.getAttribute("aria-hidden")).toBe("true");
+    expect(glyph?.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-branch");
+    const badge = trigger.querySelector(".chat__background-count");
+    expect(badge?.textContent).toBe("2");
+    expect(badge?.getAttribute("aria-hidden")).toBe("true");
+    expect(trigger.querySelector(".chat__background-label")?.textContent).toBe("2 Subagents");
+    expect(trigger.getAttribute("aria-label")).toBeNull();
+  });
+});
+
+describe("ChatHeader state precedence", () => {
+  it("names a waiting Card before the Chat's projection catches up", () => {
+    const view = header({ status: "idle", approvals: [firstUse] });
+    expect(element(view.container, ".chat__attention")).toBeTruthy();
+    expect(view.container.querySelector(".chat__state")).toBeNull();
+  });
+
+  it("shows the working pill while the Chat works, and the wait replaces it", () => {
+    const working = header({ status: "working", busy: true });
+    expect(element(working.container, ".chat__state").textContent).toContain("Working");
+    expect(working.container.querySelector(".chat__attention")).toBeNull();
+
+    const waiting = header({ status: "working", busy: true, approvals: [firstUse] });
+    expect(waiting.container.querySelector(".chat__state")).toBeNull();
+    expect(element(waiting.container, ".chat__attention")).toBeTruthy();
+  });
+
+  it("shows a noninteractive waiting label when no card is answerable", () => {
+    const view = header({ status: "waiting", canJump: false });
+    const attention = element(view.container, ".chat__attention");
+    expect(attention.tagName).not.toBe("BUTTON");
+    expect(attention.getAttribute("role")).toBe("status");
+  });
+
+  it("keeps a failed Run ahead of a pending card", () => {
+    const view = header({ status: "failed", approvals: [firstUse], canJump: true });
+    expect(element(view.container, ".chat__state--failed")).toBeTruthy();
+    expect(view.container.querySelector(".chat__attention")).toBeNull();
+  });
+
+  it("keeps the failed pill as the only state", () => {
+    const view = header({ status: "failed", busy: true });
+    const failed = element(view.container, ".chat__state--failed");
+    expect(failed.textContent).toContain("Failed");
+    expect(view.container.querySelector(".chat__attention")).toBeNull();
+    expect(view.container.querySelector(".chat__state:not(.chat__state--failed)")).toBeNull();
   });
 });
