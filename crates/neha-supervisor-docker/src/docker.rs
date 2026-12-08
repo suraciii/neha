@@ -89,6 +89,141 @@ impl DockerRequest {
     }
 }
 
+/// One Docker image reference split into the parts the Engine API takes.
+///
+/// Docker accepts three shapes: a repository (`alpine`), a repository and tag
+/// (`alpine:3.20`), and a repository pinned to a digest
+/// (`alpine@sha256:...`). The pull endpoint needs the repository as
+/// `fromImage` and, for a tag, a separate `tag` value; a digest is part of
+/// `fromImage` and has no tag.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ImageReference {
+    /// The repository, without a tag or digest.
+    repository: String,
+    /// The tag, when the reference names one.
+    tag: Option<String>,
+    /// The digest, when the reference names one.
+    digest: Option<String>,
+}
+
+impl ImageReference {
+    /// Parses an image reference the Engine API can inspect and pull.
+    pub fn parse(value: &str) -> Result<Self, DockerError> {
+        let value = value.trim();
+        if value.is_empty() {
+            return Err(DockerError::transport("the image reference is empty"));
+        }
+        if value
+            .chars()
+            .any(|character| character.is_ascii_whitespace() || character.is_control())
+        {
+            return Err(DockerError::transport(format!(
+                "the image reference {value:?} contains whitespace or control characters"
+            )));
+        }
+        if value.contains("://") {
+            return Err(DockerError::transport(format!(
+                "the image reference {value:?} is a URL, not a Docker image name"
+            )));
+        }
+        let (name, digest) = match value.split_once('@') {
+            Some((name, digest)) => {
+                let Some((algorithm, encoded)) = digest.split_once(':') else {
+                    return Err(DockerError::transport(format!(
+                        "the image digest in {value:?} has no algorithm"
+                    )));
+                };
+                if algorithm.is_empty()
+                    || encoded.is_empty()
+                    || encoded.contains('@')
+                    || !algorithm.chars().all(|character| {
+                        character.is_ascii_alphanumeric()
+                            || matches!(character, '+' | '.' | '_' | '-')
+                    })
+                    || !encoded
+                        .chars()
+                        .all(|character| character.is_ascii_hexdigit())
+                {
+                    return Err(DockerError::transport(format!(
+                        "the image digest in {value:?} is not a digest"
+                    )));
+                }
+                (name, Some(digest.to_owned()))
+            }
+            None => (value, None),
+        };
+        if name.is_empty() {
+            return Err(DockerError::transport(format!(
+                "the image reference {value:?} names no repository"
+            )));
+        }
+        // A colon only starts a tag when it is after the last slash; otherwise
+        // it belongs to a registry host's port.
+        let (repository, tag) = match name.rfind(':') {
+            Some(index) if !name[index + 1..].contains('/') => {
+                let tag = &name[index + 1..];
+                if tag.is_empty() {
+                    return Err(DockerError::transport(format!(
+                        "the image reference {value:?} has an empty tag"
+                    )));
+                }
+                (&name[..index], Some(tag.to_owned()))
+            }
+            _ => (name, None),
+        };
+        if repository.is_empty() {
+            return Err(DockerError::transport(format!(
+                "the image reference {value:?} names no repository"
+            )));
+        }
+        Ok(Self {
+            repository: repository.to_owned(),
+            tag,
+            digest,
+        })
+    }
+
+    /// The reference Docker inspects: the tag or digest when named, otherwise
+    /// `latest`, which is the tag a create without one resolves.
+    #[must_use]
+    pub fn inspect_name(&self) -> String {
+        match (&self.digest, &self.tag) {
+            (Some(digest), _) => format!("{}@{digest}", self.repository),
+            (None, Some(tag)) => format!("{}:{tag}", self.repository),
+            (None, None) => format!("{}:latest", self.repository),
+        }
+    }
+
+    /// The `GET /images/{name}/json` request for this reference.
+    #[must_use]
+    pub fn inspect_request(&self) -> DockerRequest {
+        DockerRequest::get(format!(
+            "/images/{}/json",
+            encode_component(&self.inspect_name())
+        ))
+    }
+
+    /// The `POST /images/create` request that pulls this reference.
+    ///
+    /// A digest reference is pulled as `fromImage=repo@sha256:...`, without a
+    /// `tag` parameter; a tag (or its default `latest`) is a separate value.
+    #[must_use]
+    pub fn pull_request(&self) -> DockerRequest {
+        let path = match &self.digest {
+            Some(digest) => format!(
+                "/images/create?fromImage={}",
+                encode_query(&format!("{}@{digest}", self.repository))
+            ),
+            None => format!(
+                "/images/create?fromImage={}&tag={}",
+                encode_query(&self.repository),
+                encode_query(self.tag.as_deref().unwrap_or("latest"))
+            ),
+        };
+        DockerRequest::post(path)
+    }
+}
+
 /// One failed Docker request.
 #[derive(Debug, thiserror::Error)]
 #[error("{message}")]
@@ -130,6 +265,25 @@ impl DockerError {
         }
     }
 
+    /// Builds the failure for a progress message that reports an error.
+    #[must_use]
+    pub fn stream(request: &DockerRequest, detail: &str) -> Self {
+        let detail = detail.trim();
+        let message = if detail.is_empty() {
+            format!("Docker {} {} failed", request.method.as_str(), request.path)
+        } else {
+            format!(
+                "Docker {} {} failed: {detail}",
+                request.method.as_str(),
+                request.path
+            )
+        };
+        Self {
+            message,
+            status: None,
+        }
+    }
+
     /// Returns the HTTP status, when Docker answered one.
     #[must_use]
     pub fn status(&self) -> Option<u16> {
@@ -150,6 +304,14 @@ impl DockerError {
 pub trait Docker: Send + Sync {
     /// Sends one request and returns its JSON answer.
     fn call<'a>(&'a self, request: DockerRequest) -> BoxFuture<'a, Result<Value, DockerError>>;
+
+    /// Sends one request whose answer is a stream of JSON progress messages,
+    /// consuming it to the end.
+    ///
+    /// Docker's image pull answers `200` and then one JSON object per line,
+    /// including an `error` object on a failed pull. Consuming the stream is
+    /// what completes the pull; the last message is the only completion signal.
+    fn stream<'a>(&'a self, request: DockerRequest) -> BoxFuture<'a, Result<(), DockerError>>;
 }
 
 /// Where the Docker daemon listens.
@@ -312,6 +474,9 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 /// The short timeout a startup probe gets.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 
+/// The largest unterminated progress message a pull may buffer.
+const MAX_PROGRESS_BUFFER: usize = 4 * 1024 * 1024;
+
 impl HttpDocker {
     /// Builds a client for one daemon endpoint.
     pub fn connect(host: &DockerHost) -> Result<Self, DockerError> {
@@ -370,15 +535,7 @@ impl HttpDocker {
         versioned: bool,
         timeout: Option<Duration>,
     ) -> Result<Value, DockerError> {
-        let path = if versioned {
-            format!("/{}{}", self.api_version, request.path)
-        } else {
-            request.path.clone()
-        };
-        let url = format!("{}{}", self.origin, path);
-        let method = reqwest::Method::from_bytes(request.method.as_str().as_bytes())
-            .map_err(|error| DockerError::transport(format!("unknown Docker method: {error}")))?;
-        let mut builder = self.client.request(method, &url);
+        let mut builder = self.builder(request, versioned)?;
         if let Some(timeout) = timeout {
             builder = builder.timeout(timeout);
         }
@@ -418,6 +575,88 @@ impl HttpDocker {
         })
     }
 
+    /// Builds the HTTP request for one Engine API call.
+    fn builder(
+        &self,
+        request: &DockerRequest,
+        versioned: bool,
+    ) -> Result<reqwest::RequestBuilder, DockerError> {
+        let path = if versioned {
+            format!("/{}{}", self.api_version, request.path)
+        } else {
+            request.path.clone()
+        };
+        let url = format!("{}{}", self.origin, path);
+        let method = reqwest::Method::from_bytes(request.method.as_str().as_bytes())
+            .map_err(|error| DockerError::transport(format!("unknown Docker method: {error}")))?;
+        Ok(self.client.request(method, url))
+    }
+
+    /// Reads a JSON progress stream to its end.
+    async fn stream_json(
+        &self,
+        request: &DockerRequest,
+        response: reqwest::Response,
+    ) -> Result<(), DockerError> {
+        use futures_util::StreamExt as _;
+
+        let mut body = response.bytes_stream();
+        let mut buffer = Vec::new();
+        while let Some(chunk) = body.next().await {
+            let chunk = chunk.map_err(|error| {
+                DockerError::transport(format!(
+                    "Docker {} {} progress stream broke: {error}",
+                    request.method.as_str(),
+                    request.path
+                ))
+            })?;
+            buffer.extend_from_slice(&chunk);
+            let mut consumed = 0;
+            loop {
+                let mut values =
+                    serde_json::Deserializer::from_slice(&buffer[consumed..]).into_iter::<Value>();
+                let Some(value) = values.next() else {
+                    break;
+                };
+                let value = match value {
+                    Ok(value) => value,
+                    // A message may be split across chunks; wait for more.
+                    Err(error) if error.is_eof() => break,
+                    Err(error) => {
+                        return Err(DockerError::stream(
+                            request,
+                            &format!("the progress stream is not JSON: {error}"),
+                        ));
+                    }
+                };
+                consumed += values.byte_offset();
+                let failure = value
+                    .pointer("/errorDetail/message")
+                    .and_then(Value::as_str)
+                    .or_else(|| value.get("error").and_then(Value::as_str));
+                if let Some(failure) = failure {
+                    return Err(DockerError::stream(request, failure));
+                }
+            }
+            if consumed > 0 {
+                buffer.drain(..consumed);
+            }
+            if buffer.len() > MAX_PROGRESS_BUFFER {
+                return Err(DockerError::stream(
+                    request,
+                    "the progress stream carries an oversized message",
+                ));
+            }
+        }
+        if !buffer.iter().all(u8::is_ascii_whitespace) {
+            return Err(DockerError::stream(
+                request,
+                "the progress stream ended with an incomplete message",
+            ));
+        }
+        Ok(())
+    }
+
     /// Checks one endpoint and returns its version.
     pub async fn probe(&self) -> Result<DaemonVersion, DockerError> {
         self.daemon_version().await
@@ -439,6 +678,29 @@ impl HttpDocker {
 impl Docker for HttpDocker {
     fn call<'a>(&'a self, request: DockerRequest) -> BoxFuture<'a, Result<Value, DockerError>> {
         Box::pin(async move { self.send(&request, true, None).await })
+    }
+
+    fn stream<'a>(&'a self, request: DockerRequest) -> BoxFuture<'a, Result<(), DockerError>> {
+        Box::pin(async move {
+            let response = self
+                .builder(&request, true)?
+                .send()
+                .await
+                .map_err(|error| {
+                    DockerError::transport(format!(
+                        "Docker {} {} could not be reached at {}: {error}",
+                        request.method.as_str(),
+                        request.path,
+                        self.origin
+                    ))
+                })?;
+            let status = response.status();
+            if !status.is_success() {
+                let text = response.text().await.unwrap_or_default();
+                return Err(DockerError::http(&request, status.as_u16(), &text));
+            }
+            self.stream_json(&request, response).await
+        })
     }
 }
 
@@ -655,6 +917,57 @@ mod tests {
     }
 
     #[test]
+    fn image_references_split_repository_tags_digests_and_registry_ports() {
+        let tagged = ImageReference::parse("ghcr.io/org/worker:2026.12.1").unwrap();
+        assert_eq!(tagged.repository, "ghcr.io/org/worker");
+        assert_eq!(tagged.tag.as_deref(), Some("2026.12.1"));
+        assert!(tagged.digest.is_none());
+        assert_eq!(tagged.inspect_name(), "ghcr.io/org/worker:2026.12.1");
+        assert_eq!(
+            tagged.pull_request().path,
+            "/images/create?fromImage=ghcr.io%2Forg%2Fworker&tag=2026.12.1"
+        );
+
+        let port = ImageReference::parse("localhost:5000/worker").unwrap();
+        assert_eq!(port.repository, "localhost:5000/worker");
+        assert!(port.tag.is_none());
+        assert_eq!(port.inspect_name(), "localhost:5000/worker:latest");
+        assert_eq!(
+            port.pull_request().path,
+            "/images/create?fromImage=localhost%3A5000%2Fworker&tag=latest"
+        );
+
+        let digest = format!("sha256:{}", "a".repeat(64));
+        let pinned = ImageReference::parse(&format!("alpine@{digest}")).unwrap();
+        assert_eq!(pinned.repository, "alpine");
+        assert!(pinned.tag.is_none());
+        assert_eq!(pinned.inspect_name(), format!("alpine@{digest}"));
+        let pull = pinned.pull_request().path;
+        assert_eq!(
+            pull,
+            format!(
+                "/images/create?fromImage={}",
+                encode_query(&format!("alpine@{digest}"))
+            )
+        );
+        assert!(!pull.contains("tag="));
+
+        for invalid in [
+            "",
+            "a b",
+            "repo@digest",
+            "repo@sha256:not-hex",
+            "repo:",
+            "https://registry.example/worker:1",
+        ] {
+            assert!(
+                ImageReference::parse(invalid).is_err(),
+                "{invalid} must be refused"
+            );
+        }
+    }
+
+    #[test]
     fn a_loopback_authority_keeps_its_port() {
         assert_eq!(
             loopback_address("localhost:7337").unwrap(),
@@ -723,6 +1036,79 @@ mod tests {
         let connected = connect(Some(&endpoint), None).await.unwrap();
         assert_eq!(connected.version.api_version, "1.55");
         assert_eq!(connected.version.version.as_deref(), Some("29.6.1"));
+        task.abort();
+    }
+
+    /// Serves one pull progress body and returns its client.
+    async fn pull_server(body: &'static str) -> (HttpDocker, tokio::task::JoinHandle<()>) {
+        use axum::Router;
+        use axum::routing::post;
+
+        let app = Router::new().route("/v1.45/images/create", post(move || async move { body }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let client = HttpDocker::connect(&DockerHost::Http(format!("http://{address}"))).unwrap();
+        (client, task)
+    }
+
+    #[tokio::test]
+    async fn a_pull_progress_stream_is_read_to_the_end() {
+        let (client, task) = pull_server(
+            "{\"status\":\"Pulling from library/alpine\",\"id\":\"3.20\"}\r\n{\"status\":\"Download complete\"}\r\n",
+        )
+        .await;
+        client
+            .stream(DockerRequest::post(
+                "/images/create?fromImage=alpine&tag=3.20",
+            ))
+            .await
+            .unwrap();
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn a_pull_progress_error_is_a_readable_failure() {
+        let (client, task) = pull_server(
+            "{\"status\":\"Pulling\"}\n{\"errorDetail\":{\"message\":\"manifest unknown\"},\"error\":\"manifest unknown\"}\n",
+        )
+        .await;
+        let error = client
+            .stream(DockerRequest::post(
+                "/images/create?fromImage=alpine&tag=missing",
+            ))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("manifest unknown"), "{error}");
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn a_refused_pull_is_a_readable_failure() {
+        use axum::Router;
+        use axum::http::StatusCode;
+        use axum::routing::post;
+
+        let app = Router::new().route(
+            "/v1.45/images/create",
+            post(|| async { (StatusCode::INTERNAL_SERVER_ERROR, "registry broke") }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let client = HttpDocker::connect(&DockerHost::Http(format!("http://{address}"))).unwrap();
+        let error = client
+            .stream(DockerRequest::post(
+                "/images/create?fromImage=alpine&tag=3.20",
+            ))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("HTTP 500"), "{error}");
+        assert!(error.to_string().contains("registry broke"), "{error}");
         task.abort();
     }
 }

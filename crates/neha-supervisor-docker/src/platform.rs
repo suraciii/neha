@@ -44,12 +44,18 @@ pub struct BridgePlan {
 
 /// Decides where the bridge listens and what a Worker resolves for it.
 ///
-/// A Linux Worker joins the Supervisor's dedicated bridge network, and the
-/// bridge binds that network's gateway. On macOS the engine proxies
-/// `host.docker.internal` to the host's loopback, so the bridge binds only
-/// `127.0.0.1`. An explicit bind address from the command line wins when it is
-/// a local address; [`crate::config::Config::validate`] refuses a wildcard or
-/// public one.
+/// This is the one authority for the bridge address: a Worker may only reach
+/// the bridge over the route the backend creates, so the allowed bind is narrow
+/// and platform-specific.
+///
+/// - On macOS and Windows the engine proxies `host.docker.internal` to the
+///   host's loopback, so the bridge binds a loopback address only. A private
+///   LAN address would open the bridge — and the token it forwards — to the
+///   whole network.
+/// - On Linux the Worker joins the Supervisor's dedicated bridge network and
+///   the bridge binds that network's gateway, the only address the Worker can
+///   reach. The gateway is read from the live network, so anything else fails
+///   closed.
 pub fn bridge_plan(
     platform: Platform,
     network: &str,
@@ -58,7 +64,15 @@ pub fn bridge_plan(
 ) -> Result<BridgePlan, String> {
     match platform {
         Platform::MacOs | Platform::Desktop => {
-            let bind = requested_bind.unwrap_or(IpAddr::from([127, 0, 0, 1]));
+            let bind = match requested_bind {
+                None => IpAddr::from([127, 0, 0, 1]),
+                Some(bind) if bind.is_loopback() => bind,
+                Some(bind) => {
+                    return Err(format!(
+                        "the bridge must bind a loopback address on this platform, not {bind}; remove --bridge-bind or set it to 127.0.0.1"
+                    ));
+                }
+            };
             Ok(BridgePlan {
                 bind,
                 network: "bridge".to_owned(),
@@ -71,7 +85,15 @@ pub fn bridge_plan(
                     "the Docker network {network:?} reported no gateway; create it with a bridge driver or remove it so the Supervisor can"
                 )
             })?;
-            let bind = requested_bind.unwrap_or(gateway);
+            let bind = match requested_bind {
+                None => gateway,
+                Some(bind) if bind == gateway => bind,
+                Some(bind) => {
+                    return Err(format!(
+                        "the bridge must bind the Docker network {network:?} gateway {gateway} on Linux, not {bind}; remove --bridge-bind or set it to the gateway"
+                    ));
+                }
+            };
             Ok(BridgePlan {
                 bind,
                 network: network.to_owned(),
@@ -127,22 +149,57 @@ mod tests {
     }
 
     #[test]
-    fn an_explicit_bind_wins_on_both_platforms() {
-        let bind = "127.0.0.1".parse().unwrap();
-        let mac = bridge_plan(Platform::MacOs, "unused", None, Some(bind)).unwrap();
-        assert_eq!(mac.bind, bind);
-        let linux = bridge_plan(
+    fn macos_accepts_a_loopback_bind_and_refuses_every_other_address() {
+        for bind in ["127.0.0.1", "::1"] {
+            let bind: IpAddr = bind.parse().unwrap();
+            let plan = bridge_plan(Platform::MacOs, "unused", None, Some(bind)).unwrap();
+            assert_eq!(plan.bind, bind);
+        }
+        for bind in ["0.0.0.0", "::", "192.168.1.4", "10.0.0.2", "203.0.113.5"] {
+            let bind: IpAddr = bind.parse().unwrap();
+            let error = bridge_plan(Platform::MacOs, "unused", None, Some(bind)).unwrap_err();
+            assert!(error.contains("loopback"), "{error}");
+        }
+    }
+
+    #[test]
+    fn linux_accepts_only_the_networks_live_gateway() {
+        let gateway = "172.29.0.1".parse().unwrap();
+        let plan = bridge_plan(
             Platform::Linux,
             "neha-local-workers",
-            Some("172.29.0.1".parse().unwrap()),
-            Some(bind),
+            Some(gateway),
+            Some(gateway),
         )
         .unwrap();
-        assert_eq!(linux.bind, bind);
+        assert_eq!(plan.bind, gateway);
         assert_eq!(
-            linux.extra_hosts,
+            plan.extra_hosts,
             vec!["host.docker.internal:172.29.0.1".to_owned()]
         );
+        for bind in ["127.0.0.1", "172.29.0.2", "192.168.1.4", "0.0.0.0"] {
+            let bind: IpAddr = bind.parse().unwrap();
+            let error = bridge_plan(
+                Platform::Linux,
+                "neha-local-workers",
+                Some(gateway),
+                Some(bind),
+            )
+            .unwrap_err();
+            assert!(error.contains("gateway"), "{error}");
+        }
+    }
+
+    #[test]
+    fn linux_without_a_gateway_refuses_any_bind() {
+        let error = bridge_plan(
+            Platform::Linux,
+            "neha-local-workers",
+            None,
+            Some("127.0.0.1".parse().unwrap()),
+        )
+        .unwrap_err();
+        assert!(error.contains("no gateway"), "{error}");
     }
 
     #[test]

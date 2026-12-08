@@ -21,20 +21,39 @@ pub struct Running {
     /// The bridge's address.
     pub bridge_addr: SocketAddr,
     docker: Arc<crate::docker::HttpDocker>,
+    supervisor: Arc<Supervisor>,
     created_network: Option<String>,
     shutdown: watch::Sender<bool>,
     tasks: Vec<JoinHandle<()>>,
 }
 
 impl Running {
-    /// Stops both listeners and removes the bridge network this process made.
+    /// Stops both listeners, parks the Local Space's Workers, and removes the
+    /// bridge network this process made.
     ///
     /// Cleanup is idempotent: a network that Docker already removed, or one a
-    /// Worker still uses, is left alone.
+    /// Worker still uses, is left alone. A Worker left running after the Space
+    /// and the desktop both stopped would keep retrying a bridge that is gone,
+    /// so every Worker of this Local Space is stopped first; its Workspace
+    /// volume survives so the next start resumes the same files.
     pub async fn shutdown(self) {
         let _ = self.shutdown.send(true);
         for task in self.tasks {
             let _ = task.await;
+        }
+        match self.supervisor.stop_local_workers().await {
+            Ok(workers) => tracing::info!(
+                target: "neha::supervisor",
+                event = "supervisor.workers.stopped",
+                workers,
+                "the Local Space's Workers were stopped for shutdown"
+            ),
+            Err(error) => tracing::warn!(
+                target: "neha::supervisor",
+                event = "supervisor.workers.stop_failed",
+                error_message = %error,
+                "the Local Space's Workers could not be stopped"
+            ),
         }
         if let Some(network) = self.created_network {
             let request =
@@ -198,6 +217,7 @@ pub async fn start(config: Config) -> Result<Running, StartupError> {
         supervisor_addr,
         bridge_addr,
         docker: client,
+        supervisor,
         created_network,
         shutdown,
         tasks,

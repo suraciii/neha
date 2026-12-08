@@ -4,7 +4,7 @@
 //! line overrides a default; [`Config::validate`] refuses a combination that
 //! would widen the Supervisor's reach beyond this machine.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, SocketAddr};
 
 /// The Docker API version every versioned request uses.
 ///
@@ -140,34 +140,6 @@ pub fn parse_bind(value: &str, default_port: u16) -> Result<SocketAddr, ConfigEr
     )
 }
 
-/// Whether an address may carry the bridge or control API.
-///
-/// The bridge exposes the Space's loopback-only routes with a token the
-/// container holds, so it binds a loopback address or the private address of
-/// the Docker bridge. A wildcard or public address is refused: neither the
-/// control API nor the bridge may become reachable from another machine.
-#[must_use]
-pub fn is_local_bind(address: IpAddr) -> bool {
-    match address {
-        IpAddr::V4(address) => is_local_v4(address),
-        IpAddr::V6(address) => is_local_v6(address),
-    }
-}
-
-fn is_local_v4(address: Ipv4Addr) -> bool {
-    let octets = address.octets();
-    address.is_loopback()
-        || address.is_private()
-        || address.is_link_local()
-        // Docker Desktop and some daemons put a bridge in the shared range.
-        || (octets[0] == 100 && (64..128).contains(&octets[1]))
-}
-
-fn is_local_v6(address: Ipv6Addr) -> bool {
-    let segments = address.segments();
-    address.is_loopback() || (segments[0] & 0xfe00) == 0xfc00 || (segments[0] & 0xffc0) == 0xfe80
-}
-
 /// Whether a Docker volume or network name is valid.
 #[must_use]
 pub fn is_docker_name(value: &str) -> bool {
@@ -200,7 +172,9 @@ pub struct Config {
     pub token: String,
     /// The loopback address of the control API.
     pub bind: SocketAddr,
-    /// The bridge's address; `None` lets the platform choose.
+    /// The bridge's address; `None` lets the platform choose. The platform
+    /// decides which addresses are allowed: loopback on macOS and Windows, the
+    /// Docker network's live gateway on Linux.
     pub bridge_bind: Option<IpAddr>,
     /// The bridge's port; zero asks the operating system for a free port.
     pub bridge_port: u16,
@@ -254,13 +228,6 @@ impl Config {
             return Err(ConfigError::Invalid(format!(
                 "the control API must bind a loopback address, not {}",
                 self.bind.ip()
-            )));
-        }
-        if let Some(bridge_bind) = self.bridge_bind
-            && !is_local_bind(bridge_bind)
-        {
-            return Err(ConfigError::Invalid(format!(
-                "the bridge must bind a loopback or private address, not {bridge_bind}"
             )));
         }
         self.image = self.image.trim().to_owned();
@@ -349,23 +316,7 @@ mod tests {
     }
 
     #[test]
-    fn only_local_addresses_may_carry_the_api_or_bridge() {
-        for address in ["127.0.0.1", "192.168.1.4", "172.20.0.1", "10.0.0.2", "::1"] {
-            assert!(
-                is_local_bind(address.parse().unwrap()),
-                "{address} should be a local bind"
-            );
-        }
-        for address in ["0.0.0.0", "::", "8.8.8.8", "203.0.113.5"] {
-            assert!(
-                !is_local_bind(address.parse().unwrap()),
-                "{address} should not be a local bind"
-            );
-        }
-    }
-
-    #[test]
-    fn configuration_refuses_a_wildcard_control_api_or_public_bridge() {
+    fn configuration_refuses_a_wildcard_control_api() {
         let config = Config {
             token: "secret".to_owned(),
             ..Config::default()
@@ -377,12 +328,6 @@ mod tests {
             ..config.clone()
         };
         assert!(wildcard.validate().is_err());
-
-        let public_bridge = Config {
-            bridge_bind: Some(IpAddr::from([203, 0, 113, 5])),
-            ..config.clone()
-        };
-        assert!(public_bridge.validate().is_err());
 
         let missing_token = Config {
             token: String::new(),

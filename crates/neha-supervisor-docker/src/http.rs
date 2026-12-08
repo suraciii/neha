@@ -410,12 +410,24 @@ mod tests {
     struct FakeDocker {
         calls: Mutex<Vec<DockerRequest>>,
         handler: Handler,
+        /// The answer for `Docker::stream`, when it differs from `call`.
+        stream_handler: Option<Handler>,
     }
 
     impl Docker for FakeDocker {
         fn call<'a>(&'a self, request: DockerRequest) -> BoxFuture<'a, Result<Value, DockerError>> {
             self.calls.lock().unwrap().push(request.clone());
             Box::pin(async move { (self.handler)(&request) })
+        }
+
+        fn stream<'a>(&'a self, request: DockerRequest) -> BoxFuture<'a, Result<(), DockerError>> {
+            self.calls.lock().unwrap().push(request.clone());
+            Box::pin(async move {
+                match &self.stream_handler {
+                    Some(handler) => handler(&request).map(|_| ()),
+                    None => (self.handler)(&request).map(|_| ()),
+                }
+            })
         }
     }
 
@@ -428,6 +440,12 @@ mod tests {
         }
         if request.path == "/volumes/create" {
             return Ok(Value::Null);
+        }
+        if request.path.starts_with("/volumes?filters=") {
+            return Ok(json!({"Volumes": []}));
+        }
+        if request.path.starts_with("/images/") {
+            return Ok(json!({"Id": "image-id"}));
         }
         if request.path.starts_with("/volumes/") {
             return Err(DockerError::http(request, 404, "no such volume"));
@@ -450,9 +468,21 @@ mod tests {
         Arc<FakeDocker>,
         Arc<crate::bridge::BridgeState>,
     ) {
+        supervisor_with_stream(handler, None)
+    }
+
+    fn supervisor_with_stream(
+        handler: Handler,
+        stream_handler: Option<Handler>,
+    ) -> (
+        Arc<Supervisor>,
+        Arc<FakeDocker>,
+        Arc<crate::bridge::BridgeState>,
+    ) {
         let docker = Arc::new(FakeDocker {
             calls: Mutex::new(Vec::new()),
             handler,
+            stream_handler,
         });
         let registration = Arc::new(std::sync::RwLock::new(None));
         let settings = Settings {
@@ -672,6 +702,56 @@ mod tests {
         let response = app.oneshot(request).await.unwrap();
         assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
         assert!(body_text(response).await.contains("daemon down"));
+    }
+
+    #[tokio::test]
+    async fn a_failed_image_pull_answers_five_hundred_and_two_and_creates_nothing() {
+        fn missing_image(request: &DockerRequest) -> Result<Value, DockerError> {
+            if request.path.starts_with("/containers/") && request.path.ends_with("/json") {
+                return Err(DockerError::http(request, 404, "no such container"));
+            }
+            if request.path.starts_with("/images/") && request.path.ends_with("/json") {
+                return Err(DockerError::http(request, 404, "no such image"));
+            }
+            Err(DockerError::http(request, 500, "unexpected request"))
+        }
+        let (supervisor, docker, _) = supervisor_with_stream(
+            Box::new(missing_image),
+            Some(Box::new(|request| {
+                Err(DockerError::stream(request, "manifest unknown"))
+            })),
+        );
+        supervisor
+            .register_space("http://host.docker.internal:8790", "localhost:7337")
+            .unwrap();
+        let app = router(Arc::new(AppState::new(supervisor, TOKEN)));
+        let request = HttpRequest::builder()
+            .method(Method::POST)
+            .uri("/v1/workers")
+            .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+            .body(create_body())
+            .unwrap();
+        let response = app.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+        let body = body_text(response).await;
+        assert!(body.contains("manifest unknown"), "{body}");
+        let calls = docker.calls.lock().unwrap();
+        assert!(
+            calls
+                .iter()
+                .any(|call| call.path.starts_with("/images/create")),
+            "the image is pulled"
+        );
+        assert!(
+            calls.iter().all(|call| !call.path.starts_with("/volumes/")),
+            "a failed pull leaves no Workspace volume"
+        );
+        assert!(
+            calls
+                .iter()
+                .all(|call| !call.path.starts_with("/containers/create")),
+            "a failed pull leaves no container"
+        );
     }
 
     #[tokio::test]

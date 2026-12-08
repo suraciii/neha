@@ -256,6 +256,9 @@ pub struct RestartPolicy {
 /// The helper mounts only the Computer's volume, starts the worker image with
 /// its entrypoint replaced by a shell, clears the mount, and exits. It joins no
 /// network and keeps no capability beyond what root needs to unlink files.
+/// The Supervisor removes it after reading its exit status; it never removes
+/// itself, because a helper that outran its caller would turn a cleared
+/// Workspace into a failed reset.
 #[must_use]
 pub fn reset_container_config(image: &str, volume: &str) -> serde_json::Value {
     json!({
@@ -274,7 +277,6 @@ pub fn reset_container_config(image: &str, volume: &str) -> serde_json::Value {
             "CapAdd": ["DAC_OVERRIDE", "FOWNER", "CHOWN"],
             "SecurityOpt": ["no-new-privileges"],
             "NetworkMode": "none",
-            "AutoRemove": true,
         },
     })
 }
@@ -504,7 +506,7 @@ mod tests {
             json!([{"Type": "volume", "Source": "neha-local-ws-example", "Target": "/workspace"}])
         );
         assert_eq!(config["HostConfig"]["NetworkMode"], "none");
-        assert_eq!(config["HostConfig"]["AutoRemove"], true);
+        assert!(config["HostConfig"].get("AutoRemove").is_none());
         assert_eq!(config["HostConfig"]["ReadonlyRootfs"], true);
         assert_eq!(config["HostConfig"]["CapDrop"], json!(["ALL"]));
         assert_eq!(
