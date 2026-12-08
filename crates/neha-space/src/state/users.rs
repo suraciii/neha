@@ -81,7 +81,7 @@ where
     // The ACL index names the departing User's Pages without reading Page
     // bodies: private ones disappear and shared ones become the Space Owner's
     // read-only archive.
-    super::pages::sync_removed_user_page_acls(state, event)?;
+    super::pages::sync_removed_user_page_acls(state, event, data.user, data.owner)?;
 
     // A Group Owner is succeeded by the earliest remaining User manager, or
     // the earliest remaining User. Bots cannot own Groups. With no User left,

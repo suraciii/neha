@@ -662,7 +662,7 @@ macro_rules! define_state_access {
                 $(fn $hentries(&self) -> impl Iterator<Item = (&$hkey, &$hvalue)>;)?
                 $(fn $hinsert(&mut self, key: $hkey, value: $hvalue) -> Option<$hvalue>;)?
                 $(fn $hremove(&mut self, key: &$hkey) -> Option<$hvalue>;)?
-                $(fn $hremove_known(&mut self, key: &$hkey) -> Option<$hvalue>;)?
+                $(fn $hremove_known(&mut self, key: &$hkey);)?
                 $(fn $hentry(&mut self, key: $hkey) -> Lookup<&mut $hvalue, $hkind> where $hvalue: Default;)?
                 $(fn $hretain(&mut self, keep: impl FnMut(&$hkey, &$hvalue) -> bool);)?
                 $(fn $hupdate(&mut self, update: impl FnMut(&$hkey, &mut $hvalue));)?
@@ -750,7 +750,7 @@ macro_rules! define_state_access {
                 $(fn $hentries(&self) -> impl Iterator<Item = (&$hkey, &$hvalue)> { self.$hfield.iter() })?
                 $(fn $hinsert(&mut self, key: $hkey, value: $hvalue) -> Option<$hvalue> { self.$hfield.insert(key, value) })?
                 $(fn $hremove(&mut self, key: &$hkey) -> Option<$hvalue> { self.$hfield.remove(key) })?
-                $(fn $hremove_known(&mut self, key: &$hkey) -> Option<$hvalue> { self.$hfield.remove(key) })?
+                $(fn $hremove_known(&mut self, key: &$hkey) { let _ = self.$hfield.remove(key); })?
                 $(fn $hentry(&mut self, key: $hkey) -> Lookup<&mut $hvalue, $hkind> where $hvalue: Default {
                     match self.$hfield.entry(key) {
                         std::collections::hash_map::Entry::Occupied(entry) => Lookup::Loaded(entry.into_mut()),
@@ -1072,7 +1072,7 @@ macro_rules! define_state_access {
                 $(fn $hentries(&self) -> impl Iterator<Item = (&$hkey, &$hvalue)> { self.$hfield.iter() })?
                 $(fn $hinsert(&mut self, key: $hkey, value: $hvalue) -> Option<$hvalue> { self.$hfield.insert(key, value, self.current_seq) })?
                 $(fn $hremove(&mut self, key: &$hkey) -> Option<$hvalue> { self.$hfield.remove(key, self.current_seq) })?
-                $(fn $hremove_known(&mut self, key: &$hkey) -> Option<$hvalue> { self.$hfield.remove_known(key, self.current_seq) })?
+                $(fn $hremove_known(&mut self, key: &$hkey) { self.$hfield.remove_known(key, self.current_seq); })?
                 $(fn $hentry(&mut self, key: $hkey) -> Lookup<&mut $hvalue, $hkind> where $hvalue: Default {
                     self.$hfield.entry_loaded(key, &self.read_set, self.current_seq)
                 })?
