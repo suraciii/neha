@@ -393,6 +393,7 @@ async fn a_chat_send_returns_the_target_receipt() {
             all_bots: false,
             reply_to: None,
             in_flight_mode: None,
+            app_context: Vec::new(),
         }),
     )
     .await;
@@ -449,6 +450,7 @@ async fn a_chat_send_returns_the_target_receipt() {
             all_bots: false,
             reply_to: None,
             in_flight_mode: None,
+            app_context: Vec::new(),
         }),
     )
     .await;
@@ -495,6 +497,7 @@ async fn a_message_send_replay_changes_nothing() {
         all_bots: false,
         reply_to: None,
         in_flight_mode: None,
+        app_context: Vec::new(),
     });
 
     let first = command(&mut socket, send, message.clone()).await;
@@ -560,6 +563,7 @@ async fn a_retry_while_the_run_works_returns_the_snapshot() {
             all_bots: false,
             reply_to: None,
             in_flight_mode: None,
+            app_context: Vec::new(),
         }),
     )
     .await;
@@ -585,6 +589,7 @@ async fn a_retry_while_the_run_works_returns_the_snapshot() {
                     all_bots: false,
                     reply_to: None,
                     in_flight_mode: None,
+                    app_context: Vec::new(),
                 }),
             })
             .unwrap()

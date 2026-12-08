@@ -2409,6 +2409,8 @@ mod prompt_tests {
             compacted: None,
             compacted_summary: None,
             run_summary: None,
+
+            app_context: Vec::new(),
         };
         let group = Id::new();
         let actor = Id::new();
@@ -2504,6 +2506,8 @@ mod prompt_tests {
             compacted: None,
             compacted_summary: None,
             run_summary: None,
+
+            app_context: Vec::new(),
         };
         let group = Id::new();
         let actor = Id::new();
@@ -2586,6 +2590,8 @@ mod prompt_tests {
             compacted: None,
             compacted_summary: None,
             run_summary: None,
+
+            app_context: Vec::new(),
         };
         let root_message = message(root, "root one", root, 1);
         let reply = message(Id::new(), "reply one", root, 2);

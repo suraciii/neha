@@ -45,6 +45,8 @@ pub(crate) use lifecycle::{pinned_access, resumed_access};
 #[cfg(test)]
 pub(crate) use prompt::delivery_text;
 pub(crate) use prompt::prompt_for;
+pub(crate) use prompt::prompt_line;
+pub(crate) use prompt::snapshot_message_text;
 #[cfg(test)]
 pub(crate) use prompt::{
     build_history, compaction_span, history_messages, history_messages_for_run, memory_prompt,

@@ -569,10 +569,11 @@ impl EventKind {
     pub const fn supported_version(self) -> u16 {
         match self {
             Self::SkillAdded => 2,
-            // An app Card gained the server it came from and its sandbox
-            // permissions. A reader that predates them refuses the event as a
-            // newer version instead of reporting its payload corrupt.
-            Self::MessageAdded => 2,
+            // Version 2 added the app Card's server and sandbox permissions.
+            // Version 3 adds the app context a Message carries for its Run. A
+            // reader that predates either refuses the event as a newer version
+            // instead of reporting its payload corrupt.
+            Self::MessageAdded => 3,
             _ => KIND_VERSION,
         }
     }
@@ -604,17 +605,26 @@ impl EventKind {
                 "a skill with references or assets requires version 2".to_owned(),
             ));
         }
-        if self == Self::MessageAdded
-            && version == 1
-            && data
-                .as_object()
-                .and_then(|message| message.get("card"))
-                .and_then(serde_json::Value::as_object)
-                .is_some_and(|card| card.contains_key("server") || card.contains_key("permissions"))
-        {
-            return Err(EventDataError::Data(
-                "an app Card that names its server or permissions requires version 2".to_owned(),
-            ));
+        if self == Self::MessageAdded {
+            let message = data.as_object();
+            if version < 3 && message.is_some_and(|event| event.contains_key("app_context")) {
+                return Err(EventDataError::Data(
+                    "a Message with an app context requires version 3".to_owned(),
+                ));
+            }
+            if version == 1
+                && message
+                    .and_then(|event| event.get("card"))
+                    .and_then(serde_json::Value::as_object)
+                    .is_some_and(|card| {
+                        card.contains_key("server") || card.contains_key("permissions")
+                    })
+            {
+                return Err(EventDataError::Data(
+                    "an app Card that names its server or permissions requires version 2"
+                        .to_owned(),
+                ));
+            }
         }
         Ok(())
     }
@@ -1994,6 +2004,10 @@ pub struct MessageAdded {
     /// The Card it carries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card: Option<CardData>,
+    /// The interactive apps' latest state to carry into the Runs this Message
+    /// starts or steers. It is Model context, never Chat text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub app_context: Vec<AppContextEntry>,
     /// The handoff chain, when this Bot Message requests another Bot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handoff: Option<Handoff>,
@@ -2005,6 +2019,7 @@ impl MessageAdded {
         if let Some(card) = &self.card {
             card.validate()?;
         }
+        validate_app_context(&self.app_context)?;
         if let Some(handoff) = &self.handoff
             && (!(1..=MAX_HANDOFF_HOPS).contains(&handoff.hop)
                 || handoff.path.len() != usize::from(handoff.hop) + 1)
@@ -2043,6 +2058,81 @@ pub const MAX_CARD_PERMISSIONS: usize = 8;
 
 /// The permission an app Card may carry to write the clipboard.
 pub const APP_CARD_PERMISSION_CLIPBOARD_WRITE: &str = "clipboard-write";
+
+/// The most app-context entries one Message send carries.
+pub const MAX_APP_CONTEXT_ENTRIES: usize = 4;
+
+/// The most bytes one app-context entry carries.
+pub const MAX_APP_CONTEXT_ENTRY_BYTES: usize = 4 * 1024;
+
+/// The most bytes all app-context entries carry together.
+pub const MAX_APP_CONTEXT_BYTES: usize = 16 * 1024;
+
+/// The state an interactive app asked the host to keep for the next turn.
+///
+/// The text enters the Model's context for the Run the Message starts; it never
+/// enters the Chat's visible text.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct AppContextEntry {
+    /// The Message whose app Card the state came from.
+    pub message: Id,
+    /// The text the app asked the host to keep.
+    pub text: String,
+}
+
+impl AppContextEntry {
+    /// Checks one entry fits the bounds a Space accepts.
+    pub fn validate(&self) -> Result<(), EventDataError> {
+        if self.text.contains('\0') {
+            return Err(EventDataError::Data(
+                "an app context cannot contain NUL".to_owned(),
+            ));
+        }
+        if self.text.trim().is_empty() {
+            return Err(EventDataError::Data(
+                "an app context entry cannot be empty".to_owned(),
+            ));
+        }
+        if self.text.len() > MAX_APP_CONTEXT_ENTRY_BYTES {
+            return Err(EventDataError::Data(format!(
+                "an app context entry must be at most {} KiB",
+                MAX_APP_CONTEXT_ENTRY_BYTES / 1024
+            )));
+        }
+
+        Ok(())
+    }
+}
+
+/// Checks one Run-scoped app context's entries fit the bounds a Space keeps.
+pub fn validate_app_context(entries: &[AppContextEntry]) -> Result<(), EventDataError> {
+    if entries.len() > MAX_APP_CONTEXT_ENTRIES {
+        return Err(EventDataError::Data(format!(
+            "a Run carries at most {MAX_APP_CONTEXT_ENTRIES} app context entries"
+        )));
+    }
+    let mut total: usize = 0;
+    let mut seen = std::collections::HashSet::with_capacity(entries.len());
+    for entry in entries {
+        entry.validate()?;
+        if !seen.insert(entry.message) {
+            return Err(EventDataError::Data(
+                "a Run names one app context Message once".to_owned(),
+            ));
+        }
+        total = total.saturating_add(entry.text.len());
+    }
+    if total > MAX_APP_CONTEXT_BYTES {
+        return Err(EventDataError::Data(format!(
+            "a Run's app context must be at most {} KiB",
+            MAX_APP_CONTEXT_BYTES / 1024
+        )));
+    }
+
+    Ok(())
+}
 
 /// A Card a Message shows after its text.
 ///

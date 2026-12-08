@@ -2,17 +2,17 @@ use super::{
     APP_CARD_KIND, APP_CARD_PERMISSION_CLIPBOARD_WRITE, ActionFinished, ActionStatus, Author,
     BotAccess, BotAccessChanged, BotMoved, BotRenamed, BotUpdated, CardData, Compacted,
     ComputerKind, ComputerSharing, ComputerUpdated, EventData, EventDataError, EventDraft,
-    EventKind, FileAdded, FileError, Handoff, MAX_CARD_CSP_BYTES, MAX_CARD_PERMISSIONS,
-    MAX_CARD_VALUE_BYTES, MAX_HANDOFF_HOPS, MAX_INSTRUCTIONS_BYTES, MAX_PLAN_ENTRIES,
-    MAX_PLAN_TITLE_BYTES, MAX_PLUGIN_SKIPPED_LINE_BYTES, MAX_PLUGIN_SKIPPED_LINES,
-    MAX_PLUGIN_SOURCE_IDENTITY_BYTES, MAX_RESUME_INSTRUCTION_BYTES, MAX_TAKEOVER_TEXT_BYTES,
-    MemoryAdded, MemoryAnswered, MemoryRemoved, MessageAdded, PAGE_CARD_KIND, PlanEntry, PlanState,
-    PluginInstalled, PluginReported, QUESTION_CARD_KIND, QuestionDecided, QuestionDecision,
-    QuestionInput, QuestionRequested, RunAccess, RunPlanned, RunQueued, RunResumeReason,
-    RunResumed, RunStep, RunWaitReason, RunWaiting, ScreenControl, ScreenControlAction, SkillAdded,
-    SkillFile, SkillLibrary, SkillScript, SkillUpdated, SkippedCall, TASK_CARD_KIND,
-    TakeoverAnswer, VaultAnswered, VaultDeclined, VaultRemoved, VaultRequested, VaultSaved,
-    VaultUpdated, VaultUsed,
+    EventKind, FileAdded, FileError, Handoff, MAX_APP_CONTEXT_ENTRY_BYTES, MAX_CARD_CSP_BYTES,
+    MAX_CARD_PERMISSIONS, MAX_CARD_VALUE_BYTES, MAX_HANDOFF_HOPS, MAX_INSTRUCTIONS_BYTES,
+    MAX_PLAN_ENTRIES, MAX_PLAN_TITLE_BYTES, MAX_PLUGIN_SKIPPED_LINE_BYTES,
+    MAX_PLUGIN_SKIPPED_LINES, MAX_PLUGIN_SOURCE_IDENTITY_BYTES, MAX_RESUME_INSTRUCTION_BYTES,
+    MAX_TAKEOVER_TEXT_BYTES, MemoryAdded, MemoryAnswered, MemoryRemoved, MessageAdded,
+    PAGE_CARD_KIND, PlanEntry, PlanState, PluginInstalled, PluginReported, QUESTION_CARD_KIND,
+    QuestionDecided, QuestionDecision, QuestionInput, QuestionRequested, RunAccess, RunPlanned,
+    RunQueued, RunResumeReason, RunResumed, RunStep, RunWaitReason, RunWaiting, ScreenControl,
+    ScreenControlAction, SkillAdded, SkillFile, SkillLibrary, SkillScript, SkillUpdated,
+    SkippedCall, TASK_CARD_KIND, TakeoverAnswer, VaultAnswered, VaultDeclined, VaultRemoved,
+    VaultRequested, VaultSaved, VaultUpdated, VaultUsed,
 };
 use crate::event::EventClass;
 use crate::file::MAX_FILE_BYTES;
@@ -522,6 +522,7 @@ fn a_handoff_stops_at_the_hard_ceiling() {
         all_bots: false,
         reply_to: None,
         card: None,
+        app_context: Vec::new(),
         handoff: Some(Handoff {
             root: Id::new(),
             hop: MAX_HANDOFF_HOPS,
@@ -552,6 +553,7 @@ fn a_handoff_may_return_to_a_bot_on_its_path() {
         all_bots: false,
         reply_to: None,
         card: None,
+        app_context: Vec::new(),
         handoff: Some(Handoff {
             root: Id::new(),
             hop: 2,
@@ -1557,6 +1559,81 @@ fn an_app_card_names_a_server_and_supported_permissions() {
         EventKind::MessageAdded
             .check_version(1, &historical)
             .is_ok()
+    );
+}
+
+#[test]
+fn a_message_carries_app_context_under_the_newer_version() {
+    let card_message = Id::new();
+    let data = serde_json::json!({
+        "message": Id::new(),
+        "chat": Id::new(),
+        "text": "What changed?",
+        "app_context": [{"message": card_message, "text": "Edited the diagram."}],
+    });
+    // Version 3 carries the app context; older versions refuse the field.
+    for version in [1, 2] {
+        assert!(
+            matches!(
+                EventKind::MessageAdded.check_version(version, &data),
+                Err(EventDataError::Data(_))
+            ),
+            "version {version} carries no app context"
+        );
+    }
+    assert!(EventKind::MessageAdded.check_version(3, &data).is_ok());
+    let EventData::MessageAdded(added) = EventKind::MessageAdded.decode(&data).unwrap() else {
+        panic!("expected a Message");
+    };
+    assert_eq!(added.app_context.len(), 1);
+    assert_eq!(added.app_context[0].message, card_message);
+    assert!(added.validate().is_ok());
+
+    // The record itself bounds the context, whatever writer produced it.
+    let invalid = |entries: serde_json::Value| {
+        EventKind::MessageAdded
+            .decode(&serde_json::json!({
+                "message": Id::new(),
+                "chat": Id::new(),
+                "text": "text",
+                "app_context": entries,
+            }))
+            .is_err()
+    };
+    assert!(
+        invalid(serde_json::json!([
+            {"message": Id::new(), "text": "one"},
+            {"message": Id::new(), "text": "two"},
+            {"message": Id::new(), "text": "three"},
+            {"message": Id::new(), "text": "four"},
+            {"message": Id::new(), "text": "five"},
+        ])),
+        "more entries than a Message carries"
+    );
+    assert!(
+        invalid(serde_json::json!([
+            {"message": card_message, "text": "same"},
+            {"message": card_message, "text": "same"},
+        ])),
+        "one Message is named once"
+    );
+    assert!(
+        invalid(serde_json::json!([
+            {"message": card_message, "text": "x".repeat(MAX_APP_CONTEXT_ENTRY_BYTES + 1)},
+        ])),
+        "one entry over its bound"
+    );
+    assert!(
+        invalid(serde_json::json!([
+            {"message": card_message, "text": "   "},
+        ])),
+        "an empty entry"
+    );
+    assert!(
+        invalid(serde_json::json!([
+            {"message": card_message, "text": "before\0after"},
+        ])),
+        "an entry with NUL"
     );
 }
 

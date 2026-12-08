@@ -3448,6 +3448,8 @@ mod tests {
             compacted: None,
             compacted_summary: None,
             run_summary: None,
+
+            app_context: Vec::new(),
         });
         let routing = fixture_routing(&fixture);
         let state = Arc::new(std::sync::RwLock::new(fixture.state.clone()));

@@ -364,6 +364,9 @@ export default function ThreadView(props: ThreadViewProps) {
   const messageProps = (): ChatViewProps => ({
     ...props,
     conversationId: `${props.group.id}:${props.thread}`,
+    // The Message a reply sends goes to the Group, so an app Card's context
+    // is keyed by the Group's Conversation rather than the Thread's identity.
+    appContextConversation: props.group.id,
     conversationLoaded: !loading() && error() === null,
     bot: null,
     messages: messages(),

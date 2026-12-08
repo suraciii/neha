@@ -207,6 +207,8 @@ fn a_partial_message_scope_refuses_a_cursor_read_even_with_an_overlay_hit() {
         compacted: Some(false),
         compacted_summary: None,
         run_summary: None,
+
+        app_context: Vec::new(),
     };
     let partial = State {
         messages: HistoryCollection::preloaded([], []),

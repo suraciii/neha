@@ -614,6 +614,8 @@ A Message MAY carry an interactive Card from a tool; [Plugin](../plugin/product.
 
 Before the Card calls a tool that declares itself destructive, it asks for confirmation inside the Card; declining leaves the App in place. An App whose server needs authentication shows a quiet hint with a control that opens Plugins.
 
+An App MAY update the Model's context silently as the reader edits it. The next Message the reader sends carries that state into its Run, so the Bot answers about what is on the Canvas now; the Chat shows no extra Message or bubble for it.
+
 A Credential request Card names the entry's label, the Bot's purpose, and the entry's name. It warns that the value goes to the Vault and is available to the Bot's shell.
 
 The User types the value into a field that hides it, then saves or declines; after an answer, the Card says whether the entry is saved or the request is declined.

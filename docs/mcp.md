@@ -168,3 +168,8 @@ resource outside `ui://`.
 The card starts inline in the Chat. The reader may expand it to fullscreen
 and return, with a quiet exit control or Escape, without losing the app's
 state.
+
+An app may also send its latest state to the Model with
+`ui/update-model-context`. The Space keeps it while the card is mounted and
+adds it to the next Message's Run, so the Bot answers about what the app shows
+after the reader's edit. The state never appears as a Chat Message.

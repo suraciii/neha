@@ -717,6 +717,7 @@ fn a_message_send_round_trips() {
         all_bots: false,
         reply_to: None,
         in_flight_mode: None,
+        app_context: Vec::new(),
     });
     let text = serde_json::to_string(&plain).unwrap();
     assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), plain);
@@ -739,6 +740,7 @@ fn a_message_send_round_trips() {
         all_bots: false,
         reply_to: None,
         in_flight_mode: None,
+        app_context: Vec::new(),
     });
     let text = serde_json::to_string(&file).unwrap();
     assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), file);
@@ -754,6 +756,7 @@ fn a_message_send_round_trips() {
         all_bots: false,
         reply_to: None,
         in_flight_mode: None,
+        app_context: Vec::new(),
     });
     let text = serde_json::to_string(&directory).unwrap();
     assert_eq!(
@@ -789,6 +792,7 @@ fn a_message_send_round_trips() {
         all_bots: true,
         reply_to: Some(Id::new()),
         in_flight_mode: None,
+        app_context: Vec::new(),
     });
     let text = serde_json::to_string(&addressed).unwrap();
     assert_eq!(

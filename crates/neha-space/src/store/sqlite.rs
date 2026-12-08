@@ -2482,7 +2482,7 @@ async fn read_history_snapshot(
         if group && let Some(thread) = thread {
             query = query.bind(thread.to_string());
         }
-        for message in message_ids {
+        for message in &message_ids {
             query = query.bind(message.to_string());
         }
     }
@@ -2597,6 +2597,7 @@ async fn read_history_snapshot(
     }
 
     Ok(HistorySnapshot {
+        run,
         chat,
         group,
         bot,
@@ -2606,6 +2607,7 @@ async fn read_history_snapshot(
         files,
         compactions,
         runs,
+        consumed_messages: message_ids.clone(),
     })
 }
 

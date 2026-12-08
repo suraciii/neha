@@ -150,6 +150,7 @@ impl HistoryRequest {
 /// Every projected row one prompt or recovery plan reads, from one transaction.
 #[derive(Clone, Debug)]
 pub(crate) struct HistorySnapshot {
+    pub(crate) run: Id,
     pub(crate) chat: Id,
     pub(crate) group: bool,
     pub(crate) bot: Id,
@@ -159,6 +160,9 @@ pub(crate) struct HistorySnapshot {
     pub(crate) files: HashMap<HistoryKey, FileView>,
     pub(crate) compactions: Vec<CompactionView>,
     pub(crate) runs: HashMap<Id, RunView>,
+    /// The steer Messages this Run consumed, which carry their own app state
+    /// into the request that consumed them.
+    pub(crate) consumed_messages: Vec<Id>,
 }
 
 impl HistorySnapshot {
@@ -252,6 +256,7 @@ impl HistorySnapshot {
             }
         }
         Self {
+            run: request.run,
             chat: request.chat,
             group: request.group,
             bot: request.bot,
@@ -261,6 +266,7 @@ impl HistorySnapshot {
             files,
             compactions,
             runs,
+            consumed_messages: request.message_ids,
         }
     }
 }
@@ -1866,6 +1872,8 @@ impl MessageRow {
             compacted: Some(boolean(self.compacted)?),
             compacted_summary: self.compacted_summary,
             run_summary: None,
+
+            app_context: Vec::new(),
         })
     }
 }

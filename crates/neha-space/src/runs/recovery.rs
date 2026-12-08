@@ -389,7 +389,9 @@ fn append_steers(
         let view = snapshot
             .message(*message)
             .ok_or_else(|| format!("step {step} consumed a Message the record lost"))?;
-        history.push(neha_loop::Message::user(snapshot.model_text(view)));
+        history.push(neha_loop::Message::user(
+            crate::runs::snapshot_message_text(snapshot, state, view),
+        ));
     }
     Ok(())
 }

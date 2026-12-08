@@ -2397,6 +2397,7 @@ async fn read_history_snapshot(
     }
 
     Ok(HistorySnapshot {
+        run,
         chat,
         group,
         bot,
@@ -2406,6 +2407,7 @@ async fn read_history_snapshot(
         files,
         compactions,
         runs,
+        consumed_messages: message_ids,
     })
 }
 

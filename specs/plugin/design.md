@@ -221,6 +221,12 @@ A command from the Card reaches only the server the Card records, never a server
 
 The App sees only the server's app-visible tools, and it reads only `ui://` resources. The Space asks once in the Card before it calls a tool whose `annotations.destructiveHint` is true.
 
+An App with a server MAY hand the host its latest state through `ui/update-model-context`. The host keeps it while the Card is mounted and attaches it to the next Message the reader sends.
+
+The Space records the state on that Message under the newer version of `neha.message.added`, so a reader that predates it takes the upgrade path.
+
+The state is bounded to four entries, 4 KiB each and 16 KiB total. The Model reads it as context for that Run, never as visible Chat text.
+
 The Card's frame shares no origin with the Space and holds no Session access or credential.
 
 A Card of an unknown kind shows a placeholder and stops no reader.

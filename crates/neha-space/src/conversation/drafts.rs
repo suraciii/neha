@@ -60,6 +60,7 @@ pub(crate) struct MessageDraft {
     all_bots: bool,
     reply_to: Option<Id>,
     card: Option<CardData>,
+    app_context: Vec<neha::record::AppContextEntry>,
     handoff: Option<Handoff>,
     shape: Shape,
 }
@@ -305,6 +306,13 @@ impl MessageDraft {
         self
     }
 
+    /// Attaches the interactive apps' latest state for this Message's Runs.
+    pub(crate) fn app_context(mut self, entries: Vec<neha::record::AppContextEntry>) -> Self {
+        self.app_context = entries;
+
+        self
+    }
+
     /// Records the Message.
     pub(crate) fn into_draft(self) -> EventDraft {
         let mut data = json!({
@@ -356,7 +364,13 @@ impl MessageDraft {
                 }
             }
         }
-        let draft = EventDraft::new(EventKind::MessageAdded, self.author, data);
+        let version = if self.app_context.is_empty() {
+            1
+        } else {
+            data["app_context"] = json!(self.app_context);
+            3
+        };
+        let draft = EventDraft::new(EventKind::MessageAdded, self.author, data).at_version(version);
         match self.acting {
             Some(acting) => draft.acting(acting),
             None => draft,
@@ -384,6 +398,7 @@ impl MessageDraft {
             all_bots: false,
             reply_to: None,
             card: None,
+            app_context: Vec::new(),
             handoff: None,
             shape,
         }
@@ -447,6 +462,8 @@ mod tests {
                 reply_to: None,
                 card: None,
                 handoff: None,
+
+                app_context: Vec::new(),
             }
         );
     }

@@ -457,6 +457,7 @@ async fn a_bot_owner_shares_it_with_a_member() {
             all_bots: false,
             reply_to: None,
             in_flight_mode: None,
+            app_context: Vec::new(),
         }),
     )
     .await;
@@ -621,6 +622,7 @@ async fn a_bot_owner_shares_it_with_a_member() {
             all_bots: false,
             reply_to: None,
             in_flight_mode: None,
+            app_context: Vec::new(),
         }),
     )
     .await
@@ -684,6 +686,7 @@ async fn a_bot_owner_shares_it_with_a_member() {
             all_bots: false,
             reply_to: None,
             in_flight_mode: None,
+            app_context: Vec::new(),
         }),
     )
     .await;
@@ -727,6 +730,7 @@ async fn a_revoked_chat_skips_its_standing_work_with_the_new_reason() {
             all_bots: false,
             reply_to: None,
             in_flight_mode: None,
+            app_context: Vec::new(),
         }),
     )
     .await;
@@ -1679,6 +1683,7 @@ async fn deleting_a_bot_notifies_other_standing_work_creators_and_messages_only_
             all_bots: false,
             reply_to: None,
             in_flight_mode: None,
+            app_context: Vec::new(),
         }),
     )
     .await;

@@ -110,6 +110,8 @@ fn state_message(id: Id, chat: Id) -> MessageView {
         compacted: Some(false),
         compacted_summary: None,
         run_summary: None,
+
+        app_context: Vec::new(),
     }
 }
 

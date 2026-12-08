@@ -465,6 +465,7 @@ fn cross_chat_file_id_reuse_coexists_and_renders_per_chat() {
     assert!(direct.file_of(chat_b, file).is_some());
 
     let snapshot = HistorySnapshot {
+        run: Id::new(),
         chat: chat_a,
         group: false,
         bot: Id::new(),
@@ -477,6 +478,7 @@ fn cross_chat_file_id_reuse_coexists_and_renders_per_chat() {
         ]),
         compactions: Vec::new(),
         runs: std::collections::HashMap::new(),
+        consumed_messages: Vec::new(),
     };
     assert!(
         snapshot

@@ -7,6 +7,7 @@ import {
   cardHostCapabilities,
   cardLink,
   cardMessageText,
+  cardModelContext,
   cardSandboxUrl,
   cardTheme,
   cardToolResult,
@@ -209,11 +210,42 @@ describe("cards", () => {
       openLinks: {},
       serverTools: {},
       serverResources: {},
+      updateModelContext: { text: {}, structuredContent: {} },
     });
     // A Card that names no server is offered no clipboard permission either.
     expect(cardAllowsClipboardWrite({ kind: "app" })).toBe(false);
     expect(cardAllowsClipboardWrite({ kind: "app", permissions: [] })).toBe(false);
     expect(cardAllowsClipboardWrite({ kind: "app", permissions: ["clipboard-write"] })).toBe(true);
+  });
+
+  it("reads the context an app asks the host to keep for the next turn", () => {
+    // Text blocks are the app's own state; other blocks carry no text the
+    // Model can read.
+    expect(
+      cardModelContext({
+        content: [
+          { type: "text", text: "Edited the architecture diagram." },
+          { type: "image", data: "xx" },
+        ],
+      }),
+    ).toBe("Edited the architecture diagram.");
+    // Structured data is the fallback when the app sent no text.
+    expect(
+      cardModelContext({
+        content: [{ type: "image", data: "xx" }],
+        structuredContent: { nodes: 3 },
+      }),
+    ).toBe('{"nodes":3}');
+    expect(cardModelContext({ content: [{ type: "text", text: "  " }] })).toBeNull();
+    // NUL is not text the Space records; it never reaches a later send.
+    expect(cardModelContext({ content: [{ type: "text", text: "a\u0000b" }] })).toBe("ab");
+    // JavaScript's trim leaves NEXT LINE in place; the Space trims it, so a
+    // text of only that character is empty here too.
+    expect(cardModelContext({ content: [{ type: "text", text: "\u0085" }] })).toBeNull();
+    // A lone surrogate has no UTF-8 spelling; it becomes the replacement
+    // character instead of an unpaired JSON escape.
+    expect(cardModelContext({ content: [{ type: "text", text: "a\uD800b" }] })).toBe("a\uFFFDb");
+    expect(cardModelContext({})).toBeNull();
   });
 
   it("tells a card the theme the client shows", () => {

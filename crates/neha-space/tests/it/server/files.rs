@@ -297,6 +297,7 @@ async fn a_paused_upload_neither_blocks_group_messages_nor_outlives_membership()
                 all_bots: false,
                 reply_to: None,
                 in_flight_mode: None,
+                app_context: Vec::new(),
             }),
         ),
     )
@@ -649,6 +650,7 @@ async fn a_file_stays_with_the_account_of_its_chat() {
                 all_bots: false,
                 reply_to: None,
                 in_flight_mode: None,
+                app_context: Vec::new(),
             }),
         )
         .await,

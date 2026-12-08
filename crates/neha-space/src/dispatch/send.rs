@@ -256,6 +256,7 @@ fn check_send_rules(
             ));
         }
         require_readable_conversation(&state, arguments.chat, account)?;
+        validate_app_context(&state, arguments.chat, &arguments.app_context)?;
         if is_group
             && !state
                 .group_role(arguments.chat, account)
@@ -283,6 +284,52 @@ fn check_send_rules(
             .map_err(|_| ApiError::internal("state lock"))?;
         require_reply(&state, arguments.chat, reply)?;
     }
+    Ok(())
+}
+
+/// Checks the interactive apps' context one send attaches to its Message.
+///
+/// The text is bounded and never becomes Chat text. Each entry names an app
+/// Card in the same Conversation, so a client cannot attach a state to an
+/// unrelated Message or reuse one entry twice.
+fn validate_app_context(
+    state: &crate::state::State,
+    conversation: Id,
+    entries: &[neha::record::AppContextEntry],
+) -> Result<(), ApiError> {
+    if entries.len() > neha::record::MAX_APP_CONTEXT_ENTRIES {
+        return Err(ApiError::invalid_argument(format!(
+            "a Message carries at most {} app context entries",
+            neha::record::MAX_APP_CONTEXT_ENTRIES
+        )));
+    }
+    let mut seen = std::collections::HashSet::new();
+    for entry in entries {
+        entry
+            .validate()
+            .map_err(|_| ApiError::invalid_argument("an app context entry is not usable"))?;
+        if !seen.insert(entry.message) {
+            return Err(ApiError::invalid_argument(
+                "an app context Message is named once",
+            ));
+        }
+        let named = state.message(entry.message, conversation).ok_or_else(|| {
+            ApiError::invalid_argument("an app context Message is not in this Conversation")
+        })?;
+        if !named
+            .card
+            .as_ref()
+            .is_some_and(|card| card.kind == neha::record::APP_CARD_KIND)
+        {
+            return Err(ApiError::invalid_argument(
+                "an app context Message carries no app Card",
+            ));
+        }
+    }
+    // The record checks the total again; this names the limit before a write.
+    neha::record::validate_app_context(entries)
+        .map_err(|_| ApiError::invalid_argument("a Message's app context is too large"))?;
+
     Ok(())
 }
 
@@ -635,7 +682,8 @@ fn plan_send(
             .run(if is_group { None } else { first_run })
             .runs(run_ids)
             .mentions(route.mentions.clone())
-            .all_bots(route.all_bots);
+            .all_bots(route.all_bots)
+            .app_context(arguments.app_context.clone());
     if let Some(file) = arguments.file {
         message_draft = message_draft.file(file);
     }

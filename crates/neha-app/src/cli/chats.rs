@@ -359,6 +359,7 @@ pub(super) async fn chat(command: ChatCommand) -> Result<()> {
                 all_bots,
                 reply_to,
                 in_flight_mode: in_flight_override(in_flight_mode.as_deref(), steer, queue),
+                app_context: Vec::new(),
             });
             let result = client::command(&credential, command).await?;
             let result: MessageSendResult = match decode_send(&result)? {
