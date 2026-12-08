@@ -164,9 +164,9 @@ The code admits one terminal once, expires after fifteen minutes, and never retu
 
 The Account security page approves pending terminal sign-ins in every Deployment. A Space subdomain renders no approval form.
 
-A Local Computer on the Space's own machine needs no code. A User starts the pairing there and confirms it, and the Computer belongs to the User the ticket names.
+A Local Computer sharing direct loopback and host configuration with a host-native Space needs no code. A User starts the pairing there and confirms it, and the Computer belongs to the User the ticket names.
 
-A Local Computer on another machine prints a pairing code. A signed-in User enters that code in an app or browser to approve the machine, and the Computer belongs to that User.
+A Local Computer joining any other Space, including a containerized Space on the same machine, prints a pairing code. A signed-in User enters that code in an app or browser to approve the machine, and the Computer belongs to that User.
 
 A Bot has no Account. The Space gives each of a Bot's Runs its own credential, which lets the Run act as the Bot in that Run's Chat for the User who asked; the credential stops working when the Run ends.
 
