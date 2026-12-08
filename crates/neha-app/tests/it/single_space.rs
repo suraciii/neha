@@ -23,11 +23,20 @@ async fn empty_home_prints_setup_and_serves_the_default_space_after_one_step_boo
     std::fs::write(ui.join("index.html"), "<!doctype html><title>Neha</title>")
         .expect("the client entry point");
     std::fs::write(ui.join("assets/app.js"), "console.log('neha')").expect("a client asset");
+    // A real server has a per-user configuration directory; the `stdio`
+    // credential fence fails closed when the standard locations cannot be
+    // resolved, so name them inside the temporary home.
+    let user = directory.path().join("user");
+    std::fs::create_dir_all(&user).expect("the user configuration directory");
 
     let mut child = Command::new(BIN)
         .args(["serve", "--port", "0"])
         .env_clear()
         .env("NEHA_HOME", directory.path())
+        .env("HOME", &user)
+        .env("XDG_CONFIG_HOME", &user)
+        .env("LOCALAPPDATA", &user)
+        .env("APPDATA", &user)
         .env("NEHA_UI_DIR", &ui)
         .env("NEHA_DEPLOYMENT_MODE", "local")
         .env("NEHA_BIND", "127.0.0.1")
@@ -324,6 +333,11 @@ async fn hosted_setup_join_uses_separate_email_and_display_name_flags() {
     let directory = tempfile::tempdir().expect("a temporary home");
     let home = directory.path().join("home");
     let credential = directory.path().join("credential.json");
+    // A real server has a per-user configuration directory; the `stdio`
+    // credential fence fails closed when the standard locations cannot be
+    // resolved, so name them inside the temporary home.
+    let user = directory.path().join("user");
+    std::fs::create_dir_all(&user).expect("the user configuration directory");
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port().to_string();
     drop(listener);
@@ -331,14 +345,23 @@ async fn hosted_setup_join_uses_separate_email_and_display_name_flags() {
         .args(["serve", "--port", &port])
         .env_clear()
         .env("NEHA_HOME", &home)
+        .env("HOME", &user)
+        .env("XDG_CONFIG_HOME", &user)
         .env("NEHA_DEPLOYMENT_MODE", "standalone")
         .env("NEHA_BIND", "127.0.0.1")
         .env("NEHA_PUBLIC_URL", format!("http://localhost:{port}"))
+        .env("NEHA_LOG", "info")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
         .expect("neha serve starts");
+    // Drain the server's log so its stderr pipe never blocks the process.
+    let server_errors = child.stderr.take().expect("the server stderr");
+    tokio::spawn(async move {
+        let mut reader = BufReader::new(server_errors).lines();
+        while reader.next_line().await.ok().flatten().is_some() {}
+    });
     let mut lines = BufReader::new(child.stdout.take().expect("the server stdout")).lines();
     let setup = tokio::time::timeout(Duration::from_secs(10), async {
         loop {

@@ -339,7 +339,7 @@ async fn discover_unnamed_tool(
         Some(
             offered_tools(
                 context.state,
-                context.local,
+                context.local_plugins,
                 context.blobs,
                 context.config.policy.security,
                 context.secrets,
@@ -413,7 +413,7 @@ async fn discover_server_tool(
     }
     let offered = offered_tools(
         context.state,
-        context.local,
+        context.local_plugins,
         context.blobs,
         context.config.policy.security,
         context.secrets,

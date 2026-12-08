@@ -984,6 +984,80 @@ mod session_name_tests {
     }
 }
 
+#[cfg(test)]
+mod private_root_tests {
+    use super::private_roots_for;
+
+    /// `neha serve` hands this list to the Space's `stdio` sandbox, so the
+    /// Computer configuration directory must be one of its roots.
+    #[test]
+    fn the_private_roots_include_the_computer_and_standard_directories() {
+        let root = tempfile::tempdir().unwrap();
+        let computer = root.path().join("computer");
+        let standard = root.path().join("config").join("neha");
+        std::fs::create_dir_all(&computer).unwrap();
+        std::fs::create_dir_all(&standard).unwrap();
+        let credential = standard.join("credential.json");
+
+        let roots = private_roots_for(
+            Some(computer.clone()),
+            Some(standard.clone()),
+            Some(&credential),
+        );
+
+        assert!(roots.is_complete());
+        assert_eq!(roots.roots().len(), 2, "{roots:?}");
+        assert!(
+            roots
+                .roots()
+                .contains(&std::fs::canonicalize(&computer).unwrap())
+        );
+        assert!(
+            roots
+                .roots()
+                .contains(&std::fs::canonicalize(&standard).unwrap())
+        );
+    }
+
+    #[test]
+    fn an_explicit_computer_home_is_kept_when_other_roots_do_not_resolve() {
+        let root = tempfile::tempdir().unwrap();
+        let computer = root.path().join("computer");
+        std::fs::create_dir_all(&computer).unwrap();
+
+        let roots = private_roots_for(Some(computer.clone()), None, None);
+
+        assert!(!roots.is_complete());
+        assert_eq!(
+            roots.roots(),
+            &[std::fs::canonicalize(&computer).unwrap()],
+            "a resolvable Computer directory is not lost when the standard directories are missing"
+        );
+    }
+
+    #[test]
+    fn a_private_root_that_does_not_exist_yet_keeps_its_path() {
+        let root = tempfile::tempdir().unwrap();
+        let computer = root.path().join("missing").join("computer");
+        let credential = root.path().join("credential.json");
+
+        let roots = private_roots_for(Some(computer), None, Some(&credential));
+
+        assert!(!roots.is_complete(), "the standard directory is missing");
+        assert!(
+            roots
+                .roots()
+                .iter()
+                .any(|path| path.ends_with("missing/computer")),
+            "{roots:?}"
+        );
+        assert!(
+            roots.roots().iter().any(|path| path == root.path()),
+            "{roots:?}"
+        );
+    }
+}
+
 /// The ticket file a Space writes for this machine.
 const TICKET_NAME: &str = "local-computer.ticket";
 
@@ -1624,6 +1698,55 @@ pub(super) fn hidden_roots() -> Result<Vec<PathBuf>> {
     )
 }
 
+/// Returns the credential directories a local `stdio` server must not read.
+///
+/// This is the same resolution the daemon uses for its hidden roots, without
+/// creating anything: the Computer configuration directory that holds
+/// `computer.json` with the channel token, the standard configuration
+/// directory that holds the CLI's session credential and Space tickets, and
+/// the directory `NEHA_CREDENTIAL` names. Each location resolves on its own, so
+/// a missing standard directory does not drop an explicitly named Computer
+/// directory from the fence; the result says whether the set is complete.
+pub(super) fn private_roots_without_creating() -> neha_space::config::PrivateRoots {
+    private_roots_for(
+        config_directory().ok(),
+        standard_config_from_env(),
+        credential_path().ok().as_deref(),
+    )
+}
+
+/// Returns the private roots for already resolved inputs, without creating
+/// anything.
+///
+/// A directory that does not exist yet keeps its resolved path, so a
+/// credential written there later is already denied. A resolver that failed
+/// contributes no root but makes the result incomplete.
+pub(super) fn private_roots_for(
+    config_directory: Option<PathBuf>,
+    standard_config: Option<PathBuf>,
+    credential: Option<&Path>,
+) -> neha_space::config::PrivateRoots {
+    let mut roots = Vec::new();
+    let mut complete = true;
+    match config_directory {
+        Some(directory) => roots.push(directory),
+        None => complete = false,
+    }
+    match standard_config {
+        Some(directory) => roots.push(directory),
+        None => complete = false,
+    }
+    match credential.and_then(|credential| {
+        credential
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+    }) {
+        Some(parent) => roots.push(parent.to_path_buf()),
+        None => complete = false,
+    }
+    neha_space::config::PrivateRoots::resolved(deduplicate_resolved(roots), complete)
+}
+
 /// Returns the directories a Bot must not reach, resolved and de-duplicated.
 ///
 /// The daemon's configuration directory holds the channel credential, the
@@ -1634,6 +1757,31 @@ pub(super) fn hidden_roots() -> Result<Vec<PathBuf>> {
 /// later inside one is still covered by the sandbox's mount and by the file
 /// tools' prefix check.
 pub(super) fn hidden_roots_for(
+    config_directory: PathBuf,
+    standard_config: Option<PathBuf>,
+    credential: &Path,
+) -> Result<Vec<PathBuf>> {
+    let candidates = private_candidates(config_directory, standard_config, credential)?;
+    // The roots must exist before the daemon starts; creating a hidden root
+    // later would leave the files already there unprotected.
+    for candidate in &candidates {
+        std::fs::create_dir_all(candidate)
+            .with_context(|| format!("cannot create {}", candidate.display()))?;
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut roots = Vec::new();
+    for candidate in candidates {
+        let root = std::fs::canonicalize(&candidate)
+            .with_context(|| format!("cannot resolve {}", candidate.display()))?;
+        if seen.insert(root.clone()) {
+            roots.push(root);
+        }
+    }
+    Ok(roots)
+}
+
+/// The candidate directories the hidden-root resolution starts from.
+fn private_candidates(
     config_directory: PathBuf,
     standard_config: Option<PathBuf>,
     credential: &Path,
@@ -1656,23 +1804,20 @@ pub(super) fn hidden_roots_for(
             )
         })?;
     candidates.push(parent);
-    // The roots must exist before the daemon starts; creating a hidden root
-    // later would leave the files already there unprotected.
-    for candidate in &candidates {
-        std::fs::create_dir_all(candidate)
-            .with_context(|| format!("cannot create {}", candidate.display()))?;
-    }
+    Ok(candidates)
+}
+
+/// Resolves the candidates and removes duplicates.
+fn deduplicate_resolved(candidates: Vec<PathBuf>) -> Vec<PathBuf> {
     let mut seen = std::collections::HashSet::new();
     let mut roots = Vec::new();
     for candidate in candidates {
-        let root = std::fs::canonicalize(&candidate)
-            .with_context(|| format!("cannot resolve {}", candidate.display()))?;
+        let root = resolved_path(&candidate);
         if seen.insert(root.clone()) {
             roots.push(root);
         }
     }
-
-    Ok(roots)
+    roots
 }
 
 /// Returns the files the file tools must refuse even when they appear later.

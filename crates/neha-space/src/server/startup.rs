@@ -27,7 +27,7 @@ use crate::commands;
 use crate::computer_link::ComputerLinks;
 use crate::config::{Config, DeploymentMode, DeploymentPolicy, SecurityPolicy, Storage};
 use crate::conversation::drafts::MessageDraft;
-use crate::local::LocalSandboxRoot;
+use crate::local::{LocalPluginRoot, LocalSandboxRoot};
 use crate::model::ModelClient;
 use crate::proxy::ProxyConfig;
 use crate::runs::{RecoveryPlan, RunDeps, RunQueue, known_usage};
@@ -343,6 +343,7 @@ impl SpaceServer {
             Arc::new(crate::expiry::SystemClock),
             Box::new(crate::presence::SystemClock),
             super::AuthMode::Local,
+            crate::config::PrivateRoots::default(),
         )
         .await
     }
@@ -362,6 +363,7 @@ impl SpaceServer {
         cluster_node: Option<ClusterNodeHandle>,
         policy: DeploymentPolicy,
         shared: Arc<crate::hosting::SharedTransport>,
+        private_roots: crate::config::PrivateRoots,
     ) -> Result<Self, ServerError> {
         let authority = public_url.as_deref().and_then(authority_of);
         let server = Self::open_with_ui_workers_with_clock_and_cluster(
@@ -384,6 +386,7 @@ impl SpaceServer {
             None,
             Some(storage),
             Some(shared),
+            private_roots,
         )
         .await?;
         let authority = authority.unwrap_or_else(|| server.browser_host.clone());
@@ -420,6 +423,7 @@ impl SpaceServer {
         pool: sqlx::PgPool,
         control_pool: sqlx::PgPool,
         shared: Arc<crate::hosting::SharedTransport>,
+        private_roots: crate::config::PrivateRoots,
     ) -> Result<Self, ServerError> {
         let space = space_id.parse::<Id>().map_err(|_| {
             ServerError::Config(crate::config::ConfigError::Invalid(
@@ -450,6 +454,7 @@ impl SpaceServer {
             Some(space),
             Some(storage),
             Some(shared),
+            private_roots,
         )
         .await
     }
@@ -511,6 +516,7 @@ impl SpaceServer {
             Some(space_id),
             None,
             None,
+            crate::config::PrivateRoots::default(),
         )
         .await
     }
@@ -518,8 +524,29 @@ impl SpaceServer {
     /// The single-Space policy a test-only PostgreSQL open runs under.
     #[cfg(all(feature = "postgres", feature = "test-support"))]
     fn local_test_policy(deployment: DeploymentMode) -> DeploymentPolicy {
-        DeploymentPolicy::resolve(deployment, false, None, false, Some(1))
+        DeploymentPolicy::resolve(deployment, false, None, false, false, Some(1))
             .expect("a single-origin policy needs no domain")
+    }
+
+    /// Rejects a host-native `stdio` policy whose credential fence is
+    /// incomplete.
+    ///
+    /// The start entry that resolved the machine's credential directories
+    /// reports whether it found all of them. Running a host-native `stdio`
+    /// server with fewer denies would be a fail-open: the missing directory
+    /// would stay readable through `(allow default)`.
+    fn require_complete_private_roots(
+        policy: &DeploymentPolicy,
+        private_roots: &crate::config::PrivateRoots,
+    ) -> Result<(), ServerError> {
+        if policy.security.allow_stdio_mcp && !private_roots.is_complete() {
+            return Err(ServerError::Config(crate::config::ConfigError::Invalid(
+                "a host-native stdio MCP policy needs every local credential directory to be \
+                 resolvable; set HOME, XDG_CONFIG_HOME, NEHA_COMPUTER_HOME, and NEHA_CREDENTIAL"
+                    .to_owned(),
+            )));
+        }
+        Ok(())
     }
 
     /// Recovers Runs interrupted before this start.
@@ -538,12 +565,14 @@ impl SpaceServer {
         clock: Arc<dyn crate::expiry::Clock>,
         presence_clock: Box<dyn crate::presence::Clock>,
         auth_mode: super::AuthMode,
+        private_roots: crate::config::PrivateRoots,
     ) -> Result<Self, ServerError> {
         let policy = DeploymentPolicy::resolve(
             proxy.deployment(),
             auth_mode.is_delegated(),
             public_url.as_deref().and_then(authority_of).as_deref(),
             worker_config.is_some(),
+            crate::config::containerized_space(),
             None,
         )?;
         Self::open_with_ui_workers_with_clock_and_cluster(
@@ -562,6 +591,7 @@ impl SpaceServer {
             None,
             None,
             None,
+            private_roots,
         )
         .await
     }
@@ -583,8 +613,13 @@ impl SpaceServer {
         _space_id_override: Option<Id>,
         storage_override: Option<Storage>,
         shared: Option<Arc<crate::hosting::SharedTransport>>,
+        private_roots: crate::config::PrivateRoots,
     ) -> Result<Self, ServerError> {
         let deployment_mode = proxy.deployment();
+        // A host-native stdio policy needs every credential directory the
+        // sandbox must deny. A start entry that resolved some but not all of
+        // them fails closed here instead of running with a narrower fence.
+        Self::require_complete_private_roots(&policy, &private_roots)?;
         // Cluster policy tests predate the PostgreSQL requirement. Keep an
         // explicit test-only SQLite hatch; production builds ignore it.
         let sqlite_cluster_for_test = cfg!(any(test, feature = "test-support"))
@@ -605,8 +640,11 @@ impl SpaceServer {
         // changes the first one appends, and it must not clear the running
         // Space's scratch or rename its database while it is refused.
         let home_lock = Arc::new(HomeLock::acquire(&home)?);
-        home.prepare_after_lock(worker_config.is_some())?;
         let worker_backed = worker_config.is_some();
+        let workers_disabled = crate::workers::workers_disabled_from_env();
+        let local_hosted = !worker_backed && !workers_disabled && !deployment_mode.is_cluster();
+        let local_plugins = policy.security.allow_stdio_mcp;
+        home.prepare_after_lock(local_hosted, local_plugins)?;
         let delegated = auth_mode.is_delegated();
         let session_cookie = session_cookie_name_for(&home, &auth_mode);
         let browser_host = public_url
@@ -648,8 +686,11 @@ impl SpaceServer {
             ),
             None => CatalogStore::with_cache(&config.catalog, catalog_cache, policy.security),
         });
-        let local = (!worker_backed && !deployment_mode.is_cluster())
-            .then(|| LocalSandboxRoot::from_home(&home));
+        let local_hosted = local_hosted.then(|| LocalSandboxRoot::from_home(&home));
+        let local_plugins = local_plugins.then(|| {
+            LocalPluginRoot::from_home(&home)
+                .with_private_roots(private_roots.roots().iter().cloned())
+        });
         #[cfg(feature = "postgres")]
         let (store, identity, ownership): (
             Arc<ProjectedStore>,
@@ -818,7 +859,8 @@ impl SpaceServer {
             ownership,
             plane: Arc::new(crate::commands::plane::CommandPlane {
                 config: space_config.clone(),
-                local,
+                local_hosted,
+                local_plugins,
                 store: Arc::clone(&store),
                 closed: Arc::clone(&closed),
                 identity,
@@ -1014,7 +1056,8 @@ impl SpaceServer {
             state: Arc::clone(&self.state),
             runtime: Arc::clone(&self.runtime),
             config: self.config.clone(),
-            local: self.local.clone(),
+            local_hosted: self.local_hosted.clone(),
+            local_plugins: self.local_plugins.clone(),
             blobs: Arc::clone(&self.blobs),
             secrets: Arc::clone(&self.secrets),
             model: Arc::clone(&self.model),
@@ -1455,6 +1498,7 @@ pub(super) async fn prepare_start_with(
         public_url,
         proxy,
         worker_config,
+        private_roots: crate::config::PrivateRoots::default(),
     })
 }
 
@@ -1526,6 +1570,7 @@ pub(super) async fn start_prepared_with_clock(
         public_url,
         proxy,
         worker_config,
+        private_roots,
     } = startup;
     let home_root = home.root().to_path_buf();
     let ticket_path = ticket::path(&home);
@@ -1540,6 +1585,7 @@ pub(super) async fn start_prepared_with_clock(
         clock,
         presence_clock,
         super::AuthMode::Local,
+        private_roots,
     )
     .await?;
     // A ceremony names the origin the browser loaded, which includes the
@@ -2720,5 +2766,72 @@ mod projected_store_tests {
         let store = Store::open(&home).await.unwrap();
         assert_eq!(index_count().await, 1);
         store.close().await.unwrap();
+    }
+}
+
+#[cfg(test)]
+mod startup_private_roots_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_prepared_start_carries_the_resolved_credential_roots() {
+        let startup = prepare_start_with(0, None, None)
+            .await
+            .expect("a prepared start");
+        let root = PathBuf::from("/credential/root");
+        let startup =
+            startup.with_private_roots(crate::config::PrivateRoots::resolved([root.clone()], true));
+
+        assert_eq!(startup.private_roots_for_test(), &[root]);
+    }
+
+    #[test]
+    fn an_incomplete_credential_fence_refuses_a_host_native_stdio_policy() {
+        let local =
+            DeploymentPolicy::resolve(DeploymentMode::Local, false, None, false, false, Some(1))
+                .expect("a Local policy");
+        assert!(local.security.allow_stdio_mcp);
+        assert!(
+            SpaceServer::require_complete_private_roots(
+                &local,
+                &crate::config::PrivateRoots::resolved([], false)
+            )
+            .is_err(),
+            "a Local Space with an unresolved credential root does not start"
+        );
+        assert!(
+            SpaceServer::require_complete_private_roots(
+                &local,
+                &crate::config::PrivateRoots::resolved([], true)
+            )
+            .is_ok()
+        );
+        assert!(
+            SpaceServer::require_complete_private_roots(
+                &local,
+                &crate::config::PrivateRoots::default()
+            )
+            .is_ok(),
+            "an in-process start that does not manage credentials keeps its behavior"
+        );
+
+        let worker_backed = DeploymentPolicy::resolve(
+            DeploymentMode::Standalone,
+            false,
+            None,
+            true,
+            false,
+            Some(1),
+        )
+        .expect("a Worker-backed Hosted policy");
+        assert!(!worker_backed.security.allow_stdio_mcp);
+        assert!(
+            SpaceServer::require_complete_private_roots(
+                &worker_backed,
+                &crate::config::PrivateRoots::resolved([], false)
+            )
+            .is_ok(),
+            "a deployment without a host-native stdio sandbox has no fence to complete"
+        );
     }
 }

@@ -154,7 +154,7 @@ jobs:
           # Only main writes the cache. Pull-request and merge-group runs
           # restore it, avoiding new pull-request-specific entries as
           # concurrency rises.
-          shared-key: rust-checks
+          shared-key: rust-checks-v2
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install just and cargo-deny
@@ -412,10 +412,11 @@ jobs:
       - name: Restore Cargo cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # Bump `test-profile-v*` when [profile.test] in Cargo.toml changes.
-          # Avoid hashing the whole root Cargo.toml so version bumps and
-          # metadata edits do not invalidate all dependency artifacts.
-          key: test-profile-v1
+          # Bump `test-profile-v*` when [profile.dev] or [profile.test] in
+          # Cargo.toml changes. Avoid hashing the whole root Cargo.toml so
+          # version bumps and metadata edits do not invalidate all dependency
+          # artifacts.
+          key: test-profile-v2
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install just and nextest
@@ -555,7 +556,7 @@ jobs:
       - name: Restore Cargo cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: test-profile-v1
+          key: test-profile-v2
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install just
@@ -604,7 +605,7 @@ jobs:
       - name: Restore Cargo cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: test-profile-v1
+          key: test-profile-v2
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Record macOS version and Seatbelt availability
@@ -615,7 +616,8 @@ jobs:
 
       - name: Check the Rust workspace
         run: cargo check --locked --workspace --all-targets --all-features
-
+      - name: Exercise the macOS stdio MCP Seatbelt
+        run: cargo test --locked -p neha-space --lib --all-features mcp::stdio
       - name: Exercise the macOS Local Computer fence and live permissions
         run: 'cargo test --locked -p neha-computer --lib local::'
 
@@ -649,7 +651,7 @@ jobs:
       - name: Restore Cargo cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: macos-intel
+          shared-key: macos-intel-v2
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Cross-link the Intel CLI with the Swift bridge
@@ -683,7 +685,7 @@ jobs:
       - name: Restore Cargo cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: test-profile-v1
+          key: test-profile-v2
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Check the Rust workspace
@@ -739,7 +741,7 @@ jobs:
       - name: Restore Cargo cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: msrv
+          shared-key: msrv-v2
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Check the Rust workspace

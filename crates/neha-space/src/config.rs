@@ -179,12 +179,22 @@ impl DeploymentPolicy {
     /// Resolves the policy a deployment runs under before it opens a listener.
     ///
     /// `multi_space` is the Operator's request to host many Spaces, `domain`
-    /// is the public host that request needs, and `containerized` is whether
-    /// the Space runs on a Worker backend instead of a local sandbox.
+    /// is the public host that request needs, `worker_backed` is whether a
+    /// Supervisor supplies the deployment's Hosted Computers, and
+    /// `containerized` is whether this Space runs in its container image
+    /// (`NEHA_CONTAINERIZED=1`).
+    ///
+    /// The two last values answer different questions and both are needed: a
+    /// containerized Space has no supported local-process sandbox even when it
+    /// disables its Workers, and a Local Space keeps its local `stdio` sandbox
+    /// even when a Supervisor supplies its Hosted Computers. A missing value
+    /// never widens the policy: a containerized Space and a Worker-backed
+    /// Hosted Space both refuse `stdio` MCP servers.
     pub fn resolve(
         deployment: DeploymentMode,
         multi_space: bool,
         domain: Option<&str>,
+        worker_backed: bool,
         containerized: bool,
         max_spaces: Option<u32>,
     ) -> Result<Self, ConfigError> {
@@ -217,11 +227,80 @@ impl DeploymentPolicy {
             },
             security: SecurityPolicy {
                 require_email: deployment != DeploymentMode::Local,
-                allow_stdio_mcp: deployment != DeploymentMode::Cluster && !containerized,
+                allow_stdio_mcp: !deployment.is_cluster()
+                    && !containerized
+                    && (deployment == DeploymentMode::Local || !worker_backed),
                 allow_private_endpoints: true,
             },
             max_spaces: Some(1),
         })
+    }
+}
+
+/// Whether this process runs inside the Space's container image.
+///
+/// The image sets the variable itself, so a containerized Deployment that
+/// disables its Workers still refuses `stdio` MCP servers: the flag states the
+/// runtime boundary rather than the presence of a Supervisor, which is why a
+/// missing variable can only narrow the policy at the callers that know the
+/// Worker configuration.
+#[must_use]
+pub(crate) fn containerized_space() -> bool {
+    std::env::var("NEHA_CONTAINERIZED").is_ok_and(|value| value == "1")
+}
+
+/// Credential directories outside the Space home that a `stdio` sandbox must
+/// deny, as a start entry resolved them.
+///
+/// The Space resolves its own roots. An entry that knows where this machine's
+/// credential files live (the Computer configuration directory, the CLI
+/// session credential, and the Space tickets) adds them here and says whether
+/// every expected location resolved. A host-native `stdio` policy refuses to
+/// start on an incomplete fence rather than run with fewer denies.
+#[derive(Clone, Debug, Default)]
+pub enum PrivateRoots {
+    /// The caller does not manage credential roots. In-process starts and
+    /// tests use this; no completeness check applies.
+    #[default]
+    Unspecified,
+    /// The caller resolved this machine's credential roots.
+    Resolved {
+        /// Every root it could resolve.
+        roots: Vec<PathBuf>,
+        /// Whether every expected credential location resolved.
+        complete: bool,
+    },
+}
+
+impl PrivateRoots {
+    /// Builds the resolved form from the roots a start entry found.
+    #[must_use]
+    pub fn resolved(roots: impl IntoIterator<Item = PathBuf>, complete: bool) -> Self {
+        Self::Resolved {
+            roots: roots.into_iter().collect(),
+            complete,
+        }
+    }
+
+    /// Returns the roots to add to the Space's own private roots.
+    #[must_use]
+    pub fn roots(&self) -> &[PathBuf] {
+        match self {
+            Self::Unspecified => &[],
+            Self::Resolved { roots, .. } => roots,
+        }
+    }
+
+    /// Whether every expected credential location resolved.
+    ///
+    /// An unspecified caller does not ask for the check, so it reads as
+    /// complete for the in-process starts that never resolved credentials.
+    #[must_use]
+    pub fn is_complete(&self) -> bool {
+        match self {
+            Self::Unspecified => true,
+            Self::Resolved { complete, .. } => *complete,
+        }
     }
 }
 
@@ -300,7 +379,15 @@ pub fn validate_startup_config_with_resources(
         }
     }
     match deployment {
-        DeploymentMode::Local => {}
+        DeploymentMode::Local => {
+            if space_resources {
+                validate_workers_values(
+                    deployment,
+                    std::env::var("NEHA_WORKER_SUPERVISOR_URL").ok().as_deref(),
+                    std::env::var("NEHA_WORKERS_DISABLED").ok().as_deref(),
+                )?;
+            }
+        }
         DeploymentMode::Standalone => {
             validate_kek(deployment)?;
             if space_resources {

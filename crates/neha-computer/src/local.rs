@@ -30,7 +30,7 @@ use crate::action::{Action, ActionResult, ByteError, ComputerRuntime};
 use crate::picture::Picture;
 
 #[cfg(target_os = "macos")]
-mod darwin_process;
+pub(crate) mod darwin_process;
 mod fs;
 mod process;
 #[cfg(target_os = "macos")]

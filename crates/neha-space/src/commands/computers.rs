@@ -290,7 +290,7 @@ fn new_hosted(
         // already hold another Bot's links, which are not this Computer's test.
         let probe = workspace.join(".probe");
         let local = context
-            .local
+            .local_hosted
             .ok_or_else(|| ApiError::internal("this Space has no local sandbox root"))?;
         let probed = std::fs::create_dir_all(&probe).and_then(|()| {
             LocalRuntime::hosted_with_hidden(&probe, vec![local.root().to_path_buf()])
@@ -496,7 +496,7 @@ fn derived_hosted_workspace(
         )))
     } else {
         Ok(context
-            .local
+            .local_hosted
             .ok_or_else(|| ApiError::internal("this Space has no local sandbox root"))?
             .workspace_dir(computer))
     }
@@ -900,7 +900,7 @@ pub(super) async fn computer_reset(
         }
     } else {
         let root = context
-            .local
+            .local_hosted
             .ok_or_else(|| ApiError::internal("this Space has no local sandbox root"))?
             .root()
             .to_path_buf();

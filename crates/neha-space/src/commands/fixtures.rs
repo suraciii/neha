@@ -16,7 +16,7 @@ use crate::computer_link::ComputerLinks;
 use crate::config::{CatalogConfig, SpaceConfig, Storage};
 use crate::home::Home;
 use crate::identity::{Account, Identity};
-use crate::local::LocalSandboxRoot;
+use crate::local::{LocalPluginRoot, LocalSandboxRoot};
 use crate::runs::RunQueue;
 use crate::secrets::Secrets;
 use crate::server::PairingAttempts;
@@ -31,6 +31,7 @@ use crate::store::{AppendRequest, ProjectedStore, Store};
 pub(super) struct TestSpace {
     pub(super) home: Home,
     pub(super) local: LocalSandboxRoot,
+    pub(super) local_plugins: LocalPluginRoot,
     pub(super) store: Arc<ProjectedStore>,
     pub(super) state: crate::state::SharedState,
     pub(super) runtime: SharedRuntime,
@@ -97,12 +98,14 @@ impl TestSpace {
             crate::config::SecurityPolicy::default(),
         );
         let local = LocalSandboxRoot::from_home(&home);
+        let local_plugins = LocalPluginRoot::from_home(&home);
         let (events, _) = tokio::sync::broadcast::channel(8);
         let (revocations, _) = tokio::sync::broadcast::channel(8);
 
         Self {
             home,
             local,
+            local_plugins,
             store,
             state,
             runtime,
@@ -188,7 +191,8 @@ impl TestSpace {
             state: &self.state,
             runtime: &self.runtime,
             config: &self.config,
-            local: Some(&self.local),
+            local_hosted: Some(&self.local),
+            local_plugins: Some(&self.local_plugins),
             blobs: &self.blobs,
             secrets: &self.secrets,
             identity: &self.identity,

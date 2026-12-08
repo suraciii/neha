@@ -35,6 +35,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+/// Returns the directories this machine's Computer credentials live in.
+///
+/// This is the same resolution the Computer daemon uses for its hidden roots:
+/// the Computer configuration directory (`computer.json` with the channel
+/// token), the standard configuration directory (the CLI's session credential
+/// and Space tickets), and the directory `NEHA_CREDENTIAL` names. `neha serve`
+/// adds them to the Space's private roots so a local `stdio` MCP server cannot
+/// read them. Nothing is created.
+pub(crate) fn credential_private_roots() -> neha_space::config::PrivateRoots {
+    pairing::private_roots_without_creating()
+}
+
 use anyhow::{Context as _, Result, bail};
 use neha_computer::LocalRuntime;
 #[cfg(feature = "test-support")]

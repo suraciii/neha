@@ -170,13 +170,20 @@ fn hosted_single_space_requires_email_while_local_keeps_username_sign_in() {
         false,
         None,
         false,
+        false,
         None,
     )
     .unwrap();
     assert!(hosted.security.require_email);
-    let local =
-        super::DeploymentPolicy::resolve(super::DeploymentMode::Local, false, None, false, None)
-            .unwrap();
+    let local = super::DeploymentPolicy::resolve(
+        super::DeploymentMode::Local,
+        false,
+        None,
+        false,
+        false,
+        None,
+    )
+    .unwrap();
     assert!(!local.security.require_email);
 }
 

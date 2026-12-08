@@ -100,7 +100,7 @@ use crate::computer_link::ComputerLinks;
 use crate::config::SpaceConfig;
 use crate::diagnostics::scrub_error;
 use crate::expiry::Expiry;
-use crate::local::LocalSandboxRoot;
+use crate::local::{LocalPluginRoot, LocalSandboxRoot};
 use crate::model::ModelClient;
 use crate::screens::Screens;
 use crate::secrets::Secrets;
@@ -124,7 +124,8 @@ pub(crate) struct RunDeps {
     pub(crate) state: crate::state::SharedState,
     pub(crate) runtime: crate::state::SharedRuntime,
     pub(crate) config: Arc<SpaceConfig>,
-    pub(crate) local: Option<LocalSandboxRoot>,
+    pub(crate) local_hosted: Option<LocalSandboxRoot>,
+    pub(crate) local_plugins: Option<LocalPluginRoot>,
     pub(crate) blobs: Arc<Blobs>,
     pub(crate) secrets: Arc<Secrets>,
     pub(crate) model: Arc<ModelClient>,

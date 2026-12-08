@@ -127,7 +127,7 @@ pub(super) async fn mcp_tools(
     }
     let discovered = discover_server_tools(
         context.state,
-        context.local,
+        context.local_plugins,
         context.secrets,
         Id::new(),
         account.id,

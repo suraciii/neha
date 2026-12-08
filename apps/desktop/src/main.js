@@ -205,7 +205,13 @@ function computerEnv() {
 }
 
 function spaceEnv() {
-  const env = { ...process.env, NEHA_HOME: spaceHome() };
+  const env = {
+    ...process.env,
+    NEHA_HOME: spaceHome(),
+    // The bundled Space's `stdio` sandbox denies this directory. The CLI's
+    // Computer resolver reads the same variable.
+    NEHA_COMPUTER_HOME: computerHome(),
+  };
   // The bundled Space is private. A shell configured for a public proxy must
   // not change its origin or cookie host.
   delete env.NEHA_PUBLIC_URL;

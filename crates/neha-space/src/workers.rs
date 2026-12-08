@@ -83,7 +83,13 @@ impl WorkerConfig {
     ///
     /// Without a Supervisor URL the Space keeps the process-local Hosted
     /// Computer runtime: a Local Space and the desktop app stay unchanged.
+    /// An explicit `NEHA_WORKERS_DISABLED=true` wins over a URL that is also
+    /// present: the two settings are mutually exclusive, and the disabled
+    /// value must never let a stray URL widen the deployment's policy.
     pub fn from_env() -> Option<Self> {
+        if workers_disabled_from_env() {
+            return None;
+        }
         let supervisor_url = supervisor_url_from_env()?;
         let supervisor_token = std::env::var("NEHA_WORKER_SUPERVISOR_TOKEN").unwrap_or_default();
         let always_on = std::env::var("NEHA_WORKER_ALWAYS_ON")

@@ -26,7 +26,7 @@ use crate::computer_link::ComputerLinks;
 use crate::conversation::drafts::MessageDraft;
 use crate::conversation::route::resolve_message_mentions;
 use crate::diagnostics::scrub_error;
-use crate::local::LocalSandboxRoot;
+use crate::local::LocalPluginRoot;
 use crate::model::{ModelClient, SpaceModel};
 use crate::remote::RemoteRuntime;
 use crate::secrets::Secrets;
@@ -75,7 +75,7 @@ pub(crate) trait RunMcpCapabilities: Send + Sync {
     fn stdio_spec<'a>(
         &'a self,
         state: crate::state::StateRef<'a>,
-        local: Option<&'a LocalSandboxRoot>,
+        local_plugins: Option<&'a LocalPluginRoot>,
         secrets: &'a Secrets,
         bot: Id,
         acting: Id,
@@ -1173,7 +1173,7 @@ pub(crate) fn mcp_tool_fits_run(tool: &crate::mcp::McpTool, credential: Option<&
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn discover_server_tools(
     state: crate::state::StateRef<'_>,
-    local: Option<&LocalSandboxRoot>,
+    local_plugins: Option<&LocalPluginRoot>,
     secrets: &Secrets,
     bot: Id,
     acting: Id,
@@ -1222,7 +1222,7 @@ pub(crate) async fn discover_server_tools(
             // the process, handshake, and tool listing.
             let listed = tokio::time::timeout(DISCOVERY_TIMEOUT, async {
                 let spec = capabilities
-                    .stdio_spec(state, local, secrets, bot, acting, server)
+                    .stdio_spec(state, local_plugins, secrets, bot, acting, server)
                     .await
                     .map_err(|reason| {
                         if reason == crate::hosting::STDIO_REFUSAL {
@@ -1266,7 +1266,7 @@ pub(crate) async fn discover_server_tools(
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn discover_tools(
     state: crate::state::StateRef<'_>,
-    local: Option<&LocalSandboxRoot>,
+    local_plugins: Option<&LocalPluginRoot>,
     secrets: &Secrets,
     bot: Id,
     acting: Id,
@@ -1282,7 +1282,8 @@ pub(crate) async fn discover_tools(
     // Servers are discovered together, and each discovery gets one budget:
     // a server that pages or stalls cannot keep the Model waiting behind it.
     let discovered = futures_util::future::join_all(servers.into_iter().map(|server| async move {
-        let found = discover_server_tools(state, local, secrets, bot, acting, &server, mcp).await;
+        let found =
+            discover_server_tools(state, local_plugins, secrets, bot, acting, &server, mcp).await;
         match found {
             Ok(found) => (server, found.tools, found.credential),
             Err(_) => {

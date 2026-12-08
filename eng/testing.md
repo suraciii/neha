@@ -67,9 +67,10 @@ Test the database where it behaves like itself. An emulator or the other
 backend's SQL diverges exactly where these tests are worth having: partial
 indexes, `ON CONFLICT`, locked reads, and privileges.
 
-One instance serves a run. Each test makes its own schema, and the run is
-serial because the tests create and verify the shared runtime role. Start from
-the same image tag CI uses so a failure is about the code, not the server.
+One instance serves a run. Each test makes its own isolated schema and acquires
+schema-scoped initialization locks, so the suite runs concurrently under nextest
+while sharing the `neha_runtime` role. Start from the same image tag CI uses so
+a failure is about the code, not the server.
 
 A schema change adds a test that upgrades a database from the previous
 baseline, not only one that creates it: a fresh database never proves that an

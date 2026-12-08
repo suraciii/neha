@@ -52,13 +52,17 @@ fn children(parent: i32) -> Vec<i32> {
     }
 }
 
-pub(super) struct Tree {
+/// The processes observed below one root, with the birth time that makes a
+/// recorded process id trustworthy after the kernel reuses it.
+pub struct Tree {
     root: i32,
     known: HashMap<i32, Birth>,
 }
 
 impl Tree {
-    pub(super) fn new(pid: u32) -> Self {
+    /// Observes the tree below `pid`, including the root when it is alive.
+    #[must_use]
+    pub fn new(pid: u32) -> Self {
         let root = pid as i32;
         let mut tree = Self {
             root,
@@ -73,7 +77,11 @@ impl Tree {
         tree
     }
 
-    fn sample(&mut self) {
+    /// Records the descendants that are alive now and keeps the known ones.
+    ///
+    /// A caller with its own cadence (a sandbox sampler, a shell driver) calls
+    /// this instead of [`Tree::observe`], which samples only while it waits.
+    pub fn sample(&mut self) {
         self.known
             .retain(|pid, birth| identity(*pid).is_some_and(|(_, now)| now == *birth));
         let mut pending: Vec<_> = self.known.keys().copied().collect();
@@ -109,7 +117,8 @@ impl Tree {
 
     /// Signal observed descendants individually, including children of a
     /// reparented process. Never signal another job's process group.
-    pub(super) fn finish(&mut self) {
+    /// Kills every observed descendant except the root, then forgets them.
+    pub fn finish(&mut self) {
         for _ in 0..2 {
             self.sample();
             for (&pid, &birth) in &self.known {
@@ -120,6 +129,20 @@ impl Tree {
             }
         }
         self.known.clear();
+    }
+}
+
+/// Kills the process group whose leader is `pid`.
+///
+/// A caller that spawns its child with `process_group(0)` makes the child its
+/// group's leader, so the negative process id signals the child and every
+/// descendant that stayed in its group. A descendant that moved to its own
+/// group is reached by [`Tree::finish`] instead.
+pub fn kill_group(pid: u32) {
+    // SAFETY: a negative pid names the process group of a live child this
+    // process started with `process_group(0)`; SIGKILL needs no handler.
+    unsafe {
+        libc::kill(-(pid as i32), libc::SIGKILL);
     }
 }
 
