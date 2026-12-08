@@ -176,6 +176,7 @@ pub fn validate_cluster_config(storage: Option<&Storage>) -> Result<(), Postgres
 
 /// Reads the baseline versions without performing owner DDL.
 pub async fn verify_schema_versions(pool: &PgPool) -> Result<(), PostgresError> {
+    let mut connection = pool.acquire().await?;
     for (table, supported, current) in [
         (
             "neha_schema",
@@ -190,7 +191,7 @@ pub async fn verify_schema_versions(pool: &PgPool) -> Result<(), PostgresError> 
     ] {
         let found: i64 =
             sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT version FROM {table}")))
-                .fetch_one(pool)
+                .fetch_one(&mut *connection)
                 .await?;
         if found > current {
             return Err(crate::schema::SchemaError::TooNew { found, supported }.into());
@@ -205,19 +206,13 @@ pub async fn verify_schema_versions(pool: &PgPool) -> Result<(), PostgresError> 
                 "{table} schema version {found} is older than {oldest_supported}; supported {table} versions are {oldest_supported} through {current}; restore a supported backup or migrate it offline"
             )));
         }
-        let has_minimum: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM information_schema.columns \
-             WHERE table_schema = current_schema() AND table_name = $1 \
-             AND column_name = 'min_reader_version')",
-        )
-        .bind(table)
-        .fetch_one(pool)
-        .await?;
+        let has_minimum =
+            schema::column_exists(&mut connection, table, "min_reader_version").await?;
         if has_minimum {
             let minimum: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                 "SELECT min_reader_version FROM {table}"
             )))
-            .fetch_one(pool)
+            .fetch_one(&mut *connection)
             .await?;
             match minimum {
                 Some(minimum) if minimum <= supported => {}
@@ -239,20 +234,17 @@ pub async fn verify_schema_versions(pool: &PgPool) -> Result<(), PostgresError> 
                 "{table} schema version {found} has no minimum reader version; restore a supported baseline or run owner-side schema setup"
             )));
         }
-        if table == "neha_schema" && supported == crate::schema::SCHEMA_VERSION {
-            let mut connection = pool.acquire().await?;
-            if !schema::v37_tables_present(&mut connection).await?
-                || (supported == crate::schema::SCHEMA_VERSION
-                    && !schema::v38_tables_present(&mut connection).await?)
-            {
-                return Err(PostgresError::Config(
-                    "the PostgreSQL schema has no schema 37 or 38 objects; run migrate-schema --expand before startup"
-                        .to_owned(),
-                ));
-            }
+        if table == "neha_schema"
+            && supported == crate::schema::SCHEMA_VERSION
+            && (!schema::v37_tables_present(&mut connection).await?
+                || !schema::v38_tables_present(&mut connection).await?)
+        {
+            return Err(PostgresError::Config(
+                "the PostgreSQL schema has no schema 37 or 38 objects; run migrate-schema --expand before startup"
+                    .to_owned(),
+            ));
         }
         if table == "host_schema" && supported == crate::hosting::store::SCHEMA_VERSION {
-            let mut connection = pool.acquire().await?;
             let v11_ready = found != crate::hosting::store::SCHEMA_VERSION - 2
                 || schema::host_v11_schema_present(&mut connection).await?;
             if !v11_ready || !schema::host_v12_schema_present(&mut connection).await? {
@@ -371,11 +363,17 @@ pub(crate) async fn build_pool(
         .await?)
 }
 
-/// Creates an isolated schema and pool for contract tests.
 #[cfg(any(test, feature = "test-support"))]
-pub async fn test_pool(url: &str) -> Result<(Arc<PgPool>, String), PostgresError> {
-    let schema = format!("neha_test_{}", uuid::Uuid::new_v4().simple());
-    let mut connection = sqlx::postgres::PgConnection::connect(url).await?;
+async fn ensure_test_runtime_role(
+    connection: &mut sqlx::PgConnection,
+) -> Result<(), PostgresError> {
+    let role_exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname = 'neha_runtime')")
+            .fetch_one(&mut *connection)
+            .await?;
+    if role_exists {
+        return Ok(());
+    }
     let mut setup = connection.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(734_220_003)")
         .execute(&mut *setup)
@@ -390,47 +388,42 @@ pub async fn test_pool(url: &str) -> Result<(Arc<PgPool>, String), PostgresError
             .await?;
     }
     setup.commit().await?;
-    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
-        .execute(&mut connection)
-        .await?;
+    Ok(())
+}
+
+/// Creates an isolated schema and pool for contract tests.
+#[cfg(any(test, feature = "test-support"))]
+pub async fn test_pool(url: &str) -> Result<(Arc<PgPool>, String), PostgresError> {
+    let schema = format!("neha_test_{}", uuid::Uuid::new_v4().simple());
     let parsed = url.parse::<PgConnectOptions>()?;
-    let admin_options = parsed
-        .clone()
-        .options([("search_path", format!("{schema},public"))])
-        .statement_cache_capacity(0);
-    let admin_pool = build_pool(url, Some(admin_options)).await?;
-    let admin_search_path: String = sqlx::query_scalar("SHOW search_path")
-        .fetch_one(&admin_pool)
+    let admin_options = parsed.clone().statement_cache_capacity(0);
+    let mut connection = sqlx::postgres::PgConnection::connect_with(&admin_options).await?;
+    ensure_test_runtime_role(&mut connection).await?;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE SCHEMA {schema};\nSET search_path TO {schema}, public;\n"
+    )))
+    .execute(&mut connection)
+    .await?;
+    let admin_schema: String = sqlx::query_scalar("SELECT current_schema()")
+        .fetch_one(&mut connection)
         .await?;
-    assert_eq!(admin_search_path, format!("{schema},public"));
-    initialize(&admin_pool).await?;
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "GRANT USAGE ON SCHEMA {schema} TO neha_runtime"
+    assert_eq!(admin_schema, schema);
+    schema::initialize_connection(&mut connection).await?;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "GRANT USAGE ON SCHEMA {schema} TO neha_runtime;\n\
+         GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA {schema} TO neha_runtime;\n\
+         GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA {schema} TO neha_runtime;\n\
+         GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA {schema} TO neha_runtime;\n"
     )))
-    .execute(&admin_pool)
-    .await?;
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA {schema} TO neha_runtime"
-    )))
-    .execute(&admin_pool)
-    .await?;
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA {schema} TO neha_runtime"
-    )))
-    .execute(&admin_pool)
-    .await?;
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA {schema} TO neha_runtime"
-    )))
-    .execute(&admin_pool)
+    .execute(&mut connection)
     .await?;
     let granted: bool =
         sqlx::query_scalar("SELECT has_table_privilege('neha_runtime', $1, 'SELECT')")
             .bind(format!("{schema}.neha_schema"))
-            .fetch_one(&admin_pool)
+            .fetch_one(&mut connection)
             .await?;
     assert!(granted, "the runtime role must read schema metadata");
-    admin_pool.close().await;
+    connection.close().await?;
     let runtime_options = parsed
         .username("neha_runtime")
         .password("neha_runtime")
@@ -458,21 +451,10 @@ pub async fn test_admin_pool(url: &str, schema: &str) -> Result<PgPool, Postgres
 #[cfg(test)]
 pub async fn test_pool_shared(url: &str) -> Result<(Arc<PgPool>, String), PostgresError> {
     let schema = "neha_contract".to_owned();
-    let mut connection = sqlx::postgres::PgConnection::connect(url).await?;
-    let mut setup = connection.begin().await?;
-    sqlx::query("SELECT pg_advisory_xact_lock(734_220_003)")
-        .execute(&mut *setup)
-        .await?;
-    let role_exists: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname = 'neha_runtime')")
-            .fetch_one(&mut *setup)
-            .await?;
-    if !role_exists {
-        sqlx::query("CREATE ROLE neha_runtime LOGIN PASSWORD 'neha_runtime'")
-            .execute(&mut *setup)
-            .await?;
-    }
-    setup.commit().await?;
+    let parsed = url.parse::<PgConnectOptions>()?;
+    let admin_base = parsed.clone().statement_cache_capacity(0);
+    let mut connection = sqlx::postgres::PgConnection::connect_with(&admin_base).await?;
+    ensure_test_runtime_role(&mut connection).await?;
     sqlx::query("CREATE SCHEMA IF NOT EXISTS neha_contract")
         .execute(&mut connection)
         .await?;
@@ -485,28 +467,23 @@ pub async fn test_pool_shared(url: &str) -> Result<(Arc<PgPool>, String), Postgr
     )))
     .execute(&mut connection)
     .await?;
-    let admin_options = url
-        .parse::<PgConnectOptions>()?
-        .options([("search_path", "neha_contract,public")]);
-    let admin_pool = build_pool(url, Some(admin_options)).await?;
-    initialize(&admin_pool).await?;
-    sqlx::query("GRANT USAGE ON SCHEMA neha_contract TO neha_runtime")
-        .execute(&admin_pool)
-        .await?;
-    sqlx::query(
-        "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA neha_contract TO neha_runtime",
+    connection.close().await?;
+    let admin_scoped = parsed
+        .clone()
+        .options([("search_path", "neha_contract,public")])
+        .statement_cache_capacity(0);
+    let mut scoped = sqlx::postgres::PgConnection::connect_with(&admin_scoped).await?;
+    schema::initialize_connection(&mut scoped).await?;
+    sqlx::raw_sql(
+        "GRANT USAGE ON SCHEMA neha_contract TO neha_runtime;\n\
+         GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA neha_contract TO neha_runtime;\n\
+         GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA neha_contract TO neha_runtime;\n\
+         GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA neha_contract TO neha_runtime;\n",
     )
-    .execute(&admin_pool)
+    .execute(&mut scoped)
     .await?;
-    sqlx::query("GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA neha_contract TO neha_runtime")
-        .execute(&admin_pool)
-        .await?;
-    sqlx::query("GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA neha_contract TO neha_runtime")
-        .execute(&admin_pool)
-        .await?;
-    admin_pool.close().await;
-    let runtime_options = url
-        .parse::<PgConnectOptions>()?
+    scoped.close().await?;
+    let runtime_options = parsed
         .username("neha_runtime")
         .password("neha_runtime")
         .options([("search_path", "neha_contract,public")])

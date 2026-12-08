@@ -525,35 +525,33 @@ impl PgTarget {
         let owner = format!("neha_migrate_owner_{}", Uuid::new_v4().simple());
         let role = format!("neha_migrate_{}", Uuid::new_v4().simple());
         let mut connection = PgConnection::connect(&base).await.unwrap();
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "CREATE ROLE {owner} LOGIN PASSWORD 'neha_migrate' NOSUPERUSER NOBYPASSRLS"
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "CREATE ROLE {owner} LOGIN PASSWORD 'neha_migrate' NOSUPERUSER NOBYPASSRLS;\n\
+             CREATE ROLE {role} LOGIN PASSWORD 'neha_migrate' NOSUPERUSER NOBYPASSRLS;\n\
+             CREATE SCHEMA {schema} AUTHORIZATION {owner};\n"
         )))
         .execute(&mut connection)
         .await
         .unwrap();
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "CREATE ROLE {role} LOGIN PASSWORD 'neha_migrate' NOSUPERUSER NOBYPASSRLS"
-        )))
-        .execute(&mut connection)
-        .await
-        .unwrap();
-        sqlx::query(
-            "DO $$ BEGIN PERFORM pg_advisory_xact_lock(734_220_004); \
-             IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'neha_migrate_reader') THEN \
-             CREATE ROLE neha_migrate_reader LOGIN PASSWORD 'neha_migrate' NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE; \
-             END IF; \
-             ALTER ROLE neha_migrate_reader LOGIN PASSWORD 'neha_migrate' NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE; \
-             END $$",
-        )
-        .execute(&mut connection)
-        .await
-        .unwrap();
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "CREATE SCHEMA {schema} AUTHORIZATION {owner}"
-        )))
-        .execute(&mut connection)
-        .await
-        .unwrap();
+        // Converge the shared catalog role once per test binary so reused local
+        // databases get the expected password while subsequent tests skip the
+        // global advisory lock.
+        static MIGRATE_READER_READY: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
+        MIGRATE_READER_READY
+            .get_or_init(|| async {
+                sqlx::query(
+                    "DO $$ BEGIN PERFORM pg_advisory_xact_lock(734_220_004); \
+                     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'neha_migrate_reader') THEN \
+                     CREATE ROLE neha_migrate_reader LOGIN PASSWORD 'neha_migrate' NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE; \
+                     END IF; \
+                     ALTER ROLE neha_migrate_reader LOGIN PASSWORD 'neha_migrate' NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE; \
+                     END $$",
+                )
+                .execute(&mut connection)
+                .await
+                .unwrap();
+            })
+            .await;
         connection.close().await.unwrap();
         let mut admin_url = reqwest::Url::parse(&base).unwrap();
         admin_url
@@ -614,8 +612,12 @@ impl PgTarget {
 
     async fn initialized(&self) -> bool {
         sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM information_schema.tables \
-             WHERE table_schema = current_schema() AND table_name = 'neha_schema')",
+            "SELECT EXISTS(SELECT 1 \
+             FROM pg_catalog.pg_class c \
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = current_schema() \
+               AND c.relname = 'neha_schema' \
+               AND c.relkind IN ('r', 'p', 'v', 'f'))",
         )
         .fetch_one(&self.admin)
         .await
@@ -1233,6 +1235,7 @@ async fn a_version_thirty_seven_source_rebuilds_instead_of_copying_planted_rows(
     // A schema 37 source may carry a stale cache. The target must replay the
     // events and ignore every planted cache row, even when the marker looks
     // trustworthy.
+    let mut tx = source.begin().await.unwrap();
     for _ in 0..1_001 {
         let entity_id = Id::new();
         sqlx::query(
@@ -1241,10 +1244,11 @@ async fn a_version_thirty_seven_source_rebuilds_instead_of_copying_planted_rows(
         )
         .bind(entity_id.to_string())
         .bind(json!({"entity":"user","id":entity_id}).to_string())
-        .execute(&mut source)
+        .execute(&mut *tx)
         .await
         .unwrap();
     }
+    tx.commit().await.unwrap();
     sqlx::query(
         "INSERT INTO space_entities (kind, entity_id, dto_version, data_json, updated_seq) \
          VALUES ('space_settings', 'singleton', 1, '{\"entity\":\"space_settings\"}', 1)",

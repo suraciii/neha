@@ -49,7 +49,8 @@ tracing-opentelemetry = { version = "0.34", default-features = false, features =
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
-# Bump the CI profile cache keys (`test-profile-v*` / `release-profile-v*`)
+# Bump the CI profile cache keys (`test-profile-v*` / `rust-checks-v*` /
+# `macos-intel-v*` / `msrv-v*` / `canary-v*` / `release-profile-v*`)
 # in `.github/workflows/` when changing optimization settings below.
 [profile.release]
 lto = "thin"
@@ -69,4 +70,13 @@ opt-level = 0
 # first CI run after a lockfile change pays the dependency rebuild; the cache
 # keeps later runs warm.
 [profile.test.package."*"]
+opt-level = 1
+
+# Subprocess integration tests invoke `CARGO_BIN_EXE_neha`, which Cargo builds
+# under the dev profile. Optimizing only Argon2id and its Blake2 core keeps dev
+# builds fast while cutting subprocess password hashing from ~225ms to ~10ms.
+[profile.dev.package.argon2]
+opt-level = 1
+
+[profile.dev.package.blake2]
 opt-level = 1
