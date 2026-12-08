@@ -3,6 +3,7 @@ import { type ComponentProps, createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Bot, Computer } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
+import { closeShortcutLayer } from "@/shared/lib/shortcuts";
 import { botUsageOf } from "@/test/fakeSpace";
 import type { DesktopCapability } from "../../model/store";
 import ComputersSection from "./ComputersSection";
@@ -105,8 +106,8 @@ function rowMenu(view: { container: HTMLElement }, name: string) {
   );
   const trigger = row?.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]');
   if (!trigger) throw new Error(`no actions menu for ${name}`);
-  const open = document.querySelector(".action-menu");
-  if (open) fireEvent.keyDown(open, { key: "Escape" });
+  // A portaled menu closes through the shell's single Escape dispatcher.
+  if (document.querySelector(".action-menu")) closeShortcutLayer();
   press(trigger);
   return trigger;
 }

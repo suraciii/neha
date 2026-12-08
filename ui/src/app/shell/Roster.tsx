@@ -27,9 +27,8 @@ import { spaceInitial, spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import { rollD20 } from "@/shared/lib/d20";
 import { compareBotIds } from "@/shared/lib/domain";
-import { holdFocusIn } from "@/shared/lib/focusTrap";
 import { timeOfDay } from "@/shared/lib/format";
-import { openShortcutLayer, type ShortcutLayer } from "@/shared/lib/shortcuts";
+import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import Avatar from "@/shared/ui/Avatar";
 import BotAvatar, {
   type BotColour,
@@ -39,6 +38,8 @@ import BotAvatar, {
   botShape,
 } from "@/shared/ui/BotAvatar";
 import BotColourPicker from "@/shared/ui/BotColourPicker";
+import DialogShell from "@/shared/ui/DialogShell";
+import { Textarea } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
 import { GroupRow, NewGroupSheet } from "./Groups";
 import HostedSpaceChip from "./HostedSpaceChip";
@@ -175,7 +176,6 @@ function NewBotForm(props: {
 }) {
   const [name, setName] = createSignal("");
   let nameInput: HTMLInputElement | undefined;
-  let panel: HTMLFormElement | undefined;
   const [chosenColour, setChosenColour] = createSignal<BotColour | null>(null);
   const [roll, setRoll] = createSignal(rollD20());
   // A new Bot works on the owner's Space Computer unless the User gives it one
@@ -187,27 +187,10 @@ function NewBotForm(props: {
   const [nameError, setNameError] = createSignal<string | null>(null);
   const nameErrorId = createUniqueId();
 
-  // The dialog holds the keyboard on every viewport. Escape and a focus that
-  // strays come back to it, and a create on its way cannot be left.
+  // The dialog opens on the name field; DialogShell keeps the keyboard in the
+  // surface and refuses Escape while a create is on its way.
   createTrackedEffect(() => {
     queueMicrotask(() => nameInput?.focus());
-    // Escape is refused while a create is on its way, as Cancel and Close are.
-    // The keyboard layer is spent when it answers, so a refusal registers it
-    // again, and the cleanup removes whichever registration is current.
-    let remove = () => {};
-    const layer = (): ShortcutLayer => ({
-      id: "new-bot",
-      close: () => {
-        if (sending()) remove = openShortcutLayer(layer());
-        else props.onCancel();
-      },
-    });
-    remove = openShortcutLayer(layer());
-    const release = holdFocusIn({ panel: () => panel, fallback: () => nameInput });
-    return () => {
-      remove();
-      release();
-    };
   });
 
   // The form opens on a fresh d20 roll. Once a name is typed, an untouched
@@ -317,17 +300,17 @@ function NewBotForm(props: {
           </Show>
         </label>
       </div>
-      <label class="field">
+      <div class="field">
         <span class="field__label">{t("bots.new.instructions")}</span>
-        <textarea
-          class="input"
+        <Textarea
+          ariaLabel={t("bots.new.instructions")}
           name="bot_instructions"
           rows={4}
           value={instructions()}
           disabled={sending()}
           onInput={(event) => setInstructions(event.currentTarget.value)}
         />
-      </label>
+      </div>
       <div class="create-bot__roll">
         <span class="create-bot__legend" role="status" aria-live="polite">
           {t("bots.new.rolled", { value: previewValue() })}
@@ -382,38 +365,23 @@ function NewBotForm(props: {
   );
 
   return (
-    <Portal>
-      <div class="dialog-layer">
-        <form
-          class="dialog roster-create"
-          ref={panel}
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="roster-create-title"
-          onSubmit={submit}
-        >
-          <header class="dialog__head">
-            <h2 class="dialog__title" id="roster-create-title">
-              {t("bots.new.title")}
-            </h2>
-            <button
-              class="dialog__close"
-              type="button"
-              aria-label={t("bots.new.close")}
-              disabled={sending()}
-              onClick={cancel}
-            >
-              <Icon name="x" size="sm" />
-            </button>
-          </header>
-          <div class="roster-create__body">{fields()}</div>
-          <div class="roster-create__foot">
-            {actions()}
-            {refusedNote()}
-          </div>
-        </form>
-      </div>
-    </Portal>
+    <DialogShell
+      title={t("bots.new.title")}
+      closeLabel={t("bots.new.close")}
+      size="md"
+      class="roster-create"
+      footerClass="roster-create__foot"
+      busy={sending()}
+      onClose={cancel}
+      onSubmit={(event) => void submit(event)}
+      footer={{
+        cancel: { label: t("common.cancel"), onClick: cancel, disabled: sending() },
+        confirm: { label: t("setup.bot.create") },
+      }}
+    >
+      {fields()}
+      {refusedNote()}
+    </DialogShell>
   );
 }
 
@@ -1243,7 +1211,7 @@ export default function Roster(props: RosterProps) {
                             <Show when={ownerOf(bot)}>
                               {(owner) => (
                                 <span
-                                  class="roster__badge"
+                                  class="roster__badge badge"
                                   role="img"
                                   title={t("roster.sharedBy", { name: owner() })}
                                   aria-label={t("roster.sharedBy", { name: owner() })}
@@ -1254,7 +1222,7 @@ export default function Roster(props: RosterProps) {
                             </Show>
                             <Show when={bot.primary === true && bot.owner === props.account.id}>
                               <span
-                                class="roster__badge"
+                                class="roster__badge badge"
                                 data-primary-bot={bot.id}
                                 role="img"
                                 title={t("roster.primary")}

@@ -77,6 +77,15 @@
     transition: border-color 140ms var(--ease-soft);
   }
 
+  /* A textarea grows to its own content: it never inherits the single-line
+     field height that once turned every one of them into a 40px slit. */
+  textarea.input {
+    height: auto;
+    min-height: 88px;
+    padding-block: 10px;
+    resize: vertical;
+  }
+
   .input:focus-visible {
     outline-offset: 0;
     border-color: var(--accent-2);
@@ -432,20 +441,6 @@
     display: flex;
     justify-content: flex-end;
     gap: var(--sp-2);
-  }
-
-  /* On a phone the New Bot form is a sheet that rises from the bottom: the fields
-   scroll on their own, and the actions stay in reach under them. The keyboard
-   lowers the viewport, so the sheet fills what is left of it. */
-
-  .dialog.roster-create {
-    display: flex;
-    flex-direction: column;
-    width: min(100%, 480px);
-    height: auto;
-    max-height: 100%;
-    align-self: center;
-    overflow: hidden;
   }
 
   .side-empty {
@@ -1263,8 +1258,8 @@
   .dialog__close {
     display: grid;
     place-items: center;
-    width: 36px;
-    height: 36px;
+    width: var(--h-ctl-sm);
+    height: var(--h-ctl-sm);
     flex: none;
     border-radius: var(--r-sm);
     color: var(--ink-3);
@@ -1341,10 +1336,6 @@
     background: var(--sunken);
   }
 
-  .inline-confirm__actions .btn {
-    min-height: 40px;
-  }
-
   .btn[hidden] {
     display: none;
   }
@@ -1353,17 +1344,8 @@
    scrolling pane cannot clip it, and positions itself inside the viewport. */
 
   .action-menu {
-    position: fixed;
-    z-index: 120;
     display: grid;
-    min-width: 180px;
-    max-width: min(280px, calc(100vw - 16px));
-    max-height: calc(100vh - 16px);
-    overflow-y: auto;
     padding: 4px;
-    border-radius: var(--r-sm);
-    background: var(--raised);
-    box-shadow: var(--shadow-pop);
   }
 
   .action-menu__item {
@@ -1451,10 +1433,6 @@
       width: 100%;
       padding: 0 14px var(--sp-8);
     }
-    .risk__actions .btn {
-      min-width: 40px;
-      min-height: 40px;
-    }
     .btn--icon-only {
       min-width: 40px;
       min-height: 40px;
@@ -1486,11 +1464,6 @@
     }
     /* A short confirmation keeps its content height and sits at the bottom. */
     .dialog.space-update {
-      width: 100%;
-      height: auto;
-      align-self: end;
-    }
-    .dialog.roster-create {
       width: 100%;
       height: auto;
       align-self: end;

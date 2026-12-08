@@ -23,6 +23,13 @@ vi.mock("@/shared/api", async (importOriginal) => ({
 
 useView();
 
+// A portaled dialog lives in the document, not the app's container.
+function taskForm(): HTMLElement {
+  const form = document.querySelector<HTMLElement>(".task-form");
+  if (!form) throw new Error("no task form");
+  return form;
+}
+
 beforeEach(() => {
   localStorage.clear();
 });
@@ -203,7 +210,7 @@ describe("App Tasks and Boards", () => {
     const root = messageFixture("m1", "Original root text");
     const view = await openGroup({ messages: [root] });
     flush(() => fireEvent.click(button(view, "Create Task")));
-    const sheet = element<HTMLElement>(view, ".task-form");
+    const sheet = taskForm();
     const text = sheet.querySelector<HTMLTextAreaElement>("textarea")!;
     expect(text.value).toBe("Original root text");
     flush(() => fireEvent.input(text, { target: { value: "New task text" } }));
@@ -234,7 +241,7 @@ describe("App Tasks and Boards", () => {
     flush(() => fireEvent.click(element(view, ".thread-view__back")));
     await waitFor(() => expect(view.container.querySelector(".thread-view")).toBeNull());
     flush(() => fireEvent.click(button(view, "Promote to Task")));
-    const promoted = element<HTMLElement>(view, ".task-form");
+    const promoted = taskForm();
     expect(promoted.querySelector("textarea")).toBeNull();
     expect(promoted.textContent).toContain("Original root text");
     flush(() =>
@@ -289,7 +296,7 @@ describe("App Tasks and Boards", () => {
     ].find((known) => known.textContent?.trim() === "Edit Task");
     expect(edit).toBeTruthy();
     flush(() => fireEvent.click(edit!));
-    const form = element<HTMLElement>(view, ".task-form");
+    const form = taskForm();
     flush(() =>
       fireEvent.input(form.querySelector<HTMLInputElement>('input[name="task_tags"]')!, {
         target: { value: "urgent" },
@@ -654,7 +661,7 @@ describe("App Tasks and Boards", () => {
     await waitFor(() => expect(view.container.querySelector(".task-card")).toBeTruthy());
     const messagesBefore = space.groupMessages.length;
     flush(() => fireEvent.click(button(view, "Edit Task")));
-    let form = element<HTMLElement>(view, ".task-form");
+    let form = taskForm();
     flush(() =>
       fireEvent.change(form.querySelector<HTMLSelectElement>('select[name="task_assignee"]')!, {
         target: { value: "b2" },
@@ -666,7 +673,7 @@ describe("App Tasks and Boards", () => {
     expect(space.groupMessages).toHaveLength(messagesBefore + 1);
 
     flush(() => fireEvent.click(button(view, "Edit Task")));
-    form = element<HTMLElement>(view, ".task-form");
+    form = taskForm();
     flush(() =>
       fireEvent.input(form.querySelector<HTMLInputElement>('input[name="task_tags"]')!, {
         target: { value: "urgent" },
@@ -675,10 +682,10 @@ describe("App Tasks and Boards", () => {
     fireEvent.submit(form.querySelector("form")!);
     await waitFor(() => expect(space.taskUpdates).toContainEqual({ task: "t1", tags: ["urgent"] }));
     expect(space.groupMessages).toHaveLength(messagesBefore + 1);
-    await waitFor(() => expect(view.container.querySelector(".task-form")).toBeNull());
+    await waitFor(() => expect(document.querySelector(".task-form")).toBeNull());
 
     flush(() => fireEvent.click(button(view, "Edit Task")));
-    form = element<HTMLElement>(view, ".task-form");
+    form = taskForm();
     flush(() =>
       fireEvent.change(form.querySelector<HTMLSelectElement>('select[name="task_assignee"]')!, {
         target: { value: "" },
@@ -706,7 +713,7 @@ describe("App Tasks and Boards", () => {
     ].find((known) => known.textContent?.trim() === "Edit Task");
     expect(edit).toBeTruthy();
     flush(() => fireEvent.click(edit!));
-    const form = element<HTMLElement>(view, ".task-form");
+    const form = taskForm();
     const canceled = [...form.querySelectorAll<HTMLLabelElement>("label")].find((label) =>
       label.textContent?.includes("Canceled need"),
     );

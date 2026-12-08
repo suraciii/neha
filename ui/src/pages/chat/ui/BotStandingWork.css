@@ -212,9 +212,5 @@
     .standing-work__facts {
       grid-template-columns: minmax(0, 1fr);
     }
-
-    .standing-work__actions .btn {
-      min-height: 40px;
-    }
   }
 }

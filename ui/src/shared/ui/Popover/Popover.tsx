@@ -16,6 +16,8 @@ export default function Popover(props: {
   minWidth?: number;
   maxWidth?: number;
   role?: "dialog" | "menu" | "listbox";
+  label?: string;
+  id?: string;
   class?: string;
   children?: JSX.Element;
 }) {
@@ -76,10 +78,13 @@ export default function Popover(props: {
   return (
     <Show when={props.open}>
       <Portal>
+        {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: the caller always supplies a role that supports aria-label (dialog, menu, or listbox). */}
         <div
           ref={setPanel}
+          id={props.id}
           class={["popover", props.class ?? ""].filter(Boolean).join(" ")}
-          role={props.role ?? "dialog"}
+          role={props.role}
+          aria-label={props.label}
           style={{
             "min-width": props.minWidth ? `${props.minWidth}px` : undefined,
             "max-width": `${Math.min(

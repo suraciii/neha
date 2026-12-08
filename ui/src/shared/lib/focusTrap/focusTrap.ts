@@ -7,6 +7,14 @@
 const FOCUSABLE =
   'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
 
+// An open portaled popover renders above the modal that opened it, so its
+// controls are part of that surface's keyboard, not a stray focus outside it.
+function inOpenPopover(node: Node | null): boolean {
+  const element = node instanceof Element ? node : (node?.parentElement ?? null);
+  const popover = element?.closest<HTMLElement>(".popover");
+  return popover !== null && popover !== undefined && popover.isConnected;
+}
+
 export interface FocusTrap {
   // The element whose controls the trap holds.
   panel: () => HTMLElement | undefined;
@@ -37,6 +45,7 @@ export function holdFocusIn(trap: FocusTrap): () => void {
     }
     const panel = trap.panel();
     const active = document.activeElement;
+    if (inOpenPopover(active)) return;
     const inside = panel !== undefined && active instanceof Node && panel.contains(active);
     if (!inside) {
       event.preventDefault();
@@ -55,6 +64,7 @@ export function holdFocusIn(trap: FocusTrap): () => void {
     const panel = trap.panel();
     const target = event.target;
     if (!panel?.isConnected || !(target instanceof Node) || panel.contains(target)) return;
+    if (inOpenPopover(target)) return;
     trap.fallback()?.focus();
   }
   document.addEventListener("keydown", holdKey, true);

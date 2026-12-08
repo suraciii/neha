@@ -27,17 +27,11 @@ import {
   openBots,
   openBotTab,
   openChat,
-  openModelPicker,
   openOtherBot,
   openProvider,
   openSettings,
   openSettingsSection,
   openSettingsSurface,
-  pickerRadio,
-  pickerRow,
-  pickerRows,
-  pickModel,
-  pickThinking,
   plain,
   press,
   quiet,
@@ -49,12 +43,69 @@ import {
   thinker,
   type,
   useView,
+  type View,
 } from "./App.manage.testkit";
 
 vi.mock("@/shared/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api")>()),
   Commands: (await import("@/test/fakeSpace")).FakeCommands,
 }));
+
+// The Model chooser is a portaled popover: its rows live beside the rendered
+// view, in the document, not inside the view's container. These helpers read
+// that surface and keep it open so a Model and a thinking level can be chosen
+// in the same step.
+function modelPicker(): HTMLElement | null {
+  return document.querySelector<HTMLElement>(".bot-model__picker");
+}
+
+function openModelPicker(view: View): HTMLElement {
+  flush(() => fireEvent.click(modelTrigger(view)));
+  const picker = modelPicker();
+  if (!picker) throw new Error("the Model chooser did not open");
+  return picker;
+}
+
+function ensureModelPicker(view: View): HTMLElement {
+  return modelPicker() ?? openModelPicker(view);
+}
+
+function pickerRows(picker: HTMLElement, side: "models" | "thinking"): HTMLLabelElement[] {
+  return Array.from(
+    picker.querySelectorAll<HTMLLabelElement>(`.bot-model__list--${side} .bot-model__row`),
+  );
+}
+
+function pickerRow(picker: HTMLElement, name: string): HTMLLabelElement {
+  const row = pickerRows(picker, "models")
+    .concat(pickerRows(picker, "thinking"))
+    .find((known) => known.querySelector(".bot-model__name")?.textContent?.trim() === name);
+  if (!row) throw new Error(`no ${name} row in the Model chooser`);
+  return row;
+}
+
+// The native radio the row's label wraps: a press on it is what chooses the
+// row, and its checked state is what the chooser shows.
+function pickerRadio(row: HTMLElement): HTMLInputElement {
+  const radio = row.querySelector<HTMLInputElement>('input[type="radio"]');
+  if (!radio) throw new Error("the Model chooser row holds no radio");
+  return radio;
+}
+
+// Opens the chooser when it is closed and picks a Model or a thinking level by
+// its visible name; a choice keeps the chooser open for the next one.
+function pickModel(view: View, name: string) {
+  flush(() => fireEvent.click(pickerRadio(pickerRow(ensureModelPicker(view), name))));
+}
+
+function pickThinking(view: View, name: string) {
+  flush(() => fireEvent.click(pickerRadio(pickerRow(ensureModelPicker(view), name))));
+}
+
+// The default Model's chooser is a portaled popover too.
+function defaultPicker(): HTMLElement | null {
+  return document.querySelector<HTMLElement>(".model-picker");
+}
 
 function shellPadding(): string {
   const app = findRules(".app", { path: "app/shell/shell.css" }).find(
@@ -190,17 +241,18 @@ describe("App management", () => {
     expect(pickerRadio(models[2]!).disabled).toBe(true);
     expect(models[2]?.getAttribute("title")).toBe("Cannot call tools");
 
-    // A choice saves at once and closes the chooser. A Model that thinks names
-    // the levels it accepts, beside the Space's own default, which is where a
-    // Bot that names no level stays.
+    // A choice saves at once and keeps the chooser open, so the thinking level
+    // can change in the same step. A Model that thinks names the levels it
+    // accepts, beside the Space's own default, which is where a Bot that names
+    // no level stays.
     flush(() => fireEvent.click(pickerRadio(models[1]!)));
     await waitFor(() => expect(space.updates).toHaveLength(1));
     expect(space.updates[0]).toMatchObject({ bot: "b1", model: "m1" });
-    expect(view.container.querySelector(".bot-model__picker")).toBeNull();
+    expect(modelPicker()).toBeTruthy();
     await waitFor(() => expect(modelTrigger(view).textContent).toContain("Atlas"));
     await waitFor(() => expect(modelTrigger(view).disabled).toBe(false));
 
-    const thinking = openModelPicker(view);
+    const thinking = ensureModelPicker(view);
     const levels = pickerRows(thinking, "thinking");
     expect(levels).toHaveLength(4);
     expect(levels[0]?.textContent).toContain("Follow default");
@@ -252,12 +304,12 @@ describe("App management", () => {
     const trigger = modelTrigger(view);
     expect(trigger.getAttribute("aria-haspopup")).toBe("dialog");
     expect(trigger.getAttribute("aria-expanded")).toBe("true");
-    expect(view.container.querySelector(".bot-model__picker")?.getAttribute("role")).toBe("dialog");
+    expect(modelPicker()?.getAttribute("role")).toBe("dialog");
 
     // Escape closes the chooser and gives the value the keyboard back. The Bot
     // page is the next surface, so it stays open.
     flush(() => fireEvent.keyDown(document, { key: "Escape" }));
-    await waitFor(() => expect(view.container.querySelector(".bot-model__picker")).toBeNull());
+    await waitFor(() => expect(modelPicker()).toBeNull());
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
     await waitFor(() => expect(document.activeElement).toBe(trigger));
     expect(view.container.querySelector(".bot-panel")).toBeTruthy();
@@ -266,6 +318,51 @@ describe("App management", () => {
     flush(() => fireEvent.keyDown(document, { key: "Escape" }));
     await waitFor(() => expect(view.container.querySelector(".bot-panel")).toBeNull());
     await drain();
+  });
+
+  it("narrows the Model list by Model name and identifier", async () => {
+    space.models = [thinker, quiet];
+    const view = await openBots();
+    const picker = openModelPicker(view);
+    const search = picker.querySelector<HTMLInputElement>(".bot-model__search");
+    if (!search) throw new Error("no Model search field");
+    const modelNames = () =>
+      pickerRows(picker, "models")
+        .slice(1)
+        .map((row) => row.querySelector(".bot-model__name")?.textContent ?? "");
+
+    expect(modelNames()).toEqual(["Atlas", "Atlas mini"]);
+    flush(() => fireEvent.input(search, { target: { value: "  ATLAS M  " } }));
+    expect(modelNames()).toEqual(["Atlas mini"]);
+
+    // An identifier matches as well as the name.
+    flush(() => fireEvent.input(search, { target: { value: "m1" } }));
+    expect(modelNames()).toEqual(["Atlas"]);
+
+    // A search with no match keeps the follow-default row and says why the
+    // list below it is empty.
+    flush(() => fireEvent.input(search, { target: { value: "missing" } }));
+    expect(modelNames()).toEqual([]);
+    expect(picker.querySelector('[role="status"]')?.textContent).toBe("No matches for “missing”.");
+  });
+
+  it("closes the Model chooser on an outside press or Done", async () => {
+    space.models = [thinker];
+    const view = await openBots();
+    await openBotTab(view, "info");
+
+    openModelPicker(view);
+    flush(() => fireEvent.pointerDown(document.body));
+    await waitFor(() => expect(modelPicker()).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(modelTrigger(view)));
+
+    const picker = openModelPicker(view);
+    const done = Array.from(picker.querySelectorAll<HTMLButtonElement>("button")).find(
+      (known) => known.textContent === "Done",
+    );
+    if (!done) throw new Error("no Done control in the Model chooser");
+    flush(() => fireEvent.click(done));
+    await waitFor(() => expect(modelPicker()).toBeNull());
   });
 
   it("keeps only a level the newly chosen Model accepts", async () => {
@@ -1605,9 +1702,15 @@ describe("App management", () => {
     expect(element(view, ".model-default").textContent).toContain("Space default");
     expect(element(view, ".model-default").textContent).toContain("Atlas");
     flush(() => fireEvent.click(element(view, ".model-default")));
-    await waitFor(() => expect(view.container.querySelector(".model-picker")).toBeTruthy());
-    const radios = () =>
-      view.container.querySelectorAll<HTMLInputElement>('input[name="default_model"]');
+    await waitFor(() => expect(defaultPicker()).toBeTruthy());
+    // The Settings dialog's focus trap lets the portaled popover own the
+    // keyboard, so opening the chooser lands on its search field.
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        document.querySelector('input[name="default_model_search"]'),
+      ),
+    );
+    const radios = () => document.querySelectorAll<HTMLInputElement>('input[name="default_model"]');
     expect(radios()).toHaveLength(2);
     expect(radios()[0]?.checked).toBe(true);
     expect(radios()[1]?.checked).toBe(false);
@@ -1621,7 +1724,7 @@ describe("App management", () => {
     await waitFor(() =>
       expect(element(view, ".model-default").textContent).toContain("Atlas mini"),
     );
-    expect(view.container.querySelector(".model-picker")).toBeNull();
+    expect(defaultPicker()).toBeNull();
   });
 
   it("shows what the catalog's cache holds and refreshes it", async () => {
@@ -1886,7 +1989,7 @@ describe("App management", () => {
     await waitFor(() => expect(modelTrigger(view).textContent).toContain("Atlas"));
     expect(modelTrigger(view).textContent).not.toContain("High");
     await waitFor(() => expect(modelTrigger(view).disabled).toBe(false));
-    const reopened = openModelPicker(view);
+    const reopened = ensureModelPicker(view);
     expect(pickerRadio(pickerRow(reopened, "Follow default")).checked).toBe(true);
     await drain();
   });
@@ -2044,8 +2147,8 @@ describe("App management", () => {
 
     expect(element(view, ".model-default").textContent).toContain("Space default");
     flush(() => fireEvent.click(element(view, ".model-default")));
-    await waitFor(() => expect(view.container.querySelector(".model-picker")).toBeTruthy());
-    const radios = view.container.querySelectorAll<HTMLInputElement>('input[name="default_model"]');
+    await waitFor(() => expect(defaultPicker()).toBeTruthy());
+    const radios = document.querySelectorAll<HTMLInputElement>('input[name="default_model"]');
     expect(radios[0]?.checked).toBe(true);
     // The quiet Model cannot answer a Chat, so the Space would refuse it: its
     // choice stays out of reach and says why.
@@ -2150,7 +2253,7 @@ describe("App management", () => {
     const bots = await openBots();
     pickModel(bots, "Atlas");
     await waitFor(() => expect(modelTrigger(bots).disabled).toBe(false));
-    const picker = openModelPicker(bots);
+    const picker = ensureModelPicker(bots);
     await waitFor(() =>
       expect(pickerRows(picker, "thinking").map((row) => row.textContent)).toContain("High"),
     );

@@ -34,7 +34,7 @@
   .task-list__assignee .input {
     width: auto;
     min-width: 160px;
-    height: 36px;
+    height: var(--h-ctl-sm);
     font-size: var(--text-sm);
   }
 
@@ -147,12 +147,7 @@
   }
 
   .task-list__tag {
-    padding: 1px 7px;
-    border: 1px solid var(--line);
-    border-radius: 999px;
     color: var(--ink-3);
-    font-size: var(--text-sm);
-    line-height: 1.5;
   }
 
   .task-list__empty {

@@ -409,11 +409,6 @@
     min-width: 0;
   }
 
-  .plugin-connections__token .btn {
-    flex: none;
-    min-height: 40px;
-  }
-
   .plugin-bots {
     display: grid;
     margin: 0;
@@ -548,10 +543,6 @@
     align-items: end;
   }
 
-  .library__script .btn {
-    min-height: 40px;
-  }
-
   textarea.library__textarea {
     height: auto;
     min-height: 132px;
@@ -564,7 +555,7 @@
 
   textarea.library__script__content {
     height: auto;
-    min-height: 40px;
+    min-height: 88px;
     padding: 10px var(--sp-3);
     line-height: 1.5;
     resize: vertical;

@@ -15,12 +15,19 @@ function vaultKindLabel(kind: VaultKind): string {
   return kind === "secret" ? t("vault.kind.secret") : kind;
 }
 
+// The Bots an entry allows when it allows only some of them. A Space written
+// before the field answers no list, and the row names none rather than failing
+// the read.
+function chosenBots(bots: VaultBots): string[] {
+  return bots === "all" ? [] : (bots.chosen ?? []);
+}
+
 // Who may use a Vault entry: every Bot of this Space, or the ones the User
 // chose. A chosen Bot the Space no longer names keeps its identifier, so the row
 // never silently says fewer Bots than the entry allows.
 function vaultBotsLabel(bots: VaultBots, known: Bot[]): string {
   if (bots === "all") return t("settings.vault.bots.all");
-  const names = bots.chosen.map((id) => known.find((bot) => bot.id === id)?.name ?? id);
+  const names = chosenBots(bots).map((id) => known.find((bot) => bot.id === id)?.name ?? id);
   return t("settings.vault.bots.chosen", { names: names.join(", ") });
 }
 
@@ -31,8 +38,14 @@ function vaultBotsLabel(bots: VaultBots, known: Bot[]): string {
 function vaultLastUsedLabel(lastUsed: VaultEntry["last_used"]): string | null {
   if (lastUsed === undefined) return null;
   if (lastUsed === null) return t("settings.vault.neverUsed");
-  const time = `${dayLabel(lastUsed.at, locale())} · ${timeOfDay(lastUsed.at)}`;
-  return lastUsed.bot_name === null
+  // A record that names no readable time says nothing rather than showing an
+  // empty date.
+  if (typeof lastUsed.at !== "string") return null;
+  const day = dayLabel(lastUsed.at, locale());
+  const clock = timeOfDay(lastUsed.at);
+  if (day === "" || clock === "") return null;
+  const time = `${day} · ${clock}`;
+  return lastUsed.bot_name == null
     ? t("settings.vault.lastUsed.unnamed", { time })
     : t("settings.vault.lastUsed", { time, name: lastUsed.bot_name });
 }
@@ -93,11 +106,13 @@ function VaultRow(props: {
       // or row is not this form's draft.
       setValue("");
       if (draft.form === "replace") return;
-      setLabel(draft.entry.label);
-      setHint(draft.entry.hint);
+      // A Space written before a field answers no text; the editor starts
+      // empty rather than holding an absent value.
+      setLabel(draft.entry.label ?? "");
+      setHint(draft.entry.hint ?? "");
       setEveryBot(draft.entry.bots === "all");
       setChosen(
-        draft.entry.bots === "all" ? props.bots.map((bot) => bot.id) : [...draft.entry.bots.chosen],
+        draft.entry.bots === "all" ? props.bots.map((bot) => bot.id) : chosenBots(draft.entry.bots),
       );
     },
   );
@@ -111,9 +126,14 @@ function VaultRow(props: {
     const input: VaultUpdate = { entry: entry().entry };
     // Both sides are trimmed: the spaces a stored label or hint keeps around its
     // text are not a change the User made.
-    if (labelText() !== entry().label.trim()) input.label = labelText();
-    if (hintText() !== entry().hint.trim()) input.hint = hintText();
-    if (!sameVaultBots(nextBots(), entry().bots)) input.bots = nextBots();
+    if (labelText() !== (entry().label ?? "").trim()) input.label = labelText();
+    if (hintText() !== (entry().hint ?? "").trim()) input.hint = hintText();
+    // The held choice is compared in the shape the editor writes: a Space
+    // written before the chosen list answers none, which is what the comparison
+    // reads rather than failing.
+    const heldBots = (): VaultBots =>
+      entry().bots === "all" ? "all" : { chosen: chosenBots(entry().bots) };
+    if (!sameVaultBots(nextBots(), heldBots())) input.bots = nextBots();
     return input;
   };
   const canSave = () => {
@@ -364,6 +384,10 @@ export default function VaultSection(
   },
 ) {
   const { armedRemove, setArmedRemove, editor, setEditor } = props.state;
+  // A Space written before the listing answers no entries at all; the section
+  // shows the empty state it already has instead of reading `.length` off
+  // nothing.
+  const vault = () => props.vault ?? [];
   // The Vault entry the User armed with a first press. Removing one discards the
   // value the Bot may use, so it asks twice.
   async function remove(entry: string) {
@@ -418,7 +442,7 @@ export default function VaultSection(
           </p>
         </Show>
         <Show
-          when={props.vault.length > 0}
+          when={vault().length > 0}
           fallback={
             <Show when={props.status === "ready"}>
               <div class="side-empty settings-vault__empty">
@@ -432,7 +456,7 @@ export default function VaultSection(
             {/* keyed={false} rather than the default keyed list: a
                 last-use update replaces the entry object, and the row
                 must keep the draft its editor holds. */}
-            <For each={props.vault} keyed={false}>
+            <For each={vault()} keyed={false}>
               {(entry) => (
                 <VaultRow
                   entry={entry()}

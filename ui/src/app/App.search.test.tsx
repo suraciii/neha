@@ -421,6 +421,54 @@ describe("the search surface", () => {
     expect(document.activeElement).toBe(field);
   });
 
+  it("hints what a search covers before the User types", async () => {
+    space.searchAnswers.budget = groupedAnswer();
+    const view = await openChat();
+    await openSearch(view);
+
+    const body = element(view, ".search__body");
+    expect(body.querySelector(".search__hint")?.textContent).toBe(
+      "Messages · Files · Bots · Groups",
+    );
+    expect(rows(view)).toHaveLength(0);
+
+    // The hint belongs to the empty query; words replace it with matches.
+    type(view, "budget");
+    await waitFor(() => expect(rows(view)).toHaveLength(4));
+    expect(element(view, ".search__body").querySelector(".search__hint")).toBeNull();
+  });
+
+  it("keeps a kind this build does not know neutral, never as Group", async () => {
+    // A newer Space may group matches under a kind this build cannot label.
+    space.searchAnswers.release = {
+      groups: [
+        {
+          kind: "page",
+          more: false,
+          results: [
+            {
+              id: "p1",
+              place: "h1",
+              title: "Release notes",
+              snippet: "the page that matched",
+              at: "2026-11-23T09:00:00.000Z",
+            },
+          ],
+        },
+      ],
+    } as unknown as SearchResults;
+    const view = await openChat();
+    await openSearch(view);
+    type(view, "release");
+    await waitFor(() => expect(rows(view)).toHaveLength(1));
+
+    // The unknown kind falls back to the client's neutral word, and its row
+    // never claims to be a Bot or a Group.
+    expect(headings(view)).toEqual(["Other"]);
+    expect(rows(view)[0]?.textContent).not.toContain("Group");
+    expect(rows(view)[0]?.textContent).toContain("created");
+  });
+
   it("shows the loading, empty, and failed states, and reads again after a retry", async () => {
     let release: () => void = () => undefined;
     space.searchAnswers.zzz = { groups: [] };

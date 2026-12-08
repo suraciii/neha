@@ -89,7 +89,7 @@ describe("Subagent background", () => {
       fireEvent.click(view.container.querySelector<HTMLButtonElement>(".chat__background")!),
     );
     await waitFor(() =>
-      expect(view.container.querySelector(".chat__background-panel")?.textContent).toContain(
+      expect(document.querySelector(".chat__background-panel")?.textContent).toContain(
         "Research · Working",
       ),
     );

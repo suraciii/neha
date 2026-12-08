@@ -55,6 +55,17 @@ function element<T extends Element>(container: HTMLElement, selector: string): T
   return found;
 }
 
+// The Subagent panel is portaled into the body, outside the rendered view.
+function panel(): HTMLElement | null {
+  return document.querySelector<HTMLElement>(".chat__background-panel");
+}
+
+function inPanel<T extends Element>(selector: string): T {
+  const found = panel()?.querySelector<T>(selector);
+  if (!found) throw new Error(`no ${selector} in the Subagent panel`);
+  return found;
+}
+
 function threadView(
   options: {
     account?: Account;
@@ -181,14 +192,12 @@ describe("ThreadView Subagent panel", () => {
         element<HTMLButtonElement>(view.container, ".thread-view__head .chat__background"),
       ),
     );
-    fireEvent.click(element<HTMLButtonElement>(view.container, ".chat__agent-summary"));
+    fireEvent.click(inPanel<HTMLButtonElement>(".chat__agent-summary"));
     await waitFor(() =>
-      expect(view.container.querySelector(".chat__agent-detail")?.textContent).toContain(
-        "Thread output",
-      ),
+      expect(panel()?.querySelector(".chat__agent-detail")?.textContent).toContain("Thread output"),
     );
-    await waitFor(() => expect(view.container.querySelector(".chat__agent-stop")).not.toBeNull());
-    fireEvent.click(element<HTMLButtonElement>(view.container, ".chat__agent-stop"));
+    await waitFor(() => expect(panel()?.querySelector(".chat__agent-stop")).not.toBeNull());
+    fireEvent.click(inPanel<HTMLButtonElement>(".chat__agent-stop"));
     await waitFor(() =>
       expect(view.command).toHaveBeenCalledWith("subagent_stop", { subagent: "s1" }),
     );
@@ -205,19 +214,18 @@ describe("ThreadView Subagent panel", () => {
       ".thread-view__head .chat__background",
     );
     flush(() => fireEvent.click(trigger));
-    expect(view.container.querySelector(".chat__agent-stop")).toBeNull();
-    fireEvent.click(element<HTMLButtonElement>(view.container, ".chat__agent-summary"));
+    expect(panel()).not.toBeNull();
+    expect(panel()?.querySelector(".chat__agent-stop")).toBeNull();
+    fireEvent.click(inPanel<HTMLButtonElement>(".chat__agent-summary"));
     await waitFor(() =>
-      expect(view.container.querySelector(".chat__agent-heading")?.textContent).toContain(
-        "Research",
-      ),
+      expect(panel()?.querySelector(".chat__agent-heading")?.textContent).toContain("Research"),
     );
-    expect(view.container.querySelector(".chat__agent-detail")?.textContent).not.toContain(
+    expect(panel()?.querySelector(".chat__agent-detail")?.textContent).not.toContain(
       "Thread output",
     );
 
     flush(() => view.setThread("t2"));
-    expect(view.container.querySelector(".chat__background-panel")).toBeNull();
+    expect(panel()).toBeNull();
   });
 
   it("keeps an answered Subagent Approval Card in its Thread after background clears", async () => {

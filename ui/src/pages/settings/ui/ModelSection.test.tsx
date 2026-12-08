@@ -135,14 +135,16 @@ function openPicker(view: View): HTMLButtonElement {
   return trigger;
 }
 
-function pickerOf(view: View): HTMLElement {
-  const picker = view.container.querySelector<HTMLElement>(".model-picker");
+function pickerOf(): HTMLElement {
+  // The chooser is a portaled popover, so it lives beside the rendered view
+  // rather than inside its container.
+  const picker = document.querySelector<HTMLElement>(".model-picker");
   if (!picker) throw new Error("no Model picker");
   return picker;
 }
 
-function radio(view: View, value: string): HTMLInputElement {
-  const input = view.container.querySelector<HTMLInputElement>(
+function radio(value: string): HTMLInputElement {
+  const input = document.querySelector<HTMLInputElement>(
     `.model-picker input[type="radio"][value="${value}"]`,
   );
   if (!input) throw new Error(`no Model radio ${value}`);
@@ -150,7 +152,7 @@ function radio(view: View, value: string): HTMLInputElement {
 }
 
 function typeSearch(view: View, value: string) {
-  fireEvent.input(view.getByRole("searchbox"), { target: { value } });
+  fireEvent.input(within(document.body).getByRole("searchbox"), { target: { value } });
   flush();
 }
 
@@ -165,11 +167,11 @@ describe("the default Model picker", () => {
   it("opens on search and filters Model and Provider names without case or outer space", async () => {
     const view = renderSection();
     openPicker(view);
-    const searchBox = view.getByRole("searchbox");
+    const searchBox = within(document.body).getByRole("searchbox");
     await waitFor(() => expect(document.activeElement).toBe(searchBox));
 
     typeSearch(view, "  gPt-4  ");
-    let picker = within(pickerOf(view));
+    let picker = within(pickerOf());
     expect(picker.getByText("GPT-4o")).toBeTruthy();
     expect(picker.getByText("OpenAI")).toBeTruthy();
     expect(picker.queryByText("o3")).toBeNull();
@@ -177,13 +179,13 @@ describe("the default Model picker", () => {
     expect(picker.queryByText("api.anthropic.com")).toBeNull();
 
     typeSearch(view, "  cLaUdE ");
-    picker = within(pickerOf(view));
+    picker = within(pickerOf());
     expect(picker.getByText("Claude Sonnet")).toBeTruthy();
     expect(picker.getByText("api.anthropic.com")).toBeTruthy();
     expect(picker.queryByText("GPT-4o")).toBeNull();
 
     typeSearch(view, "  oPeNaI ");
-    picker = within(pickerOf(view));
+    picker = within(pickerOf());
     expect(picker.getAllByRole("radio")).toHaveLength(3);
     expect(picker.queryByText("Claude Sonnet")).toBeNull();
   });
@@ -194,7 +196,7 @@ describe("the default Model picker", () => {
     openPicker(view);
     typeSearch(view, "  missing  ");
 
-    const picker = pickerOf(view);
+    const picker = pickerOf();
     expect(picker.querySelector('[role="radiogroup"]')).toBeNull();
     expect(picker.querySelector(".model-picker__empty")?.getAttribute("role")).toBe("status");
     expect(picker.querySelector(".model-picker__empty")?.textContent).toContain("missing");
@@ -205,23 +207,25 @@ describe("the default Model picker", () => {
     const onDefault = vi.fn(async () => true);
     const view = renderSection({ onDefault });
     const trigger = openPicker(view);
-    await waitFor(() => expect(document.activeElement).toBe(view.getByRole("searchbox")));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(within(document.body).getByRole("searchbox")),
+    );
 
-    fireEvent.keyDown(view.getByRole("searchbox"), { key: "Enter" });
+    fireEvent.keyDown(within(document.body).getByRole("searchbox"), { key: "Enter" });
     expect(onDefault).not.toHaveBeenCalled();
 
-    fireEvent.keyDown(view.getByRole("searchbox"), { key: "ArrowDown" });
-    expect(document.activeElement).toBe(radio(view, "m1"));
+    fireEvent.keyDown(within(document.body).getByRole("searchbox"), { key: "ArrowDown" });
+    expect(document.activeElement).toBe(radio("m1"));
     expect(onDefault).not.toHaveBeenCalled();
 
-    const first = radio(view, "m1");
+    const first = radio("m1");
     fireEvent.keyDown(first, { key: "ArrowDown" });
-    expect(document.activeElement).toBe(radio(view, "m3"));
+    expect(document.activeElement).toBe(radio("m3"));
     expect(onDefault).not.toHaveBeenCalled();
 
-    fireEvent.keyDown(radio(view, "m3"), { key: " " });
+    fireEvent.keyDown(radio("m3"), { key: " " });
     await waitFor(() => expect(onDefault).toHaveBeenCalledWith("m3"));
-    expect(view.container.querySelector(".model-picker")).toBeNull();
+    expect(document.querySelector(".model-picker")).toBeNull();
     await waitFor(() =>
       expect(view.container.querySelector(".settings-models__note")?.textContent).toBe(
         "Default Model saved",
@@ -230,11 +234,13 @@ describe("the default Model picker", () => {
     await waitFor(() => expect(document.activeElement).toBe(trigger));
 
     openPicker(view);
-    await waitFor(() => expect(document.activeElement).toBe(view.getByRole("searchbox")));
-    fireEvent.keyDown(view.getByRole("searchbox"), { key: "ArrowUp" });
-    expect(document.activeElement).toBe(radio(view, "m4"));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(within(document.body).getByRole("searchbox")),
+    );
+    fireEvent.keyDown(within(document.body).getByRole("searchbox"), { key: "ArrowUp" });
+    expect(document.activeElement).toBe(radio("m4"));
     expect(onDefault).toHaveBeenCalledTimes(1);
-    fireEvent.keyDown(radio(view, "m4"), { key: "Enter" });
+    fireEvent.keyDown(radio("m4"), { key: "Enter" });
     await waitFor(() => expect(onDefault).toHaveBeenCalledTimes(2));
     expect(onDefault).toHaveBeenLastCalledWith("m4");
   });
@@ -243,21 +249,25 @@ describe("the default Model picker", () => {
     const onDefault = vi.fn(async () => true);
     const view = renderSection({ onDefault });
     openPicker(view);
-    await waitFor(() => expect(document.activeElement).toBe(view.getByRole("searchbox")));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(within(document.body).getByRole("searchbox")),
+    );
     typeSearch(view, "  o3  ");
 
-    fireEvent.keyDown(view.getByRole("searchbox"), { key: "Enter" });
+    fireEvent.keyDown(within(document.body).getByRole("searchbox"), { key: "Enter" });
     await waitFor(() => expect(onDefault).toHaveBeenCalledWith("m3"));
-    expect(view.container.querySelector(".model-picker")).toBeNull();
+    expect(document.querySelector(".model-picker")).toBeNull();
   });
 
   it("closes on the first Escape, returns focus, and leaves the next Escape to Settings", async () => {
     const view = renderSection();
     const trigger = openPicker(view);
-    await waitFor(() => expect(document.activeElement).toBe(view.getByRole("searchbox")));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(within(document.body).getByRole("searchbox")),
+    );
 
     view.escape();
-    await waitFor(() => expect(view.container.querySelector(".model-picker")).toBeNull());
+    await waitFor(() => expect(document.querySelector(".model-picker")).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(trigger));
     expect(view.settingsEscape).not.toHaveBeenCalled();
 
@@ -265,26 +275,28 @@ describe("the default Model picker", () => {
     expect(view.settingsEscape).toHaveBeenCalledOnce();
   });
 
-  it("dismisses on an outside press without returning focus to the trigger", async () => {
+  it("dismisses on an outside press and gives the keyboard back to the trigger", async () => {
     const view = renderSection();
     const trigger = openPicker(view);
-    await waitFor(() => expect(document.activeElement).toBe(view.getByRole("searchbox")));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(within(document.body).getByRole("searchbox")),
+    );
     const outside = view.getByRole("button", { name: "Outside" });
 
-    fireEvent.mouseDown(outside);
-    await waitFor(() => expect(view.container.querySelector(".model-picker")).toBeNull());
-    expect(document.activeElement).not.toBe(trigger);
-    outside.focus();
-    expect(document.activeElement).toBe(outside);
+    // The popover owns the outside press now: it closes and returns the
+    // keyboard to the value that opened it.
+    fireEvent.pointerDown(outside);
+    await waitFor(() => expect(document.querySelector(".model-picker")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
   });
 
   it("waits for a busy trigger before restoring focus after a choice", async () => {
     const view = renderSection();
     const trigger = openPicker(view);
-    fireEvent.keyDown(radio(view, "m3"), { key: "Enter" });
+    fireEvent.keyDown(radio("m3"), { key: "Enter" });
     view.setBusy(true);
 
-    await waitFor(() => expect(view.container.querySelector(".model-picker")).toBeNull());
+    await waitFor(() => expect(document.querySelector(".model-picker")).toBeNull());
     expect(trigger.disabled).toBe(true);
     expect(document.activeElement).not.toBe(trigger);
 

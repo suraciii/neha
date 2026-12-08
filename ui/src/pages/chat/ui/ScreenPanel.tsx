@@ -486,7 +486,11 @@ export default function ScreenPanel(props: ScreenPanelProps) {
         <h2 class="screen__title" title={title()}>
           {title()}
         </h2>
-        <span class={state() === "live" ? "screen__state screen__state--live" : "screen__state"}>
+        <span
+          class={
+            state() === "live" ? "screen__state screen__state--live badge" : "screen__state badge"
+          }
+        >
           {t(`screen.state.${state()}`)}
         </span>
         <span class="screen__spacer" />

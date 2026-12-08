@@ -6,9 +6,34 @@ import { dayLabel } from "@/shared/lib/format";
 import Icon from "@/shared/ui/Icon";
 import type { SettingsReadStatus } from "../../model/store";
 
-function stamp(seconds: number | null): string {
+// A value the record does not state. A missing field is not a stated value:
+// the row leaves it unread rather than claiming "never" or a count of zero.
+const NOT_STATED = "—";
+
+// A timestamp the record states, in unix seconds. An absent field is not a
+// recorded null, so only an explicit null reads as "never".
+function stamp(seconds: number | null | undefined): string {
   if (seconds === null) return t("settings.catalog.never");
+  if (typeof seconds !== "number" || !Number.isFinite(seconds)) return NOT_STATED;
   return dayLabel(new Date(seconds * 1_000).toISOString(), locale());
+}
+
+// Where the in-use catalog came from. A built-in snapshot answers its own word;
+// otherwise the cache's source URL stands as the record states it.
+function sourceLabel(catalog: CatalogStatus): string {
+  if (catalog.builtin === true) return t("settings.catalog.builtin");
+  return typeof catalog.source === "string" && catalog.source !== "" ? catalog.source : NOT_STATED;
+}
+
+// How many Providers or Models the in-use catalog names.
+function countLabel(value: number): string {
+  return typeof value === "number" && Number.isFinite(value) ? String(value) : NOT_STATED;
+}
+
+// Whether a newer catalog is due, when the record states it.
+function freshnessLabel(stale: boolean | undefined): string | null {
+  if (typeof stale !== "boolean") return null;
+  return stale ? t("settings.catalog.stale") : t("settings.catalog.fresh");
 }
 
 export default function CatalogSection(props: {
@@ -46,9 +71,11 @@ export default function CatalogSection(props: {
           </button>
         </h3>
         <Show when={!open() && props.catalog}>
-          <span class="provider-line__state">
-            {props.catalog?.stale ? t("settings.catalog.stale") : t("settings.catalog.fresh")}
-          </span>
+          {(catalog) => (
+            <Show when={freshnessLabel(catalog().stale)}>
+              {(state) => <span class="provider-line__state">{state()}</span>}
+            </Show>
+          )}
         </Show>
       </div>
       <Show when={open()}>
@@ -82,9 +109,7 @@ export default function CatalogSection(props: {
                   <div class="detail-row__head">
                     <span class="detail-row__label">{t("settings.catalog.source")}</span>
                   </div>
-                  <div class="detail-row__value mono">
-                    {catalog().builtin ? t("settings.catalog.builtin") : catalog().source}
-                  </div>
+                  <div class="detail-row__value mono">{sourceLabel(catalog())}</div>
                 </div>
                 <div class="detail-row">
                   <div class="detail-row__head">
@@ -102,20 +127,20 @@ export default function CatalogSection(props: {
                   <div class="detail-row__head">
                     <span class="detail-row__label">{t("settings.catalog.vendorCount")}</span>
                   </div>
-                  <div class="detail-row__value">{catalog().provider_count}</div>
+                  <div class="detail-row__value">{countLabel(catalog().provider_count)}</div>
                 </div>
                 <div class="detail-row">
                   <div class="detail-row__head">
                     <span class="detail-row__label">{t("settings.catalog.modelCount")}</span>
                   </div>
-                  <div class="detail-row__value">{catalog().model_count}</div>
+                  <div class="detail-row__value">{countLabel(catalog().model_count)}</div>
                 </div>
                 <div class="detail-row">
                   <div class="detail-row__head">
                     <span class="detail-row__label">{t("settings.catalog.freshness")}</span>
                   </div>
                   <div class="detail-row__value">
-                    {catalog().stale ? t("settings.catalog.stale") : t("settings.catalog.fresh")}
+                    {freshnessLabel(catalog().stale) ?? NOT_STATED}
                   </div>
                 </div>
               </div>

@@ -172,10 +172,6 @@
     gap: var(--sp-2);
   }
 
-  .spacejoin__actions .btn {
-    min-height: 40px;
-  }
-
   /* One Space's mark: a rounded square carrying the first letter of its name, in
    the ink when the Space is the current one and on the sunken fill when not. */
 
@@ -410,12 +406,8 @@
     flex: none;
     max-width: 45%;
     overflow: hidden;
-    padding: 0 6px;
-    border-radius: 999px;
     background: var(--sunken);
     color: var(--ink-3);
-    font-size: var(--text-sm);
-    line-height: 18px;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
@@ -624,28 +616,8 @@
     line-height: 1.5;
   }
 
-  /* The New Group sheet keeps the dialog's raised surface and soft shadow. Its
-   member choices are quiet rows rather than cards inside the sheet. */
-
-  .group-sheet {
-    width: min(100%, 520px);
-    height: min(100%, 680px);
-  }
-
-  /* Step 0 keeps the computed size the single stylesheet produced: the base
-   .dialog rule still wins over this sheet. Step 1 replaces both Group sheets
-   with DialogShell and deletes this compatibility rule. */
-  .dialog.group-sheet {
-    width: min(100%, 1000px);
-    height: min(100%, 720px);
-  }
-
-  @media (max-width: 900px) {
-    .dialog.group-sheet {
-      width: 100%;
-      height: 100%;
-    }
-  }
+  /* The New Group sheet keeps DialogShell's medium measure; its member
+   choices are quiet rows rather than cards inside the sheet. */
 
   .group-sheet__form {
     display: flex;
@@ -691,14 +663,6 @@
   .group-sheet__choice input {
     flex: none;
     accent-color: var(--accent);
-  }
-
-  .group-sheet__actions {
-    display: flex;
-    justify-content: flex-end;
-    gap: var(--sp-2);
-    margin-top: auto;
-    padding-top: var(--sp-3);
   }
 
   .group-action__body {

@@ -18,19 +18,22 @@ export default function DialogShell(props: {
   size?: DialogSize;
   busy?: boolean;
   class?: string;
+  footerClass?: string;
   onClose: () => void;
+  onSubmit?: (event: SubmitEvent) => void;
   children?: JSX.Element;
   footer?: {
-    cancel?: { label: string; onClick: () => void };
+    cancel?: { label: string; onClick: () => void; disabled?: boolean };
     confirm?: {
       label: string;
-      onClick: () => void;
+      onClick?: () => void;
       tone?: "primary" | "danger";
       disabled?: boolean;
     };
   };
 }) {
   const titleId = createUniqueId();
+  const formId = createUniqueId();
   let panel: HTMLDivElement | undefined;
 
   createEffect(
@@ -75,24 +78,37 @@ export default function DialogShell(props: {
               icon="x"
               label={props.closeLabel}
               shape="circle"
+              disabled={props.busy}
               onClick={() => {
                 if (!props.busy) props.onClose();
               }}
             />
           </header>
-          <div class="dialog__body">{props.children}</div>
+          <Show when={props.onSubmit} fallback={<div class="dialog__body">{props.children}</div>}>
+            {(submit) => (
+              <form class="dialog__body" id={formId} onSubmit={(event) => submit()(event)}>
+                {props.children}
+              </form>
+            )}
+          </Show>
           <Show when={props.footer}>
-            <footer class="dialog__foot">
+            <footer class={["dialog__foot", props.footerClass ?? ""].filter(Boolean).join(" ")}>
               <Show when={props.footer?.cancel}>
-                <Button variant="quiet" onClick={() => props.footer?.cancel?.onClick()}>
+                <Button
+                  variant="quiet"
+                  disabled={props.footer?.cancel?.disabled}
+                  onClick={() => props.footer?.cancel?.onClick()}
+                >
                   {props.footer?.cancel?.label}
                 </Button>
               </Show>
               <Show when={props.footer?.confirm}>
                 <Button
                   variant={props.footer?.confirm?.tone === "danger" ? "danger" : "primary"}
+                  type={props.onSubmit ? "submit" : "button"}
+                  form={props.onSubmit ? formId : undefined}
                   disabled={props.footer?.confirm?.disabled ?? props.busy}
-                  onClick={() => props.footer?.confirm?.onClick()}
+                  onClick={() => props.footer?.confirm?.onClick?.()}
                 >
                   {props.footer?.confirm?.label}
                 </Button>

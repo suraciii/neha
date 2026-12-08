@@ -12,6 +12,7 @@ export interface ButtonProps {
   wide?: boolean;
   href?: string;
   type?: "button" | "submit" | "reset";
+  form?: string;
   disabled?: boolean;
   class?: string;
   ariaLabel?: string;
@@ -49,6 +50,7 @@ export default function Button(props: ButtonProps) {
     <button
       class={buttonClass(props)}
       type={props.type ?? "button"}
+      form={props.form}
       disabled={props.disabled}
       aria-label={props.ariaLabel}
       title={props.title}
