@@ -52,9 +52,9 @@ form or a Remove confirmation returns to the list first.
 A stable release checks for a Neha shell update five seconds after launch and
 then at most once every 12 hours. The check reads the official GitHub release
 manifest; it does not download an APK. When a newer compatible version exists,
-a one-line banner above the Space names `Neha vX.Y.Z` and offers Update and Not
-now. Not now hides that version's banner. The Spaces screen also has a quiet
-Update control.
+a one-line banner above the Space names its version, such as
+`Neha v2026.12.1`, and offers Update and Not now. Not now hides that version's
+banner. The Spaces screen also has a quiet Update control.
 
 Update downloads the APK into the app's private cache and verifies its size and
 SHA-256 digest. Android then asks you to allow installs from Neha when required
@@ -64,7 +64,9 @@ the sign-in cookie remain in the app.
 
 Development and nightly builds do not update themselves. A manual check opens
 the official Releases page instead. Release notes and the downloadable APK are
-on that page.
+on that page. A Stable release uses a calendar version such as `2026.12.1`; a
+nightly build is `0.0.<N>-ci.g<sha7>` and a local development build is
+`0.0.0-dev`.
 
 ## Notifications
 
