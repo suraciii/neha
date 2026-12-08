@@ -18,7 +18,11 @@ pub struct Config {
     pub domain: String,
     /// Root-domain HTTP upstream authorities.
     pub root_upstreams: Vec<String>,
-    /// The one Space address that owns the root origin in a single-Space Cluster.
+    /// The default Space address that enables SingleOrigin root routing.
+    ///
+    /// The Gateway reads this mode from its deployment configuration, never from
+    /// a request header. The Space id and Owner still come from each Directory
+    /// snapshot.
     pub single_space_address: Option<String>,
     /// The HMAC credential shared with Space Pods.
     pub secret: Vec<u8>,
@@ -56,10 +60,9 @@ impl Config {
         if let Some(address) = &single_space_address {
             validate_address(address)?;
         }
-        if root_upstreams.is_empty() && single_space_address.is_none() {
+        if root_upstreams.is_empty() {
             return Err(ConfigError(
-                "NEHA_GATEWAY_ROOT_UPSTREAMS is required unless NEHA_GATEWAY_SINGLE_SPACE_ADDRESS is set"
-                    .to_owned(),
+                "NEHA_GATEWAY_ROOT_UPSTREAMS is required for the Control Plane".to_owned(),
             ));
         }
         let secret = std::env::var("NEHA_GATEWAY_SECRET")

@@ -223,7 +223,7 @@ impl DeploymentPolicy {
             },
             security: SecurityPolicy {
                 require_email: deployment != DeploymentMode::Local,
-                allow_stdio_mcp: !containerized,
+                allow_stdio_mcp: deployment != DeploymentMode::Cluster && !containerized,
                 allow_private_endpoints: true,
                 allow_process_master_key: true,
             },

@@ -66,6 +66,11 @@ internal requests go to the owner Pod selected from PostgreSQL. Worker channels
 also enter through the Gateway because the Supervisor and Worker NetworkPolicies
 point at `neha-gateway`.
 
+For a Hosted single-Space Cluster, use the adjacent `../cluster-single/`
+overlay. It keeps these NetworkPolicies, probes, and rolling-update settings,
+adds the transitional `--single-origin` role flag, and sends non-Control-Plane
+root traffic to the default Space's Owner.
+
 The Space-to-Space NetworkPolicies admit direct `Owner::Remote` control to the
 Owner Pod's `pod_addr:7337`; that path does not traverse the Gateway.
 

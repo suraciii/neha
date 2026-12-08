@@ -1030,6 +1030,27 @@ pub(crate) trait HostBackendInternal: HostBackend + Send + Sync {
         Box::pin(async { Ok(Some(HostMaintenanceLock::Local)) })
     }
 
+    /// Serializes one Space's Record read and directory write across Hosts.
+    fn lock_space_directory(
+        &self,
+        _space_id: Id,
+    ) -> BoxFuture<'_, Result<HostSpaceDirectoryLock, HostError>> {
+        Box::pin(async { Ok(HostSpaceDirectoryLock::Local) })
+    }
+
+    /// Writes a directory through a lock already held by its Record reader.
+    fn apply_space_directory_locked<'a>(
+        &'a self,
+        lock: HostSpaceDirectoryLock,
+        space_id: Id,
+        owner: Id,
+        roles: &'a [(Id, &'a str)],
+        operator_owner: Option<Id>,
+    ) -> BoxFuture<'a, Result<(), HostError>> {
+        let _ = lock;
+        self.apply_space_directory(space_id, owner, roles, operator_owner)
+    }
+
     fn reset_password<'a>(
         &'a self,
         account_id: Id,
@@ -1048,6 +1069,20 @@ pub enum HostMaintenanceLock {
     #[cfg(feature = "postgres")]
     Postgres {
         _lease: sqlx::Transaction<'static, sqlx::Postgres>,
+    },
+}
+
+/// A per-Space directory reconciliation lock held from Record read through
+/// Host write. PostgreSQL keeps it in one transaction so it is safe with
+/// PgBouncer transaction pooling; SQLite uses the Hosting in-process lock.
+pub(crate) enum HostSpaceDirectoryLock {
+    /// The SQLite backend relies on the process-local ordering lock.
+    Local,
+    /// The PostgreSQL transaction that owns the Space's advisory lock.
+    #[cfg(feature = "postgres")]
+    Postgres {
+        /// The transaction released after the directory write commits.
+        transaction: sqlx::Transaction<'static, sqlx::Postgres>,
     },
 }
 
@@ -1079,6 +1114,28 @@ impl HostStore {
         &self,
     ) -> Result<Option<HostMaintenanceLock>, HostError> {
         self.backend.try_maintenance_lock().await
+    }
+
+    /// Takes the cross-process ordering lock for one Space directory.
+    pub(crate) async fn lock_space_directory(
+        &self,
+        space_id: Id,
+    ) -> Result<HostSpaceDirectoryLock, HostError> {
+        self.backend.lock_space_directory(space_id).await
+    }
+
+    /// Replaces one Space directory while its Record-read lock is held.
+    pub(crate) async fn apply_space_directory_locked(
+        &self,
+        lock: HostSpaceDirectoryLock,
+        space_id: Id,
+        owner: Id,
+        roles: &[(Id, &str)],
+        operator_owner: Option<Id>,
+    ) -> Result<(), HostError> {
+        self.backend
+            .apply_space_directory_locked(lock, space_id, owner, roles, operator_owner)
+            .await
     }
 
     /// Opens the deployment tables in the process-wide PostgreSQL pool.

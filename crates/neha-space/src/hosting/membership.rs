@@ -646,6 +646,36 @@ impl Hosting {
             return Err(HostingError::NotFound("no such Space"));
         };
         let display_name = local_name.unwrap_or(account.display_name.as_str());
+        if self.proxy.deployment().is_cluster() && role != "owner" {
+            let local_runtime = self.spaces.lock().await.get(&space.id).is_some();
+            if !local_runtime {
+                #[cfg_attr(not(feature = "postgres"), allow(unused_mut))]
+                let mut provision = self
+                    .deliver_member_provision_once(space.id, account.id, display_name)
+                    .await;
+                if matches!(provision, Ok(control::ControlDelivery::Cold)) {
+                    #[cfg(feature = "postgres")]
+                    if self.wake_space(space.id).await.is_ok() {
+                        provision = self
+                            .deliver_member_provision_once(space.id, account.id, display_name)
+                            .await;
+                    }
+                }
+                match provision {
+                    Ok(control::ControlDelivery::Completed) => {}
+                    Ok(control::ControlDelivery::Cold) => {
+                        return Err(HostingError::MemberProvisionPending);
+                    }
+                    Err(HostingError::SpaceNameTaken) => {
+                        return Err(HostingError::SpaceNameTaken);
+                    }
+                    Err(_) => return Err(HostingError::MemberProvisionPending),
+                }
+            } else {
+                self.ensure_cluster_identity(space.id, account.id, display_name)
+                    .await?;
+            }
+        }
         if !self.proxy.deployment().is_cluster() {
             let runtime = self.space(&space.address).await.map_err(|status| {
                 if status == StatusCode::NOT_FOUND {
@@ -708,6 +738,48 @@ impl Hosting {
                     ))
                 }
             })
+    }
+
+    /// Repairs the Space-local identity for an already-admitted Host Member.
+    pub(super) async fn ensure_cluster_identity(
+        &self,
+        space_id: Id,
+        account_id: Id,
+        display_name: &str,
+    ) -> Result<(), HostingError> {
+        if !self
+            .store
+            .account(account_id)
+            .await?
+            .is_some_and(|account| account.status == "active")
+        {
+            return Err(HostingError::NotFound("no such Account"));
+        }
+        let role = self
+            .store
+            .space_membership(space_id, account_id)
+            .await?
+            .ok_or(HostingError::NotFound("no such Member"))?;
+        let runtime = self
+            .spaces
+            .lock()
+            .await
+            .get(&space_id)
+            .cloned()
+            .ok_or_else(|| {
+                HostingError::Unavailable("the Space Owner has no open runtime".to_owned())
+            })?;
+        let subject = self.subject(space_id, account_id);
+        if role == "owner" {
+            runtime
+                .server
+                .provision_delegated_owner(&subject, display_name)
+                .await?;
+        } else {
+            self.provision_space_member(&runtime, space_id, account_id, display_name)
+                .await?;
+        }
+        Ok(())
     }
 
     /// Starts one background cleanup pass without making a request wait for a

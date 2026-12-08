@@ -1,0 +1,14 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: neha-host
+  namespace: neha-system
+spec:
+  template:
+    spec:
+      containers:
+        - name: host
+          args: ["--role", "host", "--single-origin"]
+          env:
+            - name: NEHA_MULTI_SPACE
+              value: "0"

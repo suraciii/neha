@@ -68,6 +68,13 @@ fn each_deployment_policy_states_its_own_sign_in_and_egress_rules() {
             .expect("a containerized policy");
     assert!(!containerized.security.allow_stdio_mcp);
 
+    let cluster_single =
+        DeploymentPolicy::resolve(DeploymentMode::Cluster, false, Some(DOMAIN), false, None)
+            .expect("a Cluster single-Space policy");
+    assert!(cluster_single.security.require_email);
+    assert!(!cluster_single.security.allow_stdio_mcp);
+    assert_eq!(cluster_single.max_spaces, Some(1));
+
     let hosted_multi = DeploymentPolicy::resolve(
         DeploymentMode::Standalone,
         true,

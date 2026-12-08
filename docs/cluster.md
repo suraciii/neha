@@ -163,6 +163,108 @@ Regular Gateway, Host, and Space Pods must not set
 `NEHA_PG_INIT_DATABASE_URL`. A Cluster Pod performs no implicit destructive
 migration.
 
+## Single-Space Cluster
+
+The same Host, Gateway, Space, and Supervisor images also run a Hosted
+single-Space Deployment. Apply
+[`deploy/k8s/overlays/cluster-single/`](../deploy/k8s/overlays/cluster-single/)
+instead of the multi-Space Cluster overlay. It keeps the Cluster
+NetworkPolicies, health probes, PodDisruptionBudgets, and Space rolling update
+with one surge and zero unavailable replicas. It requires no
+`NEHA_MASTER_KEY`.
+
+The overlay sets the default Space address to `default` and starts both Host
+and Space roles with the transitional `--single-origin` flag
+(`NEHA_SINGLE_ORIGIN=1` is the environment form). Do not set
+`NEHA_MULTI_SPACE=1` for this overlay. The flag remains until the client
+convergence release makes SingleOrigin the normal Hosted single-Space entry;
+the default `neha serve` path is unchanged.
+
+Roll out in the same expand-then-apply order:
+
+1. Apply the namespaces, Secrets, NetworkPolicies, and expand Job exactly as
+   for the multi-Space overlay. The Host schema is unchanged by this mode.
+2. Apply the single-Space overlay and wait for every Deployment:
+
+   ```bash
+   kubectl apply -k deploy/k8s/overlays/cluster-single
+   kubectl -n neha-system rollout status deployment/neha-gateway --timeout=300s
+   kubectl -n neha-system rollout status deployment/neha-host --timeout=300s
+   kubectl -n neha-system rollout status deployment/neha-space --timeout=300s
+   kubectl -n neha-system rollout status deployment/neha-supervisor --timeout=300s
+   ```
+
+3. Read the one-time setup URL from a Host Pod's startup log, or read the
+   `neha-operator-token` Secret and open `https://<domain>/setup#<token>`.
+   Setup asks for an email, display name, and password, then creates the first
+   Operator and the default Space together. Later visits use the same root
+   sign-in and open the Space page directly; there is no Your Spaces step.
+   The bundled browser UI still submits the legacy `/api/join` and `/api/login`
+   paths; its convergence lands in P3-1, and the shared UI becomes the default
+   entry with P3-2's serve flip. For this transitional Cluster release, use
+   the working Host API directly:
+
+   ```bash
+   curl -fsS -c cookies.txt https://<domain>/api/host/setup \
+     -H 'Content-Type: application/json' \
+     -d '{"token":"<setup-token>","email":"owner@example.com","display_name":"Owner","password":"<password>"}'
+   curl -fsS -b cookies.txt https://<domain>/api/host/config
+   curl -fsS -b cookies.txt https://<domain>/api/me
+   ```
+
+   Later sign-in uses `POST /api/host/login` with `identifier`, `password`,
+   and an optional `client` object, and sets the same `__Host-neha_host`
+   cookie for Host APIs, `/api/me`, and the root WebSocket.
+   If invitation registration returns `503` with
+   `code: "member_provision_pending"`, keep the returned cookie and retry
+   `POST /api/host/space-invitations/accept` with the same token and requested
+   Space display name after the Owner is reachable. A duplicate Space display
+   name returns `409` with `code: "name_taken"`; retry acceptance with another
+   name.
+4. Verify the capability answer and the root Space entry:
+
+   ```bash
+   curl -fsS https://<domain>/api/host/config
+   ```
+
+    It reports `ux_mode: "single"`, `address_mode: "single_origin"`, and the
+    `default_space_id`. While the default Space is absent, cold, or unplaced,
+    the Host serves the SPA shell, static assets, and `/setup`, `/login`,
+    `/invite`, `/space-invite`, `/reset`, `/device`, `/register`, and `/account`
+    pages, so the published setup URL works before an Owner exists. Once the
+    default Space is placed, those pages and assets go to its Owner. `/api/host/*`,
+    `/healthz`, `/readyz`, and public root `/metrics` stay on the stateless Host.
+    Every other `/api/*` path and WebSocket upgrade goes to the Owner; `/api/me`
+    answers `503` until that Owner is available. Scrape an Owner Pod directly
+    with the metrics credential for Record and WebSocket gauges. `/internal/*`
+    remains unavailable to public callers; the signed Gateway control route
+    keeps its existing authentication and CIDR checks.
+
+The Gateway reads the mode from its deployment configuration and resolves the
+default Space id and Owner from the same PostgreSQL routing snapshot used for
+every other Space. A move therefore uses the normal lease, drain, fencing,
+`421 Misdirected Request`, validated `X-Neha-Owner-Addr`, and replayable-retry
+path. An unplaced default Space answers `503` until an Owner is available.
+
+For the Kind exercise, run:
+
+```bash
+NEHA_CHAOS_SINGLE_SPACE=1 deploy/k8s/chaos.sh
+```
+
+Validate the rendered SingleOrigin manifests and test authority without Kind
+or Docker:
+
+```bash
+NEHA_CHAOS_DRY_RUN=1 NEHA_CHAOS_SINGLE_SPACE=1 deploy/k8s/chaos.sh
+```
+
+It bootstraps at the root, opens an authenticated WebSocket through the
+Gateway, rolls the Space owner, and requires the client to reconnect with the
+same default Space id and Host Session. The PostgreSQL/S3 process suite from
+`just test-chaos` separately proves that the real N-1 binary opens the database
+after expand.
+
 ## PostgreSQL schema 38 and Host schema 12
 
 The schema 38 expand Job installs the schema 37 objects when they are absent.

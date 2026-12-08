@@ -122,16 +122,17 @@ async fn upgrade(websocket: axum::extract::WebSocketUpgrade) -> Response {
 }
 
 async fn raw_websocket(addr: std::net::SocketAddr) -> WebSocketStream<tokio::net::TcpStream> {
-    raw_websocket_at(addr, "/api/socket").await
+    raw_websocket_at(addr, "/api/socket", "space.neha.example").await
 }
 
 async fn raw_websocket_at(
     addr: std::net::SocketAddr,
     path: &str,
+    host: &str,
 ) -> WebSocketStream<tokio::net::TcpStream> {
     let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
     let request = format!(
-        "GET {path} HTTP/1.1\r\nHost: space.neha.example\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+        "GET {path} HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
     );
     stream.write_all(request.as_bytes()).await.unwrap();
     let mut response = Vec::new();
@@ -149,4 +150,33 @@ async fn raw_websocket_at(
     }
     assert!(response.starts_with(b"HTTP/1.1 101"), "{response:?}");
     WebSocketStream::from_raw_socket(stream, Role::Client, None).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_single_origin_websocket_upgrade_reaches_the_default_owner() {
+    let owner = server(Router::new().route(
+        "/api/socket",
+        axum::routing::get(|request: axum::extract::WebSocketUpgrade| async move {
+            upgrade(request).await
+        }),
+    ))
+    .await;
+    let snapshot = snapshot_at(
+        "default",
+        vec![node(owner.addr, false)],
+        vec![placement(SPACE.parse().unwrap(), Some(owner.addr))],
+    );
+    let host = server(Router::new().fallback(|| async { "host" })).await;
+    let (gateway, _directory, _roots) = single_space_gateway(vec![host], snapshot).await;
+    let mut websocket = raw_websocket_at(gateway.addr, "/api/socket", DOMAIN).await;
+    websocket
+        .send(ClientMessage::Text("root upgrade".into()))
+        .await
+        .unwrap();
+    assert_eq!(
+        websocket.next().await.unwrap().unwrap(),
+        ClientMessage::Text("root upgrade".into())
+    );
+    websocket.close(None).await.unwrap();
+    gateway.shutdown().await;
 }

@@ -93,18 +93,22 @@ async fn empty_home_prints_setup_and_serves_the_default_space_after_one_step_boo
         .await
         .expect("the setup page");
     assert_eq!(setup_page.status(), reqwest::StatusCode::OK);
-    for path in ["/readyz", "/metrics"] {
-        let response = client
-            .get(format!("{origin}{path}"))
-            .send()
-            .await
-            .expect("the bootstrap readiness response");
-        assert_eq!(response.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(
-            response.text().await.expect("the bootstrap answer"),
-            "setup required"
-        );
-    }
+    let ready = client
+        .get(format!("{origin}/readyz"))
+        .send()
+        .await
+        .expect("the Host readiness response");
+    assert_eq!(ready.status(), reqwest::StatusCode::OK);
+    let metrics = client
+        .get(format!("{origin}/metrics"))
+        .send()
+        .await
+        .expect("the bootstrap metrics response");
+    assert_eq!(metrics.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        metrics.text().await.expect("the bootstrap answer"),
+        "setup required"
+    );
 
     let setup = client
         .post(format!("{origin}/api/host/setup"))
@@ -216,7 +220,7 @@ async fn empty_home_prints_setup_and_serves_the_default_space_after_one_step_boo
         )
         .send()
         .await
-        .expect("the default Space metrics");
+        .expect("the Local Space metrics");
     assert_eq!(metrics.status(), reqwest::StatusCode::OK);
     let metrics = metrics.text().await.expect("the metrics scrape");
     assert!(metrics.contains("neha_ws_clients 1"), "{metrics}");
@@ -240,7 +244,7 @@ async fn empty_home_prints_setup_and_serves_the_default_space_after_one_step_boo
 }
 
 #[tokio::test]
-async fn cluster_mode_refuses_the_transitional_single_origin_path() {
+async fn cluster_single_origin_requires_cluster_configuration() {
     let directory = tempfile::tempdir().expect("a temporary home");
     let ui = directory.path().join("ui");
     std::fs::create_dir_all(&ui).expect("the client directory");
@@ -257,7 +261,7 @@ async fn cluster_mode_refuses_the_transitional_single_origin_path() {
         .expect("neha serve runs");
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("--single-origin"), "{stderr}");
-    assert!(stderr.contains("Cluster mode"), "{stderr}");
-    assert!(stderr.contains("P2-2"), "{stderr}");
+    assert!(stderr.contains("NEHA_DATABASE_URL"), "{stderr}");
+    assert!(!stderr.contains("P2-2"), "{stderr}");
+    assert!(!stderr.contains("not supported"), "{stderr}");
 }

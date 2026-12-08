@@ -403,14 +403,45 @@ impl PgSpaceBackend {
                 .expect("a PostgreSQL Store holds a lease");
             let identity =
                 Identity::open_postgres_fenced(self.pool.clone(), space_id, lease).await?;
-            let account = identity
-                .create_delegated_account(
-                    crate::server::DELEGATED_ISSUER,
-                    subject,
-                    display_name,
-                    Role::Owner,
+            let directory = Self {
+                pool: self.pool.clone(),
+                control_pool: self.control_pool.clone(),
+            }
+            .read_directory(space_id)
+            .await?;
+            let owner_id = directory.accounts.get(subject).copied();
+            let owner_ready = owner_id.is_some_and(|owner| {
+                directory
+                    .roles
+                    .iter()
+                    .any(|(user, role)| *user == owner && role.owns())
+            });
+            if owner_ready {
+                return Ok(());
+            }
+            if directory.roles.iter().any(|(_, role)| role.owns()) {
+                return Err(crate::store::StoreError::Corrupt(
+                    "the cold Space already has a different Owner".to_owned(),
                 )
-                .await?;
+                .into());
+            }
+            let account = match identity
+                .delegated_account(crate::server::DELEGATED_ISSUER, subject)
+                .await?
+            {
+                Some(account) => account,
+                None => {
+                    identity
+                        .create_delegated_account(
+                            crate::server::DELEGATED_ISSUER,
+                            subject,
+                            display_name,
+                            Role::Owner,
+                        )
+                        .await?
+                }
+            };
+            identity.set_role(account.id, Role::Owner).await?;
             let joined = EventDraft::new(
                 EventKind::UserJoined,
                 Author::User(account.id),

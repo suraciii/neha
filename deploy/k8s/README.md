@@ -4,6 +4,8 @@ This directory contains Kustomize bases for Neha deployments. The `base`,
 `kind`, and `production` overlays run one Space process and one Kubernetes
 Supervisor. The `cluster` overlay runs stateless Gateway and Host replicas,
 three PostgreSQL-backed Space replicas, and the single Kubernetes Supervisor.
+The `cluster-single` overlay keeps that Cluster topology and serves one default
+Space at the root origin.
 The operator guide is [Cluster operations](../../docs/cluster.md).
 
 The Space runs in multi-Space mode behind one wildcard Ingress. Its SQLite home
@@ -18,6 +20,7 @@ separate namespace and receive one PVC per Computer from the Supervisor.
 | `overlays/kind/` | Local images, the Kind StorageClass, and a disposable token |
 | `overlays/production/` | Registry images, Kata, an EBS StorageClass, NGINX Ingress, and cert-manager DNS-01 |
 | `overlays/cluster/` | PostgreSQL/S3/KEK Gateway, Host, and multi-replica Space overlay |
+| `overlays/cluster-single/` | The same Cluster images with one default Space at the root origin |
 | `overlays/cluster/jobs/` | Explicit pre-upgrade expand and post-rollout contract Jobs |
 | `chaos.sh` | Three-node Kind rolling-update and node-drain exercise |
 | `supervisor.Dockerfile` | Non-root Kubernetes Supervisor image |
@@ -193,7 +196,7 @@ tools are absent; CI installs them and enforces the audit. The rendered-director
 mode that `validate.sh` invokes remains mandatory.
 
 When a cluster is reachable, the script also runs
-`kubectl apply --dry-run=client --validate=false` for both overlays. The
+`kubectl apply --dry-run=client --validate=false` for every overlay. The
 production dry-run needs the cert-manager CRDs installed in that cluster.
 Without a cluster, the script reports that step as skipped and still runs the
 strict schema and structural checks.

@@ -104,10 +104,16 @@ pub(super) async fn run(command: Serve) -> Result<()> {
     };
     let single_origin =
         single_origin || std::env::var("NEHA_SINGLE_ORIGIN").is_ok_and(|value| value == "1");
-    let multi_space = multi_space
+    let requested_multi_space = multi_space
         || std::env::var("NEHA_MULTI_SPACE").is_ok_and(|value| value == "1")
         || matches!(role, Role::Host | Role::Space);
-    if multi_space {
+    if single_origin
+        && (multi_space || std::env::var("NEHA_MULTI_SPACE").is_ok_and(|value| value == "1"))
+    {
+        bail!("--single-origin and --multi-space cannot be used together");
+    }
+    let multi_space = requested_multi_space;
+    if multi_space && !single_origin {
         let Some(domain) = domain.clone() else {
             bail!("a multi-Space deployment needs --domain or NEHA_DOMAIN");
         };
@@ -186,14 +192,13 @@ pub(super) async fn run(command: Serve) -> Result<()> {
         let home = Home::resolve_from_env()
             .context("NEHA_HOME is not set; set it to the deployment's data directory")?;
         let deployment = neha_space::DeploymentMode::from_env()?;
-        if deployment.is_cluster() {
-            bail!(
-                "--single-origin is not supported in Cluster mode until P2-2 adds the Cluster owner path"
-            );
-        }
         let storage = neha_space::config::deployment_storage(home.root())?;
-        neha_space::validate_startup_config_with_resources(deployment, Some(&storage), true)
-            .context("the single-Space configuration is invalid")?;
+        neha_space::validate_startup_config_with_resources(
+            deployment,
+            Some(&storage),
+            role != Role::Host,
+        )
+        .context("the single-Space configuration is invalid")?;
         let bind = std::env::var("NEHA_BIND").unwrap_or_else(|_| "127.0.0.1".to_owned());
         let listener = TcpListener::bind((bind.as_str(), port))
             .await
@@ -233,8 +238,21 @@ pub(super) async fn run(command: Serve) -> Result<()> {
                 format!("https://{domain}")
             }
         });
+        if deployment.is_cluster() {
+            let url = reqwest::Url::parse(&origin)
+                .context("a Cluster SingleOrigin deployment needs one public HTTPS origin")?;
+            if url.scheme() != "https" || url.host_str().is_none() {
+                bail!("a Cluster SingleOrigin deployment needs a public domain and HTTPS");
+            }
+        }
         let mailer = mailer_from_env(&domain);
-        let running = neha_space::hosting::Hosting::start(
+        let hosting_role = match role {
+            Role::All => neha_space::hosting::Role::All,
+            Role::Host => neha_space::hosting::Role::Host,
+            Role::Space => neha_space::hosting::Role::Space,
+            Role::Gateway => unreachable!("the Gateway role returned above"),
+        };
+        let running = neha_space::hosting::Hosting::start_with_role(
             neha_space::hosting::Config {
                 root: home.root().to_path_buf(),
                 storage,
@@ -246,6 +264,7 @@ pub(super) async fn run(command: Serve) -> Result<()> {
                 mailer,
             },
             listener,
+            hosting_role,
         )
         .await
         .context("the single-Space deployment cannot start")?;
@@ -253,6 +272,12 @@ pub(super) async fn run(command: Serve) -> Result<()> {
         println!("Neha is listening on http://{addr}");
         if let Some(setup) = running.setup_url() {
             println!("Setup: {setup}");
+        }
+        match role {
+            Role::All => {}
+            Role::Host => println!("Control Plane: {origin}"),
+            Role::Space => println!("Default Space: {origin}"),
+            Role::Gateway => unreachable!("the Gateway role returned above"),
         }
         println!("Open in a browser: {origin}");
         println!("Files are stored in {}", running.storage());

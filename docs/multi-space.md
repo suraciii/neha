@@ -29,7 +29,9 @@ single-Space deployment keeps its existing network behavior.
 
 ## Turn it on
 
-A deployment is single-Space unless it is started in multi-Space mode.
+A Hosted deployment is multi-Space when it is started in multi-Space mode. A
+single-Space Cluster is the same Control Plane and Space runtime with one
+default Space at the root origin; it does not use the Your Spaces view.
 
 ```bash
 NEHA_HOME=/srv/neha \
@@ -58,6 +60,22 @@ neha serve --port 7337
 
 `work.localhost` resolves to the machine, so a Space opens at
 `http://work.localhost:7337`.
+
+### Single-Space Cluster
+
+For Kubernetes, use
+[`deploy/k8s/overlays/cluster-single/`](../deploy/k8s/overlays/cluster-single/)
+with the same Host, Gateway, Space, and Supervisor images. Run the expand Job
+first, apply the overlay, then open `https://<domain>/setup#<token>` and sign
+in at the root. One-step email setup creates the Operator and default Space;
+the next page is the Space itself. `/api/host/config` reports
+`address_mode: "single_origin"` and its `default_space_id`.
+
+The overlay names the remaining transitional `--single-origin` flag (or
+`NEHA_SINGLE_ORIGIN=1`) and must not set `NEHA_MULTI_SPACE=1`. The default
+`neha serve` path and the multi-Space subdomain behavior are unchanged. See
+[Cluster operations](cluster.md#single-space-cluster) for the rollout,
+verification, and root WebSocket chaos commands.
 
 ## The first Account
 
