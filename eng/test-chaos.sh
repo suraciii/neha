@@ -2,15 +2,19 @@
 # Build the real N-1 binary, then run the PostgreSQL Cluster rollout and chaos suite.
 set -euo pipefail
 
+caller_pwd=$PWD
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$root"
 unset CARGO_TARGET_DIR
 
 old_ref=${NEHA_TEST_OLD_REF:-f11667dff7e08955c10dfbcada571e2dabfc0a47}
-old_target=target/chaos-old
+old_target=${NEHA_TEST_OLD_CACHE_DIR:-$root/target/chaos-old}
+if [[ "$old_target" != /* ]]; then
+  old_target=$caller_pwd/$old_target
+fi
 old_build=target/chaos-old-build
 old_source=target/chaos-old-source
-old_binary=$root/$old_target/debug/neha
+old_binary=$old_target/debug/neha
 
 if [[ -z ${NEHA_TEST_OLD_BINARY:-} ]]; then
   if ! git cat-file -e "$old_ref^{commit}" 2>/dev/null; then
@@ -30,16 +34,17 @@ if [[ -z ${NEHA_TEST_OLD_BINARY:-} ]]; then
     exit 1
   fi
   if [[ ! -x "$old_binary" || ! -f "$old_target/ref" || $(<"$old_target/ref") != "$old_ref" ]]; then
-    [[ "$old_target" == target/chaos-old && "$old_build" == target/chaos-old-build && "$old_source" == target/chaos-old-source ]]
-    rm -rf -- "$old_target" "$old_build" "$old_source"
-    mkdir -p "$old_source" "$old_build" "$old_target/debug"
+    [[ "$old_build" == target/chaos-old-build && "$old_source" == target/chaos-old-source ]]
+    rm -rf -- "$old_build" "$old_source"
+    rm -f -- "$old_binary" "$old_target/ref"
+    mkdir -p -- "$old_source" "$old_build" "$old_target/debug"
     git archive "$old_ref" | tar -x -C "$old_source"
     # Build in a throwaway target directory and keep only the finished binary in
-    # target/chaos-old so CI caches one executable instead of hundreds of MiB of
-    # intermediate .rlib artifacts.
+    # $old_target (which CI places outside target/ so rust-cache cleanup does
+    # not remove it before actions/cache saves it).
     CARGO_TARGET_DIR="$root/$old_build" cargo build --locked \
       --manifest-path "$old_source/Cargo.toml" -p neha-app --features postgres --bin neha
-    mv "$root/$old_build/debug/neha" "$old_binary"
+    mv -- "$root/$old_build/debug/neha" "$old_binary"
     printf '%s\n' "$old_ref" > "$old_target/ref"
     rm -rf -- "$old_build" "$old_source"
   fi
