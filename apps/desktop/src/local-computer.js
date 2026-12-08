@@ -1,21 +1,86 @@
 const fs = require("node:fs");
 const { spawnSync } = require("node:child_process");
 
-/** The paired Computer id, only when its pairing belongs to this Local Space. */
-function localComputerId(configFile, spaceUrl) {
-  if (typeof spaceUrl !== "string" || spaceUrl === "") return null;
-  let expected;
+/** The stable key of a Space URL, or null when the value is not a pure origin.
+ *
+ * Version 2 stores a Local Space's key without the random port its browser
+ * hostname carries, so a restart still finds the same pairing. Every other
+ * Space keeps its origin. The rule matches the CLI's `space_key`: a record
+ * with userinfo, a path beyond `/`, a query, or a fragment is not a pairing
+ * identity and is refused by the Rust reader too.
+ */
+function spaceKey(value) {
+  if (typeof value !== "string" || value === "") return null;
+  // An empty `?` or `#` survives URL normalization in `href` but not in
+  // `search`/`hash`; the Rust reader sees a query or fragment either way.
+  if (value.includes("?") || value.includes("#")) return null;
+  let url;
   try {
-    expected = new URL(spaceUrl).origin;
+    url = new URL(value);
   } catch {
     return null;
   }
+  if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+  // A Space reached over the network must use https; only this machine's
+  // loopback may use http.
+  if (url.protocol === "http:" && !isLoopbackHostname(url.hostname)) return null;
+  if (url.username !== "" || url.password !== "") return null;
+  if (url.pathname !== "/") return null;
+  if (url.protocol === "http:" && /^neha-[0-9a-f]{16}\.localhost$/.test(url.hostname)) {
+    return `http://${url.hostname}`;
+  }
+  return url.origin;
+}
+
+/** Whether a URL hostname names this machine's loopback. */
+function isLoopbackHostname(hostname) {
+  const host = hostname.replace(/^\[|\]$/g, "");
+  return host === "127.0.0.1" || host === "::1" || host === "localhost" || host.endsWith(".localhost");
+}
+
+/** The Computer id one version 2 entry records for this key, if it is valid.
+ *
+ * The entry's URL must be a pure origin and the key derived from it must equal
+ * the stored `space_key`; an inconsistent or malformed record is skipped, as
+ * the CLI refuses to load it.
+ */
+function entryComputer(entry, expected) {
+  if (typeof entry?.computer !== "string" || entry.computer.trim() === "") return null;
+  if (typeof entry.space_key !== "string") return null;
+  const key = spaceKey(entry.space_url);
+  if (key === null || key !== entry.space_key) return null;
+  return key === expected ? entry.computer : null;
+}
+
+/** The version 1 record's Computer id when its URL names this Space. */
+function versionOneComputer(config, expected) {
+  if (typeof config?.computer !== "string" || config.computer.trim() === "") return null;
+  if (typeof config.space_url !== "string") return null;
+  return spaceKey(config.space_url) === expected ? config.computer : null;
+}
+
+/** The paired Computer id, only when its pairing belongs to this Local Space.
+ *
+ * Reads both the version 1 single record and the version 2 `spaces` table, so
+ * an existing desktop pairing keeps working after the CLI upgrades the file.
+ */
+function localComputerId(configFile, spaceUrl) {
+  const expected = spaceKey(spaceUrl);
+  if (expected === null) return null;
   try {
     const config = JSON.parse(fs.readFileSync(configFile, "utf8"));
-    if (typeof config?.computer !== "string" || config.computer.trim() === "") return null;
-    if (typeof config.space_url !== "string") return null;
-    if (new URL(config.space_url).origin !== expected) return null;
-    return config.computer;
+    // Version 2 is the only version this build writes and reads. A version
+    // this build does not know is refused whole, as the Rust reader does.
+    if (config?.version === 2) {
+      if (!Array.isArray(config.spaces)) return null;
+      for (const entry of config.spaces) {
+        const computer = entryComputer(entry, expected);
+        if (computer !== null) return computer;
+      }
+      return null;
+    }
+    if (config?.version !== undefined) return null;
+    return versionOneComputer(config, expected);
   } catch {
     return null;
   }

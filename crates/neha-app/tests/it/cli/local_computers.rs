@@ -186,8 +186,8 @@ async fn a_bot_runs_on_a_local_computer() {
     assert_eq!(field(&computer.created, "Computer:"), computer.computer);
     assert_eq!(
         computer.workspace,
-        std::fs::canonicalize(computer.machine.workspace_root()).unwrap(),
-        "the Local Workspace root defaults to $HOME/.neha/workspaces"
+        std::fs::canonicalize(computer.machine.saved_workspace(&computer.url)).unwrap(),
+        "the Local Workspace root defaults to this Space's own root"
     );
     let shown = run(
         &computer.home,
@@ -267,7 +267,12 @@ async fn a_bot_runs_on_a_local_computer() {
     let config_path = computer.machine.config_path();
     let config: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&config_path).unwrap()).unwrap();
-    let token = config["token"].as_str().expect("the config holds a token");
+    assert_eq!(config["version"], 2, "the pairing file is version 2");
+    let spaces = config["spaces"].as_array().expect("spaces is an array");
+    assert_eq!(spaces.len(), 1, "this machine serves one Space");
+    let token = spaces[0]["token"]
+        .as_str()
+        .expect("the config holds a token");
     assert!(!token.is_empty(), "the daemon stores its channel token");
     #[cfg(unix)]
     {
@@ -421,7 +426,7 @@ async fn a_local_computer_pairs_without_a_code_and_takes_a_bot_on_it() {
     );
 
     // A relative write lands in the Bot's folder under the default Workspace
-    // root: `$HOME/.neha/workspaces/<bot-id>`.
+    // root: `$HOME/.neha/computer-workspaces/<slug>/<bot-id>`.
     let folder = computer.workspace.join(&computer.bot);
     script.call(
         "shell",
@@ -460,9 +465,13 @@ async fn a_local_computer_pairs_without_a_code_and_takes_a_bot_on_it() {
         folder.display()
     );
     assert_eq!(
-        computer.workspace,
-        computer.machine.user_home.join(".neha").join("workspaces"),
-        "the default Workspace root is $HOME/.neha/workspaces"
+        computer.workspace.parent().unwrap(),
+        computer
+            .machine
+            .user_home
+            .join(".neha")
+            .join("computer-workspaces"),
+        "a new Space's default Workspace root is $HOME/.neha/computer-workspaces/<slug>"
     );
 
     drop(computer);
@@ -1505,5 +1514,755 @@ printf '{"version":"2.7","ok":true,"command":"%s","data":%s}\n' "$command" "$dat
         drop(fixture.socket);
         fixture.driver.wait_for_reaping().await;
         fixture.daemon.stop_cleanly();
+    }
+}
+
+/// Writes a version 2 pairing file with one record per Space.
+fn write_pairings(machine: &MachineEnv, spaces: &[(&str, &str, &str, &Path)]) {
+    let spaces: Vec<serde_json::Value> = spaces
+        .iter()
+        .map(|(space_key, space_url, computer, workspace)| {
+            serde_json::json!({
+                "space_key": space_key,
+                "space_url": space_url,
+                "computer": computer,
+                "token": "machine-token",
+                "workspace": workspace,
+            })
+        })
+        .collect();
+    std::fs::create_dir_all(&machine.computer_home).unwrap();
+    std::fs::write(
+        machine.config_path(),
+        serde_json::json!({"version": 2, "spaces": spaces}).to_string(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn computer_pairings_lists_every_space_and_unpair_forgets_one() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = MachineEnv::under(directory.path(), &directory.path().join("machine"));
+    let first_workspace = machine.user_home.join(".neha/computer-workspaces/first");
+    let second_workspace = machine.user_home.join(".neha/computer-workspaces/second");
+    write_pairings(
+        &machine,
+        &[
+            (
+                "https://a.example.com",
+                "https://a.example.com",
+                "01890a5d-ac96-774b-bcce-b302099a8057",
+                &first_workspace,
+            ),
+            (
+                "http://neha-0123456789abcdef.localhost",
+                "http://neha-0123456789abcdef.localhost:7337",
+                "01890a5d-ac96-774b-bcce-b302099a8058",
+                &second_workspace,
+            ),
+        ],
+    );
+    let credential = directory.path().join("session").join("credential.json");
+
+    let listing = computer_command(&machine, &credential, &["computer", "pairings"]);
+    let stdout = String::from_utf8_lossy(&listing.stdout);
+    assert!(
+        listing.status.success(),
+        "`computer pairings` failed:\nstdout: {stdout}\nstderr: {}",
+        String::from_utf8_lossy(&listing.stderr)
+    );
+    assert!(stdout.contains("https://a.example.com"), "{stdout}");
+    assert!(
+        stdout.contains("http://neha-0123456789abcdef.localhost:7337"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("01890a5d-ac96-774b-bcce-b302099a8057"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("01890a5d-ac96-774b-bcce-b302099a8058"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(first_workspace.to_str().unwrap()),
+        "{stdout}"
+    );
+
+    // Unpairing one Space leaves the other pairing untouched.
+    let removed = computer_command(
+        &machine,
+        &credential,
+        &["computer", "unpair", "--space", "https://a.example.com"],
+    );
+    assert!(
+        removed.status.success(),
+        "`computer unpair` failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&removed.stdout),
+        String::from_utf8_lossy(&removed.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&removed.stdout).contains(
+            "Unpaired Computer 01890a5d-ac96-774b-bcce-b302099a8057 from https://a.example.com."
+        ),
+        "{}",
+        String::from_utf8_lossy(&removed.stdout)
+    );
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(machine.config_path()).unwrap()).unwrap();
+    let spaces = saved["spaces"].as_array().expect("spaces is an array");
+    assert_eq!(spaces.len(), 1);
+    assert_eq!(
+        spaces[0]["space_key"],
+        "http://neha-0123456789abcdef.localhost"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(machine.config_path())
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600, "the saved pairings stay private");
+    }
+
+    // An unknown Space is refused, and the saved pairing is unchanged.
+    let missing = computer_command(
+        &machine,
+        &credential,
+        &[
+            "computer",
+            "unpair",
+            "--space",
+            "https://missing.example.com",
+        ],
+    );
+    assert!(!missing.status.success());
+    assert!(
+        String::from_utf8_lossy(&missing.stderr)
+            .contains("no Local Computer pairing matches https://missing.example.com"),
+        "{}",
+        String::from_utf8_lossy(&missing.stderr)
+    );
+    let unchanged: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(machine.config_path()).unwrap()).unwrap();
+    assert_eq!(unchanged["spaces"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn computer_run_refuses_a_workspace_for_every_paired_space() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = MachineEnv::under(directory.path(), &directory.path().join("machine"));
+    write_pairings(
+        &machine,
+        &[
+            (
+                "https://a.example.com",
+                "https://a.example.com",
+                "01890a5d-ac96-774b-bcce-b302099a8057",
+                &machine.user_home.join(".neha/computer-workspaces/a"),
+            ),
+            (
+                "https://b.example.com",
+                "https://b.example.com",
+                "01890a5d-ac96-774b-bcce-b302099a8058",
+                &machine.user_home.join(".neha/computer-workspaces/b"),
+            ),
+        ],
+    );
+    let credential = directory.path().join("session").join("credential.json");
+    let workspace = directory.path().join("one-workspace");
+
+    let output = computer_command(
+        &machine,
+        &credential,
+        &[
+            "computer",
+            "run",
+            "--workspace",
+            workspace.to_str().unwrap(),
+        ],
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success(),
+        "run must refuse one Workspace for two Spaces:\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("this machine is paired with 2 Spaces")
+            && stderr.contains("--space with --workspace"),
+        "stderr: {stderr}"
+    );
+    assert!(
+        !stdout.contains("is running for"),
+        "the daemon must not start:\n{stdout}"
+    );
+}
+
+#[test]
+fn computer_pair_pairing_code_names_its_space_and_takes_no_ticket() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = MachineEnv::under(directory.path(), &directory.path().join("machine"));
+    let credential = directory.path().join("session").join("credential.json");
+
+    let output = computer_command(
+        &machine,
+        &credential,
+        &["computer", "pair", "--pairing-code", "--yes"],
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(
+        stderr.contains("--pairing-code needs --space <url>"),
+        "stderr: {stderr}"
+    );
+
+    let ticket = directory.path().join("local-computer.ticket");
+    std::fs::write(&ticket, "ticket").unwrap();
+    let output = computer_command(
+        &machine,
+        &credential,
+        &[
+            "computer",
+            "pair",
+            "--pairing-code",
+            "--space",
+            "https://localhost",
+            "--ticket-file",
+            ticket.to_str().unwrap(),
+            "--yes",
+        ],
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(
+        stderr.contains("--pairing-code pairs with a code; leave out --ticket-file"),
+        "stderr: {stderr}"
+    );
+    assert!(
+        ticket.is_file(),
+        "a refused pairing leaves the ticket alone"
+    );
+}
+
+#[test]
+fn one_daemon_serves_two_paired_spaces() {
+    if !local_computer_ready() {
+        return;
+    }
+    let directory = tempfile::tempdir().unwrap();
+    let space_a = directory.path().join("a");
+    let space_b = directory.path().join("b");
+    std::fs::create_dir_all(&space_a).unwrap();
+    std::fs::create_dir_all(&space_b).unwrap();
+    let (_server_a, url_a) = space_with_admin(&space_a, None);
+    let (_server_b, url_b) = space_with_admin(&space_b, None);
+    let home_a = space_a.join("home");
+    let home_b = space_b.join("home");
+    let credential_a = space_a.join("session").join("credential.json");
+    let credential_b = space_b.join("session").join("credential.json");
+    let machine = MachineEnv::under(&home_a, &directory.path().join("machine"));
+
+    // The one machine pairs with both Spaces through their startup tickets.
+    let mut computers = Vec::new();
+    for (url, ticket) in [
+        (&url_a, ticket_path(&home_a)),
+        (&url_b, ticket_path(&home_b)),
+    ] {
+        let output = computer_command(
+            &machine,
+            &credential_a,
+            &[
+                "computer",
+                "pair",
+                "--yes",
+                "--space",
+                url,
+                "--ticket-file",
+                ticket.to_str().unwrap(),
+            ],
+        );
+        assert!(
+            output.status.success(),
+            "pairing with {url} failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        computers.push(first_word(&field(
+            &String::from_utf8_lossy(&output.stdout),
+            "Paired Computer ",
+        )));
+    }
+    let (computer_a, computer_b) = (&computers[0], &computers[1]);
+    assert_ne!(
+        computer_a, computer_b,
+        "each Space records its own Computer"
+    );
+
+    // Both entries live in one pairing file and keep separate Workspace roots.
+    let listing = computer_command(&machine, &credential_a, &["computer", "pairings"]);
+    let stdout = String::from_utf8_lossy(&listing.stdout);
+    assert!(listing.status.success(), "{stdout}");
+    assert!(
+        stdout.contains(&url_a) && stdout.contains(&url_b),
+        "{stdout}"
+    );
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(machine.config_path()).unwrap()).unwrap();
+    let spaces = saved["spaces"].as_array().unwrap();
+    assert_eq!(spaces.len(), 2);
+    assert_ne!(
+        spaces[0]["workspace"], spaces[1]["workspace"],
+        "each Space gets its own Workspace root"
+    );
+
+    // One daemon serves both Spaces at once.
+    let mut daemon = ComputerDaemon::spawn(&machine, &credential_a, &["computer", "run"]);
+    daemon.expect_line(&format!("Computer {computer_a} is running for {url_a}."));
+    daemon.expect_line(&format!("Computer {computer_b} is running for {url_b}."));
+    wait_for_computer_online(&home_a, &credential_a, computer_a);
+    wait_for_computer_online(&home_b, &credential_b, computer_b);
+
+    // A production revoke of one Space's Computer ends only that channel.
+    let revoked = run(&home_a, &credential_a, &["computer", "revoke", computer_a]);
+    assert!(
+        revoked.contains(&format!("Revoked Computer {computer_a}")),
+        "{revoked}"
+    );
+    // The daemon's structured refusal event proves it handled the 401 rather
+    // than exiting before the state below could be checked.
+    let refused = daemon.expect_error_event("computer.connect.failed", "credential");
+    assert_eq!(refused["space_key"], url_a);
+    assert_eq!(refused["space_url"], url_a);
+    assert_eq!(refused["computer_id"].as_str(), Some(computer_a.as_str()));
+    assert!(
+        daemon.is_running(),
+        "one revoked Space must not stop the daemon"
+    );
+    let listed = run(&home_a, &credential_a, &["computer", "list"]);
+    assert!(
+        listed.lines().any(|line| {
+            line.starts_with(&format!("{computer_a}  ")) && line.contains("  offline  ")
+        }),
+        "the revoked Space records its Computer offline: {listed}"
+    );
+    wait_until("the other Space's Computer to keep serving", || {
+        daemon.is_running()
+            && run(&home_b, &credential_b, &["computer", "list"])
+                .lines()
+                .any(|line| {
+                    line.starts_with(&format!("{computer_b}  ")) && line.contains("  online  ")
+                })
+    });
+}
+
+#[test]
+fn computer_run_refuses_a_space_workspace_that_overlaps_another_pairing() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = MachineEnv::under(directory.path(), &directory.path().join("machine"));
+    let first_workspace = directory.path().join("first-workspace");
+    let second_workspace = directory.path().join("second-workspace");
+    write_pairings(
+        &machine,
+        &[
+            (
+                "https://a.example.com",
+                "https://a.example.com",
+                "01890a5d-ac96-774b-bcce-b302099a8057",
+                &first_workspace,
+            ),
+            (
+                "https://b.example.com",
+                "https://b.example.com",
+                "01890a5d-ac96-774b-bcce-b302099a8058",
+                &second_workspace,
+            ),
+        ],
+    );
+    let credential = directory.path().join("session").join("credential.json");
+
+    // Selecting one Space does not let its override reuse another pairing's
+    // root: the whole table is validated.
+    let output = computer_command(
+        &machine,
+        &credential,
+        &[
+            "computer",
+            "run",
+            "--space",
+            "https://a.example.com",
+            "--workspace",
+            second_workspace.to_str().unwrap(),
+        ],
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success(),
+        "run must refuse an overlapping override: {stderr}"
+    );
+    assert!(
+        stderr.contains("is used by more than one Space"),
+        "stderr: {stderr}"
+    );
+    assert!(
+        !String::from_utf8_lossy(&output.stdout).contains("is running for"),
+        "the daemon must not start"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_loopback_pairing_code_pairs_without_the_system_proxy() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    use axum::extract::{Json, Path as AxumPath};
+    use axum::routing::post;
+
+    // A fake Space that starts one pairing and approves it on the first poll.
+    let started = Arc::new(std::sync::Mutex::new(None::<serde_json::Value>));
+    let recorded = Arc::clone(&started);
+    let app = axum::Router::new()
+        .route(
+            "/api/computers/pair",
+            post(move |Json(body): Json<serde_json::Value>| {
+                let recorded = Arc::clone(&recorded);
+                async move {
+                    *recorded.lock().unwrap() = Some(body);
+                    Json(serde_json::json!({
+                        "device": "AAAAAAAAAAAAAAAAAAAAAA",
+                        "code": "ABCDEFGH",
+                        "expires_in": 60,
+                        "interval": 1,
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/api/computers/pair/{device}",
+            post(|AxumPath(device): AxumPath<String>| async move {
+                assert_eq!(device, "AAAAAAAAAAAAAAAAAAAAAA");
+                Json(serde_json::json!({
+                    "state": "approved",
+                    "computer": "01890a5d-ac96-774b-bcce-b302099a8057",
+                }))
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let space = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    // A trap proxy: anything sent through it is counted and never answered.
+    // The listener is a cancellable task so a failing assertion cannot leave
+    // a blocking accept behind and hang the test process.
+    let proxy_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy = proxy_listener.local_addr().unwrap();
+    let proxy_hits = Arc::new(AtomicUsize::new(0));
+    let hits = Arc::clone(&proxy_hits);
+    let proxy_task = tokio::spawn(async move {
+        while proxy_listener.accept().await.is_ok() {
+            hits.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+
+    let directory = tempfile::tempdir().unwrap();
+    let machine = MachineEnv::under(directory.path(), &directory.path().join("machine"));
+    let credential = directory.path().join("session").join("credential.json");
+    let url = format!("http://{space}");
+    let mut command = Command::new(BIN);
+    machine.apply(&mut command);
+    let output = command
+        .args([
+            "computer",
+            "pair",
+            "--space",
+            &url,
+            "--pairing-code",
+            "--yes",
+        ])
+        .env("NEHA_CREDENTIAL", &credential)
+        .env("HTTP_PROXY", format!("http://{proxy}"))
+        .env("http_proxy", format!("http://{proxy}"))
+        .env("ALL_PROXY", format!("http://{proxy}"))
+        .env("all_proxy", format!("http://{proxy}"))
+        .env("NO_PROXY", "")
+        .env("no_proxy", "")
+        .output()
+        .unwrap();
+    server.abort();
+    proxy_task.abort();
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "loopback pairing-code pairing failed:\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(stdout.contains("enter code ABCD-EFGH"), "{stdout}");
+    assert!(
+        stdout.contains(
+            "Paired Computer 01890a5d-ac96-774b-bcce-b302099a8057 with \
+             http://127.0.0.1:"
+        ),
+        "{stdout}"
+    );
+    assert_eq!(
+        proxy_hits.load(Ordering::SeqCst),
+        0,
+        "a loopback pairing must not send its secrets through the system proxy"
+    );
+
+    // The start carried the machine's secrets, and the saved table names the
+    // Space under its full origin (a plain loopback port is part of the key).
+    let body = started.lock().unwrap().clone().expect("the start was sent");
+    assert!(
+        body["token"]
+            .as_str()
+            .is_some_and(|value| !value.is_empty())
+    );
+    assert!(
+        body["poll_secret"]
+            .as_str()
+            .is_some_and(|value| !value.is_empty())
+    );
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(machine.config_path()).unwrap()).unwrap();
+    assert_eq!(saved["version"], 2);
+    assert_eq!(saved["spaces"][0]["space_key"], url);
+    assert_eq!(saved["spaces"][0]["space_url"], url);
+    assert_eq!(
+        saved["spaces"][0]["computer"],
+        "01890a5d-ac96-774b-bcce-b302099a8057"
+    );
+}
+
+#[test]
+fn a_desktop_origin_matching_the_only_pairing_starts_the_daemon() {
+    if !local_computer_ready() {
+        return;
+    }
+    let directory = tempfile::tempdir().unwrap();
+    let machine = MachineEnv::under(directory.path(), &directory.path().join("machine"));
+    let url = "https://neha.example.com";
+    let computer = "01890a5d-ac96-774b-bcce-b302099a8057";
+    write_pairings(
+        &machine,
+        &[(
+            url,
+            url,
+            computer,
+            &machine.user_home.join(".neha/computer-workspaces/neha"),
+        )],
+    );
+    let credential = directory.path().join("session").join("credential.json");
+
+    let mut daemon = ComputerDaemon::spawn_with_env(
+        &machine,
+        &credential,
+        &["computer", "run"],
+        &[("NEHA_DESKTOP_SPACE_URL", url)],
+    );
+    daemon.expect_line(&format!("Computer {computer} is running for {url}."));
+}
+
+#[test]
+fn a_desktop_origin_with_a_new_port_is_refused() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = MachineEnv::under(directory.path(), &directory.path().join("machine"));
+    write_pairings(
+        &machine,
+        &[(
+            "http://neha-0123456789abcdef.localhost",
+            "http://neha-0123456789abcdef.localhost:7337",
+            "01890a5d-ac96-774b-bcce-b302099a8057",
+            &machine.user_home.join(".neha/computer-workspaces/local"),
+        )],
+    );
+    let credential = directory.path().join("session/credential.json");
+    let mut command = Command::new(BIN);
+    machine.apply(&mut command);
+    let output = command
+        .args(["computer", "run"])
+        .env("NEHA_CREDENTIAL", &credential)
+        .env(
+            "NEHA_DESKTOP_SPACE_URL",
+            "http://neha-0123456789abcdef.localhost:7444",
+        )
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("pairing belongs to another Space")
+            && stderr.contains("paired with 1 Space")
+            && stderr.contains("--space"),
+        "stderr: {stderr}"
+    );
+    assert!(
+        !String::from_utf8_lossy(&output.stdout).contains("is running for"),
+        "the daemon must not start"
+    );
+}
+
+#[test]
+fn a_desktop_origin_with_several_pairings_is_refused_without_space() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = MachineEnv::under(directory.path(), &directory.path().join("machine"));
+    write_pairings(
+        &machine,
+        &[
+            (
+                "https://a.example.com",
+                "https://a.example.com",
+                "01890a5d-ac96-774b-bcce-b302099a8057",
+                &machine.user_home.join(".neha/computer-workspaces/a"),
+            ),
+            (
+                "https://b.example.com",
+                "https://b.example.com",
+                "01890a5d-ac96-774b-bcce-b302099a8058",
+                &machine.user_home.join(".neha/computer-workspaces/b"),
+            ),
+        ],
+    );
+    let credential = directory.path().join("session/credential.json");
+    let mut command = Command::new(BIN);
+    machine.apply(&mut command);
+    let output = command
+        .args(["computer", "run"])
+        .env("NEHA_CREDENTIAL", &credential)
+        .env("NEHA_DESKTOP_SPACE_URL", "https://a.example.com")
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("paired with 2 Spaces") && stderr.contains("pass --space"),
+        "the origin is an assertion, not a selector: {stderr}"
+    );
+}
+
+#[test]
+fn a_desktop_origin_with_space_selects_one_pairing_and_takes_a_workspace() {
+    if !local_computer_ready() {
+        return;
+    }
+    let directory = tempfile::tempdir().unwrap();
+    let machine = MachineEnv::under(directory.path(), &directory.path().join("machine"));
+    let computer = "01890a5d-ac96-774b-bcce-b302099a8057";
+    write_pairings(
+        &machine,
+        &[
+            (
+                "https://a.example.com",
+                "https://a.example.com",
+                computer,
+                &machine.user_home.join(".neha/computer-workspaces/a"),
+            ),
+            (
+                "https://b.example.com",
+                "https://b.example.com",
+                "01890a5d-ac96-774b-bcce-b302099a8058",
+                &machine.user_home.join(".neha/computer-workspaces/b"),
+            ),
+        ],
+    );
+    let credential = directory.path().join("session/credential.json");
+    let workspace = directory.path().join("chosen-workspace");
+
+    let mut daemon = ComputerDaemon::spawn_with_env(
+        &machine,
+        &credential,
+        &[
+            "computer",
+            "run",
+            "--space",
+            "https://a.example.com",
+            "--workspace",
+            workspace.to_str().unwrap(),
+        ],
+        &[("NEHA_DESKTOP_SPACE_URL", "https://a.example.com")],
+    );
+    daemon.expect_line(&format!(
+        "Computer {computer} is running for https://a.example.com."
+    ));
+    daemon.expect_line(&format!(
+        "Workspace root: {}",
+        std::fs::canonicalize(&workspace).unwrap().display()
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_space_refusal_does_not_reflect_the_pairing_secret() {
+    use std::sync::Mutex as StdMutex;
+
+    use axum::extract::Json;
+    use axum::http::StatusCode;
+    use axum::routing::post;
+
+    let captured = Arc::new(StdMutex::new(String::new()));
+    let recorder = Arc::clone(&captured);
+    let app = axum::Router::new().route(
+        "/api/computers/pair",
+        post(move |Json(body): Json<serde_json::Value>| {
+            let recorder = Arc::clone(&recorder);
+            async move {
+                let token = body["token"].as_str().unwrap_or_default().to_owned();
+                *recorder.lock().unwrap() = token.clone();
+                (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({
+                        "code": "reflected",
+                        "message": format!("rejected token {token} at https://secret.example"),
+                    })),
+                )
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let directory = tempfile::tempdir().unwrap();
+    let machine = MachineEnv::under(directory.path(), &directory.path().join("machine"));
+    let credential = directory.path().join("session/credential.json");
+    let mut command = Command::new(BIN);
+    machine.apply(&mut command);
+    let output = command
+        .args([
+            "computer",
+            "pair",
+            "--space",
+            &url,
+            "--pairing-code",
+            "--yes",
+        ])
+        .env("NEHA_CREDENTIAL", &credential)
+        .output()
+        .unwrap();
+    server.abort();
+
+    let token = captured.lock().unwrap().clone();
+    assert!(!token.is_empty(), "the pairing start carried a token");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "the pairing must fail");
+    assert!(
+        stderr.contains("the Space refused the pairing (HTTP 400)"),
+        "stderr: {stderr}"
+    );
+    for reflected in [token.as_str(), "secret.example", "reflected"] {
+        assert!(
+            !stdout.contains(reflected) && !stderr.contains(reflected),
+            "the error reflected {reflected:?}:\nstdout: {stdout}\nstderr: {stderr}"
+        );
     }
 }

@@ -341,7 +341,7 @@ Use `pg_dump` for a logical backup or the provider's native snapshot tool for a 
 
 A Hosted Computer keeps one Workspace root, `workspaces/<computer-id>` in the Space home. Every Bot assigned to the Computer works in its own directory inside that root, `workspaces/<computer-id>/<bot-id>`, so one backup copies the root and with it every Bot's files.
 
-A Local Computer is not part of a Space backup. By default, its pairing in `~/.config/neha/computer.json` and its Bots' directories under `~/.neha/workspaces` sit on the machine, so back them up there.
+A Local Computer is not part of a Space backup. By default, its pairing in `~/.config/neha/computer.json` and its Bots' directories under each Space's root in `~/.neha/computer-workspaces/<slug>` (a version 1 pairing keeps `~/.neha/workspaces`) sit on the machine, so back them up there.
 
 | Store | What to copy |
 | --- | --- |
