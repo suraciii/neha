@@ -1108,10 +1108,13 @@ async fn a_bot_moves_to_another_local_computer() {
         "the Space restarts on the port its Computers saved"
     );
     std::fs::remove_file(&credential).unwrap();
+    // The loopback listener redirects the sign-in to the canonical Local
+    // origin; sign in there so the POST never meets that redirect.
+    let restart_url = super::canonical_local_origin(&home, &new_url);
     run(
         &home,
         &credential,
-        &["login", "--name", "Ada", "--server", &new_url],
+        &["login", "--name", "Ada", "--server", &restart_url],
     );
     wait_for_computer_online(&home, &credential, &b.computer);
     let shown = run(&home, &credential, &["bot", "show", &bot]);
