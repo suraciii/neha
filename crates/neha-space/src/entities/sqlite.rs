@@ -1,27 +1,28 @@
 //! SQLite `space_entities` writes inside the caller's append transaction.
 
 use neha::seq::Seq;
+use sqlx::Row;
 use sqlx::SqliteConnection;
 use sqlx::sqlite::Sqlite;
 
-use super::{EntityChange, EntityKindName, EntityMutation};
+use super::{EntityChange, EntityKindName, EntityMutation, RUN_TUPLE_KINDS};
+use crate::projection::RunScope;
 use crate::store::StoreError;
 
 const MAX_BATCH_ROWS: usize = 500;
 const MAX_BINDS: usize = 999;
-const RUN_TUPLE_KINDS: [EntityKindName; 6] = [
-    EntityKindName::RunStep,
-    EntityKindName::RunReply,
-    EntityKindName::RunSteer,
-    EntityKindName::RunAnswer,
-    EntityKindName::ReplySeq,
-    EntityKindName::WaitSkip,
-];
+/// One `(kind, lower, upper)` tuple per Run in a `VALUES` range join.
+const RUN_RANGES_PER_STATEMENT: usize = MAX_BINDS / 3;
 
 pub(crate) async fn write_entities(
     transaction: &mut sqlx::Transaction<'_, Sqlite>,
     mutations: &[EntityMutation],
 ) -> Result<(), StoreError> {
+    for mutation in mutations {
+        if let EntityChange::DeleteRunScope { scope } = &mutation.change {
+            delete_run_scope(transaction, scope).await?;
+        }
+    }
     for mutation in mutations {
         if let EntityChange::DeleteRunChildren {
             run,
@@ -131,5 +132,170 @@ async fn delete_run_children(
         }
         query.execute(&mut *transaction).await?;
     }
+    Ok(())
+}
+
+async fn delete_run_scope(
+    transaction: &mut SqliteConnection,
+    scope: &RunScope,
+) -> Result<(), StoreError> {
+    let runs = scope_run_ids(transaction, scope).await?;
+    if runs.is_empty() {
+        return Ok(());
+    }
+    for chunk in runs.chunks(MAX_BINDS - 1) {
+        delete_entities_by_id(transaction, EntityKindName::ActiveRun, chunk).await?;
+    }
+    for kind in RUN_TUPLE_KINDS {
+        delete_entities_by_run_prefix(transaction, kind, &runs).await?;
+    }
+    for chunk in runs.chunks(MAX_BINDS - 1) {
+        delete_actions_of_runs(transaction, chunk).await?;
+    }
+    Ok(())
+}
+
+async fn scope_run_ids(
+    transaction: &mut SqliteConnection,
+    scope: &RunScope,
+) -> Result<Vec<String>, StoreError> {
+    match scope {
+        RunScope::Bot { bot, chats } => {
+            if chats.is_empty() {
+                let runs = sqlx::query_scalar("SELECT run_id FROM proj_runs WHERE bot_id = ?")
+                    .bind(bot.to_string())
+                    .fetch_all(&mut *transaction)
+                    .await?;
+                return Ok(runs);
+            }
+            // A Run in an owned Chat may name another Bot, and a Run of this
+            // Bot may appear in every chunk's union; the set keeps it once.
+            let mut runs = std::collections::BTreeSet::new();
+            for chunk in chats.chunks(MAX_BINDS - 1) {
+                let placeholders = std::iter::repeat_n("?", chunk.len())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let sql = format!(
+                    "SELECT run_id FROM proj_runs \
+                     WHERE bot_id = ? OR chat_id IN ({placeholders})"
+                );
+                let mut query =
+                    sqlx::query(sqlx::AssertSqlSafe(sql.as_str())).bind(bot.to_string());
+                for chat in chunk {
+                    query = query.bind(chat.to_string());
+                }
+                runs.extend(
+                    query
+                        .fetch_all(&mut *transaction)
+                        .await?
+                        .into_iter()
+                        .map(|row| row.get::<String, _>("run_id")),
+                );
+            }
+            Ok(runs.into_iter().collect())
+        }
+        RunScope::Chats(chats) => {
+            let mut runs = Vec::new();
+            for chunk in chats.chunks(MAX_BINDS) {
+                let placeholders = std::iter::repeat_n("?", chunk.len())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let sql = format!("SELECT run_id FROM proj_runs WHERE chat_id IN ({placeholders})");
+                let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()));
+                for chat in chunk {
+                    query = query.bind(chat.to_string());
+                }
+                runs.extend(
+                    query
+                        .fetch_all(&mut *transaction)
+                        .await?
+                        .into_iter()
+                        .map(|row| row.get::<String, _>("run_id")),
+                );
+            }
+            Ok(runs)
+        }
+    }
+}
+
+async fn delete_entities_by_id(
+    transaction: &mut SqliteConnection,
+    kind: EntityKindName,
+    ids: &[String],
+) -> Result<(), StoreError> {
+    let placeholders = std::iter::repeat_n("?", ids.len())
+        .collect::<Vec<_>>()
+        .join(",");
+    let sql =
+        format!("DELETE FROM space_entities WHERE kind = ? AND entity_id IN ({placeholders})");
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str())).bind(kind.as_str());
+    for id in ids {
+        query = query.bind(id.as_str());
+    }
+    query.execute(&mut *transaction).await?;
+    Ok(())
+}
+
+/// Returns the statement that deletes every tuple-key entity of `ranges`
+/// Runs of one kind.
+///
+/// The bounds travel as `VALUES` rows joined to the `(kind, entity_id)`
+/// primary-key index, so SQLite probes the index once per Run instead of
+/// scanning the whole kind; the outer `rowid IN` then removes only the rows
+/// those probes found.
+pub(super) fn run_prefix_delete_sql(ranges: usize) -> String {
+    let mut sql = String::from(
+        "DELETE FROM space_entities WHERE rowid IN (\
+         SELECT se.rowid FROM space_entities AS se JOIN (VALUES ",
+    );
+    for index in 0..ranges {
+        if index > 0 {
+            sql.push(',');
+        }
+        sql.push_str("(?,?,?)");
+    }
+    sql.push_str(
+        ") AS ranges ON se.kind = ranges.column1 \
+         AND se.entity_id >= ranges.column2 AND se.entity_id < ranges.column3)",
+    );
+    sql
+}
+
+pub(super) async fn delete_entities_by_run_prefix(
+    transaction: &mut SqliteConnection,
+    kind: EntityKindName,
+    runs: &[String],
+) -> Result<(), StoreError> {
+    for chunk in runs.chunks(RUN_RANGES_PER_STATEMENT) {
+        let sql = run_prefix_delete_sql(chunk.len());
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()));
+        for run in chunk {
+            query = query
+                .bind(kind.as_str())
+                .bind(format!("[\"{run}\","))
+                .bind(format!("[\"{run}\"-"));
+        }
+        query.execute(&mut *transaction).await?;
+    }
+    Ok(())
+}
+
+async fn delete_actions_of_runs(
+    transaction: &mut SqliteConnection,
+    runs: &[String],
+) -> Result<(), StoreError> {
+    let placeholders = std::iter::repeat_n("?", runs.len())
+        .collect::<Vec<_>>()
+        .join(",");
+    let sql = format!(
+        "DELETE FROM space_entities WHERE kind = ? AND entity_id IN \
+         (SELECT action_id FROM proj_run_actions WHERE run_id IN ({placeholders}))"
+    );
+    let mut query =
+        sqlx::query(sqlx::AssertSqlSafe(sql.as_str())).bind(EntityKindName::RunAction.as_str());
+    for run in runs {
+        query = query.bind(run.as_str());
+    }
+    query.execute(&mut *transaction).await?;
     Ok(())
 }

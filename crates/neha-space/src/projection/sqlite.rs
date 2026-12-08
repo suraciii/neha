@@ -72,6 +72,14 @@ pub(crate) async fn write_projections(
             delete_fts(transaction, &id.to_string()).await?;
         }
     }
+    // A scoped Run delete refreshes each Thread it emptied once. The rows it
+    // names must be read before the delete below removes them.
+    let mut thread_refreshes = BTreeSet::new();
+    for mutation in mutations {
+        if let ProjectionMutation::RunScopeDelete { scope } = mutation {
+            collect_run_scope_threads(transaction, scope, &mut thread_refreshes).await?;
+        }
+    }
     for child_first in [true, false] {
         for table in ProjectionTable::ALL {
             if table.child_first() != child_first {
@@ -104,7 +112,6 @@ pub(crate) async fn write_projections(
             }
         }
     }
-    let mut thread_refreshes = BTreeSet::new();
     for mutation in mutations {
         match mutation {
             ProjectionMutation::ResolveRunThread {
@@ -320,6 +327,25 @@ async fn delete_one(
                 refresh_thread_status(&mut *transaction, *chat_id, thread).await?;
             }
         }
+        ProjectionMutation::RunScopeDelete { scope } => {
+            for (predicate, binds) in scope_predicates(scope) {
+                let action_sql = format!(
+                    "DELETE FROM proj_run_actions WHERE run_id IN \
+                     (SELECT run_id FROM proj_runs WHERE {predicate})"
+                );
+                let mut query = sqlx::query(sqlx::AssertSqlSafe(action_sql.as_str()));
+                for bind in &binds {
+                    query = query.bind(bind.as_str());
+                }
+                query.execute(&mut *transaction).await?;
+                let run_sql = format!("DELETE FROM proj_runs WHERE {predicate}");
+                let mut query = sqlx::query(sqlx::AssertSqlSafe(run_sql.as_str()));
+                for bind in &binds {
+                    query = query.bind(bind.as_str());
+                }
+                query.execute(&mut *transaction).await?;
+            }
+        }
         _ => {
             let key = mutation.key();
             let predicates = key
@@ -344,6 +370,71 @@ async fn delete_one(
                 );
             }
             query.execute(&mut *transaction).await?;
+        }
+    }
+    Ok(())
+}
+
+/// States one SQL predicate per statement's bind budget for a Run scope.
+///
+/// A Bot scope is one predicate. A Chat scope may name more Chats than one
+/// SQLite statement accepts, so it becomes one predicate per chunk; every
+/// statement still deletes by scope, never by Run.
+fn scope_predicates(scope: &RunScope) -> Vec<(String, Vec<String>)> {
+    match scope {
+        RunScope::Bot { bot, chats } if chats.is_empty() => {
+            vec![("bot_id = ?".to_owned(), vec![bot.to_string()])]
+        }
+        RunScope::Bot { bot, chats } => chats
+            .chunks(MAX_BINDS - 1)
+            .map(|chunk| {
+                let placeholders = std::iter::repeat_n("?", chunk.len())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let mut binds = Vec::with_capacity(chunk.len() + 1);
+                binds.push(bot.to_string());
+                binds.extend(chunk.iter().map(Id::to_string));
+                (
+                    format!("(bot_id = ? OR chat_id IN ({placeholders}))"),
+                    binds,
+                )
+            })
+            .collect(),
+        RunScope::Chats(chats) => chats
+            .chunks(MAX_BINDS)
+            .map(|chunk| {
+                let placeholders = std::iter::repeat_n("?", chunk.len())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                (
+                    format!("chat_id IN ({placeholders})"),
+                    chunk.iter().map(Id::to_string).collect(),
+                )
+            })
+            .collect(),
+    }
+}
+
+async fn collect_run_scope_threads(
+    transaction: &mut SqliteConnection,
+    scope: &RunScope,
+    refreshes: &mut BTreeSet<(Id, Id)>,
+) -> Result<(), StoreError> {
+    for (predicate, binds) in scope_predicates(scope) {
+        let sql = format!(
+            "SELECT DISTINCT chat_id, thread_id FROM proj_runs \
+             WHERE {predicate} AND thread_id IS NOT NULL AND subagent IS NULL"
+        );
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()));
+        for bind in &binds {
+            query = query.bind(bind.as_str());
+        }
+        for row in query.fetch_all(&mut *transaction).await? {
+            let chat: String = row.try_get("chat_id")?;
+            let thread: String = row.try_get("thread_id")?;
+            if let (Ok(chat), Ok(thread)) = (chat.parse(), thread.parse()) {
+                refreshes.insert((chat, thread));
+            }
         }
     }
     Ok(())

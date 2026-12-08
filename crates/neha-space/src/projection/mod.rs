@@ -34,11 +34,17 @@ pub(crate) use postgres::{
 pub(crate) use sqlite::write_projections as write_sqlite_projections;
 pub(crate) use sqlite::{invalidate_sqlite_marker, reset_sqlite_projections, write_sqlite_marker};
 
+use std::collections::{BTreeMap, HashMap};
+
 use neha::id::Id;
+use neha::record::{Event, EventData, EventKind};
+use neha::seq::Seq;
 use serde::Serialize;
 use serde_json::Value;
+use thiserror::Error;
 
 use crate::search::fold_search_text;
+use crate::state::ChatView;
 
 /// A scalar stored in a portable TEXT/BIGINT/INTEGER projection column.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -254,6 +260,142 @@ impl ProjectionRowKey {
             parts: vec![ProjectionKey::Text(id.to_string())],
         }
     }
+}
+
+/// The Runs one cascade event removes, as a predicate the SQL writers apply
+/// without a Run view from Hot State.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum RunScope {
+    /// Every Run of one Bot, and every Run in a private Chat that Bot owns.
+    ///
+    /// The reducer removes `run.bot == bot || bot_chats.contains(run.chat)`.
+    /// An older `RunStarted` may name a Bot that differs from its Chat's Bot,
+    /// so the owned Chats are part of the exact scope rather than implied by
+    /// the Bot id.
+    Bot { bot: Id, chats: Vec<Id> },
+    /// Every Run in the listed private Chats of a removed User.
+    Chats(Vec<Id>),
+}
+
+impl RunScope {
+    /// Whether a Run of `bot` in `chat` belongs to this scope.
+    pub(crate) fn covers(&self, bot: Id, chat: Id) -> bool {
+        match self {
+            Self::Bot { bot: scope, chats } => *scope == bot || chats.contains(&chat),
+            Self::Chats(chats) => chats.contains(&chat),
+        }
+    }
+
+    /// A stable identity for coalescing the mutation and naming its entity
+    /// delete. Owned Chats arrive sorted and deduplicated, so equal scopes
+    /// name equal keys.
+    pub(crate) fn key(&self) -> String {
+        match self {
+            Self::Bot { bot, chats } => format!(
+                "bot:{bot}:{}",
+                chats
+                    .iter()
+                    .map(Id::to_string)
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+            Self::Chats(chats) => format!(
+                "chats:{}",
+                chats
+                    .iter()
+                    .map(Id::to_string)
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+        }
+    }
+}
+
+/// A cascade event whose data could not be decoded into a Run scope.
+#[derive(Clone, Debug, PartialEq, Eq, Error)]
+#[error("event {kind:?} at sequence {seq} could not be scoped: {message}")]
+pub(crate) struct RunScopeError {
+    kind: EventKind,
+    seq: Seq,
+    message: String,
+}
+
+/// Derives the Run-deletion scopes of one event batch in event order.
+///
+/// The reducer removes Runs from the private Chats that exist when the
+/// removal event applies. A Chat created earlier in the same batch therefore
+/// counts, including a Group identifier reused as a Chat identifier, and a
+/// Chat removed earlier in the batch no longer does. `base_chats` is the
+/// committed Chat map; the Runs themselves are never enumerated, so a base
+/// State without resident Run views can still state the deletion completely.
+pub(crate) fn run_scopes(
+    base_chats: &HashMap<Id, ChatView>,
+    events: &[Event],
+) -> Result<Vec<RunScope>, RunScopeError> {
+    // A batch that removes no Runs pays no Chat copy; only these two kinds
+    // delete Runs.
+    if !events
+        .iter()
+        .any(|event| matches!(event.kind, EventKind::BotDeleted | EventKind::UserRemoved))
+    {
+        return Ok(Vec::new());
+    }
+    let mut chats = base_chats
+        .iter()
+        .map(|(id, chat)| (*id, (chat.owner, chat.bot)))
+        .collect::<BTreeMap<_, _>>();
+    let mut scopes = Vec::new();
+    for event in events {
+        if !matches!(
+            event.kind,
+            EventKind::ChatCreated | EventKind::BotDeleted | EventKind::UserRemoved
+        ) {
+            continue;
+        }
+        match event.kind.decode(&event.data) {
+            Ok(EventData::BotDeleted(deleted)) => {
+                let chats = take_chats(&mut chats, |_, (_, bot)| *bot == deleted.bot);
+                scopes.push(RunScope::Bot {
+                    bot: deleted.bot,
+                    chats,
+                });
+            }
+            Ok(EventData::UserRemoved(removed)) => {
+                let chats = take_chats(&mut chats, |_, (owner, _)| *owner == removed.user);
+                if !chats.is_empty() {
+                    scopes.push(RunScope::Chats(chats));
+                }
+            }
+            Ok(EventData::ChatCreated(created)) => {
+                chats.insert(created.chat, (created.owner, created.bot));
+            }
+            Ok(_) => unreachable!("a decoded event keeps its own kind"),
+            Err(error) => {
+                return Err(RunScopeError {
+                    kind: event.kind,
+                    seq: event.seq,
+                    message: error.to_string(),
+                });
+            }
+        }
+    }
+    Ok(scopes)
+}
+
+/// Removes and returns the sorted Chats one cascade event deletes.
+fn take_chats(
+    chats: &mut BTreeMap<Id, (Id, Id)>,
+    mut matches: impl FnMut(&Id, &(Id, Id)) -> bool,
+) -> Vec<Id> {
+    let taken = chats
+        .iter()
+        .filter(|(id, chat)| matches(id, chat))
+        .map(|(id, _)| *id)
+        .collect::<Vec<_>>();
+    for id in &taken {
+        chats.remove(id);
+    }
+    taken
 }
 
 /// One typed row. Field names and order exactly match the projection column catalog.
@@ -890,6 +1032,11 @@ pub(crate) enum ProjectionMutation {
         actions: Vec<Id>,
         refresh_status: bool,
     },
+    /// Removes every Run a cascade event deletes, with its actions, using one
+    /// scoped predicate instead of one `RunDelete` per Run.
+    RunScopeDelete {
+        scope: RunScope,
+    },
     /// Resolves a run's thread from the already written message row by its
     /// primary key, without scanning the in-memory message history.
     ResolveRunThread {
@@ -937,6 +1084,7 @@ impl ProjectionMutation {
                 | Self::FileDelete(_)
                 | Self::FileScopeDelete { .. }
                 | Self::RunDelete { .. }
+                | Self::RunScopeDelete { .. }
                 | Self::RunActionsReconcile { .. }
                 | Self::PageVersionsDelete(_)
                 | Self::ApprovalDelete(_)
@@ -980,6 +1128,10 @@ impl ProjectionMutation {
             Self::RunDelete { run_id, .. } | Self::ResolveRunThread { run_id, .. } => {
                 ProjectionRowKey::text(ProjectionTable::Runs, *run_id)
             }
+            Self::RunScopeDelete { scope } => ProjectionRowKey {
+                table: ProjectionTable::Runs,
+                parts: vec![ProjectionKey::Reconcile(scope.key())],
+            },
             Self::RunActionsReconcile { run_id, .. } => ProjectionRowKey {
                 table: ProjectionTable::Actions,
                 parts: vec![ProjectionKey::Reconcile(run_id.to_string())],

@@ -8,6 +8,7 @@ use neha::seq::Seq;
 use serde_json::Value;
 use thiserror::Error;
 
+use crate::projection::RunScope;
 use crate::state::{
     ApprovalView, Change, OrderDelta, QuestionView, RunView, State, StateCollections, StateDelta,
     VaultRequestView, VecDelta,
@@ -68,6 +69,7 @@ impl EntityMaterializer {
     pub(crate) fn mutations(
         delta: &StateDelta,
         state: &State,
+        scopes: &[RunScope],
     ) -> Result<Vec<EntityMutation>, EntityMaterializeError> {
         let mut output = MutationBuilder::default();
         collect_settings(delta, state, &mut output)?;
@@ -75,9 +77,12 @@ impl EntityMaterializer {
         collect_chats(delta, state, &mut output)?;
         collect_vec_entities(delta, state, &mut output)?;
         collect_set_entities(delta, &mut output)?;
-        collect_run_children(delta, state, &mut output)?;
-        collect_runs(delta, state, &mut output)?;
-        collect_pending_and_run_references(delta, state, &mut output)?;
+        // One point lookup per Run for every child and reference pass.
+        let runs = run_change_map(&delta.runs.changes);
+        collect_run_children(delta, state, &runs, &mut output)?;
+        collect_runs(delta, state, &runs, scopes, &mut output)?;
+        collect_run_scope_deletes(scopes, &mut output);
+        collect_pending_and_run_references(delta, state, &runs, &mut output)?;
         Ok(output.finish())
     }
 }
@@ -86,6 +91,7 @@ impl EntityMaterializer {
 struct MutationBuilder {
     rows: BTreeMap<(EntityKindName, String), EntityMutation>,
     run_deletes: BTreeMap<Id, EntityMutation>,
+    run_scope_deletes: Vec<EntityMutation>,
 }
 
 impl MutationBuilder {
@@ -177,11 +183,29 @@ impl MutationBuilder {
         Ok(())
     }
 
+    fn delete_run_scope(&mut self, scope: &RunScope) {
+        self.run_scope_deletes.push(EntityMutation {
+            kind: EntityKindName::ActiveRun,
+            entity_id: scope.key(),
+            dto_version: ENTITY_DTO_VERSION,
+            change: EntityChange::DeleteRunScope {
+                scope: scope.clone(),
+            },
+        });
+    }
+
     fn finish(self) -> Vec<EntityMutation> {
-        self.run_deletes
-            .into_values()
+        self.run_scope_deletes
+            .into_iter()
+            .chain(self.run_deletes.into_values())
             .chain(self.rows.into_values())
             .collect()
+    }
+}
+
+fn collect_run_scope_deletes(scopes: &[RunScope], output: &mut MutationBuilder) {
+    for scope in scopes {
+        output.delete_run_scope(scope);
     }
 }
 
@@ -897,10 +921,11 @@ fn collect_set_entities(
 fn collect_run_children(
     delta: &StateDelta,
     state: &State,
+    runs: &RunChangeMap<'_>,
     output: &mut MutationBuilder,
 ) -> Result<(), EntityMaterializeError> {
     collect_run_vec(
-        &delta.runs.changes,
+        runs,
         state,
         &delta.replies.changes,
         &state.replies,
@@ -915,7 +940,7 @@ fn collect_run_children(
         output,
     )?;
     collect_run_vec(
-        &delta.runs.changes,
+        runs,
         state,
         &delta.run_steers.changes,
         &state.run_steers,
@@ -930,7 +955,7 @@ fn collect_run_children(
         output,
     )?;
     collect_run_vec(
-        &delta.runs.changes,
+        runs,
         state,
         &delta.wait_skips.changes,
         &state.wait_skips,
@@ -945,7 +970,7 @@ fn collect_run_children(
         output,
     )?;
     for ((run, step, call), change) in &delta.vault_answers.changes {
-        if !is_active_run(state, &delta.runs.changes, *run) {
+        if !is_active_run(state, runs, *run) {
             continue;
         }
         if matches!(change, Change::Upsert(_)) {
@@ -964,7 +989,7 @@ fn collect_run_children(
         )?;
     }
     for ((run, step, call), change) in &delta.memory_answers.changes {
-        if !is_active_run(state, &delta.runs.changes, *run) {
+        if !is_active_run(state, runs, *run) {
             continue;
         }
         if matches!(change, Change::Upsert(_)) {
@@ -983,7 +1008,7 @@ fn collect_run_children(
         )?;
     }
     for ((run, step, call), change) in &delta.plan_writes.changes {
-        if !is_active_run(state, &delta.runs.changes, *run) {
+        if !is_active_run(state, runs, *run) {
             continue;
         }
         if matches!(change, Change::Upsert(_)) {
@@ -1002,7 +1027,7 @@ fn collect_run_children(
         )?;
     }
     for ((run, step, call), change) in &delta.subagent_answers.changes {
-        if !is_active_run(state, &delta.runs.changes, *run) {
+        if !is_active_run(state, runs, *run) {
             continue;
         }
         if matches!(change, Change::Upsert(_)) {
@@ -1021,7 +1046,7 @@ fn collect_run_children(
         )?;
     }
     for ((run, step), change) in &delta.reply_seqs.changes {
-        if !is_active_run(state, &delta.runs.changes, *run) {
+        if !is_active_run(state, runs, *run) {
             continue;
         }
         let id = tuple_json(&[
@@ -1045,7 +1070,7 @@ fn collect_run_children(
 }
 
 fn collect_run_vec<T: Clone>(
-    runs: &[(Id, Change<RunView>)],
+    runs: &RunChangeMap<'_>,
     state: &State,
     changes: &[(Id, Change<Vec<T>>)],
     base: &HashMap<Id, Vec<T>>,
@@ -1156,6 +1181,8 @@ fn answer_exists<K: Eq + std::hash::Hash, V: Clone>(
 fn collect_runs(
     delta: &StateDelta,
     state: &State,
+    runs: &RunChangeMap<'_>,
+    scopes: &[RunScope],
     output: &mut MutationBuilder,
 ) -> Result<(), EntityMaterializeError> {
     let touched = delta
@@ -1198,18 +1225,18 @@ fn collect_runs(
             touched
         });
     for (id, seq) in touched {
-        let change = delta
-            .runs
-            .changes
-            .iter()
-            .find(|(known, _)| *known == id)
-            .map(|(_, change)| change);
+        let change = runs.get(&id).copied();
         let (run, active, run_changed) = match change {
             Some(Change::Upsert(touch)) => (&touch.value, is_active(&touch.value), true),
             Some(Change::Delete { .. }) => {
                 let Some(run) = state.runs.get(&id) else {
                     continue;
                 };
+                // The scoped delete removes this Run and its tuple children
+                // from `space_entities`; a per-Run delete would repeat it.
+                if scopes.iter().any(|scope| scope.covers(run.bot, run.chat)) {
+                    continue;
+                }
                 (run, false, true)
             }
             None => {
@@ -1341,6 +1368,7 @@ fn collect_runs(
 fn collect_pending_and_run_references(
     delta: &StateDelta,
     state: &State,
+    runs: &RunChangeMap<'_>,
     output: &mut MutationBuilder,
 ) -> Result<(), EntityMaterializeError> {
     collect_vec(
@@ -1354,13 +1382,13 @@ fn collect_pending_and_run_references(
             dto.ordinal = ordinal;
             EntityPayload::Approval(dto)
         },
-        |approval| approval_retained(state, &delta.runs.changes, approval),
+        |approval| approval_retained(state, runs, approval),
         output,
     )?;
     for (id, change) in &delta.questions.changes {
         match change {
             Change::Upsert(touch) => {
-                if question_retained(state, &delta.runs.changes, &touch.value) {
+                if question_retained(state, runs, &touch.value) {
                     output.upsert(
                         &EntityPayload::Question(QuestionDto::from(&touch.value)),
                         id.to_string(),
@@ -1378,7 +1406,7 @@ fn collect_pending_and_run_references(
     for (id, change) in &delta.vault_requests.changes {
         match change {
             Change::Upsert(touch) => {
-                if vault_request_retained(state, &delta.runs.changes, &touch.value) {
+                if vault_request_retained(state, runs, &touch.value) {
                     output.upsert(
                         &EntityPayload::VaultRequest(VaultRequestDto::from(&touch.value)),
                         id.to_string(),
@@ -1397,7 +1425,7 @@ fn collect_pending_and_run_references(
     // earlier batch. Pending cards keep their independent pending lifetime.
     let mut approval_refs = BTreeMap::<Id, Seq>::new();
     for (run, change) in &delta.runs.changes {
-        if is_active_run(state, &delta.runs.changes, *run) {
+        if is_active_run(state, runs, *run) {
             continue;
         }
         let seq = match change {
@@ -1417,7 +1445,7 @@ fn collect_pending_and_run_references(
             let retained = state
                 .questions
                 .get(&id)
-                .is_some_and(|question| question_retained(state, &delta.runs.changes, question));
+                .is_some_and(|question| question_retained(state, runs, question));
             if !retained {
                 output.delete(EntityKindName::Question, id.to_string(), seq);
             }
@@ -1426,7 +1454,7 @@ fn collect_pending_and_run_references(
             let retained = state
                 .vault_requests
                 .get(&id)
-                .is_some_and(|request| vault_request_retained(state, &delta.runs.changes, request));
+                .is_some_and(|request| vault_request_retained(state, runs, request));
             if !retained {
                 output.delete(EntityKindName::VaultRequest, id.to_string(), seq);
             }
@@ -1437,7 +1465,7 @@ fn collect_pending_and_run_references(
             let Some(seq) = approval_refs.get(&approval.approval).copied() else {
                 continue;
             };
-            if !approval_retained(state, &delta.runs.changes, approval) {
+            if !approval_retained(state, runs, approval) {
                 output.delete(EntityKindName::Approval, approval.approval.to_string(), seq);
             }
         }
@@ -1445,22 +1473,14 @@ fn collect_pending_and_run_references(
     Ok(())
 }
 
-fn approval_retained(
-    state: &State,
-    runs: &[(Id, Change<RunView>)],
-    approval: &ApprovalView,
-) -> bool {
+fn approval_retained(state: &State, runs: &RunChangeMap<'_>, approval: &ApprovalView) -> bool {
     approval.decided.is_none() && !approval.expired
         || final_run(state, runs, approval.run)
             .filter(|run| is_active(run))
             .is_some_and(|run| run.approval == Some(approval.approval))
 }
 
-fn question_retained(
-    state: &State,
-    runs: &[(Id, Change<RunView>)],
-    question: &QuestionView,
-) -> bool {
+fn question_retained(state: &State, runs: &RunChangeMap<'_>, question: &QuestionView) -> bool {
     question.pending()
         || final_run(state, runs, question.run)
             .filter(|run| is_active(run))
@@ -1469,7 +1489,7 @@ fn question_retained(
 
 fn vault_request_retained(
     state: &State,
-    runs: &[(Id, Change<RunView>)],
+    runs: &RunChangeMap<'_>,
     request: &VaultRequestView,
 ) -> bool {
     request.pending()
@@ -1478,16 +1498,15 @@ fn vault_request_retained(
             .is_some_and(|run| run.vault_request == Some(request.request))
 }
 
-fn final_run<'a>(
-    state: &'a State,
-    changes: &'a [(Id, Change<RunView>)],
-    id: Id,
-) -> Option<&'a RunView> {
-    match changes
-        .iter()
-        .find(|(key, _)| *key == id)
-        .map(|(_, change)| change)
-    {
+/// One point lookup per Run in the batch instead of a linear scan per entry.
+type RunChangeMap<'a> = HashMap<Id, &'a Change<RunView>>;
+
+fn run_change_map(changes: &[(Id, Change<RunView>)]) -> RunChangeMap<'_> {
+    changes.iter().map(|(id, change)| (*id, change)).collect()
+}
+
+fn final_run<'a>(state: &'a State, changes: &RunChangeMap<'a>, id: Id) -> Option<&'a RunView> {
+    match changes.get(&id).copied() {
         Some(Change::Upsert(touch)) => Some(&touch.value),
         Some(Change::Delete { .. }) => None,
         None => state.runs.get(&id),
@@ -1501,7 +1520,7 @@ fn is_active(run: &RunView) -> bool {
     )
 }
 
-fn is_active_run(state: &State, changes: &[(Id, Change<RunView>)], id: Id) -> bool {
+fn is_active_run(state: &State, changes: &RunChangeMap<'_>, id: Id) -> bool {
     final_run(state, changes, id).is_some_and(is_active)
 }
 

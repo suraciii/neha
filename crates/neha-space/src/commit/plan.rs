@@ -170,12 +170,17 @@ impl CommitPlan {
         }
         let next_wakeup_at = next_wakeup.next_wakeup_at(now);
         let state_delta = overlay.into_delta();
-        let mut entity_mutations =
-            EntityMaterializer::mutations(&state_delta, base).map_err(|error| {
-                CommitPlanError::Entity {
-                    message: error.to_string(),
-                }
-            })?;
+        // Both read models state the same cascade deletion, so derive it once
+        // from the committed Chat map and the batch's events.
+        let run_scopes = crate::projection::run_scopes(&base.chats, &events).map_err(|error| {
+            CommitPlanError::Projection {
+                message: error.to_string(),
+            }
+        })?;
+        let mut entity_mutations = EntityMaterializer::mutations(&state_delta, base, &run_scopes)
+            .map_err(|error| CommitPlanError::Entity {
+            message: error.to_string(),
+        })?;
         if expected_seq == Seq::ZERO
             && !entity_mutations
                 .iter()
@@ -187,10 +192,12 @@ impl CommitPlan {
                 }
             })?);
         }
-        let projection_mutations = ProjectionPlanner::mutations(base, &state_delta, &events)
-            .map_err(|error| CommitPlanError::Projection {
-                message: error.to_string(),
-            })?;
+        let projection_mutations =
+            ProjectionPlanner::mutations(base, &state_delta, &events, &run_scopes).map_err(
+                |error| CommitPlanError::Projection {
+                    message: error.to_string(),
+                },
+            )?;
         Ok(Self {
             expected_seq,
             events: events.into(),
