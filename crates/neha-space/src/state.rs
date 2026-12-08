@@ -1307,6 +1307,12 @@ pub struct RunView {
     pub budget_deadline: Option<Timestamp>,
     /// The Message that started it.
     pub message: Id,
+    /// The Group Thread of that Message when the Run was queued.
+    ///
+    /// The Thread is captured at queue time: a later Message under the same
+    /// identifier must not move a queued Run into another Thread.
+    #[serde(skip)]
+    pub thread_id: Option<Id>,
     /// The Subagent this Run works for, when it is one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagent: Option<Id>,

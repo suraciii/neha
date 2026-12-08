@@ -114,19 +114,32 @@ pub(crate) async fn write_projections(
                 refresh_status,
                 ..
             } => {
-                let thread = sqlx::query_scalar::<_, Option<String>>(
-                    "SELECT thread_id FROM proj_messages WHERE message_id = ?",
+                let current = sqlx::query_scalar::<_, Option<String>>(
+                    "SELECT thread_id FROM proj_runs WHERE run_id = ?",
                 )
-                .bind(message_id.to_string())
+                .bind(run_id.to_string())
                 .fetch_optional(&mut **transaction)
                 .await?
                 .flatten();
+                let had_current = current.is_some();
+                let thread = match current {
+                    Some(thread) => Some(thread),
+                    None => sqlx::query_scalar::<_, Option<String>>(
+                        "SELECT thread_id FROM proj_messages WHERE message_id = ?",
+                    )
+                    .bind(message_id.to_string())
+                    .fetch_optional(&mut **transaction)
+                    .await?
+                    .flatten(),
+                };
                 if let Some(thread) = thread {
-                    sqlx::query("UPDATE proj_runs SET thread_id = ? WHERE run_id = ?")
-                        .bind(&thread)
-                        .bind(run_id.to_string())
-                        .execute(&mut **transaction)
-                        .await?;
+                    if !had_current {
+                        sqlx::query("UPDATE proj_runs SET thread_id = ? WHERE run_id = ?")
+                            .bind(&thread)
+                            .bind(run_id.to_string())
+                            .execute(&mut **transaction)
+                            .await?;
+                    }
                     if *refresh_status && let Ok(thread) = thread.parse() {
                         thread_refreshes.insert((*chat_id, thread));
                     }

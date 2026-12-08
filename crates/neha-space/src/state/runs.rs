@@ -62,6 +62,8 @@ where
             state.push_standing_admission((data.run, event.at));
         }
     }
+    let thread_id =
+        optional(state.message(data.message, data.chat))?.and_then(|message| message.thread_id);
     state.insert_run(
         data.run,
         RunView {
@@ -83,6 +85,7 @@ where
             standing_instruction: data.standing_instruction,
             session_time_zone: data.session_time_zone,
             message: data.message,
+            thread_id,
             subagent: data.subagent,
             subagent_title: data.subagent_title,
             subagent_parent: data.subagent_parent,
@@ -154,6 +157,7 @@ where
                 standing_instruction: None,
                 session_time_zone: None,
                 message: data.message,
+                thread_id: None,
                 subagent: data.subagent,
                 subagent_title: None,
                 subagent_parent: None,
@@ -1103,7 +1107,7 @@ impl State {
         // A Group Thread is its own Conversation: a Subagent spawned in one
         // Thread is never delivered to a Run in another.
         let thread = self
-            .message(view.chat, view.message)
+            .message(view.message, view.chat)
             .and_then(|message| message.thread_id);
         let mut deliveries: Vec<RunView> = self
             .runs
@@ -1114,7 +1118,7 @@ impl State {
                     && child.chat == view.chat
                     && child.acting == view.acting
                     && self
-                        .message(child.chat, child.message)
+                        .message(child.message, child.chat)
                         .and_then(|message| message.thread_id)
                         == thread
                     && matches!(

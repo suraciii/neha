@@ -126,6 +126,7 @@ fn state() -> (State, Id, Id, Id, Id) {
     state.runs.insert(
         run,
         RunView {
+            thread_id: None,
             result: None,
             delivered: false,
             subagent: None,

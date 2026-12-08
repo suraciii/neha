@@ -10,6 +10,7 @@ mod postgres_hosting_takeover;
 mod postgres_stateless_host;
 mod search;
 mod server;
+mod state_public;
 mod workers;
 
 use std::time::{Duration, Instant};

@@ -313,6 +313,7 @@ mod tests {
                 acting: neha::id::Id::new(),
                 command: neha::id::Id::new(),
                 message: neha::id::Id::new(),
+                thread_id: None,
                 settles_command: true,
                 allow_silent: false,
                 origin: neha::record::RunOrigin::User,

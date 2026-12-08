@@ -392,8 +392,9 @@ fn run_row(
     Ok(RunRow {
         run_id: run.id.to_string(),
         chat_id: run.chat.to_string(),
-        // Resolved by a primary-key message lookup after projection writes.
-        thread_id: None,
+        // Captured when the Run was queued: a later Message under the same
+        // identifier cannot move it into another Thread.
+        thread_id: id(run.thread_id),
         bot_id: run.bot.to_string(),
         acting_id: run.acting.to_string(),
         command_id: run.command.to_string(),
@@ -523,8 +524,6 @@ fn collect_runs(
                     run_id: touch.value.id,
                     chat_id: touch.value.chat,
                     message_id: touch.value.message,
-                    // Normal Subagents use origin `subagent`; delivery runs
-                    // have no subagent identity and remain thread-visible.
                     refresh_status: touch.value.subagent.is_none(),
                 });
                 for action in &touch.value.actions {

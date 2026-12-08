@@ -813,6 +813,7 @@ pub mod test_support {
             delivered: false,
             id,
             chat: neha::id::Id::new(),
+            thread_id: None,
             bot: neha::id::Id::new(),
             acting: neha::id::Id::new(),
             command: neha::id::Id::new(),

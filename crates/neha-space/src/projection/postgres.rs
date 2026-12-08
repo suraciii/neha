@@ -119,25 +119,40 @@ pub(crate) async fn write_projections(
                 message_id,
                 refresh_status,
             } => {
-                let thread = space_raw_query_scalar::<Option<String>>(
+                let current = space_raw_query_scalar::<Option<String>>(
                     space_id,
-                    "SELECT thread_id FROM proj_messages WHERE space_id = $1 AND message_id = $2",
+                    "SELECT thread_id FROM proj_runs WHERE space_id = $1 AND run_id = $2",
                 )
                 .bind(*space_id.as_uuid())
-                .bind(message_id.to_string())
+                .bind(run_id.to_string())
                 .fetch_optional(&mut *transaction)
                 .await?
                 .flatten();
-                if let Some(thread) = thread {
-                    space_raw_query(
+                let had_current = current.is_some();
+                let thread = match current {
+                    Some(thread) => Some(thread),
+                    None => space_raw_query_scalar::<Option<String>>(
                         space_id,
-                        "UPDATE proj_runs SET thread_id = $2 WHERE space_id = $1 AND run_id = $3",
+                        "SELECT thread_id FROM proj_messages WHERE space_id = $1 AND message_id = $2",
                     )
                     .bind(*space_id.as_uuid())
-                    .bind(&thread)
-                    .bind(run_id.to_string())
-                    .execute(&mut *transaction)
-                    .await?;
+                    .bind(message_id.to_string())
+                    .fetch_optional(&mut *transaction)
+                    .await?
+                    .flatten(),
+                };
+                if let Some(thread) = thread {
+                    if !had_current {
+                        space_raw_query(
+                            space_id,
+                            "UPDATE proj_runs SET thread_id = $2 WHERE space_id = $1 AND run_id = $3",
+                        )
+                        .bind(*space_id.as_uuid())
+                        .bind(&thread)
+                        .bind(run_id.to_string())
+                        .execute(&mut *transaction)
+                        .await?;
+                    }
                     if *refresh_status && let Ok(thread) = thread.parse() {
                         thread_refreshes.insert((*chat_id, thread));
                     }

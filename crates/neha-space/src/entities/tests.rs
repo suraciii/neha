@@ -112,6 +112,7 @@ fn run(id: Id) -> RunView {
         session_time_zone: Some("UTC".to_owned()),
         budget_deadline: Some(Timestamp::UNIX_EPOCH),
         message: Id::new(),
+        thread_id: None,
         subagent: None,
         subagent_title: None,
         subagent_parent: None,

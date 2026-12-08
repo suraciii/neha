@@ -232,8 +232,7 @@ impl<T: HistoryEntity> HistoryCollection<T> {
     }
 
     /// Looks up one storage key without requiring a complete collection.
-    #[allow(private_interfaces)]
-    pub fn get(&self, key: &T::Key) -> Option<&T> {
+    pub(crate) fn get_keyed(&self, key: &T::Key) -> Option<&T> {
         self.by_key.get(key).map(|entry| &entry.value)
     }
 
@@ -426,6 +425,21 @@ impl<T: HistoryEntity> HistoryCollection<T> {
         if remove_scope {
             self.by_scope.remove(scope);
         }
+    }
+}
+
+impl HistoryCollection<MessageView> {
+    /// Looks up one Message by its `(identifier, cursor)` key.
+    #[allow(dead_code)]
+    pub(crate) fn get(&self, key: &(Id, Seq)) -> Option<&MessageView> {
+        self.get_keyed(key)
+    }
+}
+
+impl HistoryCollection<FileView> {
+    /// Looks up one File by its `(identifier, Conversation)` key.
+    pub fn get(&self, key: &(Id, Id)) -> Option<&FileView> {
+        self.get_keyed(key)
     }
 }
 
@@ -677,9 +691,10 @@ impl<'a, T: HistoryEntity, H: EntityKind<Key = T::Key>> HistoryOverlay<'a, T, H>
                 Lookup::Loaded(value)
             }
             Some(HistoryChange::Delete) => Lookup::Absent,
-            None if read_set.contains::<H>(key) => {
-                self.base.get(key).map_or(Lookup::Absent, Lookup::Loaded)
-            }
+            None if read_set.contains::<H>(key) => self
+                .base
+                .get_keyed(key)
+                .map_or(Lookup::Absent, Lookup::Loaded),
             None => Lookup::NotLoaded(super::access::EntityKey { key: *key }),
         }
     }
