@@ -3076,7 +3076,7 @@ describe("App management", () => {
     expect(dialog.getAttribute("aria-labelledby")).toBe("settings-title");
     // One Models section holds the Providers, their Models, and the catalog;
     // Account holds terminal sign-in. Neither has a row of its own.
-    expect(view.container.querySelectorAll(".settings__item")).toHaveLength(10);
+    expect(view.container.querySelectorAll(".settings__item")).toHaveLength(13);
     expect(element(view, ".settings__item").textContent).toBe("Preferences");
     // Members and Invitations are two sections now, in the product's order.
     expect(settingsSection(view, "Members")).toBeTruthy();

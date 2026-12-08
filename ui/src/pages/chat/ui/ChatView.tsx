@@ -1,7 +1,15 @@
-import { createEffect, createSignal, onSettled, Show, untrack } from "solid-js";
-import type { BoardView, Message, TaskView, ThreadSummary } from "@/shared/api";
+import { createEffect, createMemo, createSignal, onSettled, Show, untrack } from "solid-js";
+import type {
+  BoardView,
+  Message,
+  ProviderScope,
+  QuotaStatusResult,
+  TaskView,
+  ThreadSummary,
+} from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
+import { formatMicroUsd } from "@/shared/lib/usage";
 import GroupBoard from "@/shared/ui/GroupBoard";
 import Icon from "@/shared/ui/Icon";
 import TaskFormSheet, { type TaskFormResult } from "@/shared/ui/TaskFormSheet";
@@ -106,6 +114,9 @@ export default function ChatView(props: ChatViewProps) {
   // A deep link may name a reply the Stream otherwise keeps inside its Thread.
   // Hold its id locally after the route clears its focus so the row stays put.
   const [pinnedMessage, setPinnedMessage] = createSignal<string | null>(null);
+  const [quotaStatus, setQuotaStatus] = createSignal<QuotaStatusResult | null>(null);
+  const [dismissedQuotaKey, setDismissedQuotaKey] = createSignal<string | null>(null);
+  let quotaGeneration = 0;
   let summaryGeneration = 0;
   let taskGeneration = 0;
   let boardTaskGeneration = 0;
@@ -361,6 +372,83 @@ export default function ChatView(props: ChatViewProps) {
       }
     },
   );
+  createEffect(
+    () => [props.conversationId, props.status, props.retiring === true] as const,
+    ([, runStatus, retiring]) => {
+      if (retiring || runStatus === "working" || typeof props.commands?.command !== "function") {
+        return;
+      }
+      const generation = ++quotaGeneration;
+      void Promise.resolve(props.commands.command<QuotaStatusResult>("quota_status"))
+        .then((answer) => {
+          if (generation === quotaGeneration && answer && typeof answer === "object") {
+            setQuotaStatus(answer);
+          }
+        })
+        .catch(() => {
+          // Older Spaces or offline states omit quota_status; keep chat uninterrupted.
+        });
+    },
+  );
+
+  const activeModelScope = createMemo<ProviderScope | null>(() => {
+    const bot = props.bot;
+    const models = props.models;
+    if (!bot || !models || models.length === 0) return null;
+    const resolved = bot.model
+      ? models.find((model) => model.id === bot.model)
+      : models.find((model) => model.is_default);
+    return resolved ? (resolved.scope ?? "space") : null;
+  });
+
+  const quotaBanner = createMemo<{ key: string; text: string } | null>(() => {
+    const current = quotaStatus();
+    if (!current) return null;
+    const scope = activeModelScope();
+    // Personal Models bypass Space monthly quotas and Deployment credits.
+    if (scope === "personal") return null;
+    const credit = current.deployment_credit;
+    const creditRelevant =
+      credit !== undefined &&
+      (scope === "deployment" ||
+        (scope === null && (credit.granted_micro_usd > 0 || credit.global_paused)));
+    if (creditRelevant && credit.global_paused) {
+      return { key: "credit-paused", text: t("chat.quotaBanner.creditPaused") };
+    }
+    if (creditRelevant && credit.exhausted) {
+      return { key: "credit-exhausted", text: t("chat.quotaBanner.creditExhausted") };
+    }
+    if (current.member?.exhausted) {
+      return {
+        key: `member-exhausted:${current.member.month_key}`,
+        text: t("chat.quotaBanner.memberExhausted", {
+          spent: formatMicroUsd(current.member.spent_micro_usd),
+          limit: formatMicroUsd(current.member.limit_micro_usd ?? 0),
+        }),
+      };
+    }
+    if (creditRelevant && credit.low_credit) {
+      return {
+        key: "credit-low",
+        text: t("chat.quotaBanner.creditLow", {
+          remaining: formatMicroUsd(credit.remaining_micro_usd),
+          granted: formatMicroUsd(credit.granted_micro_usd),
+        }),
+      };
+    }
+    if (current.member?.low_quota) {
+      return {
+        key: `member-low:${current.member.month_key}`,
+        text: t("chat.quotaBanner.memberLow", {
+          spent: formatMicroUsd(current.member.spent_micro_usd),
+          limit: formatMicroUsd(current.member.limit_micro_usd ?? 0),
+          month: current.member.month_key,
+        }),
+      };
+    }
+    return null;
+  });
+
   createEffect(
     () => [props.group?.id, props.focusMessage] as const,
     ([, focus]) => {
@@ -645,6 +733,26 @@ export default function ChatView(props: ChatViewProps) {
               </button>
             </Show>
           </div>
+        </Show>
+
+        <Show
+          when={(() => {
+            const banner = quotaBanner();
+            return banner && dismissedQuotaKey() !== banner.key ? banner : null;
+          })()}
+        >
+          {(banner) => (
+            <div class="banner banner--inchat chat__quota-banner" role="status">
+              <span class="chat__quota-text">{banner().text}</span>
+              <button
+                class="chat__quota-dismiss"
+                type="button"
+                onClick={() => setDismissedQuotaKey(banner().key)}
+              >
+                {t("chat.quotaBanner.dismiss")}
+              </button>
+            </div>
+          )}
         </Show>
 
         <Show

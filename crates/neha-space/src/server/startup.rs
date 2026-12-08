@@ -360,6 +360,7 @@ impl SpaceServer {
         space_id: String,
         auth: Arc<dyn super::DelegatedAuth>,
         directory: Arc<dyn super::SpaceDirectory>,
+        models: Option<Arc<dyn super::DelegatedModels>>,
         cluster_node: Option<ClusterNodeHandle>,
         policy: DeploymentPolicy,
         shared: Arc<crate::hosting::SharedTransport>,
@@ -379,6 +380,7 @@ impl SpaceServer {
                 space_id,
                 auth,
                 directory,
+                models,
             },
             policy,
             cluster_node,
@@ -389,6 +391,18 @@ impl SpaceServer {
             private_roots,
         )
         .await?;
+        if let Some((parsed_space_id, delegated)) = server.auth_mode.delegated_models() {
+            let store = server.store.record().clone();
+            let delegated = Arc::clone(delegated);
+            tokio::spawn(async move {
+                crate::billing::reconcile_unsynced_deployment_usage(
+                    &store,
+                    &delegated,
+                    parsed_space_id,
+                )
+                .await;
+            });
+        }
         let authority = authority.unwrap_or_else(|| server.browser_host.clone());
         let state_url = server
             .public_url
@@ -418,6 +432,7 @@ impl SpaceServer {
         space_id: String,
         auth: Arc<dyn super::DelegatedAuth>,
         directory: Arc<dyn super::SpaceDirectory>,
+        models: Option<Arc<dyn super::DelegatedModels>>,
         cluster_node: Option<ClusterNodeHandle>,
         policy: DeploymentPolicy,
         pool: sqlx::PgPool,
@@ -447,6 +462,7 @@ impl SpaceServer {
                 space_id,
                 auth,
                 directory,
+                models,
             },
             policy,
             cluster_node,

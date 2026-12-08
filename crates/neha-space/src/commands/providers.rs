@@ -13,14 +13,108 @@ use neha::surface::{
 use serde_json::{Value, json};
 
 use crate::identity::Account;
-use crate::server::ApiError;
-use crate::state::ModelView;
+use crate::server::{ApiError, DeploymentModelCatalog};
+use crate::state::{ModelView, ProviderView, State};
+use crate::store::CommandRecord;
 
 use super::provider_metadata::{ensure_event_fits, recorded_model_view};
 use super::{
     CommandContext, Outcome, append, ensure_primary_bot, existing, existing_outcome, json_error,
-    read, recorded_outcome,
+    recorded_outcome, store_error,
 };
+
+/// Checks whether `account` may modify `provider` (`owner` for Personal, Admin for Space).
+pub(super) fn require_provider_write_access(
+    provider: &ProviderView,
+    account: &Account,
+    admin_action: &str,
+) -> Result<(), ApiError> {
+    if let Some(owner) = provider.owner {
+        if owner == account.id {
+            return Ok(());
+        }
+        return Err(ApiError::not_found("no such Provider"));
+    }
+    if !account.is_admin {
+        return Err(ApiError::forbidden(format!(
+            "only the Admin {admin_action}"
+        )));
+    }
+    Ok(())
+}
+
+/// Refuses replaying a recorded Personal Provider command to another User.
+pub(super) fn check_provider_replay_access(
+    record: &CommandRecord,
+    account: &Account,
+) -> Result<(), ApiError> {
+    let recorded_owner = record
+        .result
+        .as_ref()
+        .and_then(|result| result.get("owner"))
+        .and_then(Value::as_str)
+        .and_then(|owner| owner.parse::<Id>().ok());
+    if let Some(owner) = recorded_owner
+        && owner != account.id
+    {
+        return Err(ApiError::forbidden(
+            "a recorded command belongs to another User",
+        ));
+    }
+    Ok(())
+}
+
+/// Resolves the single effective Space default Model across Space and Deployment scopes.
+pub(crate) fn effective_space_default_model_id(
+    state: &State,
+    policy: &crate::billing::StoredQuotaPolicy,
+    deployment: Option<&DeploymentModelCatalog>,
+) -> Option<Id> {
+    if let Some(dep_default) = policy.default_deployment_model
+        && deployment.is_some_and(|catalog| {
+            catalog
+                .models
+                .iter()
+                .any(|model| model.id == dep_default && model.tools)
+        })
+    {
+        return Some(dep_default);
+    }
+    if let Some(space_default) = state.default_model() {
+        return Some(space_default.id);
+    }
+    deployment.and_then(|catalog| {
+        if !catalog.funded {
+            return None;
+        }
+        catalog.default_model_id.filter(|id| {
+            catalog
+                .models
+                .iter()
+                .any(|model| model.id == *id && model.tools)
+        })
+    })
+}
+
+/// Fetches the Deployment Model catalog when this Space runs under a Control Plane.
+pub(crate) async fn load_deployment_catalog(
+    auth_mode: &crate::server::AuthMode,
+) -> Option<DeploymentModelCatalog> {
+    let (space_id, delegated) = auth_mode.delegated_models()?;
+    match delegated.catalog(space_id).await {
+        Ok(catalog) => Some(catalog),
+        Err(error) => {
+            tracing::warn!(
+                target: "neha::billing",
+                event = "billing.deployment_catalog_failed",
+                %space_id,
+                error = %error,
+                "cannot load Deployment hosted Model catalog"
+            );
+            None
+        }
+    }
+}
 
 /// Checks and normalizes a mapping against the protocol it will speak.
 ///
@@ -184,6 +278,7 @@ pub(super) async fn provider_update(
     arguments: ProviderUpdate,
 ) -> Result<Outcome, ApiError> {
     if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+        check_provider_replay_access(&record, account)?;
         return existing_outcome(context.store, command_id, record).await;
     }
     // A key replacement is a Provider write: it waits for the same lock as an
@@ -191,17 +286,21 @@ pub(super) async fn provider_update(
     // lands between the check below and the event.
     let _provider_write = context.provider_writes.lock().await;
     if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+        check_provider_replay_access(&record, account)?;
         return existing_outcome(context.store, command_id, record).await;
     }
-    {
+    let owner = {
         let state = context
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        if !state.providers.contains_key(&arguments.provider) {
-            return Err(ApiError::not_found("no such Provider"));
-        }
-    }
+        let provider = state
+            .providers
+            .get(&arguments.provider)
+            .ok_or_else(|| ApiError::not_found("no such Provider"))?;
+        require_provider_write_access(provider, account, "replaces a Provider's key")?;
+        provider.owner
+    };
     // The key keeps its bytes; a value that is only whitespace names no key.
     if arguments.api_key.trim().is_empty() {
         return Err(ApiError::invalid_argument("a Provider key cannot be empty"));
@@ -224,12 +323,17 @@ pub(super) async fn provider_update(
         .store_provider_key(arguments.provider, &arguments.api_key)
         .await
         .map_err(|_| ApiError::internal("cannot store the Provider key"))?;
+    let mut data = json!({"provider": arguments.provider});
+    let mut result = json!({"provider": arguments.provider});
+    if let Some(owner) = owner {
+        data["owner"] = json!(owner);
+        result["owner"] = json!(owner);
+    }
     let draft = EventDraft::new(
         EventKind::ProviderKeyReplaced,
         Author::User(account.id),
-        json!({"provider": arguments.provider}),
+        data,
     );
-    let result = json!({"provider": arguments.provider});
     let appended = match append(
         context.store,
         context.state,
@@ -284,6 +388,7 @@ pub(super) async fn provider_remove(
     provider: Id,
 ) -> Result<Outcome, ApiError> {
     if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+        check_provider_replay_access(&record, account)?;
         return existing_outcome(context.store, command_id, record).await;
     }
     let _provider_write = context.provider_writes.lock().await;
@@ -291,18 +396,27 @@ pub(super) async fn provider_remove(
     // Holding it orders this removal against them; the removal reads no Bots.
     let _decisions = context.approvals.lock().await;
     if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+        check_provider_replay_access(&record, account)?;
         return existing_outcome(context.store, command_id, record).await;
     }
-    {
+    let owner = {
         let state = context
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        if !state.providers.contains_key(&provider) {
-            return Err(ApiError::not_found("no such Provider"));
-        }
+        let view = state
+            .providers
+            .get(&provider)
+            .ok_or_else(|| ApiError::not_found("no such Provider"))?;
+        require_provider_write_access(view, account, "removes a Provider")?;
+        view.owner
+    };
+    let mut data = json!({"provider": provider});
+    let mut result = json!({"provider": provider});
+    if let Some(owner) = owner {
+        data["owner"] = json!(owner);
+        result["owner"] = json!(owner);
     }
-    let result = json!({"provider": provider});
     let _commit = context.provider_commit.lock().await;
     let appended = append(
         context.store,
@@ -312,7 +426,7 @@ pub(super) async fn provider_remove(
         vec![EventDraft::new(
             EventKind::ProviderRemoved,
             Author::User(account.id),
-            json!({"provider": provider}),
+            data,
         )],
         Some(result.clone()),
         None,
@@ -357,69 +471,121 @@ pub(super) async fn model_default(
         if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
             return existing_outcome(context.store, command_id, record).await;
         }
-        let (provider, models) = {
+        let local_target = {
             let state = context
                 .state
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
-            let selected = state
-                .models
-                .get(&model)
-                .ok_or_else(|| ApiError::not_found("no such Model"))?;
-            let provider = selected.provider;
-            if !state.providers.contains_key(&provider) {
-                return Err(ApiError::invalid_argument("the Model has no Provider"));
+            if let Some(selected) = state.models.get(&model) {
+                let provider_id = selected.provider;
+                let provider_view = state
+                    .providers
+                    .get(&provider_id)
+                    .ok_or_else(|| ApiError::invalid_argument("the Model has no Provider"))?;
+                if let Some(owner) = provider_view.owner {
+                    if owner != account.id {
+                        return Err(ApiError::not_found("no such Model"));
+                    }
+                    return Err(ApiError::invalid_argument(
+                        "a Personal Model cannot be the Space's default Model",
+                    ));
+                }
+                check_default_model(selected)?;
+                let mut provider_models: Vec<&ModelView> = state
+                    .models
+                    .values()
+                    .filter(|view| view.provider == provider_id)
+                    .collect();
+                provider_models.sort_by_key(|view| view.id);
+                let models: Vec<Value> = provider_models
+                    .iter()
+                    .map(|view| recorded_model_view(view))
+                    .collect();
+                Some((provider_id, models))
+            } else {
+                None
             }
-            check_default_model(selected)?;
-            let mut provider_models: Vec<&ModelView> = state
-                .models
-                .values()
-                .filter(|view| view.provider == provider)
-                .collect();
-            // The record names the Models in a stable order, whatever order the
-            // projection's map holds them in.
-            provider_models.sort_by_key(|view| view.id);
-            let models: Vec<Value> = provider_models
-                .iter()
-                .map(|view| recorded_model_view(view))
-                .collect();
-            (provider, models)
         };
-        let data = json!({
-            "provider": provider,
-            "models": models,
-            "default_model": model,
-        });
-        ensure_event_fits(&data)?;
-        let result = json!({
-            "provider": provider,
-            "models": models,
-            "default_model": model,
-        });
-        let _commit = context.provider_commit.lock().await;
-        let appended = append(
-            context.store,
-            context.state,
-            command_id,
-            fingerprint,
-            vec![EventDraft::new(
-                EventKind::ProviderModelsUpdated,
-                Author::User(account.id),
-                data,
-            )],
-            Some(result.clone()),
-            None,
-        )
-        .await?;
-        if appended.existing {
-            return recorded_outcome(context.store, command_id).await;
-        }
+        if let Some((provider, models)) = local_target {
+            let data = json!({
+                "provider": provider,
+                "models": models,
+                "default_model": model,
+            });
+            ensure_event_fits(&data)?;
+            let result = json!({
+                "provider": provider,
+                "models": models,
+                "default_model": model,
+            });
+            let _commit = context.provider_commit.lock().await;
+            let mut policy = context.store.quota_policy().await.map_err(store_error)?;
+            if policy.default_deployment_model.is_some() {
+                policy.default_deployment_model = None;
+                policy.updated_at = context.expiry.clock().now().as_microseconds();
+                policy.updated_by = Some(account.id);
+                context
+                    .store
+                    .set_quota_policy(&policy)
+                    .await
+                    .map_err(store_error)?;
+            }
+            let appended = append(
+                context.store,
+                context.state,
+                command_id,
+                fingerprint,
+                vec![EventDraft::new(
+                    EventKind::ProviderModelsUpdated,
+                    Author::User(account.id),
+                    data,
+                )],
+                Some(result.clone()),
+                None,
+            )
+            .await?;
+            if appended.existing {
+                return recorded_outcome(context.store, command_id).await;
+            }
 
-        Outcome {
-            committed: appended.events.last().map(|event| event.seq),
-            result,
-            queued: Vec::new(),
-            events: appended.events,
+            Outcome {
+                committed: appended.events.last().map(|event| event.seq),
+                result,
+                queued: Vec::new(),
+                events: appended.events,
+            }
+        } else {
+            let deployment = load_deployment_catalog(context.auth_mode).await;
+            let selected = deployment
+                .as_ref()
+                .and_then(|catalog| catalog.models.iter().find(|view| view.id == model))
+                .ok_or_else(|| ApiError::not_found("no such Model"))?;
+            check_default_model(selected)?;
+            let mut policy = context.store.quota_policy().await.map_err(store_error)?;
+            policy.default_deployment_model = Some(model);
+            policy.updated_at = context.expiry.clock().now().as_microseconds();
+            policy.updated_by = Some(account.id);
+            context
+                .store
+                .set_quota_policy(&policy)
+                .await
+                .map_err(store_error)?;
+            let result = json!({
+                "provider": selected.provider,
+                "default_model": model,
+                "scope": selected.scope,
+            });
+            context
+                .store
+                .record_command_result(command_id, fingerprint, result.clone())
+                .await
+                .map_err(store_error)?;
+            Outcome {
+                committed: None,
+                result,
+                queued: Vec::new(),
+                events: Vec::new(),
+            }
         }
     };
     with_primary_bot_offer(context, account, outcome).await
@@ -501,16 +667,76 @@ fn check_default_model(model: &ModelView) -> Result<(), ApiError> {
     Ok(())
 }
 
-/// Lists the Providers the record holds, without changing their order.
-pub(super) fn provider_list(context: &CommandContext<'_>) -> Result<Outcome, ApiError> {
-    read(context.state, |state| {
-        serde_json::to_value(state.providers.values().collect::<Vec<_>>()).map_err(json_error)
+/// Lists the Providers visible to `account`: Deployment hosted, Space, and the
+/// caller's own Personal Providers.
+pub(super) async fn provider_list(
+    context: &CommandContext<'_>,
+    account: &Account,
+) -> Result<Outcome, ApiError> {
+    let deployment = load_deployment_catalog(context.auth_mode).await;
+    let mut providers: Vec<ProviderView> = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state
+            .providers
+            .values()
+            .filter(|provider| provider.owner.is_none() || provider.owner == Some(account.id))
+            .cloned()
+            .collect()
+    };
+    if let Some(deployment) = deployment {
+        providers.extend(deployment.providers);
+    }
+    Ok(Outcome {
+        committed: None,
+        result: serde_json::to_value(providers).map_err(json_error)?,
+        queued: Vec::new(),
+        events: Vec::new(),
     })
 }
 
-/// Lists the Models the record holds, without changing their order.
-pub(super) fn model_list(context: &CommandContext<'_>) -> Result<Outcome, ApiError> {
-    read(context.state, |state| {
-        serde_json::to_value(state.models.values().collect::<Vec<_>>()).map_err(json_error)
+/// Lists the Models visible to `account`: Deployment hosted, Space, and the
+/// caller's own Personal Models, marking the single effective Space default.
+pub(super) async fn model_list(
+    context: &CommandContext<'_>,
+    account: &Account,
+) -> Result<Outcome, ApiError> {
+    let deployment = load_deployment_catalog(context.auth_mode).await;
+    let policy = context.store.quota_policy().await.unwrap_or_default();
+    let (mut models, effective_default) = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let effective_default =
+            effective_space_default_model_id(&state, &policy, deployment.as_ref());
+        let models: Vec<ModelView> = state
+            .models
+            .values()
+            .filter(|model| {
+                state
+                    .providers
+                    .get(&model.provider)
+                    .is_some_and(|provider| {
+                        provider.owner.is_none() || provider.owner == Some(account.id)
+                    })
+            })
+            .cloned()
+            .collect();
+        (models, effective_default)
+    };
+    if let Some(deployment) = deployment {
+        models.extend(deployment.models);
+    }
+    for model in &mut models {
+        model.is_default = Some(model.id) == effective_default;
+    }
+    Ok(Outcome {
+        committed: None,
+        result: serde_json::to_value(models).map_err(json_error)?,
+        queued: Vec::new(),
+        events: Vec::new(),
     })
 }

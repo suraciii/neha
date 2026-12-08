@@ -15,6 +15,7 @@ use super::{
     computers::{computer_delete_for_member_leave, computer_revoke},
     mcp::mcp_remove,
     page::page_delete,
+    providers::provider_remove,
     standing::remove as standing_remove,
     stop_end_events,
     vault::vault_remove,
@@ -369,6 +370,22 @@ pub(crate) async fn remove_account(
             .map_err(|_| ApiError::internal("an MCP credential slot could not be removed"))?;
     }
 
+    // Personal Providers belong solely to the departing Member. Discard their
+    // API keys and remove the Provider definitions; historical usage_records stay.
+    for provider_id in personal_providers(&context, account.id) {
+        context.secrets.discard_provider_key(provider_id).await;
+        let outcome = provider_remove(
+            &context,
+            account,
+            command("personal-provider", account.id, provider_id, generation),
+            fingerprint("personal-provider", account.id, provider_id, generation),
+            provider_id,
+        )
+        .await?;
+        context.secrets.discard_provider_key(provider_id).await;
+        broadcast(&context, &outcome);
+    }
+
     let draft = EventDraft::new(
         EventKind::UserRemoved,
         Author::User(account.id),
@@ -502,6 +519,20 @@ fn personal_mcp_servers(context: &CommandContext<'_>, account: Id) -> Vec<Id> {
         })
         .map(|server| server.server)
         .collect()
+}
+
+fn personal_providers(context: &CommandContext<'_>, account: Id) -> Vec<Id> {
+    let mut providers: Vec<Id> = context
+        .state
+        .read()
+        .expect("leave state lock")
+        .providers
+        .values()
+        .filter(|provider| provider.owner == Some(account))
+        .map(|provider| provider.id)
+        .collect();
+    providers.sort_unstable();
+    providers
 }
 
 fn private_pages(context: &CommandContext<'_>, account: Id) -> Vec<Id> {

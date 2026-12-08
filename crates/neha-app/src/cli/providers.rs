@@ -8,6 +8,7 @@ use neha::surface::{
     ProviderConnect, ProviderPreview, ProviderProtocol, Thinking, ThinkingApi, ThinkingLevel,
     ThinkingLevelInput, ThinkingOption, ThinkingOverride,
 };
+use neha::usage::{ModelPricing, format_micro_usd, parse_usd_to_micro_usd};
 use serde_json::Value;
 
 use super::{id_of, parse_thinking, text_of, visible_text};
@@ -60,6 +61,9 @@ pub(super) enum ProviderCommand {
         /// Ask the endpoint for its Models instead of naming them.
         #[arg(long, conflicts_with = "models")]
         discover: bool,
+        /// Add as a Personal Provider visible only to you on private Bots.
+        #[arg(long)]
+        personal: bool,
     },
     /// Preview a custom Provider without connecting it or saving its key.
     Preview {
@@ -99,6 +103,9 @@ pub(super) enum ProviderCommand {
         /// The Space's default thinking level.
         #[arg(long, value_parser = parse_thinking)]
         thinking: Option<ThinkingLevel>,
+        /// Connect as a Personal Provider visible only to you on private Bots.
+        #[arg(long)]
+        personal: bool,
     },
     /// Refresh a Provider's Models from its endpoint or the catalog.
     Refresh {
@@ -169,12 +176,27 @@ pub(super) enum ModelCommand {
         /// The Model does not think.
         #[arg(long, conflicts_with = "levels")]
         no_thinking: bool,
+        /// Input price in USD per 1M tokens (e.g. 2.50).
+        #[arg(long, value_name = "USD", conflicts_with = "free")]
+        input_price: Option<String>,
+        /// Output price in USD per 1M tokens (e.g. 10.00).
+        #[arg(long, value_name = "USD", conflicts_with = "free")]
+        output_price: Option<String>,
+        /// Optional prompt cache read price in USD per 1M tokens.
+        #[arg(long, value_name = "USD", conflicts_with = "free")]
+        cache_read_price: Option<String>,
+        /// Optional prompt cache write price in USD per 1M tokens.
+        #[arg(long, value_name = "USD", conflicts_with = "free")]
+        cache_write_price: Option<String>,
+        /// Mark this Model explicitly free ($0 input / $0 output).
+        #[arg(long)]
+        free: bool,
     },
     /// Clear stated overrides, or every override when no field is named.
     Reset {
         /// The Model identifier or exact Model name.
         model: String,
-        /// The field to restore: context_limit, max_output, reads_images, tools, or thinking.
+        /// The field to restore: context_limit, max_output, reads_images, tools, thinking, or pricing.
         #[arg(long = "field", value_name = "FIELD", value_parser = parse_override_field)]
         fields: Vec<ModelOverrideField>,
     },
@@ -222,6 +244,7 @@ pub(super) async fn provider(command: ProviderCommand) -> Result<()> {
             thinks,
             thinking,
             discover,
+            personal,
         } => {
             let api_key = provider_key()?;
             let overrides = provider_add_overrides(
@@ -253,6 +276,7 @@ pub(super) async fn provider(command: ProviderCommand) -> Result<()> {
                     thinking,
                     vendor: None,
                     discover,
+                    personal,
                 }),
             )
             .await?;
@@ -323,6 +347,7 @@ pub(super) async fn provider(command: ProviderCommand) -> Result<()> {
             base_url,
             protocol,
             thinking,
+            personal,
         } => {
             let api_key = provider_key()?;
             let result = client::command(
@@ -333,6 +358,7 @@ pub(super) async fn provider(command: ProviderCommand) -> Result<()> {
                     base_url,
                     protocol,
                     thinking,
+                    personal,
                 }),
             )
             .await?;
@@ -372,9 +398,11 @@ pub(super) async fn provider(command: ProviderCommand) -> Result<()> {
         ProviderCommand::List => {
             let result = client::command(&credential, CommandCall::ProviderList).await?;
             for provider in result.as_array().context("no Providers in the answer")? {
+                let scope = provider["scope"].as_str().unwrap_or("space");
                 println!(
-                    "{}  {}  {}  {}",
+                    "{}  {}  {}  {}  {}",
                     id_of(provider, "id")?,
+                    scope,
                     provider["vendor"].as_str().unwrap_or("-"),
                     text_of(provider, "protocol")?,
                     text_of(provider, "base_url")?
@@ -529,7 +557,17 @@ pub(super) async fn model(command: ModelCommand) -> Result<()> {
             no_tools,
             levels,
             no_thinking,
+            input_price,
+            output_price,
+            cache_read_price,
+            cache_write_price,
+            free,
         } => {
+            let has_price = free
+                || input_price.is_some()
+                || output_price.is_some()
+                || cache_read_price.is_some()
+                || cache_write_price.is_some();
             if context_limit.is_none()
                 && max_output.is_none()
                 && !images
@@ -538,16 +576,66 @@ pub(super) async fn model(command: ModelCommand) -> Result<()> {
                 && !no_tools
                 && levels.is_empty()
                 && !no_thinking
+                && !has_price
             {
                 bail!("model set needs at least one field to override");
             }
             let model = resolve_model(&credential, &model).await?;
+            let pricing = if free {
+                Some(ModelPricing::free())
+            } else if has_price {
+                let existing = model_list(&credential)
+                    .await?
+                    .into_iter()
+                    .find(|view| view["id"].as_str() == Some(model.to_string().as_str()))
+                    .and_then(|view| view.get("pricing").cloned())
+                    .and_then(|value| serde_json::from_value::<ModelPricing>(value).ok());
+                let input = match input_price.as_deref() {
+                    Some(raw) => parse_usd_to_micro_usd(raw)
+                        .map_err(|e| anyhow::anyhow!("invalid --input-price: {e}"))?,
+                    None => existing.as_ref().map(|p| p.input).context(
+                        "provide --input-price when setting pricing on an unpriced Model",
+                    )?,
+                };
+                let output = match output_price.as_deref() {
+                    Some(raw) => parse_usd_to_micro_usd(raw)
+                        .map_err(|e| anyhow::anyhow!("invalid --output-price: {e}"))?,
+                    None => existing.as_ref().map(|p| p.output).context(
+                        "provide --output-price when setting pricing on an unpriced Model",
+                    )?,
+                };
+                let cache_read = match cache_read_price.as_deref() {
+                    Some(raw) => Some(
+                        parse_usd_to_micro_usd(raw)
+                            .map_err(|e| anyhow::anyhow!("invalid --cache-read-price: {e}"))?,
+                    ),
+                    None => existing.as_ref().and_then(|p| p.cache_read),
+                };
+                let cache_write = match cache_write_price.as_deref() {
+                    Some(raw) => Some(
+                        parse_usd_to_micro_usd(raw)
+                            .map_err(|e| anyhow::anyhow!("invalid --cache-write-price: {e}"))?,
+                    ),
+                    None => existing.as_ref().and_then(|p| p.cache_write),
+                };
+                Some(ModelPricing {
+                    input,
+                    output,
+                    cache_read,
+                    cache_write,
+                    reasoning: existing.as_ref().and_then(|p| p.reasoning),
+                    context_over_200k: existing.as_ref().and_then(|p| p.context_over_200k.clone()),
+                })
+            } else {
+                None
+            };
             let mut overrides = ModelOverrides {
                 context_limit,
                 max_output,
                 reads_images: stated_bool(images, no_images),
                 tools: stated_bool(tools, no_tools),
                 thinking: no_thinking.then_some(ThinkingOverride::Disabled),
+                pricing,
             };
             if !levels.is_empty() {
                 let protocol = model_protocol(&credential, model).await?;
@@ -735,6 +823,26 @@ fn model_summary(model: &Value) -> String {
 /// Stable markers that follow a Model's resolved fields.
 fn model_markers(model: &Value) -> String {
     let mut markers = Vec::new();
+    match model["scope"].as_str() {
+        Some("deployment") => markers.push("deployment".to_owned()),
+        Some("personal") => markers.push("personal".to_owned()),
+        _ => {}
+    }
+    if let Some(pricing) = model
+        .get("pricing")
+        .filter(|value| !value.is_null())
+        .and_then(|value| serde_json::from_value::<ModelPricing>(value.clone()).ok())
+    {
+        if pricing.input == 0 && pricing.output == 0 {
+            markers.push("free".to_owned());
+        } else {
+            markers.push(format!(
+                "{}/{}/1M",
+                format_micro_usd(pricing.input),
+                format_micro_usd(pricing.output)
+            ));
+        }
+    }
     if model.get("overrides").is_some_and(|value| {
         value
             .as_object()
@@ -879,6 +987,7 @@ fn provider_add_overrides(
         reads_images: no_images.then_some(false),
         tools: no_tools.then_some(false),
         thinking: thinks.then(|| ThinkingOverride::Mapping(Thinking::defaults(protocol))),
+        pricing: None,
     }
 }
 
@@ -919,8 +1028,9 @@ fn parse_override_field(value: &str) -> Result<ModelOverrideField> {
         "reads_images" => Ok(ModelOverrideField::ReadsImages),
         "tools" => Ok(ModelOverrideField::Tools),
         "thinking" => Ok(ModelOverrideField::Thinking),
+        "pricing" => Ok(ModelOverrideField::Pricing),
         other => bail!(
-            "unknown Model field {other:?}; use context_limit, max_output, reads_images, tools, or thinking"
+            "unknown Model field {other:?}; use context_limit, max_output, reads_images, tools, thinking, or pricing"
         ),
     }
 }
@@ -979,7 +1089,7 @@ fn thinking_line(thinking: Option<&Value>) -> String {
     }
 }
 
-fn provider_key() -> Result<String> {
+pub(super) fn provider_key() -> Result<String> {
     if let Ok(key) = std::env::var("NEHA_PROVIDER_KEY")
         && !key.trim().is_empty()
     {
@@ -1044,6 +1154,7 @@ mod tests {
             ("reads_images", ModelOverrideField::ReadsImages),
             ("tools", ModelOverrideField::Tools),
             ("thinking", ModelOverrideField::Thinking),
+            ("pricing", ModelOverrideField::Pricing),
         ] {
             assert_eq!(parse_override_field(name).unwrap(), field);
         }

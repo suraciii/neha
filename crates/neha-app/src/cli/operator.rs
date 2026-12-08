@@ -3,9 +3,15 @@
 use anyhow::{Context as _, Result, bail};
 use clap::Subcommand;
 use neha::id::Id;
+use neha::surface::ProviderProtocol;
 use neha::time::Timestamp;
+use neha::usage::{
+    ModelPricing, format_micro_usd, format_signed_micro_usd, parse_usd_to_micro_usd,
+};
+use serde_json::{Value, json};
 
 use crate::cli::escape_text;
+use crate::cli::providers::{parse_protocol, provider_key};
 use crate::host::{self, HostCredential, HostInvitation};
 
 #[derive(Subcommand)]
@@ -47,6 +53,184 @@ pub(super) enum OperatorCommand {
         /// The invitation link or its token.
         link_or_token: String,
     },
+    /// Manage Deployment hosted Providers (multi-Space Operators only).
+    Provider {
+        #[command(subcommand)]
+        command: OperatorProviderCommand,
+    },
+    /// Manage Deployment hosted Models, pricing, publish state, and default.
+    Model {
+        #[command(subcommand)]
+        command: OperatorModelCommand,
+    },
+    /// Manage per-Space Deployment credit balances, initial credits, and global pause.
+    Credit {
+        #[command(subcommand)]
+        command: OperatorCreditCommand,
+    },
+    /// Show Deployment hosted Model usage and total committed credit exposure.
+    Usage {
+        /// Narrow to one Space by id or address.
+        #[arg(long)]
+        space: Option<String>,
+        /// Time window: today, 7d, month, 30d, or all.
+        #[arg(long, default_value = "month")]
+        period: String,
+        /// Print raw JSON instead of tables.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub(super) enum OperatorProviderCommand {
+    /// List Deployment hosted Providers.
+    List,
+    /// Connect a catalog vendor as a Deployment hosted Provider.
+    Connect {
+        /// Catalog vendor id (e.g. openai, anthropic, deepseek).
+        vendor: String,
+        /// Optional friendly Provider display name.
+        #[arg(long)]
+        name: Option<String>,
+        /// Optional base URL override.
+        #[arg(long)]
+        base_url: Option<String>,
+        /// Optional protocol override.
+        #[arg(long, value_parser = parse_protocol)]
+        protocol: Option<ProviderProtocol>,
+        /// Model name to publish immediately (repeat for multiple).
+        #[arg(long = "publish", value_name = "MODEL")]
+        publish: Vec<String>,
+    },
+    /// Add a custom Deployment hosted Provider.
+    Add {
+        /// Friendly Provider display name.
+        #[arg(long)]
+        name: Option<String>,
+        /// Provider base URL.
+        #[arg(long)]
+        base_url: String,
+        /// Protocol: chat-completions, openai-responses, or anthropic-messages.
+        #[arg(long, default_value = "chat-completions", value_parser = parse_protocol)]
+        protocol: ProviderProtocol,
+        /// Declared Model name (repeat for multiple, or pass --discover).
+        #[arg(
+            long = "model",
+            value_name = "NAME",
+            required_unless_present = "discover"
+        )]
+        models: Vec<String>,
+        /// Discover Models from the endpoint.
+        #[arg(long, conflicts_with = "models")]
+        discover: bool,
+    },
+    /// Remove a Deployment hosted Provider and its Models.
+    Remove {
+        /// Deployment Provider identifier.
+        id: Id,
+    },
+}
+
+#[derive(Subcommand)]
+pub(super) enum OperatorModelCommand {
+    /// List all Deployment hosted Models with publish state and pricing.
+    List,
+    /// Publish a priced Deployment Model so funded Spaces can use it.
+    Publish {
+        /// Deployment Model id or exact name.
+        model: String,
+    },
+    /// Unpublish a Deployment Model.
+    Unpublish {
+        /// Deployment Model id or exact name.
+        model: String,
+    },
+    /// Set authoritative pricing on a Deployment Model.
+    Price {
+        /// Deployment Model id or exact name.
+        model: String,
+        /// Input price in USD per 1M tokens.
+        #[arg(long, value_name = "USD", conflicts_with = "free")]
+        input_price: Option<String>,
+        /// Output price in USD per 1M tokens.
+        #[arg(long, value_name = "USD", conflicts_with = "free")]
+        output_price: Option<String>,
+        /// Optional prompt cache read price in USD per 1M tokens.
+        #[arg(long, value_name = "USD", conflicts_with = "free")]
+        cache_read_price: Option<String>,
+        /// Optional prompt cache write price in USD per 1M tokens.
+        #[arg(long, value_name = "USD", conflicts_with = "free")]
+        cache_write_price: Option<String>,
+        /// Mark this Deployment Model explicitly free ($0 / $0).
+        #[arg(long)]
+        free: bool,
+    },
+    /// Set a published tool-capable Deployment Model as the recommended default.
+    Default {
+        /// Deployment Model id or exact name.
+        model: String,
+    },
+}
+
+#[derive(Subcommand)]
+pub(super) enum OperatorCreditCommand {
+    /// List every Space's credit balance and total remaining exposure.
+    List {
+        /// Print raw JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show one Space's credit balance and immutable grant/revoke ledger.
+    Show {
+        /// Space id or address.
+        space: String,
+        /// Print raw JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Grant positive Deployment credit to a Space.
+    Grant {
+        /// Space id or address.
+        space: String,
+        /// Dollar amount to grant (e.g. 100 or 25.50).
+        #[arg(long, value_name = "USD")]
+        amount: String,
+        /// Audit note recorded in the credit ledger.
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// Revoke remaining Deployment credit from a Space.
+    Revoke {
+        /// Space id or address.
+        space: String,
+        /// Dollar amount to revoke (cannot exceed remaining balance).
+        #[arg(long, value_name = "USD")]
+        amount: String,
+        /// Audit note recorded in the credit ledger.
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// Suspend a Space's access to Deployment hosted Models.
+    Suspend {
+        /// Space id or address.
+        space: String,
+    },
+    /// Resume a suspended Space's access to Deployment hosted Models.
+    Resume {
+        /// Space id or address.
+        space: String,
+    },
+    /// Set the one-time initial Deployment credit granted to each new Account's first Space.
+    DefaultInitial {
+        /// Dollar amount (e.g. 5 or 0 to disable).
+        #[arg(long, value_name = "USD")]
+        amount: String,
+    },
+    /// Pause Deployment hosted Models globally across every Space.
+    Pause,
+    /// Resume Deployment hosted Models globally.
+    Unpause,
 }
 
 #[derive(Subcommand)]
@@ -102,6 +286,14 @@ pub(super) async fn run(command: OperatorCommand) -> Result<()> {
         OperatorCommand::Invitations => invitations().await,
         OperatorCommand::Revoke { id } => revoke(&id).await,
         OperatorCommand::Accept { link_or_token } => accept(&link_or_token).await,
+        OperatorCommand::Provider { command } => operator_provider(command).await,
+        OperatorCommand::Model { command } => operator_model(command).await,
+        OperatorCommand::Credit { command } => operator_credit(command).await,
+        OperatorCommand::Usage {
+            space,
+            period,
+            json,
+        } => operator_usage(space, &period, json).await,
     }
 }
 
@@ -329,6 +521,511 @@ fn load_operator() -> Result<HostCredential> {
         bail!("only an Operator can manage Accounts, Spaces, and Account invitations");
     }
     Ok(credential)
+}
+
+async fn operator_provider(command: OperatorProviderCommand) -> Result<()> {
+    let credential = load_operator()?;
+    match command {
+        OperatorProviderCommand::List => {
+            let body = host::admin_providers(&credential).await?;
+            let providers = body["providers"]
+                .as_array()
+                .context("no Providers in the answer")?;
+            if providers.is_empty() {
+                println!("No Deployment hosted Providers.");
+                return Ok(());
+            }
+            println!(
+                "{:<38} {:<20} {:<18} {:<10} BASE URL",
+                "ID", "NAME", "PROTOCOL", "PUBLISHED"
+            );
+            for p in providers {
+                println!(
+                    "{:<38} {:<20} {:<18} {:<10} {}",
+                    p["id"].as_str().unwrap_or_default(),
+                    escape_text(p["name"].as_str().unwrap_or_default()),
+                    p["protocol"].as_str().unwrap_or_default(),
+                    format!(
+                        "{}/{}",
+                        p["published_count"].as_u64().unwrap_or(0),
+                        p["model_count"].as_u64().unwrap_or(0)
+                    ),
+                    escape_text(p["base_url"].as_str().unwrap_or_default()),
+                );
+            }
+        }
+        OperatorProviderCommand::Connect {
+            vendor,
+            name,
+            base_url,
+            protocol,
+            publish,
+        } => {
+            let api_key = provider_key()?;
+            let body = host::admin_add_provider(
+                &credential,
+                &json!({
+                    "name": name,
+                    "vendor": vendor,
+                    "base_url": base_url,
+                    "protocol": protocol,
+                    "api_key": api_key,
+                    "publish_models": publish,
+                }),
+            )
+            .await?;
+            let provider = &body["provider"];
+            println!(
+                "Added Deployment Provider {} ({}) with {} model(s) ({} published).",
+                provider["id"].as_str().unwrap_or_default(),
+                escape_text(provider["name"].as_str().unwrap_or_default()),
+                provider["model_count"].as_u64().unwrap_or(0),
+                provider["published_count"].as_u64().unwrap_or(0),
+            );
+        }
+        OperatorProviderCommand::Add {
+            name,
+            base_url,
+            protocol,
+            models,
+            discover,
+        } => {
+            let api_key = provider_key()?;
+            let declarations: Vec<Value> = models.into_iter().map(|m| json!({"name": m})).collect();
+            let body = host::admin_add_provider(
+                &credential,
+                &json!({
+                    "name": name,
+                    "base_url": base_url,
+                    "protocol": protocol,
+                    "api_key": api_key,
+                    "discover": discover,
+                    "models": declarations,
+                }),
+            )
+            .await?;
+            let provider = &body["provider"];
+            println!(
+                "Added Deployment Provider {} ({}) with {} model(s). Set pricing and publish with `neha operator model`.",
+                provider["id"].as_str().unwrap_or_default(),
+                escape_text(provider["name"].as_str().unwrap_or_default()),
+                provider["model_count"].as_u64().unwrap_or(0),
+            );
+        }
+        OperatorProviderCommand::Remove { id } => {
+            host::admin_delete_provider(&credential, &id.to_string()).await?;
+            println!("Removed Deployment Provider {id}.");
+        }
+    }
+    Ok(())
+}
+
+async fn resolve_operator_model(credential: &HostCredential, target: &str) -> Result<String> {
+    if let Ok(id) = target.parse::<Id>() {
+        return Ok(id.to_string());
+    }
+    let body = host::admin_models(credential).await?;
+    let models = body["models"]
+        .as_array()
+        .context("no Models in the answer")?;
+    let matches: Vec<&str> = models
+        .iter()
+        .filter(|m| m["name"].as_str() == Some(target))
+        .filter_map(|m| m["id"].as_str())
+        .collect();
+    match matches.as_slice() {
+        [id] => Ok((*id).to_owned()),
+        [] => bail!("no Deployment Model is named {target:?}"),
+        _ => bail!("Deployment Model {target:?} is ambiguous; pass its Model id"),
+    }
+}
+
+async fn operator_model(command: OperatorModelCommand) -> Result<()> {
+    let credential = load_operator()?;
+    match command {
+        OperatorModelCommand::List => {
+            let body = host::admin_models(&credential).await?;
+            let models = body["models"]
+                .as_array()
+                .context("no Models in the answer")?;
+            if models.is_empty() {
+                println!("No Deployment hosted Models.");
+                return Ok(());
+            }
+            println!(
+                "{:<38} {:<16} {:<26} {:<10} {:<18} DEFAULT",
+                "ID", "PROVIDER", "MODEL", "STATE", "PRICE (/1M)"
+            );
+            for m in models {
+                let price = m
+                    .get("pricing")
+                    .filter(|v| !v.is_null())
+                    .and_then(|v| serde_json::from_value::<ModelPricing>(v.clone()).ok())
+                    .map(|p| {
+                        if p.input == 0 && p.output == 0 {
+                            "free".to_owned()
+                        } else {
+                            format!(
+                                "{}/{}",
+                                format_micro_usd(p.input),
+                                format_micro_usd(p.output)
+                            )
+                        }
+                    })
+                    .unwrap_or_else(|| "unpriced".to_owned());
+                println!(
+                    "{:<38} {:<16} {:<26} {:<10} {:<18} {}",
+                    m["id"].as_str().unwrap_or_default(),
+                    escape_text(m["provider_name"].as_str().unwrap_or_default()),
+                    escape_text(m["name"].as_str().unwrap_or_default()),
+                    if m["published"].as_bool().unwrap_or(false) {
+                        "published"
+                    } else {
+                        "draft"
+                    },
+                    price,
+                    if m["is_default"].as_bool().unwrap_or(false) {
+                        "default"
+                    } else {
+                        ""
+                    }
+                );
+            }
+        }
+        OperatorModelCommand::Publish { model } => {
+            let id = resolve_operator_model(&credential, &model).await?;
+            let updated =
+                host::admin_update_model(&credential, &id, &json!({"published": true})).await?;
+            println!(
+                "Published Deployment Model {} ({}).",
+                id,
+                escape_text(updated["model"]["name"].as_str().unwrap_or_default())
+            );
+        }
+        OperatorModelCommand::Unpublish { model } => {
+            let id = resolve_operator_model(&credential, &model).await?;
+            let updated =
+                host::admin_update_model(&credential, &id, &json!({"published": false})).await?;
+            println!(
+                "Unpublished Deployment Model {} ({}).",
+                id,
+                escape_text(updated["model"]["name"].as_str().unwrap_or_default())
+            );
+        }
+        OperatorModelCommand::Price {
+            model,
+            input_price,
+            output_price,
+            cache_read_price,
+            cache_write_price,
+            free,
+        } => {
+            let id = resolve_operator_model(&credential, &model).await?;
+            let pricing = if free {
+                ModelPricing::free()
+            } else {
+                let input = parse_usd_to_micro_usd(
+                    input_price
+                        .as_deref()
+                        .context("provide --input-price and --output-price, or --free")?,
+                )
+                .map_err(|e| anyhow::anyhow!("invalid --input-price: {e}"))?;
+                let output = parse_usd_to_micro_usd(
+                    output_price
+                        .as_deref()
+                        .context("provide --input-price and --output-price, or --free")?,
+                )
+                .map_err(|e| anyhow::anyhow!("invalid --output-price: {e}"))?;
+                let cache_read = cache_read_price
+                    .as_deref()
+                    .map(|raw| {
+                        parse_usd_to_micro_usd(raw)
+                            .map_err(|e| anyhow::anyhow!("invalid --cache-read-price: {e}"))
+                    })
+                    .transpose()?;
+                let cache_write = cache_write_price
+                    .as_deref()
+                    .map(|raw| {
+                        parse_usd_to_micro_usd(raw)
+                            .map_err(|e| anyhow::anyhow!("invalid --cache-write-price: {e}"))
+                    })
+                    .transpose()?;
+                ModelPricing {
+                    input,
+                    output,
+                    cache_read,
+                    cache_write,
+                    reasoning: None,
+                    context_over_200k: None,
+                }
+            };
+            let updated =
+                host::admin_update_model(&credential, &id, &json!({"pricing": pricing})).await?;
+            println!(
+                "Updated pricing for Deployment Model {} ({}).",
+                id,
+                escape_text(updated["model"]["name"].as_str().unwrap_or_default())
+            );
+        }
+        OperatorModelCommand::Default { model } => {
+            let id = resolve_operator_model(&credential, &model).await?;
+            let updated =
+                host::admin_update_model(&credential, &id, &json!({"is_default": true})).await?;
+            println!(
+                "Deployment default Model is now {} ({}).",
+                id,
+                escape_text(updated["model"]["name"].as_str().unwrap_or_default())
+            );
+        }
+    }
+    Ok(())
+}
+
+async fn operator_credit(command: OperatorCreditCommand) -> Result<()> {
+    let credential = load_operator()?;
+    match command {
+        OperatorCreditCommand::List { json } => {
+            let overview = host::admin_credits(&credential).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&overview)?);
+                return Ok(());
+            }
+            let cfg = &overview["config"];
+            println!(
+                "Deployment Credits  (hosted models: {}, default initial credit: {})",
+                if cfg["managed_models_paused"].as_bool().unwrap_or(false) {
+                    "PAUSED"
+                } else {
+                    "active"
+                },
+                format_micro_usd(
+                    cfg["default_initial_credit_micro_usd"]
+                        .as_u64()
+                        .unwrap_or(0)
+                )
+            );
+            println!(
+                "  Total spent: {}  |  Active remaining exposure: {}  |  Deleted frozen: {}",
+                format_micro_usd(overview["total_spent_micro_usd"].as_u64().unwrap_or(0)),
+                format_micro_usd(
+                    overview["active_remaining_exposure_micro_usd"]
+                        .as_u64()
+                        .unwrap_or(0)
+                ),
+                format_micro_usd(
+                    overview["deleted_frozen_remaining_micro_usd"]
+                        .as_u64()
+                        .unwrap_or(0)
+                ),
+            );
+            if let Some(spaces) = overview["spaces"].as_array()
+                && !spaces.is_empty()
+            {
+                println!();
+                println!(
+                    "{:<38} {:<18} {:<10} {:<12} {:<12} {:<12}",
+                    "SPACE ID", "ADDRESS", "STATUS", "GRANTED", "SPENT", "REMAINING"
+                );
+                for s in spaces {
+                    let status = if s["suspended"].as_bool().unwrap_or(false) {
+                        "suspended"
+                    } else {
+                        s["space_status"].as_str().unwrap_or("active")
+                    };
+                    println!(
+                        "{:<38} {:<18} {:<10} {:<12} {:<12} {:<12}",
+                        s["space_id"].as_str().unwrap_or_default(),
+                        escape_text(s["space_address"].as_str().unwrap_or_default()),
+                        status,
+                        format_micro_usd(s["granted_micro_usd"].as_u64().unwrap_or(0)),
+                        format_micro_usd(s["spent_micro_usd"].as_u64().unwrap_or(0)),
+                        format_micro_usd(s["remaining_micro_usd"].as_u64().unwrap_or(0)),
+                    );
+                }
+            }
+        }
+        OperatorCreditCommand::Show { space, json } => {
+            let id = space_target(&credential, &space).await?;
+            let detail = host::admin_credit_detail(&credential, &id).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&detail)?);
+                return Ok(());
+            }
+            let s = &detail["space"];
+            println!(
+                "Space {} ({})",
+                escape_text(s["space_name"].as_str().unwrap_or_default()),
+                s["space_id"].as_str().unwrap_or_default()
+            );
+            println!(
+                "  Granted: {}  |  Spent: {}  |  Remaining: {}  |  Suspended: {}",
+                format_micro_usd(s["granted_micro_usd"].as_u64().unwrap_or(0)),
+                format_micro_usd(s["spent_micro_usd"].as_u64().unwrap_or(0)),
+                format_micro_usd(s["remaining_micro_usd"].as_u64().unwrap_or(0)),
+                s["suspended"].as_bool().unwrap_or(false),
+            );
+            if let Some(grants) = detail["grants"].as_array()
+                && !grants.is_empty()
+            {
+                println!("\nLedger:");
+                for g in grants {
+                    let delta = g["delta_micro_usd"].as_i64().unwrap_or(0);
+                    let at = g["created_at"].as_i64().unwrap_or(0);
+                    let note = g["note"].as_str().unwrap_or("-");
+                    println!(
+                        "  {}  {:<12}  {}",
+                        instant(at),
+                        format_signed_micro_usd(delta),
+                        escape_text(note)
+                    );
+                }
+            }
+        }
+        OperatorCreditCommand::Grant {
+            space,
+            amount,
+            note,
+        } => {
+            let id = space_target(&credential, &space).await?;
+            let body = host::admin_grant_credit(&credential, &id, &amount, note.as_deref()).await?;
+            let credit = &body["credit"];
+            let remaining = credit["granted_micro_usd"]
+                .as_u64()
+                .unwrap_or(0)
+                .saturating_sub(credit["spent_micro_usd"].as_u64().unwrap_or(0));
+            println!(
+                "Granted ${amount} to Space {id}. Remaining balance: {}.",
+                format_micro_usd(remaining)
+            );
+        }
+        OperatorCreditCommand::Revoke {
+            space,
+            amount,
+            note,
+        } => {
+            let id = space_target(&credential, &space).await?;
+            let body =
+                host::admin_revoke_credit(&credential, &id, &amount, note.as_deref()).await?;
+            let credit = &body["credit"];
+            let remaining = credit["granted_micro_usd"]
+                .as_u64()
+                .unwrap_or(0)
+                .saturating_sub(credit["spent_micro_usd"].as_u64().unwrap_or(0));
+            println!(
+                "Revoked ${amount} from Space {id}. Remaining balance: {}.",
+                format_micro_usd(remaining)
+            );
+        }
+        OperatorCreditCommand::Suspend { space } => {
+            let id = space_target(&credential, &space).await?;
+            host::admin_set_credit_suspended(&credential, &id, true).await?;
+            println!("Suspended Deployment hosted Model access for Space {id}.");
+        }
+        OperatorCreditCommand::Resume { space } => {
+            let id = space_target(&credential, &space).await?;
+            host::admin_set_credit_suspended(&credential, &id, false).await?;
+            println!("Resumed Deployment hosted Model access for Space {id}.");
+        }
+        OperatorCreditCommand::DefaultInitial { amount } => {
+            let micro = parse_usd_to_micro_usd(&amount)
+                .map_err(|e| anyhow::anyhow!("invalid --amount: {e}"))?;
+            host::admin_update_billing_config(
+                &credential,
+                &json!({"default_initial_credit_micro_usd": micro}),
+            )
+            .await?;
+            println!(
+                "Default one-time Account initial credit set to {}.",
+                format_micro_usd(micro)
+            );
+        }
+        OperatorCreditCommand::Pause => {
+            host::admin_update_billing_config(&credential, &json!({"managed_models_paused": true}))
+                .await?;
+            println!("Paused Deployment hosted Models globally.");
+        }
+        OperatorCreditCommand::Unpause => {
+            host::admin_update_billing_config(
+                &credential,
+                &json!({"managed_models_paused": false}),
+            )
+            .await?;
+            println!("Resumed Deployment hosted Models globally.");
+        }
+    }
+    Ok(())
+}
+
+async fn operator_usage(space: Option<String>, period: &str, json: bool) -> Result<()> {
+    let credential = load_operator()?;
+    let space_id = match space.as_deref() {
+        Some(target) => Some(space_target(&credential, target).await?),
+        None => None,
+    };
+    let summary = host::admin_usage(&credential, period, space_id.as_deref()).await?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&summary)?);
+        return Ok(());
+    }
+    println!("Deployment Hosted Usage ({period})");
+    println!(
+        "  Total cost:                {}",
+        format_micro_usd(summary["total_cost_micro_usd"].as_u64().unwrap_or(0))
+    );
+    println!(
+        "  Cache savings:             {}",
+        format_micro_usd(summary["cache_savings_micro_usd"].as_u64().unwrap_or(0))
+    );
+    println!(
+        "  Active remaining exposure: {}",
+        format_micro_usd(
+            summary["active_remaining_exposure_micro_usd"]
+                .as_u64()
+                .unwrap_or(0)
+        )
+    );
+    println!(
+        "  Calls:                     {}",
+        summary["calls"].as_u64().unwrap_or(0)
+    );
+    if let Some(spaces) = summary["by_space"].as_array()
+        && !spaces.is_empty()
+    {
+        println!("\nBy Space:");
+        println!(
+            "  {:<22} {:<16} {:<8} {:<12} {:<12}",
+            "SPACE", "ADDRESS", "CALLS", "SPENT", "REMAINING"
+        );
+        for row in spaces {
+            println!(
+                "  {:<22} {:<16} {:<8} {:<12} {:<12}",
+                escape_text(row["space_name"].as_str().unwrap_or_default()),
+                escape_text(row["space_address"].as_str().unwrap_or_default()),
+                row["calls"].as_u64().unwrap_or(0),
+                format_micro_usd(row["cost_micro_usd"].as_u64().unwrap_or(0)),
+                format_micro_usd(row["remaining_micro_usd"].as_u64().unwrap_or(0)),
+            );
+        }
+    }
+    if let Some(models) = summary["by_model"].as_array()
+        && !models.is_empty()
+    {
+        println!("\nBy Model:");
+        println!(
+            "  {:<18} {:<26} {:<8} {:<12}",
+            "PROVIDER", "MODEL", "CALLS", "COST"
+        );
+        for row in models {
+            println!(
+                "  {:<18} {:<26} {:<8} {:<12}",
+                escape_text(row["provider_name"].as_str().unwrap_or_default()),
+                escape_text(row["model_name"].as_str().unwrap_or_default()),
+                row["calls"].as_u64().unwrap_or(0),
+                format_micro_usd(row["cost_micro_usd"].as_u64().unwrap_or(0)),
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Reads the bearer token from a raw token or an invitation URL.

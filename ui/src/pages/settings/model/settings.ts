@@ -15,14 +15,19 @@ import type {
   CreatedInvitation,
   InFlightMode,
   Invitation,
+  MemberQuotaMode,
   Model,
   ModelOverrideField,
   ModelOverrides,
   Provider,
   ProviderPreviewResult,
   ProviderProtocol,
+  QuotaStatusResult,
+  SpaceQuotaGetResult,
   SpaceSettings,
   ThinkingLevel,
+  UsagePeriod,
+  UsageSummaryResult,
   User,
 } from "@/shared/api";
 import { ApiError, type Commands, ProtocolError } from "@/shared/api";
@@ -47,7 +52,10 @@ import type {
 // chosen section beside it.
 export type SettingsSection =
   | "preferences"
+  | "usage"
+  | "personal-models"
   | "models"
+  | "space-usage"
   | "computers"
   | "space-computers"
   | "general"
@@ -64,7 +72,10 @@ export function normalizeSettingsSection(value: unknown): SettingsSection | null
   if (value === "catalog") return "models";
   if (value === "devices") return "account";
   return value === "preferences" ||
+    value === "usage" ||
+    value === "personal-models" ||
     value === "models" ||
+    value === "space-usage" ||
     value === "computers" ||
     value === "space-computers" ||
     value === "general" ||
@@ -263,6 +274,9 @@ export function createSettings(deps: SettingsDeps) {
   let policiesRequest = 0;
   let invitationsRequest = 0;
   let invitationWriteRequest = 0;
+  let myUsageRequest = 0;
+  let spaceUsageRequest = 0;
+  let spaceQuotaRequest = 0;
   onCleanup(() => {
     settingsRequest += 1;
     computersRequest += 1;
@@ -273,6 +287,9 @@ export function createSettings(deps: SettingsDeps) {
     policiesRequest += 1;
     invitationsRequest += 1;
     invitationWriteRequest += 1;
+    myUsageRequest += 1;
+    spaceUsageRequest += 1;
+    spaceQuotaRequest += 1;
   });
 
   async function refreshComputers(): Promise<void> {
@@ -334,6 +351,7 @@ export function createSettings(deps: SettingsDeps) {
         yourSpacesUrl: space.your_spaces_url ?? null,
         welcomeBot: space.welcome_bot,
         standingWorkPaused: space.standing_work_paused,
+        allowPersonalProviders: space.allow_personal_providers ?? true,
         spaceSettingsLoaded: true,
         policiesStatus: "ready",
       });
@@ -564,6 +582,7 @@ export function createSettings(deps: SettingsDeps) {
     baseUrl: string | null;
     protocol: ProviderProtocol | null;
     thinking: ThinkingLevel | null;
+    personal?: boolean;
   }): Promise<boolean> {
     patch({ managing: true, manageError: null });
     try {
@@ -571,6 +590,7 @@ export function createSettings(deps: SettingsDeps) {
       if (input.baseUrl) args.base_url = input.baseUrl;
       if (input.protocol) args.protocol = input.protocol;
       if (input.thinking) args.thinking = input.thinking;
+      if (input.personal) args.personal = true;
       await commands.command<unknown>("provider_connect", args);
       await refreshProviders();
       patch({ managing: false });
@@ -1019,8 +1039,106 @@ export function createSettings(deps: SettingsDeps) {
       patch({
         welcomeBot: answer.welcome_bot,
         standingWorkPaused: answer.standing_work_paused,
+        allowPersonalProviders: answer.allow_personal_providers ?? state.allowPersonalProviders,
         managing: false,
       });
+      return true;
+    } catch (reason) {
+      patch({ manageError: reason, managing: false });
+      return false;
+    }
+  }
+
+  async function refreshQuotaStatus(): Promise<void> {
+    try {
+      const status = await commands.command<QuotaStatusResult>("quota_status");
+      patch({ quotaStatus: status });
+    } catch {
+      // Optional lightweight read; older Spaces or offline sockets skip silently.
+    }
+  }
+
+  async function refreshMyUsage(period?: UsagePeriod): Promise<void> {
+    const request = ++myUsageRequest;
+    const activePeriod = period ?? state.usagePeriod;
+    patch({ usagePeriod: activePeriod, myUsageStatus: "loading" });
+    try {
+      const summary = await commands.command<UsageSummaryResult>("usage_summary", {
+        scope: "me",
+        period: activePeriod,
+      });
+      if (request !== myUsageRequest) return;
+      patch({ myUsage: summary, myUsageStatus: "ready" });
+    } catch {
+      if (request === myUsageRequest) patch({ myUsageStatus: "error" });
+    }
+  }
+
+  async function refreshSpaceUsage(period?: UsagePeriod): Promise<void> {
+    const request = ++spaceUsageRequest;
+    if (!account()?.is_admin) {
+      patch({ spaceUsage: null, spaceUsageStatus: "idle" });
+      return;
+    }
+    const activePeriod = period ?? state.spaceUsagePeriod;
+    patch({ spaceUsagePeriod: activePeriod, spaceUsageStatus: "loading" });
+    try {
+      const summary = await commands.command<UsageSummaryResult>("usage_summary", {
+        scope: "space",
+        period: activePeriod,
+      });
+      if (request !== spaceUsageRequest) return;
+      patch({ spaceUsage: summary, spaceUsageStatus: "ready" });
+    } catch {
+      if (request === spaceUsageRequest) patch({ spaceUsageStatus: "error" });
+    }
+  }
+
+  async function refreshSpaceQuota(): Promise<void> {
+    const request = ++spaceQuotaRequest;
+    if (!account()?.is_admin) {
+      patch({ spaceQuota: null, spaceQuotaStatus: "idle" });
+      return;
+    }
+    patch({ spaceQuotaStatus: "loading" });
+    try {
+      const quota = await commands.command<SpaceQuotaGetResult>("space_quota_get");
+      if (request !== spaceQuotaRequest) return;
+      patch({ spaceQuota: quota, spaceQuotaStatus: "ready" });
+    } catch {
+      if (request === spaceQuotaRequest) patch({ spaceQuotaStatus: "error" });
+    }
+  }
+
+  async function setSpaceQuotaDefault(limitMicroUsd: number | null): Promise<boolean> {
+    patch({ managing: true, manageError: null });
+    try {
+      const quota = await commands.command<SpaceQuotaGetResult>("space_quota_default_set", {
+        monthly_limit_micro_usd: limitMicroUsd,
+      });
+      patch({ spaceQuota: quota, spaceQuotaStatus: "ready", managing: false });
+      void refreshSpaceUsage();
+      return true;
+    } catch (reason) {
+      patch({ manageError: reason, managing: false });
+      return false;
+    }
+  }
+
+  async function setSpaceQuotaMember(
+    user: string,
+    mode: MemberQuotaMode,
+    limitMicroUsd: number | null,
+  ): Promise<boolean> {
+    patch({ managing: true, manageError: null });
+    try {
+      const quota = await commands.command<SpaceQuotaGetResult>("space_quota_member_set", {
+        user,
+        mode,
+        ...(mode === "custom" ? { monthly_limit_micro_usd: limitMicroUsd ?? 0 } : {}),
+      });
+      patch({ spaceQuota: quota, spaceQuotaStatus: "ready", managing: false });
+      void refreshSpaceUsage();
       return true;
     } catch (reason) {
       patch({ manageError: reason, managing: false });
@@ -1288,6 +1406,30 @@ export function createSettings(deps: SettingsDeps) {
     },
   );
 
+  createEffect(
+    () => deps.open() && deps.section() === "usage",
+    (shown) => {
+      if (shown) void refreshMyUsage();
+    },
+  );
+
+  createEffect(
+    () => deps.open() && deps.section() === "space-usage" && account()?.is_admin === true,
+    (shown) => {
+      if (shown) {
+        void refreshSpaceUsage();
+        void refreshSpaceQuota();
+      }
+    },
+  );
+
+  createEffect(
+    () => deps.open() && deps.section() === "models",
+    (shown) => {
+      if (shown) void refreshQuotaStatus();
+    },
+  );
+
   // Another client's Computer change reaches an open Admin inventory, even
   // though the caller's own row list already refreshes in the runtime.
   createEffect(
@@ -1356,6 +1498,13 @@ export function createSettings(deps: SettingsDeps) {
     transferSpace,
     setWelcomeBot,
     setStandingWorkPaused: preferences.setStandingWorkPaused,
+    setAllowPersonalProviders: preferences.setAllowPersonalProviders,
+    refreshQuotaStatus,
+    refreshMyUsage,
+    refreshSpaceUsage,
+    refreshSpaceQuota,
+    setSpaceQuotaDefault,
+    setSpaceQuotaMember,
     refreshSendingPreference: preferences.refreshSendingPreference,
     setInFlightMode: preferences.setInFlightMode,
     startAuthenticator: session.startAuthenticator,

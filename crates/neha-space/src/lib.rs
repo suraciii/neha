@@ -7,6 +7,7 @@
 mod approvals;
 pub mod auth_state;
 pub mod authenticator;
+pub mod billing;
 pub mod blobs;
 pub mod builtin_plugins;
 pub mod commands;

@@ -11,7 +11,8 @@ use futures_util::{SinkExt as _, StreamExt as _};
 use neha::file::MAX_FILE_BYTES;
 use neha::id::Id;
 use neha::surface::{
-    ClientFrame, CommandCall, FileSummary, PROTOCOL_VERSION, STANDING_WORK_CAPABILITY, ServerFrame,
+    ClientFrame, CommandCall, FileSummary, MODEL_PRICING_CAPABILITY, PROTOCOL_VERSION,
+    STANDING_WORK_CAPABILITY, ServerFrame,
 };
 use neha_space::diagnostics::scrub_error;
 use serde::{Deserialize, Serialize};
@@ -1568,7 +1569,10 @@ async fn connect(credential: &Credential) -> Result<Socket> {
         .send(Message::Text(
             serde_json::to_string(&ClientFrame::Hello {
                 version: PROTOCOL_VERSION,
-                capabilities: vec![STANDING_WORK_CAPABILITY.to_owned()],
+                capabilities: vec![
+                    STANDING_WORK_CAPABILITY.to_owned(),
+                    MODEL_PRICING_CAPABILITY.to_owned(),
+                ],
                 time_zone: None,
                 release: None,
             })?

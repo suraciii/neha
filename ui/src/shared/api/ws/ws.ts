@@ -103,6 +103,8 @@ const UNIT_COMMAND_NAMES = [
   "notification_list",
   "preference_list",
   "board_list",
+  "quota_status",
+  "space_quota_get",
 ] as const satisfies readonly UnitVariantName[];
 
 const ARGUMENT_COMMAND_NAMES = [
@@ -242,6 +244,9 @@ const ARGUMENT_COMMAND_NAMES = [
   "standing_work_remove",
   "standing_work_run",
   "standing_work_history",
+  "usage_summary",
+  "space_quota_default_set",
+  "space_quota_member_set",
 ] as const satisfies readonly ArgumentVariantName[];
 
 /** A command whose frame carries no `args` object. */
@@ -526,6 +531,7 @@ export class Commands {
             "computer_changes",
             "model_metadata",
             "model_metadata_fields",
+            "model_pricing",
             "cursor_expiry",
           ],
         };

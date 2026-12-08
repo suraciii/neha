@@ -1670,6 +1670,13 @@ export const space = {
   invitationSeq: 0,
   // Whether a User receives the initial Bot, like `space_settings` answers.
   welcomeBot: true,
+  allowPersonalProviders: true,
+  defaultMonthlyLimitMicroUsd: null as number | null,
+  memberQuotaOverrides: {} as Record<
+    string,
+    { mode: "default" | "unlimited" | "custom"; limit?: number | null }
+  >,
+  deploymentCredit: null as import("@/shared/api").SpaceCreditSummary | null,
   // The caller's Primary Bot, like the User projection in `bot_list`.
   primaryBot: null as string | null,
   // Whether the Space offered its one initial Bot to this account.
@@ -1984,6 +1991,10 @@ export const space = {
     space.invitations = [];
     space.invitationSeq = 0;
     space.welcomeBot = true;
+    space.allowPersonalProviders = true;
+    space.defaultMonthlyLimitMicroUsd = null;
+    space.memberQuotaOverrides = {};
+    space.deploymentCredit = null;
     space.primaryBot = null;
     space.primaryBotInitialized = false;
     initialBots = 0;
@@ -4396,6 +4407,7 @@ export class FakeCommands {
           space_name: space.spaceName,
           welcome_bot: space.welcomeBot,
           standing_work_paused: space.standingWorkPaused,
+          allow_personal_providers: space.allowPersonalProviders,
           default_thinking: space.defaultThinking,
           default_thinking_preference: space.defaultThinking,
         } as T;
@@ -4406,19 +4418,186 @@ export class FakeCommands {
             "only the Space Owner or an Admin changes the Space's settings",
           );
         }
-        const asked = args as { welcome_bot: boolean; standing_work_paused?: boolean };
+        const asked = args as {
+          welcome_bot: boolean;
+          standing_work_paused?: boolean;
+          allow_personal_providers?: boolean | null;
+        };
         space.welcomeBot = asked.welcome_bot;
         space.standingWorkPaused = asked.standing_work_paused ?? false;
+        if (typeof asked.allow_personal_providers === "boolean") {
+          space.allowPersonalProviders = asked.allow_personal_providers;
+        }
         emit("neha.space.updated", {
           welcome_bot: space.welcomeBot,
           standing_work_paused: space.standingWorkPaused,
+          allow_personal_providers: space.allowPersonalProviders,
         });
         return {
           welcome_bot: space.welcomeBot,
           standing_work_paused: space.standingWorkPaused,
+          allow_personal_providers: space.allowPersonalProviders,
           default_thinking: space.defaultThinking,
           default_thinking_preference: space.defaultThinking,
         } as T;
+      }
+      case "quota_status": {
+        const override = space.memberQuotaOverrides[space.account.id];
+        const mode = override?.mode ?? "default";
+        const limit =
+          mode === "unlimited"
+            ? undefined
+            : mode === "custom"
+              ? (override?.limit ?? undefined)
+              : (space.defaultMonthlyLimitMicroUsd ?? undefined);
+        return {
+          member: {
+            month_key: "2026-12",
+            spent_micro_usd: 0,
+            limit_micro_usd: limit,
+            mode,
+            resets_at: "2027-01-01T00:00:00Z",
+            low_quota: false,
+            exhausted: limit === 0,
+          },
+          deployment_credit: space.deploymentCredit ?? undefined,
+          allow_personal_providers: space.allowPersonalProviders,
+        } as T;
+      }
+      case "usage_summary": {
+        const asked = (args ?? {}) as { scope?: "me" | "space"; period?: string };
+        const scope = asked.scope ?? "me";
+        if (scope === "space" && !space.account.is_admin) {
+          throw refuseCommand("forbidden", "only the Space Owner or an Admin views Space usage");
+        }
+        return {
+          scope,
+          period: asked.period ?? "month",
+          total_cost_micro_usd: 0,
+          cache_savings_micro_usd: 0,
+          usage: { uncached_input: 0, cache_read: 0, cache_write: 0, output: 0, reasoning: 0 },
+          run_count: 0,
+          call_count: 0,
+          unpriced_calls: 0,
+          space_provided_cost_micro_usd: 0,
+          space_owned_cost_micro_usd: 0,
+          deployment_cost_micro_usd: 0,
+          personal_cost_micro_usd: 0,
+          daily: [],
+          by_model: [],
+          by_bot: [],
+          by_origin: [],
+          by_member:
+            scope === "space"
+              ? space.users.map((u) => {
+                  const ov = space.memberQuotaOverrides[u.id];
+                  const mode = ov?.mode ?? "default";
+                  const lim =
+                    mode === "unlimited"
+                      ? undefined
+                      : mode === "custom"
+                        ? (ov?.limit ?? undefined)
+                        : (space.defaultMonthlyLimitMicroUsd ?? undefined);
+                  return {
+                    user_id: u.id,
+                    display_name: u.display_name,
+                    role: u.role,
+                    month_spent_micro_usd: 0,
+                    period_spent_micro_usd: 0,
+                    space_cost_micro_usd: 0,
+                    deployment_cost_micro_usd: 0,
+                    usage: {
+                      uncached_input: 0,
+                      cache_read: 0,
+                      cache_write: 0,
+                      output: 0,
+                      reasoning: 0,
+                    },
+                    calls: 0,
+                    mode,
+                    effective_limit_micro_usd: lim,
+                    exhausted: lim === 0,
+                  };
+                })
+              : [],
+          unpriced_space_models: [],
+          my_quota:
+            scope === "me"
+              ? {
+                  month_key: "2026-12",
+                  spent_micro_usd: 0,
+                  limit_micro_usd: space.defaultMonthlyLimitMicroUsd ?? undefined,
+                  mode: "default",
+                  resets_at: "2027-01-01T00:00:00Z",
+                  low_quota: false,
+                  exhausted: space.defaultMonthlyLimitMicroUsd === 0,
+                }
+              : undefined,
+          deployment_credit: space.deploymentCredit ?? undefined,
+        } as T;
+      }
+      case "space_quota_get": {
+        if (!space.account.is_admin) {
+          throw refuseCommand("forbidden", "only the Space Owner or an Admin views Space quotas");
+        }
+        return {
+          month_key: "2026-12",
+          resets_at: "2027-01-01T00:00:00Z",
+          default_monthly_limit_micro_usd: space.defaultMonthlyLimitMicroUsd ?? undefined,
+          members: space.users.map((u) => {
+            const ov = space.memberQuotaOverrides[u.id];
+            const mode = ov?.mode ?? "default";
+            const lim =
+              mode === "unlimited"
+                ? undefined
+                : mode === "custom"
+                  ? (ov?.limit ?? undefined)
+                  : (space.defaultMonthlyLimitMicroUsd ?? undefined);
+            return {
+              user_id: u.id,
+              display_name: u.display_name,
+              role: u.role,
+              month_spent_micro_usd: 0,
+              period_spent_micro_usd: 0,
+              space_cost_micro_usd: 0,
+              deployment_cost_micro_usd: 0,
+              usage: { uncached_input: 0, cache_read: 0, cache_write: 0, output: 0, reasoning: 0 },
+              calls: 0,
+              mode,
+              effective_limit_micro_usd: lim,
+              exhausted: lim === 0,
+            };
+          }),
+          unpriced_space_models: [],
+          deployment_credit: space.deploymentCredit ?? undefined,
+        } as T;
+      }
+      case "space_quota_default_set": {
+        if (space.account.role !== "owner") {
+          throw refuseCommand("forbidden", "only the Space Owner sets the default limit");
+        }
+        const asked = (args ?? {}) as { monthly_limit_micro_usd?: number | null };
+        space.defaultMonthlyLimitMicroUsd = asked.monthly_limit_micro_usd ?? null;
+        return this.command<T>("space_quota_get");
+      }
+      case "space_quota_member_set": {
+        if (!space.account.is_admin) {
+          throw refuseCommand("forbidden", "only the Space Owner or an Admin sets Member limits");
+        }
+        const asked = args as {
+          user: string;
+          mode: "default" | "unlimited" | "custom";
+          monthly_limit_micro_usd?: number | null;
+        };
+        if (asked.mode === "default") {
+          delete space.memberQuotaOverrides[asked.user];
+        } else {
+          space.memberQuotaOverrides[asked.user] = {
+            mode: asked.mode,
+            limit: asked.monthly_limit_micro_usd ?? null,
+          };
+        }
+        return this.command<T>("space_quota_get");
       }
       case "space_quotas_update": {
         if (!space.account.is_admin) {

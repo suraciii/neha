@@ -173,6 +173,7 @@ describe("record subscription", () => {
         "computer_changes",
         "model_metadata",
         "model_metadata_fields",
+        "model_pricing",
         "cursor_expiry",
       ],
     });
@@ -327,6 +328,7 @@ describe("record subscription", () => {
         "computer_changes",
         "model_metadata",
         "model_metadata_fields",
+        "model_pricing",
         "cursor_expiry",
       ],
     });

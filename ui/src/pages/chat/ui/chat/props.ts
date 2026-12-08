@@ -15,6 +15,7 @@ import type {
   InFlightMode,
   Message,
   MessageRoute,
+  Model,
   NotificationScope,
   QuestionDecision,
   QuestionView,
@@ -40,6 +41,7 @@ export interface ChatViewProps {
   // The Space's Users, so the Page viewer may offer the owner the people a
   // Page can be shared with.
   users: User[];
+  models?: Model[];
   // The command transport the Chat's Page Cards and Page viewer read through.
   commands: Commands;
   // Moves when the record reports a Page change. Every Page Card, and the Page

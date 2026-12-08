@@ -296,6 +296,8 @@ describe("i18n", () => {
       "KB",
       "MB",
       "GB",
+      "USD",
+      "UTC",
     ]);
     const englishOnlyKeys = new Set([
       "bot.folders.placeholder",
@@ -327,6 +329,7 @@ describe("i18n", () => {
         .replace(/https?:\/\/\S+/g, " ")
         .replace(/~\/[\w./~-]+/g, " ")
         .replace(/\boperator-token\b/g, " ")
+        .replace(/\b\d+M\b/g, " ")
         .replace(/\b[A-Za-z]-[A-Za-z]\b/g, " ");
     const LATIN_WORD = /[A-Za-z][A-Za-z’']*(?:-[A-Za-z][A-Za-z’']*)*/g;
     for (const [key, value] of Object.entries(catalogs["zh-CN"])) {

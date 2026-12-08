@@ -18,6 +18,7 @@ import type {
   GroupRole,
   InFlightMode,
   MessageRoute,
+  Model,
   NotificationScope,
   QuestionDecision,
   QuestionView,
@@ -47,6 +48,7 @@ export interface ChatPageProps {
   // The Space's Users, and the command transport the Page viewer and Page
   // Cards read through.
   users: User[];
+  models?: Model[];
   commands: Commands;
   // Moves when the record reports a Page change, so Page Cards and an open
   // Page viewer read their Page again.
@@ -459,6 +461,7 @@ export default function ChatPage(props: ChatPageProps) {
                 conversationLoaded={retiring() || chat.conversationLoaded}
                 account={account()}
                 users={props.users}
+                models={props.models}
                 commands={commands}
                 pageEvents={props.pageEvents}
                 taskEvents={props.taskEvents}

@@ -34,12 +34,18 @@ pub const V37_TABLES: [&str; 14] = [
     "proj_group_bot_activity",
 ];
 
-/// The auxiliary Run tables added by the additive schema 38 expansion.
+/// The auxiliary tables added by the additive schema 38 expansion.
 ///
-/// These tables are not projections: replay rebuilds neither reasoning text nor
-/// the Model metadata captured for a Run.
+/// These tables are not projections: replay rebuilds neither reasoning text,
+/// Run metadata, immutable usage billing records, nor quota configuration.
 #[doc(hidden)]
-pub const V38_TABLES: [&str; 2] = ["run_reasoning", "run_metadata"];
+pub const V38_TABLES: [&str; 5] = [
+    "run_reasoning",
+    "run_metadata",
+    "usage_records",
+    "space_quota_policy",
+    "space_member_quotas",
+];
 
 /// The projection table added by the additive schema 38 expansion.
 ///
@@ -533,12 +539,38 @@ const VERSION_THIRTY_EIGHT_FILE_SCOPE_STATEMENTS: [&str; 2] = [
     "CREATE INDEX IF NOT EXISTS proj_file_scopes_file ON proj_file_scopes(file_id)",
 ];
 
-/// Version 38 stores reasoning text and the Model metadata captured for a Run.
+/// Additive schema 38 billing ledger and Space Member monthly quota tables.
+const VERSION_THIRTY_EIGHT_BILLING_STATEMENTS: [&str; 8] = [
+    "CREATE TABLE IF NOT EXISTS usage_records (\
+         id TEXT NOT NULL, idempotency_key TEXT NOT NULL, created_at BIGINT NOT NULL, \
+         month_key TEXT NOT NULL, day_key TEXT NOT NULL, acting_user_id TEXT NOT NULL, \
+         bot_id TEXT, bot_name TEXT, run_id TEXT, call_kind TEXT NOT NULL, \
+         provider_scope TEXT NOT NULL, provider_id TEXT NOT NULL, provider_name TEXT NOT NULL, \
+         model_name TEXT NOT NULL, uncached_input BIGINT NOT NULL, cache_read BIGINT NOT NULL, \
+         cache_write BIGINT NOT NULL, output BIGINT NOT NULL, reasoning BIGINT NOT NULL, \
+         cost_micro_usd BIGINT NOT NULL, cache_savings_micro_usd BIGINT NOT NULL, \
+         pricing_status TEXT NOT NULL, deployment_synced INTEGER NOT NULL DEFAULT 1, \
+         PRIMARY KEY (id))",
+    "CREATE UNIQUE INDEX IF NOT EXISTS usage_records_idempotency ON usage_records(idempotency_key)",
+    "CREATE INDEX IF NOT EXISTS usage_records_month_user_scope ON usage_records(month_key, acting_user_id, provider_scope)",
+    "CREATE INDEX IF NOT EXISTS usage_records_user_created ON usage_records(acting_user_id, created_at DESC)",
+    "CREATE INDEX IF NOT EXISTS usage_records_scope_created ON usage_records(provider_scope, created_at DESC)",
+    "CREATE INDEX IF NOT EXISTS usage_records_run ON usage_records(run_id)",
+    "CREATE TABLE IF NOT EXISTS space_quota_policy (\
+         policy_key TEXT NOT NULL, default_monthly_limit_micro_usd BIGINT, \
+         default_deployment_model TEXT, updated_at BIGINT NOT NULL, updated_by TEXT, \
+         PRIMARY KEY (policy_key))",
+    "CREATE TABLE IF NOT EXISTS space_member_quotas (\
+         user_id TEXT NOT NULL, mode TEXT NOT NULL, monthly_limit_micro_usd BIGINT, \
+         updated_at BIGINT NOT NULL, updated_by TEXT NOT NULL, PRIMARY KEY (user_id))",
+];
+
+/// Version 38 stores reasoning text, Run Model metadata, the `proj_file_scopes`
+/// projection, immutable usage billing records, and Space Member monthly quotas.
 ///
-/// Both tables keep SQLite's standard rowid for offline logical migration.
-/// They survive projection rebuilds and are not removed when a Run finishes.
-/// The expansion also adds the `proj_file_scopes` projection so a preload can
-/// read one Conversation's Files exactly.
+/// All tables keep SQLite's standard rowid for offline logical migration.
+/// Auxiliary and billing tables survive projection rebuilds and are not removed
+/// when Runs or Bots end.
 pub(crate) const VERSION_THIRTY_EIGHT_STATEMENTS: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS run_reasoning (\
          run TEXT NOT NULL, step INTEGER NOT NULL, text TEXT, preview TEXT NOT NULL, \
@@ -549,6 +581,14 @@ pub(crate) const VERSION_THIRTY_EIGHT_STATEMENTS: &[&str] = &[
          PRIMARY KEY (run))",
     VERSION_THIRTY_EIGHT_FILE_SCOPE_STATEMENTS[0],
     VERSION_THIRTY_EIGHT_FILE_SCOPE_STATEMENTS[1],
+    VERSION_THIRTY_EIGHT_BILLING_STATEMENTS[0],
+    VERSION_THIRTY_EIGHT_BILLING_STATEMENTS[1],
+    VERSION_THIRTY_EIGHT_BILLING_STATEMENTS[2],
+    VERSION_THIRTY_EIGHT_BILLING_STATEMENTS[3],
+    VERSION_THIRTY_EIGHT_BILLING_STATEMENTS[4],
+    VERSION_THIRTY_EIGHT_BILLING_STATEMENTS[5],
+    VERSION_THIRTY_EIGHT_BILLING_STATEMENTS[6],
+    VERSION_THIRTY_EIGHT_BILLING_STATEMENTS[7],
 ];
 
 /// Supports the global recent-Run read without sorting the projection.
@@ -782,6 +822,7 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
     ensure_v38_file_scopes(connection).await?;
     ensure_v38_task_index(connection).await?;
     ensure_v38_standing_history_column(connection).await?;
+    ensure_v38_billing_tables(connection).await?;
     // A restored or partially-created database may predate the projection
     // table; it has no Subagent columns to add yet.
     let present: i64 = sqlx::query_scalar(
@@ -918,6 +959,23 @@ async fn ensure_v38_file_scopes(connection: &mut SqliteConnection) -> Result<(),
     Ok(())
 }
 
+/// Adds the schema 38 billing and quota tables idempotently once v38 exists.
+async fn ensure_v38_billing_tables(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
+    let has_v38: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'run_metadata'",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if has_v38 == 0 {
+        return Ok(());
+    }
+    for statement in VERSION_THIRTY_EIGHT_BILLING_STATEMENTS {
+        sqlx::query(sqlx::AssertSqlSafe(statement))
+            .execute(&mut *connection)
+            .await?;
+    }
+    Ok(())
+}
 /// Adds the Standing Work firing sequence once an expanded table exists.
 async fn ensure_v38_standing_history_column(
     connection: &mut SqliteConnection,

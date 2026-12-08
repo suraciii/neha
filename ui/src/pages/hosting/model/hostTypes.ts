@@ -1,5 +1,7 @@
 //! The Host App shapes shared by its API client and dialogs.
 
+import type { ModelPricing, ProviderProtocol } from "@/shared/api";
+
 export interface Config {
   initialized: boolean;
   domain: string;
@@ -35,7 +37,106 @@ export interface AdminSpace extends Space {
   deleted_at?: number;
 }
 
-export type AdminTab = "invitations" | "accounts" | "spaces";
+export type AdminTab = "invitations" | "accounts" | "spaces" | "models" | "credits";
+
+export interface HostDeploymentConfig {
+  managed_models_paused: boolean;
+  default_initial_credit_micro_usd: number;
+  default_model_id: string | null;
+  updated_at: number;
+}
+
+export interface AdminCatalogVendor {
+  id: string;
+  name: string;
+  protocol: ProviderProtocol | null;
+  base_url: string | null;
+  model_count: number;
+  priced_model_count: number;
+}
+
+export interface AdminProviderView {
+  id: string;
+  name: string;
+  protocol: string;
+  base_url: string;
+  vendor: string | null;
+  enabled: boolean;
+  created_at: number;
+  updated_at: number;
+  model_count: number;
+  published_count: number;
+}
+
+export interface AdminModelView {
+  id: string;
+  provider_id: string;
+  provider_name: string;
+  name: string;
+  display_name: string | null;
+  context_limit: number;
+  max_output: number;
+  reads_images: boolean;
+  tools: boolean;
+  pricing: ModelPricing | null;
+  published: boolean;
+  is_default: boolean;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface AdminSpaceCreditRow {
+  space_id: string;
+  space_name: string;
+  space_address: string;
+  space_status: string;
+  owner_email: string;
+  granted_micro_usd: number;
+  spent_micro_usd: number;
+  remaining_micro_usd: number;
+  suspended: boolean;
+  updated_at: number;
+}
+
+export interface AdminCreditsOverview {
+  config: HostDeploymentConfig;
+  total_granted_micro_usd: number;
+  total_spent_micro_usd: number;
+  active_remaining_exposure_micro_usd: number;
+  deleted_frozen_remaining_micro_usd: number;
+  spaces: AdminSpaceCreditRow[];
+}
+
+export interface HostSpaceCreditGrant {
+  id: string;
+  space_id: string;
+  kind: string;
+  amount_micro_usd: number;
+  note: string | null;
+  created_by: string | null;
+  created_at: number;
+}
+
+export interface AdminSpaceCreditDetail {
+  space: AdminSpaceCreditRow;
+  grants: HostSpaceCreditGrant[];
+}
+
+export interface AdminAddProviderInput {
+  name?: string;
+  vendor?: string;
+  protocol?: ProviderProtocol;
+  base_url?: string;
+  api_key: string;
+  discover?: boolean;
+  models?: { name: string }[];
+}
+
+export interface AdminUpdateModelInput {
+  pricing?: ModelPricing;
+  published?: boolean;
+  is_default?: boolean;
+}
 
 export interface SpaceMember {
   account_id: string;

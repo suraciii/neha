@@ -17,6 +17,7 @@ fn empty_add() -> ProviderAdd {
         vendor: None,
         discover: true,
         selected_models: Vec::new(),
+        personal: false,
     }
 }
 

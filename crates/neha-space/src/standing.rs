@@ -723,35 +723,112 @@ impl<'a> StandingOps<'a> {
         check_active: bool,
         excluded: Option<Id>,
     ) -> Result<Admission, ApiError> {
-        let state = self
-            .state
-            .read()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        if state.standing_work_paused
-            || state
-                .standing_work
-                .get(&work.work)
-                .is_some_and(|current| current.paused)
-        {
-            return Ok(Admission::Skip(StandingSkipReason::Paused));
-        }
-        if let Some(chat) = state.owned_chat(work.conversation, work.creator)
-            && chat.bot == work.bot
-            && state.can_use_bot(work.bot, work.creator).is_none()
-        {
-            return Ok(Admission::Skip(StandingSkipReason::BotUnavailable));
-        }
-        if !state.can_act_in_conversation(work.conversation, work.bot, work.creator) {
-            return Ok(Admission::PauseAndSkip);
-        }
-        if check_active && !state.standing_active_runs(work.work).is_empty() {
-            return Ok(Admission::Skip(StandingSkipReason::Active));
-        }
-        if state.standing_active_count() >= self.control.limits.standing_work_concurrent as usize
-            || state.standing_admitted_in_hour_excluding(self.expiry.clock().now(), excluded)
-                >= self.control.limits.standing_work_per_hour as usize
-        {
-            return Ok(Admission::Skip(StandingSkipReason::Throttled));
+        let bot_model = {
+            let state = self
+                .state
+                .read()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            if state.standing_work_paused
+                || state
+                    .standing_work
+                    .get(&work.work)
+                    .is_some_and(|current| current.paused)
+            {
+                return Ok(Admission::Skip(StandingSkipReason::Paused));
+            }
+            if let Some(chat) = state.owned_chat(work.conversation, work.creator)
+                && chat.bot == work.bot
+                && state.can_use_bot(work.bot, work.creator).is_none()
+            {
+                return Ok(Admission::Skip(StandingSkipReason::BotUnavailable));
+            }
+            if !state.can_act_in_conversation(work.conversation, work.bot, work.creator) {
+                return Ok(Admission::PauseAndSkip);
+            }
+            if check_active && !state.standing_active_runs(work.work).is_empty() {
+                return Ok(Admission::Skip(StandingSkipReason::Active));
+            }
+            if state.standing_active_count()
+                >= self.control.limits.standing_work_concurrent as usize
+                || state.standing_admitted_in_hour_excluding(self.expiry.clock().now(), excluded)
+                    >= self.control.limits.standing_work_per_hour as usize
+            {
+                return Ok(Admission::Skip(StandingSkipReason::Throttled));
+            }
+            let bot_model_id = state.bots.get(&work.bot).and_then(|bot| bot.model);
+            let local_scope = bot_model_id.and_then(|model_id| {
+                state
+                    .models
+                    .get(&model_id)
+                    .and_then(|model| state.providers.get(&model.provider))
+                    .map(|provider| provider.scope)
+            });
+            let has_space_default = state.default_model().is_some();
+            (bot_model_id, local_scope, has_space_default)
+        };
+        if let Some(server) = self.server {
+            let (bot_model_id, local_scope, _) = bot_model;
+            let has_delegated_models = server.auth_mode.delegated_models().is_some();
+            let scope = if let Some(scope) = local_scope {
+                scope
+            } else if bot_model_id.is_some() {
+                if has_delegated_models {
+                    neha::usage::ProviderScope::Deployment
+                } else {
+                    neha::usage::ProviderScope::Space
+                }
+            } else {
+                let deployment = crate::commands::load_deployment_catalog(&server.auth_mode).await;
+                let policy = server.store.quota_policy().await.unwrap_or_default();
+                let (effective_default, has_space_default) = {
+                    let state = self
+                        .state
+                        .read()
+                        .map_err(|_| ApiError::internal("state lock"))?;
+                    (
+                        crate::commands::effective_space_default_model_id(
+                            &state,
+                            &policy,
+                            deployment.as_ref(),
+                        ),
+                        state.default_model().is_some(),
+                    )
+                };
+                if let Some(default_id) = effective_default
+                    && deployment.as_ref().is_some_and(|catalog| {
+                        catalog.models.iter().any(|model| model.id == default_id)
+                    })
+                {
+                    neha::usage::ProviderScope::Deployment
+                } else if effective_default.is_none()
+                    && !has_space_default
+                    && deployment.as_ref().is_some_and(|catalog| {
+                        catalog.default_model_id.is_some() && catalog.ever_funded
+                    })
+                {
+                    neha::usage::ProviderScope::Deployment
+                } else {
+                    neha::usage::ProviderScope::Space
+                }
+            };
+            let (space_id, delegated) = match server.auth_mode.delegated_models() {
+                Some((space_id, delegated)) => (Some(space_id), Some(delegated)),
+                None => (None, None),
+            };
+            let record = server.store.record();
+            if crate::billing::check_quota_allowed(
+                record.as_ref(),
+                delegated,
+                space_id,
+                scope,
+                work.creator,
+                self.expiry.clock().now(),
+            )
+            .await
+            .is_err()
+            {
+                return Ok(Admission::Skip(StandingSkipReason::QuotaExceeded));
+            }
         }
         Ok(Admission::Ready)
     }

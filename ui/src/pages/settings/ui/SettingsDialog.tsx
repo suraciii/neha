@@ -9,14 +9,19 @@ import type {
   Computer,
   InFlightMode,
   Invitation,
+  MemberQuotaMode,
   Model,
   ModelOverrideField,
   ModelOverrides,
   Provider,
   ProviderPreviewResult,
   ProviderProtocol,
+  QuotaStatusResult,
   Session,
+  SpaceQuotaGetResult,
   ThinkingLevel,
+  UsagePeriod,
+  UsageSummaryResult,
   User,
   VaultEntry,
   VaultUpdate,
@@ -43,16 +48,22 @@ import GeneralSection from "./settings/GeneralSection";
 import InvitationsSection from "./settings/InvitationsSection";
 import MembersSection from "./settings/MembersSection";
 import NotificationsSection from "./settings/NotificationsSection";
+import PersonalModelsSection from "./settings/PersonalModelsSection";
 import PreferencesSection from "./settings/PreferencesSection";
 import SpaceComputersSection from "./settings/SpaceComputersSection";
+import SpaceUsageSection from "./settings/SpaceUsageSection";
 import { createSettingsSectionState, disarmSettingsConfirmations } from "./settings/sectionState";
+import UsageSection from "./settings/UsageSection";
 import VaultSection from "./settings/VaultSection";
 import "./SettingsDialog.css";
 
 // The glyph each section's row shows.
 const SECTION_ICON: Record<SettingsSection, IconName> = {
   preferences: "contrast",
+  usage: "chart",
+  "personal-models": "key",
   models: "cpu",
+  "space-usage": "chart",
   computers: "monitor",
   "space-computers": "monitor",
   general: "settings",
@@ -64,17 +75,25 @@ const SECTION_ICON: Record<SettingsSection, IconName> = {
 };
 
 // Personal settings come first: every User can act on them. Space governance
-// follows, with each group kept inside the five-item working-memory limit.
+// follows, keeping personal usage and personal models distinct from Space controls.
 type SettingsGroup = "personal" | "space";
 
 const SETTINGS_GROUPS: { group: SettingsGroup; sections: SettingsSection[] }[] = [
   {
     group: "personal",
-    sections: ["preferences", "notifications", "vault", "computers", "account"],
+    sections: [
+      "preferences",
+      "usage",
+      "personal-models",
+      "notifications",
+      "vault",
+      "computers",
+      "account",
+    ],
   },
   {
     group: "space",
-    sections: ["general", "models", "space-computers", "members", "invitations"],
+    sections: ["general", "models", "space-usage", "space-computers", "members", "invitations"],
   },
 ];
 
@@ -105,6 +124,9 @@ export interface SettingsDialogState {
   yourSpacesUrl: string | null;
   /** From SettingsState.users. */
   users: User[];
+  // Member count already known from the workspace roster before the People
+  // section finishes its own read, so multi-member nav sections never pop in.
+  knownMemberCount?: number;
   /** From SettingsState.directoryMembers. */
   directoryMembers: DirectoryMember[];
   /** From SettingsState.invitations. */
@@ -117,6 +139,18 @@ export interface SettingsDialogState {
   spaceSettingsLoaded: boolean;
   /** From SettingsState.standingWorkPaused. */
   standingWorkPaused?: boolean;
+  /** From SettingsState.allowPersonalProviders. */
+  allowPersonalProviders?: boolean;
+  /** Usage and quota slices. */
+  usagePeriod?: UsagePeriod;
+  myUsage?: UsageSummaryResult | null;
+  myUsageStatus?: SettingsReadStatus;
+  spaceUsagePeriod?: UsagePeriod;
+  spaceUsage?: UsageSummaryResult | null;
+  spaceUsageStatus?: SettingsReadStatus;
+  spaceQuota?: SpaceQuotaGetResult | null;
+  spaceQuotaStatus?: SettingsReadStatus;
+  quotaStatus?: QuotaStatusResult | null;
   /** From SettingsState.computersCapability. */
   computersCapability: DesktopCapability;
   /** From SettingsState.adminComputers. */
@@ -207,6 +241,7 @@ export interface SettingsDialogActions {
     baseUrl: string | null;
     protocol: ProviderProtocol | null;
     thinking: ThinkingLevel | null;
+    personal?: boolean;
   }) => Promise<boolean>;
   /** From createSettings().connectProvider. */
   onProvider: (input: CustomProviderInput) => Promise<boolean>;
@@ -252,6 +287,17 @@ export interface SettingsDialogActions {
   onWelcomeBot: (value: boolean) => Promise<boolean>;
   /** From createSettings().setStandingWorkPaused. */
   onStandingWorkPaused?: (value: boolean) => Promise<boolean>;
+  /** From createSettings().setAllowPersonalProviders. */
+  onAllowPersonalProviders?: (value: boolean) => Promise<boolean>;
+  onRefreshMyUsage?: (period?: UsagePeriod) => Promise<void>;
+  onRefreshSpaceUsage?: (period?: UsagePeriod) => Promise<void>;
+  onRefreshSpaceQuota?: () => Promise<void>;
+  onSetSpaceQuotaDefault?: (limitMicroUsd: number | null) => Promise<boolean>;
+  onSetSpaceQuotaMember?: (
+    userId: string,
+    mode: MemberQuotaMode,
+    limitMicroUsd: number | null,
+  ) => Promise<boolean>;
   /** From createSettings().startAuthenticator. */
   onAuthenticatorStart: () => Promise<AuthenticatorStart | null>;
   /** From createSettings().confirmAuthenticator. */
@@ -334,10 +380,27 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   // section. A User who is neither the Space Owner nor an Admin sees no Space
   // Computers or Invitations section: those lists belong to the accounts that
   // administer the Space.
-  const reads = (section: SettingsSection) =>
-    SETTINGS_GROUPS.some(({ sections }) => sections.includes(section)) &&
-    ((section !== "space-computers" && section !== "invitations") || administers()) &&
-    (section !== "invitations" || props.state.hosted !== null);
+  const memberCount = () =>
+    props.state.usersStatus === "ready"
+      ? props.state.users.length
+      : Math.max(props.state.users.length, props.state.knownMemberCount ?? 0);
+  const multiMember = () => memberCount() > 1;
+  const hasPersonalProvider = () =>
+    props.state.providers.some((provider) => provider.scope === "personal");
+  const allowPersonal = () => props.state.allowPersonalProviders ?? true;
+
+  const reads = (section: SettingsSection) => {
+    if (!SETTINGS_GROUPS.some(({ sections }) => sections.includes(section))) return false;
+    if ((section === "space-computers" || section === "invitations") && !administers()) {
+      return false;
+    }
+    if (section === "invitations" && props.state.hosted === null) return false;
+    if (section === "space-usage") return administers() && multiMember();
+    if (section === "personal-models") {
+      return (allowPersonal() && multiMember()) || hasPersonalProvider();
+    }
+    return true;
+  };
 
   // The same sections under the group that names their context. A group whose
   // only rows this User may not read draws no heading.
@@ -525,6 +588,39 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                   onNote={showNote}
                 />
 
+                <UsageSection
+                  shown={shown() === "usage"}
+                  period={props.state.usagePeriod ?? "month"}
+                  summary={props.state.myUsage ?? null}
+                  status={props.state.myUsageStatus ?? "idle"}
+                  onPeriod={async (period) => {
+                    await props.actions.onRefreshMyUsage?.(period);
+                  }}
+                  onRefresh={async () => {
+                    await props.actions.onRefreshMyUsage?.();
+                  }}
+                />
+
+                <PersonalModelsSection
+                  shown={shown() === "personal-models"}
+                  providers={props.state.providers}
+                  models={props.state.models}
+                  vendors={props.state.vendors}
+                  providersStatus={props.state.providersStatus}
+                  allowPersonalProviders={allowPersonal()}
+                  busy={props.state.busy}
+                  onRefreshProviders={props.actions.onRefreshProviders}
+                  onConnect={props.actions.onConnect}
+                  onProvider={props.actions.onProvider}
+                  onRefresh={props.actions.onRefresh}
+                  onReplaceKey={props.actions.onReplaceKey}
+                  onRemove={props.actions.onRemove}
+                  onSet={props.actions.onSet}
+                  onReset={props.actions.onResetModel}
+                  onPreviewCatalog={props.actions.onPreviewCatalog}
+                  onPreviewProvider={props.actions.onPreviewProvider}
+                />
+
                 <Show when={shown() === "models"}>
                   <ModelSection
                     state={sections.models}
@@ -532,6 +628,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                     models={props.state.models}
                     catalogLoadStatus={props.state.catalogLoadStatus}
                     providersStatus={props.state.providersStatus}
+                    deploymentCredit={props.state.quotaStatus?.deployment_credit ?? null}
                     vendors={props.state.vendors}
                     catalog={props.state.catalog}
                     admin={props.state.account.is_admin}
@@ -553,11 +650,39 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                   />
                 </Show>
 
+                <SpaceUsageSection
+                  shown={shown() === "space-usage" && administers()}
+                  account={props.state.account}
+                  period={props.state.spaceUsagePeriod ?? "month"}
+                  summary={props.state.spaceUsage ?? null}
+                  summaryStatus={props.state.spaceUsageStatus ?? "idle"}
+                  quota={props.state.spaceQuota ?? null}
+                  quotaStatus={props.state.spaceQuotaStatus ?? "idle"}
+                  busy={props.state.busy}
+                  onPeriod={async (period) => {
+                    await props.actions.onRefreshSpaceUsage?.(period);
+                  }}
+                  onRefresh={async () => {
+                    await Promise.all([
+                      props.actions.onRefreshSpaceUsage?.(),
+                      props.actions.onRefreshSpaceQuota?.(),
+                    ]);
+                  }}
+                  onSetDefaultLimit={async (limit) =>
+                    (await props.actions.onSetSpaceQuotaDefault?.(limit)) ?? false
+                  }
+                  onSetMemberLimit={async (userId, mode, limit) =>
+                    (await props.actions.onSetSpaceQuotaMember?.(userId, mode, limit)) ?? false
+                  }
+                  onOpenModels={() => openSection("models")}
+                />
+
                 <GeneralSection
                   state={sections.members}
                   shown={shown() === "general"}
                   welcomeBot={props.state.welcomeBot}
                   standingWorkPaused={standingPaused()}
+                  allowPersonalProviders={allowPersonal()}
                   loaded={props.state.spaceSettingsLoaded}
                   status={props.state.policiesStatus}
                   canManage={administers() && props.state.hosted !== null}
@@ -565,6 +690,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                   onRefresh={props.actions.onRefreshPolicies}
                   onWelcomeBot={props.actions.onWelcomeBot}
                   onStandingWorkPaused={chooseStandingWorkPaused}
+                  onAllowPersonalProviders={props.actions.onAllowPersonalProviders}
                 />
 
                 <ComputersSection

@@ -11,6 +11,7 @@ import type {
 import { type MessageKey, t } from "@/shared/i18n";
 import { dateTimeLabel, durationLabel } from "@/shared/lib/format";
 import { runDetailsEnabled } from "@/shared/lib/runDetails";
+import { formatMicroUsd } from "@/shared/lib/usage";
 import Icon from "@/shared/ui/Icon";
 import BotUsageGroup from "../BotUsageGroup";
 import "./ActivityTab.css";
@@ -35,10 +36,18 @@ interface ActivityTabProps {
 
 // The Bot's Usage groups, in the contract's order. A group with no tokens keeps
 // its five counters behind one quiet summary rather than five empty rows.
-const USAGE_GROUPS: { key: "total" | "last_7_days" | "last_30_days"; label: MessageKey }[] = [
-  { key: "total", label: "bot.activity.usage.total" },
-  { key: "last_7_days", label: "bot.activity.usage.last7" },
-  { key: "last_30_days", label: "bot.activity.usage.last30" },
+const USAGE_GROUPS: {
+  key: "total" | "last_7_days" | "last_30_days";
+  costKey: "total_cost_micro_usd" | "last_7_days_cost_micro_usd" | "last_30_days_cost_micro_usd";
+  label: MessageKey;
+}[] = [
+  { key: "total", costKey: "total_cost_micro_usd", label: "bot.activity.usage.total" },
+  { key: "last_7_days", costKey: "last_7_days_cost_micro_usd", label: "bot.activity.usage.last7" },
+  {
+    key: "last_30_days",
+    costKey: "last_30_days_cost_micro_usd",
+    label: "bot.activity.usage.last30",
+  },
 ];
 
 // How one plan entry stands, in the reader's language.
@@ -278,6 +287,15 @@ export default function ActivityTab(props: ActivityTabProps) {
                         {t(entry.action_count === 1 ? "runDetails.calls.one" : "runDetails.calls", {
                           count: entry.action_count,
                         })}
+                        <Show
+                          when={
+                            entry.cost_micro_usd !== undefined &&
+                            (entry.cost_micro_usd > 0 || entry.provider_scope !== undefined)
+                          }
+                        >
+                          {" · "}
+                          <span class="mono">{formatMicroUsd(entry.cost_micro_usd ?? 0)}</span>
+                        </Show>
                       </span>
                     </span>
                     <span class="bot-recent-runs__chev" aria-hidden="true">
@@ -319,7 +337,13 @@ export default function ActivityTab(props: ActivityTabProps) {
         >
           <div class="bot-usage__groups">
             <For each={USAGE_GROUPS}>
-              {(group) => <BotUsageGroup group={group} usage={props.usage()[group.key]} />}
+              {(group) => (
+                <BotUsageGroup
+                  group={group}
+                  usage={props.usage()[group.key]}
+                  costMicroUsd={props.usage()[group.costKey]}
+                />
+              )}
             </For>
           </div>
         </Show>

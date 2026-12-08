@@ -163,6 +163,93 @@ pub enum HostError {
     /// The CLI token is already a Session.
     #[error("that token is already in use")]
     TokenTaken,
+    /// A credit revocation exceeded the Space's remaining balance.
+    #[error("cannot revoke more than the Space's remaining credit")]
+    InsufficientCredit,
+}
+
+/// Global Deployment hosted-Model billing configuration.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct HostDeploymentConfig {
+    /// Global emergency pause for all Deployment hosted Models.
+    pub managed_models_paused: bool,
+    /// Automatic one-time initial credit per Account's first Space, in micro-USD.
+    pub default_initial_credit_micro_usd: u64,
+    /// Operator's recommended default Deployment Model, if set.
+    pub default_model_id: Option<Id>,
+    /// Last update timestamp in Unix microseconds.
+    pub updated_at: i64,
+}
+
+/// One Operator-configured Deployment hosted Provider (key stays sealed in Control Plane DB).
+#[derive(Clone, Debug)]
+pub struct HostProviderRecord {
+    pub id: Id,
+    pub name: String,
+    pub protocol: String,
+    pub base_url: String,
+    pub vendor: Option<String>,
+    pub sealed_api_key: Vec<u8>,
+    pub enabled: bool,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// One Model belonging to a Deployment hosted Provider.
+#[derive(Clone, Debug)]
+pub struct HostModelRecord {
+    pub id: Id,
+    pub provider_id: Id,
+    pub name: String,
+    pub display_name: Option<String>,
+    pub context_limit: u32,
+    pub max_output: u32,
+    pub reads_images: bool,
+    pub tools: bool,
+    pub thinking: Option<neha::surface::Thinking>,
+    pub pricing: Option<neha::usage::ModelPricing>,
+    pub published: bool,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// One Space's Deployment hosted credit pool balance.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct HostSpaceCreditRecord {
+    pub space_id: Id,
+    pub granted_micro_usd: u64,
+    pub spent_micro_usd: u64,
+    pub suspended: bool,
+    pub updated_at: i64,
+}
+
+/// One immutable audit entry in `host_space_credit_grants`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct HostSpaceCreditGrant {
+    pub id: Id,
+    pub space_id: Id,
+    pub kind: String,
+    pub amount_micro_usd: i64,
+    pub note: Option<String>,
+    pub created_by: Option<Id>,
+    pub created_at: i64,
+}
+
+/// One idempotent Deployment Model usage debit recorded in `host_deployment_usage`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostDeploymentUsageRow {
+    pub id: Id,
+    pub idempotency_key: String,
+    pub space_id: Id,
+    pub provider_id: Id,
+    pub model_id: Option<Id>,
+    pub model_name: String,
+    pub usage: neha::usage::Usage,
+    pub cost_micro_usd: u64,
+    pub cache_savings_micro_usd: u64,
+    pub created_at: i64,
+    pub month_key: String,
+    pub day_key: String,
 }
 
 /// One stored passkey credential and its Account-facing metadata.
@@ -1006,6 +1093,71 @@ pub trait HostBackend: Send + Sync {
     ) -> BoxFuture<'a, Result<(), HostError>>;
     fn address_free<'a>(&'a self, address: &'a str) -> BoxFuture<'a, Result<bool, HostError>>;
     fn sealed_address<'a>(&'a self, address: &'a str) -> BoxFuture<'a, Result<bool, HostError>>;
+    fn deployment_config(&self) -> BoxFuture<'_, Result<HostDeploymentConfig, HostError>>;
+    fn set_deployment_config<'a>(
+        &'a self,
+        config: &'a HostDeploymentConfig,
+    ) -> BoxFuture<'a, Result<(), HostError>>;
+    fn list_host_providers(&self) -> BoxFuture<'_, Result<Vec<HostProviderRecord>, HostError>>;
+    fn host_provider(&self, id: Id)
+    -> BoxFuture<'_, Result<Option<HostProviderRecord>, HostError>>;
+    fn insert_host_provider_with_models<'a>(
+        &'a self,
+        provider: &'a HostProviderRecord,
+        models: &'a [HostModelRecord],
+    ) -> BoxFuture<'a, Result<(), HostError>>;
+    fn delete_host_provider(&self, id: Id) -> BoxFuture<'_, Result<bool, HostError>>;
+    fn list_host_models(
+        &self,
+        provider_id: Option<Id>,
+    ) -> BoxFuture<'_, Result<Vec<HostModelRecord>, HostError>>;
+    fn host_model(&self, id: Id) -> BoxFuture<'_, Result<Option<HostModelRecord>, HostError>>;
+    fn update_host_model<'a>(
+        &'a self,
+        model: &'a HostModelRecord,
+    ) -> BoxFuture<'a, Result<bool, HostError>>;
+    fn space_credit(
+        &self,
+        space_id: Id,
+    ) -> BoxFuture<'_, Result<Option<HostSpaceCreditRecord>, HostError>>;
+    fn list_space_credits(&self) -> BoxFuture<'_, Result<Vec<HostSpaceCreditRecord>, HostError>>;
+    fn list_space_credit_grants(
+        &self,
+        space_id: Id,
+    ) -> BoxFuture<'_, Result<Vec<HostSpaceCreditGrant>, HostError>>;
+    fn grant_space_credit<'a>(
+        &'a self,
+        space_id: Id,
+        amount_micro_usd: u64,
+        note: Option<&'a str>,
+        created_by: Id,
+    ) -> BoxFuture<'a, Result<HostSpaceCreditRecord, HostError>>;
+    fn revoke_space_credit<'a>(
+        &'a self,
+        space_id: Id,
+        amount_micro_usd: u64,
+        note: Option<&'a str>,
+        created_by: Id,
+    ) -> BoxFuture<'a, Result<HostSpaceCreditRecord, HostError>>;
+    fn set_space_credit_suspended(
+        &self,
+        space_id: Id,
+        suspended: bool,
+    ) -> BoxFuture<'_, Result<HostSpaceCreditRecord, HostError>>;
+    fn grant_initial_credit_once(
+        &self,
+        account_id: Id,
+        space_id: Id,
+    ) -> BoxFuture<'_, Result<bool, HostError>>;
+    fn record_deployment_usage<'a>(
+        &'a self,
+        debit: &'a crate::server::DeploymentUsageDebit,
+    ) -> BoxFuture<'a, Result<bool, HostError>>;
+    fn list_deployment_usage(
+        &self,
+        since_micros: Option<i64>,
+        space_id: Option<Id>,
+    ) -> BoxFuture<'_, Result<Vec<HostDeploymentUsageRow>, HostError>>;
 }
 
 pub(crate) trait HostBackendInternal: HostBackend + Send + Sync {

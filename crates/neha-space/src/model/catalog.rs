@@ -16,6 +16,7 @@ use ts_rs::TS;
 
 use flate2::read::GzDecoder;
 use neha::surface::{ModelSpec, ProviderProtocol, Thinking, ThinkingApi, ThinkingLevel};
+use neha::usage::{ModelPricing, TierPricing, usd_f64_to_micro_usd};
 use reqwest::StatusCode;
 use reqwest::header::{ETAG, IF_NONE_MATCH};
 use serde::{Deserialize, Serialize};
@@ -54,7 +55,7 @@ impl CatalogCache {
 const SEED: &[u8] = include_bytes!("../../data/models.dev.json.gz");
 
 /// The version of the cache file this build reads and writes.
-const CACHE_VERSION: u32 = 2;
+const CACHE_VERSION: u32 = 3;
 
 /// The directory under the home that holds the catalog cache.
 const CACHE_DIRECTORY: &str = "catalog";
@@ -735,6 +736,9 @@ pub struct CatalogModel {
     /// The lifecycle status the catalog names, such as `deprecated`.
     #[serde(default)]
     pub status: Option<String>,
+    /// Per-million-token pricing in micro-USD, when the catalog states one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pricing: Option<ModelPricing>,
 }
 
 impl CatalogModel {
@@ -983,6 +987,8 @@ struct WireModel {
     limit: WireLimit,
     #[serde(default)]
     reasoning_options: Vec<WireReasoningOption>,
+    #[serde(default)]
+    cost: Option<WireCost>,
 }
 
 impl WireModel {
@@ -998,11 +1004,13 @@ impl WireModel {
             status,
             limit,
             reasoning_options,
+            cost,
         } = self;
         let id = if id.is_empty() { key } else { id };
         let name = if name.is_empty() { id.clone() } else { name };
         let context_limit = limit.context.filter(|limit| *limit > 0);
         let max_output = limit.output.filter(|limit| *limit > 0);
+        let pricing = cost.and_then(WireCost::into_pricing);
 
         CatalogModel {
             reasoning_options,
@@ -1019,7 +1027,65 @@ impl WireModel {
             max_output_stated: max_output.is_some(),
             release_date: release_date.filter(|date| !date.is_empty()),
             status: status.filter(|status| !status.is_empty()),
+            pricing,
         }
+    }
+}
+
+/// Per-million-token USD pricing reported in the models.dev catalog.
+#[derive(Debug, Default, Deserialize)]
+struct WireCost {
+    #[serde(default)]
+    input: Option<f64>,
+    #[serde(default)]
+    output: Option<f64>,
+    #[serde(default)]
+    cache_read: Option<f64>,
+    #[serde(default)]
+    cache_write: Option<f64>,
+    #[serde(default)]
+    reasoning: Option<f64>,
+    #[serde(default)]
+    context_over_200k: Option<WireTierCost>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct WireTierCost {
+    #[serde(default)]
+    input: Option<f64>,
+    #[serde(default)]
+    output: Option<f64>,
+    #[serde(default)]
+    cache_read: Option<f64>,
+    #[serde(default)]
+    cache_write: Option<f64>,
+}
+
+impl WireCost {
+    fn into_pricing(self) -> Option<ModelPricing> {
+        let input = usd_f64_to_micro_usd(self.input?)?;
+        let output = usd_f64_to_micro_usd(self.output?)?;
+        let cache_read = self.cache_read.and_then(usd_f64_to_micro_usd);
+        let cache_write = self.cache_write.and_then(usd_f64_to_micro_usd);
+        let reasoning = self.reasoning.and_then(usd_f64_to_micro_usd);
+        let context_over_200k = self.context_over_200k.and_then(|tier| {
+            let tier_input = usd_f64_to_micro_usd(tier.input?)?;
+            let tier_output = usd_f64_to_micro_usd(tier.output?)?;
+            Some(Box::new(TierPricing {
+                input: tier_input,
+                output: tier_output,
+                cache_read: tier.cache_read.and_then(usd_f64_to_micro_usd),
+                cache_write: tier.cache_write.and_then(usd_f64_to_micro_usd),
+            }))
+        });
+        Some(ModelPricing {
+            input,
+            output,
+            cache_read,
+            cache_write,
+            reasoning,
+            context_over_200k,
+        })
     }
 }
 

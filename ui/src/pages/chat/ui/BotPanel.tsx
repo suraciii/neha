@@ -139,6 +139,8 @@ interface BotPanelProps {
   onNotificationMute: (scope: NotificationScope, muted: boolean) => Promise<boolean>;
   // The Group ids distinguish a Group Run from a private Chat in Recent runs.
   groupIds: string[];
+  // Whether this Bot currently belongs to any Group (disables Personal Models).
+  inGroup?: boolean;
   onOpenRun?: (run: string, trigger: HTMLElement) => void;
 }
 
@@ -925,6 +927,7 @@ export default function BotPanel(props: BotPanelProps) {
                         <BotModelPicker
                           models={props.models}
                           providers={props.providers}
+                          privateBot={bot().access.kind === "owner_only" && !props.inGroup}
                           model={draft().model}
                           modelName={props.bot?.model_name ?? undefined}
                           thinking={draft().thinking}

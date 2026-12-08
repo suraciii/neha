@@ -164,6 +164,12 @@ pub struct ProviderView {
     /// How it learned its Models.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discovery_mode: Option<neha::surface::ProviderDiscoveryMode>,
+    /// The User who owns this Provider when it is a Personal Provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<Id>,
+    /// Who owns and pays for this Provider (`personal`, `space`, or `deployment`).
+    #[serde(default)]
+    pub scope: neha::usage::ProviderScope,
 }
 
 /// A Model the Space offers.
@@ -222,6 +228,12 @@ pub struct ModelView {
     /// Where each field came from, when the record knows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub field_sources: Option<neha::surface::ModelFieldSources>,
+    /// Resolved per-million-token pricing in micro-USD, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pricing: Option<neha::usage::ModelPricing>,
+    /// Who owns and pays for the Provider supplying this Model.
+    #[serde(default)]
+    pub scope: neha::usage::ProviderScope,
     /// Whether it is the Space's default.
     pub is_default: bool,
 }
@@ -344,6 +356,18 @@ pub struct BotUsage {
     /// The earliest retained Run start for this Bot, when it has one.
     #[serde(default)]
     pub since: Option<Timestamp>,
+    /// Total recorded cost in micro-USD for this Bot.
+    #[serde(default)]
+    pub total_cost_micro_usd: u64,
+    /// Last-7-days recorded cost in micro-USD.
+    #[serde(default)]
+    pub last_7_days_cost_micro_usd: u64,
+    /// Last-30-days recorded cost in micro-USD.
+    #[serde(default)]
+    pub last_30_days_cost_micro_usd: u64,
+    /// Total recorded cache savings in micro-USD.
+    #[serde(default)]
+    pub cache_savings_micro_usd: u64,
 }
 
 /// An MCP server a Space or a User connected.
@@ -1876,6 +1900,8 @@ pub struct State {
     pub(crate) welcome_bot_setting: Option<bool>,
     /// Whether an Admin paused all Standing Work.
     pub standing_work_paused: bool,
+    /// Whether Members may configure Personal Providers. `None` reads as enabled.
+    pub(crate) allow_personal_providers_setting: Option<bool>,
     /// The Space's Desktop quotas, when an Admin set them. `None` reads the
     /// deployment defaults.
     pub(crate) desktop_quotas: Option<(u32, u32)>,

@@ -159,6 +159,7 @@ async fn the_catalog_gates_and_connects_a_known_vendor() {
             base_url: None,
             protocol: None,
             thinking: None,
+            personal: false,
         }),
     )
     .await;
@@ -173,6 +174,7 @@ async fn the_catalog_gates_and_connects_a_known_vendor() {
             base_url: None,
             protocol: None,
             thinking: None,
+            personal: false,
         }),
     )
     .await;
@@ -190,6 +192,7 @@ async fn the_catalog_gates_and_connects_a_known_vendor() {
             base_url: None,
             protocol: None,
             thinking: None,
+            personal: false,
         }),
     )
     .await;
@@ -211,6 +214,7 @@ async fn the_catalog_gates_and_connects_a_known_vendor() {
             base_url: Some("https://example.test/v1".to_owned()),
             protocol: None,
             thinking: None,
+            personal: false,
         }),
     )
     .await;
@@ -225,6 +229,7 @@ async fn the_catalog_gates_and_connects_a_known_vendor() {
             base_url: None,
             protocol: None,
             thinking: None,
+            personal: false,
         }),
     )
     .await;
@@ -278,6 +283,7 @@ async fn the_catalog_refreshes_and_uses_its_cache() {
             base_url: None,
             protocol: None,
             thinking: None,
+            personal: false,
         }),
     )
     .await;
@@ -425,6 +431,7 @@ async fn catalog_metadata_is_previewed_inherited_and_overridden() {
             vendor: None,
             discover: false,
             selected_models: Vec::new(),
+            personal: false,
         }),
     )
     .await;
@@ -639,6 +646,7 @@ async fn a_partial_catalog_limit_falls_through_to_discovery_and_survives_an_edit
             vendor: None,
             discover: true,
             selected_models: Vec::new(),
+            personal: false,
         }),
     )
     .await;
@@ -792,6 +800,7 @@ async fn discovery_inherits_a_named_catalog_and_keeps_overrides_across_refresh()
             thinking: None,
             vendor: None,
             discover: true,
+            personal: false,
         }),
     )
     .await;
@@ -909,6 +918,7 @@ async fn discovery_adds_only_the_selected_model_names() {
             vendor: None,
             discover: true,
             selected_models: vec!["m2".to_owned()],
+            personal: false,
         }),
     )
     .await;
@@ -937,6 +947,7 @@ async fn discovery_adds_only_the_selected_model_names() {
             vendor: None,
             discover: true,
             selected_models: vec!["missing".to_owned()],
+            personal: false,
         }),
     )
     .await;
@@ -979,6 +990,7 @@ async fn a_provider_write_waits_for_the_bot_selection_lock() {
             thinking: None,
             vendor: None,
             discover: false,
+            personal: false,
         }),
     )
     .await;
@@ -1039,6 +1051,7 @@ async fn a_provider_write_waits_for_the_bot_selection_lock() {
                 thinking: None,
                 vendor: None,
                 discover: true,
+                personal: false,
             }),
         )
         .await
@@ -1130,6 +1143,7 @@ async fn a_provider_add_leaves_a_stranded_bot_to_its_next_request() {
             thinking: None,
             vendor: None,
             discover: false,
+            personal: false,
         }),
     )
     .await;
@@ -1164,6 +1178,7 @@ async fn a_provider_add_leaves_a_stranded_bot_to_its_next_request() {
         thinking: None,
         vendor: None,
         discover: false,
+        personal: false,
     });
     command(&mut socket, Id::new(), plain).await;
     let models = command(&mut socket, Id::new(), CommandCall::ModelList).await;
@@ -1227,6 +1242,7 @@ async fn a_provider_refresh_leaves_a_changed_model_to_the_next_run() {
             base_url: None,
             protocol: None,
             thinking: None,
+            personal: false,
         }),
     )
     .await;
@@ -1380,6 +1396,7 @@ async fn a_provider_refresh_refuses_an_unusable_default_model() {
             base_url: None,
             protocol: None,
             thinking: None,
+            personal: false,
         }),
     )
     .await;
@@ -1495,6 +1512,7 @@ async fn a_provider_discovers_and_refreshes_its_models() {
             thinking: None,
             vendor: None,
             discover: true,
+            personal: false,
         }),
     )
     .await;
@@ -1601,6 +1619,7 @@ async fn an_admin_replaces_a_provider_key_once() {
             "protocol": "chat_completions",
             "base_url": "http://127.0.0.1:1/v1",
             "vendor": null,
+            "scope": "space",
         }])
     );
     let models = command(&mut socket, Id::new(), CommandCall::ModelList).await;
@@ -1801,6 +1820,7 @@ async fn an_admin_removes_a_provider_its_models_and_its_key_once() {
             "protocol": "chat_completions",
             "base_url": "http://127.0.0.1:2/v1",
             "vendor": null,
+            "scope": "space",
         }]),
         "the removed Provider left the list"
     );
@@ -1891,6 +1911,7 @@ async fn an_admin_removes_a_provider_its_models_and_its_key_once() {
             "protocol": "chat_completions",
             "base_url": "http://127.0.0.1:2/v1",
             "vendor": null,
+            "scope": "space",
         }])
     );
     let models = command(&mut socket, Id::new(), CommandCall::ModelList).await;
@@ -3240,6 +3261,7 @@ async fn a_catalog_vendors_thinking_values_can_be_overridden_and_reset() {
             thinking: None,
             vendor: Some("openai".to_owned()),
             discover: false,
+            personal: false,
         }),
     )
     .await;
@@ -3345,6 +3367,7 @@ async fn a_manual_refresh_keeps_an_admins_thinking_values() {
             thinking: None,
             vendor: None,
             discover: true,
+            personal: false,
         }),
     )
     .await;
@@ -3553,6 +3576,7 @@ async fn a_provider_without_discovery_is_declared_manually() {
             thinking: None,
             vendor: None,
             discover: true,
+            personal: false,
         }),
     )
     .await;
@@ -3619,6 +3643,7 @@ async fn a_responses_provider_refreshes_its_discovered_models() {
             thinking: None,
             vendor: None,
             discover: true,
+            personal: false,
         }),
     )
     .await;
@@ -3854,6 +3879,7 @@ async fn a_default_model_change_is_left_to_the_next_request() {
             thinking: None,
             vendor: None,
             discover: false,
+            personal: false,
         }),
     )
     .await;

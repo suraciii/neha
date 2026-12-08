@@ -27,6 +27,7 @@ import { t } from "@/shared/i18n";
 import { holdFocusIn } from "@/shared/lib/focusTrap";
 import { dateTimeLabel, durationLabel, tokenCount } from "@/shared/lib/format";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
+import { formatMicroUsd } from "@/shared/lib/usage";
 import { createNarrowViewport } from "@/shared/lib/viewport";
 import Icon from "@/shared/ui/Icon";
 import FileLightbox from "./FileLightbox";
@@ -621,6 +622,12 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
     }
     parts.push(durationLabel(current.duration_ms));
     parts.push(tokenCount(current.total_tokens));
+    if (
+      current.cost_micro_usd !== undefined &&
+      (current.cost_micro_usd > 0 || current.provider_scope !== undefined)
+    ) {
+      parts.push(formatMicroUsd(current.cost_micro_usd));
+    }
     return parts;
   };
 

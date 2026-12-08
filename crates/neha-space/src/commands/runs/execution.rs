@@ -488,6 +488,34 @@ async fn finish_quiet_cancelled(
 /// whose Computer action waits for an approval returns [`Finished::Waiting`];
 /// the approval request is already recorded and the run finishes after the
 /// acting User answers.
+fn build_run_usage_meter(
+    deps: &RunDeps,
+    pending: &PendingRun,
+) -> Arc<crate::billing::RunUsageMeter> {
+    let (space_id, delegated_models) = match deps.plane.auth_mode.delegated_models() {
+        Some((space_id, delegated)) => (Some(space_id), Some(Arc::clone(delegated))),
+        None => (None, None),
+    };
+    let is_group = matches!(pending.chat, crate::state::ConversationView::Group(_));
+    Arc::new(crate::billing::RunUsageMeter::new(
+        deps.store.record().clone(),
+        deps.expiry.clock(),
+        delegated_models,
+        space_id,
+        pending.acting,
+        pending.bot.id,
+        pending.bot.name.clone(),
+        pending.run,
+        crate::billing::call_kind_for_run(pending.origin, is_group),
+        pending.provider.scope,
+        pending.provider.id,
+        crate::billing::provider_label(&pending.provider),
+        pending.model.id,
+        pending.model.name.clone(),
+        pending.model.pricing.clone(),
+    ))
+}
+
 pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Finished, ApiError> {
     let RunDeps {
         store,
@@ -578,8 +606,10 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
         Some(budget) => Err(budget.message()),
         None => Ok(()),
     };
+    let meter = build_run_usage_meter(deps, &pending);
     let compactor = Compactor::new(model, &pending, provider_protocol(&pending.provider)?)
-        .with_budget_guard(&budget);
+        .with_budget_guard(&budget)
+        .with_usage_meter(meter.for_compaction());
     let history = compact_history(
         store,
         state,
@@ -602,6 +632,7 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
             recovery: None,
             attempted,
             offered,
+            meter: Some(meter),
         },
     )
     .await
@@ -621,6 +652,7 @@ pub(super) struct FinishInput {
     pub(super) recovery: Option<(u32, Option<crate::state::ActionView>)>,
     pub(super) attempted: std::sync::Arc<AtomicBool>,
     pub(super) offered: OfferedTools,
+    pub(super) meter: Option<Arc<crate::billing::RunUsageMeter>>,
 }
 
 pub(super) async fn finish_run_with(
@@ -636,6 +668,7 @@ pub(super) async fn finish_run_with(
         recovery,
         attempted,
         offered,
+        meter,
     } = input;
     let RunDeps {
         store,
@@ -847,6 +880,7 @@ pub(super) async fn finish_run_with(
         standing_aside: Mutex::new(None),
         plane: Some(Arc::clone(plane)),
     };
+    let meter = meter.unwrap_or_else(|| build_run_usage_meter(deps, &pending));
     execute_run(RunExecution {
         store,
         state,
@@ -866,6 +900,7 @@ pub(super) async fn finish_run_with(
         runtime,
         planner: &CommandRecovery,
         provider_protocol,
+        meter: Some(meter),
     })
     .await
 }

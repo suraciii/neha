@@ -9,6 +9,7 @@ export default function GeneralSection(props: {
   shown: boolean;
   welcomeBot: boolean;
   standingWorkPaused: boolean;
+  allowPersonalProviders?: boolean;
   loaded: boolean;
   status: SettingsReadStatus;
   canManage: boolean;
@@ -16,9 +17,11 @@ export default function GeneralSection(props: {
   onRefresh: () => Promise<void>;
   onWelcomeBot: (value: boolean) => Promise<boolean>;
   onStandingWorkPaused: (value: boolean) => Promise<boolean>;
+  onAllowPersonalProviders?: (value: boolean) => Promise<boolean>;
 }) {
   const { welcomeWanted, setWelcomeWanted } = props.state;
   const welcomeOn = () => welcomeWanted() ?? props.welcomeBot;
+  const personalAllowed = () => props.allowPersonalProviders ?? true;
   async function chooseWelcomeBot(value: boolean) {
     setWelcomeWanted(value);
     await props.onWelcomeBot(value);
@@ -85,6 +88,30 @@ export default function GeneralSection(props: {
             onChange={
               props.loaded && props.status === "ready" && props.canManage
                 ? (value) => void props.onStandingWorkPaused(!value)
+                : undefined
+            }
+          />
+          <CheckRow
+            label={t("settings.people.allowPersonalProviders")}
+            note={t("settings.people.allowPersonalProviders.hint")}
+            name="allow_personal_providers"
+            checked={personalAllowed()}
+            status={
+              props.loaded
+                ? personalAllowed()
+                  ? t("settings.general.state.on")
+                  : t("settings.general.state.off")
+                : props.status === "error"
+                  ? ""
+                  : t("common.loading")
+            }
+            disabled={props.busy}
+            onChange={
+              props.loaded &&
+              props.status === "ready" &&
+              props.canManage &&
+              props.onAllowPersonalProviders
+                ? (value) => void props.onAllowPersonalProviders?.(value)
                 : undefined
             }
           />
