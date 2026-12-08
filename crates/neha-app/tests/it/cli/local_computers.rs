@@ -1837,7 +1837,10 @@ fn one_daemon_serves_two_paired_spaces() {
     // The daemon's structured refusal event proves it handled the 401 rather
     // than exiting before the state below could be checked.
     let refused = daemon.expect_error_event("computer.connect.failed", "credential");
-    assert_eq!(refused["space_key"], url_a);
+    // A Local Space's stable key drops its changing port so a restart keeps
+    // the pairing; the event still names the full URL the daemon connected to.
+    let stable_key = url_a.rsplit_once(':').map(|(origin, _)| origin).unwrap();
+    assert_eq!(refused["space_key"], stable_key);
     assert_eq!(refused["space_url"], url_a);
     assert_eq!(refused["computer_id"].as_str(), Some(computer_a.as_str()));
     assert!(
