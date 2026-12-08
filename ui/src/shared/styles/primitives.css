@@ -2049,14 +2049,14 @@
       height: var(--h-ctl-md);
     }
 
-    .icon-btn--circle {
-      width: var(--h-ctl-lg);
-      height: var(--h-ctl-lg);
-    }
-
     .icon-btn--lg {
       width: var(--h-ctl-md);
       height: var(--h-ctl-md);
+    }
+
+    .icon-btn--circle {
+      width: var(--h-ctl-lg);
+      height: var(--h-ctl-lg);
     }
 
     .segmented {

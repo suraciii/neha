@@ -180,12 +180,10 @@ describe("ChatHeader Subagent panel", () => {
       ],
     });
     flush(() => fireEvent.click(element<HTMLButtonElement>(view.container, ".chat__background")));
-    expect(view.container.querySelector("[data-subagent='s1'] .chat__agent-stop")).not.toBeNull();
-    expect(view.container.querySelector("[data-subagent='s2'] .chat__agent-stop")).toBeNull();
+    expect(inPanel("[data-subagent='s1'] .chat__agent-stop")).not.toBeNull();
+    expect(panel()?.querySelector("[data-subagent='s2'] .chat__agent-stop")).toBeNull();
     expect(view.command).not.toHaveBeenCalledWith("subagent_show", expect.anything());
-    fireEvent.click(
-      element<HTMLButtonElement>(view.container, "[data-subagent='s1'] .chat__agent-stop"),
-    );
+    fireEvent.click(inPanel<HTMLButtonElement>("[data-subagent='s1'] .chat__agent-stop"));
     await waitFor(() =>
       expect(view.command).toHaveBeenCalledWith("subagent_stop", { subagent: "s1" }),
     );

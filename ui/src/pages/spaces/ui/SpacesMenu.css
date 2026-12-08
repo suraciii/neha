@@ -157,7 +157,7 @@
     align-items: center;
     gap: 9px;
     width: 100%;
-    min-height: 38px;
+    min-height: var(--h-ctl-md);
     padding: 6px 10px;
     border-radius: var(--r-md);
     color: var(--ink-2);

@@ -17,7 +17,7 @@ export default function PageHeader(props: {
   return (
     <header class={["page__head", props.class ?? ""].filter(Boolean).join(" ")}>
       <div
-        class={["page__identity", props.measure === "wide" ? "page__identity--wide" : ""]
+        class={["page__head-inner", props.measure === "wide" ? "page__head-inner--wide" : ""]
           .filter(Boolean)
           .join(" ")}
       >

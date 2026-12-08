@@ -3,6 +3,8 @@ import { resolve } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
+import type { IconName } from "./Icon";
+
 // A typed icon name is a compile-time promise, so the union and the sprite the
 // client draws must name exactly the same set. Adding a symbol without the
 // union, or the reverse, fails here.
@@ -23,7 +25,14 @@ function unionNames(): string[] {
 describe("the typed Icon names", () => {
   it("stays a closed union instead of widening to string", () => {
     const source = readFileSync(resolve(process.cwd(), "src/shared/ui/Icon/Icon.tsx"), "utf8");
-    expect(source).not.toMatch(/\|\s*(?:string|any)\b/);
+    const block = source.match(/export type IconName =([\s\S]*?);/)?.[1] ?? "";
+    expect(block).not.toBe("");
+    expect(block).not.toMatch(/\b(?:string|any)\b/);
+
+    // Compile-time gate: a widened union makes `string extends IconName` true,
+    // and the `T extends false` constraint then fails `tsc`.
+    const closed = <T extends false>(): void => undefined;
+    closed<string extends IconName ? true : false>();
   });
 
   it("matches the sprite symbols in both directions", () => {
