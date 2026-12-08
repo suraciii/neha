@@ -45,8 +45,9 @@ pub(crate) trait EntityKind: Copy + std::fmt::Debug {
 /// The historical keys a caller can preload into an overlay.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum ReadEntity {
-    /// A Message.
-    Message(Id),
+    /// A Message in one Conversation. A repeated Message ID may name several
+    /// cursor entries, so the point read is gated by the Conversation too.
+    Message((Id, Id)),
     /// A File in one Conversation.
     File(super::history::HistoryKey),
     /// A Page and its versions.
@@ -90,9 +91,9 @@ impl ReadSet {
         self
     }
 
-    /// Allows one Message point read.
-    pub(crate) fn with_message(mut self, message: Id) -> Self {
-        self.entities.insert(ReadEntity::Message(message));
+    /// Allows one Message point read in a Conversation.
+    pub(crate) fn with_message(mut self, message: Id, chat: Id) -> Self {
+        self.entities.insert(ReadEntity::Message((message, chat)));
         self
     }
 
@@ -610,7 +611,9 @@ macro_rules! define_state_access {
             $(update_where $hvupdate_where:ident;)?
         } $hvread:expr;)*
         $(history $histfield:ident : $histkind:ident, $histkey:ty => $histvalue:ty {
-            get $histget:ident;
+            $(get $histget:ident;)?
+            $(first $histfirst:ident;)?
+            $(at $histat:ident;)?
             push $histpush:ident;
             remove_scopes $histremove_scopes:ident;
         } $histread:expr;)*
@@ -694,7 +697,9 @@ macro_rules! define_state_access {
                 $(fn $hvupdate_where(&mut self, filter: impl FnMut(&$hvvalue) -> bool, update: impl FnMut(&mut $hvvalue));)?
             )*
             $(
-                fn $histget(&self, key: &$histkey) -> Lookup<&$histvalue, $histkind>;
+                $(fn $histget(&self, key: &$histkey) -> Lookup<&$histvalue, $histkind>;)?
+                $(fn $histfirst(&self, id: Id, chat: Id) -> Lookup<&$histvalue, $histkind>;)?
+                $(fn $histat(&self, chat: Id, seq: Seq) -> Result<Option<&$histvalue>, super::history::HistoryError>;)?
                 fn $histpush(&mut self, value: $histvalue);
                 fn $histremove_scopes(&mut self, scopes: &HashSet<Id>, seq: Seq) -> Result<(), super::history::HistoryError>;
             )*
@@ -798,7 +803,9 @@ macro_rules! define_state_access {
                 })?
             )*
             $(
-                fn $histget(&self, key: &$histkey) -> Lookup<&$histvalue, $histkind> { self.$histfield.get(key.1, key.0).map_or(Lookup::Absent, Lookup::Loaded) }
+                $(fn $histget(&self, key: &$histkey) -> Lookup<&$histvalue, $histkind> { self.$histfield.get(key).map_or(Lookup::Absent, Lookup::Loaded) })?
+                $(fn $histfirst(&self, id: Id, chat: Id) -> Lookup<&$histvalue, $histkind> { self.$histfield.get_first(id, chat).map_or(Lookup::Absent, Lookup::Loaded) })?
+                $(fn $histat(&self, chat: Id, seq: Seq) -> Result<Option<&$histvalue>, super::history::HistoryError> { self.$histfield.get_at(chat, seq) })?
                 fn $histpush(&mut self, value: $histvalue) { self.$histfield.push(value) }
                 fn $histremove_scopes(&mut self, scopes: &HashSet<Id>, _seq: Seq) -> Result<(), super::history::HistoryError> { self.$histfield.remove_scopes(scopes).map(|_| ()) }
             )*
@@ -1100,7 +1107,9 @@ macro_rules! define_state_access {
                 $(fn $hvupdate_where(&mut self, filter: impl FnMut(&$hvvalue) -> bool, update: impl FnMut(&mut $hvvalue)) { self.$hvfield.update_where(filter, update, self.current_seq); })?
             )*
             $(
-                fn $histget(&self, key: &$histkey) -> Lookup<&$histvalue, $histkind> { self.$histfield.get(key, &self.read_set) }
+                $(fn $histget(&self, key: &$histkey) -> Lookup<&$histvalue, $histkind> { self.$histfield.get(key, &self.read_set) })?
+                $(fn $histfirst(&self, id: Id, chat: Id) -> Lookup<&$histvalue, $histkind> { self.$histfield.get_first(id, chat, &self.read_set) })?
+                $(fn $histat(&self, chat: Id, seq: Seq) -> Result<Option<&$histvalue>, super::history::HistoryError> { self.$histfield.get_at(chat, seq) })?
                 fn $histpush(&mut self, value: $histvalue) { self.$histfield.push(value) }
                 fn $histremove_scopes(&mut self, scopes: &HashSet<Id>, seq: Seq) -> Result<(), super::history::HistoryError> { self.$histfield.remove_scopes(scopes, seq) }
             )*
@@ -1304,9 +1313,10 @@ define_state_access! {
     vec standing_admissions : StandingAdmissions, Id => (Id, Timestamp) {
         push push_standing_admission;
     };
-    hvec messages : Messages, Id => MessageView {
-        get message; iter messages; push push_message; retain retain_messages;
-    } |key: &Id| ReadEntity::Message(*key);
+    history messages : Messages, (Id, Id) => MessageView {
+        first message; at message_at; push push_message;
+        remove_scopes remove_messages_in_chats;
+    } |key: &(Id, Id)| ReadEntity::Message(*key);
     history files : Files, (Id, Id) => FileView {
         get file; push push_file; remove_scopes remove_files_in_chats;
     } |key: &(Id, Id)| ReadEntity::File(*key);

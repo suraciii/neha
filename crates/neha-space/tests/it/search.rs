@@ -418,7 +418,14 @@ async fn an_old_nul_message_survives_restart_and_rebuild() {
         .unwrap();
     let projected = ProjectedStore::open(record.clone()).await.unwrap();
     assert_eq!(
-        projected.shared_state().read().unwrap().messages[0].text,
+        projected
+            .shared_state()
+            .read()
+            .unwrap()
+            .messages
+            .get_first(message, chat)
+            .unwrap()
+            .text,
         "before\0after"
     );
     drop(projected);
@@ -448,7 +455,14 @@ async fn an_old_nul_message_survives_restart_and_rebuild() {
     let record = Arc::new(Store::open(&home).await.unwrap());
     let rebuilt = ProjectedStore::open(record.clone()).await.unwrap();
     assert_eq!(
-        rebuilt.shared_state().read().unwrap().messages[0].text,
+        rebuilt
+            .shared_state()
+            .read()
+            .unwrap()
+            .messages
+            .get_first(message, chat)
+            .unwrap()
+            .text,
         "before\0after"
     );
     drop(rebuilt);

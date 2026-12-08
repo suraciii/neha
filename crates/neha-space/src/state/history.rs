@@ -1,10 +1,13 @@
-//! Composite-key history with cursor order and Conversation-scoped indexes.
+//! Keyed history with cursor order and Conversation-scoped indexes.
 //!
 //! A complete collection can be serialized as the same plain array older
 //! snapshots stored. Partial preloads keep point lookup available without
 //! pretending that an iteration or cascade over the whole collection is safe.
 //! A File is keyed by `(file_id, chat)`, so the same ID may exist in different
-//! Conversations. Writes to one key are last-wins and never move another key.
+//! Conversations. A Message is keyed by `(message_id, seq)`: a repeated
+//! `MessageAdded` for one ID at a later cursor is a second entity, so cursor
+//! reads and compaction boundaries keep addressing the Message they name.
+//! Writes to one key are last-wins and never move another key.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, btree_map};
 use std::marker::PhantomData;
@@ -14,36 +17,63 @@ use neha::seq::Seq;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, ser::SerializeSeq};
 use thiserror::Error;
 
-use super::FileView;
 use super::access::{EntityKind, Lookup, ReadSet};
 #[cfg(test)]
 use super::overlay;
+use super::{FileView, MessageView};
 
 /// The stable cursor, ID, and Chat tie-breaker for one history entity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct HistoryOrder(pub(crate) Seq, pub(crate) Id, pub(crate) Id);
 
-/// The stable identity of one history entity within its Conversation.
+/// A File's stable identity within its Conversation.
 pub(crate) type HistoryKey = (Id, Id);
 
 /// The identity, cursor order, and scope index an entity contributes.
 pub(crate) trait HistoryEntity: Clone {
+    /// The storage key. A File is keyed by `(id, chat)`; a Message by
+    /// `(id, seq)`, so one Message ID may name several cursors.
+    type Key: Copy + Ord + std::hash::Hash + std::fmt::Debug;
+
     /// The stable identifier used for point lookup.
     fn history_id(&self) -> Id;
+    /// The key used for point lookup.
+    fn history_key(&self) -> Self::Key;
     /// The cursor order; the ID breaks ties between equal cursors.
     fn history_order(&self) -> HistoryOrder;
     /// The Conversation whose cascade removes this entity.
     fn history_scope(&self) -> Id;
-
-    /// The composite point-lookup key.
-    fn history_key(&self) -> HistoryKey {
-        (self.history_id(), self.history_scope())
-    }
 }
 
 impl HistoryEntity for FileView {
+    type Key = HistoryKey;
+
     fn history_id(&self) -> Id {
         self.id
+    }
+
+    fn history_key(&self) -> Self::Key {
+        (self.id, self.chat)
+    }
+
+    fn history_order(&self) -> HistoryOrder {
+        HistoryOrder(self.seq, self.id, self.chat)
+    }
+
+    fn history_scope(&self) -> Id {
+        self.chat
+    }
+}
+
+impl HistoryEntity for MessageView {
+    type Key = (Id, Seq);
+
+    fn history_id(&self) -> Id {
+        self.id
+    }
+
+    fn history_key(&self) -> Self::Key {
+        (self.id, self.seq)
     }
 
     fn history_order(&self) -> HistoryOrder {
@@ -88,14 +118,14 @@ pub(crate) struct HistoryProjectionChange<T> {
 
 /// Touched history identifiers and the independent single-ID projection log.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct HistoryDelta<T> {
+pub(crate) struct HistoryDelta<T: HistoryEntity> {
     /// One final change per touched identifier.
-    pub(crate) changes: BTreeMap<HistoryKey, HistoryChange<T>>,
+    pub(crate) changes: BTreeMap<T::Key, HistoryChange<T>>,
     /// The last actual write or deletion per projection primary key.
     pub(crate) projection: BTreeMap<Id, HistoryProjectionChange<T>>,
 }
 
-impl<T> Default for HistoryDelta<T> {
+impl<T: HistoryEntity> Default for HistoryDelta<T> {
     fn default() -> Self {
         Self {
             changes: BTreeMap::new(),
@@ -133,26 +163,34 @@ struct HistoryEntry<T> {
     value: T,
 }
 
-/// Entities keyed by ID, cursor order, and Conversation scope.
+/// Entities keyed by their stable identity, cursor order, and Conversation.
 ///
 /// Point reads need no completeness promise. Iteration and whole-collection
 /// mutation do; partial callers use `try_iter` or scope cascades whose scopes
 /// were explicitly preloaded.
 #[derive(Clone, Debug, PartialEq)]
-pub struct HistoryCollection<T> {
-    by_key: HashMap<HistoryKey, HistoryEntry<T>>,
-    by_order: BTreeMap<HistoryOrder, HistoryKey>,
-    by_scope: HashMap<Id, BTreeSet<HistoryKey>>,
+#[allow(private_bounds)]
+pub struct HistoryCollection<T: HistoryEntity> {
+    by_key: HashMap<T::Key, HistoryEntry<T>>,
+    by_order: BTreeMap<HistoryOrder, T::Key>,
+    by_scope: HashMap<Id, BTreeSet<T::Key>>,
+    /// Each `(id, scope)` and the cursor orders that name it, so a point read
+    /// returns the earliest entity like the old positional scan did.
+    by_id: HashMap<(Id, Id), BTreeSet<HistoryOrder>>,
+    /// Each `(scope, seq)` and the keys that occupy that cursor.
+    by_scope_order: HashMap<(Id, Seq), BTreeSet<T::Key>>,
     complete: bool,
     complete_scopes: HashSet<Id>,
 }
 
-impl<T> Default for HistoryCollection<T> {
+impl<T: HistoryEntity> Default for HistoryCollection<T> {
     fn default() -> Self {
         Self {
             by_key: HashMap::new(),
             by_order: BTreeMap::new(),
             by_scope: HashMap::new(),
+            by_id: HashMap::new(),
+            by_scope_order: HashMap::new(),
             complete: true,
             complete_scopes: HashSet::new(),
         }
@@ -193,9 +231,39 @@ impl<T: HistoryEntity> HistoryCollection<T> {
         self.by_key.is_empty()
     }
 
-    /// Looks up one `(id, chat)` key without requiring a complete collection.
-    pub fn get(&self, chat: Id, id: Id) -> Option<&T> {
-        self.by_key.get(&(id, chat)).map(|entry| &entry.value)
+    /// Looks up one storage key without requiring a complete collection.
+    #[allow(private_interfaces)]
+    pub fn get(&self, key: &T::Key) -> Option<&T> {
+        self.by_key.get(key).map(|entry| &entry.value)
+    }
+
+    /// Looks up the earliest entity for one `(id, scope)` pair.
+    ///
+    /// A repeated entity ID may name several cursors. A point read keeps the
+    /// old positional scan's semantics and returns the first in cursor order;
+    /// it does not require the scope to be complete.
+    pub fn get_first(&self, id: Id, scope: Id) -> Option<&T> {
+        self.by_id
+            .get(&(id, scope))
+            .and_then(|orders| orders.first())
+            .and_then(|order| self.by_order.get(order))
+            .map(|key| &self.by_key[key].value)
+    }
+
+    /// Looks up the entity at one cursor within a Conversation.
+    ///
+    /// This is a point read over the scope's cursor index, not a scan of the
+    /// collection. A partial preload refuses a scope it did not mark complete
+    /// before reading it.
+    pub(crate) fn get_at(&self, scope: Id, seq: Seq) -> Result<Option<&T>, HistoryError> {
+        if !self.scope_complete(&scope) {
+            return Err(HistoryError::IncompleteScope(scope));
+        }
+        Ok(self.by_scope_order.get(&(scope, seq)).and_then(|keys| {
+            keys.iter()
+                .min_by_key(|key| self.by_key[*key].order)
+                .map(|key| &self.by_key[key].value)
+        }))
     }
 
     /// Iterates a complete collection in cursor order.
@@ -205,6 +273,19 @@ impl<T: HistoryEntity> HistoryCollection<T> {
     pub fn iter(&self) -> HistoryIter<'_, T> {
         self.try_iter()
             .expect("cannot iterate an incomplete history collection")
+    }
+
+    /// Returns the cursor-latest entity of a complete collection.
+    pub fn last(&self) -> Option<&T> {
+        assert!(
+            self.complete,
+            "cannot read the end of an incomplete history collection"
+        );
+        self.by_order
+            .values()
+            .next_back()
+            .and_then(|key| self.by_key.get(key))
+            .map(|entry| &entry.value)
     }
 
     /// Iterates a complete collection in cursor order, or reports a preload gap.
@@ -218,8 +299,9 @@ impl<T: HistoryEntity> HistoryCollection<T> {
         })
     }
 
-    /// Inserts an entity, or replaces the same `(id, chat)` key. The same ID in
-    /// another Chat is a distinct entity and remains independently addressable.
+    /// Inserts an entity, or replaces the entity already at that key. One File
+    /// ID in another Chat and one Message ID at another cursor are distinct
+    /// entities and remain independently addressable.
     pub(crate) fn push(&mut self, value: T) {
         let key = value.history_key();
         self.remove_value(&key);
@@ -228,7 +310,7 @@ impl<T: HistoryEntity> HistoryCollection<T> {
 
     /// Removes one entity by identifier.
     #[allow(dead_code)]
-    pub(crate) fn remove(&mut self, key: &HistoryKey) -> Option<T> {
+    pub(crate) fn remove(&mut self, key: &T::Key) -> Option<T> {
         self.remove_value(key)
     }
 
@@ -301,20 +383,40 @@ impl<T: HistoryEntity> HistoryCollection<T> {
         let key = value.history_key();
         let order = value.history_order();
         let scope = value.history_scope();
+        self.by_id
+            .entry((value.history_id(), scope))
+            .or_default()
+            .insert(order);
+        self.by_scope_order
+            .entry((scope, order.0))
+            .or_default()
+            .insert(key);
         self.by_key.insert(key, HistoryEntry { order, value });
         self.by_order.insert(order, key);
         self.by_scope.entry(scope).or_default().insert(key);
     }
 
-    fn remove_value(&mut self, key: &HistoryKey) -> Option<T> {
+    fn remove_value(&mut self, key: &T::Key) -> Option<T> {
         let entry = self.by_key.remove(key)?;
         self.by_order.remove(&entry.order);
         let scope = entry.value.history_scope();
+        if let Some(orders) = self.by_id.get_mut(&(entry.value.history_id(), scope)) {
+            orders.remove(&entry.order);
+            if orders.is_empty() {
+                self.by_id.remove(&(entry.value.history_id(), scope));
+            }
+        }
+        if let Some(keys) = self.by_scope_order.get_mut(&(scope, entry.order.0)) {
+            keys.remove(key);
+            if keys.is_empty() {
+                self.by_scope_order.remove(&(scope, entry.order.0));
+            }
+        }
         self.remove_scope_id(&scope, key);
         Some(entry.value)
     }
 
-    fn remove_scope_id(&mut self, scope: &Id, key: &HistoryKey) {
+    fn remove_scope_id(&mut self, scope: &Id, key: &T::Key) {
         let remove_scope = if let Some(ids) = self.by_scope.get_mut(scope) {
             ids.remove(key);
             ids.is_empty()
@@ -328,12 +430,13 @@ impl<T: HistoryEntity> HistoryCollection<T> {
 }
 
 /// Cursor-ordered iteration over a complete history collection.
-pub struct HistoryIter<'a, T> {
-    orders: btree_map::Values<'a, HistoryOrder, HistoryKey>,
-    by_key: &'a HashMap<HistoryKey, HistoryEntry<T>>,
+#[allow(private_bounds)]
+pub struct HistoryIter<'a, T: HistoryEntity> {
+    orders: btree_map::Values<'a, HistoryOrder, T::Key>,
+    by_key: &'a HashMap<T::Key, HistoryEntry<T>>,
 }
 
-impl<'a, T> Iterator for HistoryIter<'a, T> {
+impl<'a, T: HistoryEntity> Iterator for HistoryIter<'a, T> {
     type Item = &'a T;
 
     fn next(&mut self) -> Option<Self::Item> {
@@ -348,16 +451,17 @@ impl<'a, T> Iterator for HistoryIter<'a, T> {
     }
 }
 
-impl<T> ExactSizeIterator for HistoryIter<'_, T> {}
-impl<T> std::iter::FusedIterator for HistoryIter<'_, T> {}
+impl<T: HistoryEntity> ExactSizeIterator for HistoryIter<'_, T> {}
+impl<T: HistoryEntity> std::iter::FusedIterator for HistoryIter<'_, T> {}
 
 /// Consuming cursor-ordered iteration over a history collection.
-pub struct HistoryIntoIter<T> {
-    orders: btree_map::IntoValues<HistoryOrder, HistoryKey>,
-    by_key: HashMap<HistoryKey, HistoryEntry<T>>,
+#[allow(private_bounds)]
+pub struct HistoryIntoIter<T: HistoryEntity> {
+    orders: btree_map::IntoValues<HistoryOrder, T::Key>,
+    by_key: HashMap<T::Key, HistoryEntry<T>>,
 }
 
-impl<T> Iterator for HistoryIntoIter<T> {
+impl<T: HistoryEntity> Iterator for HistoryIntoIter<T> {
     type Item = T;
 
     fn next(&mut self) -> Option<Self::Item> {
@@ -375,8 +479,8 @@ impl<T> Iterator for HistoryIntoIter<T> {
     }
 }
 
-impl<T> ExactSizeIterator for HistoryIntoIter<T> {}
-impl<T> std::iter::FusedIterator for HistoryIntoIter<T> {}
+impl<T: HistoryEntity> ExactSizeIterator for HistoryIntoIter<T> {}
+impl<T: HistoryEntity> std::iter::FusedIterator for HistoryIntoIter<T> {}
 
 impl<'a, T: HistoryEntity> IntoIterator for &'a HistoryCollection<T> {
     type Item = &'a T;
@@ -435,14 +539,15 @@ impl<'de, T: HistoryEntity + Deserialize<'de>> Deserialize<'de> for HistoryColle
 
 /// Copy-on-write history changes over an immutable base collection.
 #[derive(Clone)]
-pub(crate) struct HistoryOverlay<'a, T, H: EntityKind> {
+#[allow(private_bounds)]
+pub(crate) struct HistoryOverlay<'a, T: HistoryEntity, H: EntityKind> {
     base: &'a HistoryCollection<T>,
-    changes: BTreeMap<HistoryKey, HistoryChange<T>>,
+    changes: BTreeMap<T::Key, HistoryChange<T>>,
     projection: BTreeMap<Id, HistoryProjectionChange<T>>,
     kind: PhantomData<H>,
 }
 
-impl<'a, T: HistoryEntity, H: EntityKind<Key = HistoryKey>> HistoryOverlay<'a, T, H> {
+impl<'a, T: HistoryEntity, H: EntityKind> HistoryOverlay<'a, T, H> {
     pub(crate) fn new(base: &'a HistoryCollection<T>) -> Self {
         Self {
             base,
@@ -452,23 +557,13 @@ impl<'a, T: HistoryEntity, H: EntityKind<Key = HistoryKey>> HistoryOverlay<'a, T
         }
     }
 
-    pub(crate) fn get(&self, key: &HistoryKey, read_set: &ReadSet) -> Lookup<&T, H> {
-        match self.changes.get(key) {
-            Some(HistoryChange::Upsert(value) | HistoryChange::Recreate(value)) => {
-                Lookup::Loaded(value)
-            }
-            Some(HistoryChange::Delete) => Lookup::Absent,
-            None if read_set.contains::<H>(key) => self
-                .base
-                .get(key.1, key.0)
-                .map_or(Lookup::Absent, Lookup::Loaded),
-            None => Lookup::NotLoaded(super::access::EntityKey { key: *key }),
-        }
-    }
-
     pub(crate) fn push(&mut self, value: T) {
         let key = value.history_key();
-        self.record_projection(key.0, value.history_order().0, Some(value.clone()));
+        self.record_projection(
+            value.history_id(),
+            value.history_order().0,
+            Some(value.clone()),
+        );
         let change = match self.changes.get(&key) {
             Some(HistoryChange::Upsert(_)) => HistoryChange::Upsert(value),
             Some(HistoryChange::Recreate(_) | HistoryChange::Delete) => {
@@ -522,7 +617,23 @@ impl<'a, T: HistoryEntity, H: EntityKind<Key = HistoryKey>> HistoryOverlay<'a, T
             }
         }
         for key in keys {
-            self.record_projection(key.0, seq, None);
+            let id = self
+                .changes
+                .get(&key)
+                .and_then(|change| match change {
+                    HistoryChange::Upsert(value) | HistoryChange::Recreate(value) => {
+                        Some(value.history_id())
+                    }
+                    HistoryChange::Delete => None,
+                })
+                .or_else(|| {
+                    self.base
+                        .by_key
+                        .get(&key)
+                        .map(|entry| entry.value.history_id())
+                })
+                .expect("a scoped key names a live entity");
+            self.record_projection(id, seq, None);
             if self.base.by_key.contains_key(&key) {
                 self.changes.insert(key, HistoryChange::Delete);
             } else {
@@ -545,11 +656,115 @@ impl<'a, T: HistoryEntity, H: EntityKind<Key = HistoryKey>> HistoryOverlay<'a, T
         }
     }
 
+    /// Returns how many entity keys this overlay has touched.
+    #[cfg(test)]
+    pub(crate) fn changed_len(&self) -> usize {
+        self.changes.len()
+    }
+
     fn record_projection(&mut self, id: Id, seq: Seq, value: Option<T>) {
         if self.projection.get(&id).is_none_or(|old| seq >= old.seq) {
             self.projection
                 .insert(id, HistoryProjectionChange { seq, value });
         }
+    }
+}
+
+impl<'a, T: HistoryEntity, H: EntityKind<Key = T::Key>> HistoryOverlay<'a, T, H> {
+    pub(crate) fn get(&self, key: &T::Key, read_set: &ReadSet) -> Lookup<&T, H> {
+        match self.changes.get(key) {
+            Some(HistoryChange::Upsert(value) | HistoryChange::Recreate(value)) => {
+                Lookup::Loaded(value)
+            }
+            Some(HistoryChange::Delete) => Lookup::Absent,
+            None if read_set.contains::<H>(key) => {
+                self.base.get(key).map_or(Lookup::Absent, Lookup::Loaded)
+            }
+            None => Lookup::NotLoaded(super::access::EntityKey { key: *key }),
+        }
+    }
+}
+
+impl<'a, T: HistoryEntity, H: EntityKind<Key = (Id, Id)>> HistoryOverlay<'a, T, H> {
+    /// Looks up the earliest entity for one `(id, scope)` pair, following the
+    /// batch's changes first and then the base.
+    pub(crate) fn get_first(&self, id: Id, scope: Id, read_set: &ReadSet) -> Lookup<&T, H> {
+        if !read_set.contains::<H>(&(id, scope)) {
+            return Lookup::NotLoaded(super::access::EntityKey { key: (id, scope) });
+        }
+        let mut best: Option<(HistoryOrder, &T)> = None;
+        if let Some(orders) = self.base.by_id.get(&(id, scope)) {
+            for order in orders {
+                let key = self.base.by_order[order];
+                match self.changes.get(&key) {
+                    Some(HistoryChange::Delete) => continue,
+                    Some(HistoryChange::Upsert(value) | HistoryChange::Recreate(value)) => {
+                        best = Some((*order, value));
+                        break;
+                    }
+                    None => {
+                        best = Some((*order, &self.base.by_key[&key].value));
+                        break;
+                    }
+                }
+            }
+        }
+        for change in self.changes.values() {
+            let (HistoryChange::Upsert(value) | HistoryChange::Recreate(value)) = change else {
+                continue;
+            };
+            if value.history_id() != id || value.history_scope() != scope {
+                continue;
+            }
+            let order = value.history_order();
+            if best.is_none_or(|(known, _)| order < known) {
+                best = Some((order, value));
+            }
+        }
+        best.map_or(Lookup::Absent, |(_, value)| Lookup::Loaded(value))
+    }
+}
+
+impl<'a, T: HistoryEntity, H: EntityKind> HistoryOverlay<'a, T, H> {
+    /// Looks up the entity at one cursor within a Conversation.
+    ///
+    /// A `(scope, seq)` read names no entity ID, so it cannot be expressed as
+    /// a read-set entry. The read is allowed only when the scope is complete in
+    /// the base: the batch's preload must carry the whole Conversation, the
+    /// same promise a Conversation cascade already makes. A change in this
+    /// overlay never makes an incomplete scope readable.
+    pub(crate) fn get_at(&self, scope: Id, seq: Seq) -> Result<Option<&T>, HistoryError> {
+        if !self.base.scope_complete(&scope) {
+            return Err(HistoryError::IncompleteScope(scope));
+        }
+        let mut best: Option<&T> = None;
+        for change in self.changes.values() {
+            let (HistoryChange::Upsert(value) | HistoryChange::Recreate(value)) = change else {
+                continue;
+            };
+            if value.history_scope() == scope
+                && value.history_order().0 == seq
+                && best.is_none_or(|known| value.history_order() < known.history_order())
+            {
+                best = Some(value);
+            }
+        }
+        if let Some(value) = best {
+            return Ok(Some(value));
+        }
+        let Some(base) = self.base.get_at(scope, seq)? else {
+            return Ok(None);
+        };
+        Ok(match self.changes.get(&base.history_key()) {
+            Some(HistoryChange::Delete) => None,
+            Some(HistoryChange::Upsert(value) | HistoryChange::Recreate(value))
+                if value.history_order().0 == seq =>
+            {
+                Some(value)
+            }
+            Some(HistoryChange::Upsert(_) | HistoryChange::Recreate(_)) => None,
+            None => Some(base),
+        })
     }
 }
 
@@ -596,7 +811,7 @@ mod tests {
             .insert((first, scope), HistoryChange::Upsert(updated.clone()));
         files.apply(&delta);
         assert_eq!(ids(&files), vec![second, first]);
-        assert_eq!(files.get(scope, first), Some(&updated));
+        assert_eq!(files.get(&(first, scope)), Some(&updated));
         assert_eq!(
             files.remove_scopes(&HashSet::from([scope])).unwrap().len(),
             2
@@ -614,8 +829,8 @@ mod tests {
         let mut files = HistoryCollection::from_complete([original.clone()]);
         files.push(foreign.clone());
         assert_eq!(files.len(), 2);
-        assert_eq!(files.get(first_scope, first), Some(&original));
-        assert_eq!(files.get(second_scope, first), Some(&foreign));
+        assert_eq!(files.get(&(first, first_scope)), Some(&original));
+        assert_eq!(files.get(&(first, second_scope)), Some(&foreign));
 
         let mut delta = HistoryDelta::default();
         let updated_foreign = file(first, second_scope, 3, "updated");
@@ -624,8 +839,8 @@ mod tests {
             HistoryChange::Upsert(updated_foreign.clone()),
         );
         files.apply(&delta);
-        assert_eq!(files.get(first_scope, first), Some(&original));
-        assert_eq!(files.get(second_scope, first), Some(&updated_foreign));
+        assert_eq!(files.get(&(first, first_scope)), Some(&original));
+        assert_eq!(files.get(&(first, second_scope)), Some(&updated_foreign));
 
         assert_eq!(
             files
@@ -634,8 +849,8 @@ mod tests {
                 .len(),
             1
         );
-        assert!(files.get(first_scope, first).is_none());
-        assert_eq!(files.get(second_scope, first), Some(&updated_foreign));
+        assert!(files.get(&(first, first_scope)).is_none());
+        assert_eq!(files.get(&(first, second_scope)), Some(&updated_foreign));
     }
 
     #[test]
@@ -662,12 +877,12 @@ mod tests {
             .insert((second, chat), HistoryChange::Recreate(recreated.clone()));
         files.apply(&delta);
         assert_eq!(ids(&files), vec![first, third, second]);
-        assert_eq!(files.get(chat, second), Some(&recreated));
+        assert_eq!(files.get(&(second, chat)), Some(&recreated));
 
         let last = file(first, chat, 5, "last");
         files.push(last.clone());
         assert_eq!(ids(&files), vec![third, second, first]);
-        assert_eq!(files.get(chat, first), Some(&last));
+        assert_eq!(files.get(&(first, chat)), Some(&last));
         assert_eq!(files.len(), 3);
     }
 
@@ -736,14 +951,14 @@ mod tests {
 
         let decoded: HistoryCollection<FileView> = serde_cbor_2::from_slice(&legacy).unwrap();
         assert_eq!(decoded, files);
-        assert_eq!(decoded.get(chat, first.id), Some(&first));
+        assert_eq!(decoded.get(&(first.id, chat)), Some(&first));
 
         let last = file(first.id, chat, 3, "last");
         let duplicate =
             serde_cbor_2::to_vec(&vec![first.clone(), last.clone(), second.clone()]).unwrap();
         let decoded: HistoryCollection<FileView> = serde_cbor_2::from_slice(&duplicate).unwrap();
         assert_eq!(decoded.len(), 2);
-        assert_eq!(decoded.get(chat, first.id), Some(&last));
+        assert_eq!(decoded.get(&(first.id, chat)), Some(&last));
         assert_eq!(ids(&decoded), vec![second.id, first.id]);
 
         let foreign_chat = Id::new();
@@ -751,8 +966,8 @@ mod tests {
         let legacy = serde_cbor_2::to_vec(&vec![first.clone(), foreign.clone()]).unwrap();
         let decoded: HistoryCollection<FileView> = serde_cbor_2::from_slice(&legacy).unwrap();
         assert_eq!(decoded.len(), 2);
-        assert_eq!(decoded.get(chat, first.id), Some(&first));
-        assert_eq!(decoded.get(foreign_chat, first.id), Some(&foreign));
+        assert_eq!(decoded.get(&(first.id, chat)), Some(&first));
+        assert_eq!(decoded.get(&(first.id, foreign_chat)), Some(&foreign));
 
         let mut partial = HistoryCollection::preloaded([first], HashSet::new());
         assert_eq!(partial.try_iter().err(), Some(HistoryError::Incomplete));

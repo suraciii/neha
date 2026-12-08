@@ -948,7 +948,7 @@ async fn sqlite_manifest_two_rebuilds_both_file_projections() {
             .read()
             .unwrap()
             .files
-            .get(chat, file)
+            .get(&(file, chat))
             .is_some()
     );
     let pool = sqlite_pool(&directory).await;
@@ -1004,7 +1004,7 @@ async fn sqlite_missing_file_scope_table_rebuilds_both_file_projections() {
             .read()
             .unwrap()
             .files
-            .get(chat, file)
+            .get(&(file, chat))
             .is_some()
     );
     let pool = sqlite_pool(&directory).await;
@@ -1269,8 +1269,8 @@ async fn postgres_snapshot_tail_replay_matches_seq0_file_projections() {
     assert_eq!(snapshot_seq, rebuilt_seq);
     assert_eq!(snapshot_state.files, rebuilt_state.files);
     assert_eq!(snapshot_state.files, incremental_state.files);
-    assert!(rebuilt_state.files.get(chat, file).is_some());
-    assert!(rebuilt_state.files.get(second_chat, file).is_some());
+    assert!(rebuilt_state.files.get(&(file, chat)).is_some());
+    assert!(rebuilt_state.files.get(&(file, second_chat)).is_some());
     Arc::try_unwrap(record)
         .ok()
         .expect("the record is no longer shared")
@@ -1432,7 +1432,7 @@ async fn postgres_manifest_two_rebuilds_both_file_projections() {
             .read()
             .unwrap()
             .files
-            .get(chat, file)
+            .get(&(file, chat))
             .is_some()
     );
     let manifest: String = crate::postgres::space_raw_query_scalar(
@@ -2035,7 +2035,7 @@ async fn sqlite_interrupted_rebuild_retry_restores_file_scopes() {
             .read()
             .unwrap()
             .files
-            .get(chat, file)
+            .get(&(file, chat))
             .is_some()
     );
     let scoped: i64 = sqlx::query_scalar(

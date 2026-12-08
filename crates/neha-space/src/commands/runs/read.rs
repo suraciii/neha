@@ -497,9 +497,7 @@ fn list_plan(
                 && thread_group.is_none_or(|(group, thread)| {
                     run.chat == group
                         && state
-                            .messages
-                            .iter()
-                            .find(|message| message.id == run.message)
+                            .message(run.message, run.chat)
                             .is_some_and(|message| message.thread_id == Some(thread))
                 })
         })

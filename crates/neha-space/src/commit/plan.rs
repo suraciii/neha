@@ -971,7 +971,7 @@ mod tests {
             7,
             serde_json::json!({"user": member, "owner": owner}),
         );
-        let stored = base.files.get(chat, file).unwrap().clone();
+        let stored = base.files.get(&(file, chat)).unwrap().clone();
         let rows = [stored.clone()];
 
         let partial = PreloadBatch::new(at(6), ReadSet::default(), rows.clone(), HashSet::new());
@@ -992,7 +992,7 @@ mod tests {
             ),
             "{error:?}"
         );
-        assert_eq!(base.files.get(chat, file), Some(&stored));
+        assert_eq!(base.files.get(&(file, chat)), Some(&stored));
 
         let complete = PreloadBatch::new(at(6), ReadSet::default(), rows, HashSet::from([chat]));
         let plan = CommitPlan::build_with_preload(
@@ -1008,7 +1008,7 @@ mod tests {
         let mut applied_wakeup = wakeup;
         plan.apply(at(6), &mut applied, &mut applied_wakeup)
             .unwrap();
-        assert!(applied.files.get(chat, file).is_none());
+        assert!(applied.files.get(&(file, chat)).is_none());
         assert!(!applied.chats.contains_key(&chat));
     }
 }

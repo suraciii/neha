@@ -1368,9 +1368,7 @@ fn full_visibility(state: &State, account: Id) -> Visibility {
             .iter()
             .map(|(run, view)| {
                 let thread = state
-                    .messages
-                    .iter()
-                    .find(|message| message.id == view.message)
+                    .message(view.message, view.chat)
                     .and_then(|message| message.thread_id);
                 (*run, thread)
             })
@@ -1745,9 +1743,7 @@ fn sparse_visibility(state: &State, account: Id, event: &neha::record::Event) ->
             view.run_subagent_titles.insert(run, title.clone());
         }
         let thread = state
-            .messages
-            .iter()
-            .find(|message| message.id == run_view.message)
+            .message(run_view.message, run_view.chat)
             .and_then(|message| message.thread_id);
         view.run_threads.insert(run, thread);
         conversations.insert(run_view.chat);
@@ -2547,9 +2543,7 @@ mod tests {
                     subagent_title: view.subagent_title.clone(),
                     thread_id: fixture
                         .state
-                        .messages
-                        .iter()
-                        .find(|message| message.id == view.message)
+                        .message(view.message, view.chat)
                         .and_then(|message| message.thread_id),
                 },
             );

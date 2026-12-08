@@ -885,8 +885,9 @@ impl Recorder for RunRecorder<'_> {
             .read()
             .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
         let mut steers = Vec::new();
+        let run_chat = state.runs.get(&self.log.run).map(|run| run.chat);
         for message in state.unconsumed_steers(self.log.run) {
-            let Some(view) = state.messages.iter().find(|view| view.id == message) else {
+            let Some(view) = run_chat.and_then(|chat| state.message(message, chat)) else {
                 continue;
             };
             steers.push(neha_loop::Steer {
@@ -1718,9 +1719,7 @@ impl Recorder for RunRecorder<'_> {
                 .ok_or_else(|| LoopError::Record("the run is gone".to_owned()))?;
             let cutoff = run.started.unwrap_or(run.seq);
             let thread = state
-                .messages
-                .iter()
-                .find(|message| message.id == run.message)
+                .message(run.message, run.chat)
                 .and_then(|message| message.thread_id);
             let prior = (if state.groups.contains_key(&run.chat) {
                 thread.and_then(|thread| state.thread_compaction(run.chat, thread, run.bot))
@@ -3020,7 +3019,7 @@ pub(crate) fn subagent_latest_run(
     subagent_latest_run_from(
         state.runs.values(),
         thread,
-        |message| message_thread(state, message),
+        |message| message_thread(state, message, chat),
         bot,
         chat,
         acting,
@@ -3080,15 +3079,11 @@ fn parent_thread(state: &crate::state::State, parent_run: Id) -> Option<Id> {
     state
         .runs
         .get(&parent_run)
-        .and_then(|run| message_thread(state, run.message))
+        .and_then(|run| message_thread(state, run.message, run.chat))
 }
 
-fn message_thread(state: &crate::state::State, message: Id) -> Option<Id> {
-    state
-        .messages
-        .iter()
-        .find(|view| view.id == message)
-        .and_then(|view| view.thread_id)
+fn message_thread(state: &crate::state::State, message: Id, chat: Id) -> Option<Id> {
+    state.message(message, chat).and_then(|view| view.thread_id)
 }
 
 #[cfg(test)]

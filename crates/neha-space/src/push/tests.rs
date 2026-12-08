@@ -1153,10 +1153,15 @@ async fn an_approval_names_its_chat_and_card() {
 async fn a_group_question_notices_its_acting_member() {
     let (mut state, user, bot, chat, run) = state();
     state.chats.clear();
-    let mut source = state.messages[0].clone();
+    let source_id = state.runs[&run].message;
+    let mut source = state
+        .messages
+        .iter()
+        .find(|message| message.id == source_id)
+        .unwrap()
+        .clone();
     source.thread_id = Some(chat);
-    state.messages.clear();
-    state.messages.push(source);
+    state.messages = crate::state::HistoryCollection::from_complete([source]);
     state.runs.get_mut(&run).unwrap().reply = None;
     state.groups.insert(
         chat,
@@ -1357,7 +1362,7 @@ async fn group_audiences_follow_explicit_addresses_and_user_mentions() {
     let (mut state, owner, bot, group, run) = state();
     let other = Id::new();
     state.chats.clear();
-    state.messages.clear();
+    state.messages = crate::state::HistoryCollection::default();
     state.runs.get_mut(&run).unwrap().reply = None;
     state.groups.insert(
         group,
@@ -1439,17 +1444,31 @@ async fn group_audiences_follow_explicit_addresses_and_user_mentions() {
     assert_eq!(notices.len(), 1);
     assert_eq!(notices[0].account, owner);
     assert!(notices[0].url.contains(&format!("chat={group}")));
-    state.messages[0].mentions.clear();
+    let source_id = state.runs[&run].message;
+    let mut source = state
+        .messages
+        .iter()
+        .find(|message| message.id == source_id)
+        .unwrap()
+        .clone();
+    source.mentions.clear();
+    state.messages.push(source.clone());
     assert!(push.notices(&finished, &state).is_empty());
     let bot_reply = Id::new();
-    let mut replied = state.messages[0].clone();
+    let mut replied = source.clone();
     replied.id = bot_reply;
     replied.author = Author::Bot(bot);
     state.messages.push(replied);
-    state.messages[0].reply_to = Some(bot_reply);
+    source.reply_to = Some(bot_reply);
+    state.messages.push(source);
     assert_eq!(push.notices(&finished, &state)[0].account, owner);
 
-    let mut mentioned_message = state.messages[0].clone();
+    let mut mentioned_message = state
+        .messages
+        .iter()
+        .find(|message| message.id == source_id)
+        .unwrap()
+        .clone();
     mentioned_message.id = Id::new();
     mentioned_message.thread_id = Some(mentioned_message.id);
     mentioned_message.mentions = vec![other];
@@ -1645,10 +1664,17 @@ async fn projected_finish_keeps_its_thread_and_fails_closed_after_deletion() {
     let thread = Id::new();
     let reply = state.runs[&run].reply.unwrap();
     state.chats.clear();
-    for message in &mut state.messages {
-        message.chat = group;
-        message.thread_id = Some(thread);
-    }
+    let messages: Vec<_> = state
+        .messages
+        .iter()
+        .cloned()
+        .map(|mut message| {
+            message.chat = group;
+            message.thread_id = Some(thread);
+            message
+        })
+        .collect();
+    state.messages = crate::state::HistoryCollection::from_complete(messages);
     state.runs.get_mut(&run).unwrap().chat = group;
     state.groups.insert(
         group,
@@ -1671,7 +1697,15 @@ async fn projected_finish_keeps_its_thread_and_fails_closed_after_deletion() {
             background: None,
         },
     );
-    state.messages[0].mentions.push(bot);
+    let source_id = state.runs[&run].message;
+    let mut source = state
+        .messages
+        .iter()
+        .find(|message| message.id == source_id)
+        .unwrap()
+        .clone();
+    source.mentions.push(bot);
+    state.messages.push(source);
     let mut finished = event(
         EventKind::RunFinished,
         owner,
