@@ -485,8 +485,10 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                         class="btn btn--quiet"
                         type="button"
                         onClick={() => {
-                          reset();
+                          // Close the dialog first so the failing section is
+                          // unmounted before the boundary renders it again.
                           props.actions.onClose();
+                          reset();
                         }}
                       >
                         {t("fault.close")}

@@ -3016,12 +3016,16 @@ describe("App management", () => {
       media: "(max-width: 900px)",
     });
     expect(hidden.some((rule) => declValue(rule, "display") === "none")).toBe(true);
-    const roster = findRules(".roster", {
-      path: "app/shell/Roster.css",
-      media: "(max-width: 900px)",
-    });
+    // No phone breakpoint may hide the roster itself, not only the 900px band
+    // the surface list lives in.
+    const roster = findRules(".roster", { path: "app/shell/Roster.css" });
     expect(roster.length).toBeGreaterThan(0);
-    expect(roster.every((rule) => declValue(rule, "display") !== "none")).toBe(true);
+    const hiddenRoster = roster.filter(
+      (rule) =>
+        declValue(rule, "display") === "none" &&
+        mediaQueries(rule).some((query) => /\(max-width: (?:900|560|360)px\)/.test(query)),
+    );
+    expect(hiddenRoster).toEqual([]);
   });
 
   it("keeps the roster's ends out of the notch and the home indicator", () => {

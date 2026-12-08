@@ -10,6 +10,16 @@ export type FindRuleOptions = {
   layer?: string;
 };
 
+/** One rule flattened against the context that decides its selector and media. */
+export type FlatRule = {
+  path: string;
+  rule: postcss.Rule;
+  selectors: string[];
+  media: string[];
+  layer?: string;
+  declarations: postcss.Declaration[];
+};
+
 const src = resolve(process.cwd(), "src");
 
 function cssFiles(dir: string): string[] {
@@ -18,6 +28,11 @@ function cssFiles(dir: string): string[] {
     if (entry.isDirectory()) return cssFiles(path);
     return entry.isFile() && entry.name.endsWith(".css") ? [path] : [];
   });
+}
+
+/** Parses one sheet so a test can audit a fixture string without a file. */
+export function parseSheet(path: string, css: string): Sheet {
+  return { path, css, root: postcss.parse(css, { from: path }) };
 }
 
 export function readAllSheets(): Sheet[] {
@@ -44,63 +59,151 @@ function normalize(value: string): string {
   return value.trim().replace(/\s+/g, " ");
 }
 
-function selectorMatches(rule: postcss.Rule, selector: string | RegExp): boolean {
-  if (selector instanceof RegExp) return matches(selector, rule.selector);
-  const expected = postcss.list.comma(selector).map(normalize);
-  const actual = rule.selectors.map(normalize);
-  if (expected.length === 1) return expected[0] !== undefined && actual.includes(expected[0]);
-  return (
-    expected.length === actual.length && expected.every((part, index) => part === actual[index])
-  );
+// A nested selector resolves against its parents: `&` is replaced, and a
+// selector without `&` becomes the parent's descendant, as CSS nesting says.
+function resolveSelectors(children: string[], parents: string[]): string[] {
+  return children.flatMap((child) => {
+    const selector = normalize(child);
+    if (parents.length === 0) return [selector];
+    return parents.map((parent) =>
+      selector.includes("&")
+        ? normalize(selector.replaceAll("&", parent))
+        : `${parent} ${selector}`,
+    );
+  });
 }
 
-function ancestorAtRules(rule: postcss.Rule, name: string): postcss.AtRule[] {
-  const found: postcss.AtRule[] = [];
-  for (let parent: postcss.Node | undefined = rule.parent; parent; parent = parent.parent) {
-    if (parent instanceof postcss.AtRule && parent.name === name) found.push(parent);
+function contextAtRoot(sheet: Sheet): FlatRule[] {
+  const flat: FlatRule[] = [];
+
+  function visitRule(
+    rule: postcss.Rule,
+    parents: string[],
+    media: string[],
+    layer: string | undefined,
+  ): void {
+    const selectors = resolveSelectors(rule.selectors, parents);
+    const declarations = declarationsOf(rule);
+    if (declarations.length > 0) {
+      flat.push({ path: sheet.path, rule, selectors, media, layer, declarations });
+    }
+    for (const child of rule.nodes ?? []) {
+      if (child.type === "rule") visitRule(child, selectors, media, layer);
+      else if (child.type === "atrule") visitAtRule(child, selectors, media, layer, rule);
+    }
+  }
+
+  function visitAtRule(
+    atRule: postcss.AtRule,
+    parents: string[],
+    media: string[],
+    layer: string | undefined,
+    owner?: postcss.Rule,
+  ): void {
+    const nested = atRule.name === "layer" ? atRule.params.trim() : layer;
+    const conditions = atRule.name === "media" ? [...media, atRule.params] : media;
+    // A conditional block nested in a rule carries that rule's selector.
+    const direct = (atRule.nodes ?? []).filter(
+      (node): node is postcss.Declaration => node.type === "decl",
+    );
+    if (owner && parents.length > 0 && direct.length > 0) {
+      flat.push({
+        path: sheet.path,
+        rule: owner,
+        selectors: parents,
+        media: conditions,
+        layer: nested,
+        declarations: direct,
+      });
+    }
+    for (const child of atRule.nodes ?? []) {
+      if (child.type === "rule") visitRule(child, parents, conditions, nested);
+      else if (child.type === "atrule") visitAtRule(child, parents, conditions, nested, owner);
+    }
+  }
+
+  for (const node of sheet.root.nodes) {
+    if (node.type === "rule") visitRule(node, [], [], undefined);
+    else if (node.type === "atrule") visitAtRule(node, [], [], undefined);
+  }
+  return flat;
+}
+
+const flatCache = new Map<Sheet, FlatRule[]>();
+
+function flatOf(sheet: Sheet): FlatRule[] {
+  const known = flatCache.get(sheet);
+  if (known) return known;
+  const flat = contextAtRoot(sheet);
+  flatCache.set(sheet, flat);
+  return flat;
+}
+
+export function flatten(sheet: Sheet): FlatRule[] {
+  return flatOf(sheet);
+}
+
+export function findFlatRules(
+  selector: string | RegExp,
+  opts: FindRuleOptions = {},
+  sheets: Sheet[] = readAllSheets(),
+): FlatRule[] {
+  const found: FlatRule[] = [];
+  for (const sheet of sheets) {
+    if (!matches(opts.path, sheet.path)) continue;
+    for (const entry of flatOf(sheet)) {
+      // A grouped query names a rule that carries every arm, so each arm must
+      // resolve to the same rule; a single arm keeps matching any grouped rule.
+      const hit =
+        selector instanceof RegExp
+          ? entry.selectors.some((one) => matches(selector, one))
+          : postcss.list.comma(selector).every((one) => entry.selectors.includes(normalize(one)));
+      if (!hit) continue;
+      if (
+        opts.layer !== undefined &&
+        (entry.layer === undefined || !matches(opts.layer, entry.layer))
+      ) {
+        continue;
+      }
+      if (
+        opts.media !== undefined &&
+        !entry.media.some((query) => matches(opts.media, normalize(query)))
+      ) {
+        continue;
+      }
+      found.push(entry);
+    }
   }
   return found;
-}
-
-export function mediaQueries(rule: postcss.Rule): string[] {
-  return ancestorAtRules(rule, "media").map((atRule) => atRule.params);
-}
-
-export function layerOf(rule: postcss.Rule): string | undefined {
-  return ancestorAtRules(rule, "layer")[0]?.params;
 }
 
 export function findRules(selector: string | RegExp, opts: FindRuleOptions = {}): postcss.Rule[] {
-  const found: postcss.Rule[] = [];
-  for (const { path, root } of readAllSheets()) {
-    if (!matches(opts.path, path)) continue;
-    root.walkRules((rule) => {
-      if (!selectorMatches(rule, selector)) return;
-      const layer = layerOf(rule);
-      if (opts.layer !== undefined && (layer === undefined || !matches(opts.layer, layer))) return;
-      const media = typeof opts.media === "string" ? normalize(opts.media) : opts.media;
-      if (
-        media !== undefined &&
-        !mediaQueries(rule).some((query) => matches(media, normalize(query)))
-      ) {
-        return;
-      }
-      found.push(rule);
-    });
+  const seen = new Set<postcss.Rule>();
+  for (const entry of findFlatRules(selector, opts)) seen.add(entry.rule);
+  return [...seen];
+}
+
+export function mediaQueries(rule: postcss.Rule): string[] {
+  const found: string[] = [];
+  for (let parent: postcss.Node | undefined = rule.parent; parent; parent = parent.parent) {
+    if (parent instanceof postcss.AtRule && parent.name === "media") found.push(parent.params);
   }
   return found;
 }
 
-export function declarations(rule: postcss.Rule): postcss.Declaration[] {
-  return (rule.nodes ?? []).filter((node): node is postcss.Declaration => node.type === "decl");
+export function layerOf(rule: postcss.Rule): string | undefined {
+  for (let parent: postcss.Node | undefined = rule.parent; parent; parent = parent.parent) {
+    if (parent instanceof postcss.AtRule && parent.name === "layer") return parent.params;
+  }
+  return undefined;
 }
 
-export function declarationsInMedia(
-  selector: string | RegExp,
-  media: string | RegExp,
-  opts: Omit<FindRuleOptions, "media"> = {},
-): postcss.Declaration[] {
-  return findRules(selector, { ...opts, media }).flatMap(declarations);
+export function declarations(rule: postcss.Rule): postcss.Declaration[] {
+  return declarationsOf(rule);
+}
+
+function declarationsOf(rule: postcss.Rule): postcss.Declaration[] {
+  return (rule.nodes ?? []).filter((node): node is postcss.Declaration => node.type === "decl");
 }
 
 export function declValue(rule: postcss.Rule, prop: string): string | undefined {
@@ -112,6 +215,28 @@ export function declValue(rule: postcss.Rule, prop: string): string | undefined 
     }
   }
   return undefined;
+}
+
+/** Every declaration the selector resolves to, including nested media blocks. */
+export function findDeclarations(
+  selector: string | RegExp,
+  opts: FindRuleOptions = {},
+  sheets?: Sheet[],
+): postcss.Declaration[] {
+  const entries = findFlatRules(selector, opts, sheets);
+  // Without a media filter the base rule is meant; a nested media block is a
+  // separate answer, asked for with its query.
+  const scoped =
+    opts.media === undefined ? entries.filter((entry) => entry.media.length === 0) : entries;
+  return scoped.flatMap((entry) => entry.declarations);
+}
+
+export function declarationsInMedia(
+  selector: string | RegExp,
+  media: string | RegExp,
+  opts: Omit<FindRuleOptions, "media"> = {},
+): postcss.Declaration[] {
+  return findDeclarations(selector, { ...opts, media });
 }
 
 // The first matching rule is the base token block; media overrides stay scoped

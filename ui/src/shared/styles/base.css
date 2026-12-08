@@ -1,6 +1,8 @@
 /* The shared foundation every client entry loads first: the layer order, the
-   token list both themes share, the reset, and the visual primitives. */
+   token list both themes share, the reset, the visual primitives, and the
+   last-layer rules the page layers must not reopen. */
 @import "./layers.css";
 @import "./tokens.css";
 @import "./reset.css";
 @import "./primitives.css";
+@import "./overrides.css";

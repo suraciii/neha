@@ -1,6 +1,7 @@
-// The worker's Control-Plane entry pages share the Space's origin but are not
-// its shell. A navigation to one must not be answered from, or written into,
-// the `/` shell cache; a real Space page keeps the cached-shell behavior.
+// The worker's Control-Plane entries share the Space's origin but are the
+// server's routes, not its shell. A navigation to one must never be answered
+// from or written into the `/` shell cache; a real Space page keeps the
+// cached-shell behavior.
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { runInNewContext } from "node:vm";
@@ -10,15 +11,20 @@ import { describe, expect, it, vi } from "vitest";
 const ORIGIN = "https://space.example.com";
 const SHELL = "neha-shell-v7";
 const CACHED_SHELL = "<!doctype html><p>last good shell</p>";
-// Every page the Control Plane owns: they share the origin with the Space, so
-// a navigation to one says nothing about the Space's client.
-const CONTROL_PAGES = [
+// Pages the server owns: the Host router, the static launcher entries, and the
+// auth handoff. The Host route ignores every trailing slash.
+const SERVER_PAGES = [
   "/host.html",
+  "/host.html/",
   "/admin",
   "/admin/",
+  "/admin//",
+  "/admin?test=1",
   "/device",
   "/spaces.html",
   "/desktop.html",
+  "/reset",
+  "/__auth?code=one-time",
 ];
 
 interface FetchEventLike {
@@ -95,9 +101,12 @@ function fakeWorker(fetchImpl: (input: unknown, init?: RequestInit) => Promise<R
   return { handlers, cacheFor, fetchMock };
 }
 
-// Answers one navigation the way the worker's fetch listener does, and waits
-// for the background work it asks to continue.
-async function navigate(worker: ReturnType<typeof fakeWorker>, path: string): Promise<Response> {
+// Dispatches one navigation the way the worker's fetch listener does and
+// reports whether the worker claimed it.
+async function dispatch(
+  worker: ReturnType<typeof fakeWorker>,
+  path: string,
+): Promise<{ responded: boolean; response?: Response }> {
   let answered: Promise<Response> | undefined;
   const background: Promise<unknown>[] = [];
   worker.handlers.get("fetch")?.({
@@ -114,18 +123,21 @@ async function navigate(worker: ReturnType<typeof fakeWorker>, path: string): Pr
       background.push(promise);
     },
   });
-  if (!answered) throw new Error(`the worker did not answer ${path}`);
+  if (!answered) return { responded: false };
   const response = await answered;
   await Promise.allSettled(background);
+  return { responded: true, response };
+}
+
+// A navigation the worker is expected to claim.
+async function navigate(worker: ReturnType<typeof fakeWorker>, path: string): Promise<Response> {
+  const { responded, response } = await dispatch(worker, path);
+  if (!responded || !response) throw new Error(`the worker did not answer ${path}`);
   return response;
 }
 
 function page(body: string): Response {
   return new Response(body, { status: 200, headers: { "content-type": "text/html" } });
-}
-
-function shell(): Response {
-  return page('<!doctype html><div id="root"></div><script src="/assets/app.js"></script>');
 }
 
 async function seed(worker: ReturnType<typeof fakeWorker>): Promise<void> {
@@ -138,28 +150,16 @@ async function seed(worker: ReturnType<typeof fakeWorker>): Promise<void> {
 }
 
 describe("the installed shell worker's Control-Plane entries", () => {
-  it("neither serves the Space shell for one nor publishes it as the shell", async () => {
-    for (const path of CONTROL_PAGES) {
-      const controlPage =
-        '<!doctype html><div id="root"></div><script src="/assets/host.js"></script>';
-      const worker = fakeWorker(async (input) =>
-        String(input).startsWith("/assets/")
-          ? new Response("console.log(1)", {
-              status: 200,
-              headers: { "content-type": "text/javascript" },
-            })
-          : page(controlPage),
-      );
+  it("leaves each server-owned navigation to the server", async () => {
+    for (const path of SERVER_PAGES) {
+      const worker = fakeWorker(async () => page("<p>server page</p>"));
       await seed(worker);
 
-      const response = await navigate(worker, path);
+      const { responded } = await dispatch(worker, path);
 
-      // The entry comes from the Space, never from the `/` shell cache.
-      expect(await response.text()).toBe(controlPage);
-      expect(worker.fetchMock).toHaveBeenCalledWith(
-        expect.objectContaining({ url: `${ORIGIN}${path}` }),
-      );
-      // Even a shell-shaped answer is not published in place of the Space shell.
+      // The server answers: the worker never consults or fills the shell cache.
+      expect(responded, path).toBe(false);
+      expect(worker.fetchMock, path).not.toHaveBeenCalled();
       const cached = await worker.cacheFor(SHELL).match("/");
       if (!cached) throw new Error("the shell cache lost its entry");
       expect(await cached.text()).toBe(CACHED_SHELL);
@@ -167,10 +167,20 @@ describe("the installed shell worker's Control-Plane entries", () => {
   });
 
   it("keeps answering a real Space page from the cached shell", async () => {
-    const worker = fakeWorker(async () => shell());
+    const worker = fakeWorker(async () => page("<p>network shell</p>"));
     await seed(worker);
 
     const response = await navigate(worker, "/invite");
+    expect(await response.text()).toBe(CACHED_SHELL);
+  });
+
+  it("keeps the cached shell for a Space page when the network is gone", async () => {
+    const worker = fakeWorker(async () => {
+      throw new TypeError("offline");
+    });
+    await seed(worker);
+
+    const response = await navigate(worker, "/");
     expect(await response.text()).toBe(CACHED_SHELL);
   });
 });

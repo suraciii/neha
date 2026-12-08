@@ -188,14 +188,21 @@ self.addEventListener("activate", (event) => {
 });
 
 // Control-Plane entry pages share this origin, but none of them is the Space's
-// shell: a navigation to one must neither read nor replace the `/` shell cache,
-// or a later Space visit would open the wrong client. This set is the one place
-// that decision lives.
-const TRUSTED_PAGES = new Set(["/admin", "/desktop.html", "/device", "/host.html", "/spaces.html"]);
+// shell: the Host router and the auth handoff own those responses, and a
+// cached shell must never stand in for one. They also normalize trailing
+// slashes the way the Host route does (every trailing slash is ignored).
+const SERVER_PAGES = new Set([
+  "/admin",
+  "/desktop.html",
+  "/device",
+  "/host.html",
+  "/reset",
+  "/spaces.html",
+]);
 
-function isTrustedPage(pathname) {
-  const page = pathname.length > 1 && pathname.endsWith("/") ? pathname.slice(0, -1) : pathname;
-  return TRUSTED_PAGES.has(page);
+function serverOwned(pathname) {
+  const page = pathname.replace(/\/+$/, "") || "/";
+  return SERVER_PAGES.has(page) || page === "/__auth" || page.startsWith("/__auth/");
 }
 
 self.addEventListener("fetch", (event) => {
@@ -207,14 +214,17 @@ self.addEventListener("fetch", (event) => {
   if (url.pathname.startsWith("/api") || url.pathname === "/healthz") return;
 
   if (request.mode === "navigate") {
-    const trustedPage = isTrustedPage(url.pathname);
+    // A page the server owns is answered by the server alone: the worker never
+    // consults or fills the `/` shell cache for it, so neither an online cache
+    // hit nor an offline fallback can open the wrong client.
+    if (serverOwned(url.pathname)) return;
     // Keep the worker alive for a background refresh without making the
     // navigation wait for it. waitUntil is called while the event is still
     // being dispatched.
     event.waitUntil(
       caches
         .match("/")
-        .then((cached) => (cached && !trustedPage ? refreshShell(request) : undefined))
+        .then((cached) => (cached ? refreshShell(request) : undefined))
         .catch(() => undefined),
     );
     event.respondWith(
@@ -222,14 +232,12 @@ self.addEventListener("fetch", (event) => {
         const cached = await caches.match("/");
         // A complete cached shell is already usable; refresh it behind this
         // navigation instead of making the reader wait for every entry asset.
-        if (cached && !trustedPage) {
+        if (cached) {
           return cached;
         }
         try {
           const response = await fetch(request);
-          // The Control-Plane pages are not the Space's shell: caching one
-          // would replace the client a later navigation opens.
-          if (!trustedPage && (await isShell(response))) {
+          if (await isShell(response)) {
             try {
               await publishShell(response);
               return response;
@@ -238,7 +246,7 @@ self.addEventListener("fetch", (event) => {
               return cached ?? response;
             }
           }
-          return trustedPage ? response : (cached ?? response);
+          return cached ?? response;
         } catch {
           return (
             cached ??

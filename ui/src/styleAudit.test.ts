@@ -2,10 +2,12 @@
 // floors, the socket's corner, the one set of contract breakpoints, and the
 // typographic and colour limits. It reads the stylesheets themselves, so a
 // quiet number that slips below the floor fails without a browser.
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import type { Declaration } from "postcss";
 import { describe, expect, it } from "vitest";
 
-import { declarations, declValue, findRules, readAllSheets } from "@/test/cssAudit";
+import { declarations, declValue, findRules, layerOf, readAllSheets } from "@/test/cssAudit";
 
 const all = readAllSheets();
 
@@ -135,5 +137,36 @@ describe("the static style audit", () => {
         }
       });
     }
+  });
+
+  it("loads the shared foundation before each entry's own sheets", () => {
+    // The layer declaration has to be parsed before any page rule, and the
+    // small entries must not pull the signed-in shell's composition.
+    for (const entry of ["index", "host", "desktop", "spaces"]) {
+      const source = readFileSync(resolve(process.cwd(), "src/app", `${entry}.tsx`), "utf8");
+      const foundation = source.indexOf('import "@/shared/styles/base.css";');
+      expect(foundation, entry).toBeGreaterThanOrEqual(0);
+      expect(foundation, entry).toBeLessThan(source.indexOf('from "'));
+      if (entry !== "index") expect(source, entry).not.toContain('import "./styles.css";');
+    }
+  });
+
+  it("keeps the shared entry layout in the foundation every entry loads", () => {
+    // The sign-in page and the Desktop launcher draw the same intro and card
+    // columns, so their layout lives in the foundation rather than one page.
+    expect(findRules(".auth", { path: "shared/styles/primitives.css" }).length).toBeGreaterThan(0);
+    expect(
+      findRules(".auth__card", { path: "shared/styles/primitives.css" }).length,
+    ).toBeGreaterThan(0);
+  });
+
+  it("resolves Chinese typography in the layer no page can reopen", () => {
+    const rules = findRules(/^html\[lang="zh-CN"\]/, {
+      path: "shared/styles/overrides.css",
+    });
+    expect(rules.length).toBeGreaterThan(0);
+    expect(rules.every((rule) => layerOf(rule) === "overrides")).toBe(true);
+    // The reset layer is too early: a page's own tracking would reopen the gap.
+    expect(findRules(/^html\[lang="zh-CN"\]/, { path: "shared/styles/reset.css" })).toEqual([]);
   });
 });

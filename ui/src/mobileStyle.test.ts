@@ -780,7 +780,20 @@ describe("the phone Page viewer", () => {
     expect(body(rule(styles, ".group-sheet__form"))).not.toMatch(/safe-area-inset/);
     expect(body(rule(chat, ".composer"))).not.toMatch(/safe-area-inset/);
     expect(body(rule(chat, ".chat__head"))).not.toMatch(/safe-area-inset/);
-    expect(css("shared/styles/tokens.css").match(/env\(safe-area-inset/g)).toHaveLength(4);
+    // The four tokens are the shell's insets. The two standalone surfaces
+    // (the Chat ground and the device page) own their insets because they are
+    // not inside the shell; no other slice may add a fifth, however small.
+    const allowed = new Set([
+      "shared/styles/tokens.css",
+      "pages/chat/ui/ChatView.css",
+      "pages/device/ui/TerminalApprovalPage.css",
+    ]);
+    const occurrences = readAllSheets().flatMap(({ path, css: sheet }) =>
+      [...sheet.matchAll(/env\(safe-area-inset/g)].map(() => path),
+    );
+    expect(new Set(occurrences)).toEqual(allowed);
+    expect(occurrences).toHaveLength(7);
+    expect(occurrences.filter((path) => path === "shared/styles/tokens.css")).toHaveLength(4);
   });
 });
 

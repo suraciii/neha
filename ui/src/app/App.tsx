@@ -77,8 +77,10 @@ function FaultBoundary(props: { onClose: () => void; children: JSX.Element }) {
               class="btn btn--quiet"
               type="button"
               onClick={() => {
-                reset();
+                // Clear the failed surface first: resetting the boundary rerenders
+                // its children, and a surface still selected would throw again.
                 props.onClose();
+                reset();
               }}
             >
               {t("fault.close")}
@@ -647,6 +649,10 @@ export default function App() {
   // A failed surface must not strand the reader: Close clears the surface that
   // threw and returns to the neutral main area, where another Chat can open.
   function closeMainSurface(): void {
+    // The reader is a surface over the main area, so it has to leave before the
+    // boundary rerenders the Chat; a persistent failure in it would otherwise
+    // reopen the same alert.
+    runDetails.reset();
     closeSearch();
     closeSettings();
     selectView("chats");
