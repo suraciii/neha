@@ -4803,6 +4803,273 @@ async fn a_failed_subagent_delivery_names_the_id_and_reason() {
 }
 
 #[tokio::test]
+async fn recorder_deliveries_match_the_hot_pending_subagents() {
+    use neha_loop::Recorder as _;
+
+    let (space, owner, bot, chat, parent) = vault_recorder_space().await;
+    let (child, consumed, running) = (Id::new(), Id::new(), Id::new());
+    let mut drafts = Vec::new();
+    for (run, status) in [
+        (child, "succeeded"),
+        (consumed, "succeeded"),
+        (running, "running"),
+    ] {
+        let acting = owner;
+        let (command, message, subagent) = (Id::new(), Id::new(), Id::new());
+        drafts.push(
+            EventDraft::new(
+                EventKind::RunQueued,
+                Author::Bot(bot),
+                json!({
+                    "run": run,
+                    "chat": chat,
+                    "bot": bot,
+                    "command": command,
+                    "message": message,
+                    "settles_command": false,
+                    "origin": "subagent",
+                    "subagent": subagent,
+                    "subagent_title": "Research",
+                    "subagent_parent": parent,
+                    "input": "Find X",
+                }),
+            )
+            .acting(acting),
+        );
+        drafts.push(
+            EventDraft::new(
+                EventKind::RunStarted,
+                Author::Bot(bot),
+                json!({
+                    "run": run,
+                    "chat": chat,
+                    "bot": bot,
+                    "command": command,
+                    "message": message,
+                }),
+            )
+            .acting(acting),
+        );
+        if status != "running" {
+            drafts.push(
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "status": status,
+                        "reply": null,
+                        "usage": neha::usage::Usage::default(),
+                        "error": null,
+                    }),
+                )
+                .acting(acting),
+            );
+        }
+    }
+    space
+        .record(Id::new(), "recorder:deliveries", drafts, json!({}))
+        .await;
+    // The parent consumes one delivery, so only the other terminal child of
+    // its own acting User is still pending.
+    space
+        .record(
+            Id::new(),
+            "recorder:consume-delivery",
+            vec![
+                EventDraft::new(
+                    EventKind::RunReply,
+                    Author::Bot(bot),
+                    json!({
+                        "run": parent,
+                        "step": 1,
+                        "content": "consumed",
+                        "calls": [],
+                        "consumed_deliveries": [consumed],
+                        "usage": null,
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+
+    let model = crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap();
+    let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, parent), Vec::new());
+    let read = recorder.deliveries().await.unwrap();
+    let hot = space
+        .state
+        .read()
+        .unwrap()
+        .unconsumed_deliveries(parent)
+        .iter()
+        .map(|run| run.id)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        read.iter().map(|delivery| delivery.run).collect::<Vec<_>>(),
+        hot
+    );
+    assert_eq!(hot, [child]);
+}
+
+#[tokio::test]
+async fn a_delivery_follows_the_anchor_message_thread_recorded_after_its_run() {
+    let (space, owner, bot, _chat, _parent) = vault_recorder_space().await;
+    let (group, root, parent, child, anchor) =
+        (Id::new(), Id::new(), Id::new(), Id::new(), Id::new());
+    let subagent = Id::new();
+    space
+        .record(
+            Id::new(),
+            "group:delivery-before-anchor",
+            vec![
+                EventDraft::new(
+                    EventKind::GroupCreated,
+                    Author::User(owner),
+                    json!({"group": group, "owner": owner, "name": "Research"}),
+                ),
+                EventDraft::new(
+                    EventKind::GroupGrantSet,
+                    Author::User(owner),
+                    json!({
+                        "group": group,
+                        "principal": {"kind": "bot", "id": bot},
+                        "role": "post",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": root, "chat": group, "text": "thread root"}),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": parent,
+                        "chat": group,
+                        "bot": bot,
+                        "command": parent,
+                        "message": root,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": parent,
+                        "chat": group,
+                        "bot": bot,
+                        "command": parent,
+                        "message": root,
+                    }),
+                )
+                .acting(owner),
+                // The child is queued before its anchor Message exists, so it
+                // captures no Thread at queue time.
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": child,
+                        "chat": group,
+                        "bot": bot,
+                        "command": child,
+                        "message": anchor,
+                        "settles_command": false,
+                        "origin": "subagent",
+                        "subagent": subagent,
+                        "subagent_title": "Research",
+                        "subagent_parent": parent,
+                        "input": "Find X",
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": child,
+                        "chat": group,
+                        "bot": bot,
+                        "command": child,
+                        "message": anchor,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": child,
+                        "status": "succeeded",
+                        "reply": null,
+                        "usage": neha::usage::Usage::default(),
+                        "error": null,
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+    assert_eq!(
+        space.state.read().unwrap().runs[&child].thread_id,
+        None,
+        "the Run was queued before its anchor Message existed"
+    );
+
+    space
+        .record(
+            Id::new(),
+            "group:delivery-anchor",
+            vec![EventDraft::new(
+                EventKind::MessageAdded,
+                Author::User(owner),
+                json!({
+                    "message": anchor,
+                    "chat": group,
+                    "text": "the answer belongs here",
+                    "reply_to": root,
+                }),
+            )],
+            json!({}),
+        )
+        .await;
+
+    let candidates = space
+        .store
+        .reader()
+        .pending_deliveries(crate::store::read::PendingDeliveryQuery {
+            bot,
+            chat: Some(group),
+            acting: Some(owner),
+            cancelled: true,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        candidates.iter().map(|run| run.id).collect::<Vec<_>>(),
+        [child],
+        "the projection does not filter the delivery by the captured Thread"
+    );
+    let state = space.state.read().unwrap();
+    assert_eq!(
+        state.message(anchor, group).unwrap().thread_id,
+        Some(root),
+        "the anchor Message joined its Thread after the Run was queued"
+    );
+    let deliveries = crate::runs::deliveries_in_thread(&state, parent, candidates);
+    assert_eq!(
+        deliveries.iter().map(|run| run.id).collect::<Vec<_>>(),
+        [child],
+        "the delivery follows the anchor Message's current Thread"
+    );
+}
+
+#[tokio::test]
 async fn stopping_a_waiting_subagent_releases_its_first_use_claim() {
     use neha_loop::Recorder as _;
 

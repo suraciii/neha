@@ -28,6 +28,7 @@ use crate::commands::{
     CommandContext, GroupLocks, Outcome, append, append_confirming, ensure_bot_token_live,
     existing, existing_outcome, json_error, message_bot, recorded_outcome,
 };
+use crate::commit::store_error;
 use crate::conversation::access::{
     require_group_file, require_readable_conversation, require_reply,
 };
@@ -164,7 +165,8 @@ pub(crate) async fn message_send(
         &route,
         cwd.as_deref(),
         question_candidates,
-    )?;
+    )
+    .await?;
     let result = serde_json::to_value(MessageSendResult {
         message: recorded.message,
         sender: account.id,
@@ -356,11 +358,14 @@ async fn stable_lock_plan(
     let mut retries = 0;
     loop {
         question_candidates = {
-            let state = context
-                .state
-                .read()
-                .map_err(|_| ApiError::internal("state lock"))?;
-            pending_question_candidates(&state, arguments.chat, account, intended_thread)
+            pending_question_candidates(
+                context.store,
+                context.state,
+                arguments.chat,
+                account,
+                intended_thread,
+            )
+            .await?
         };
         let answer_bots: HashSet<Id> = question_candidates
             .iter()
@@ -397,11 +402,14 @@ async fn stable_lock_plan(
             }
         }
         let current = {
-            let state = context
-                .state
-                .read()
-                .map_err(|_| ApiError::internal("state lock"))?;
-            pending_question_candidates(&state, arguments.chat, account, intended_thread)
+            pending_question_candidates(
+                context.store,
+                context.state,
+                arguments.chat,
+                account,
+                intended_thread,
+            )
+            .await?
         };
         let changed = question_candidates
             .iter()
@@ -518,7 +526,7 @@ struct SendPlan {
 
 /// Plans what the send records: the Runs it queues or steers, the Questions
 /// it answers or lets expire, and the Message itself, in record order.
-fn plan_send(
+async fn plan_send(
     input: &SendInput<'_>,
     route: &GroupRoute,
     cwd: Option<&str>,
@@ -589,13 +597,19 @@ fn plan_send(
             continue;
         }
         queue_bots.push(*bot);
-        let position = {
-            let state = context
-                .state
-                .read()
-                .map_err(|_| ApiError::internal("state lock"))?;
-            admission::queue_position(&state, *bot)?
-        };
+        // Only a Bot that actually records a Run needs a queue position. The
+        // send holds its admit lock, so the projection's active-Run count is
+        // the place the new Run takes and cannot move before the write.
+        let active = context
+            .store
+            .reader()
+            .active_run_count(*bot)
+            .await
+            .map_err(store_error)?;
+        let position = u32::try_from(active)
+            .ok()
+            .and_then(|active| active.checked_add(1))
+            .ok_or_else(|| ApiError::internal("too many Runs are active"))?;
         positions.insert(*bot, position);
     }
 
@@ -634,7 +648,11 @@ fn plan_send(
     for bot in &queue_bots {
         let run = Id::new();
         run_ids.push(run);
-        queued.insert(*bot, (run, positions[bot]));
+        let position = positions
+            .get(bot)
+            .copied()
+            .ok_or_else(|| ApiError::internal("the queue position is missing"))?;
+        queued.insert(*bot, (run, position));
         let allow_silent = is_group
             && arguments.reply_to.is_none()
             && context
@@ -759,44 +777,57 @@ fn plan_send(
     })
 }
 
-fn pending_question_candidates(
-    state: &State,
+async fn pending_question_candidates(
+    store: &ProjectedStore,
+    state: crate::state::StateRef<'_>,
     chat: Id,
     account: Id,
     thread: Option<Id>,
-) -> Vec<(QuestionView, RunView)> {
+) -> Result<Vec<(QuestionView, RunView)>, ApiError> {
+    // The projection names this Conversation's pending Questions without
+    // walking the Hot Question map; Hot stays the authority for the answer
+    // path and rechecks each row under the same read that clones it.
+    let ids = store
+        .reader()
+        .pending_question_ids(chat)
+        .await
+        .map_err(store_error)?;
+    let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
     let group = state.groups.contains_key(&chat);
     if group && thread.is_none() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    let mut candidates: Vec<(QuestionView, RunView)> = state
-        .questions_in(chat)
-        .into_iter()
-        .filter(|question| {
-            let eligible = if state.groups.contains_key(&chat) {
-                state
-                    .group_role(chat, account)
-                    .is_some_and(|role| role.includes(GroupRole::Post))
-            } else {
-                question.acting == account && state.can_use_bot(question.bot, account).is_some()
-            };
-            eligible && question.pending()
-        })
-        .filter_map(|question| {
-            let run = state.runs.get(&question.run)?;
-            if group
-                && !state
-                    .message(run.message, run.chat)
-                    .is_some_and(|message| message.thread_id == thread)
-            {
-                return None;
-            }
-            (run.status == RunStatus::Waiting && run.question == Some(question.question))
-                .then(|| (question.clone(), run.clone()))
-        })
-        .collect();
+    let mut candidates: Vec<(QuestionView, RunView)> = Vec::new();
+    for id in ids {
+        let Some(question) = state.questions.get(&id) else {
+            continue;
+        };
+        let eligible = if group {
+            state
+                .group_role(chat, account)
+                .is_some_and(|role| role.includes(GroupRole::Post))
+        } else {
+            question.acting == account && state.can_use_bot(question.bot, account).is_some()
+        };
+        if !eligible || !question.pending() {
+            continue;
+        }
+        let Some(run) = state.runs.get(&question.run) else {
+            continue;
+        };
+        if group
+            && !state
+                .message(run.message, run.chat)
+                .is_some_and(|message| message.thread_id == thread)
+        {
+            continue;
+        }
+        if run.status == RunStatus::Waiting && run.question == Some(question.question) {
+            candidates.push((question.clone(), run.clone()));
+        }
+    }
     candidates.sort_by_key(|(question, _)| question.seq);
-    candidates
+    Ok(candidates)
 }
 
 /// The services a Bot's handoff writes through.

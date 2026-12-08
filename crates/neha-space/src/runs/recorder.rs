@@ -45,8 +45,8 @@ use crate::runs::RunQueue;
 use crate::runs::history::{self, HistoryScope, answer as answer_history};
 use crate::runs::prompt_for;
 use crate::state::SharedRuntime;
-use crate::state::{RuleView, RunStatus, State, VaultRequestView};
-use crate::store::read::HistorySnapshot;
+use crate::state::{RuleView, RunStatus, RunView, State, VaultRequestView};
+use crate::store::read::{HistorySnapshot, PendingDeliveryQuery};
 use crate::store::{
     AppendRequest, ContinuationWrite, ReasoningRow, ReasoningWrite, RunMetadataWrite, Store,
     VaultValueWrite,
@@ -900,19 +900,49 @@ impl Recorder for RunRecorder<'_> {
     }
 
     async fn deliveries(&mut self) -> Result<Vec<neha_loop::Delivery>, LoopError> {
+        // The Run's own scope is a point read; the finished Subagents are read
+        // from the projection so a long-lived Space never scans its Hot Runs.
+        let scope = {
+            let state = self
+                .log
+                .state
+                .read()
+                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+            let Some(run) = state.runs.get(&self.log.run) else {
+                return Ok(Vec::new());
+            };
+            if run.subagent.is_some() {
+                return Ok(Vec::new());
+            }
+            PendingDeliveryQuery {
+                bot: run.bot,
+                chat: Some(run.chat),
+                acting: Some(run.acting),
+                // A main Run reads a stopped child's answer too.
+                cancelled: true,
+            }
+        };
+        let candidates = self
+            .log
+            .store
+            .reader()
+            .pending_deliveries(scope)
+            .await
+            .map_err(|error| {
+                LoopError::Record(format!("the deliveries cannot be read: {error}"))
+            })?;
         let state = self
             .log
             .state
             .read()
             .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
-        let mut deliveries = Vec::new();
-        for run in state.unconsumed_deliveries(self.log.run) {
-            deliveries.push(neha_loop::Delivery {
+        Ok(deliveries_in_thread(&state, self.log.run, candidates)
+            .into_iter()
+            .map(|run| neha_loop::Delivery {
                 run: run.id,
                 text: super::prompt::delivery_text(&run),
-            });
-        }
-        Ok(deliveries)
+            })
+            .collect())
     }
 
     async fn step(
@@ -1809,6 +1839,51 @@ impl Recorder for RunRecorder<'_> {
             messages: projection,
         }))
     }
+}
+
+/// Returns the projected deliveries whose current anchor Message still puts
+/// them in the parent Run's Thread, as Hot holds them.
+///
+/// The projection captures a Run's Thread when it is queued, but a Run queued
+/// before its anchor Message existed resolves that Thread only once the
+/// Message is recorded. Delivery therefore follows the anchor Message's
+/// current Thread, exactly like `State::unconsumed_deliveries`.
+pub(crate) fn deliveries_in_thread(
+    state: &State,
+    parent: Id,
+    candidates: Vec<RunView>,
+) -> Vec<RunView> {
+    let Some(parent) = state.runs.get(&parent) else {
+        return Vec::new();
+    };
+    if parent.subagent.is_some() {
+        return Vec::new();
+    }
+    let thread = state
+        .message(parent.message, parent.chat)
+        .and_then(|message| message.thread_id);
+    let mut deliveries: Vec<RunView> = candidates
+        .into_iter()
+        .filter_map(|candidate| state.runs.get(&candidate.id))
+        .filter(|child| {
+            child.bot == parent.bot
+                && child.chat == parent.chat
+                && child.acting == parent.acting
+                && state
+                    .message(child.message, child.chat)
+                    .and_then(|message| message.thread_id)
+                    == thread
+                && child.subagent.is_some()
+                && matches!(
+                    child.status,
+                    RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled
+                )
+                && !child.delivered
+        })
+        .cloned()
+        .collect();
+    deliveries.sort_by_key(|child| child.seq);
+    deliveries
 }
 
 impl RunRecorder<'_> {

@@ -68,7 +68,7 @@ pub(crate) use recorder::{
 };
 #[cfg(test)]
 pub(crate) use recorder::{
-    MAX_TOOL_NAME_BYTES, mcp_call_identity_matches, plan_credential_request,
+    MAX_TOOL_NAME_BYTES, deliveries_in_thread, mcp_call_identity_matches, plan_credential_request,
 };
 #[cfg(test)]
 pub(crate) use recovery::prepare_recovery as plan_recovery;
@@ -111,6 +111,7 @@ use crate::screens::Screens;
 use crate::secrets::Secrets;
 use crate::server::ApiError;
 use crate::state::{RunStatus, RunView};
+use crate::store::read::PendingDeliveryQuery;
 use crate::store::{AppendRequest, ProjectedStore};
 
 /// How long a queued Run waits before retrying a failed start query.
@@ -2102,28 +2103,63 @@ fn next_queued(
 /// The pump calls this on every main-lane pass; a crash between a child's end
 /// and its delivery append is healed by the next start's wake.
 async fn reconcile_deliveries(deps: &RunDeps, bot: Id) -> Result<(), ApiError> {
-    let children = {
-        let state = deps
-            .state
-            .read()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        state.unconsumed_subagent_runs(bot)
-    };
-    let mut seen = std::collections::HashSet::new();
+    let children = deps
+        .store
+        .reader()
+        .pending_deliveries(PendingDeliveryQuery {
+            bot,
+            chat: None,
+            acting: None,
+            cancelled: false,
+        })
+        .await
+        .map_err(crate::commit::store_error)?;
+    let mut candidates = Vec::new();
     for child in children {
-        let thread = {
+        // Hot stays the authority for a Run's end and delivery. The projection
+        // names the candidates, so a Run this pass cannot see yet is skipped
+        // and healed by the next wake instead of being enqueued twice.
+        let (child, thread) = {
             let state = deps
                 .state
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
-            message_thread(&state, child.message, child.chat)
+            let Some(child) = state.runs.get(&child.id) else {
+                continue;
+            };
+            if child.bot != bot
+                || child.subagent.is_none()
+                || child.delivered
+                || !matches!(child.status, RunStatus::Succeeded | RunStatus::Failed)
+            {
+                continue;
+            }
+            let child = child.clone();
+            let thread = message_thread(&state, child.message, child.chat);
+            (child, thread)
         };
-        if !seen.insert((child.chat, child.acting, thread)) {
-            continue;
-        }
+        candidates.push((child, thread));
+    }
+    for child in waking_deliveries(candidates) {
         enqueue_delivery(deps, bot, &child).await?;
     }
     Ok(())
+}
+
+/// Returns one waking child per Conversation scope.
+///
+/// Only a succeeded or failed Subagent wakes its parent: a stopped Subagent
+/// carries no result, so it must not claim its scope ahead of a later child.
+fn waking_deliveries(children: impl IntoIterator<Item = (RunView, Option<Id>)>) -> Vec<RunView> {
+    let mut seen = std::collections::HashSet::new();
+    children
+        .into_iter()
+        .filter(|(child, _)| {
+            !child.delivered && matches!(child.status, RunStatus::Succeeded | RunStatus::Failed)
+        })
+        .filter(|(child, thread)| seen.insert((child.chat, child.acting, *thread)))
+        .map(|(child, _)| child)
+        .collect()
 }
 
 async fn enqueue_delivery(deps: &RunDeps, bot: Id, child: &RunView) -> Result<(), ApiError> {
@@ -2375,6 +2411,72 @@ mod tests {
             Some(RunStatus::Succeeded),
         )]);
         assert_eq!(finished_total(), waiting + 1);
+    }
+
+    fn delivery_child(
+        chat: neha::id::Id,
+        bot: neha::id::Id,
+        acting: neha::id::Id,
+        status: RunStatus,
+        seq: &str,
+    ) -> crate::state::RunView {
+        serde_json::from_value(serde_json::json!({
+            "id": neha::id::Id::new(),
+            "chat": chat,
+            "bot": bot,
+            "acting": acting,
+            "command": neha::id::Id::new(),
+            "message": neha::id::Id::new(),
+            "seq": seq,
+            "status": status,
+            "reply": null,
+            "usage": null,
+            "error": null,
+            "approval": null,
+            "vault_request": null,
+            "question": null,
+            "cwd": null,
+            "cwd_writable": false,
+            "once_grant": null,
+            "steps": [],
+            "actions": [],
+            "plan": [],
+            "subagent": neha::id::Id::new(),
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn an_earlier_cancelled_child_does_not_claim_its_scope_from_a_later_success() {
+        let (chat, bot, acting, thread) = (
+            neha::id::Id::new(),
+            neha::id::Id::new(),
+            neha::id::Id::new(),
+            neha::id::Id::new(),
+        );
+        let cancelled = delivery_child(chat, bot, acting, RunStatus::Cancelled, "1");
+        let succeeded = delivery_child(chat, bot, acting, RunStatus::Succeeded, "2");
+        let woken = super::waking_deliveries([
+            (cancelled, Some(thread)),
+            (succeeded.clone(), Some(thread)),
+        ]);
+        assert_eq!(
+            woken.iter().map(|run| run.id).collect::<Vec<_>>(),
+            [succeeded.id],
+            "a stopped child must not take the one wake its scope has"
+        );
+    }
+
+    #[test]
+    fn a_cancelled_child_alone_never_wakes() {
+        let (chat, bot, acting, thread) = (
+            neha::id::Id::new(),
+            neha::id::Id::new(),
+            neha::id::Id::new(),
+            neha::id::Id::new(),
+        );
+        let cancelled = delivery_child(chat, bot, acting, RunStatus::Cancelled, "1");
+        assert!(super::waking_deliveries([(cancelled, Some(thread))]).is_empty());
     }
 
     #[test]

@@ -42,15 +42,15 @@ use super::preload::{
     projection_snapshot, requested_pairs,
 };
 use super::read::{
-    ACTIVE_RUN_STATUSES, ActionImageRow, FILE_COLUMNS, FileSearch, FileSearchMatch, HistoryRequest,
-    HistorySearchRequest, HistorySnapshot, HistoryWindowRequest, MessageSearch, NotificationRow,
-    PG_ACTION_COLUMNS, PG_MESSAGE_COLUMNS, PG_PAGE_COLUMNS, PG_RUN_COLUMNS, PG_THREAD_COLUMNS,
-    ReadRequest, ReadResponse, RunActionTool, RunIdentityRow, RunListQuery, RunReadRequest,
-    RunReadRow, RunSnapshot, RunSnapshotBatch, RunUsageRow, StandingBaselineCandidateRow,
-    StandingBaselineRequest, StandingHistoryRow, SubagentQuery, SubagentReadRow, TASK_COLUMNS,
-    TERMINAL_RUN_STATUSES, ThreadActivity, ThreadActivityRequest, bot_usages, optional_id,
-    ordered_events, read_limit, search_like_pattern, sorted_unique_ids,
-    standing_baseline_from_rows,
+    ACTIVE_RUN_STATUSES, ActionImageRow, CompletionTaskIds, FILE_COLUMNS, FileSearch,
+    FileSearchMatch, HistoryRequest, HistorySearchRequest, HistorySnapshot, HistoryWindowRequest,
+    MessageSearch, NotificationRow, PG_ACTION_COLUMNS, PG_MESSAGE_COLUMNS, PG_PAGE_COLUMNS,
+    PG_RUN_COLUMNS, PG_THREAD_COLUMNS, PendingDeliveryQuery, ReadRequest, ReadResponse,
+    RunActionTool, RunIdentityRow, RunListQuery, RunReadRequest, RunReadRow, RunSnapshot,
+    RunSnapshotBatch, RunUsageRow, StandingBaselineCandidateRow, StandingBaselineRequest,
+    StandingHistoryRow, SubagentQuery, SubagentReadRow, TASK_COLUMNS, TERMINAL_RUN_STATUSES,
+    ThreadActivity, ThreadActivityRequest, bot_usages, optional_id, ordered_events, read_limit,
+    search_like_pattern, sorted_unique_ids, standing_baseline_from_rows,
 };
 use super::{
     AppendPlanner, AppendRequest, AppendResult, ApprovalRouting, CommandRecord, EventPage,
@@ -3334,6 +3334,123 @@ async fn read_projection_snapshot(
             }
             ReadResponse::PushNotifications(notifications)
         }
+        ReadRequest::PendingDeliveries(deliveries) => {
+            let PendingDeliveryQuery {
+                bot,
+                chat,
+                acting,
+                cancelled,
+            } = deliveries;
+            let mut sql = format!(
+                "SELECT {PG_RUN_COLUMNS} FROM proj_runs \
+                 WHERE space_id = $1 AND bot_id = $2"
+            );
+            if chat.is_some() {
+                sql.push_str(" AND chat_id = $3");
+            }
+            if acting.is_some() {
+                let parameter = if chat.is_some() { 4 } else { 3 };
+                sql.push_str(&format!(" AND acting_id = ${parameter}"));
+            }
+            sql.push_str(
+                " AND subagent IS NOT NULL AND delivered = 0 \
+                 AND status IN ('succeeded', 'failed', 'cancelled')",
+            );
+            if !cancelled {
+                sql.push_str(" AND status <> 'cancelled'");
+            }
+            sql.push_str(" ORDER BY seq ASC");
+            let mut statement = space_raw_query_as::<RunRow>(space_id, &sql)
+                .bind(*space_id.as_uuid())
+                .bind(bot.to_string());
+            if let Some(chat) = chat {
+                statement = statement.bind(chat.to_string());
+            }
+            if let Some(acting) = acting {
+                statement = statement.bind(acting.to_string());
+            }
+            ReadResponse::PendingDeliveries(
+                statement
+                    .fetch_all(&mut *transaction)
+                    .await?
+                    .into_iter()
+                    .map(|row| row.into_view())
+                    .collect::<Result<Vec<_>, _>>()?,
+            )
+        }
+        ReadRequest::CompletionTasks { run } => {
+            let mut tasks = CompletionTaskIds::default();
+            let active: Option<(String, String)> = space_raw_query_as(
+                space_id,
+                "SELECT task_id, group_id FROM proj_tasks \
+                 WHERE space_id = $1 AND active_run_id = $2 LIMIT 1",
+            )
+            .bind(*space_id.as_uuid())
+            .bind(run.to_string())
+            .fetch_optional(&mut *transaction)
+            .await?;
+            if let Some((task, group)) = active {
+                let dependents: Vec<String> = space_raw_query_scalar(
+                    space_id,
+                    "SELECT d.task_id FROM proj_tasks AS d \
+                     WHERE d.space_id = $1 AND d.group_id = $2 AND d.state = 'waiting' \
+                       AND EXISTS (SELECT 1 FROM \
+                                   json_array_elements_text(d.needs_json::json) AS need(value) \
+                                   WHERE need.value = $3) \
+                       AND NOT EXISTS (SELECT 1 FROM \
+                           json_array_elements_text(d.needs_json::json) AS need(value) \
+                           LEFT JOIN proj_tasks AS completed \
+                               ON completed.space_id = d.space_id \
+                              AND completed.task_id = need.value \
+                           WHERE need.value <> $4 \
+                             AND (completed.task_id IS NULL \
+                                  OR completed.state <> 'completed')) \
+                     ORDER BY d.task_id",
+                )
+                .bind(*space_id.as_uuid())
+                .bind(&group)
+                .bind(&task)
+                .bind(&task)
+                .fetch_all(&mut *transaction)
+                .await?;
+                tasks.active = Some(required_id(task)?);
+                tasks.dependents = dependents
+                    .into_iter()
+                    .map(required_id)
+                    .collect::<Result<Vec<_>, _>>()?;
+            }
+            ReadResponse::CompletionTasks(tasks)
+        }
+        ReadRequest::PendingQuestionIds { chat } => {
+            let rows: Vec<String> = space_raw_query_scalar(
+                space_id,
+                "SELECT question_id FROM proj_questions \
+                 WHERE space_id = $1 AND chat_id = $2 \
+                   AND decision_json IS NULL AND expired = 0 AND closed = 0",
+            )
+            .bind(*space_id.as_uuid())
+            .bind(chat.to_string())
+            .fetch_all(&mut *transaction)
+            .await?;
+            ReadResponse::PendingQuestionIds(
+                rows.into_iter()
+                    .map(required_id)
+                    .collect::<Result<Vec<_>, _>>()?,
+            )
+        }
+        ReadRequest::ActiveRunCount { bot } => {
+            let active: i64 = space_raw_query_scalar(
+                space_id,
+                "SELECT COUNT(*) FROM proj_runs \
+                 WHERE space_id = $1 AND bot_id = $2 AND subagent IS NULL \
+                   AND status IN ('queued', 'running')",
+            )
+            .bind(*space_id.as_uuid())
+            .bind(bot.to_string())
+            .fetch_one(&mut *transaction)
+            .await?;
+            ReadResponse::ActiveRunCount(super::read::total(active)?)
+        }
         ReadRequest::RunStatusCounts => {
             let mut counts = super::read::RunStatusCounts::default();
             let rows = space_raw_query(
@@ -5463,6 +5580,14 @@ mod tests {
             .execute(&admin)
             .await
             .unwrap();
+        sqlx::query("DROP INDEX proj_runs_active_bot")
+            .execute(&admin)
+            .await
+            .unwrap();
+        sqlx::query("DROP INDEX proj_runs_pending_delivery")
+            .execute(&admin)
+            .await
+            .unwrap();
         crate::postgres::initialize(&admin).await.unwrap();
         let after: i64 = sqlx::query_scalar("SELECT version FROM neha_schema")
             .fetch_one(&admin)
@@ -5494,6 +5619,23 @@ mod tests {
         .await
         .unwrap();
         assert!(thread.contains("chat_id, thread_id, bot_id, acting_id, subagent, seq DESC"));
+        for (index, predicate) in [
+            ("proj_runs_active_bot", "subagent IS NULL"),
+            ("proj_runs_pending_delivery", "delivered = 0"),
+        ] {
+            let definition: String = sqlx::query_scalar(
+                "SELECT indexdef FROM pg_indexes \
+                 WHERE schemaname = current_schema() AND indexname = $1",
+            )
+            .bind(index)
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+            assert!(
+                definition.contains(predicate),
+                "{index} keeps its partial predicate: {definition}"
+            );
+        }
         admin.close().await;
         pool.close().await;
     }
@@ -7495,6 +7637,7 @@ mod preload_tests {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn insert_run(
         pool: &PgPool,
         space: Id,
@@ -7811,5 +7954,317 @@ mod preload_tests {
         assert!(batch.complete_file_scopes.is_empty());
         assert!(batch.read_set.allows_file(file, chat_a));
         assert!(!batch.read_set.allows_file(file, unrelated_chat));
+    }
+}
+
+#[cfg(test)]
+mod runtime_read_tests {
+    use neha::id::Id;
+    use serde_json::json;
+
+    use sqlx::{Acquire as _, PgPool, Row as _};
+
+    use super::read_projection_snapshot;
+    use crate::postgres::{space_raw_query, test_pool};
+    use crate::store::read::{PendingDeliveryQuery, ReadRequest};
+
+    #[allow(clippy::too_many_arguments)]
+    async fn insert_run(
+        pool: &PgPool,
+        space: Id,
+        run: Id,
+        chat: Id,
+        thread: Option<Id>,
+        bot: Id,
+        acting: Id,
+        status: &str,
+        subagent: bool,
+        delivered: bool,
+        seq: i64,
+    ) {
+        space_raw_query(
+            space,
+            "INSERT INTO proj_runs (\
+                 space_id, run_id, chat_id, thread_id, bot_id, acting_id, command_id, \
+                 message_id, origin, quiet, status, seq, usage_seq, cwd_writable, \
+                 usage_uncached_input, usage_cache_read, usage_cache_write, usage_output, \
+                 usage_reasoning, steps_json, actions_json, plan_json, subagent, delivered\
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 0, $10, $11, 0, 0, \
+                       0, 0, 0, 0, 0, '[]', '[]', '[]', $12, $13)",
+        )
+        .bind(*space.as_uuid())
+        .bind(run.to_string())
+        .bind(chat.to_string())
+        .bind(thread.map(|thread| thread.to_string()))
+        .bind(bot.to_string())
+        .bind(acting.to_string())
+        .bind(Id::new().to_string())
+        .bind(Id::new().to_string())
+        .bind(if subagent { "subagent" } else { "user" })
+        .bind(status)
+        .bind(seq)
+        .bind(subagent.then(|| Id::new().to_string()))
+        .bind(i64::from(delivered))
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    async fn insert_task(
+        pool: &PgPool,
+        space: Id,
+        task: Id,
+        group: Id,
+        state: &str,
+        active_run: Option<Id>,
+        needs: &[Id],
+    ) {
+        space_raw_query(
+            space,
+            "INSERT INTO proj_tasks (\
+                 space_id, task_id, group_id, root_message_id, thread_id, owner_id, state, \
+                 active_run_id, created, changed_seq, tags_json, needs_json\
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, 1, '[]', $9)",
+        )
+        .bind(*space.as_uuid())
+        .bind(task.to_string())
+        .bind(group.to_string())
+        .bind(Id::new().to_string())
+        .bind(Id::new().to_string())
+        .bind(Id::new().to_string())
+        .bind(state)
+        .bind(active_run.map(|run| run.to_string()))
+        .bind(json!(needs.iter().map(Id::to_string).collect::<Vec<_>>()).to_string())
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    async fn insert_question(
+        pool: &PgPool,
+        space: Id,
+        question: Id,
+        chat: Id,
+        pending: bool,
+        seq: i64,
+    ) {
+        space_raw_query(
+            space,
+            "INSERT INTO proj_questions (\
+                 space_id, question_id, message_id, run_id, chat_id, bot_id, acting_id, step, \
+                 call, input_json, decision_json, expired, closed, seq\
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, 0, 'call', '{}', $8, 0, 0, $9)",
+        )
+        .bind(*space.as_uuid())
+        .bind(question.to_string())
+        .bind(Id::new().to_string())
+        .bind(Id::new().to_string())
+        .bind(chat.to_string())
+        .bind(Id::new().to_string())
+        .bind(Id::new().to_string())
+        .bind((!pending).then(|| json!({"kind": "answered", "text": "yes"}).to_string()))
+        .bind(seq)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn runtime_projection_reads_are_space_scoped() {
+        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+            return;
+        };
+        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let (space, other_space) = (Id::new(), Id::new());
+        let (chat, thread) = (Id::new(), Id::new());
+        let (bot, acting) = (Id::new(), Id::new());
+        let (run, other_run) = (Id::new(), Id::new());
+
+        insert_run(
+            &pool,
+            space,
+            run,
+            chat,
+            Some(thread),
+            bot,
+            acting,
+            "succeeded",
+            true,
+            false,
+            1,
+        )
+        .await;
+        insert_run(
+            &pool,
+            other_space,
+            other_run,
+            chat,
+            Some(thread),
+            bot,
+            acting,
+            "succeeded",
+            true,
+            false,
+            2,
+        )
+        .await;
+        let scoped = read_projection_snapshot(
+            &pool,
+            space,
+            ReadRequest::PendingDeliveries(PendingDeliveryQuery {
+                bot,
+                chat: None,
+                acting: None,
+                cancelled: true,
+            }),
+        )
+        .await
+        .unwrap()
+        .pending_deliveries()
+        .unwrap();
+        assert_eq!(scoped.iter().map(|run| run.id).collect::<Vec<_>>(), [run]);
+        let other = read_projection_snapshot(
+            &pool,
+            other_space,
+            ReadRequest::PendingDeliveries(PendingDeliveryQuery {
+                bot,
+                chat: None,
+                acting: None,
+                cancelled: true,
+            }),
+        )
+        .await
+        .unwrap()
+        .pending_deliveries()
+        .unwrap();
+        assert_eq!(
+            other.iter().map(|run| run.id).collect::<Vec<_>>(),
+            [other_run]
+        );
+
+        // One spawn and one ordinary running Run hold the queue; the finished
+        // Subagent does not.
+        insert_run(
+            &pool,
+            space,
+            Id::new(),
+            chat,
+            None,
+            bot,
+            acting,
+            "running",
+            false,
+            false,
+            3,
+        )
+        .await;
+        insert_run(
+            &pool,
+            other_space,
+            Id::new(),
+            chat,
+            None,
+            bot,
+            acting,
+            "running",
+            false,
+            false,
+            4,
+        )
+        .await;
+        for (space, expected) in [(space, 1_u64), (other_space, 1_u64)] {
+            assert_eq!(
+                read_projection_snapshot(&pool, space, ReadRequest::ActiveRunCount { bot })
+                    .await
+                    .unwrap()
+                    .active_run_count()
+                    .unwrap(),
+                expected
+            );
+        }
+
+        let (task, group) = (Id::new(), Id::new());
+        let (completed, waiting) = (Id::new(), Id::new());
+        insert_task(&pool, space, task, group, "running", Some(run), &[]).await;
+        insert_task(&pool, space, completed, group, "completed", None, &[]).await;
+        insert_task(
+            &pool,
+            space,
+            waiting,
+            group,
+            "waiting",
+            None,
+            &[task, completed],
+        )
+        .await;
+        // A dependent whose other need is still waiting is not readied.
+        insert_task(
+            &pool,
+            space,
+            Id::new(),
+            group,
+            "waiting",
+            None,
+            &[task, Id::new()],
+        )
+        .await;
+        let ids = read_projection_snapshot(&pool, space, ReadRequest::CompletionTasks { run })
+            .await
+            .unwrap()
+            .completion_tasks()
+            .unwrap();
+        assert_eq!(ids.active, Some(task));
+        assert_eq!(ids.dependents, [waiting]);
+        // The same Run identifier is not visible from the other Space.
+        let foreign =
+            read_projection_snapshot(&pool, other_space, ReadRequest::CompletionTasks { run })
+                .await
+                .unwrap()
+                .completion_tasks()
+                .unwrap();
+        assert_eq!(foreign.active, None);
+
+        let (pending, answered) = (Id::new(), Id::new());
+        insert_question(&pool, space, pending, chat, true, 1).await;
+        insert_question(&pool, space, answered, chat, false, 2).await;
+        insert_question(&pool, other_space, Id::new(), chat, true, 3).await;
+        assert_eq!(
+            read_projection_snapshot(&pool, space, ReadRequest::PendingQuestionIds { chat })
+                .await
+                .unwrap()
+                .pending_question_ids()
+                .unwrap(),
+            [pending]
+        );
+        let mut connection = pool.acquire().await.unwrap();
+        let mut transaction = connection.begin().await.unwrap();
+        // Tiny fixtures do not yield natural index plans; the forced plan
+        // proves the pending-Question index is available and used.
+        sqlx::query("SET LOCAL enable_seqscan = off")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        let plan: Vec<String> = space_raw_query(
+            space,
+            "EXPLAIN (FORMAT TEXT) SELECT question_id FROM proj_questions \
+             WHERE space_id = $1 AND chat_id = $2 AND decision_json IS NULL \
+               AND expired = 0 AND closed = 0",
+        )
+        .bind(*space.as_uuid())
+        .bind(chat.to_string())
+        .fetch_all(&mut *transaction)
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get::<String, _>("QUERY PLAN"))
+        .collect();
+        assert!(
+            plan.join("\n").contains("proj_questions_pending"),
+            "{plan:?}"
+        );
+        transaction.rollback().await.unwrap();
+        drop(connection);
+
+        pool.close().await;
     }
 }
