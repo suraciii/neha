@@ -108,10 +108,31 @@ checkbox. Checking it gives the shell consent to start the bundled Local Compute
 
 The daemon starts only after the local Space has a signed-in session. The shell
 asks the Space for a one-use ticket with that session and pairs this machine.
-The **Local Computer** menu reads the managed daemon's structured connection,
-viewer and control events from stderr. **Stop Local Computer** closes the daemon's
-stdin so it releases held input and ends its screen sessions before it exits.
-Chat remains available.
+
+A Hosted Space offers **Connect this computer** in Settings → Personal →
+Personal Computers and in the native **Local Computer** menu. The main process
+derives the Space from the page that asked, shows an operating-system
+confirmation that names the Space and the Workspace, and only then starts a
+pairing. The machine's token and polling secret stay in the main process; the
+Space page receives only the one-use code it approves through its signed-in
+session.
+
+Each paired Space has its own daemon, credential, and Workspace. The Local Space
+keeps `<userData>/workspace`; a Hosted Space uses
+`<userData>/workspaces/<slug>`. A Local Space that restarts on a new random port
+has its saved pairing URL refreshed before the daemon starts, so the port never
+strands the pairing.
+
+The **Local Computer** menu reads every managed daemon's structured connection,
+viewer and control events from stderr. It names the active Space's state and
+offers **Connect this computer…**, **Start for <Space>**, or **Stop for
+<Space>**; with more than one Space running it adds each Space's Stop action and
+**Stop All Local Computers**. **Stop** closes the selected daemon's stdin so it
+releases held input and ends its screen sessions before it exits. Chat remains
+available.
+
+Removing a Space stops that Space's Local Computer and forgets only its own
+pairing.
 
 On Windows a restricted token at Low integrity fences granted shell commands.
 The Bot folder, private temporary directory, and accepted grants and run directory
@@ -131,8 +152,9 @@ window again.
 instead. It is off by default and is saved with the Space list.
 
 The menu bar has one **Neha** menu, then **Spaces**, **Local Computer**, **Edit**,
-and **Window**. The menu bar status item shows the Local Computer state and offers
-**Show Neha**, **Stop Local Computer**, and **Quit Neha**.
+and **Window**. The menu bar status item shows the highest Local Computer state
+across Spaces and offers **Show Neha**, each running Space's Stop action,
+**Stop All Local Computers**, and **Quit Neha**.
 
 ## Updates
 
@@ -146,7 +168,7 @@ Development builds and Nightly test builds do not check or self-update. A manual
 check says so and offers the official Releases page. There is no custom update
 source or channel switcher.
 
-Before restarting, Neha stops the Local Computer and the bundled Local Space and
+Before restarting, Neha stops every Local Computer and the bundled Local Space and
 waits for them to exit. If they do not stop within 15 seconds, the update is
 cancelled. Before an update, Neha copies the unified `host/host.db` and every
 `spaces/<space_id>/db/neha.sqlite3`, including existing `-wal` and `-shm` files,

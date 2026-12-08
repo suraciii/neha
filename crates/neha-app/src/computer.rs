@@ -22,7 +22,7 @@ use channel::{refused_by_proxy, refused_credential};
 pub use pairing::pair;
 use pairing::{
     Config, Pairings, config_directory, denied_paths, hidden_roots, normalized_worker_url,
-    refuse_older_pairing, refuse_workspaces, same_origin,
+    refuse_older_pairing, refuse_workspaces, same_origin, usable_token,
 };
 pub(crate) use pairing::{
     cli_session_name, credential_path, display_pairing_code, is_loopback_space_url,
@@ -56,6 +56,28 @@ use rand::RngExt as _;
 
 use crate::signals;
 use neha_space::diagnostics::scrub_error;
+
+/// One write the desktop shell asks the CLI to apply to the pairing table.
+///
+/// The shell never writes `computer.json` itself: every change re-reads the
+/// table under the same file lock a concurrent `computer pair` takes.
+pub struct PairingApply {
+    pub operation: PairingOperation,
+    pub space_key: String,
+    pub space_url: Option<String>,
+    pub computer: Option<String>,
+    pub workspace: Option<PathBuf>,
+    pub from_key: Option<String>,
+}
+
+/// The one edit a [`PairingApply`] names.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PairingOperation {
+    Upsert,
+    Refresh,
+    Migrate,
+    RemoveIf,
+}
 
 /// How long the daemon waits before it reconnects to its Space.
 /// The first retry delay after a channel that never acknowledged.
@@ -186,6 +208,116 @@ pub fn pairings() -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Prints the validated pairing table as JSON for the desktop shell.
+///
+/// The output keeps tokens out of the pipe. Workspaces are checked against the
+/// configuration directory and each other after resolving symlinks, so a table
+/// a Browser might read cannot point one Space's daemon at another's files.
+/// Every record is already checked by the table's one reader, so the shell
+/// takes this output as it is.
+pub fn pairings_json() -> Result<()> {
+    let saved = Pairings::load_optional()?.unwrap_or_default();
+    let config_directory = config_directory()?;
+    let workspaces: Vec<PathBuf> = saved
+        .spaces()
+        .iter()
+        .map(|config| config.workspace.clone())
+        .collect();
+    refuse_workspaces(&config_directory, &workspaces)?;
+    let spaces: Vec<serde_json::Value> = saved
+        .spaces()
+        .iter()
+        .map(|config| {
+            serde_json::json!({
+                "space_key": &config.space_key,
+                "space_url": &config.space_url,
+                "computer": &config.computer,
+                "workspace": config.workspace.to_string_lossy(),
+            })
+        })
+        .collect();
+    println!(
+        "{}",
+        serde_json::to_string(&serde_json::json!({
+            "version": 2,
+            "spaces": spaces,
+        }))?
+    );
+
+    Ok(())
+}
+
+/// Applies one desktop pairing-table edit under the machine's pairing lock.
+///
+/// An upsert reads its token from stdin as `{"token":"…"}` so a secret never
+/// reaches an argument list; refresh, migrate, and remove-if read nothing.
+pub fn pairings_apply(apply: PairingApply) -> Result<()> {
+    let PairingApply {
+        operation,
+        space_key,
+        space_url,
+        computer,
+        workspace,
+        from_key,
+    } = apply;
+    let token = match operation {
+        PairingOperation::Upsert => Some(read_pairing_token()?),
+        PairingOperation::Refresh | PairingOperation::Migrate | PairingOperation::RemoveIf => None,
+    };
+    let update = match operation {
+        PairingOperation::Upsert => {
+            let computer = computer.context("an upsert needs --computer")?;
+            let workspace = workspace.context("an upsert needs --workspace")?;
+            pairing::PairingUpdate::Upsert {
+                space_key,
+                space_url: space_url.context("an upsert needs --space-url")?,
+                computer,
+                token: token.context("an upsert needs a token on stdin")?,
+                workspace,
+            }
+        }
+        PairingOperation::Refresh => pairing::PairingUpdate::Refresh {
+            space_key,
+            space_url: space_url.context("a refresh needs --space-url")?,
+        },
+        PairingOperation::Migrate => {
+            let from_key = from_key.context("a migrate needs --from-key")?;
+            let workspace = workspace.context("a migrate needs --workspace")?;
+            pairing::PairingUpdate::Migrate {
+                space_key,
+                space_url: space_url.context("a migrate needs --space-url")?,
+                from_key,
+                workspace,
+            }
+        }
+        PairingOperation::RemoveIf => pairing::PairingUpdate::RemoveIf {
+            space_key,
+            computer,
+        },
+    };
+    let changed = pairing::apply_pairing_update(update)?;
+    println!("{}", serde_json::json!({ "changed": changed }));
+
+    Ok(())
+}
+
+/// Reads the one token an upsert carries, without echoing it in an error.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PairingToken {
+    token: String,
+}
+
+fn read_pairing_token() -> Result<String> {
+    let input: PairingToken = serde_json::from_reader(std::io::stdin().lock())
+        .context("the pairing token is not valid JSON")?;
+    if !usable_token(&input.token) {
+        bail!("the pairing token is empty or carries surrounding whitespace");
+    }
+
+    Ok(input.token)
 }
 
 /// Forgets one Space's pairing and keeps every other Space.

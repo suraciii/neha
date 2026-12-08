@@ -25,7 +25,9 @@ const {
   rootHandoff,
   rootNavigationAllowed,
   rename,
+  remoteLocalComputer,
   serialize,
+  setRemoteLocalComputer,
   setQuitOnClose,
   settledRemoteUrl,
   spaceEntries,
@@ -252,6 +254,20 @@ test("writes back the shape it read", () => {
   const body = serialize(model);
   assert.equal(body.version, 3);
   assert.deepEqual(readModel(body), model);
+});
+
+test("a Space keeps whether this machine is paired as its Local Computer", () => {
+  let model = withRemote(emptyModel(), "https://acme.example/");
+  assert.equal(remoteLocalComputer(model, "https://acme.example"), false);
+  model = setRemoteLocalComputer(model, "https://acme.example", true);
+  assert.equal(remoteLocalComputer(model, "https://acme.example"), true);
+  const body = serialize(model);
+  assert.equal(body.remotes[0].localComputer, true);
+  assert.equal(readModel(body).remotes[0].localComputer, true);
+  assert.equal(readModel({ version: 2, remotes: [{ url: "https://acme.example/" }] }).remotes[0].localComputer, undefined);
+  assert.equal(readModel({ version: 1, mode: "remote", spaceUrl: "https://acme.example/" }).remotes[0].localComputer, undefined);
+  model = setRemoteLocalComputer(model, "https://acme.example", false);
+  assert.equal(Object.hasOwn(serialize(model).remotes[0], "localComputer"), false);
 });
 
 test("quitOnClose defaults to false and old v3 files stay compatible", () => {

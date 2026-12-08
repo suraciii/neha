@@ -1,5 +1,6 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { type Bot, type Computer, computerOffersScreen } from "@/shared/api";
+import { spacePageBridge } from "@/shared/desktop";
 import { permissionSummary, t } from "@/shared/i18n";
 import ActionMenu from "@/shared/ui/ActionMenu";
 import Icon from "@/shared/ui/Icon";
@@ -120,6 +121,9 @@ export default function ComputersSection(
   const rows = new Map<string, HTMLDivElement>();
   const menuTriggers = new Map<string, HTMLButtonElement>();
   const [savingRename, setSavingRename] = createSignal(false);
+  const [connecting, setConnecting] = createSignal(false);
+  const [connected, setConnected] = createSignal(false);
+  const [connectFailed, setConnectFailed] = createSignal(false);
   let renameInput: HTMLInputElement | undefined;
   let renameForm: HTMLFieldSetElement | undefined;
   let dialog: HTMLElement | null = null;
@@ -137,6 +141,103 @@ export default function ComputersSection(
       return () => document.removeEventListener("keydown", blockEscape, true);
     },
   );
+
+  // The native menu can start the same pairing while Settings stays open; the
+  // app shell approves its code and tells the section to read the list again.
+  createEffect(
+    () => true,
+    () => {
+      const refresh = () => void props.onRefresh();
+      window.addEventListener("neha-computers-changed", refresh);
+      return () => window.removeEventListener("neha-computers-changed", refresh);
+    },
+  );
+
+  // This machine can pair itself with a Hosted Space through the shell. The
+  // Local Space already has its own consent in the launcher, so it keeps the
+  // command fallback rather than offering a second, redundant path.
+  const localPairing = () => {
+    const bridge = spacePageBridge();
+    if (!bridge?.pairLocalComputer) return null;
+    const localHost =
+      location.protocol === "http:" && /^neha-[a-f0-9]+\.localhost$/.test(location.hostname);
+    return localHost ? null : bridge;
+  };
+
+  // A pairing made earlier (from this section, the menu, or the CLI) already
+  // puts this machine on the Space; the button reports that instead of asking
+  // the shell to pair a second time.
+  createEffect(
+    () => localPairing()?.localComputerId,
+    (read) => {
+      if (!read) return;
+      let live = true;
+      void read()
+        .then((id) => {
+          if (live && id !== null && id !== undefined) setConnected(true);
+        })
+        .catch(() => {});
+      return () => {
+        live = false;
+      };
+    },
+  );
+
+  // The shell, not the server's `computer_add`, owns the terminal state: only
+  // after the pairing table, the saved Space, and the daemon all succeed does
+  // the shell report Connected. A failed transaction stays retryable.
+  createEffect(
+    () => localPairing()?.onLocalComputerState,
+    (subscribe) => {
+      if (!subscribe) return;
+      return subscribe((state) => {
+        if (state.phase === "connected") {
+          setConnected(true);
+          setConnectFailed(false);
+          setConnecting(false);
+          props.onNote("settings.computers.connect.done");
+        } else if (state.phase === "cancelled") {
+          // The User stopped the pairing; nothing failed and a retry is
+          // available as soon as they ask for one.
+          setConnecting(false);
+        } else {
+          setConnected(false);
+          setConnectFailed(true);
+          setConnecting(false);
+        }
+      });
+    },
+  );
+
+  async function connectThisComputer() {
+    const bridge = localPairing();
+    if (!bridge?.pairLocalComputer || connecting() || connected()) return;
+    props.onNote(null);
+    setConnectFailed(false);
+    setConnected(false);
+    setConnecting(true);
+    try {
+      const result = await bridge.pairLocalComputer();
+      if (result.cancelled) {
+        setConnecting(false);
+        return;
+      }
+      if (!result.ok || typeof result.code !== "string" || result.code === "") {
+        setConnectFailed(true);
+        setConnecting(false);
+        return;
+      }
+      // Approving the code is not Connected: the shell still has to write the
+      // pairing, mark the Space, and start the daemon, then report success.
+      if (!(await props.onAdd(result.code)) && !connected()) {
+        setConnectFailed(true);
+        setConnecting(false);
+      }
+    } catch {
+      setConnectFailed(true);
+      setConnecting(false);
+    }
+  }
 
   function focusDialogClose() {
     const target = dialog?.isConnected ? dialog.querySelector<HTMLElement>(".dialog__close") : null;
@@ -707,6 +808,43 @@ export default function ComputersSection(
             </Show>
             <span class="field__hint">{t("settings.computers.create.hint")}</span>
           </form>
+        </Show>
+
+        <Show when={localPairing()}>
+          <div class="panel__form">
+            <h3 class="panel__subtitle">{t("settings.computers.connect.title")}</h3>
+            <p class="panel__note">{t("settings.computers.connect.hint")}</p>
+            <div class="panel__foot panel__foot--end">
+              <button
+                class="btn btn--primary"
+                type="button"
+                disabled={props.busy || connecting() || connected()}
+                onClick={() => void connectThisComputer()}
+              >
+                {connecting()
+                  ? t("settings.computers.connect.working")
+                  : connected()
+                    ? t("settings.computers.connect.connected")
+                    : t("settings.computers.connect.action")}
+                <Icon name="arrow-right" size="sm" />
+              </button>
+            </div>
+            <Show when={connecting()}>
+              <span class="field__hint" role="status">
+                {t("settings.computers.connect.confirming")}
+              </span>
+            </Show>
+            <Show when={connected()}>
+              <span class="field__hint" role="status">
+                {t("settings.computers.connect.done")}
+              </span>
+            </Show>
+            <Show when={connectFailed()}>
+              <span class="field__hint" role="alert">
+                {t("settings.computers.connect.failed")}
+              </span>
+            </Show>
+          </div>
         </Show>
 
         <form

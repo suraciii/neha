@@ -11,11 +11,18 @@ function buildMenuTemplate({
   updateItems = [],
   updateAvailableItems = [],
   computerStatus = "Offline",
+  activeComputer = null,
+  computerStops = [],
+  canStopAllComputers = false,
   canStopComputer = false,
+  showComputerSummary = false,
   onOpenSpaces,
   onAddSpace,
   onOpenLogsFolder,
+  onConnectLocalComputer,
+  onStartLocalComputer,
   onStopLocalComputer,
+  onStopAllLocalComputers,
   onRetryDriver,
   onQuitOnClose,
 }) {
@@ -32,12 +39,59 @@ function buildMenuTemplate({
     : [];
   const rootItems = rootItem ? [rootItem] : [];
   const savedSpaces = spaceItems.length ? [{ type: "separator" }, ...spaceItems] : [];
+  const active = activeComputer;
+  const otherStops = computerStops.filter(
+    (stop) => !active || stop.key !== active.key,
+  );
+  const computerItems = [
+    { label: active ? active.status : computerStatus, enabled: false },
+  ];
+  if (showComputerSummary && active && computerStatus !== active.status) {
+    computerItems.push({ label: `All Spaces: ${computerStatus}`, enabled: false });
+  }
+  if (active?.canConnect) {
+    computerItems.push({ label: "Connect this computer…", enabled: true, click: onConnectLocalComputer });
+  } else if (active?.canStart) {
+    computerItems.push({ label: `Start for ${active.label}`, enabled: true, click: onStartLocalComputer });
+  } else if (active?.canStop) {
+    computerItems.push({ label: `Stop for ${active.label}`, enabled: true, click: onStopLocalComputer });
+  }
+  if (otherStops.length > 0) {
+    computerItems.push(
+      { type: "separator" },
+      ...otherStops.map((stop) => ({
+        label: `Stop for ${stop.label}`,
+        enabled: stop.enabled !== false,
+        click: stop.click,
+      })),
+    );
+  }
+  if (canStopAllComputers) {
+    computerItems.push({
+      label: "Stop All Local Computers",
+      enabled: true,
+      click: onStopAllLocalComputers,
+    });
+  }
+  if (computerStops.length === 1 && !active?.canStop) {
+    computerItems.push({
+      label: "Stop Local Computer",
+      enabled: true,
+      click: computerStops[0].click,
+    });
+  } else if (computerStops.length === 0 && canStopComputer === true) {
+    computerItems.push({
+      label: "Stop Local Computer",
+      enabled: true,
+      click: onStopLocalComputer,
+    });
+  }
+  if (computerItems.length === 1 && canStopComputer !== true) {
+    computerItems.push({ label: "Stop Local Computer", enabled: false });
+  }
   const localComputer = {
     label: "Local Computer",
-    submenu: [
-      { label: computerStatus, enabled: false },
-      { label: "Stop Local Computer", enabled: canStopComputer === true, click: onStopLocalComputer },
-    ],
+    submenu: computerItems,
   };
 
   if (platform === "darwin") {

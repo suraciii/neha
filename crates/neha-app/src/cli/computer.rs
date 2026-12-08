@@ -56,7 +56,13 @@ pub(super) enum ComputerCommand {
         workspace: Option<std::path::PathBuf>,
     },
     /// List the Spaces this machine serves.
-    Pairings,
+    Pairings {
+        /// Print the validated pairing table as JSON for the desktop shell.
+        #[arg(long, hide = true)]
+        json: bool,
+        #[command(subcommand)]
+        command: Option<PairingsCommand>,
+    },
     /// Forget one Space's pairing and keep the others.
     Unpair {
         /// The Space URL or stable key.
@@ -110,6 +116,40 @@ pub(super) enum ComputerCommand {
     List,
 }
 
+/// Pairing-table operations the desktop shell drives.
+#[derive(Subcommand)]
+pub(super) enum PairingsCommand {
+    /// Apply one pairing edit under the machine's pairing lock.
+    #[command(hide = true)]
+    Apply {
+        #[arg(long, value_enum)]
+        operation: PairingOperation,
+        /// The stable Space key the edit names.
+        #[arg(long)]
+        space: String,
+        /// The Space origin now serving that key; a remove-if needs none.
+        #[arg(long)]
+        space_url: Option<String>,
+        /// The Computer id an upsert records, or the one a remove-if must find.
+        #[arg(long)]
+        computer: Option<Id>,
+        /// The Workspace an upsert records, or the old one a migrate moves.
+        #[arg(long)]
+        workspace: Option<std::path::PathBuf>,
+        /// The old loopback key a migrate moves.
+        #[arg(long)]
+        from_key: Option<String>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, clap::ValueEnum)]
+pub(super) enum PairingOperation {
+    Upsert,
+    Refresh,
+    Migrate,
+    RemoveIf,
+}
+
 #[derive(Subcommand)]
 pub(super) enum ControlCommand {
     /// Release the screen of a Bot you control.
@@ -133,7 +173,35 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
         ComputerCommand::Run { space, workspace } => {
             computer_runtime::run(space, workspace).await?;
         }
-        ComputerCommand::Pairings => computer_runtime::pairings()?,
+        ComputerCommand::Pairings { json, command } => match command {
+            Some(PairingsCommand::Apply {
+                operation,
+                space,
+                space_url,
+                computer,
+                workspace,
+                from_key,
+            }) => {
+                if json {
+                    bail!("--json lists pairings; it does not combine with apply");
+                }
+                computer_runtime::pairings_apply(computer_runtime::PairingApply {
+                    operation: match operation {
+                        PairingOperation::Upsert => computer_runtime::PairingOperation::Upsert,
+                        PairingOperation::Refresh => computer_runtime::PairingOperation::Refresh,
+                        PairingOperation::Migrate => computer_runtime::PairingOperation::Migrate,
+                        PairingOperation::RemoveIf => computer_runtime::PairingOperation::RemoveIf,
+                    },
+                    space_key: space,
+                    space_url,
+                    computer: computer.map(|computer| computer.to_string()),
+                    workspace,
+                    from_key,
+                })?;
+            }
+            None if json => computer_runtime::pairings_json()?,
+            None => computer_runtime::pairings()?,
+        },
         ComputerCommand::Unpair { space } => computer_runtime::unpair(&space)?,
         ComputerCommand::Worker => computer_runtime::worker().await?,
         ComputerCommand::ProbeScreen | ComputerCommand::CaptureScreen => {

@@ -72,7 +72,7 @@ async fn stopping_the_managed_daemon_releases_a_held_key_and_disconnects_its_vie
         let origin = format!("http://{}", peer.local_addr().unwrap());
         let home = dir.path().join("computer");
         std::fs::create_dir(&home).unwrap();
-        std::fs::write(home.join("computer.json"), json!({"space_url":origin,"computer":"test",
+        std::fs::write(home.join("computer.json"), json!({"space_url":origin,"computer":"0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
             "token":"fixture","workspace":dir.path().join("workspace")}).to_string()).unwrap();
         let mut daemon = tokio::process::Command::new(BIN).args(["computer", "run"])
             .env("DISPLAY", name).env("NEHA_COMPUTER_HOME", home).env("HOME", dir.path())

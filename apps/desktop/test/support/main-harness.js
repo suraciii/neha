@@ -20,8 +20,11 @@ function loadMain(t, options = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "neha-main-lifecycle-"));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const handlers = new Map();
+  const ipc = new Map();
   const dialogs = [];
   const errors = [];
+  let menu = null;
+  let dialogResponse = options.dialogResponse ?? 0;
   let quitCalls = 0;
   const electron = {
     app: {
@@ -51,37 +54,64 @@ function loadMain(t, options = {}) {
     dialog: {
       showErrorBox: (title, message) => errors.push({ title, message }),
       showMessageBox: async (windowOrOptions, maybeOptions) => {
-        dialogs.push(maybeOptions ?? windowOrOptions);
-        return { response: 0 };
+        const options = maybeOptions ?? windowOrOptions;
+        dialogs.push(options);
+        const response =
+          typeof dialogResponse === "function" ? await dialogResponse(options) : dialogResponse;
+        return {
+          response,
+        };
       },
     },
-    ipcMain: { handle: () => {} },
-    Menu: { buildFromTemplate: (value) => value, setApplicationMenu: () => {} },
+    ipcMain: { handle: (name, handler) => ipc.set(name, handler) },
+    Menu: {
+      buildFromTemplate: (value) => value,
+      setApplicationMenu: (value) => { menu = value; },
+    },
     net: { fetch: async () => new Response("Not found", { status: 404 }) },
     protocol: { registerSchemesAsPrivileged: () => {}, handle: () => {} },
-    session: { defaultSession: {} },
+    session: {
+      defaultSession: {
+        cookies: { get: async () => [], remove: async () => {} },
+      },
+    },
     shell: { openExternal: async () => {}, openPath: async () => {} },
   };
+  const logLines = [];
   const logs = {
-    configure: () => ({ info() {}, scope: () => ({ error() {} }) }),
+    configure: () => ({
+      info: (...args) => logLines.push(args.map(String).join(" ")),
+      scope: () => ({ error: (...args) => logLines.push(args.map(String).join(" ")) }),
+    }),
     redactText: String,
     redactUrl: String,
     logFile: () => path.join(home, "neha-desktop.log"),
     tail: () => "",
   };
-  const childProcess = options.childProcess ?? require("node:child_process");
+  // The shell's pairing reads go through the real `spawnSync`; a test that
+  // intercepts the daemon spawn still gets it.
+  const childProcess = {
+    spawnSync: require("node:child_process").spawnSync,
+    ...(options.childProcess ?? require("node:child_process")),
+  };
+  const fileSystem = options.fs ?? fs;
   const context = vm.createContext({
     require(name) {
       if (name === "electron") return electron;
       if (name === "./logs") return logs;
       if (name === "node:child_process") return childProcess;
+      if (name === "node:fs") return fileSystem;
       if (options.modules?.[name]) return options.modules[name];
       if (name.startsWith("./")) return require(path.join(source, name.slice(2)));
       return require(name);
     },
     __dirname: source,
     process: {
-      env: { NEHA_DESKTOP_HOME: home },
+      // The private pairing commands go through the bundled CLI. Tests that
+      // intercept the daemon spawn still need those reads, which must not
+      // depend on a locally built Rust binary.
+      env: { NEHA_DESKTOP_HOME: home, NEHA_BIN: path.join(__dirname, "fake-neha.js") },
+      pid: process.pid,
       platform: process.platform,
       stdout: { write() {} },
       stderr: { write() {} },
@@ -91,6 +121,7 @@ function loadMain(t, options = {}) {
     Response,
     AbortController,
     AbortSignal,
+    fetch: options.fetch ?? fetch,
     TextDecoder,
     Date,
     setTimeout: options.timers?.setTimeout ?? setTimeout,
@@ -103,9 +134,15 @@ function loadMain(t, options = {}) {
   return {
     context,
     handlers,
+    ipc,
     dialogs,
     errors,
+    logLines,
     home,
+    menu: () => menu,
+    setDialogResponse(value) {
+      dialogResponse = value;
+    },
     electron,
     quitCalls: () => quitCalls,
     cleanup() {
@@ -115,7 +152,7 @@ function loadMain(t, options = {}) {
 }
 
 /** A spawned Local Computer with streams but no real process behind it. */
-function fakeComputerChild({ pid, exitCode = null } = {}) {
+function fakeComputerChild({ pid, exitCode = null, spawn = true } = {}) {
   const child = new EventEmitter();
   child.pid = pid;
   child.exitCode = exitCode;
@@ -125,6 +162,9 @@ function fakeComputerChild({ pid, exitCode = null } = {}) {
   child.stdout = new PassThrough();
   child.stderr = new PassThrough();
   child.kill = () => { child.killed = true; };
+  // A real child emits `spawn` after a successful launch; the shell waits for
+  // that event before it calls a pairing transaction connected.
+  if (spawn) setImmediate(() => child.emit("spawn"));
   return child;
 }
 

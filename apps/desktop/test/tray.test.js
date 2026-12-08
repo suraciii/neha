@@ -98,3 +98,41 @@ test("tray destroy is idempotent and a later update cannot recreate it", () => {
   assert.equal(native.tooltipUpdates, tooltipUpdates);
   assert.equal(native.menuUpdates, menuUpdates);
 });
+
+test("several Spaces get per-Space Stop actions and one Stop All", () => {
+  const stopped = [];
+  let all = 0;
+  const { options, instances } = fixture({
+    status: "Online (2 Spaces)",
+    canStopComputer: true,
+    spaces: [
+      { label: "acme.example.com", click: () => stopped.push("acme") },
+      { label: "studio.example.com", click: () => stopped.push("studio") },
+    ],
+    stopAll: () => all++,
+  });
+  const tray = createTray(options);
+  const native = instances[0];
+  assert.equal(native.tooltip, "Neha — Local Computer: Online (2 Spaces)");
+  assert.deepEqual(
+    native.menu.map((item) => item.label ?? item.type),
+    [
+      "Show Neha",
+      "Local Computer: Online (2 Spaces)",
+      "Stop for acme.example.com",
+      "Stop for studio.example.com",
+      "Stop All Local Computers",
+      "separator",
+      "Quit Neha",
+    ],
+  );
+  native.menu[2].click();
+  native.menu[3].click();
+  native.menu[4].click();
+  assert.deepEqual(stopped, ["acme", "studio"]);
+  assert.equal(all, 1);
+
+  tray.update({ status: "Controlled remotely", spaces: [], canStopComputer: false });
+  assert.equal(native.menu[2].label, "Stop Local Computer");
+  assert.equal(native.menu[2].enabled, false);
+});

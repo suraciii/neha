@@ -328,7 +328,7 @@ test("before-quit waits for the same in-flight cleanup instead of quitting early
     return space;
   };
   vm.runInContext(
-    "driverTask = __driver; stopLocalComputer = __stopLocal; stopSpace = __stopSpace;",
+    "driverTask = __driver; stopAllLocalComputers = __stopLocal; stopSpace = __stopSpace;",
     main.context,
   );
 
@@ -363,7 +363,7 @@ test("an aborted install makes a stopped Local Space startable again", async (t)
     vm.runInContext("server = undefined", main.context);
   };
   vm.runInContext(
-    "stopLocalComputer = __stopLocal; stopSpace = __stopSpace; server = {};",
+    "stopAllLocalComputers = __stopLocal; stopSpace = __stopSpace; server = {};",
     main.context,
   );
   await vm.runInContext("cleanup()", main.context);
@@ -550,13 +550,16 @@ test("installation quiesces a Local Computer that starts during cleanup", async 
   await flush();
   assert.equal(child.killed, true);
   vm.runInContext("resumeLocalComputer()", main.context);
-  assert.equal(vm.runInContext("loginWatcher !== undefined", main.context), true);
+  assert.equal(
+    vm.runInContext('computerController("local").watcher !== undefined', main.context),
+    true,
+  );
 
   clock.advance(1_000);
   assert.equal((await installing).ok, true);
   assert.equal(installerCalls, 1);
   assert.equal(servicesAtInstall, false, "the installer starts only after the new watcher stops");
-  assert.equal(vm.runInContext("loginWatcher", main.context), undefined);
+  assert.equal(vm.runInContext('computerController("local").watcher', main.context), undefined);
   assert.equal(vm.runInContext("cleanupDone", main.context), true);
 });
 
@@ -643,6 +646,115 @@ test("a late NSIS library quit is blocked after failure and a retry can launch",
   assert.equal((await retry).ok, true);
 });
 
+test("quiesce waits for a stopped pairing write before reporting done", async (t) => {
+  const main = loadMain(t);
+  let release;
+  const settled = new Promise((resolve) => { release = resolve; });
+  main.context.__settled = settled;
+  vm.runInContext("pairingSessions.add({ done: __settled })", main.context);
+
+  let finished = false;
+  const running = vm.runInContext("quiesce()", main.context).then(() => { finished = true; });
+  for (let attempt = 0; attempt < 20; attempt += 1) await flush();
+  assert.equal(finished, false, "quiesce does not finish while a pairing write can still run");
+  assert.equal(vm.runInContext("hasLocalServices()", main.context), true);
+
+  release();
+  vm.runInContext("pairingSessions.clear()", main.context);
+  await running;
+  assert.equal(finished, true);
+  assert.equal(vm.runInContext("cleanupDone", main.context), true);
+});
+
+test("a first request that fails on its own is not reported as cancelled", { timeout: 10000 }, async (t) => {
+  const main = loadMain(t, {
+    fetch: () => Promise.reject(Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" })),
+  });
+  vm.runInContext("installDriver = () => {}", main.context);
+  main.context.__origin = "https://b.example.com";
+  main.context.__entry = {
+    key: main.context.__origin,
+    view: { webContents: { isDestroyed: () => true } },
+    waiting: 0,
+    lastUsed: 0,
+    url: `${main.context.__origin}/`,
+    origin: main.context.__origin,
+    online: true,
+  };
+  vm.runInContext(
+    "spaces.set(__entry.key, __entry); model = selection.withRemote(model, __entry.url);",
+    main.context,
+  );
+  const started = vm.runInContext(
+    `(() => {
+      const controller = computerController("https://b.example.com");
+      const origin = "https://b.example.com";
+      const request = { key: origin, controller, origin,
+        generation: controller.generation, cancelled: false };
+      controller.pairingRequest = request;
+      return beginLocalComputerPairing(controller, origin, request);
+    })()`,
+    main.context,
+  );
+  let failure = null;
+  await started.catch((error) => { failure = error; });
+  assert.notEqual(failure?.code, "PAIRING_ABORTED",
+    "a network failure is reported as one, not as a User cancellation");
+  assert.equal(failure?.code, "ECONNREFUSED");
+  assert.equal(vm.runInContext("pairingSessions.size", main.context), 0);
+});
+
+test("quiesce aborts a pairing that is still on its first request", { timeout: 10000 }, async (t) => {
+  const main = loadMain(t, {
+    fetch: (url, options) =>
+      new Promise((resolve, reject) => {
+        options?.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+      }),
+  });
+  vm.runInContext("installDriver = () => {}", main.context);
+  main.context.__origin = "https://a.example.com";
+  main.context.__entry = {
+    key: main.context.__origin,
+    view: { webContents: { isDestroyed: () => true } },
+    waiting: 0,
+    lastUsed: 0,
+    url: `${main.context.__origin}/`,
+    origin: main.context.__origin,
+    online: true,
+  };
+  vm.runInContext(
+    "spaces.set(__entry.key, __entry); model = selection.withRemote(model, __entry.url);",
+    main.context,
+  );
+  const started = vm.runInContext(
+    `(() => {
+      const controller = computerController("https://a.example.com");
+      const origin = "https://a.example.com";
+      const request = { key: origin, controller, origin,
+        generation: controller.generation, cancelled: false };
+      controller.pairingRequest = request;
+      return beginLocalComputerPairing(controller, origin, request);
+    })()`,
+    main.context,
+  );
+  let failure = null;
+  const settled = started.catch((error) => { failure = error; });
+  // Let the session register and issue its POST.
+  for (let attempt = 0; attempt < 5; attempt += 1) await flush();
+  assert.equal(vm.runInContext("pairingSessions.size", main.context), 1);
+  assert.ok(vm.runInContext("hasLocalServices()", main.context), "the POST counts as a service");
+
+  // Before this change the session had no `done` yet, so cleanup counted a
+  // service it could not wait for and quiesce gave up with an error.
+  await vm.runInContext("quiesce()", main.context);
+  await settled;
+  // A User's Stop is a cancellation: the page can retry instead of seeing a
+  // failure report for a request it stopped itself.
+  assert.equal(failure?.code, "PAIRING_ABORTED");
+  assert.equal(vm.runInContext("pairingSessions.size", main.context), 0);
+  assert.equal(vm.runInContext("cleanupDone", main.context), true);
+});
+
 test("a Local Computer spawn error clears its handle so quiesce converges", { timeout: 10000 }, () => {
   assertQuiesceProbe("spawn-error");
 });
@@ -660,7 +772,7 @@ test("a failed cleanup cancels the quit and allows a retry", { timeout: 10000 },
   main.context.__failingStop = async () => {
     throw new Error("the daemon did not stop");
   };
-  vm.runInContext("stopLocalComputer = __failingStop;", main.context);
+  vm.runInContext("stopAllLocalComputers = __failingStop;", main.context);
 
   let prevented = false;
   main.handlers.get("before-quit")({ preventDefault: () => { prevented = true; } });
@@ -674,7 +786,7 @@ test("a failed cleanup cancels the quit and allows a retry", { timeout: 10000 },
   assert.match(main.errors[0].title, /did not quit/i);
 
   main.context.__stopOk = async () => {};
-  vm.runInContext("stopLocalComputer = __stopOk;", main.context);
+  vm.runInContext("stopAllLocalComputers = __stopOk;", main.context);
   main.handlers.get("before-quit")({ preventDefault: () => { prevented = true; } });
   for (let attempt = 0; attempt < 50 && main.quitCalls() === 0; attempt += 1) await flush();
   assert.equal(main.quitCalls(), 1, "a retry after cleanup succeeds");
