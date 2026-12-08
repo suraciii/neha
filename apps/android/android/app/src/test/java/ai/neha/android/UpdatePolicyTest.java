@@ -121,6 +121,64 @@ public class UpdatePolicyTest {
     }
 
     @Test
+    public void aNewInstanceHandlesReceiptsForTheCommittedSessionOnly() {
+        // The live attempt has not started, but the committed session still owns its
+        // PENDING/CONFLICT results.
+        assertEquals(
+            UpdatePolicy.InstallReceiptRoute.COMMITTED,
+            UpdatePolicy.routeInstallReceipt(7, -1, 7)
+        );
+        assertEquals(
+            UpdatePolicy.InstallReceiptRoute.CURRENT,
+            UpdatePolicy.routeInstallReceipt(7, 7, 7)
+        );
+        assertEquals(
+            UpdatePolicy.InstallReceiptRoute.IGNORED,
+            UpdatePolicy.routeInstallReceipt(6, -1, 7)
+        );
+        assertEquals(
+            UpdatePolicy.InstallReceiptRoute.IGNORED,
+            UpdatePolicy.routeInstallReceipt(6, 8, 7)
+        );
+        assertEquals(
+            UpdatePolicy.InstallReceiptRoute.IGNORED,
+            UpdatePolicy.routeInstallReceipt(-1, -1, 7)
+        );
+    }
+
+    @Test
+    public void aCommittedReceiptStartsThePromptKeepsTheApkOrEndsTheSession() {
+        assertEquals(
+            UpdatePolicy.CommittedReceiptAction.START_CONFIRMATION,
+            UpdatePolicy.committedReceiptAction(true, false)
+        );
+        assertEquals(
+            UpdatePolicy.CommittedReceiptAction.KEEP_VERIFIED_APK,
+            UpdatePolicy.committedReceiptAction(false, true)
+        );
+        // CONFLICT and every other terminal failure end the committed session.
+        assertEquals(
+            UpdatePolicy.CommittedReceiptAction.END_SESSION,
+            UpdatePolicy.committedReceiptAction(false, false)
+        );
+    }
+
+    @Test
+    public void aCommittedAbortReturnsToInstallFromTheKeptApk() {
+        assertEquals(UpdateState.READY_TO_INSTALL, UpdatePolicy.afterCommittedAbort(true));
+        assertEquals(UpdateState.AVAILABLE, UpdatePolicy.afterCommittedAbort(false));
+    }
+
+    @Test
+    public void anExplicitCloseSurvivesTheSystemPromptButNotANewAttempt() {
+        assertTrue(UpdatePolicy.installDialogDismissed(false, UpdatePolicy.InstallDialogEvent.USER_CLOSE));
+        // A PENDING receipt starts the system prompt but must not reopen our dialog.
+        assertTrue(UpdatePolicy.installDialogDismissed(true, UpdatePolicy.InstallDialogEvent.SYSTEM_PROMPT));
+        assertFalse(UpdatePolicy.installDialogDismissed(true, UpdatePolicy.InstallDialogEvent.NEW_ATTEMPT));
+        assertFalse(UpdatePolicy.installDialogDismissed(true, UpdatePolicy.InstallDialogEvent.TERMINAL_RESULT));
+    }
+
+    @Test
     public void aDownloadOutcomeKeepsItsCacheAndInstallRoute() {
         UpdatePolicy.DownloadOutcome cancelledBeforeRename = UpdatePolicy.afterDownload(true, false);
         assertEquals(UpdateState.AVAILABLE, cancelledBeforeRename.state);

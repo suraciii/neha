@@ -20,16 +20,36 @@ public class UpdateInstallReceiver extends BroadcastReceiver {
         int status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
         int sessionId = intent.getIntExtra(EXTRA_SESSION_ID, -1);
         Intent confirmation = intent.getParcelableExtra(Intent.EXTRA_INTENT);
-        if (AppUpdater.deliverInstallResult(sessionId, status, confirmation)) return;
-        if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+        AppUpdater.ReceiptDisposition disposition = AppUpdater.deliverInstallResult(
+            application,
+            sessionId,
+            status,
+            confirmation
+        );
+        if (disposition != AppUpdater.ReceiptDisposition.FALLBACK) return;
+        // No live updater owns this receipt: complete it here. A committed session
+        // can outlive its Activity, so the persisted session routes it to fallback.
+        UpdatePolicy.CommittedReceiptAction action = UpdatePolicy.committedReceiptAction(
+            status == PackageInstaller.STATUS_PENDING_USER_ACTION,
+            status == PackageInstaller.STATUS_FAILURE_ABORTED
+        );
+        if (action == UpdatePolicy.CommittedReceiptAction.START_CONFIRMATION) {
             if (confirmation != null) {
                 try {
                     confirmation.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                     application.startActivity(confirmation);
                 } catch (RuntimeException ignored) {
-                    // With no live activity there is no dialog to update.
+                    AppUpdater.clearCommittedInstall(application);
                 }
+            } else {
+                AppUpdater.clearCommittedInstall(application);
             }
+            return;
+        }
+        if (action == UpdatePolicy.CommittedReceiptAction.KEEP_VERIFIED_APK) {
+            // A cancelled prompt keeps the verified APK for a later Install.
+            AppUpdater.clearCommittedInstall(application);
+            AppUpdater.finishCommittedReceipt(status);
             return;
         }
         if (status == PackageInstaller.STATUS_SUCCESS || status == PackageInstaller.STATUS_FAILURE_CONFLICT) {
@@ -41,6 +61,7 @@ public class UpdateInstallReceiver extends BroadcastReceiver {
                     try {
                         AppUpdater.clearInstallCache(application);
                     } finally {
+                        AppUpdater.finishCommittedReceipt(status);
                         pending.finish();
                     }
                 },
@@ -48,6 +69,10 @@ public class UpdateInstallReceiver extends BroadcastReceiver {
             );
             cleanup.setDaemon(true);
             cleanup.start();
+            return;
         }
+        // Every other terminal failure ends the committed session.
+        AppUpdater.clearCommittedInstall(application);
+        AppUpdater.finishCommittedReceipt(status);
     }
 }

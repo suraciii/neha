@@ -39,6 +39,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /** Owns update checks, the verified APK cache, and Android's install session. */
 final class AppUpdater {
@@ -47,6 +48,8 @@ final class AppUpdater {
     private static final String LAST_CHECK = "last_check_ms";
     private static final String DISMISSED = "dismissed_version_code";
     private static final String AVAILABLE_MANIFEST = "available_manifest";
+    private static final String PENDING_INSTALL_SESSION = "pending_install_session";
+    private static final String PENDING_INSTALL_VERSION = "pending_install_version";
     private static final int NETWORK_TIMEOUT_MS = 15000;
     private static final int MAX_MANIFEST_BYTES = 16 * 1024;
     private static final int MAX_REDIRECTS = 5;
@@ -54,6 +57,14 @@ final class AppUpdater {
         "https://github.com/suraciii/neha/releases/latest/download/android-latest.json";
 
     private static WeakReference<AppUpdater> active = new WeakReference<>(null);
+    private static final AtomicInteger NEXT_INSTALL_SESSION = new AtomicInteger();
+
+    /** How the receiver should treat an install result it just delivered. */
+    enum ReceiptDisposition {
+        HANDLED,
+        IGNORED,
+        FALLBACK
+    }
 
     private final MainActivity activity;
     private final SharedPreferences preferences;
@@ -154,7 +165,6 @@ final class AppUpdater {
             // no terminal result will arrive; return to the Install action. An
             // explicit Close keeps its intent: the banner returns, no dialog.
             boolean reopenDialog = !installDialogDismissed;
-            installDialogDismissed = false;
             awaitingSystemConfirm = false;
             leftForegroundSinceConfirm = false;
             state = UpdateState.READY_TO_INSTALL;
@@ -773,17 +783,21 @@ final class AppUpdater {
         }
         state = UpdateState.INSTALLING;
         sessionInFlight = true;
-        currentSessionId = -1;
+        currentSessionId = newInstallSessionId();
         awaitingSystemConfirm = false;
         leftForegroundSinceConfirm = false;
-        installDialogDismissed = false;
+        installDialogDismissed = UpdatePolicy.installDialogDismissed(
+            installDialogDismissed,
+            UpdatePolicy.InstallDialogEvent.NEW_ATTEMPT
+        );
         failure = null;
         dialogLifecycle.request();
         changed();
-        io.execute(() -> writeSessionAndCommit(manifest));
+        int attemptId = currentSessionId;
+        io.execute(() -> writeSessionAndCommit(manifest, attemptId));
     }
 
-    private void writeSessionAndCommit(UpdateManifest manifest) {
+    private void writeSessionAndCommit(UpdateManifest manifest, int attemptId) {
         PackageInstaller installer = null;
         int sessionId = -1;
         PackageInstaller.Session session = null;
@@ -795,7 +809,6 @@ final class AppUpdater {
             params.setSize(manifest.size());
             if (Build.VERSION.SDK_INT >= 34) params.setRequestUpdateOwnership(true);
             sessionId = installer.createSession(params);
-            currentSessionId = sessionId;
             session = installer.openSession(sessionId);
             File apk = new File(cacheDirectory, UpdatePolicy.apkName(manifest.version()));
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
@@ -818,7 +831,7 @@ final class AppUpdater {
                 session.fsync(output);
             }
             Intent intent = new Intent(activity, UpdateInstallReceiver.class).setPackage(activity.getPackageName());
-            intent.putExtra(UpdateInstallReceiver.EXTRA_SESSION_ID, sessionId);
+            intent.putExtra(UpdateInstallReceiver.EXTRA_SESSION_ID, attemptId);
             // The system fills the receiver intent on Android 12 and later, so it
             // must be mutable there; older releases have no mutability flag.
             int resultFlags = android.app.PendingIntent.FLAG_UPDATE_CURRENT;
@@ -834,21 +847,27 @@ final class AppUpdater {
             if (
                 destroyed
                     || state != UpdateState.INSTALLING
-                    || !UpdatePolicy.isCurrentInstallResult(sessionId, currentSessionId)
+                    || !UpdatePolicy.isCurrentInstallResult(attemptId, currentSessionId)
             ) {
                 throw new InstallAbandoned();
             }
+            // The committed session must stay recognizable after this Activity is
+            // replaced, so record it before the system can deliver a result.
+            persistPendingInstall(manifest.version(), attemptId);
             session.commit(result.getIntentSender());
             committed = true;
             // The write and commit are done; the pending confirmation owns the
             // install from here, so a Resume may recover a blocked prompt.
             sessionInFlight = false;
         } catch (VerificationFailed invalid) {
+            clearPendingInstall();
             new File(cacheDirectory, UpdatePolicy.apkName(manifest.version())).delete();
             main.post(() -> installFailed(UpdateFailure.VERIFY));
         } catch (InstallAbandoned abandoned) {
+            clearPendingInstall();
             main.post(this::abortInstallWrite);
         } catch (FileNotFoundException missing) {
+            clearPendingInstall();
             main.post(
                 () -> {
                     if (destroyed) return;
@@ -856,6 +875,10 @@ final class AppUpdater {
                     currentSessionId = -1;
                     awaitingSystemConfirm = false;
                     leftForegroundSinceConfirm = false;
+                    installDialogDismissed = UpdatePolicy.installDialogDismissed(
+                        installDialogDismissed,
+                        UpdatePolicy.InstallDialogEvent.TERMINAL_RESULT
+                    );
                     cached = false;
                     state = UpdateState.AVAILABLE;
                     failure = null;
@@ -863,6 +886,7 @@ final class AppUpdater {
                 }
             );
         } catch (IOException | RuntimeException | NoSuchAlgorithmException refused) {
+            clearPendingInstall();
             main.post(() -> installFailed(UpdateFailure.INSTALL));
         } finally {
             if (session != null) {
@@ -895,6 +919,11 @@ final class AppUpdater {
         currentSessionId = -1;
         awaitingSystemConfirm = false;
         leftForegroundSinceConfirm = false;
+        installDialogDismissed = UpdatePolicy.installDialogDismissed(
+            installDialogDismissed,
+            UpdatePolicy.InstallDialogEvent.TERMINAL_RESULT
+        );
+        clearPendingInstall();
         state = UpdateState.ERROR;
         failure = reason;
         changed();
@@ -904,6 +933,7 @@ final class AppUpdater {
     private void abortInstallWrite() {
         sessionInFlight = false;
         currentSessionId = -1;
+        clearPendingInstall();
         if (destroyed) return;
         if (state == UpdateState.INSTALLING) {
             awaitingSystemConfirm = false;
@@ -938,21 +968,74 @@ final class AppUpdater {
         changed();
     }
 
-    /** Hands a receipt to the live updater; false means this process has none. */
-    static boolean deliverInstallResult(int sessionId, int status, Intent confirmation) {
+    private int newInstallSessionId() {
+        int persisted = preferences.getInt(PENDING_INSTALL_SESSION, 0);
+        return Math.max(NEXT_INSTALL_SESSION.incrementAndGet(), persisted + 1);
+    }
+
+    private void persistPendingInstall(String version, int attemptId) {
+        preferences
+            .edit()
+            .putInt(PENDING_INSTALL_SESSION, attemptId)
+            .putString(PENDING_INSTALL_VERSION, version)
+            .commit();
+    }
+
+    private void clearPendingInstall() {
+        preferences.edit().remove(PENDING_INSTALL_SESSION).remove(PENDING_INSTALL_VERSION).apply();
+    }
+
+    private static SharedPreferences installPreferences(Context context) {
+        Context application = context.getApplicationContext();
+        return (application == null ? context : application).getSharedPreferences(PREFS, 0);
+    }
+
+    static int committedInstallSession(Context context) {
+        return installPreferences(context).getInt(PENDING_INSTALL_SESSION, -1);
+    }
+
+    static void clearCommittedInstall(Context context) {
+        installPreferences(context).edit().remove(PENDING_INSTALL_SESSION).remove(PENDING_INSTALL_VERSION).apply();
+    }
+
+    /**
+     * Routes a result by its install session: the live attempt, the committed
+     * session that outlived its Activity, or an older one to ignore. The receiver
+     * completes a result the live updater cannot own.
+     */
+    static ReceiptDisposition deliverInstallResult(Context context, int sessionId, int status, Intent confirmation) {
         AppUpdater updater = active.get();
-        if (updater != null) {
+        if (updater != null && updater.destroyed) updater = null;
+        int liveSession = updater == null ? -1 : updater.currentSessionId;
+        UpdatePolicy.InstallReceiptRoute route = UpdatePolicy.routeInstallReceipt(
+            sessionId,
+            liveSession,
+            committedInstallSession(context)
+        );
+        if (route == UpdatePolicy.InstallReceiptRoute.IGNORED) return ReceiptDisposition.IGNORED;
+        if (route == UpdatePolicy.InstallReceiptRoute.CURRENT) {
+            if (updater == null) return ReceiptDisposition.IGNORED;
             updater.onInstallResult(sessionId, status, confirmation);
-            return true;
+            return ReceiptDisposition.HANDLED;
         }
-        return false;
+        // A committed session outlived its Activity: the receiver completes the
+        // result itself and then updates any live instance that still exists.
+        return ReceiptDisposition.FALLBACK;
+    }
+
+    /** Applies a committed-session result to the live instance, when one exists. */
+    static void finishCommittedReceipt(int status) {
+        AppUpdater updater = active.get();
+        if (updater != null && !updater.destroyed) {
+            updater.main.post(() -> updater.applyCommittedTerminal(status));
+        }
     }
 
     /** Backup cleanup for a finished install whose activity is already gone. */
     static void clearInstallCache(Context context) {
         File directory = new File(context.getCacheDir(), "updates");
         UpdatePolicy.prune(directory, null);
-        context.getSharedPreferences(PREFS, 0).edit().remove(AVAILABLE_MANIFEST).apply();
+        installPreferences(context).edit().remove(AVAILABLE_MANIFEST).remove(PENDING_INSTALL_SESSION).remove(PENDING_INSTALL_VERSION).apply();
     }
 
     private void onInstallResult(int sessionId, int status, Intent confirmation) {
@@ -968,13 +1051,16 @@ final class AppUpdater {
         if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
             // The commit behind this receipt is already done.
             sessionInFlight = false;
-            // The system window is now the active flow; an earlier dialog Close
-            // must not suppress the Install dialog after that window returns.
-            installDialogDismissed = false;
+            // An explicit Close suppresses our dialog, not the system prompt.
+            installDialogDismissed = UpdatePolicy.installDialogDismissed(
+                installDialogDismissed,
+                UpdatePolicy.InstallDialogEvent.SYSTEM_PROMPT
+            );
             if (confirmation == null) {
                 awaitingSystemConfirm = false;
                 leftForegroundSinceConfirm = false;
                 currentSessionId = -1;
+                clearPendingInstall();
                 state = UpdateState.ERROR;
                 failure = UpdateFailure.INSTALL;
                 changed();
@@ -989,6 +1075,7 @@ final class AppUpdater {
                 awaitingSystemConfirm = false;
                 leftForegroundSinceConfirm = false;
                 currentSessionId = -1;
+                clearPendingInstall();
                 state = UpdateState.ERROR;
                 failure = UpdateFailure.INSTALL;
                 changed();
@@ -1000,6 +1087,11 @@ final class AppUpdater {
         awaitingSystemConfirm = false;
         leftForegroundSinceConfirm = false;
         currentSessionId = -1;
+        clearPendingInstall();
+        installDialogDismissed = UpdatePolicy.installDialogDismissed(
+            installDialogDismissed,
+            UpdatePolicy.InstallDialogEvent.TERMINAL_RESULT
+        );
         if (status == PackageInstaller.STATUS_SUCCESS) {
             available = null;
             cached = false;
@@ -1014,6 +1106,56 @@ final class AppUpdater {
         if (status == PackageInstaller.STATUS_FAILURE_ABORTED) {
             state = UpdateState.READY_TO_INSTALL;
             failure = null;
+            changed();
+            return;
+        }
+        if (status == PackageInstaller.STATUS_FAILURE_CONFLICT) {
+            cached = false;
+            available = null;
+            state = UpdateState.ERROR;
+            failure = UpdateFailure.CONFLICT;
+            preferences.edit().remove(AVAILABLE_MANIFEST).apply();
+            pruneInBackground(null);
+            changed();
+            return;
+        }
+        state = UpdateState.ERROR;
+        failure = status == PackageInstaller.STATUS_FAILURE_STORAGE ? UpdateFailure.STORAGE : UpdateFailure.INSTALL;
+        changed();
+    }
+
+    /**
+     * Applies a terminal result for a committed session that a previous Activity
+     * created; the receiver already ended its persisted state and, for a finished
+     * install, pruned the cache.
+     */
+    private void applyCommittedTerminal(int status) {
+        if (destroyed) return;
+        installDialogDismissed = UpdatePolicy.installDialogDismissed(
+            installDialogDismissed,
+            UpdatePolicy.InstallDialogEvent.TERMINAL_RESULT
+        );
+        UpdatePolicy.CommittedReceiptAction action = UpdatePolicy.committedReceiptAction(
+            false,
+            status == PackageInstaller.STATUS_FAILURE_ABORTED
+        );
+        if (action == UpdatePolicy.CommittedReceiptAction.KEEP_VERIFIED_APK) {
+            if (available != null) {
+                cached = cacheMatches(available);
+                state = UpdatePolicy.afterCommittedAbort(cached);
+                failure = null;
+                changed();
+            }
+            return;
+        }
+        if (status == PackageInstaller.STATUS_SUCCESS) {
+            available = null;
+            cached = false;
+            state = UpdateState.IDLE;
+            failure = null;
+            dialogLifecycle.close();
+            preferences.edit().remove(AVAILABLE_MANIFEST).apply();
+            pruneInBackground(null);
             changed();
             return;
         }
@@ -1191,7 +1333,12 @@ final class AppUpdater {
                 } else if (state == UpdateState.PERMISSION_REQUIRED) {
                     cancelPermissionPrompt();
                 } else {
-                    if (state == UpdateState.INSTALLING) installDialogDismissed = true;
+                    if (state == UpdateState.INSTALLING) {
+                        installDialogDismissed = UpdatePolicy.installDialogDismissed(
+                            installDialogDismissed,
+                            UpdatePolicy.InstallDialogEvent.USER_CLOSE
+                        );
+                    }
                     dialogLifecycle.close();
                     renderDialog();
                 }
@@ -1218,7 +1365,12 @@ final class AppUpdater {
     private void performAction(UpdateDialogSpec.Action action) {
         switch (action) {
             case CLOSE:
-                if (state == UpdateState.INSTALLING) installDialogDismissed = true;
+                if (state == UpdateState.INSTALLING) {
+                    installDialogDismissed = UpdatePolicy.installDialogDismissed(
+                        installDialogDismissed,
+                        UpdatePolicy.InstallDialogEvent.USER_CLOSE
+                    );
+                }
                 dialogLifecycle.close();
                 renderDialog();
                 break;

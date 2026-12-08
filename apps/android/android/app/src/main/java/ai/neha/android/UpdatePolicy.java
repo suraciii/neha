@@ -100,6 +100,68 @@ final class UpdatePolicy {
         return receiptSessionId >= 0 && receiptSessionId == currentSessionId;
     }
 
+    /** Where an install receipt belongs: the live attempt, the persisted one, or nowhere. */
+    enum InstallReceiptRoute {
+        CURRENT,
+        COMMITTED,
+        IGNORED
+    }
+
+    /**
+     * Routes a receipt by its install session. A committed session can outlive the
+     * Activity that created it, so its persisted id is still authoritative; any
+     * older session is ignored.
+     */
+    static InstallReceiptRoute routeInstallReceipt(int receiptSession, int liveSession, int committedSession) {
+        if (receiptSession < 0) return InstallReceiptRoute.IGNORED;
+        if (liveSession >= 0 && receiptSession == liveSession) return InstallReceiptRoute.CURRENT;
+        if (committedSession >= 0 && receiptSession == committedSession) return InstallReceiptRoute.COMMITTED;
+        return InstallReceiptRoute.IGNORED;
+    }
+
+    /** What a receipt for a committed session that no live attempt owns must do. */
+    enum CommittedReceiptAction {
+        START_CONFIRMATION,
+        KEEP_VERIFIED_APK,
+        END_SESSION
+    }
+
+    static CommittedReceiptAction committedReceiptAction(boolean pendingUserAction, boolean aborted) {
+        if (pendingUserAction) return CommittedReceiptAction.START_CONFIRMATION;
+        if (aborted) return CommittedReceiptAction.KEEP_VERIFIED_APK;
+        return CommittedReceiptAction.END_SESSION;
+    }
+
+    /** A cancelled system prompt keeps the verified APK; the live instance returns to Install. */
+    static UpdateState afterCommittedAbort(boolean verifiedCache) {
+        return verifiedCache ? UpdateState.READY_TO_INSTALL : UpdateState.AVAILABLE;
+    }
+
+    /** The events that can change whether our own update dialog stays closed. */
+    enum InstallDialogEvent {
+        USER_CLOSE,
+        SYSTEM_PROMPT,
+        NEW_ATTEMPT,
+        TERMINAL_RESULT
+    }
+
+    /**
+     * An explicit Close keeps our dialog closed across the system prompt. Only a new
+     * attempt or a terminal result let the dialog appear again.
+     */
+    static boolean installDialogDismissed(boolean dismissed, InstallDialogEvent event) {
+        switch (event) {
+            case USER_CLOSE:
+                return true;
+            case NEW_ATTEMPT:
+            case TERMINAL_RESULT:
+                return false;
+            case SYSTEM_PROMPT:
+            default:
+                return dismissed;
+        }
+    }
+
     /** The state and cache fact after a download stops, before the UI renders it. */
     static final class DownloadOutcome {
         final UpdateState state;
