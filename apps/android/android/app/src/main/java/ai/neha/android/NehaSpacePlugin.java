@@ -223,19 +223,6 @@ public class NehaSpacePlugin extends Plugin {
         );
     }
 
-    @PluginMethod
-    public void openReleases(PluginCall call) {
-        onBundledPage(
-            call,
-            () -> {
-                AppUpdater updater = updater(call);
-                if (updater == null) return;
-                call.resolve();
-                updater.openReleases();
-            }
-        );
-    }
-
     private void onBundledPage(PluginCall call, Runnable action) {
         MainActivity activity = shell();
         if (activity == null) {

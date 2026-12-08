@@ -66,7 +66,6 @@
       updateState: () => bridge.updateState(),
       checkUpdate: () => bridge.checkUpdate(),
       startUpdate: () => bridge.startUpdate(),
-      openReleases: () => bridge.openReleases(),
     };
   }
 
@@ -288,7 +287,11 @@
         await bridge.startUpdate();
       } catch {
         showError(updateCopy.failed);
+        return;
       }
+      // The native dialog owns the next steps; this keeps the footer in step
+      // with the state the call just entered.
+      await refreshUpdate();
       return;
     }
     updateBusy = true;
@@ -488,9 +491,11 @@
     if (window.nehaChooserBack()) event.preventDefault();
   });
 
-  window.setInterval(() => {
+  // The native updater is authoritative. Refresh when the chooser becomes
+  // visible again after a dialog or the system installer, not on a timer.
+  document.addEventListener("visibilitychange", () => {
     if (!document.hidden) void refreshUpdate();
-  }, 5000);
+  });
 
   void start();
 })();
