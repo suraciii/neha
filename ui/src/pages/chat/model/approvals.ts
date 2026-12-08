@@ -59,18 +59,14 @@ export function mergeGroupApprovals(
     // The Space's read may be the first word to carry the Subagent's title or
     // the Thread that holds its Run, so the Card the record sent before it
     // keeps the source and the placement the answer names.
-    if (isAudienceApproval(known) && isAudienceApproval(card)) {
-      const title = known.subagent_title ?? card.subagent_title;
-      const thread = known.thread ?? card.thread;
-      if (title !== known.subagent_title || thread !== known.thread) {
-        merged.set(card.approval, {
-          ...known,
-          ...(title ? { subagent_title: title } : {}),
-          ...(thread ? { thread } : {}),
-        });
-      }
-    } else if (known.subagent_title == null && card.subagent_title) {
-      merged.set(card.approval, { ...known, subagent_title: card.subagent_title });
+    const title = known.subagent_title ?? card.subagent_title;
+    const thread = known.thread ?? card.thread;
+    if (title !== known.subagent_title || thread !== known.thread) {
+      merged.set(card.approval, {
+        ...known,
+        ...(title ? { subagent_title: title } : {}),
+        ...(thread ? { thread } : {}),
+      });
     }
   }
   return [...merged.values()].sort(byGroupApproval);

@@ -639,6 +639,52 @@ pub struct SubagentView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub started_at: Option<Timestamp>,
+    /// Whether the caller may stop this Subagent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub can_stop: Option<bool>,
+}
+
+/// Priority of a Subagent Run when picking the turn to present: a waiting turn
+/// outranks a working one, which outranks a queued continuation, which outranks
+/// any terminal turn.
+pub(crate) fn subagent_run_priority(status: RunStatus) -> u8 {
+    match status {
+        RunStatus::Waiting => 3,
+        RunStatus::Running => 2,
+        RunStatus::Queued => 1,
+        _ => 0,
+    }
+}
+
+/// Returns whether a candidate Subagent Run should represent the Subagent
+/// ahead of the current one: higher active urgency first, then newer `seq`.
+pub(crate) fn prefers_subagent_run(
+    candidate_status: RunStatus,
+    candidate_seq: Seq,
+    current_status: RunStatus,
+    current_seq: Seq,
+) -> bool {
+    let candidate = subagent_run_priority(candidate_status);
+    let current = subagent_run_priority(current_status);
+    candidate > current || (candidate == current && candidate_seq > current_seq)
+}
+
+/// Picks the representative Run of one Subagent using [`prefers_subagent_run`].
+pub(crate) fn select_subagent_run<'a, T>(
+    runs: impl IntoIterator<Item = &'a T>,
+    status: impl Fn(&T) -> RunStatus,
+    seq: impl Fn(&T) -> Seq,
+) -> Option<&'a T> {
+    runs.into_iter().fold(None, |best, run| match best {
+        None => Some(run),
+        Some(current)
+            if prefers_subagent_run(status(run), seq(run), status(current), seq(current)) =>
+        {
+            Some(run)
+        }
+        Some(current) => Some(current),
+    })
 }
 
 /// A Chat.
@@ -1347,6 +1393,11 @@ pub struct ApprovalView {
     pub computer: Id,
     /// The Chat.
     pub chat: Id,
+    /// The Thread that holds the waiting Run, when its request came from one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(as = "Option<Id>")]
+    #[ts(optional)]
+    pub thread: Option<Id>,
     /// The Subagent whose Run asks, when its Run is a Subagent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -2121,19 +2172,54 @@ impl State {
             || (*access == PageAccess::Group && self.user_in_group(chat, account))
     }
 
+    /// Returns whether `account` may stop a Run with this identity.
+    #[must_use]
+    pub fn may_stop_run(
+        &self,
+        bot_id: Id,
+        chat: Id,
+        acting: Id,
+        origin: neha::record::RunOrigin,
+        account: Id,
+    ) -> bool {
+        if acting == account {
+            return true;
+        }
+        let Some(bot) = self.bots.get(&bot_id) else {
+            return false;
+        };
+        if origin == neha::record::RunOrigin::BoardTask {
+            if bot.owner == account {
+                return true;
+            }
+            if self
+                .group_role(chat, account)
+                .is_some_and(|role| role.includes(neha::record::GroupRole::Manage))
+            {
+                return true;
+            }
+        }
+        bot.owner == account && !bot.access.allows(bot.owner, acting)
+    }
+
     /// Returns the Subagents working in one Conversation.
     #[must_use]
-    pub fn background_for_chat(&self, chat: Id) -> Vec<SubagentView> {
-        self.background(chat, None)
+    pub fn background_for_chat(&self, chat: Id, viewer: Option<Id>) -> Vec<SubagentView> {
+        self.background(chat, None, viewer)
     }
 
     /// Returns the Subagents working in one Group Thread.
     #[must_use]
-    pub fn background_for_thread(&self, chat: Id, thread: Id) -> Vec<SubagentView> {
-        self.background(chat, Some(thread))
+    pub fn background_for_thread(
+        &self,
+        chat: Id,
+        thread: Id,
+        viewer: Option<Id>,
+    ) -> Vec<SubagentView> {
+        self.background(chat, Some(thread), viewer)
     }
 
-    fn background(&self, chat: Id, thread: Option<Id>) -> Vec<SubagentView> {
+    fn background(&self, chat: Id, thread: Option<Id>, viewer: Option<Id>) -> Vec<SubagentView> {
         let mut latest: HashMap<Id, &RunView> = HashMap::new();
         for run in self.runs.values().filter(|run| {
             run.chat == chat
@@ -2157,19 +2243,7 @@ impl State {
             latest
                 .entry(subagent)
                 .and_modify(|current| {
-                    // A queued continuation must not hide the turn that is
-                    // waiting or working: the header names the most urgent
-                    // turn, not simply the newest Run.
-                    let priority = |status: RunStatus| match status {
-                        RunStatus::Waiting => 3,
-                        RunStatus::Running => 2,
-                        RunStatus::Queued => 1,
-                        _ => 0,
-                    };
-                    if priority(run.status) > priority(current.status)
-                        || (priority(run.status) == priority(current.status)
-                            && run.seq > current.seq)
-                    {
+                    if prefers_subagent_run(run.status, run.seq, current.status, current.seq) {
                         *current = run;
                     }
                 })
@@ -2189,6 +2263,9 @@ impl State {
                         status: run.status,
                         run: run.id,
                         started_at: run.started_at,
+                        can_stop: viewer.map(|account| {
+                            self.may_stop_run(run.bot, run.chat, run.acting, run.origin, account)
+                        }),
                     },
                 )
             })

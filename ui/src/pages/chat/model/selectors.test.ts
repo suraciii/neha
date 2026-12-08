@@ -409,6 +409,13 @@ describe("chat selectors", () => {
     expect(ownGroupRun(state, current, messages, accountId)).toBe("r3");
     state.groupApprovals.g1 = [approval("a1", { run: "r1", acting: "u1" })];
     expect(ownGroupRun(state, current, messages, accountId)).toBe("r1");
+    // A waiting Subagent Approval never hides the viewer's own active main Run.
+    state.groupApprovals.g1 = [approval("a-sub", { run: "sub1", acting: "u1" })];
+    expect(ownGroupRun(state, current, messages, accountId, (run) => run === "sub1")).toBe("r3");
+    state.groupApprovals.g1 = [
+      approval("a-sub-titled", { run: "sub2", acting: "u1", subagent_title: "Research" }),
+    ];
+    expect(ownGroupRun(state, current, messages, accountId)).toBe("r3");
 
     expect(isUnfinished("waiting")).toBe(true);
     expect(isUnfinished("succeeded")).toBe(false);

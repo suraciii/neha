@@ -512,7 +512,7 @@ impl State {
             .map(|thread| ThreadSummary {
                 thread: thread.clone(),
                 status: self.thread_status(group, thread.id),
-                background: Some(self.background_for_thread(group, thread.id)),
+                background: Some(self.background_for_thread(group, thread.id, None)),
             })
             .collect()
     }

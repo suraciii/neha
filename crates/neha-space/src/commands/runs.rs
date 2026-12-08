@@ -174,26 +174,10 @@ pub(crate) fn may_stop_run_identity(
     origin: neha::record::RunOrigin,
     account: Id,
 ) -> Result<(), ApiError> {
-    let refused = || ApiError::not_found("no such run");
-    if acting == account {
+    if state.may_stop_run(bot_id, chat, acting, origin, account) {
         return Ok(());
     }
-    let bot = state.bots.get(&bot_id).ok_or_else(refused)?;
-    if origin == neha::record::RunOrigin::BoardTask {
-        if bot.owner == account {
-            return Ok(());
-        }
-        if state
-            .group_role(chat, account)
-            .is_some_and(|role| role.includes(neha::record::GroupRole::Manage))
-        {
-            return Ok(());
-        }
-    }
-    if bot.owner == account && !bot.access.allows(bot.owner, acting) {
-        return Ok(());
-    }
-    Err(refused())
+    Err(ApiError::not_found("no such run"))
 }
 
 /// Stops a Run the caller acts for.

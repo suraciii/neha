@@ -4433,6 +4433,330 @@ async fn stopping_a_subagent_ends_every_active_and_queued_turn() {
     assert!(stopped.answer.contains(first.to_string().as_str()));
     assert!(stopped.answer.contains(second.to_string().as_str()));
 }
+
+#[tokio::test]
+async fn subagent_list_show_and_tool_prefer_waiting_over_queued_continuation() {
+    use neha_loop::Recorder as _;
+
+    let (space, owner, bot, chat, parent) = vault_recorder_space().await;
+    let model = crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap();
+    let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, parent), Vec::new());
+    let spawn = LoopCall {
+        call: "spawn".into(),
+        tool: neha_loop::tools::SUBAGENT_SPAWN.into(),
+        arguments: json!({"title": "Research", "prompt": "Find X"}),
+        ..LoopCall::default()
+    };
+    recorder
+        .subagent(
+            1,
+            &spawn,
+            &neha_loop::tools::SubagentCall::Spawn {
+                title: "Research".into(),
+                prompt: "Find X".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let (subagent, first) = {
+        let state = space.state.read().unwrap();
+        let first = state
+            .runs
+            .values()
+            .find(|run| run.subagent.is_some())
+            .cloned()
+            .unwrap();
+        (first.subagent.unwrap(), first.id)
+    };
+    let send = LoopCall {
+        call: "send".into(),
+        tool: neha_loop::tools::SUBAGENT_SEND.into(),
+        arguments: json!({"subagent": subagent, "message": "Follow up"}),
+        ..LoopCall::default()
+    };
+    recorder
+        .subagent(
+            2,
+            &send,
+            &neha_loop::tools::SubagentCall::Send {
+                subagent,
+                message: "Follow up".into(),
+            },
+        )
+        .await
+        .unwrap();
+    // Move the first turn to Waiting with recorded step and plan progress while
+    // the continuation remains Queued.
+    let computer = space.state.read().unwrap().bots[&bot].computer;
+    let anchor = space.state.read().unwrap().runs[&first].message;
+    let waiting_events = vec![
+        EventDraft::new(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            json!({
+                "run": first,
+                "chat": chat,
+                "bot": bot,
+                "command": first,
+                "message": anchor,
+                "subagent": subagent,
+            }),
+        )
+        .acting(owner),
+        EventDraft::new(
+            EventKind::RunReply,
+            Author::Bot(bot),
+            json!({
+                "run": first,
+                "step": 1,
+                "content": null,
+                "calls": [{
+                    "call": "plan-1",
+                    "tool": "plan",
+                    "arguments": {
+                        "entries": [
+                            {"title": "Fetch docs", "state": "done"},
+                            {"title": "Compare", "state": "doing"},
+                        ],
+                    },
+                    "refused": null,
+                }],
+                "usage": null,
+            }),
+        )
+        .acting(owner),
+        EventDraft::new(
+            EventKind::RunPlanned,
+            Author::Bot(bot),
+            json!({
+                "run": first,
+                "step": 1,
+                "call": "plan-1",
+                "entries": [
+                    {"title": "Fetch docs", "state": "done"},
+                    {"title": "Compare", "state": "doing"},
+                ],
+            }),
+        )
+        .acting(owner),
+        EventDraft::new(
+            EventKind::RunStep,
+            Author::Bot(bot),
+            json!({
+                "run": first,
+                "step": 1,
+                "tool_calls": 1,
+                "usage": null,
+            }),
+        )
+        .acting(owner),
+        EventDraft::new(
+            EventKind::ApprovalRequested,
+            Author::Bot(bot),
+            json!({
+                "approval": Id::new(),
+                "run": first,
+                "bot": bot,
+                "computer": computer,
+                "chat": chat,
+                "acting": owner,
+                "action": Id::new(),
+                "index": 0,
+                "step": 2,
+                "call": "shell-1",
+                "tool": "shell",
+                "arguments": {"command": "ls"},
+                "summary": "shell: ls",
+                "reason": "rule",
+                "ambiguous": false,
+            }),
+        )
+        .acting(owner),
+    ];
+    append(
+        &space.store,
+        &space.state,
+        Id::new(),
+        format!("wait:{first}"),
+        waiting_events,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+
+    // The Bot's own subagent_list tool names the waiting turn, not the queued continuation.
+    let list_call = LoopCall {
+        call: "list".into(),
+        tool: neha_loop::tools::SUBAGENT_LIST.into(),
+        arguments: json!({"subagent": subagent}),
+        ..LoopCall::default()
+    };
+    let tool_answer = recorder
+        .subagent(
+            3,
+            &list_call,
+            &neha_loop::tools::SubagentCall::List {
+                subagent: Some(subagent),
+            },
+        )
+        .await
+        .unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&tool_answer.text).unwrap();
+    assert_eq!(parsed["run"], json!(first));
+    assert_eq!(parsed["status"], json!("waiting"));
+    assert_eq!(parsed["steps"], json!(1));
+    assert_eq!(parsed["plan"], json!(2));
+    assert_eq!(parsed["runs"], json!(2));
+
+    // The command surface `subagent_list` and `subagent_show` agree and keep
+    // the active turn's projected step and plan counts.
+    let account = Account {
+        id: owner,
+        display_name: "Ada".to_owned(),
+        is_admin: true,
+        role: neha::role::Role::Owner,
+    };
+    let context = space.context();
+    let listed = crate::commands::subagents::list(&context, &account, chat)
+        .await
+        .unwrap();
+    assert_eq!(listed.result["subagents"][0]["status"], json!("waiting"));
+    assert_eq!(listed.result["subagents"][0]["runs"], json!(2));
+    assert_eq!(listed.result["subagents"][0]["can_stop"], json!(true));
+    let shown = crate::commands::subagents::show(&context, &account, subagent)
+        .await
+        .unwrap();
+    assert_eq!(shown.result["run"], json!(first));
+    assert_eq!(shown.result["status"], json!("waiting"));
+    assert_eq!(shown.result["steps"], json!(1));
+    assert_eq!(shown.result["plan"], json!(2));
+}
+
+#[tokio::test]
+async fn group_approval_cards_include_thread_for_acting_user_subagent_card() {
+    let (space, owner, bot, _chat, _parent) = vault_recorder_space().await;
+    let group = Id::new();
+    let root = Id::new();
+    let parent = Id::new();
+    let child = Id::new();
+    let subagent = Id::new();
+    let approval = Id::new();
+    let action = Id::new();
+    let computer = space.state.read().unwrap().bots[&bot].computer;
+
+    let drafts = vec![
+        EventDraft::new(
+            EventKind::GroupCreated,
+            Author::User(owner),
+            json!({
+                "group": group,
+                "owner": owner,
+                "name": "Research",
+            }),
+        ),
+        EventDraft::new(
+            EventKind::GroupGrantSet,
+            Author::User(owner),
+            json!({
+                "group": group,
+                "principal": {"kind": "bot", "id": bot},
+                "role": "post",
+            }),
+        ),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            json!({
+                "message": root,
+                "chat": group,
+                "text": "Check this",
+            }),
+        ),
+        EventDraft::new(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            json!({
+                "run": parent,
+                "chat": group,
+                "bot": bot,
+                "command": parent,
+                "message": root,
+            }),
+        )
+        .acting(owner),
+        EventDraft::new(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            json!({
+                "run": child,
+                "chat": group,
+                "bot": bot,
+                "command": child,
+                "message": root,
+                "origin": "subagent",
+                "subagent": subagent,
+                "subagent_title": "Research",
+                "subagent_parent": parent,
+                "input": "Check X",
+            }),
+        )
+        .acting(owner),
+        EventDraft::new(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            json!({
+                "run": child,
+                "chat": group,
+                "bot": bot,
+                "command": child,
+                "message": root,
+                "subagent": subagent,
+            }),
+        )
+        .acting(owner),
+        EventDraft::new(
+            EventKind::ApprovalRequested,
+            Author::Bot(bot),
+            json!({
+                "approval": approval,
+                "run": child,
+                "bot": bot,
+                "computer": computer,
+                "chat": group,
+                "acting": owner,
+                "action": action,
+                "index": 0,
+                "step": 1,
+                "call": "c1",
+                "tool": "shell",
+                "arguments": {"command": "ls"},
+                "summary": "shell: ls",
+                "reason": "rule",
+                "ambiguous": false,
+            }),
+        )
+        .acting(owner),
+    ];
+    append(
+        &space.store,
+        &space.state,
+        Id::new(),
+        format!("group-approval-thread:{group}"),
+        drafts,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+
+    let state = space.state.read().unwrap();
+    let cards = crate::commands::approvals::approval_cards_in(&state, group, owner).unwrap();
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0]["run"], json!(child));
+    assert_eq!(cards[0]["thread"], json!(root));
+    assert_eq!(cards[0]["subagent_title"], json!("Research"));
+}
 #[tokio::test]
 async fn a_failed_subagent_delivery_names_the_id_and_reason() {
     use neha_loop::Recorder as _;

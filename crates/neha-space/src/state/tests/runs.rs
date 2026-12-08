@@ -2680,16 +2680,32 @@ fn a_finished_subagent_is_delivered_to_its_parent_once() {
     }
 
     // A child Run works beside the Chat: it never becomes its Working run.
-    let background = state.background_for_chat(chat);
+    let background = state.background_for_chat(chat, Some(owner));
     assert_eq!(
         background
             .iter()
-            .map(|view| (view.subagent, view.title.as_str(), view.status))
+            .map(|view| (
+                view.subagent,
+                view.title.as_str(),
+                view.status,
+                view.can_stop
+            ))
             .collect::<Vec<_>>(),
-        [(subagent, "Research", RunStatus::Running)]
+        [(subagent, "Research", RunStatus::Running, Some(true))]
+    );
+    assert_eq!(
+        state
+            .background_for_chat(chat, Some(Id::new()))
+            .iter()
+            .map(|view| view.can_stop)
+            .collect::<Vec<_>>(),
+        [Some(false)],
+        "a reader who is not the Acting User or owner sees can_stop=false"
     );
     assert!(
-        state.background_for_thread(chat, Id::new()).is_empty(),
+        state
+            .background_for_thread(chat, Id::new(), Some(owner))
+            .is_empty(),
         "a Chat-level Subagent is not listed under a Group Thread"
     );
     assert_eq!(
@@ -2744,7 +2760,7 @@ fn a_finished_subagent_is_delivered_to_its_parent_once() {
         "RunFinished prunes replies but keeps the child result"
     );
     assert!(
-        state.background_for_chat(chat).is_empty(),
+        state.background_for_chat(chat, Some(owner)).is_empty(),
         "a finished Subagent leaves the background status"
     );
     assert_eq!(pending[0].result.as_deref(), Some("X is 42."));
@@ -2871,10 +2887,11 @@ fn a_queued_subagent_turn_does_not_hide_a_waiting_one() {
         ))
         .unwrap();
     state.runs.get_mut(&first).unwrap().status = RunStatus::Waiting;
-    let background = state.background_for_chat(chat);
+    let background = state.background_for_chat(chat, Some(owner));
     assert_eq!(background.len(), 1);
     assert_eq!(background[0].run, first, "waiting outranks the queued turn");
     assert_eq!(background[0].status, RunStatus::Waiting);
+    assert_eq!(background[0].can_stop, Some(true));
 }
 
 #[test]
