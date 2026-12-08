@@ -540,7 +540,7 @@ async fn load_operator() -> Result<HostCredential> {
 }
 
 async fn operator_provider(command: OperatorProviderCommand) -> Result<()> {
-    let credential = load_operator()?;
+    let credential = load_operator().await?;
     match command {
         OperatorProviderCommand::List => {
             let body = host::admin_providers(&credential).await?;
@@ -657,7 +657,7 @@ async fn resolve_operator_model(credential: &HostCredential, target: &str) -> Re
 }
 
 async fn operator_model(command: OperatorModelCommand) -> Result<()> {
-    let credential = load_operator()?;
+    let credential = load_operator().await?;
     match command {
         OperatorModelCommand::List => {
             let body = host::admin_models(&credential).await?;
@@ -798,7 +798,7 @@ async fn operator_model(command: OperatorModelCommand) -> Result<()> {
 }
 
 async fn operator_credit(command: OperatorCreditCommand) -> Result<()> {
-    let credential = load_operator()?;
+    let credential = load_operator().await?;
     match command {
         OperatorCreditCommand::List { json } => {
             let overview = host::admin_credits(&credential).await?;
@@ -973,7 +973,7 @@ async fn operator_credit(command: OperatorCreditCommand) -> Result<()> {
 }
 
 async fn operator_usage(space: Option<String>, period: &str, json: bool) -> Result<()> {
-    let credential = load_operator()?;
+    let credential = load_operator().await?;
     let space_id = match space.as_deref() {
         Some(target) => Some(space_target(&credential, target).await?),
         None => None,

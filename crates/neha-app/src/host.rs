@@ -1126,7 +1126,7 @@ pub async fn release_sealed_address(credential: &HostCredential, address: &str) 
 pub async fn admin_providers(credential: &HostCredential) -> Result<Value> {
     let response = client()
         .get(format!("{}/api/host/admin/providers", credential.url))
-        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .bearer_auth(&credential.token)
         .send()
         .await
         .map_err(reqwest::Error::without_url)
@@ -1144,7 +1144,7 @@ pub async fn admin_add_provider(credential: &HostCredential, body: &Value) -> Re
     let response = client()
         .post(format!("{}/api/host/admin/providers", credential.url))
         .header(ORIGIN, origin)
-        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .bearer_auth(&credential.token)
         .json(body)
         .send()
         .await
@@ -1163,7 +1163,7 @@ pub async fn admin_delete_provider(credential: &HostCredential, id: &str) -> Res
     let response = client()
         .delete(format!("{}/api/host/admin/providers/{id}", credential.url))
         .header(ORIGIN, origin)
-        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .bearer_auth(&credential.token)
         .send()
         .await
         .map_err(reqwest::Error::without_url)
@@ -1176,7 +1176,7 @@ pub async fn admin_delete_provider(credential: &HostCredential, id: &str) -> Res
 pub async fn admin_models(credential: &HostCredential) -> Result<Value> {
     let response = client()
         .get(format!("{}/api/host/admin/models", credential.url))
-        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .bearer_auth(&credential.token)
         .send()
         .await
         .map_err(reqwest::Error::without_url)
@@ -1198,7 +1198,7 @@ pub async fn admin_update_model(
     let response = client()
         .patch(format!("{}/api/host/admin/models/{id}", credential.url))
         .header(ORIGIN, origin)
-        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .bearer_auth(&credential.token)
         .json(patch)
         .send()
         .await
@@ -1220,7 +1220,7 @@ pub async fn admin_update_billing_config(
     let response = client()
         .patch(format!("{}/api/host/admin/billing/config", credential.url))
         .header(ORIGIN, origin)
-        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .bearer_auth(&credential.token)
         .json(patch)
         .send()
         .await
@@ -1237,7 +1237,7 @@ pub async fn admin_update_billing_config(
 pub async fn admin_credits(credential: &HostCredential) -> Result<Value> {
     let response = client()
         .get(format!("{}/api/host/admin/credits", credential.url))
-        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .bearer_auth(&credential.token)
         .send()
         .await
         .map_err(reqwest::Error::without_url)
@@ -1256,7 +1256,7 @@ pub async fn admin_credit_detail(credential: &HostCredential, space_id: &str) ->
             "{}/api/host/admin/credits/{space_id}",
             credential.url
         ))
-        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .bearer_auth(&credential.token)
         .send()
         .await
         .map_err(reqwest::Error::without_url)
@@ -1282,7 +1282,7 @@ pub async fn admin_grant_credit(
             credential.url
         ))
         .header(ORIGIN, origin)
-        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .bearer_auth(&credential.token)
         .json(&serde_json::json!({"amount_usd": amount_usd, "note": note}))
         .send()
         .await
@@ -1309,7 +1309,7 @@ pub async fn admin_revoke_credit(
             credential.url
         ))
         .header(ORIGIN, origin)
-        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .bearer_auth(&credential.token)
         .json(&serde_json::json!({"amount_usd": amount_usd, "note": note}))
         .send()
         .await
@@ -1335,7 +1335,7 @@ pub async fn admin_set_credit_suspended(
             credential.url
         ))
         .header(ORIGIN, origin)
-        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .bearer_auth(&credential.token)
         .json(&serde_json::json!({"suspended": suspended}))
         .send()
         .await
@@ -1361,7 +1361,7 @@ pub async fn admin_usage(
     }
     let response = client()
         .get(url)
-        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .bearer_auth(&credential.token)
         .send()
         .await
         .map_err(reqwest::Error::without_url)
