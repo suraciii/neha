@@ -4,7 +4,7 @@ A Computer is the machine a Bot's actions run on: a Hosted Computer the Space pr
 
 This guide creates and shares Hosted Computers, and pairs the machine that runs a Space as a Local Computer. It follows [Quick start](quickstart.md), so the Space, its Admin, a Provider, and a Chat already exist.
 
-This guide pairs the machine that runs the Space through its local ticket, and a machine on another network through a pairing code. A public Space needs a public https origin and a proxy in front of it; [Deploying a Space](deploying.md) covers that.
+This guide pairs the machine that runs the Space through its local ticket, and a machine on another network, or a containerized Space on this one, through a pairing code. One machine may serve several Spaces at once. A public Space needs a public https origin and a proxy in front of it; [Deploying a Space](deploying.md) covers that.
 
 ## What you need
 
@@ -47,13 +47,17 @@ target/debug/neha computer run
 
 Keep that terminal open. The Space shows the Computer as online while the daemon runs, and the run prints the Workspace root it serves.
 
+A machine may serve several Spaces. Each `computer pair` adds or updates one entry in the machine's pairing file, and `neha computer run` with no `--space` serves every entry on its own channel: each Space gets its own Local Computer, its own Workspace root, and its own reconnect, so one Space going away leaves the others online. Pass `--space <url>` to `computer run` to serve only that Space, which the desktop app does when it starts one Space's Computer.
+
+`neha computer pairings` lists the Spaces this machine serves, one per line: the stable Space key, the Space URL, the Computer id, and the Workspace root. `neha computer unpair --space <url>` forgets one pairing and leaves the rest; stop `neha computer run` first, because a running daemon keeps serving the Space it loaded.
+
 The ticket admits one pairing for one Space start and expires after 10 minutes. A Space with a Space Owner writes its startup ticket as one file per Space under the machine's Neha configuration directory, with mode 0600, which granted mode hides from Bots.
 
 Each Space's ticket sits at `$XDG_CONFIG_HOME/neha/spaces/<space-key>/local-computer.ticket`, or `~/.config/neha/spaces/<space-key>/local-computer.ticket` when `XDG_CONFIG_HOME` is not set; on Windows it is under `%LOCALAPPDATA%\Neha\spaces`. `computer pair` scans `spaces/` and pairs the Space whose URL its ticket names; `--ticket-file` names another file. When no ticket file exists, a signed-in CLI asks the Space that saved its session for one, so only that fallback needs a signed-in CLI.
 
 The Computer belongs to the User the ticket names: the Space Owner for a startup ticket, or the signed-in User who asked for one.
 
-Run `neha computer pair` again if the ticket expired or was used, and restart the Space first if it wrote the old one. Pass `--yes` to skip the confirmation, `--space <url>` to name the Space address, and `--ticket-file <path>` to name another ticket file. A local ticket names this machine's Space, and the fallback calls only the Space that saved the CLI session.
+Run `neha computer pair` again if the ticket expired or was used, and restart the Space first if it wrote the old one. Pass `--yes` to skip the confirmation, `--space <url>` to name the Space address, and `--ticket-file <path>` to name another ticket file. A local ticket names this machine's Space, and the fallback calls only the Space that saved the CLI session. Pairing the same Space again updates that one entry: the new Computer replaces the old one in the same Workspace, and the other Spaces' entries stay as they were.
 
 ## Pair another machine
 
@@ -76,18 +80,26 @@ Sign in to the Space on any client and enter the code. Settings → Personal →
 Paired Computer <computer-id> with https://neha.example.com.
 ```
 
-The Computer belongs to the User who entered the code. The code is shown as `XXXX-XXXX`, expires after fifteen minutes, and can be entered with or without the dash. Only a Space with a public https origin is accepted for this path; a remote `http://` origin is refused before any secret leaves the machine. A local ticket is never used, and no saved session token is sent to that origin.
+The Computer belongs to the User who entered the code. The code is shown as `XXXX-XXXX`, expires after fifteen minutes, and can be entered with or without the dash. A Space on another machine must use a public https origin for this path; a remote `http://` origin is refused before any secret leaves the machine. A local ticket is never used, and no saved session token is sent to that origin.
+
+The same code flow serves a containerized Hosted Space on this machine. A Space in a container or behind Caddy is reached through its proxy, so the request does not arrive from loopback and the Space's local-ticket route refuses it. Pass `--pairing-code` to choose the code flow even though the URL looks local:
+
+```bash
+target/debug/neha computer pair --space https://localhost --pairing-code
+```
+
+Use the flag for `https://*.localhost` and `http://127.0.0.1:<port>` too when they front a containerized Space; it changes no trust, because the Space still asks a signed-in User to approve the printed code. [Run a Space in containers](container.md) covers the deployment.
 
 Start the daemon with `neha computer run` after the pairing. It connects to the Space's public origin over `wss://`, and the Space gives a Bot's shell commands that same origin, so `neha file get` and `neha chat send --file` work from the Bot's machine.
 
 Run `neha computer pair --space <origin>` again if the code expired, or approve a fresh code from another client. A used or expired code answers no poll.
 
 
-The machine keeps its configuration in `~/.config/neha/computer.json` with mode 0600. `$XDG_CONFIG_HOME/neha` replaces that directory when `XDG_CONFIG_HOME` is set, and `NEHA_COMPUTER_HOME` replaces both. Each Bot works in a directory of its own under `~/.neha/workspaces` by default; pass `--workspace <directory>` to `computer pair` to put those directories under another root, and a root inside the configuration directory is refused.
+The machine keeps its pairings in one protected configuration file, `~/.config/neha/computer.json`, with mode 0600. `$XDG_CONFIG_HOME/neha` replaces that directory when `XDG_CONFIG_HOME` is set, and `NEHA_COMPUTER_HOME` replaces both. Version 2 of the file holds one entry for each Space, with the Space's stable key, URL, Computer id, token, and Workspace root; an older single-Space file is read and upgraded on the next write without moving that Space's Workspace. A new Space gets its own root under `~/.neha/computer-workspaces/<slug>` (Windows `~/Neha/computer-workspaces/<slug>`); pass `--workspace <directory>` to `computer pair` to choose another. Two Spaces may not share a Workspace root or nest one inside the other, and no root may be inside the configuration directory; pairing and `computer run` refuse such a layout.
 
 ## Revoke a machine
 
-`neha computer revoke <computer-id>` withdraws a Local Computer's access. The owner runs it from any signed-in client; the machine's daemon drops its connection and its next reconnect is refused, so it exits instead of retrying. The Computer stays listed as offline, and its Bots wait.
+`neha computer revoke <computer-id>` withdraws a Local Computer's access. The owner runs it from any signed-in client; the machine's daemon drops that Space's connection and its next reconnect is refused, so it stops retrying for that Space. Revocation is per Space: the daemon keeps serving the machine's other Spaces and exits only when every paired Space has revoked it or the User stops it. The Computer stays listed as offline, and its Bots wait.
 
 Revocation is not deletion: the Computer record and its Workspace stay. Pair the machine again to use it, which creates a new Computer; move Bots to it with `neha bot move`.
 
@@ -183,10 +195,10 @@ A process-local Hosted Computer needs `bubblewrap` on the Space machine. Where i
 
 ## The Local Computer's Workspace and the write fence
 
-On a Local Computer, the Workspace root is `~/.neha/workspaces` by default; `--workspace` on `computer pair` chooses another root. The root holds one directory for each Bot, named by the Bot's id:
+On a Local Computer, each Space serves its own Workspace root. A Space paired now gets `~/.neha/computer-workspaces/<slug>` by default, where `<slug>` is stable for that Space (Windows `~/Neha/computer-workspaces/<slug>`); a version 1 pairing keeps its old `~/.neha/workspaces` root. `--workspace` on `computer pair` chooses another root for that one Space. The root holds one directory for each Bot, named by the Bot's id:
 
 ```text
-~/.neha/workspaces/<bot-id>/
+~/.neha/computer-workspaces/<slug>/<bot-id>/
 ```
 
 The directory is created when the Bot first runs an action. Every action of the Bot starts in its own directory, or in the directory `--cwd` names for that run: a relative path names a file inside it, and `pwd` prints it. The `Workspace root:` line from `neha computer run` names the root the daemon actually serves.
@@ -377,7 +389,10 @@ The machine ends the command it was running when the channel drops. macOS cleans
 | --- | --- |
 | `pair` asks for a Space URL | Pass `--space <url>`, or sign in from the CLI so it can ask the Space for a ticket. |
 | `pair` stops before printing a Computer | Read the error it prints. A ticket that expired or was used, a workspace directory it cannot create, and a Space it cannot reach are the common causes. |
+| `pair` returns 403 for a Space that looks local | The URL is loopback, but the Space is reached through a container proxy, so its local-ticket route refuses the machine. Run `neha computer pair --space <url> --pairing-code` and approve the printed code. |
 | `pair` or `computer run` reports an older pairing | The old `~/.neha/computer.json` blocks both commands while it exists. Delete it, or move it into storage the machine's Bots cannot read, then run `neha computer pair`; the new pairing goes in `~/.config/neha/computer.json`. Any copy may still hold a valid credential, so keep it private. |
+| `computer run` refuses `--workspace` | The machine is paired with more than one Space, so one directory cannot be the Workspace of all of them. Pass `--space <url>` with `--workspace`, or give each Space its own root. |
+| `computer pairings` lists nothing | The machine has no saved pairing. Run `neha computer pair`, or check that `NEHA_COMPUTER_HOME` names the directory the daemon uses. |
 | A `computer list` workspace is empty | A Local Computer's workspace is empty when the Space recorded no path for it; a Local Computer paired with `computer pair` records none. `neha computer run` prints the real root. |
 | `bot create` or `bot move` refuses an exclusive Computer | The Computer already has a Bot. Make it shared with `neha computer update <computer-id> --shared`, or choose another Computer. |
 | `computer update` refuses `--exclusive` | More than one Bot uses the Computer. Move a Bot to another Computer first. |
@@ -403,6 +418,7 @@ The machine ends the command it was running when the channel drops. macOS cleans
 ## Limits
 
 - A Local Computer can be revoked but not deleted; re-pairing creates a new Computer and leaves the old record offline.
+- One machine may serve several Spaces. Each has its own pairing entry, Local Computer, and Workspace root; `neha computer unpair --space <url>` forgets one entry, and one Space's revocation leaves the others serving.
 - Moving a Bot does not carry its files: the old Computer keeps its Workspace, and the new one gives the Bot a directory of its own. Saving and restoring a Workspace are not available.
 - A Hosted Computer in a Local Space still runs only in the Space process. The containerized Hosted Space runs it in a worker container; a Local Computer never does.
 - There is no client command to start, stop, or delete a Hosted Computer, and no on-demand stop for a process-local one. A worker-backed Hosted Computer wakes and stops from its work and idle settings; the Supervisor is internal. A provider-backed Hosted machine is not specified yet.

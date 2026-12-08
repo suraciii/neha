@@ -73,6 +73,10 @@ pub(super) type Screens = Arc<Mutex<HashMap<String, ScreenSession>>>;
 #[derive(Default)]
 pub(super) struct ControlState {
     local: bool,
+    /// The Space this channel serves, so its status events name it.
+    space_key: String,
+    space_url: String,
+    computer_id: String,
     /// Connected viewer bridges on the shared Local display.
     viewers: usize,
     action_guard: Arc<tokio::sync::Mutex<()>>,
@@ -106,7 +110,9 @@ impl ControlState {
     fn report(&self, event: &'static str) {
         if self.local {
             tracing::info!(target: "neha::computer::status", event, viewers = self.viewers,
-                controlled = !self.sessions.is_empty(), "Local screen activity changed");
+                controlled = !self.sessions.is_empty(),
+                space_key = %self.space_key, space_url = %self.space_url,
+                computer_id = %self.computer_id, "Local screen activity changed");
         }
     }
 
@@ -121,6 +127,14 @@ impl ControlState {
             local,
             ..Self::default()
         }
+    }
+
+    /// Names the Space this channel serves in its status events.
+    pub(super) fn with_space(mut self, config: &Config) -> Self {
+        self.space_key = config.space_key.clone();
+        self.space_url = config.space_url.clone();
+        self.computer_id = config.computer.clone();
+        self
     }
 
     pub(super) async fn order_local_action(
@@ -1129,6 +1143,17 @@ mod tests {
         desktop_may_stop, retain_screen_task, retire_desktop_if_idle,
     };
 
+    /// The Space a status-event test's channel serves.
+    fn space_config() -> super::Config {
+        super::Config {
+            space_key: "http://neha-test.localhost".to_owned(),
+            space_url: "http://neha-test.localhost:7337".to_owned(),
+            computer: "01890a5d-ac96-774b-bcce-b302099a8057".to_owned(),
+            token: "machine-token".to_owned(),
+            workspace: std::env::temp_dir(),
+        }
+    }
+
     #[test]
     fn local_activity_records_count_live_viewers_and_input_routes() {
         use tracing_subscriber::layer::SubscriberExt as _;
@@ -1140,7 +1165,9 @@ mod tests {
                 .with_writer(log.reopen().unwrap()),
         );
         tracing::subscriber::with_default(subscriber, || {
-            let controls = Arc::new(Mutex::new(super::ControlState::new(true)));
+            let controls = Arc::new(Mutex::new(
+                super::ControlState::new(true).with_space(&space_config()),
+            ));
             let desktops = Desktops::new(std::env::temp_dir(), DesktopSettings::default());
             let _first = super::LocalViewer::opened(&controls);
             let second = super::LocalViewer::opened(&controls);
@@ -1154,6 +1181,12 @@ mod tests {
             .map(|line| {
                 let record: serde_json::Value = serde_json::from_str(line).unwrap();
                 assert_eq!(record["target"], "neha::computer::status");
+                assert_eq!(record["space_key"], "http://neha-test.localhost");
+                assert_eq!(record["space_url"], "http://neha-test.localhost:7337");
+                assert_eq!(
+                    record["computer_id"],
+                    "01890a5d-ac96-774b-bcce-b302099a8057"
+                );
                 serde_json::json!([record["event"], record["viewers"], record["controlled"]])
             })
             .collect();

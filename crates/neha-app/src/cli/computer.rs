@@ -18,6 +18,9 @@ pub(super) enum ComputerCommand {
         /// The Space URL; a remote https origin pairs with a device code.
         #[arg(long)]
         space: Option<String>,
+        /// Pair with a pairing code even when the Space is on this machine.
+        #[arg(long)]
+        pairing_code: bool,
         /// The ticket file; defaults to a Space ticket under the Neha
         /// configuration directory.
         #[arg(long)]
@@ -39,9 +42,20 @@ pub(super) enum ComputerCommand {
     CaptureScreen,
     /// Start this machine's daemon with its saved pairing.
     Run {
+        /// The Space URL or stable key; defaults to every paired Space.
+        #[arg(long)]
+        space: Option<String>,
         /// The Workspace root that holds one folder per Bot.
         #[arg(long)]
         workspace: Option<std::path::PathBuf>,
+    },
+    /// List the Spaces this machine serves.
+    Pairings,
+    /// Forget one Space's pairing and keep the others.
+    Unpair {
+        /// The Space URL or stable key.
+        #[arg(long)]
+        space: String,
     },
     /// Add the machine that printed a pairing code to this Space.
     Add {
@@ -103,11 +117,18 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
     match command {
         ComputerCommand::Pair {
             space,
+            pairing_code,
             ticket_file,
             workspace,
             yes,
-        } => computer_runtime::pair(space, ticket_file, workspace, yes).await?,
-        ComputerCommand::Run { workspace } => computer_runtime::run(workspace).await?,
+        } => {
+            computer_runtime::pair(space, pairing_code, ticket_file, workspace, yes).await?;
+        }
+        ComputerCommand::Run { space, workspace } => {
+            computer_runtime::run(space, workspace).await?;
+        }
+        ComputerCommand::Pairings => computer_runtime::pairings()?,
+        ComputerCommand::Unpair { space } => computer_runtime::unpair(&space)?,
         ComputerCommand::Worker => computer_runtime::worker().await?,
         ComputerCommand::ProbeScreen | ComputerCommand::CaptureScreen => {
             unreachable!("synchronous helper")

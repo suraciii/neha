@@ -6,13 +6,22 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result, bail};
 use neha::id::Id;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
 
 use crate::client::{self, Credential};
 use neha_space::diagnostics::scrub_error;
 
-/// What a paired machine remembers between starts.
+/// What a paired machine remembers about one Space.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Config {
+    /// The stable identity of this Space in the machine's pairing table.
+    ///
+    /// A Local Space reached through its own browser hostname keeps
+    /// `http://neha-<hash>.localhost` without the port that changes at every
+    /// start; every other Space keeps its whole origin. A version 1 pairing
+    /// predates the key, so a missing one is derived from `space_url` on read.
+    #[serde(default)]
+    pub(super) space_key: String,
     /// The Space's base URL.
     pub(super) space_url: String,
     /// The Computer this machine is.
@@ -24,21 +33,17 @@ pub(super) struct Config {
 }
 
 impl Config {
-    /// Loads the saved pairing.
-    pub(super) fn load() -> Result<Self> {
-        refuse_older_pairing()?;
-        Self::load_from(&config_path()?)
+    /// Loads the one pairing saved at one path.
+    pub(super) fn load_from(path: &Path) -> Result<Self> {
+        Pairings::load_from(path)?.one()
     }
 
-    /// Loads the pairing saved at one path.
-    pub(super) fn load_from(path: &Path) -> Result<Self> {
-        let bytes = std::fs::read(path).with_context(|| {
-            format!(
-                "not paired: {} is missing; run `neha computer pair`",
-                path.display()
-            )
-        })?;
-        serde_json::from_slice(&bytes).context("the saved computer configuration is corrupt")
+    /// Returns a copy with its Space URL and key canonicalized.
+    pub(super) fn normalized(mut self) -> Result<Self> {
+        self.space_url = normalized_any_space_url(&self.space_url)
+            .context("the saved Space URL is not usable; run `neha computer pair` again")?;
+        self.space_key = space_key_for(&self.space_url)?;
+        Ok(self)
     }
 
     /// Reads the identity, token, origin, and mount a worker container gets.
@@ -63,8 +68,13 @@ impl Config {
             .with_context(|| format!("cannot create {}", workspace.display()))?;
         let workspace = std::fs::canonicalize(&workspace)
             .with_context(|| format!("cannot resolve {}", workspace.display()))?;
+        // A worker may reach its Space over a private deployment address, so
+        // its URL is not held to the Local Computer pairing rules; the key is
+        // only an identity for logs.
+        let space_key = space_key_of(&space_url);
 
         Ok(Self {
+            space_key,
             space_url,
             computer,
             token,
@@ -74,18 +84,208 @@ impl Config {
 
     /// Saves the pairing at one path, readable only by this machine user.
     pub(super) fn save_to(&self, path: &Path) -> Result<()> {
-        client::write_private(path, &serde_json::to_vec(self)?)
+        Pairings::single(self.clone()).save_to(path)
     }
 }
 
-/// Pairs this machine with the Space on this machine, without a code.
+/// The version of the pairing document this build reads and writes.
+const PAIRINGS_VERSION: u64 = 2;
+
+/// Everything this machine remembers about the Spaces it serves.
+///
+/// Version 2 holds one record per Space. A version 1 file held a single record;
+/// reading one upgrades it without moving its Workspace, and the next write
+/// stores version 2.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Pairings {
+    spaces: Vec<Config>,
+}
+
+/// A version 2 document as it is written.
+#[derive(Serialize)]
+struct Document<'a> {
+    version: u64,
+    spaces: &'a [Config],
+}
+
+/// A saved document of any version.
+#[derive(Deserialize)]
+struct SavedDocument {
+    version: u64,
+    spaces: Vec<Config>,
+}
+
+impl Pairings {
+    /// Loads every saved pairing.
+    pub(super) fn load() -> Result<Self> {
+        Self::load_from(&config_path()?)
+    }
+
+    /// Loads every saved pairing, or returns `None` when none is saved.
+    pub(super) fn load_optional() -> Result<Option<Self>> {
+        Self::load_optional_from(&config_path()?)
+    }
+
+    /// Loads the pairings saved at one path.
+    fn load_from(path: &Path) -> Result<Self> {
+        match Self::load_optional_from(path)? {
+            Some(pairings) => Ok(pairings),
+            None => bail!(
+                "not paired: {} is missing; run `neha computer pair`",
+                path.display()
+            ),
+        }
+    }
+
+    /// Loads the pairings saved at one path, or `None` when it does not exist.
+    fn load_optional_from(path: &Path) -> Result<Option<Self>> {
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => {
+                return Err(error).with_context(|| format!("cannot read {}", path.display()));
+            }
+        };
+        Self::parse(&bytes).map(Some).with_context(|| {
+            format!(
+                "the saved computer configuration {} is not usable",
+                path.display()
+            )
+        })
+    }
+
+    /// Reads a version 2 document or upgrades a version 1 record.
+    fn parse(bytes: &[u8]) -> Result<Self> {
+        let value: serde_json::Value =
+            serde_json::from_slice(bytes).context("the saved computer configuration is corrupt")?;
+        if value.get("version").is_none() {
+            let config: Config = serde_json::from_value(value)
+                .context("the saved computer configuration is corrupt")?;
+            return Self::upgraded(vec![config]);
+        }
+        let document: SavedDocument =
+            serde_json::from_value(value).context("the saved computer configuration is corrupt")?;
+        if document.version != PAIRINGS_VERSION {
+            bail!(
+                "the saved computer configuration has version {}, which this Neha does not read",
+                document.version
+            );
+        }
+        Self::upgraded(document.spaces)
+    }
+
+    /// Derives the key of a record written before keys existed, and refuses a
+    /// file that pairs one Space twice.
+    fn upgraded(mut spaces: Vec<Config>) -> Result<Self> {
+        for space in &mut spaces {
+            if space.space_key.trim().is_empty() {
+                space.space_key = space_key_for(&space.space_url)
+                    .unwrap_or_else(|_| space.space_url.trim_end_matches('/').to_owned());
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        for space in &spaces {
+            if !seen.insert(space.space_key.clone()) {
+                bail!(
+                    "the saved computer configuration pairs the Space {} twice; remove one entry",
+                    space.space_key
+                );
+            }
+        }
+        Ok(Self { spaces })
+    }
+
+    /// Pairs one Space in a document of its own.
+    fn single(config: Config) -> Self {
+        Self {
+            spaces: vec![config],
+        }
+    }
+
+    /// Returns the one pairing, refusing a document that holds several.
+    fn one(&self) -> Result<Config> {
+        match self.spaces.as_slice() {
+            [config] => Ok(config.clone()),
+            [] => bail!(
+                "not paired: this machine has no saved Local Computer; run `neha computer pair`"
+            ),
+            _ => bail!("this machine is paired with several Spaces; pass --space to choose one"),
+        }
+    }
+
+    /// The Spaces this machine serves.
+    pub(super) fn spaces(&self) -> &[Config] {
+        &self.spaces
+    }
+
+    /// Whether the machine is paired with no Space.
+    pub(super) fn is_empty(&self) -> bool {
+        self.spaces.is_empty()
+    }
+
+    /// Finds one pairing by its `space_key` or `space_url`.
+    pub(super) fn find(&self, space: &str) -> Result<Option<Config>> {
+        let url = normalized_any_space_url(space).context("--space is not a usable Space URL")?;
+        let key = space_key_for(&url)?;
+        Ok(self
+            .spaces
+            .iter()
+            .find(|saved| {
+                saved.space_key == key
+                    || space_key_of(&saved.space_url) == key
+                    || saved.space_url == url
+                    || same_origin(&saved.space_url, &url).unwrap_or(false)
+            })
+            .cloned())
+    }
+
+    /// Records one pairing, replacing the record with the same Space key.
+    pub(super) fn upsert(&mut self, config: Config) {
+        match self
+            .spaces
+            .iter_mut()
+            .find(|saved| saved.space_key == config.space_key)
+        {
+            Some(saved) => *saved = config,
+            None => self.spaces.push(config),
+        }
+    }
+
+    /// Forgets one pairing.
+    pub(super) fn remove(&mut self, space_key: &str) -> Option<Config> {
+        let index = self
+            .spaces
+            .iter()
+            .position(|saved| saved.space_key == space_key)?;
+        Some(self.spaces.remove(index))
+    }
+
+    /// Saves every pairing at the machine's configuration path.
+    pub(super) fn save(&self) -> Result<()> {
+        self.save_to(&config_path()?)
+    }
+
+    /// Saves every pairing atomically at one path.
+    fn save_to(&self, path: &Path) -> Result<()> {
+        let document = Document {
+            version: PAIRINGS_VERSION,
+            spaces: &self.spaces,
+        };
+        client::write_private(path, &serde_json::to_vec(&document)?)
+    }
+}
+
+/// Pairs this machine with a Space, on this machine or another.
 ///
 /// The ticket normally comes from the file `neha serve` wrote. A Space that
 /// started without an Admin writes none; a signed-in CLI asks the Space for one
-/// instead. The pairing is saved in the configuration directory, and
-/// `neha computer run` then serves it.
+/// instead. `pairing_code` forces the code flow even for a Space on this
+/// machine: a containerized Hosted Space is reached through its proxy, so its
+/// local-ticket route refuses this machine. The pairing is saved in the
+/// configuration directory, and `neha computer run` then serves it.
 pub async fn pair(
     space: Option<String>,
+    pairing_code: bool,
     ticket_file: Option<PathBuf>,
     workspace: Option<PathBuf>,
     yes: bool,
@@ -94,20 +294,31 @@ pub async fn pair(
     // A session credential left in the working directory by the old resolver
     // is a secret a Bot could read; refuse to pair when it cannot be cleaned.
     migrate_legacy_credential()?;
+    if pairing_code && ticket_file.is_some() {
+        bail!("--pairing-code pairs with a code; leave out --ticket-file");
+    }
 
     // A Workspace the configuration directory would leak into is refused
     // before anything reaches a Space.
     let config_directory = config_directory()?;
-    let (workspace, default_workspace) = match workspace {
-        Some(path) => (path, false),
-        None => (default_workspace()?, true),
-    };
-    refuse_workspace(&config_directory, &workspace)?;
+    if let Some(workspace) = workspace.as_deref() {
+        refuse_workspace(&config_directory, workspace)?;
+    }
+    let mut pairings = Pairings::load_optional()?.unwrap_or_default();
 
     // The explicit Space decides the flow before any ticket is read or any
-    // request is made: a Space on another machine pairs through a code, while
-    // a loopback Space keeps the local ticket.
-    let explicit_space = space.as_deref().map(normalized_any_space_url).transpose()?;
+    // request is made: a Space on another machine pairs through a code, and so
+    // does any Space when `--pairing-code` asks for one.
+    let explicit_space = space
+        .as_deref()
+        .map(normalized_any_space_url)
+        .transpose()
+        .context("--space is not a usable Space URL")?;
+    if pairing_code {
+        let space_url = explicit_space
+            .context("--pairing-code needs --space <url> to name the Space it pairs with")?;
+        return pair_with_code(space_url, workspace, &config_directory, &mut pairings, yes).await;
+    }
     let remote_space = explicit_space
         .clone()
         .filter(|origin| !is_loopback_space_url(origin));
@@ -118,11 +329,11 @@ pub async fn pair(
                  --space names another machine"
             );
         }
-        return pair_remote(
+        return pair_with_code(
             remote_space,
             workspace,
             &config_directory,
-            default_workspace,
+            &mut pairings,
             yes,
         )
         .await;
@@ -209,19 +420,20 @@ pub async fn pair(
         (space_url, String::new(), true)
     };
 
+    let (workspace, secure_workspace) =
+        resolve_pairing_workspace(&pairings, &config_directory, &space_url, workspace)?;
     if !confirm_pairing(&space_url, yes)? {
         println!("Pairing cancelled.");
         return Ok(());
     }
 
-    std::fs::create_dir_all(&workspace)
-        .with_context(|| format!("cannot create {}", workspace.display()))?;
-    if default_workspace {
-        client::restrict(&workspace, 0o700)?;
-    }
-    let workspace = std::fs::canonicalize(&workspace)
-        .with_context(|| format!("cannot resolve {}", workspace.display()))?;
-    refuse_workspace(&config_directory, &workspace)?;
+    let space_key = space_key_for(&space_url)?;
+    let workspace = prepare_workspace(&workspace, secure_workspace)?;
+    refuse_workspace_among(
+        &config_directory,
+        &other_workspaces(&pairings, &space_key),
+        &workspace,
+    )?;
 
     let ticket = if needs_ticket {
         let credential = credential.as_ref().context(
@@ -239,12 +451,14 @@ pub async fn pair(
         .await
         .with_context(|| format!("this Computer could not pair with the Space at {space_url}"))?;
     let config = Config {
+        space_key,
         space_url,
         computer: paired.computer,
         token: paired.credential,
         workspace,
     };
-    config.save_to(&config_path()?)?;
+    pairings.upsert(config.clone());
+    pairings.save()?;
     println!(
         "Paired Computer {} with {}.",
         config.computer, config.space_url
@@ -269,31 +483,34 @@ pub async fn pair(
     Ok(())
 }
 
-/// Pairs this machine with a Space reached over the network.
+/// Pairs this machine with a Space through a pairing code.
 ///
-/// The machine starts a pairing and prints a code; a signed-in User approves
-/// it on any client, and this machine polls until the Space records its
-/// Computer. No local ticket, saved session, or loopback address is involved.
-async fn pair_remote(
+/// The machine starts a pairing and prints a code; a signed-in User approves it
+/// on any client, and this machine polls until the Space records its Computer.
+/// No local ticket or saved session is involved. The flow serves a Space on
+/// another machine and a containerized Hosted Space on this one, whose proxy
+/// refuses the local-ticket route.
+async fn pair_with_code(
     space_url: String,
-    workspace: PathBuf,
+    workspace: Option<PathBuf>,
     config_directory: &Path,
-    default_workspace: bool,
+    pairings: &mut Pairings,
     yes: bool,
 ) -> Result<()> {
+    let (workspace, secure_workspace) =
+        resolve_pairing_workspace(pairings, config_directory, &space_url, workspace)?;
     if !confirm_pairing(&space_url, yes)? {
         println!("Pairing cancelled.");
         return Ok(());
     }
 
-    std::fs::create_dir_all(&workspace)
-        .with_context(|| format!("cannot create {}", workspace.display()))?;
-    if default_workspace {
-        client::restrict(&workspace, 0o700)?;
-    }
-    let workspace = std::fs::canonicalize(&workspace)
-        .with_context(|| format!("cannot resolve {}", workspace.display()))?;
-    refuse_workspace(config_directory, &workspace)?;
+    let space_key = space_key_for(&space_url)?;
+    let workspace = prepare_workspace(&workspace, secure_workspace)?;
+    refuse_workspace_among(
+        config_directory,
+        &other_workspaces(pairings, &space_key),
+        &workspace,
+    )?;
     let workspace_text = workspace
         .to_str()
         .context("the Workspace path is not valid UTF-8; pairing needs a text path")?;
@@ -315,12 +532,14 @@ async fn pair_remote(
         .await
         .with_context(|| format!("cannot poll the pairing at {space_url}"))?;
     let config = Config {
+        space_key,
         space_url: space_url.clone(),
         computer,
         token,
         workspace,
     };
-    config.save_to(&config_path()?)?;
+    pairings.upsert(config.clone());
+    pairings.save()?;
     println!(
         "Paired Computer {} with {}.",
         config.computer, config.space_url
@@ -477,6 +696,43 @@ fn is_loopback_host(host: &str) -> bool {
     // RFC 6761 reserves `.localhost` for this machine; the multi-Space
     // development example opens `work.localhost` over http.
     host == "127.0.0.1" || host == "::1" || host == "localhost" || host.ends_with(".localhost")
+}
+
+/// Returns the stable identity of one Space in this machine's pairing table.
+///
+/// A Local Space's browser hostname, `http://neha-<hash>.localhost:<port>`,
+/// keeps its identity across the random port a restart picks; every other
+/// origin keeps its scheme, host, and port, because two ports are two Spaces.
+pub(super) fn space_key_for(space_url: &str) -> Result<String> {
+    let normalized = normalized_any_space_url(space_url)?;
+    Ok(space_key_of(&normalized))
+}
+
+/// Returns the stable identity of one Space from an already-trusted URL.
+fn space_key_of(space_url: &str) -> String {
+    let Ok(parsed) = reqwest::Url::parse(space_url) else {
+        return space_url.to_owned();
+    };
+    let Some(host) = parsed.host_str() else {
+        return space_url.to_owned();
+    };
+    if parsed.scheme() == "http" && is_browser_host(host) {
+        return format!("http://{host}");
+    }
+
+    space_url.to_owned()
+}
+
+/// Returns whether a host is a Local Space's own browser hostname.
+///
+/// `neha-<hash>.localhost` belongs to exactly one Space start after another,
+/// so the port is not part of its identity; no other loopback or public host
+/// has that property.
+fn is_browser_host(host: &str) -> bool {
+    let Some((local, domain)) = host.split_once('.') else {
+        return false;
+    };
+    domain == "localhost" && local.starts_with("neha-") && local.len() > "neha-".len()
 }
 
 /// Returns the name this machine reports to a remote Space.
@@ -901,7 +1157,7 @@ fn older_pairing_path(user_home: &Path) -> PathBuf {
 /// The old file is never migrated: it may name a stale Workspace or Computer,
 /// and its credential is authorization material a Bot could reach. The User
 /// removes it and pairs again.
-fn refuse_older_pairing() -> Result<()> {
+pub(super) fn refuse_older_pairing() -> Result<()> {
     refuse_older_pairing_from(std::env::var_os("HOME").map(PathBuf::from).as_deref())
 }
 
@@ -1137,29 +1393,119 @@ pub(super) fn answer_is_yes(answer: &str) -> bool {
     matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
 }
 
-/// Returns the directory that holds one folder per Bot by default.
+/// Returns this machine user's home from the platform's variable.
 #[cfg(windows)]
-fn default_workspace() -> Result<PathBuf> {
-    let Some(home) = std::env::var_os("USERPROFILE").map(PathBuf::from) else {
-        bail!("USERPROFILE is not set; pass --workspace to choose where the Bot Workspaces live");
-    };
-
-    Ok(home.join("Neha").join("workspaces"))
+fn user_home() -> Option<PathBuf> {
+    std::env::var_os("USERPROFILE").map(PathBuf::from)
 }
 
-/// Returns the directory that holds one folder per Bot by default.
+/// Returns this machine user's home from the platform's variable.
 #[cfg(not(windows))]
-fn default_workspace() -> Result<PathBuf> {
-    default_workspace_from(std::env::var_os("HOME").map(PathBuf::from))
+fn user_home() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(PathBuf::from)
 }
 
-/// Returns the default Workspace root beside the machine user's home.
-pub(super) fn default_workspace_from(user_home: Option<PathBuf>) -> Result<PathBuf> {
+/// Returns the Workspace root a Space gets when pairing names none.
+///
+/// It is a sibling of the version 1 root, `~/.neha/workspaces` (Windows
+/// `~/Neha/workspaces`), so a new Space never nests its root inside a version 1
+/// pairing that keeps the old one.
+pub(super) fn space_workspace_from(user_home: Option<PathBuf>, space_key: &str) -> Result<PathBuf> {
     let Some(user_home) = user_home else {
-        bail!("HOME is not set; pass --workspace to choose where the Bot Workspaces live");
+        bail!("the user home is not set; pass --workspace to choose where the Bot Workspaces live");
     };
+    #[cfg(windows)]
+    let root = user_home.join("Neha");
+    #[cfg(not(windows))]
+    let root = user_home.join(".neha");
 
-    Ok(user_home.join(".neha").join("workspaces"))
+    Ok(root
+        .join("computer-workspaces")
+        .join(workspace_slug(space_key)))
+}
+
+/// Chooses the Workspace a pairing will serve, refusing an overlap.
+///
+/// A Space paired again keeps the Workspace it already saved unless the User
+/// names another one; a Space paired for the first time gets its own root
+/// under `computer-workspaces`. The returned flag says whether the directory is
+/// a fresh private root that needs mode 0700.
+fn resolve_pairing_workspace(
+    pairings: &Pairings,
+    config_directory: &Path,
+    space_url: &str,
+    workspace: Option<PathBuf>,
+) -> Result<(PathBuf, bool)> {
+    let space_key = space_key_for(space_url)?;
+    let saved = pairings
+        .spaces
+        .iter()
+        .find(|saved| saved.space_key == space_key);
+    let (workspace, secure) = match (workspace, saved) {
+        (Some(workspace), _) => (workspace, false),
+        (None, Some(saved)) => (saved.workspace.clone(), false),
+        (None, None) => (space_workspace_from(user_home(), &space_key)?, true),
+    };
+    refuse_workspace_among(
+        config_directory,
+        &other_workspaces(pairings, &space_key),
+        &workspace,
+    )?;
+
+    Ok((workspace, secure))
+}
+
+/// Returns every saved Workspace except the one for `space_key`.
+fn other_workspaces(pairings: &Pairings, space_key: &str) -> Vec<PathBuf> {
+    pairings
+        .spaces
+        .iter()
+        .filter(|saved| saved.space_key != space_key)
+        .map(|saved| saved.workspace.clone())
+        .collect()
+}
+
+/// Creates and resolves a Workspace root a pairing will serve.
+fn prepare_workspace(workspace: &Path, secure: bool) -> Result<PathBuf> {
+    std::fs::create_dir_all(workspace)
+        .with_context(|| format!("cannot create {}", workspace.display()))?;
+    if secure {
+        client::restrict(workspace, 0o700)?;
+    }
+    std::fs::canonicalize(workspace)
+        .with_context(|| format!("cannot resolve {}", workspace.display()))
+}
+
+/// Returns a stable, readable, filesystem-safe directory name for one Space.
+///
+/// The readable part keeps a path recognizable; the digest keeps two Spaces
+/// whose readable parts collide in separate directories.
+fn workspace_slug(space_key: &str) -> String {
+    let mut readable = String::new();
+    let mut separator = false;
+    for character in space_key.chars() {
+        if character.is_ascii_alphanumeric() {
+            if separator && !readable.is_empty() {
+                readable.push('-');
+            }
+            separator = false;
+            readable.push(character.to_ascii_lowercase());
+        } else {
+            separator = true;
+        }
+    }
+    readable.truncate(40);
+    let readable = readable.trim_end_matches('-');
+    let digest: String = Sha256::digest(space_key.as_bytes())
+        .iter()
+        .take(8)
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    if readable.is_empty() {
+        format!("space-{digest}")
+    } else {
+        format!("{readable}-{digest}")
+    }
 }
 
 /// Returns the configuration directory as the runtimes must hide it.
@@ -1297,6 +1643,67 @@ pub(super) fn refuse_workspace(config_directory: &Path, workspace: &Path) -> Res
     Ok(())
 }
 
+/// Refuses a Workspace that overlaps the configuration directory or any of
+/// `others`.
+fn refuse_workspace_among(
+    config_directory: &Path,
+    others: &[PathBuf],
+    workspace: &Path,
+) -> Result<()> {
+    refuse_workspace(config_directory, workspace)?;
+    for other in others {
+        refuse_workspace_pair(workspace, other)?;
+    }
+
+    Ok(())
+}
+
+/// Refuses two Spaces whose Workspaces are the same directory or nest one
+/// inside the other.
+///
+/// Both paths are resolved and compared by path segment, so a sibling whose
+/// name merely starts with another root's name is not inside it.
+fn refuse_workspace_pair(left: &Path, right: &Path) -> Result<()> {
+    let left = resolved_path(left);
+    let right = resolved_path(right);
+    if left == right {
+        bail!(
+            "the workspace {} is used by more than one Space; give each Space its own --workspace",
+            left.display()
+        );
+    }
+    if left.starts_with(&right) {
+        bail!(
+            "the workspace {} is inside another Space's workspace {}; give each Space its own --workspace",
+            left.display(),
+            right.display()
+        );
+    }
+    if right.starts_with(&left) {
+        bail!(
+            "the workspace {} contains another Space's workspace {}; give each Space its own --workspace",
+            left.display(),
+            right.display()
+        );
+    }
+
+    Ok(())
+}
+
+/// Refuses Workspaces that overlap the configuration directory or each other.
+pub(super) fn refuse_workspaces(config_directory: &Path, workspaces: &[PathBuf]) -> Result<()> {
+    for workspace in workspaces {
+        refuse_workspace(config_directory, workspace)?;
+    }
+    for (index, workspace) in workspaces.iter().enumerate() {
+        for other in &workspaces[index + 1..] {
+            refuse_workspace_pair(workspace, other)?;
+        }
+    }
+
+    Ok(())
+}
+
 /// Resolves a path through the symlinks of the longest existing prefix.
 ///
 /// A path that does not exist yet compares as if its missing tail stayed where
@@ -1325,5 +1732,174 @@ fn resolved_path(path: &Path) -> PathBuf {
             Some(parent) if !parent.as_os_str().is_empty() => existing = parent,
             _ => return path,
         }
+    }
+}
+
+#[cfg(test)]
+mod pairings_tests {
+    use std::path::PathBuf;
+
+    use super::{
+        Config, Pairings, refuse_workspace_among, space_key_for, space_workspace_from,
+        workspace_slug,
+    };
+
+    /// One saved pairing for a Space, with values a fixture can compare.
+    fn config(space_url: &str, workspace: &str) -> Config {
+        Config {
+            space_key: space_key_for(space_url).unwrap(),
+            space_url: space_url.to_owned(),
+            computer: "01890a5d-ac96-774b-bcce-b302099a8057".to_owned(),
+            token: "machine-token".to_owned(),
+            workspace: PathBuf::from(workspace),
+        }
+    }
+
+    #[test]
+    fn a_version_one_pairing_keeps_its_workspace_when_it_upgrades() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("computer.json");
+        std::fs::write(
+            &path,
+            r#"{
+                "space_url": "http://127.0.0.1:7337",
+                "computer": "01890a5d-ac96-774b-bcce-b302099a8057",
+                "token": "old-token",
+                "workspace": "/home/ada/.neha/workspaces"
+            }"#,
+        )
+        .unwrap();
+
+        let pairings = Pairings::load_from(&path).unwrap();
+        let mut expected = config("http://127.0.0.1:7337", "/home/ada/.neha/workspaces");
+        expected.token = "old-token".to_owned();
+        assert_eq!(pairings.spaces(), &[expected]);
+
+        // The next write stores version 2 and changes no record.
+        pairings.save_to(&path).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["version"], 2);
+        assert_eq!(saved["spaces"][0]["space_key"], "http://127.0.0.1:7337");
+        assert_eq!(
+            saved["spaces"][0]["workspace"],
+            "/home/ada/.neha/workspaces"
+        );
+        assert_eq!(Pairings::load_from(&path).unwrap(), pairings);
+    }
+
+    #[test]
+    fn a_local_space_key_drops_only_its_changing_port() {
+        // The stable Local Space hostname keeps its identity across a restart's
+        // new port, so re-pairing updates one record instead of adding another.
+        assert_eq!(
+            space_key_for("http://neha-0123456789abcdef.localhost:7337").unwrap(),
+            "http://neha-0123456789abcdef.localhost"
+        );
+        assert_eq!(
+            space_key_for("http://neha-0123456789abcdef.localhost:7338").unwrap(),
+            "http://neha-0123456789abcdef.localhost"
+        );
+        // Every other Space keeps its scheme, host, and port.
+        assert_eq!(
+            space_key_for("https://neha.example.com").unwrap(),
+            "https://neha.example.com"
+        );
+        assert_eq!(
+            space_key_for("http://127.0.0.1:7337").unwrap(),
+            "http://127.0.0.1:7337"
+        );
+        assert_eq!(
+            space_key_for("https://localhost:7337").unwrap(),
+            "https://localhost:7337"
+        );
+        // A plain localhost keeps the port: another port is another Space.
+        assert_ne!(
+            space_key_for("http://127.0.0.1:7337").unwrap(),
+            space_key_for("http://127.0.0.1:7338").unwrap()
+        );
+        // The https browser hostname is not the stable local identity.
+        assert_eq!(
+            space_key_for("https://neha-0123456789abcdef.localhost:8443").unwrap(),
+            "https://neha-0123456789abcdef.localhost:8443"
+        );
+        // A trailing slash is normalized away before the key is chosen.
+        assert_eq!(
+            space_key_for("https://neha.example.com/").unwrap(),
+            "https://neha.example.com"
+        );
+    }
+
+    #[test]
+    fn a_second_space_refuses_a_shared_or_nested_workspace() {
+        let directory = tempfile::tempdir().unwrap();
+        let configuration = directory.path().join(".config/neha");
+        let first = directory.path().join(".neha/workspaces");
+
+        for workspace in [
+            configuration.join("workspace"),
+            first.clone(),
+            first.join("second"),
+            directory.path().join(".neha"),
+        ] {
+            assert!(
+                refuse_workspace_among(&configuration, std::slice::from_ref(&first), &workspace)
+                    .is_err(),
+                "{} must be refused",
+                workspace.display()
+            );
+        }
+
+        // A sibling whose name starts with the first root's name is not inside
+        // it, and a per-Space root beside the old one is free.
+        for workspace in [
+            directory.path().join(".neha/workspaces-other"),
+            directory.path().join(".neha/computer-workspaces/example"),
+        ] {
+            refuse_workspace_among(&configuration, std::slice::from_ref(&first), &workspace)
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn pairing_the_same_space_replaces_only_its_record() {
+        let first = config("https://a.example.com", "/workspaces/a");
+        let second = config("https://b.example.com", "/workspaces/b");
+        let mut pairings = Pairings::single(first.clone());
+        pairings.upsert(second.clone());
+
+        let mut replacement = first;
+        replacement.computer = "01890a5d-ac96-774b-bcce-b302099a8058".to_owned();
+        replacement.token = "new-token".to_owned();
+        pairings.upsert(replacement.clone());
+
+        assert_eq!(pairings.spaces(), &[replacement, second]);
+    }
+
+    #[test]
+    fn a_new_space_gets_a_stable_workspace_root_of_its_own() {
+        let home = PathBuf::from("/home/ada");
+        let key = "http://neha-0123456789abcdef.localhost";
+        let workspace = space_workspace_from(Some(home.clone()), key).unwrap();
+        #[cfg(windows)]
+        let root = home.join("Neha").join("computer-workspaces");
+        #[cfg(not(windows))]
+        let root = home.join(".neha").join("computer-workspaces");
+        assert_eq!(workspace.parent().unwrap(), root);
+
+        assert_eq!(
+            space_workspace_from(Some(home.clone()), key).unwrap(),
+            workspace
+        );
+        assert_ne!(
+            space_workspace_from(Some(home.clone()), "https://neha.example.com").unwrap(),
+            workspace
+        );
+        assert_ne!(
+            workspace_slug("https://a.example.com"),
+            workspace_slug("https://b.example.com")
+        );
+        let error = space_workspace_from(None, key).unwrap_err().to_string();
+        assert!(error.contains("--workspace"), "{error}");
     }
 }

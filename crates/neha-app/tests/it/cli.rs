@@ -1217,9 +1217,24 @@ impl MachineEnv {
         }
     }
 
-    /// The default Workspace root this machine resolves to.
-    fn workspace_root(&self) -> PathBuf {
-        self.user_home.join(".neha").join("workspaces")
+    /// The Workspace root this machine saved for one Space.
+    fn saved_workspace(&self, space_url: &str) -> PathBuf {
+        let saved: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(self.config_path()).expect("the machine saved its pairing"),
+        )
+        .expect("the saved pairing is JSON");
+        let spaces = saved["spaces"]
+            .as_array()
+            .expect("the saved pairing is version 2");
+        let space = spaces
+            .iter()
+            .find(|space| space["space_url"] == space_url || space["space_key"] == space_url)
+            .expect("the pairing saved this Space's Workspace");
+        PathBuf::from(
+            space["workspace"]
+                .as_str()
+                .expect("the pairing names its Workspace"),
+        )
     }
 
     /// The pairing this machine saved.
@@ -1319,6 +1334,14 @@ impl ComputerDaemon {
             let _ = child.wait();
         }
     }
+
+    /// Whether the daemon process is still running.
+    fn is_running(&mut self) -> bool {
+        match self.child.as_mut() {
+            Some(child) => matches!(child.try_wait(), Ok(None)),
+            None => false,
+        }
+    }
 }
 
 impl Drop for ComputerDaemon {
@@ -1395,8 +1418,9 @@ fn pair_computer(home: &Path, credential: &Path, url: &str, machine: &Path) -> P
 
 /// Like [`pair_computer`], with an explicit Workspace root when one is given.
 ///
-/// `None` leaves the root at the machine's default (`$HOME/.neha/workspaces`);
-/// `Some` proves `--workspace` overrides it.
+/// `None` leaves the root at the machine's default for that Space
+/// (`$HOME/.neha/computer-workspaces/<slug>`); `Some` proves `--workspace`
+/// overrides it.
 fn pair_computer_to(
     home: &Path,
     credential: &Path,
@@ -1422,7 +1446,8 @@ fn pair_computer_to(
     );
     let paired = String::from_utf8_lossy(&output.stdout).into_owned();
     let computer = first_word(&field(&paired, "Paired Computer "));
-    let workspace = std::fs::canonicalize(workspace.unwrap_or(&machine.workspace_root()))
+    let saved = machine.saved_workspace(url);
+    let workspace = std::fs::canonicalize(workspace.unwrap_or(&saved))
         .expect("pairing created the Workspace root");
 
     // Pairing only saves the configuration; serving the Space is its own

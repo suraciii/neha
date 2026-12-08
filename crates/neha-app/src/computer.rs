@@ -21,7 +21,8 @@ pub(crate) use channel::http_status;
 use channel::{refused_by_proxy, refused_credential};
 pub use pairing::pair;
 use pairing::{
-    Config, config_directory, denied_paths, hidden_roots, normalized_worker_url, refuse_workspace,
+    Config, Pairings, config_directory, denied_paths, hidden_roots, normalized_worker_url,
+    refuse_older_pairing, refuse_workspaces, same_origin, space_key_for,
 };
 pub(crate) use pairing::{
     cli_session_name, credential_path, display_pairing_code, migrate_legacy_credential,
@@ -34,7 +35,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, bail};
 use neha_computer::LocalRuntime;
 #[cfg(feature = "test-support")]
 pub(crate) use neha_computer::resident::{RuntimeKey, folder_for};
@@ -68,38 +69,105 @@ fn next_reconnect_delay(
     (current, (current * 2).min(RECONNECT_MAX))
 }
 
-/// Starts the daemon with the saved pairing.
-pub async fn run(workspace: Option<PathBuf>) -> Result<()> {
+/// Starts the daemon for the saved pairings.
+///
+/// With `--space`, one Space is served; without it, every paired Space is
+/// served on its own channel, each with its own Workspace, runtime cache, and
+/// reconnect pace. One stop signal ends them all.
+pub async fn run(space: Option<String>, workspace: Option<PathBuf>) -> Result<()> {
+    // An older release saved its pairing beside the user's home; it is never
+    // migrated, and it must not be ignored now that one file holds every
+    // Space.
+    refuse_older_pairing()?;
     // A session credential left in the working directory by the old resolver
     // is a secret a Bot could read; refuse to serve when it cannot be cleaned.
     migrate_legacy_credential()?;
-    let mut config = Config::load()?;
-    // Check the exact pairing we will serve, including on driver-install
-    // restarts. A desktop-side check could race a change to the saved file.
-    if let Some(expected) = std::env::var_os("NEHA_DESKTOP_SPACE_URL")
-        && expected != std::ffi::OsStr::new(&config.space_url)
-    {
-        anyhow::bail!("the Local Computer pairing belongs to another Space");
+    let pairing_directory = config_directory()?;
+    let pairings = Pairings::load()?;
+    let expected = desktop_space_url()?;
+    let mut configs = selected_pairings(&pairings, space.as_deref(), expected.as_deref())?;
+    apply_workspace(&mut configs, space.is_some(), workspace)?;
+    let configs = configs
+        .into_iter()
+        .map(|config| {
+            let key = config.space_key.clone();
+            config.normalized().with_context(|| {
+                format!("the saved pairing for {key} is not usable; run `neha computer pair` again")
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    refuse_workspaces(
+        &pairing_directory,
+        &configs
+            .iter()
+            .map(|config| config.workspace.clone())
+            .collect::<Vec<_>>(),
+    )?;
+
+    for config in &configs {
+        println!(
+            "Computer {} is running for {}.",
+            config.computer, config.space_url
+        );
+        println!("Workspace root: {}", config.workspace.display());
     }
-    // The saved origin is printed and sent; canonicalize and validate it
-    // before either, so a stale file cannot put credentials or a query in a
-    // terminal or in the Host header.
-    config.space_url = normalized_any_space_url(&config.space_url)
-        .context("the saved Space URL is not usable; run `neha computer pair` again")?;
-    if let Some(workspace) = workspace {
-        std::fs::create_dir_all(&workspace)
-            .with_context(|| format!("cannot create {}", workspace.display()))?;
-        config.workspace = std::fs::canonicalize(&workspace)
-            .with_context(|| format!("cannot resolve {}", workspace.display()))?;
+    println!("Press Ctrl-C to stop.");
+
+    // Every Space shares the one configuration root, so the hidden and denied
+    // paths are the same for each channel.
+    let hidden = hidden_roots()?;
+    let denied = denied_paths()?;
+    // A machine that cannot fence a command never serves as a Computer.
+    fence(&hidden)?;
+    let (stop_tx, _) = tokio::sync::watch::channel(false);
+    let mut shutdown = signals::Stop::install().context("cannot listen for a stop signal")?;
+    let mut tasks = tokio::task::JoinSet::new();
+    for config in configs {
+        let hidden = hidden.clone();
+        let denied = denied.clone();
+        let stopped = stop_tx.subscribe();
+        tasks.spawn(async move { serve_space(config, false, hidden, denied, stopped).await });
     }
-    refuse_workspace(&config_directory()?, &config.workspace)?;
+    supervise(tasks, stop_tx, &mut shutdown).await
+}
+
+/// Prints the Spaces this machine is paired with.
+pub fn pairings() -> Result<()> {
+    let Some(saved) = Pairings::load_optional()? else {
+        println!("This machine is not paired with any Space; run `neha computer pair`.");
+        return Ok(());
+    };
+    if saved.is_empty() {
+        println!("This machine is not paired with any Space; run `neha computer pair`.");
+        return Ok(());
+    }
+    for config in saved.spaces() {
+        println!(
+            "{}  {}  {}  {}",
+            config.space_key,
+            config.space_url,
+            config.computer,
+            config.workspace.display()
+        );
+    }
+
+    Ok(())
+}
+
+/// Forgets one Space's pairing and keeps every other Space.
+pub fn unpair(space: &str) -> Result<()> {
+    let mut saved = Pairings::load_optional()?.unwrap_or_default();
+    let config = saved
+        .find(space)?
+        .with_context(|| format!("no Local Computer pairing matches {space}"))?;
+    saved.remove(&config.space_key);
+    saved.save()?;
     println!(
-        "Computer {} is running for {}.",
+        "Unpaired Computer {} from {}.",
         config.computer, config.space_url
     );
-    println!("Workspace root: {}", config.workspace.display());
-    println!("Press Ctrl-C to stop.");
-    serve(config, false).await
+
+    Ok(())
 }
 
 /// Runs this container as one Hosted Computer's worker.
@@ -111,45 +179,49 @@ pub async fn worker() -> Result<()> {
     let config = Config::from_worker_env()?;
     println!("Hosted Computer worker {} is starting.", config.computer);
     println!("Workspace root: {}", config.workspace.display());
-    serve(config, true).await
+    let (stop_tx, stopped) = tokio::sync::watch::channel(false);
+    let mut shutdown = signals::Stop::install().context("cannot listen for a stop signal")?;
+    let serving = serve_space(config, true, Vec::new(), Vec::new(), stopped);
+    tokio::pin!(serving);
+    tokio::select! {
+        result = &mut serving => result,
+        reason = shutdown.wait() => {
+            stop(reason);
+            stop_tx.send_replace(true);
+            let _ = serving.await;
+            Ok(())
+        }
+    }
 }
 
-/// Serves one Space until Ctrl-C, reconnecting after every failure.
-async fn serve(config: Config, worker: bool) -> Result<()> {
+/// Serves one Space until the daemon stops, reconnecting after every failure.
+///
+/// Each Space gets its own runtime cache and backoff, so one Space going away,
+/// or refusing this machine's credential, never disturbs another.
+async fn serve_space(
+    config: Config,
+    worker: bool,
+    hidden: Vec<PathBuf>,
+    denied: Vec<PathBuf>,
+    mut stopped: tokio::sync::watch::Receiver<bool>,
+) -> Result<()> {
     // Refuse a saved Space URL this build cannot serve before opening
     // anything: a Local Computer keeps the origin it paired with (loopback or
     // a remote https Space); a worker must reach the public origin its
     // Supervisor injected.
     if worker {
         normalized_worker_url(&config.space_url).context("the worker Space URL is not usable")?;
-    } else {
-        normalized_any_space_url(&config.space_url).context("the saved Space URL is not usable")?;
-    }
-    // A saved pairing from before the default moved may still name a workspace
-    // inside the configuration directory; serving it would hand that directory
-    // to the Bot through its own write root.
-    if !worker {
-        refuse_workspace(&config_directory()?, &config.workspace)?;
-    }
-    // A Local Computer hides its configuration directory from the file tools
-    // and the sandbox. A worker container holds no Space or host secrets: its
-    // whole persistent mount is the Computer's Workspace.
-    let hidden = if worker { Vec::new() } else { hidden_roots()? };
-    let denied = if worker { Vec::new() } else { denied_paths()? };
-    // A machine that cannot fence a command never serves as a Computer. The
-    // worker container is the fence, so it has nothing to probe.
-    if !worker {
-        fence(&hidden)?;
     }
     let runtimes: Runtimes = Arc::new(Mutex::new(HashMap::new()));
-    // One signal future spans the whole reconnect loop: a stop delivered while
-    // a channel is closing must not be lost in the gap between two selects.
-    let mut shutdown = signals::Stop::install().context("cannot listen for a stop signal")?;
-    let mut wait = std::pin::pin!(wait_for_stop(&mut shutdown, worker));
     let mut retry = RECONNECT_MIN;
     let mut consecutive_failures = 0_u32;
     loop {
+        if *stopped.borrow_and_update() {
+            return Ok(());
+        }
         let acknowledged = Arc::new(AtomicBool::new(false));
+        // One channel attempt at a time. A stop delivered while the channel is
+        // closing must not be lost in the gap between two selects.
         let (channel_stop, _) = tokio::sync::watch::channel(false);
         let mut serving = std::pin::pin!(channel::connect_and_serve(
             &config,
@@ -161,12 +233,10 @@ async fn serve(config: Config, worker: bool) -> Result<()> {
             channel_stop.clone(),
         ));
         let served = tokio::select! {
-            reason = &mut wait => {
-                stop(reason);
+            () = stop_requested(&mut stopped) => {
                 // The connect future may already have started DNS on Tokio's
                 // blocking pool. Always join its ordinary cancellation path
-                // before the runtime shuts down; dropping it here used to
-                // detach channel cleanup from the process lifetime.
+                // before the runtime shuts down.
                 channel_stop.send_replace(true);
                 let _ = serving.await;
                 return Ok(());
@@ -180,6 +250,9 @@ async fn serve(config: Config, worker: bool) -> Result<()> {
                     tracing::error!(
                         target: "neha::computer",
                         event = "computer.connect.failed",
+                        space_key = %config.space_key,
+                        space_url = %config.space_url,
+                        computer_id = %config.computer,
                         reason = "channel_panic",
                         error_kind = "channel_panic",
                         retry_ms = 0,
@@ -194,6 +267,9 @@ async fn serve(config: Config, worker: bool) -> Result<()> {
                     tracing::error!(
                         target: "neha::computer",
                         event = "computer.connect.failed",
+                        space_key = %config.space_key,
+                        space_url = %config.space_url,
+                        computer_id = %config.computer,
                         reason = if refused_by_proxy(&error) { "proxy" } else { "credential" },
                         error_kind = if refused_by_proxy(&error) { "proxy" } else { "credential" },
                         "the Local Computer's pairing was refused and will not be retried"
@@ -214,6 +290,9 @@ async fn serve(config: Config, worker: bool) -> Result<()> {
             tracing::warn!(
                 target: "neha::computer",
                 event = "computer.connect.failed",
+                space_key = %config.space_key,
+                space_url = %config.space_url,
+                computer_id = %config.computer,
                 error_message = scrub_error(&format!("{error:#}")).as_str(),
                 retry_ms = u64::try_from(base.as_millis()).unwrap_or(u64::MAX),
                 "the Local Computer lost its channel and will reconnect"
@@ -221,25 +300,99 @@ async fn serve(config: Config, worker: bool) -> Result<()> {
         }
         let delay = base + Duration::from_millis(rand::rng().random_range(0..250));
         tokio::select! {
-            reason = &mut wait => {
-                stop(reason);
-                return Ok(());
-            }
+            () = stop_requested(&mut stopped) => return Ok(()),
             () = tokio::time::sleep(delay) => {}
         }
         retry = next_retry;
     }
 }
 
-async fn wait_for_stop(
-    shutdown: &mut signals::Stop,
-    worker: bool,
-) -> std::io::Result<signals::StopReason> {
-    if worker
-        || std::env::var_os("NEHA_DESKTOP_STOP_ON_EOF").as_deref()
-            != Some(std::ffi::OsStr::new("1"))
-    {
-        return shutdown.wait().await;
+/// Waits until the shared stop channel asks this Space's channel to end.
+async fn stop_requested(stopped: &mut tokio::sync::watch::Receiver<bool>) {
+    if *stopped.borrow_and_update() {
+        return;
+    }
+    // The supervisor holds the sender for the whole run; a dropped sender
+    // means the daemon is going away too.
+    let _ = stopped.changed().await;
+}
+
+/// Returns the Space the desktop shell expects this daemon to serve.
+fn desktop_space_url() -> Result<Option<String>> {
+    let Some(value) = std::env::var_os("NEHA_DESKTOP_SPACE_URL") else {
+        return Ok(None);
+    };
+    let value = value
+        .to_str()
+        .context("NEHA_DESKTOP_SPACE_URL is not valid UTF-8")?;
+
+    Ok(Some(normalized_any_space_url(value).context(
+        "NEHA_DESKTOP_SPACE_URL is not a usable Space URL",
+    )?))
+}
+
+/// Returns the pairings one `computer run` invocation serves.
+fn selected_pairings(
+    pairings: &Pairings,
+    requested: Option<&str>,
+    expected: Option<&str>,
+) -> Result<Vec<Config>> {
+    let mut selected = match requested {
+        Some(space) => vec![pairings.find(space)?.with_context(|| {
+            format!("no Local Computer pairing matches {space}; run `neha computer pair --space {space}`")
+        })?],
+        None => pairings.spaces().to_vec(),
+    };
+    if selected.is_empty() {
+        bail!("not paired: this machine has no saved Local Computer; run `neha computer pair`");
+    }
+    if let Some(expected) = expected {
+        let key = space_key_for(expected)?;
+        selected.retain(|config| {
+            config.space_key == key || same_origin(&config.space_url, expected).unwrap_or(false)
+        });
+    }
+    if selected.is_empty() {
+        bail!("the Local Computer pairing belongs to another Space");
+    }
+
+    Ok(selected)
+}
+
+/// Applies one `--workspace` override to the selected Space.
+fn apply_workspace(
+    configs: &mut [Config],
+    explicit_space: bool,
+    workspace: Option<PathBuf>,
+) -> Result<()> {
+    let Some(workspace) = workspace else {
+        return Ok(());
+    };
+    // One directory cannot be the Workspace of several Spaces: each Bot folder
+    // would be visible to every Space.
+    if !explicit_space && configs.len() > 1 {
+        bail!(
+            "this machine is paired with {} Spaces; pass --space with --workspace to choose the \
+             Space that gets {}",
+            configs.len(),
+            workspace.display()
+        );
+    }
+    std::fs::create_dir_all(&workspace)
+        .with_context(|| format!("cannot create {}", workspace.display()))?;
+    let workspace = std::fs::canonicalize(&workspace)
+        .with_context(|| format!("cannot resolve {}", workspace.display()))?;
+    if let Some(config) = configs.first_mut() {
+        config.workspace = workspace;
+    }
+
+    Ok(())
+}
+
+/// Watches stdin for the desktop shell closing its private pipe.
+fn stdin_eof() -> Option<tokio::sync::oneshot::Receiver<()>> {
+    if std::env::var_os("NEHA_DESKTOP_STOP_ON_EOF").as_deref() != Some(std::ffi::OsStr::new("1")) {
+        return None;
     }
     // A dedicated blocking read can outlive an OS signal. Keeping it off
     // Tokio's blocking pool lets the process exit even if stdin stays open.
@@ -248,9 +401,166 @@ async fn wait_for_stop(
         let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
         let _ = closed.send(());
     });
-    tokio::select! {
-        reason = shutdown.wait() => reason,
-        _ = owner => Ok(signals::StopReason::Desktop),
+
+    Some(owner)
+}
+
+/// Serves every selected Space until the User stops the daemon or every Space
+/// has stopped serving this machine.
+async fn supervise(
+    mut tasks: tokio::task::JoinSet<Result<()>>,
+    stop_tx: tokio::sync::watch::Sender<bool>,
+    shutdown: &mut signals::Stop,
+) -> Result<()> {
+    let total = tasks.len();
+    let mut supervisor = Supervisor::new(total);
+    let mut first_error: Option<anyhow::Error> = None;
+    let eof = stdin_eof();
+    let eof = async move {
+        match eof {
+            Some(closed) => {
+                let _ = closed.await;
+            }
+            None => std::future::pending().await,
+        }
+    };
+    tokio::pin!(eof);
+    loop {
+        tokio::select! {
+            reason = shutdown.wait() => {
+                stop(reason);
+                stop_tx.send_replace(true);
+                while tasks.join_next().await.is_some() {}
+                return Ok(());
+            }
+            () = &mut eof => {
+                tracing::info!(
+                    target: "neha::computer",
+                    event = "computer.stop",
+                    reason = %signals::StopReason::Desktop,
+                    "the Local Computer is stopping"
+                );
+                stop_tx.send_replace(true);
+                while tasks.join_next().await.is_some() {}
+                return Ok(());
+            }
+            Some(joined) = tasks.join_next() => {
+                let outcome = space_outcome(joined, &mut first_error);
+                if supervisor.finished(outcome) == Decision::Exit {
+                    return exit_result(&supervisor, first_error, total);
+                }
+            }
+        }
+    }
+}
+
+/// What one Space's channel task did.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SpaceOutcome {
+    /// It stopped because the daemon is stopping.
+    Stopped,
+    /// The Space refused this machine's credential; the pairing is dead.
+    Revoked,
+    /// It ended with an error the daemon does not retry.
+    Failed,
+}
+
+/// How many Spaces the daemon still serves and how the finished ones ended.
+#[derive(Debug, Eq, PartialEq)]
+struct Supervisor {
+    active: usize,
+    revoked: usize,
+    failed: usize,
+}
+
+/// What the daemon does after one Space's channel ends.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Decision {
+    /// Other Spaces are still serving.
+    KeepServing,
+    /// No Space remains; the daemon exits.
+    Exit,
+}
+
+impl Supervisor {
+    fn new(active: usize) -> Self {
+        Self {
+            active,
+            revoked: 0,
+            failed: 0,
+        }
+    }
+
+    /// Records one finished Space and says whether any Space remains.
+    fn finished(&mut self, outcome: SpaceOutcome) -> Decision {
+        self.active = self.active.saturating_sub(1);
+        match outcome {
+            SpaceOutcome::Stopped => {}
+            SpaceOutcome::Revoked => self.revoked += 1,
+            SpaceOutcome::Failed => self.failed += 1,
+        }
+        if self.active == 0 {
+            Decision::Exit
+        } else {
+            Decision::KeepServing
+        }
+    }
+}
+
+/// Classifies one finished Space task.
+fn space_outcome(
+    joined: std::result::Result<Result<()>, tokio::task::JoinError>,
+    first_error: &mut Option<anyhow::Error>,
+) -> SpaceOutcome {
+    match joined {
+        Ok(Ok(())) => SpaceOutcome::Stopped,
+        Ok(Err(error)) => {
+            let outcome = if refused_credential(&error) {
+                SpaceOutcome::Revoked
+            } else {
+                SpaceOutcome::Failed
+            };
+            if first_error.is_none() {
+                *first_error = Some(error);
+            }
+            outcome
+        }
+        Err(error) => {
+            // The payload may carry private data; the diagnostics name only
+            // the failure.
+            let error = if error.is_panic() {
+                anyhow::anyhow!("the Local Computer channel task panicked")
+            } else {
+                anyhow::anyhow!("the Local Computer channel task ended: {error}")
+            };
+            tracing::error!(
+                target: "neha::computer",
+                event = "computer.channel.failed",
+                error_message = scrub_error(&error.to_string()).as_str(),
+                "a Computer channel ended"
+            );
+            if first_error.is_none() {
+                *first_error = Some(error);
+            }
+            SpaceOutcome::Failed
+        }
+    }
+}
+
+/// Builds the error the daemon exits with when its Spaces stopped serving it.
+fn exit_result(
+    supervisor: &Supervisor,
+    first_error: Option<anyhow::Error>,
+    total: usize,
+) -> Result<()> {
+    match first_error {
+        Some(error) if total > 1 => Err(error.context(format!(
+            "every one of the {total} paired Spaces stopped serving this machine \
+             ({} revoked, {} failed)",
+            supervisor.revoked, supervisor.failed
+        ))),
+        Some(error) => Err(error),
+        None => Ok(()),
     }
 }
 
@@ -319,6 +629,11 @@ pub mod test_support {
     pub struct TestConfig(Config);
 
     impl TestConfig {
+        /// The stable identity of this Space in the pairing table.
+        pub fn space_key(&self) -> &str {
+            &self.0.space_key
+        }
+
         /// The Space's base URL.
         pub fn space_url(&self) -> &str {
             &self.0.space_url
@@ -348,6 +663,7 @@ pub mod test_support {
     /// Builds the saved pairing the daemon fixtures pair with.
     pub fn config(workspace: PathBuf) -> TestConfig {
         TestConfig(Config {
+            space_key: "http://127.0.0.1:7337".to_owned(),
             space_url: "http://127.0.0.1:7337".to_owned(),
             computer: "01890a5d-ac96-774b-bcce-b302099a8057".to_owned(),
             token: "machine-token".to_owned(),
@@ -600,9 +916,12 @@ pub mod test_support {
         super::pairing::standard_config_directory(xdg_config_home, user_home)
     }
 
-    /// Returns the default workspace root under the user home.
-    pub fn default_workspace_from(user_home: Option<PathBuf>) -> anyhow::Result<PathBuf> {
-        super::pairing::default_workspace_from(user_home)
+    /// Returns the Workspace root a newly paired Space gets.
+    pub fn space_workspace_from(
+        user_home: Option<PathBuf>,
+        space_key: &str,
+    ) -> anyhow::Result<PathBuf> {
+        super::pairing::space_workspace_from(user_home, space_key)
     }
 
     /// Refuses to work while a pairing from the old default exists.
@@ -851,5 +1170,29 @@ mod tests {
             assert_eq!(base, Duration::from_secs(expected));
             current = next;
         }
+    }
+
+    #[test]
+    fn one_revoked_space_leaves_the_others_serving() {
+        let mut supervisor = Supervisor::new(2);
+
+        assert_eq!(
+            supervisor.finished(SpaceOutcome::Revoked),
+            Decision::KeepServing
+        );
+        assert_eq!(supervisor.revoked, 1);
+        assert_eq!(supervisor.active, 1);
+
+        // Only the last Space ending stops the daemon.
+        assert_eq!(supervisor.finished(SpaceOutcome::Revoked), Decision::Exit);
+        assert_eq!(supervisor.revoked, 2);
+    }
+
+    #[test]
+    fn the_last_space_to_stop_ends_the_daemon() {
+        let mut supervisor = Supervisor::new(1);
+
+        assert_eq!(supervisor.finished(SpaceOutcome::Stopped), Decision::Exit);
+        assert_eq!(supervisor.failed, 0);
     }
 }
