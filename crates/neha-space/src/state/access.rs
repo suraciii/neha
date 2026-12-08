@@ -66,7 +66,7 @@ pub(crate) enum ReadEntity {
 }
 
 /// The entities a caller has made available to point reads.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[allow(dead_code)]
 pub(crate) struct ReadSet {
     all: bool,
@@ -100,6 +100,26 @@ impl ReadSet {
     pub(crate) fn with_file(mut self, file: Id, chat: Id) -> Self {
         self.entities.insert(ReadEntity::File((file, chat)));
         self
+    }
+
+    /// Allows one File point read without replacing the set.
+    pub(crate) fn insert_file(&mut self, file: Id, chat: Id) {
+        self.entities.insert(ReadEntity::File((file, chat)));
+    }
+
+    /// Iterates the File point reads the set allows.
+    pub(crate) fn files(&self) -> impl Iterator<Item = (Id, Id)> + '_ {
+        self.entities.iter().filter_map(|entity| match entity {
+            ReadEntity::File((file, chat)) => Some((*file, *chat)),
+            _ => None,
+        })
+    }
+
+    /// Reports whether one File point read is allowed, for tests that inspect
+    /// a derived request.
+    #[cfg(test)]
+    pub(crate) fn allows_file(&self, file: Id, chat: Id) -> bool {
+        self.all || self.entities.contains(&ReadEntity::File((file, chat)))
     }
 
     /// Allows one Run point read.
@@ -1340,5 +1360,14 @@ impl StateAccess for OverlayState<'_> {
         if let Some(previous) = self.checkpoint.take() {
             *self = *previous;
         }
+    }
+}
+
+impl<'a> OverlayState<'a> {
+    /// Reads File history from a preloaded partial collection instead of the
+    /// base State, so a batch can reduce over a State that does not carry every
+    /// historical File.
+    pub(crate) fn use_preloaded_files(&mut self, files: &'a super::HistoryCollection<FileView>) {
+        self.files = super::history::HistoryOverlay::new(files);
     }
 }

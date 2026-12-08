@@ -9,8 +9,12 @@ use crate::entities::{ENTITY_DTO_VERSION, EntityKindName, EntityPayload};
 use crate::schema;
 
 /// The entity/projection writer manifest. Bump this whenever the entity kind
-/// catalog, DTO layout, or thirteen-table writer contract changes.
-pub(crate) const HOT_STATE_MANIFEST_VERSION: &str = "2";
+/// catalog, DTO layout, or fourteen-table writer contract changes.
+///
+/// Version 3 certifies that both `proj_files` and `proj_file_scopes` carry the
+/// batch's File rows. A writer that cannot sign this version must not reuse a
+/// version 2 marker: such a marker cannot prove the newer table.
+pub(crate) const HOT_STATE_MANIFEST_VERSION: &str = "3";
 
 /// The greatest authority schema version understood by the v37/1 writer.
 pub(crate) const MAX_AUTHORITY_KIND_VERSION: i64 = 36;
@@ -39,6 +43,8 @@ pub(crate) struct ProjectionMetadata {
     pub(crate) projection_seq: Option<String>,
     pub(crate) manifest_version: Option<String>,
     pub(crate) max_authority_kind_version: Option<String>,
+    /// Whether this database has the schema 38 File-scope projection table.
+    pub(crate) file_scopes_present: bool,
     pub(crate) entities: Option<Vec<StoredEntityRow>>,
     pub(crate) has_projection_rows: Option<bool>,
 }
@@ -53,6 +59,14 @@ pub(crate) enum ProjectionTrust {
 
 impl ProjectionMetadata {
     pub(crate) fn trust(&self) -> ProjectionTrust {
+        if !self.file_scopes_present {
+            // A marker cannot certify a projection table that is not there. A
+            // read-only source (the offline migrator) sees that state before
+            // any schema repair; it must rebuild rather than trust the cache.
+            return ProjectionTrust::Rebuild(
+                "the schema 38 File-scope projection table is missing".to_owned(),
+            );
+        }
         let fresh_candidate = self.last_seq == Seq::ZERO
             && self.projection_seq.is_none()
             && self.manifest_version.is_none()
@@ -82,13 +96,13 @@ impl ProjectionMetadata {
 
     /// Marker checks are cheap and authoritative. A failed marker sends the
     /// Space straight to rebuild without decoding every entity or probing all
-    /// thirteen projection tables.
+    /// fourteen projection tables.
     pub(crate) fn needs_cache_validation(&self) -> bool {
-        self.is_fresh_candidate() || self.marker_failure().is_none()
+        self.file_scopes_present && (self.is_fresh_candidate() || self.marker_failure().is_none())
     }
 
     pub(crate) fn needs_projection_presence(&self) -> bool {
-        self.is_fresh_candidate()
+        self.file_scopes_present && self.is_fresh_candidate()
     }
 
     fn is_fresh_candidate(&self) -> bool {
@@ -129,15 +143,25 @@ impl ProjectionMetadata {
     }
 }
 
-/// A planned append may start only at the cursor certified by the marker. A
-/// missing marker is acceptable only for a brand-new seq0 Space.
+/// A planned append may start only at the cursor and manifest the marker
+/// certifies. A missing marker is acceptable only for a brand-new seq0 Space.
+///
+/// The manifest check is what stops a build that writes the File-scope table
+/// from signing its own version over a database whose last writer certified
+/// only the older single-row projection. Such a writer must restart and
+/// rebuild instead.
 #[cfg_attr(feature = "test-support", allow(dead_code))]
 pub(crate) fn validate_append_marker(
     marker: Option<&str>,
+    manifest: Option<&str>,
     expected_seq: Seq,
 ) -> Result<(), String> {
     match marker {
-        None if expected_seq == Seq::ZERO => Ok(()),
+        None if expected_seq == Seq::ZERO && manifest.is_none() => Ok(()),
+        None if expected_seq == Seq::ZERO => Err(
+            "hot_state_manifest_version exists without projection_seq; restart to rebuild projections"
+                .to_owned(),
+        ),
         None => Err(format!(
             "projection_seq is missing at cursor {expected_seq:?}; restart to rebuild projections"
         )),
@@ -149,6 +173,33 @@ pub(crate) fn validate_append_marker(
                 return Err(format!(
                     "projection_seq {seq:?} does not match cursor {expected_seq:?}; restart to rebuild projections"
                 ));
+            }
+            if manifest != Some(HOT_STATE_MANIFEST_VERSION) {
+                return Err(
+                    "hot_state_manifest_version is missing or older than this writer; restart to rebuild projections"
+                        .to_owned(),
+                );
+            }
+            Ok(())
+        }
+    }
+}
+
+/// The append gate the previous writer implements: only `projection_seq` must
+/// match the cursor. Tests use it to prove that a schema expansion leaves an
+/// older writer able to append.
+#[cfg(test)]
+pub(crate) fn validate_legacy_append_marker(
+    marker: Option<&str>,
+    expected_seq: Seq,
+) -> Result<(), String> {
+    match marker {
+        None if expected_seq == Seq::ZERO => Ok(()),
+        None => Err("projection_seq is missing".to_owned()),
+        Some(marker) => {
+            let seq = parse_seq(marker).ok_or_else(|| "projection_seq is corrupt".to_owned())?;
+            if seq != expected_seq {
+                return Err("projection_seq does not match the cursor".to_owned());
             }
             Ok(())
         }
@@ -249,13 +300,30 @@ mod tests {
 
     #[test]
     fn append_marker_requires_the_certified_cursor() {
-        assert!(validate_append_marker(None, Seq::ZERO).is_ok());
-        assert!(validate_append_marker(Some("0"), Seq::ZERO).is_ok());
-        assert!(validate_append_marker(Some("1"), Seq::from_i64(1).unwrap()).is_ok());
-        assert!(validate_append_marker(None, Seq::from_i64(1).unwrap()).is_err());
-        assert!(validate_append_marker(Some("0"), Seq::from_i64(1).unwrap()).is_err());
-        assert!(validate_append_marker(Some("2"), Seq::from_i64(1).unwrap()).is_err());
-        assert!(validate_append_marker(Some("broken"), Seq::from_i64(1).unwrap()).is_err());
+        let manifest = Some(HOT_STATE_MANIFEST_VERSION);
+        assert!(validate_append_marker(None, None, Seq::ZERO).is_ok());
+        assert!(validate_append_marker(Some("0"), manifest, Seq::ZERO).is_ok());
+        assert!(validate_append_marker(Some("1"), manifest, Seq::from_i64(1).unwrap()).is_ok());
+        assert!(validate_append_marker(None, manifest, Seq::from_i64(1).unwrap()).is_err());
+        assert!(validate_append_marker(Some("0"), manifest, Seq::from_i64(1).unwrap()).is_err());
+        assert!(validate_append_marker(Some("2"), manifest, Seq::from_i64(1).unwrap()).is_err());
+        assert!(
+            validate_append_marker(Some("broken"), manifest, Seq::from_i64(1).unwrap()).is_err()
+        );
+    }
+
+    #[test]
+    fn an_older_manifest_cannot_be_resigned_by_this_writer() {
+        let one = Seq::from_i64(1).unwrap();
+        for manifest in [None, Some("1"), Some("2")] {
+            assert!(
+                validate_append_marker(Some("1"), manifest, one).is_err(),
+                "{manifest:?}"
+            );
+        }
+        // A fresh seq0 Space has no manifest yet; a partial marker triple is
+        // still untrusted because the projection provenance is unknown.
+        assert!(validate_append_marker(None, Some(HOT_STATE_MANIFEST_VERSION), Seq::ZERO).is_err());
     }
 
     #[test]
@@ -266,6 +334,7 @@ mod tests {
                 projection_seq: marker.map(str::to_owned),
                 manifest_version: Some(HOT_STATE_MANIFEST_VERSION.to_owned()),
                 max_authority_kind_version: Some(MAX_AUTHORITY_KIND_VERSION.to_string()),
+                file_scopes_present: true,
                 entities: None,
                 has_projection_rows: None,
             };

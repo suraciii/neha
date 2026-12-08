@@ -1,7 +1,7 @@
 use anyhow::{Context as _, Result};
 use neha::id::Id;
 use neha_space::schema::SCHEMA_VERSION;
-use neha_space::test_support::postgres::{V37_TABLES, V38_TABLES};
+use neha_space::test_support::postgres::{V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES};
 use reqwest::Client;
 use serde_json::json;
 use sqlx::Connection as _;
@@ -50,7 +50,7 @@ impl Rollout {
         // The fixture starts from the current full baseline. Keep every schema
         // 37 object so the real N-1 binary can start before expand; only the
         // schema 38 auxiliary tables belong to the new release.
-        for table in V38_TABLES {
+        for table in V38_TABLES.into_iter().chain(V38_PROJECTION_TABLES) {
             sqlx::query(sqlx::AssertSqlSafe(format!(
                 "DROP TABLE IF EXISTS {table} CASCADE"
             )))
@@ -224,6 +224,31 @@ impl Rollout {
         value.parse().context("Space min_reader_version")
     }
 
+    async fn projection_markers(
+        &self,
+        space_id: Id,
+    ) -> Result<(Option<String>, Option<String>, Option<String>)> {
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT key, value FROM meta WHERE space_id = $1 AND key IN \
+             ('projection_seq', 'hot_state_manifest_version', 'max_authority_kind_version')",
+        )
+        .bind(space_id.as_uuid())
+        .fetch_all(&self.admin)
+        .await?;
+        let mut projection_seq = None;
+        let mut manifest = None;
+        let mut authority = None;
+        for (key, value) in rows {
+            match key.as_str() {
+                "projection_seq" => projection_seq = Some(value),
+                "hot_state_manifest_version" => manifest = Some(value),
+                "max_authority_kind_version" => authority = Some(value),
+                _ => unreachable!("marker query returned an unknown key"),
+            }
+        }
+        Ok((projection_seq, manifest, authority))
+    }
+
     async fn migrate(&self, phase: &str) -> Result<Output> {
         cli(
             Path::new(BINARY),
@@ -301,6 +326,42 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
         "the real N-1 binary started after expand"
     );
     old.stop()?;
+    rollout.cleanup().await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "real PostgreSQL N/N-1 rollout; run with just test-chaos"]
+async fn expand_while_the_real_old_writer_is_live_keeps_it_serving() -> Result<()> {
+    let rollout = Rollout::start().await?;
+    let mut host = rollout.start_host("old-live-host").await?;
+    let space_id = rollout.create_space(&host, "old-live-host").await?;
+    let mut old = rollout
+        .start_space(&rollout.old_binary, "old-live-space")
+        .await?;
+    rollout.open_space(&old, space_id).await?;
+    let before = rollout.projection_markers(space_id).await?;
+
+    // The expand Job runs while the real N-1 writer still owns the Space.
+    cli_stdout(&rollout.migrate("--expand").await?)?;
+    assert!(old.is_running()?, "expand stopped the live N-1 writer");
+    let scopes: bool = sqlx::query_scalar("SELECT to_regclass('proj_file_scopes') IS NOT NULL")
+        .fetch_one(&rollout.admin)
+        .await?;
+    assert!(scopes, "expand did not install the File-scope table");
+
+    // A version 2 marker is the old writer's append gate and must survive; a
+    // version 3 marker cannot certify the table that was just created and is
+    // cleared so the new writer rebuilds from seq0.
+    let after = rollout.projection_markers(space_id).await?;
+    if before.1.as_deref() == Some("2") {
+        assert_eq!(after, before, "expand cleared a live version 2 marker");
+    }
+    if before.1.as_deref() == Some("3") {
+        assert_eq!(after.0, None, "expand kept an uncertified version 3 marker");
+    }
+    rollout.open_space(&old, space_id).await?;
+    old.stop()?;
+    host.stop()?;
     rollout.cleanup().await
 }
 

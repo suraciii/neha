@@ -32,6 +32,10 @@ use crate::state::{MessageView, State, WakeupState};
 
 #[cfg(feature = "test-support")]
 use super::legacy_marker_fails_for_test;
+use super::preload::{
+    PRELOAD_CHUNK, PRELOAD_PAIR_CHUNK, PreloadBatch, PreloadError, PreloadRequest,
+    projection_snapshot, requested_pairs,
+};
 use super::read::{
     ACTION_COLUMNS, ACTIVE_RUN_STATUSES, ActionImageRow, FILE_COLUMNS, FileSearch, FileSearchMatch,
     HistoryRequest, HistorySnapshot, MESSAGE_COLUMNS, MessageSearch, NotificationRow, PAGE_COLUMNS,
@@ -180,6 +184,13 @@ impl ReadBackend for SqliteReader {
     ) -> BoxFuture<'_, Result<ReadResponse, StoreError>> {
         Box::pin(read_projection(&self.pool, request))
     }
+
+    fn preload(
+        &self,
+        request: PreloadRequest,
+    ) -> BoxFuture<'_, Result<PreloadBatch, PreloadError>> {
+        Box::pin(read_preload(&self.pool, request))
+    }
 }
 
 #[cfg(test)]
@@ -309,6 +320,13 @@ impl ReadBackend for SqliteStore {
         request: ReadRequest,
     ) -> BoxFuture<'_, Result<ReadResponse, StoreError>> {
         Box::pin(read_projection(&self.reader, request))
+    }
+
+    fn preload(
+        &self,
+        request: PreloadRequest,
+    ) -> BoxFuture<'_, Result<PreloadBatch, PreloadError>> {
+        Box::pin(read_preload(&self.reader, request))
     }
 }
 
@@ -740,11 +758,28 @@ impl SqliteStore {
                 _ => unreachable!("marker query returned an unknown key"),
             }
         }
+        // A legacy database opened read-only (the offline migrator) may predate
+        // the schema 38 File-scope table. Probe the catalog first so a missing
+        // table is reported as untrusted metadata instead of a SQL error; the
+        // cursor and event-shape checks above stay authoritative.
+        let tables: Vec<String> =
+            sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'table'")
+                .fetch_all(&mut *connection)
+                .await?;
+        if let Some(missing) = crate::projection::ProjectionTable::missing_core(|name| {
+            tables.iter().any(|known| known == name)
+        }) {
+            return Err(corrupt(format!(
+                "the projection table {missing} is missing; this Space must be restored or rebuilt"
+            )));
+        }
+        let file_scopes_present = tables.iter().any(|table| table == "proj_file_scopes");
         let mut metadata = ProjectionMetadata {
             last_seq,
             projection_seq,
             manifest_version,
             max_authority_kind_version,
+            file_scopes_present,
             entities: None,
             has_projection_rows: None,
         };
@@ -773,6 +808,9 @@ impl SqliteStore {
         if metadata.needs_projection_presence() {
             let mut has_projection_rows = false;
             for table in crate::projection::ProjectionTable::ALL {
+                if !tables.iter().any(|known| known == table.name()) {
+                    continue;
+                }
                 let exists: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                     "SELECT EXISTS(SELECT 1 FROM {})",
                     table.name()
@@ -1926,12 +1964,27 @@ async fn append(
         .map_err(|_| corrupt("last_seq is not a number"))?;
     let expected_seq = Seq::from_i64(last).ok_or_else(|| corrupt("last_seq is not a cursor"))?;
     if planner.is_some() && enforce_marker {
-        let marker: Option<String> =
-            sqlx::query_scalar("SELECT value FROM meta WHERE key = 'projection_seq'")
-                .fetch_optional(&mut *transaction)
-                .await?;
-        crate::projection::validate_append_marker(marker.as_deref(), expected_seq)
-            .map_err(|_| StoreError::Closed)?;
+        let markers: Vec<(String, String)> = sqlx::query_as(
+            "SELECT key, value FROM meta \
+             WHERE key IN ('projection_seq', 'hot_state_manifest_version')",
+        )
+        .fetch_all(&mut *transaction)
+        .await?;
+        let mut projection_seq = None;
+        let mut manifest = None;
+        for (key, value) in markers {
+            match key.as_str() {
+                "projection_seq" => projection_seq = Some(value),
+                "hot_state_manifest_version" => manifest = Some(value),
+                _ => unreachable!("marker query returned an unknown key"),
+            }
+        }
+        crate::projection::validate_append_marker(
+            projection_seq.as_deref(),
+            manifest.as_deref(),
+            expected_seq,
+        )
+        .map_err(|_| StoreError::Closed)?;
     }
     let at = request.at.unwrap_or_else(Timestamp::now);
     let drafts = request.events;
@@ -2853,6 +2906,82 @@ async fn read_sqlite_subagents(
             .map(|row| row.into_run())
             .collect::<Result<_, _>>()?,
     })
+}
+
+/// Reads one batch's preloaded Files from one SQLite read transaction.
+///
+/// The cursor, manifest, and every File row come from the same snapshot, so a
+/// scope read in full is either complete at the returned watermark or fails as
+/// a whole. A requested `(file, chat)` without a row is a File absent from that
+/// Conversation, while a returned row always proves its own Conversation.
+#[allow(dead_code)]
+async fn read_preload(
+    pool: &SqlitePool,
+    request: PreloadRequest,
+) -> Result<PreloadBatch, PreloadError> {
+    let expected_seq = request.expected_seq;
+    let mut transaction = pool.begin().await?;
+    let markers: Vec<(String, String)> = sqlx::query_as(
+        "SELECT key, value FROM meta \
+         WHERE key IN ('projection_seq', 'hot_state_manifest_version')",
+    )
+    .fetch_all(&mut *transaction)
+    .await?;
+    let mut cursor = None;
+    let mut manifest = None;
+    for (key, value) in markers {
+        match key.as_str() {
+            "projection_seq" => cursor = Some(value),
+            "hot_state_manifest_version" => manifest = Some(value),
+            _ => unreachable!("marker query returned an unknown key"),
+        }
+    }
+    let watermark = projection_snapshot(cursor.as_deref(), manifest.as_deref())?;
+    if watermark != expected_seq {
+        return Ok(PreloadBatch::stale(watermark, request.read_set));
+    }
+
+    let mut files: HashMap<(Id, Id), _> = HashMap::new();
+    let pairs = requested_pairs(&request);
+    for chunk in pairs.chunks(PRELOAD_PAIR_CHUNK) {
+        let placeholders = std::iter::repeat_n("(?, ?)", chunk.len())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut query = sqlx::query_as::<sqlx::Sqlite, FileRow>(sqlx::AssertSqlSafe(format!(
+            "SELECT {FILE_COLUMNS} FROM proj_file_scopes \
+             WHERE (chat_id, file_id) IN ({placeholders})"
+        )));
+        for (file, chat) in chunk {
+            query = query.bind(chat.to_string()).bind(file.to_string());
+        }
+        for row in query.fetch_all(&mut *transaction).await? {
+            let file = row.into_view()?;
+            files.insert((file.id, file.chat), file);
+        }
+    }
+    let scopes = request.file_scopes.iter().copied().collect::<Vec<_>>();
+    for chunk in scopes.chunks(PRELOAD_CHUNK) {
+        let placeholders = std::iter::repeat_n("?", chunk.len())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut query = sqlx::query_as::<sqlx::Sqlite, FileRow>(sqlx::AssertSqlSafe(format!(
+            "SELECT {FILE_COLUMNS} FROM proj_file_scopes WHERE chat_id IN ({placeholders}) \
+             ORDER BY seq ASC, file_id ASC"
+        )));
+        for chat in chunk {
+            query = query.bind(chat.to_string());
+        }
+        for row in query.fetch_all(&mut *transaction).await? {
+            let file = row.into_view()?;
+            files.insert((file.id, file.chat), file);
+        }
+    }
+    transaction.commit().await?;
+    Ok(PreloadBatch::from_projection(
+        watermark,
+        request,
+        files.into_values(),
+    ))
 }
 
 async fn read_projection(
@@ -4517,5 +4646,283 @@ mod search_tests {
         assert!(!plan.contains("USE TEMP B-TREE"), "{plan}");
         drop(connection);
         pool.close().await;
+    }
+}
+
+#[cfg(test)]
+mod preload_tests {
+    use neha::id::Id;
+    use neha::seq::Seq;
+    use serde_json::json;
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    use super::{ReadBackend, SqliteReader};
+    use crate::schema;
+    use crate::state::ReadSet;
+    use crate::store::preload::{PRELOAD_CHUNK, PreloadError, PreloadRequest};
+
+    const _: () = assert!(
+        PRELOAD_CHUNK < 999,
+        "a chunk must fit SQLite's variable cap"
+    );
+
+    async fn pool() -> sqlx::SqlitePool {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let mut connection = pool.acquire().await.unwrap();
+        schema::migrate(&mut connection).await.unwrap();
+        drop(connection);
+        pool
+    }
+
+    async fn insert_markers(pool: &sqlx::SqlitePool, cursor: Option<&str>, manifest: Option<&str>) {
+        for (key, value) in [
+            ("projection_seq", cursor),
+            ("hot_state_manifest_version", manifest),
+        ] {
+            if let Some(value) = value {
+                sqlx::query(
+                    "INSERT INTO meta (key, value) VALUES (?, ?) \
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                )
+                .bind(key)
+                .bind(value)
+                .execute(pool)
+                .await
+                .unwrap();
+            }
+        }
+    }
+
+    async fn insert_file(pool: &sqlx::SqlitePool, file: Id, chat: Id, at: i64) {
+        sqlx::query(
+            "INSERT INTO proj_file_scopes \
+             (chat_id, file_id, name, name_folded, media_type, sha256, size, author, \
+              acting_id, at, seq) \
+             VALUES (?, ?, 'report.csv', 'report.csv', 'text/csv', ?, 1, ?, NULL, 0, ?)",
+        )
+        .bind(chat.to_string())
+        .bind(file.to_string())
+        .bind("a".repeat(64))
+        .bind(json!({"kind": "user", "id": Id::new()}).to_string())
+        .bind(at)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    fn request(
+        expected: i64,
+        ids: impl IntoIterator<Item = Id>,
+        scopes: impl IntoIterator<Item = Id>,
+        pairs: &[(Id, Id)],
+    ) -> PreloadRequest {
+        let mut read_set = ReadSet::default();
+        for (file, chat) in pairs {
+            read_set.insert_file(*file, *chat);
+        }
+        PreloadRequest {
+            expected_seq: Seq::from_i64(expected).unwrap(),
+            file_ids: ids.into_iter().collect(),
+            file_scopes: scopes.into_iter().collect(),
+            read_set,
+        }
+    }
+
+    #[tokio::test]
+    async fn preload_reads_ids_and_complete_scopes_from_one_snapshot() {
+        let pool = pool().await;
+        insert_markers(
+            &pool,
+            Some("5"),
+            Some(crate::projection::HOT_STATE_MANIFEST_VERSION),
+        )
+        .await;
+        let (chat_a, chat_b) = (Id::new(), Id::new());
+        let (by_id, by_scope, shared) = (Id::new(), Id::new(), Id::new());
+        insert_file(&pool, by_id, chat_a, 1).await;
+        insert_file(&pool, by_scope, chat_a, 2).await;
+        insert_file(&pool, shared, chat_b, 3).await;
+
+        let reader = SqliteReader { pool: pool.clone() };
+        let batch = reader
+            .preload(request(
+                5,
+                [by_id, shared, Id::new()],
+                [chat_a],
+                &[(by_id, chat_a), (shared, chat_b)],
+            ))
+            .await
+            .unwrap();
+
+        assert_eq!(batch.watermark, Seq::from_i64(5).unwrap());
+        assert_eq!(batch.complete_file_scopes, [chat_a].into_iter().collect());
+        assert_eq!(batch.files.len(), 3);
+        assert_eq!(batch.files.get(chat_a, by_id).unwrap().id, by_id);
+        assert_eq!(batch.files.get(chat_a, by_scope).unwrap().id, by_scope);
+        assert_eq!(batch.files.get(chat_b, shared).unwrap().id, shared);
+        assert!(batch.read_set.allows_file(by_id, chat_a));
+        assert!(batch.read_set.allows_file(by_scope, chat_a));
+        assert!(batch.read_set.allows_file(shared, chat_b));
+    }
+
+    #[tokio::test]
+    async fn preload_reads_both_conversations_of_one_file_id() {
+        let pool = pool().await;
+        insert_markers(
+            &pool,
+            Some("5"),
+            Some(crate::projection::HOT_STATE_MANIFEST_VERSION),
+        )
+        .await;
+        let (chat_a, chat_b) = (Id::new(), Id::new());
+        let file = Id::new();
+        insert_file(&pool, file, chat_a, 1).await;
+        insert_file(&pool, file, chat_b, 2).await;
+
+        let reader = SqliteReader { pool: pool.clone() };
+        let batch = reader
+            .preload(request(5, [file], [], &[(file, chat_a), (file, chat_b)]))
+            .await
+            .unwrap();
+        assert_eq!(batch.files.len(), 2);
+        assert_eq!(batch.files.get(chat_a, file).unwrap().chat, chat_a);
+        assert_eq!(batch.files.get(chat_b, file).unwrap().chat, chat_b);
+    }
+
+    #[tokio::test]
+    async fn preload_reports_a_missing_file_as_absent_not_unloaded() {
+        let pool = pool().await;
+        insert_markers(
+            &pool,
+            Some("5"),
+            Some(crate::projection::HOT_STATE_MANIFEST_VERSION),
+        )
+        .await;
+        let (chat, file) = (Id::new(), Id::new());
+        let reader = SqliteReader { pool: pool.clone() };
+
+        let batch = reader
+            .preload(request(5, [file], [chat], &[(file, chat)]))
+            .await
+            .unwrap();
+        assert!(batch.files.is_empty());
+        assert_eq!(batch.complete_file_scopes, [chat].into_iter().collect());
+        assert!(batch.read_set.allows_file(file, chat));
+    }
+
+    #[tokio::test]
+    async fn preload_reports_a_stale_projection_without_reading_files() {
+        let pool = pool().await;
+        insert_markers(
+            &pool,
+            Some("7"),
+            Some(crate::projection::HOT_STATE_MANIFEST_VERSION),
+        )
+        .await;
+        insert_file(&pool, Id::new(), Id::new(), 1).await;
+
+        let reader = SqliteReader { pool: pool.clone() };
+        let batch = reader
+            .preload(request(5, [Id::new()], [Id::new()], &[]))
+            .await
+            .unwrap();
+        assert_eq!(batch.watermark, Seq::from_i64(7).unwrap());
+        assert!(batch.files.is_empty());
+        assert!(batch.complete_file_scopes.is_empty());
+    }
+
+    #[tokio::test]
+    async fn preload_fails_closed_without_a_projection_cursor() {
+        let pool = pool().await;
+        insert_markers(
+            &pool,
+            None,
+            Some(crate::projection::HOT_STATE_MANIFEST_VERSION),
+        )
+        .await;
+        let reader = SqliteReader { pool: pool.clone() };
+        let error = reader
+            .preload(request(0, [Id::new()], [], &[]))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("projection cursor"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn preload_refuses_a_manifest_that_predates_file_scopes() {
+        let pool = pool().await;
+        insert_markers(&pool, Some("5"), Some("2")).await;
+        insert_file(&pool, Id::new(), Id::new(), 1).await;
+        let reader = SqliteReader { pool: pool.clone() };
+        let error = reader
+            .preload(request(5, [Id::new()], [], &[]))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, PreloadError::Untrusted),
+            "expected an untrusted manifest, got {error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn preload_chunks_more_ids_than_one_statement() {
+        let pool = pool().await;
+        insert_markers(
+            &pool,
+            Some("9"),
+            Some(crate::projection::HOT_STATE_MANIFEST_VERSION),
+        )
+        .await;
+        let chat = Id::new();
+        let count = PRELOAD_CHUNK * 2 + 1;
+        let mut ids = Vec::with_capacity(count);
+        for index in 0..count {
+            let id = Id::new();
+            insert_file(&pool, id, chat, index as i64 + 1).await;
+            ids.push(id);
+        }
+
+        let pairs = ids.iter().map(|id| (*id, chat)).collect::<Vec<_>>();
+        let reader = SqliteReader { pool: pool.clone() };
+        let batch = reader
+            .preload(request(9, [], [chat], &pairs))
+            .await
+            .unwrap();
+        assert_eq!(batch.files.len(), count);
+        assert_eq!(batch.complete_file_scopes, [chat].into_iter().collect());
+        assert_eq!(count, 1_001);
+    }
+
+    #[tokio::test]
+    async fn preload_point_reads_only_the_requested_conversation() {
+        let pool = pool().await;
+        insert_markers(
+            &pool,
+            Some("5"),
+            Some(crate::projection::HOT_STATE_MANIFEST_VERSION),
+        )
+        .await;
+        let (chat_a, unrelated_chat) = (Id::new(), Id::new());
+        let file = Id::new();
+        insert_file(&pool, file, chat_a, 1).await;
+        // A row in another Conversation for the same File ID is not part of
+        // this point read and must not be connected to it.
+        insert_file(&pool, file, unrelated_chat, 2).await;
+
+        let reader = SqliteReader { pool: pool.clone() };
+        let batch = reader
+            .preload(request(5, [], [], &[(file, chat_a)]))
+            .await
+            .unwrap();
+        assert_eq!(batch.files.len(), 1);
+        assert!(batch.files.get(chat_a, file).is_some());
+        assert!(batch.files.get(unrelated_chat, file).is_none());
+        assert!(batch.complete_file_scopes.is_empty());
+        assert!(batch.read_set.allows_file(file, chat_a));
+        assert!(!batch.read_set.allows_file(file, unrelated_chat));
     }
 }

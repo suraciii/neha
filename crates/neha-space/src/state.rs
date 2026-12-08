@@ -24,7 +24,6 @@ use serde::{Deserialize, Serialize};
 pub(crate) use access::{
     Lookup, ReadSet, StateAccess, StateCollections, optional, present, required,
 };
-#[cfg(test)]
 pub(crate) use history::HistoryChange;
 pub(crate) use history::HistoryKey;
 pub use history::{HistoryCollection, HistoryIntoIter, HistoryIter};

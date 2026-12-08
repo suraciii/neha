@@ -186,7 +186,11 @@ Storage is one seam: above it, no directory name and no bucket name appears.
 
 ### Entity and projection tables
 
-Schema 37 adds `space_entities` and 13 core projection tables: `proj_messages`, `proj_threads`, `proj_files`, `proj_runs`, `proj_run_actions`, `proj_approvals`, `proj_questions`, `proj_pages`, `proj_page_versions`, `proj_compactions`, `proj_tasks`, `proj_standing_firings`, and `proj_group_bot_activity`. Its expand phase also adds the Subagent Run columns to `proj_runs` idempotently for an existing version-37 database; the physical schema version stays 37. Schema 38 adds the auxiliary `run_reasoning` and `run_metadata` tables.
+Schema 37 adds `space_entities` and 13 core projection tables: `proj_messages`, `proj_threads`, `proj_files`, `proj_runs`, `proj_run_actions`, `proj_approvals`, `proj_questions`, `proj_pages`, `proj_page_versions`, `proj_compactions`, `proj_tasks`, `proj_standing_firings`, and `proj_group_bot_activity`. Its expand phase also adds the Subagent Run columns to `proj_runs` idempotently for an existing version-37 database; the physical schema version stays 37.
+
+Schema 38 adds the auxiliary `run_reasoning` and `run_metadata` tables, and the `proj_file_scopes` projection. `proj_file_scopes` keys a row by `(chat_id, file_id)`, so one File ID in two Conversations keeps two rows. `proj_files` keeps its single row per File ID for the download path.
+
+The projection trust marker MUST certify every projection table. A database whose marker predates `proj_file_scopes` MUST replay its record from seq0 and rebuild the entity cache and every projection table before certifying the new manifest.
 
 `space_entities` stores versioned internal entity DTOs. Each projection table stores one read-model row shape. The projection tables MUST NOT become a second authority for the Event record.
 

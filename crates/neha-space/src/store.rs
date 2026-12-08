@@ -29,6 +29,7 @@ use crate::state::{BotUsage, FileView, MessageView, PageView, RunView, State};
 
 #[cfg(feature = "postgres")]
 pub(crate) mod postgres;
+pub(crate) mod preload;
 pub(crate) mod projected;
 pub(crate) mod read;
 pub(crate) mod sqlite;
@@ -631,6 +632,18 @@ pub(crate) trait ReadBackend: Send + Sync {
             ))
         })
     }
+
+    /// Reads the Files one commit batch may point-read from one projection
+    /// snapshot and reports the snapshot's cursor. A snapshot that cannot
+    /// prove a requested `(file, chat)` attachment fails closed rather than
+    /// reading it as absent.
+    #[allow(dead_code)]
+    fn preload(
+        &self,
+        _request: preload::PreloadRequest,
+    ) -> BoxFuture<'_, Result<preload::PreloadBatch, preload::PreloadError>> {
+        Box::pin(async { Err(preload::PreloadError::Unsupported) })
+    }
 }
 
 pub(crate) trait RecordBackend: ReadBackend + Send + Sync {
@@ -827,6 +840,15 @@ impl StoreReader {
     /// Reads only the projection rows needed to route one record page.
     pub async fn routing_for(&self, ids: &RoutingIds) -> Result<Routing, StoreError> {
         self.backend.routing_for(ids).await
+    }
+
+    /// Reads the Files one commit batch may point-read from one snapshot.
+    #[allow(dead_code)]
+    pub(crate) async fn preload(
+        &self,
+        request: preload::PreloadRequest,
+    ) -> Result<preload::PreloadBatch, preload::PreloadError> {
+        self.backend.preload(request).await
     }
 
     /// Reads the projection rows one notification batch needs in one snapshot.

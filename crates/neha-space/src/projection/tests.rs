@@ -24,10 +24,11 @@ use crate::store::{AppendRequest, ProjectedStore, Store};
 use super::write_sqlite_projections as write_projections;
 use super::*;
 
-const PROJECTION_TABLES: [&str; 13] = [
+const PROJECTION_TABLES: [&str; 14] = [
     "proj_messages",
     "proj_threads",
     "proj_files",
+    "proj_file_scopes",
     "proj_runs",
     "proj_run_actions",
     "proj_approvals",
@@ -338,6 +339,7 @@ async fn sqlite_append_materializes_private_tables_fts_and_rolls_back_together()
     for (table, expected) in [
         ("proj_messages", 2),
         ("proj_files", 1),
+        ("proj_file_scopes", 1),
         ("proj_runs", 1),
         ("proj_run_actions", 1),
         ("proj_approvals", 1),
@@ -786,6 +788,7 @@ async fn sqlite_page_and_bot_deletes_cascade_without_deleting_question_history()
     for table in [
         "proj_messages",
         "proj_files",
+        "proj_file_scopes",
         "proj_runs",
         "proj_run_actions",
         "proj_approvals",
@@ -884,6 +887,7 @@ async fn sqlite_user_removed_deletes_private_history_and_run_tombstones() {
     for table in [
         "proj_messages",
         "proj_files",
+        "proj_file_scopes",
         "proj_runs",
         "proj_run_actions",
         "proj_messages_fts",
@@ -2670,6 +2674,7 @@ async fn postgres_projection_writes_are_atomic_rls_scoped_and_chunked() {
     for (table, expected) in [
         ("proj_messages", 2),
         ("proj_files", 1),
+        ("proj_file_scopes", 1),
         ("proj_runs", 1),
         ("proj_run_actions", 1),
         ("proj_approvals", 1),
@@ -3010,6 +3015,8 @@ async fn sqlite_file_projection_log_matches_batched_and_split_add_delete() {
     let split_pool = pool(&split_dir).await;
     assert_eq!(count(&batch_pool, "proj_files").await, 1);
     assert_eq!(count(&split_pool, "proj_files").await, 1);
+    assert_eq!(count(&batch_pool, "proj_file_scopes").await, 1);
+    assert_eq!(count(&split_pool, "proj_file_scopes").await, 1);
 
     batch
         .append(AppendRequest::new(
@@ -3038,11 +3045,185 @@ async fn sqlite_file_projection_log_matches_batched_and_split_add_delete() {
 
     assert_eq!(count(&batch_pool, "proj_files").await, 0);
     assert_eq!(count(&split_pool, "proj_files").await, 0);
+    // Deleting Chat B removes only B's row from the keyed projection; File
+    // F still belongs to Chat A even though the single-row download table lost
+    // its only row when the second write displaced the first.
+    for pool in [&batch_pool, &split_pool] {
+        let scopes: Vec<(String, String)> =
+            sqlx::query_as("SELECT chat_id, file_id FROM proj_file_scopes")
+                .fetch_all(pool)
+                .await
+                .unwrap();
+        assert_eq!(scopes, vec![(chat_a.to_string(), file.to_string())]);
+    }
     for projected in [&batch, &split] {
         let shared = projected.shared_state();
         let state = shared.read().unwrap();
         assert!(state.files.get(chat_a, file).is_some());
         assert!(state.files.get(chat_b, file).is_none());
+    }
+}
+
+#[tokio::test]
+async fn sqlite_file_scopes_follow_recreated_and_moved_files() {
+    let owner = Id::new();
+    let file = Id::new();
+    let (chat_a, chat_b) = (Id::new(), Id::new());
+    let (bot_a, bot_b) = (Id::new(), Id::new());
+    let (computer_a, computer_b) = (Id::new(), Id::new());
+    let setup = || {
+        vec![
+            EventDraft::new(
+                EventKind::UserJoined,
+                Author::User(owner),
+                json!({"display_name":"Owner","is_admin":true}),
+            ),
+            EventDraft::new(
+                EventKind::ComputerCreated,
+                Author::User(owner),
+                json!({"computer":computer_a,"owner":owner,"kind":"hosted","workspace":"/tmp/a"}),
+            ),
+            EventDraft::new(
+                EventKind::BotCreated,
+                Author::User(owner),
+                json!({"bot":bot_a,"owner":owner,"name":"A","computer":computer_a,"chat":chat_a}),
+            ),
+            EventDraft::new(
+                EventKind::ChatCreated,
+                Author::User(owner),
+                json!({"chat":chat_a,"owner":owner,"bot":bot_a}),
+            ),
+            EventDraft::new(
+                EventKind::ComputerCreated,
+                Author::User(owner),
+                json!({"computer":computer_b,"owner":owner,"kind":"hosted","workspace":"/tmp/b"}),
+            ),
+            EventDraft::new(
+                EventKind::BotCreated,
+                Author::User(owner),
+                json!({"bot":bot_b,"owner":owner,"name":"B","computer":computer_b,"chat":chat_b}),
+            ),
+            EventDraft::new(
+                EventKind::ChatCreated,
+                Author::User(owner),
+                json!({"chat":chat_b,"owner":owner,"bot":bot_b}),
+            ),
+            EventDraft::new(
+                EventKind::FileAdded,
+                Author::User(owner),
+                json!({"file":file,"chat":chat_a,"name":"A.csv","media_type":"text/csv","size":1,"sha256":"a".repeat(64)}),
+            ),
+        ]
+    };
+    let file_b = || {
+        EventDraft::new(
+            EventKind::FileAdded,
+            Author::User(owner),
+            json!({"file":file,"chat":chat_b,"name":"B.csv","media_type":"text/csv","size":1,"sha256":"b".repeat(64)}),
+        )
+    };
+    let delete_a = || {
+        EventDraft::new(
+            EventKind::BotDeleted,
+            Author::User(owner),
+            json!({"bot":bot_a,"deleted_by":owner,"groups":[]}),
+        )
+    };
+    let recreate_a = || {
+        vec![
+            EventDraft::new(
+                EventKind::BotCreated,
+                Author::User(owner),
+                json!({"bot":bot_a,"owner":owner,"name":"A","computer":computer_a,"chat":chat_a}),
+            ),
+            EventDraft::new(
+                EventKind::ChatCreated,
+                Author::User(owner),
+                json!({"chat":chat_a,"owner":owner,"bot":bot_a}),
+            ),
+            EventDraft::new(
+                EventKind::FileAdded,
+                Author::User(owner),
+                json!({"file":file,"chat":chat_a,"name":"A2.csv","media_type":"text/csv","size":2,"sha256":"c".repeat(64)}),
+            ),
+        ]
+    };
+
+    let (batch_dir, _, batch) = sqlite_store().await;
+    let (split_dir, _, split) = sqlite_store().await;
+    for projected in [&batch, &split] {
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "projection:file-scope-setup".to_owned(),
+                setup(),
+            ))
+            .await
+            .unwrap();
+    }
+    batch
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:file-scope-move".to_owned(),
+            vec![file_b(), delete_a()],
+        ))
+        .await
+        .unwrap();
+    batch
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:file-scope-recreate".to_owned(),
+            recreate_a(),
+        ))
+        .await
+        .unwrap();
+    for (index, draft) in [file_b(), delete_a()].into_iter().enumerate() {
+        split
+            .append(AppendRequest::new(
+                Id::new(),
+                format!("projection:file-scope-split-{index}"),
+                vec![draft],
+            ))
+            .await
+            .unwrap();
+    }
+    for (index, draft) in recreate_a().into_iter().enumerate() {
+        split
+            .append(AppendRequest::new(
+                Id::new(),
+                format!("projection:file-scope-recreate-split-{index}"),
+                vec![draft],
+            ))
+            .await
+            .unwrap();
+    }
+
+    let batch_pool = pool(&batch_dir).await;
+    let split_pool = pool(&split_dir).await;
+    async fn rows(pool: &sqlx::SqlitePool) -> Vec<(String, String, String)> {
+        sqlx::query_as::<_, (String, String, String)>(
+            "SELECT chat_id, file_id, name FROM proj_file_scopes ORDER BY chat_id",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap()
+    }
+    let expected = vec![
+        (chat_a.to_string(), file.to_string(), "A2.csv".to_owned()),
+        (chat_b.to_string(), file.to_string(), "B.csv".to_owned()),
+    ];
+    assert_eq!(rows(&batch_pool).await, expected);
+    assert_eq!(rows(&split_pool).await, expected);
+    // The single-row download projection keeps the last File ID write, which
+    // is Chat A's recreated File.
+    for pool in [&batch_pool, &split_pool] {
+        let download: (String, String) =
+            sqlx::query_as("SELECT chat_id, name FROM proj_files WHERE file_id = ?")
+                .bind(file.to_string())
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        assert_eq!(download, (chat_a.to_string(), "A2.csv".to_owned()));
     }
 }
 

@@ -1,4 +1,4 @@
-//! Backend-neutral materialization of the thirteen `proj_*` tables.
+//! Backend-neutral materialization of the fourteen `proj_*` tables.
 //!
 //! Events remain authoritative. The planner consumes the same touched delta as
 //! the entity writer; both SQLite and PostgreSQL write these owned rows in the
@@ -16,6 +16,8 @@ mod tests;
 #[cfg(feature = "postgres")]
 pub(crate) use manifest::MARKER_KEYS;
 pub(crate) use manifest::validate_append_marker;
+#[cfg(test)]
+pub(crate) use manifest::validate_legacy_append_marker;
 pub(crate) use manifest::{
     HOT_STATE_MANIFEST_VERSION, MAX_AUTHORITY_KIND_VERSION, ProjectionMetadata, ProjectionTrust,
     StoredEntityRow,
@@ -85,6 +87,7 @@ impl<'a> ProjectionRowData<'a> {
 pub(crate) enum ProjectionTable {
     Messages,
     Files,
+    FileScopes,
     Pages,
     PageVersions,
     Runs,
@@ -99,9 +102,10 @@ pub(crate) enum ProjectionTable {
 }
 
 impl ProjectionTable {
-    pub(crate) const ALL: [Self; 13] = [
+    pub(crate) const ALL: [Self; 14] = [
         Self::Messages,
         Self::Files,
+        Self::FileScopes,
         Self::Pages,
         Self::PageVersions,
         Self::Runs,
@@ -120,6 +124,7 @@ impl ProjectionTable {
             Self::Messages => "proj_messages",
             Self::Threads => "proj_threads",
             Self::Files => "proj_files",
+            Self::FileScopes => "proj_file_scopes",
             Self::Runs => "proj_runs",
             Self::Actions => "proj_run_actions",
             Self::Approvals => "proj_approvals",
@@ -137,11 +142,31 @@ impl ProjectionTable {
         matches!(self, Self::Actions | Self::PageVersions)
     }
 
+    /// Whether a projection read may tolerate this table's absence.
+    ///
+    /// The File-scope table arrived in a later additive expansion, so a
+    /// legacy database can miss it and rebuild it. Every core projection table
+    /// is part of the baseline and a missing one is corruption, not a fresh
+    /// Space.
+    pub(crate) const fn is_optional(self) -> bool {
+        matches!(self, Self::FileScopes)
+    }
+
+    /// Returns the first core projection table `known` does not contain.
+    pub(crate) fn missing_core(known: impl Fn(&str) -> bool) -> Option<&'static str> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|table| !table.is_optional() && !known(table.name()))
+            .map(Self::name)
+    }
+
     pub(crate) const fn primary_key(self) -> &'static [&'static str] {
         match self {
             Self::Messages => &["message_id"],
             Self::Threads => &["thread_id"],
             Self::Files => &["file_id"],
+            Self::FileScopes => &["chat_id", "file_id"],
             Self::Runs => &["run_id"],
             Self::Actions => &["action_id"],
             Self::Approvals => &["approval_id"],
@@ -162,7 +187,7 @@ impl ProjectionTable {
                 column,
                 "created" | "created_seq" | "reply_count" | "last_activity" | "last_activity_seq"
             ),
-            Self::Files => matches!(column, "size" | "at" | "seq"),
+            Self::Files | Self::FileScopes => matches!(column, "size" | "at" | "seq"),
             Self::Runs => matches!(
                 column,
                 "standing_scheduled_at"
@@ -403,6 +428,44 @@ projection_row!(
     [
         file_id,
         chat_id,
+        name,
+        name_folded,
+        media_type,
+        sha256,
+        size,
+        author,
+        acting_id,
+        at,
+        seq
+    ]
+);
+
+/// One File in one Conversation.
+///
+/// `proj_files` keeps a single row per File ID for the download path, while a
+/// File ID may legitimately exist in several Conversations. This row is keyed
+/// by both, so a preload restores the exact FileView one Conversation holds.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub(crate) struct FileScopeRow {
+    pub(crate) chat_id: String,
+    pub(crate) file_id: String,
+    pub(crate) name: String,
+    pub(crate) name_folded: String,
+    pub(crate) media_type: String,
+    pub(crate) sha256: String,
+    pub(crate) size: i64,
+    pub(crate) author: String,
+    pub(crate) acting_id: Option<String>,
+    pub(crate) at: i64,
+    pub(crate) seq: i64,
+}
+projection_row!(
+    FileScopeRow,
+    FileScopes,
+    FileScopeUpsert,
+    [
+        chat_id,
+        file_id,
         name,
         name_folded,
         media_type,
@@ -814,6 +877,11 @@ pub(crate) enum ProjectionMutation {
     },
     FileUpsert(Box<FileRow>),
     FileDelete(Id),
+    FileScopeUpsert(Box<FileScopeRow>),
+    FileScopeDelete {
+        chat_id: Id,
+        file_id: Id,
+    },
     RunUpsert(Box<RunRow>),
     /// A real run tombstone. `actions` is the explicit base action list.
     RunDelete {
@@ -867,6 +935,7 @@ impl ProjectionMutation {
             Self::MessageDelete(_)
                 | Self::ThreadDelete(_)
                 | Self::FileDelete(_)
+                | Self::FileScopeDelete { .. }
                 | Self::RunDelete { .. }
                 | Self::RunActionsReconcile { .. }
                 | Self::PageVersionsDelete(_)
@@ -899,6 +968,14 @@ impl ProjectionMutation {
             }
             Self::FileUpsert(row) => row.key(),
             Self::FileDelete(id) => ProjectionRowKey::text(ProjectionTable::Files, *id),
+            Self::FileScopeUpsert(row) => row.key(),
+            Self::FileScopeDelete { chat_id, file_id } => ProjectionRowKey {
+                table: ProjectionTable::FileScopes,
+                parts: vec![
+                    ProjectionKey::Text(chat_id.to_string()),
+                    ProjectionKey::Text(file_id.to_string()),
+                ],
+            },
             Self::RunUpsert(row) => row.key(),
             Self::RunDelete { run_id, .. } | Self::ResolveRunThread { run_id, .. } => {
                 ProjectionRowKey::text(ProjectionTable::Runs, *run_id)
@@ -944,6 +1021,7 @@ impl ProjectionMutation {
             Self::MessageUpsert(row) => Some(row.as_ref()),
             Self::ThreadUpsert(row) => Some(row.as_ref()),
             Self::FileUpsert(row) => Some(row.as_ref()),
+            Self::FileScopeUpsert(row) => Some(row.as_ref()),
             Self::RunUpsert(row) => Some(row.as_ref()),
             Self::ActionUpsert(row) => Some(row.as_ref()),
             Self::ApprovalUpsert(row) => Some(row.as_ref()),
