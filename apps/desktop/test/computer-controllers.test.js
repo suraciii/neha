@@ -12,6 +12,10 @@ const { fakeComputerChild, flush, loadMain } = require("./support/main-harness")
 const { readPairings } = require("../src/local-computer");
 
 const FAKE_CLI = path.join(__dirname, "support", "fake-neha.js");
+// The CLI's view of the table, which keeps tokens out; `raw` reads the file
+// itself for what only the writer knows.
+const read = (file) => readPairings(FAKE_CLI, file);
+const raw = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
 const IDS = {
   "p-acme": "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
   "p-studio": "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a6c",
@@ -24,12 +28,7 @@ const STUDIO = "https://studio.example.com";
 
 function pair(home, key, name, workspace) {
   const file = path.join(home, "computer", "computer.json");
-  let spaces = [];
-  try {
-    spaces = readPairings(file).spaces;
-  } catch (error) {
-    if (error.code !== "ENOENT") throw error;
-  }
+  const spaces = fs.existsSync(file) ? raw(file).spaces : [];
   const record = {
     space_key: key,
     space_url: key,
@@ -37,7 +36,7 @@ function pair(home, key, name, workspace) {
     token: `token-${name}`,
     workspace,
   };
-  const index = spaces.findIndex((space) => space.space_key === key);
+  const index = spaces.findIndex((space) => (space.space_key ?? space.space_url) === key);
   if (index >= 0) spaces[index] = record;
   else spaces.push(record);
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -315,16 +314,21 @@ test("the sender chooses the Space, and the code is approved for that one only",
 
   const computerFile = path.join(main.home, "computer", "computer.json");
   await until(
-    () => fs.existsSync(computerFile) && readPairings(computerFile).spaces.length === 2,
+    () => fs.existsSync(computerFile) && read(computerFile).spaces.length === 2,
     "both pairings were saved",
   );
-  const saved = readPairings(computerFile);
+  const saved = read(computerFile);
   assert.deepEqual(
     saved.spaces.map((entry) => [entry.space_key, entry.computer]).sort(),
     [[ACME, computerId("p-acme")], [STUDIO, computerId("p-studio")]],
   );
+  assert.equal(
+    saved.spaces.every((entry) => !Object.hasOwn(entry, "token")),
+    true,
+    "the CLI's answer keeps tokens out of the shell's reads",
+  );
+  const tokens = raw(computerFile).spaces.map((entry) => entry.token);
   for (const entry of saved.spaces) {
-    assert.equal(entry.token.length, 43);
     assert.equal(entry.workspace.startsWith(path.join(main.home, "workspaces") + path.sep), true);
   }
   assert.equal(
@@ -333,8 +337,9 @@ test("the sender chooses the Space, and the code is approved for that one only",
     "Hosted Workspaces are siblings of the Local Workspace",
   );
   const answer = JSON.stringify([acmeResult, studioResult]);
-  for (const entry of saved.spaces) {
-    assert.equal(answer.includes(entry.token), false, "the token never returns to a renderer");
+  for (const token of tokens) {
+    assert.equal(token.length, 43);
+    assert.equal(answer.includes(token), false, "the token never returns to a renderer");
   }
   await until(() => spawned.calls.length === 2, "both approved daemons started");
   assert.deepEqual(
@@ -370,7 +375,7 @@ test("removing a Space stops its daemon and forgets only its pairing", async (t)
   assert.equal(result.ok, true);
   assert.equal(controllerState(main, ACME, "daemon"), undefined);
   assert.equal(controllerState(main, STUDIO, "daemon"), spawned.children[1]);
-  const saved = readPairings(path.join(main.home, "computer", "computer.json"));
+  const saved = read(path.join(main.home, "computer", "computer.json"));
   assert.deepEqual(saved.spaces.map((entry) => entry.space_key), [STUDIO]);
   const model = vm.runInContext("model", main.context);
   assert.deepEqual(model.remotes.map((entry) => entry.url.replace(/\/$/, "")), [STUDIO]);
@@ -418,7 +423,7 @@ test("a Local Space pairing follows the new port without pairing again", async (
   const workspace = path.join(main.home, "workspace");
   pair(main.home, "http://neha-0123456789abcdef.localhost", "p-local", workspace);
   const file = path.join(main.home, "computer", "computer.json");
-  const before = readPairings(file).spaces[0];
+  const before = raw(file).spaces[0];
   assert.equal(before.space_url, "http://neha-0123456789abcdef.localhost");
   vm.runInContext(
     `localOrigin = ${JSON.stringify(origin)}; model.local = { localComputer: true };`,
@@ -429,7 +434,7 @@ test("a Local Space pairing follows the new port without pairing again", async (
     `startLocalComputer(computerController("local"), ${JSON.stringify(origin)}, { value: "cookie" }, __signal)`,
     main.context,
   );
-  const saved = readPairings(file).spaces[0];
+  const saved = raw(file).spaces[0];
   assert.equal(saved.space_url, origin);
   assert.equal(saved.computer, computerId("p-local"));
   assert.equal(saved.token, before.token);
@@ -454,7 +459,7 @@ test("an old loopback pairing starts this Local Space without pairing twice", as
     `startLocalComputer(computerController("local"), ${JSON.stringify(origin)}, { value: "cookie" }, __signal)`,
     main.context,
   );
-  const saved = readPairings(path.join(main.home, "computer", "computer.json")).spaces[0];
+  const saved = read(path.join(main.home, "computer", "computer.json")).spaces[0];
   assert.equal(saved.space_key, "http://neha-0123456789abcdef.localhost");
   assert.equal(saved.space_url, origin);
   assert.equal(saved.computer, computerId("p-local"));
@@ -635,7 +640,7 @@ test("a failed daemon start rolls the pairing and saved flag back", async (t) =>
     "the shell reports the failed transaction",
   );
   assert.deepEqual(
-    readPairings(path.join(main.home, "computer", "computer.json")).spaces,
+    read(path.join(main.home, "computer", "computer.json")).spaces,
     [],
   );
   assert.equal(controllerState(main, ACME, "daemon"), undefined);

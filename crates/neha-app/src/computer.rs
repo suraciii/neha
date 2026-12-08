@@ -22,7 +22,7 @@ use channel::{refused_by_proxy, refused_credential};
 pub use pairing::pair;
 use pairing::{
     Config, Pairings, config_directory, denied_paths, hidden_roots, normalized_worker_url,
-    refuse_older_pairing, refuse_workspaces, same_origin,
+    refuse_older_pairing, refuse_workspaces, same_origin, usable_token,
 };
 pub(crate) use pairing::{
     cli_session_name, credential_path, display_pairing_code, is_loopback_space_url,
@@ -48,7 +48,6 @@ pub(crate) fn credential_private_roots() -> neha_space::config::PrivateRoots {
 }
 
 use anyhow::{Context as _, Result, bail};
-use neha::id::Id;
 use neha_computer::LocalRuntime;
 #[cfg(feature = "test-support")]
 pub(crate) use neha_computer::resident::{RuntimeKey, folder_for};
@@ -65,7 +64,7 @@ use neha_space::diagnostics::scrub_error;
 pub struct PairingApply {
     pub operation: PairingOperation,
     pub space_key: String,
-    pub space_url: String,
+    pub space_url: Option<String>,
     pub computer: Option<String>,
     pub workspace: Option<PathBuf>,
     pub from_key: Option<String>,
@@ -77,6 +76,7 @@ pub enum PairingOperation {
     Upsert,
     Refresh,
     Migrate,
+    RemoveIf,
 }
 
 /// How long the daemon waits before it reconnects to its Space.
@@ -215,6 +215,8 @@ pub fn pairings() -> Result<()> {
 /// The output keeps tokens out of the pipe. Workspaces are checked against the
 /// configuration directory and each other after resolving symlinks, so a table
 /// a Browser might read cannot point one Space's daemon at another's files.
+/// Every record is already checked by the table's one reader, so the shell
+/// takes this output as it is.
 pub fn pairings_json() -> Result<()> {
     let saved = Pairings::load_optional()?.unwrap_or_default();
     let config_directory = config_directory()?;
@@ -227,19 +229,15 @@ pub fn pairings_json() -> Result<()> {
     let spaces: Vec<serde_json::Value> = saved
         .spaces()
         .iter()
-        .map(|config| -> Result<serde_json::Value> {
-            let computer = config
-                .computer
-                .parse::<Id>()
-                .context("the saved Computer identifier is not usable")?;
-            Ok(serde_json::json!({
+        .map(|config| {
+            serde_json::json!({
                 "space_key": &config.space_key,
                 "space_url": &config.space_url,
-                "computer": computer.to_string(),
+                "computer": &config.computer,
                 "workspace": config.workspace.to_string_lossy(),
-            }))
+            })
         })
-        .collect::<Result<Vec<_>>>()?;
+        .collect();
     println!(
         "{}",
         serde_json::to_string(&serde_json::json!({
@@ -254,38 +252,50 @@ pub fn pairings_json() -> Result<()> {
 /// Applies one desktop pairing-table edit under the machine's pairing lock.
 ///
 /// An upsert reads its token from stdin as `{"token":"…"}` so a secret never
-/// reaches an argument list; refresh and migrate read nothing.
+/// reaches an argument list; refresh, migrate, and remove-if read nothing.
 pub fn pairings_apply(apply: PairingApply) -> Result<()> {
-    let token = match apply.operation {
+    let PairingApply {
+        operation,
+        space_key,
+        space_url,
+        computer,
+        workspace,
+        from_key,
+    } = apply;
+    let token = match operation {
         PairingOperation::Upsert => Some(read_pairing_token()?),
-        PairingOperation::Refresh | PairingOperation::Migrate => None,
+        PairingOperation::Refresh | PairingOperation::Migrate | PairingOperation::RemoveIf => None,
     };
-    let update = match apply.operation {
+    let update = match operation {
         PairingOperation::Upsert => {
-            let computer = apply.computer.context("an upsert needs --computer")?;
-            let workspace = apply.workspace.context("an upsert needs --workspace")?;
+            let computer = computer.context("an upsert needs --computer")?;
+            let workspace = workspace.context("an upsert needs --workspace")?;
             pairing::PairingUpdate::Upsert {
-                space_key: apply.space_key,
-                space_url: apply.space_url,
+                space_key,
+                space_url: space_url.context("an upsert needs --space-url")?,
                 computer,
                 token: token.context("an upsert needs a token on stdin")?,
                 workspace,
             }
         }
         PairingOperation::Refresh => pairing::PairingUpdate::Refresh {
-            space_key: apply.space_key,
-            space_url: apply.space_url,
+            space_key,
+            space_url: space_url.context("a refresh needs --space-url")?,
         },
         PairingOperation::Migrate => {
-            let from_key = apply.from_key.context("a migrate needs --from-key")?;
-            let workspace = apply.workspace.context("a migrate needs --workspace")?;
+            let from_key = from_key.context("a migrate needs --from-key")?;
+            let workspace = workspace.context("a migrate needs --workspace")?;
             pairing::PairingUpdate::Migrate {
-                space_key: apply.space_key,
-                space_url: apply.space_url,
+                space_key,
+                space_url: space_url.context("a migrate needs --space-url")?,
                 from_key,
                 workspace,
             }
         }
+        PairingOperation::RemoveIf => pairing::PairingUpdate::RemoveIf {
+            space_key,
+            computer,
+        },
     };
     let changed = pairing::apply_pairing_update(update)?;
     println!("{}", serde_json::json!({ "changed": changed }));
@@ -303,8 +313,8 @@ struct PairingToken {
 fn read_pairing_token() -> Result<String> {
     let input: PairingToken = serde_json::from_reader(std::io::stdin().lock())
         .context("the pairing token is not valid JSON")?;
-    if input.token.trim().is_empty() {
-        bail!("the pairing token is empty");
+    if !usable_token(&input.token) {
+        bail!("the pairing token is empty or carries surrounding whitespace");
     }
 
     Ok(input.token)

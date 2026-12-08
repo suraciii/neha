@@ -65,7 +65,11 @@ function loadMain(t, options = {}) {
     },
     net: { fetch: async () => new Response("Not found", { status: 404 }) },
     protocol: { registerSchemesAsPrivileged: () => {}, handle: () => {} },
-    session: { defaultSession: {} },
+    session: {
+      defaultSession: {
+        cookies: { get: async () => [], remove: async () => {} },
+      },
+    },
     shell: { openExternal: async () => {}, openPath: async () => {} },
   };
   const logLines = [];
@@ -79,18 +83,26 @@ function loadMain(t, options = {}) {
     logFile: () => path.join(home, "neha-desktop.log"),
     tail: () => "",
   };
-  const childProcess = options.childProcess ?? require("node:child_process");
+  // The shell's pairing reads go through the real `spawnSync`; a test that
+  // intercepts the daemon spawn still gets it.
+  const childProcess = {
+    spawnSync: require("node:child_process").spawnSync,
+    ...(options.childProcess ?? require("node:child_process")),
+  };
+  const fileSystem = options.fs ?? fs;
   const context = vm.createContext({
     require(name) {
       if (name === "electron") return electron;
       if (name === "./logs") return logs;
       if (name === "node:child_process") return childProcess;
+      if (name === "node:fs") return fileSystem;
       if (name.startsWith("./")) return require(path.join(source, name.slice(2)));
       return require(name);
     },
     __dirname: source,
     process: {
       env: { NEHA_DESKTOP_HOME: home },
+      pid: process.pid,
       platform: process.platform,
       stdout: { write() {} },
       stderr: { write() {} },

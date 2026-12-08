@@ -11,16 +11,26 @@ const args = process.argv.slice(2);
 const home = process.env.NEHA_COMPUTER_HOME;
 const file = home && path.join(home, "computer.json");
 
+// The CLI's stable key: a Local Space's browser hostname drops its port.
+function stableKey(url) {
+  const parsed = new URL(url);
+  return parsed.protocol === "http:" && /^neha-[0-9a-f]{16}\.localhost$/.test(parsed.hostname)
+    ? `http://${parsed.hostname}`
+    : parsed.origin;
+}
+
 function read() {
   try {
     const body = JSON.parse(fs.readFileSync(file, "utf8"));
     if (body?.version === 2 && Array.isArray(body.spaces)) {
       return body.spaces.map((space) => ({
         ...space,
-        space_key: space.space_key ?? new URL(space.space_url).origin,
+        space_key: space.space_key ?? stableKey(space.space_url),
       }));
     }
-    if (body && typeof body.space_url === "string") return [{ ...body, space_key: body.space_key ?? body.space_url }];
+    if (body && typeof body.space_url === "string") {
+      return [{ ...body, space_key: body.space_key ?? stableKey(body.space_url) }];
+    }
   } catch (error) {
     if (error.code !== "ENOENT") throw error;
   }
@@ -87,6 +97,13 @@ async function apply() {
     if (index < 0) process.exit(3);
     spaces[index].space_url = spaceUrl;
     changed = true;
+  } else if (operation === "remove-if") {
+    const computer = flag("--computer");
+    // Like the CLI: only the record naming the given Computer goes.
+    if (index >= 0 && (computer === undefined || spaces[index].computer === computer)) {
+      spaces.splice(index, 1);
+      changed = true;
+    }
   } else if (operation === "migrate") {
     const fromKey = flag("--from-key");
     const workspace = flag("--workspace");

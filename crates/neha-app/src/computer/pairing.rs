@@ -46,6 +46,48 @@ impl Config {
         Ok(self)
     }
 
+    /// Checks one saved record in full.
+    ///
+    /// The CLI and the desktop shell both read the pairing table, and this is
+    /// the one reader that decides what a usable record is; the shell only
+    /// consumes `computer pairings --json`. A record that fails any rule
+    /// makes the whole table unusable, so no reader shows one row of a
+    /// broken file. The errors never echo the stored token, URL, or key.
+    pub(super) fn validated(&self) -> Result<()> {
+        let canonical = self.clone().normalized().context(
+            "the saved computer configuration has an unusable Space URL; \
+             run `neha computer pair` again",
+        )?;
+        if self.space_url != canonical.space_url {
+            bail!(
+                "the saved computer configuration has a Space URL that is not a plain \
+                 origin; run `neha computer pair` again"
+            );
+        }
+        // A record that predates keys derives one; any other key must be its
+        // URL's own, which a Local Space's port change still satisfies.
+        if !self.space_key.is_empty() && self.space_key != canonical.space_key {
+            // Do not echo the stored URL or key: a pairing error is
+            // printed, and both values are part of the machine's private
+            // configuration.
+            bail!(
+                "the saved computer configuration has a Space key that does not match its \
+                 URL; run `neha computer pair` again"
+            );
+        }
+        self.computer
+            .parse::<Id>()
+            .context("the saved computer configuration has an unusable Computer identifier")?;
+        if !usable_token(&self.token) {
+            bail!("the saved computer configuration has an unusable token");
+        }
+        if !usable_workspace(&self.workspace) {
+            bail!("the saved computer configuration has an unusable Workspace");
+        }
+
+        Ok(())
+    }
+
     /// Reads the identity, token, origin, and mount a worker container gets.
     pub(super) fn from_worker_env() -> Result<Self> {
         let space_url = normalized_worker_url(
@@ -86,6 +128,20 @@ impl Config {
     pub(super) fn save_to(&self, path: &Path) -> Result<()> {
         Pairings::single(self.clone()).save_to(path)
     }
+}
+
+/// Whether a pairing token can be saved and served: present, with no
+/// surrounding whitespace a bearer header would carry along.
+pub(super) fn usable_token(token: &str) -> bool {
+    !token.is_empty() && token.trim() == token
+}
+
+/// Whether a Workspace is an absolute path with no parent component.
+fn usable_workspace(workspace: &Path) -> bool {
+    workspace.is_absolute()
+        && !workspace
+            .components()
+            .any(|part| matches!(part, std::path::Component::ParentDir))
 }
 
 /// The version of the pairing document this build reads and writes.
@@ -174,27 +230,15 @@ impl Pairings {
         Self::upgraded(document.spaces)
     }
 
-    /// Derives the key of a record written before keys existed, refuses a key
-    /// that does not belong to its URL, and refuses a file that pairs one
-    /// Space twice.
+    /// Checks every record, derives the key of one written before keys
+    /// existed, and refuses a file that pairs one Space twice.
     fn upgraded(mut spaces: Vec<Config>) -> Result<Self> {
         for space in &mut spaces {
-            let expected = space_key_for(&space.space_url).context(
-                "the saved computer configuration has an unusable Space URL; \
-                 run `neha computer pair` again",
-            )?;
-            if space.space_key.trim().is_empty() {
+            space.validated()?;
+            if space.space_key.is_empty() {
                 // A version 1 record predates keys; deriving one must not move
                 // the record or its Workspace.
-                space.space_key = expected;
-            } else if space.space_key != expected {
-                // Do not echo the stored URL or key: a pairing error is
-                // printed, and both values are part of the machine's private
-                // configuration.
-                bail!(
-                    "the saved computer configuration has a Space key that does not match its \
-                     URL; run `neha computer pair` again"
-                );
+                space.space_key = space_key_of(&space.space_url);
             }
         }
         let mut seen = std::collections::HashSet::new();
@@ -274,6 +318,27 @@ impl Pairings {
         Some(self.spaces.remove(index))
     }
 
+    /// Forgets one pairing only when it is the Computer named, or any
+    /// Computer when none is named, and says whether a record was removed.
+    ///
+    /// A rollback takes back only what its own transaction wrote: a record
+    /// another process replaced under the same key meanwhile stays.
+    pub(super) fn remove_if(&mut self, space_key: &str, computer: Option<&str>) -> bool {
+        let Some(index) = self
+            .spaces
+            .iter()
+            .position(|saved| saved.space_key == space_key)
+        else {
+            return false;
+        };
+        if computer.is_some_and(|computer| computer != self.spaces[index].computer) {
+            return false;
+        }
+        self.spaces.remove(index);
+
+        true
+    }
+
     /// Saves every pairing atomically at one path.
     fn save_to(&self, path: &Path) -> Result<()> {
         let document = Document {
@@ -296,8 +361,12 @@ impl Pairings {
     fn update_at<R>(path: &Path, mutate: impl FnOnce(&mut Self) -> Result<R>) -> Result<R> {
         let _lock = PairingLock::acquire(path)?;
         let mut saved = Self::load_optional_from(path)?.unwrap_or_default();
+        let before = saved.clone();
         let result = mutate(&mut saved)?;
-        saved.save_to(path)?;
+        // An edit that found nothing to change leaves the file as it is.
+        if saved != before {
+            saved.save_to(path)?;
+        }
 
         Ok(result)
     }
@@ -822,6 +891,11 @@ pub(super) enum PairingUpdate {
         from_key: String,
         workspace: PathBuf,
     },
+    /// Forget one Space's record, and only when it names the Computer given.
+    RemoveIf {
+        space_key: String,
+        computer: Option<String>,
+    },
 }
 
 /// Applies one desktop pairing edit under the machine's pairing lock.
@@ -850,14 +924,10 @@ fn apply_pairing_update_at(
             let computer = computer
                 .parse::<Id>()
                 .context("the pairing has no usable Computer identifier")?;
-            if token.trim().is_empty() {
-                bail!("the pairing has no token");
+            if !usable_token(&token) {
+                bail!("the pairing token is empty or carries surrounding whitespace");
             }
-            if !workspace.is_absolute()
-                || workspace
-                    .components()
-                    .any(|part| matches!(part, std::path::Component::ParentDir))
-            {
+            if !usable_workspace(&workspace) {
                 bail!("the pairing Workspace must be an absolute path without ..");
             }
             let expected_key = space_key.clone();
@@ -935,6 +1005,12 @@ fn apply_pairing_update_at(
                 Ok(true)
             })
         }
+        PairingUpdate::RemoveIf {
+            space_key,
+            computer,
+        } => Pairings::update_at(path, |saved| {
+            Ok(saved.remove_if(&space_key, computer.as_deref()))
+        }),
     }
 }
 
@@ -2258,9 +2334,219 @@ mod pairings_tests {
         assert!(error.contains("version 3"), "{error}");
     }
 
+    /// One usable record, with some of its fields replaced.
+    fn record_with(changes: serde_json::Value) -> serde_json::Value {
+        let mut record = serde_json::json!({
+            "space_key": "https://acme.example.com",
+            "space_url": "https://acme.example.com",
+            "computer": "01890a5d-ac96-774b-bcce-b302099a8057",
+            "token": "SECRET-TOKEN-MUST-NOT-APPEAR",
+            "workspace": "/workspaces/acme",
+        });
+        for (field, value) in changes.as_object().unwrap() {
+            record[field] = value.clone();
+        }
+        record
+    }
+
+    /// Every record the CLI refuses. The desktop's pairing-cli.test.js runs
+    /// the same group through the real CLI, so both readers agree.
+    fn unusable_records() -> Vec<(&'static str, serde_json::Value)> {
+        vec![
+            (
+                "empty token",
+                record_with(serde_json::json!({ "token": "" })),
+            ),
+            (
+                "padded token",
+                record_with(serde_json::json!({ "token": " SECRET " })),
+            ),
+            (
+                "relative workspace",
+                record_with(serde_json::json!({ "workspace": "workspaces/acme" })),
+            ),
+            (
+                "parent workspace",
+                record_with(serde_json::json!({ "workspace": "/workspaces/../acme" })),
+            ),
+            (
+                "bad computer",
+                record_with(serde_json::json!({ "computer": "not-an-id" })),
+            ),
+            (
+                "version 4 computer",
+                record_with(
+                    serde_json::json!({ "computer": "01890a5d-ac96-474b-bcce-b302099a8057" }),
+                ),
+            ),
+            (
+                "padded key",
+                record_with(serde_json::json!({ "space_key": " https://acme.example.com " })),
+            ),
+            (
+                "numeric key",
+                record_with(serde_json::json!({ "space_key": 7 })),
+            ),
+            (
+                "padded url",
+                record_with(serde_json::json!({ "space_url": " https://acme.example.com " })),
+            ),
+            (
+                "double slash url",
+                record_with(serde_json::json!({ "space_url": "https://acme.example.com//" })),
+            ),
+        ]
+    }
+
+    #[test]
+    fn an_unusable_record_refuses_the_whole_table_without_echoing_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("computer.json");
+        let sibling =
+            serde_json::to_value(config("https://studio.example.com", "/workspaces/studio"))
+                .unwrap();
+
+        for (name, record) in unusable_records() {
+            for document in [
+                serde_json::json!({ "version": 2, "spaces": [sibling, record.clone()] }),
+                serde_json::json!({ "version": 2, "spaces": [record.clone(), sibling] }),
+                // A version 1 file held the record alone.
+                record.clone(),
+            ] {
+                std::fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
+                let bytes = std::fs::read(&path).unwrap();
+
+                let error = format!("{:#}", Pairings::load_from(&path).unwrap_err());
+                assert!(
+                    !error.contains("SECRET-TOKEN-MUST-NOT-APPEAR"),
+                    "{name}: {error}"
+                );
+                assert!(!error.contains("acme.example.com"), "{name}: {error}");
+
+                // A write that finds the record refuses too, and leaves the
+                // file exactly as it was.
+                let third = desktop_record(
+                    "https://third.example.com",
+                    Path::new("/workspaces/third"),
+                    "token-third",
+                );
+                assert!(
+                    apply_pairing_update_at(&path, Path::new("/config"), third).is_err(),
+                    "{name}"
+                );
+                assert_eq!(std::fs::read(&path).unwrap(), bytes, "{name}");
+            }
+        }
+    }
+
+    /// The sorted keys of a saved table.
+    fn keys(saved: &Pairings) -> Vec<&str> {
+        let mut keys: Vec<&str> = saved
+            .spaces()
+            .iter()
+            .map(|space| space.space_key.as_str())
+            .collect();
+        keys.sort_unstable();
+        keys
+    }
+
+    #[test]
+    fn a_rollback_takes_back_only_the_record_its_transaction_wrote() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = directory.path().join("config");
+        std::fs::create_dir_all(&config).unwrap();
+        let path = config.join("computer.json");
+        let written = "01890a5d-ac96-774b-bcce-b302099a8057";
+        let remove_if = |space_key: &str, computer: Option<&str>| {
+            apply_pairing_update_at(
+                &path,
+                &config,
+                PairingUpdate::RemoveIf {
+                    space_key: space_key.to_owned(),
+                    computer: computer.map(str::to_owned),
+                },
+            )
+            .unwrap()
+        };
+
+        // Before anything was written, a rollback changes nothing and creates
+        // no file.
+        assert!(!remove_if("https://a.example.com", Some(written)));
+        assert!(!path.exists());
+
+        // The sibling B was paired before A's transaction began.
+        apply_pairing_update_at(
+            &path,
+            &config,
+            desktop_record(
+                "https://b.example.com",
+                Path::new("/workspaces/b"),
+                "token-b",
+            ),
+        )
+        .unwrap();
+        apply_pairing_update_at(
+            &path,
+            &config,
+            desktop_record(
+                "https://a.example.com",
+                Path::new("/workspaces/a"),
+                "token-a",
+            ),
+        )
+        .unwrap();
+
+        // A's transaction failed: its rollback names the key and the Computer
+        // it wrote, and B is untouched.
+        assert!(remove_if("https://a.example.com", Some(written)));
+        assert_eq!(
+            keys(&Pairings::load_from(&path).unwrap()),
+            ["https://b.example.com"]
+        );
+
+        // A's next attempt waited, and a CLI pair wrote the same key with
+        // another Computer before A failed. A's rollback leaves that record.
+        apply_pairing_update_at(
+            &path,
+            &config,
+            PairingUpdate::Upsert {
+                space_key: "https://a.example.com".to_owned(),
+                space_url: "https://a.example.com".to_owned(),
+                computer: "01890a5d-ac96-774b-bcce-b302099a8058".to_owned(),
+                token: "token-cli".to_owned(),
+                workspace: PathBuf::from("/workspaces/a-cli"),
+            },
+        )
+        .unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(
+            !remove_if("https://a.example.com", Some(written)),
+            "the CLI's record is not the transaction's"
+        );
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            bytes,
+            "an unchanged table is not rewritten"
+        );
+        assert_eq!(
+            keys(&Pairings::load_from(&path).unwrap()),
+            ["https://a.example.com", "https://b.example.com"]
+        );
+
+        // Without a Computer the key alone decides, and a missing key changes
+        // nothing.
+        assert!(remove_if("https://a.example.com", None));
+        assert!(!remove_if("https://missing.example.com", None));
+        assert_eq!(
+            keys(&Pairings::load_from(&path).unwrap()),
+            ["https://b.example.com"]
+        );
+    }
+
     #[test]
     fn origin_rules_match_the_desktop_identity_check() {
-        // The desktop tests mirror these cases in local-computer.test.js.
+        // The desktop tests mirror these cases in pairing-cli.test.js, through
+        // the real CLI: it is the only reader of the table.
         for refused in [
             "https://a.example.com?",
             "https://a.example.com#",

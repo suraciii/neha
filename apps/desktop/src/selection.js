@@ -467,9 +467,10 @@ function setRemoteLocalComputer(model, key, value) {
  *
  * The list is a directory, not an authority: an existing label stays, a Space
  * the User removed here stays removed, and a Space that left the catalog stops
- * being listed for that root. Other roots are untouched.
+ * being listed for that root, unless the shell still has to clean it up: a key
+ * in `keep` stays listed until the next pass. Other roots are untouched.
  */
-function mergeCatalog(model, root, spaces) {
+function mergeCatalog(model, root, spaces, { keep = [] } = {}) {
   if (!Array.isArray(spaces)) return model;
   try {
     new URL(root);
@@ -502,7 +503,7 @@ function mergeCatalog(model, root, spaces) {
     const key = originKey(entry.url);
     if (key === null) continue;
     const underRoot = rootOriginFor(entry.url) === root;
-    if (underRoot && entry.catalog === true && !wanted.has(key)) continue;
+    if (underRoot && entry.catalog === true && !wanted.has(key) && !keep.includes(key)) continue;
     if (wanted.has(key)) {
       seen.add(key);
       const copy = { ...entry };

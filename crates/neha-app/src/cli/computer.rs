@@ -58,7 +58,7 @@ pub(super) enum ComputerCommand {
     /// List the Spaces this machine serves.
     Pairings {
         /// Print the validated pairing table as JSON for the desktop shell.
-        #[arg(long)]
+        #[arg(long, hide = true)]
         json: bool,
         #[command(subcommand)]
         command: Option<PairingsCommand>,
@@ -127,10 +127,10 @@ pub(super) enum PairingsCommand {
         /// The stable Space key the edit names.
         #[arg(long)]
         space: String,
-        /// The Space origin now serving that key.
+        /// The Space origin now serving that key; a remove-if needs none.
         #[arg(long)]
-        space_url: String,
-        /// The Computer id an upsert records.
+        space_url: Option<String>,
+        /// The Computer id an upsert records, or the one a remove-if must find.
         #[arg(long)]
         computer: Option<Id>,
         /// The Workspace an upsert records, or the old one a migrate moves.
@@ -147,6 +147,7 @@ pub(super) enum PairingOperation {
     Upsert,
     Refresh,
     Migrate,
+    RemoveIf,
 }
 
 #[derive(Subcommand)]
@@ -189,6 +190,7 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
                         PairingOperation::Upsert => computer_runtime::PairingOperation::Upsert,
                         PairingOperation::Refresh => computer_runtime::PairingOperation::Refresh,
                         PairingOperation::Migrate => computer_runtime::PairingOperation::Migrate,
+                        PairingOperation::RemoveIf => computer_runtime::PairingOperation::RemoveIf,
                     },
                     space_key: space,
                     space_url,

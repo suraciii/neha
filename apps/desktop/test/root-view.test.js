@@ -8,6 +8,7 @@ const vm = require("node:vm");
 
 const selection = require("../src/selection");
 
+const FAKE_CLI = path.join(__dirname, "support", "fake-neha.js");
 const SPACE = "https://acme.example.com";
 const ROOT = "https://example.com";
 const LOGIN = `${ROOT}/login?space=space-123`;
@@ -204,7 +205,8 @@ test("a Space sign-in moves through an independent root view and returns without
     },
     __dirname: path.join(__dirname, "../src"),
     process: {
-      env: { NEHA_DESKTOP_HOME: home, NEHA_COMPUTER_HOME: path.join(home, "cli") },
+      // The shell reads pairing tables through the CLI; CI has no Rust build.
+      env: { NEHA_DESKTOP_HOME: home, NEHA_COMPUTER_HOME: path.join(home, "cli"), NEHA_BIN: FAKE_CLI },
       platform: process.platform,
       stdout: { write: () => {} },
       stderr: { write: () => {} },

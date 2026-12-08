@@ -19,6 +19,7 @@ const {
   WebContentsView,
 } = require("electron");
 const { spawn, spawnSync } = require("node:child_process");
+const { randomBytes } = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -37,11 +38,12 @@ const {
   machineName,
   migratePairing,
   migrationCandidate,
+  prefetchPairings,
   pairingWorkspace,
   pathsOverlap,
   pollRemotePairing,
   randomSecret,
-  readPairingsOptional,
+  readPairings,
   refreshPairing,
   removePairing,
   spaceKey,
@@ -258,14 +260,48 @@ function readModel() {
   return selection.emptyModel();
 }
 
-/** Replaces the saved list and returns what is now saved. */
+/**
+ * Replaces the saved list, and returns what is now saved.
+ *
+ * The list is written to a temporary file beside the saved one and moved
+ * into place only after its bytes are on disk, so a reader never sees half
+ * a list. The copy in memory changes only after that move: a failed write
+ * leaves the previous list, so the next write cannot carry a flag the disk
+ * never saw.
+ */
 function writeModel(next) {
-  model = next;
+  const body = JSON.stringify(selection.serialize(next), null, 2);
   fs.mkdirSync(userDataDir(), { recursive: true });
-  fs.writeFileSync(selectionFile(), JSON.stringify(selection.serialize(model), null, 2), {
-    mode: 0o600,
-  });
-  try { fs.chmodSync(selectionFile(), 0o600); } catch {}
+  const file = selectionFile();
+  const temporary = path.join(
+    path.dirname(file),
+    `.${path.basename(file)}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`,
+  );
+  try {
+    const descriptor = fs.openSync(temporary, "w", 0o600);
+    try {
+      fs.writeFileSync(descriptor, body);
+      fs.fsyncSync(descriptor);
+    } finally {
+      fs.closeSync(descriptor);
+    }
+    fs.renameSync(temporary, file);
+  } catch (error) {
+    try { fs.rmSync(temporary, { force: true }); } catch {}
+    throw error;
+  }
+  try { fs.chmodSync(file, 0o600); } catch {}
+  // Windows has no portable way to sync a directory; the file's own bytes
+  // are synced already.
+  if (process.platform !== "win32") {
+    try {
+      const directory = fs.openSync(path.dirname(file), "r");
+      fs.fsyncSync(directory);
+      fs.closeSync(directory);
+    } catch {}
+  }
+  model = next;
+
   return model;
 }
 
@@ -1126,16 +1162,22 @@ async function syncCatalogNow() {
       const body = JSON.parse(await readLimited(response, 1_000_000));
       if (!Array.isArray(body?.spaces) || body.spaces.length > 100) continue;
       const before = new Set(model.remotes.map((entry) => selection.originKey(entry.url)));
-      const next = selection.mergeCatalog(model, root, body.spaces);
+      const merged = selection.mergeCatalog(model, root, body.spaces);
+      const kept = new Set(merged.remotes.map((entry) => selection.originKey(entry.url)));
+      const dropped = [...before].filter((key) => key !== null && !kept.has(key));
+      // A Space the catalog dropped is cleaned up before its row leaves the
+      // list. A cleanup that fails keeps the row, so the next pass finds the
+      // Space again and retries instead of leaving its page and cookies behind.
+      const pending = [];
+      for (const key of dropped) {
+        if (!(await dropCatalogSpace(key))) pending.push(key);
+      }
+      const next = selection.mergeCatalog(model, root, body.spaces, { keep: pending });
       const listChanged = JSON.stringify(next.remotes) !== JSON.stringify(model.remotes);
       if (JSON.stringify(next) === JSON.stringify(model)) continue;
       writeModel(next);
       changed ||= listChanged;
-      const kept = new Set(next.remotes.map((entry) => selection.originKey(entry.url)));
-      for (const key of before) {
-        if (key === null || kept.has(key)) continue;
-        await dropCatalogSpace(key);
-      }
+      if (dropped.length > pending.length) await showAfterDrop();
     } catch (error) {
       log(`could not read the Spaces at ${root}:`, error.message);
     }
@@ -1143,15 +1185,25 @@ async function syncCatalogNow() {
   return changed;
 }
 
-/** Forgets a Space the catalog no longer lists, including its page and cookies. */
+/**
+ * Stops and forgets everything the shell holds for a Space the catalog no
+ * longer lists: its daemon, its pairing, its cookies, and its page.
+ *
+ * Resolves `false` when any step fails. Its row then stays in the saved
+ * list, which is the retryable state: the next catalog pass finds it again.
+ */
 async function dropCatalogSpace(key) {
+  const entry = spaces.get(key);
+  const origin = entry?.origin ?? key;
   try {
     await forgetComputerController(key);
+    if (!(await clearSpaceCookies(origin))) {
+      throw new Error("its cookies could not be cleared");
+    }
   } catch (error) {
-    log("could not forget the catalog-removed Local Computer:", error.message);
-    return;
+    log("could not forget the Space the catalog dropped:", error.message);
+    return false;
   }
-  const entry = spaces.get(key);
   if (rootReturnKey === key) rootReturnKey = null;
   if (entry) {
     const wasActive = activeKey === entry.key;
@@ -1159,34 +1211,64 @@ async function dropCatalogSpace(key) {
     entry.view.webContents.close();
     if (wasActive) activeKey = null;
   }
-  await clearSpaceCookies(entry?.origin ?? key);
-  installMenu();
-  if (activeKey === null && !rootActive && !pickerOpen) {
-    try {
-      const next = selection.nextAfterRemoval(model);
-      if (next) await showSpace(next);
-      else await showLauncher();
-    } catch (error) {
-      logLoadError("the next Space did not open", next, error);
-      await showLauncher();
-    }
-    applyWindowTitle();
-    pushAttention();
-  }
+
+  return true;
 }
 
-/** Stops one Space's controller and forgets its local pairing. */
+/** Shows the Space that follows a dropped one, when the dropped one was on screen. */
+async function showAfterDrop() {
+  if (activeKey !== null || rootActive || pickerOpen) return;
+  const next = selection.nextAfterRemoval(model);
+  try {
+    if (next) await showSpace(next);
+    else await showLauncher();
+  } catch (error) {
+    logLoadError("the next Space did not open", next, error);
+    await showLauncher();
+  }
+  installMenu();
+  applyWindowTitle();
+  pushAttention();
+}
+
+/**
+ * Stops one Space's controller and forgets the pairing it owns.
+ *
+ * The daemon stops first. Then the record under the Space's key goes only
+ * when it is the one this controller's Space paired: a record that names
+ * another Computer is another Space's and stays, so the removal is reported
+ * as unfinished and can be tried again.
+ */
 async function forgetComputerController(key) {
   removingSpaces.add(key);
   const controller = computerController(key);
   try {
-    await stopController(controller, { force: true, clearAutoStart: true, forget: true });
+    await stopController(controller, { force: true, clearAutoStart: true });
+    await forgetOwnedPairing(controller, key);
+    computerControllers.delete(key);
   } finally {
     removingSpaces.delete(key);
   }
 }
 
-/** Clears the cookies one Space holds, keeping the deployment root session. */
+/** Forgets the pairing under `key` when it is the controller's own. */
+async function forgetOwnedPairing(controller, key) {
+  const record = findPairing(binaryPath(), controller.configFile, key);
+  if (record === null) return;
+  const own = pairingFor(controller);
+  if (own === null || own.computer !== record.computer) {
+    throw new Error("the saved Local Computer pairing under that Space is another Space's");
+  }
+  await removePairing(binaryPath(), controller.home, record.space_key, {
+    computer: record.computer,
+  });
+}
+
+/**
+ * Clears the cookies one Space holds, keeping the deployment root session.
+ *
+ * Resolves `false` when the cookie store could not be read or cleared.
+ */
 async function clearSpaceCookies(origin, onlyName = null) {
   try {
     const cookies = await session.defaultSession.cookies.get({ url: origin });
@@ -1195,8 +1277,10 @@ async function clearSpaceCookies(origin, onlyName = null) {
       if (onlyName !== null && cookie.name !== onlyName) continue;
       await session.defaultSession.cookies.remove(origin, cookie.name);
     }
+    return true;
   } catch (error) {
     log("could not clear the Space's cookies:", error.message);
+    return false;
   }
 }
 
@@ -1277,13 +1361,13 @@ function pairingKeyFor(controller) {
 /** The controller's own view of its pairing record, or null. */
 function pairingFor(controller) {
   const origin = spaceOriginFor(controller.key);
-  return origin === null ? null : findPairing(controller.configFile, origin);
+  return origin === null ? null : findPairing(binaryPath(), controller.configFile, origin);
 }
 
 /** The Workspace a saved pairing already names, or the controller's own. */
 function computerWorkspaceFor(controller) {
   const origin = spaceOriginFor(controller.key);
-  const saved = origin === null ? null : pairingWorkspace(controller.configFile, origin);
+  const saved = origin === null ? null : pairingWorkspace(binaryPath(), controller.configFile, origin);
   return saved ?? controller.workspace;
 }
 
@@ -1364,7 +1448,7 @@ function setControllerStatus(controller, status) {
 }
 
 /** Stops one controller's daemon, watcher, pairing child, and pairing request. */
-function stopController(controller, { force = false, clearAutoStart = false, forget = false } = {}) {
+function stopController(controller, { force = false, clearAutoStart = false } = {}) {
   controller.generation += 1;
   controller.restartRequested = false;
   if (controller.pairingRequest) {
@@ -1399,15 +1483,6 @@ function stopController(controller, { force = false, clearAutoStart = false, for
     if (controller.daemon === child) controller.daemon = undefined;
     controller.phase = "offline";
     controller.status = "Offline";
-    if (forget) {
-      const key = pairingKeyFor(controller);
-      if (key !== null) {
-        if (findPairing(controller.configFile, key) !== null) {
-          await removePairing(binaryPath(), controller.home, key);
-        }
-      }
-      computerControllers.delete(controller.key);
-    }
     installMenu();
   });
 }
@@ -1648,7 +1723,7 @@ async function startLocalComputer(controller, origin, cookie, signal) {
     // An older shell paired this Local Space by its loopback port. Move that
     // record to the stable canonical key instead of pairing the Space twice.
     try {
-      const migration = migrationCandidate(controller.configFile, origin, controller.workspace);
+      const migration = migrationCandidate(binaryPath(), controller.configFile, origin, controller.workspace);
       if (migration !== null) {
         paired = await migratePairing(binaryPath(), controller.home, migration);
         if (paired) log("moved the Local Computer pairing to this Space's stable address");
@@ -1694,7 +1769,7 @@ function workspaceConflict(controller, workspace) {
   if (pathsOverlap(workspace, computerHome())) return true;
   let saved = [];
   try {
-    saved = readPairingsOptional(controller.configFile).spaces;
+    saved = readPairings(binaryPath(), controller.configFile).spaces;
   } catch {
     // An unreadable table cannot prove the roots are disjoint.
     return true;
@@ -1889,6 +1964,19 @@ function stalePairing() {
   return error;
 }
 
+/**
+ * Ends a pairing the User stopped.
+ *
+ * Stop, Remove, and a changed Space origin all cancel a wait the page is
+ * already showing, so the page hears a terminal state here as it does for a
+ * failure: otherwise its button stays on Connecting with nothing left to
+ * report.
+ */
+function pairingCancelled(controller) {
+  emitComputerState(controller, "cancelled");
+  return { ok: false, cancelled: true };
+}
+
 async function connectLocalComputer(key) {
   if (key === null || key === undefined) {
     return { ok: false, message: "this page is not a Space" };
@@ -2033,7 +2121,7 @@ async function waitForLocalComputerApproval(session) {
       const answer = await pollRemotePairing(session.origin, session.device, session.pollSecret, {
         fetchImpl: fetch,
       });
-      if (!sessionIsLive(session)) return { ok: false, cancelled: true };
+      if (!sessionIsLive(session)) return pairingCancelled(controller);
       failures = 0;
       if (answer.state === "gone") break;
       if (answer.state === "approved") {
@@ -2041,7 +2129,7 @@ async function waitForLocalComputerApproval(session) {
           await finishLocalComputerPairing(session, answer.computer);
           return { ok: true, computer: answer.computer };
         } catch (error) {
-          if (error?.code === "PAIRING_ABORTED") return { ok: false, cancelled: true };
+          if (error?.code === "PAIRING_ABORTED") return pairingCancelled(controller);
           emitComputerState(controller, "failed");
           return { ok: false, message: "this computer could not be connected" };
         }
@@ -2056,7 +2144,7 @@ async function waitForLocalComputerApproval(session) {
     try {
       await wait(Math.min(base, remaining), session.abort.signal);
     } catch {
-      return { ok: false, cancelled: true };
+      return pairingCancelled(controller);
     }
   }
   if (sessionIsLive(session)) {
@@ -2067,26 +2155,36 @@ async function waitForLocalComputerApproval(session) {
     log("the Local Computer pairing did not finish");
     return { ok: false, message: "the pairing code expired before a User approved it" };
   }
-  return { ok: false, cancelled: true };
+  return pairingCancelled(controller);
 }
 
-/** Saves the approved pairing, marks the Space, and starts its daemon. */
+/**
+ * Saves the approved pairing, marks the Space, and starts its daemon.
+ *
+ * A failure after the table was written takes the record back. The rollback
+ * names the key and the Computer this transaction wrote, never a key derived
+ * from the Space's current origin: an origin that moved while the write
+ * waited would otherwise name a sibling Space's pairing.
+ */
 async function finishLocalComputerPairing(session, computer) {
   const { controller } = session;
   if (!sessionIsLive(session)) throw stalePairing();
-  let written = false;
+  const record = { spaceKey: session.spaceKey, computer };
+  let saved = false;
   let marked = false;
   let child = null;
   try {
     await applyPairing(binaryPath(), controller.home, {
-      space_key: session.spaceKey,
+      space_key: record.spaceKey,
       space_url: session.origin,
-      computer,
+      computer: record.computer,
       token: session.token,
       workspace: session.workspace,
     });
-    written = true;
+    saved = true;
     if (!sessionIsLive(session)) throw stalePairing();
+    // A model write that fails leaves the previous list in memory, so there
+    // is no flag to restore and the record is still rolled back below.
     writeModel(selection.setRemoteLocalComputer(model, controller.key, true));
     marked = true;
     if (!sessionIsLive(session)) throw stalePairing();
@@ -2110,10 +2208,11 @@ async function finishLocalComputerPairing(session, computer) {
         log("could not restore the saved Space after a failed pairing:", writeError.message);
       }
     }
-    if (written) {
+    if (saved) {
       try {
-        const key = pairingKeyFor(controller);
-        if (key !== null) await removePairing(binaryPath(), controller.home, key);
+        await removePairing(binaryPath(), controller.home, record.spaceKey, {
+          computer: record.computer,
+        });
       } catch (removeError) {
         log("could not roll back the Local Computer pairing:", removeError.message);
       }
@@ -2860,7 +2959,7 @@ function registerIpc() {
     const spaceUrl = spaceOriginFor(key);
     if (spaceUrl === null) return null;
     for (const file of [computerConfigFile(), cliComputerConfigFile()]) {
-      const id = file && localComputerId(file, spaceUrl);
+      const id = file && localComputerId(binaryPath(), file, spaceUrl);
       if (id && (candidateId === undefined || candidateId === id)) return id;
     }
     return null;
@@ -3059,6 +3158,9 @@ if (!app.requestSingleInstanceLock()) {
     createWindow();
     archiveLegacyAutoAdmin();
     registerIpc();
+    // The first pairing read happens while a Space opens; a cold binary
+    // would otherwise stall the menu that asks for it.
+    void prefetchPairings(binaryPath(), computerConfigFile()).catch(() => {});
     desktopUpdater = updater.createDesktopUpdater({
       app,
       userDataDir,

@@ -5,10 +5,17 @@ const { createHash, randomBytes } = require("node:crypto");
 const { spawn, spawnSync } = require("node:child_process");
 
 const PAIRINGS_VERSION = 2;
+const PAIRING_COMMAND_TIMEOUT_MS = 15_000;
+// The error code of a pairing table that could not be read; a caller may retry.
+const UNREADABLE_PAIRINGS = "E_PAIRINGS_UNREADABLE";
 const COMPUTER_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const PAIRING_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const PAIRING_CODE_LENGTH = 8;
 const PAIRING_DEVICE_LENGTH = 22;
+// The pairing tables already read, by config file and the stamp of its last
+// write. The CLI is the only writer, and it replaces the file, so a changed
+// stamp is the one sign that the cached answer is stale.
+const pairingTables = new Map();
 
 /** The stable key of a Space URL, or null when the value is not a pure origin.
  *
@@ -56,13 +63,6 @@ function isPlainObject(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** Whether one Workspace is an absolute path with no parent component. */
-function isUsableWorkspace(value) {
-  if (typeof value !== "string" || value.trim() === "" || !path.isAbsolute(value)) return false;
-  const parts = value.split(/[\\/]+/);
-  return !parts.includes("..");
-}
-
 /** The on-disk identity of a path, resolving symlinks when it exists. */
 function resolvedPath(value) {
   try {
@@ -86,107 +86,140 @@ function pathsOverlap(left, right) {
   return pathContains(left, right) || pathContains(right, left);
 }
 
-/** Refuses Workspaces that overlap the configuration root or each other. */
-function validateWorkspaces(configFile, spaces) {
-  const config = resolvedPath(path.dirname(configFile));
-  for (const space of spaces) {
-    if (pathsOverlap(space.workspace, config)) {
-      throw new Error("a Computer Workspace overlaps the Computer configuration");
-    }
-  }
-  for (let left = 0; left < spaces.length; left += 1) {
-    for (let right = left + 1; right < spaces.length; right += 1) {
-      if (pathsOverlap(spaces[left].workspace, spaces[right].workspace)) {
-        throw new Error("two Computers share a Workspace");
-      }
-    }
-  }
-}
-
 /**
- * Reads one saved pairing record, keeping fields this build does not know.
+ * Reads one record of the CLI's `pairings --json` answer.
  *
- * The Rust reader and writer treat a version 2 record as private pairing state:
- * the key must match the URL, the Computer must be a canonical UUIDv7, the
- * token must be present, and the Workspace must be an absolute, parent-free
- * path. Anything else refuses the whole table rather than showing one row.
+ * The CLI is the only reader of the pairing table: it checks every record
+ * against the full set of rules, refuses the whole file when one is unusable,
+ * and keeps tokens out of its answer. So this only checks the shape of the
+ * answer; a record that is not four strings is not an answer to trust.
  */
 function pairingRecord(entry) {
   if (!isPlainObject(entry)) return null;
-  const key = spaceKey(entry.space_url);
-  if (key === null) return null;
-  const stored = typeof entry.space_key === "string" ? entry.space_key.trim() : "";
-  if (stored !== "" && stored !== key) return null;
-  if (!isComputerId(entry.computer)) return null;
-  if (typeof entry.token !== "string" || entry.token.trim() === "") return null;
-  if (!isUsableWorkspace(entry.workspace)) return null;
-  return {
-    ...entry,
-    space_key: key,
-    space_url: new URL(entry.space_url).origin,
-  };
+  const { space_key, space_url, computer, workspace } = entry;
+  if (
+    typeof space_key !== "string" ||
+    typeof space_url !== "string" ||
+    typeof computer !== "string" ||
+    typeof workspace !== "string"
+  ) {
+    return null;
+  }
+  return { space_key, space_url, computer, workspace };
 }
 
 /**
- * Reads the pairing table at `configFile`.
+ * The error a caller may retry: the table could not be read, which is not
+ * the same answer as "this machine is paired with no Space".
  *
- * Version 2 holds one record per Space. A version 1 file held a single object;
- * it is upgraded on read without moving its Workspace. A missing file is an
- * empty table; every other failure is an error, so no caller mistakes a broken
- * private table for an unpaired machine.
+ * The reason never carries the table's content: a token or a Space address
+ * must not reach a log through it.
  */
-function readPairings(configFile) {
-  const bytes = fs.readFileSync(configFile, "utf8");
-  const body = JSON.parse(bytes);
-  let entries;
-  if (body?.version === PAIRINGS_VERSION) {
-    if (!Array.isArray(body.spaces)) {
-      throw new Error("the saved Computer configuration names no pairing");
-    }
-    entries = body.spaces;
-  } else if (body?.version === undefined && typeof body?.space_url === "string") {
-    entries = [body];
-  } else if (body?.version !== undefined) {
-    throw new Error(`the saved Computer configuration has version ${body.version}`);
-  } else {
-    throw new Error("the saved Computer configuration names no pairing");
+function unreadablePairings(configFile, reason) {
+  const error = new Error(
+    `the saved Computer configuration at ${configFile} could not be read: ${reason}`,
+  );
+  error.code = UNREADABLE_PAIRINGS;
+  return error;
+}
+
+/** The pairing table in one CLI answer, or the error that says there is none. */
+function pairingTable(body, configFile) {
+  if (body?.version !== PAIRINGS_VERSION || !Array.isArray(body.spaces)) {
+    throw unreadablePairings(configFile, "the CLI did not answer with a pairing table");
   }
-  const spaces = entries.map(pairingRecord);
+  const spaces = body.spaces.map(pairingRecord);
   if (spaces.some((entry) => entry === null)) {
-    throw new Error("the saved Computer configuration has an unusable pairing");
+    throw unreadablePairings(configFile, "the CLI did not answer with a pairing table");
   }
-  const seen = new Set();
-  for (const entry of spaces) {
-    if (seen.has(entry.space_key)) {
-      throw new Error(`the saved Computer configuration pairs ${entry.space_key} twice`);
-    }
-    seen.add(entry.space_key);
-  }
-  validateWorkspaces(configFile, spaces);
   return { version: PAIRINGS_VERSION, spaces };
 }
 
-/** Reads the pairing table, or an empty one when none is saved. */
-function readPairingsOptional(configFile) {
+/** The stamp of a pairing table's last write; a missing file is one stamp too. */
+function tableStamp(configFile) {
   try {
-    return readPairings(configFile);
+    const stats = fs.statSync(configFile);
+    return `${stats.ino}:${stats.size}:${stats.mtimeMs}`;
   } catch (error) {
-    if (error.code === "ENOENT") return { version: PAIRINGS_VERSION, spaces: [] };
-    throw error;
+    if (error.code === "ENOENT") return "missing";
+    throw unreadablePairings(configFile, error.message);
   }
 }
 
+/** Asks the CLI for the validated pairing table saved at `configFile`. */
+function loadPairings(binaryPath, configFile) {
+  let result;
+  try {
+    result = spawnSync(binaryPath, ["computer", "pairings", "--json"], {
+      env: { ...process.env, NEHA_COMPUTER_HOME: path.dirname(configFile) },
+      encoding: "utf8",
+      timeout: PAIRING_COMMAND_TIMEOUT_MS,
+      maxBuffer: 1 << 20,
+      windowsHide: true,
+    });
+  } catch (error) {
+    throw unreadablePairings(configFile, error.message);
+  }
+  if (result.error) throw unreadablePairings(configFile, result.error.message);
+  if (result.status !== 0) {
+    throw unreadablePairings(configFile, "the CLI refused the saved table");
+  }
+  let body;
+  try {
+    body = JSON.parse(result.stdout);
+  } catch {
+    throw unreadablePairings(configFile, "the CLI did not answer with JSON");
+  }
+
+  return pairingTable(body, configFile);
+}
+
+/**
+ * Reads the validated pairing table at `configFile` through the CLI.
+ *
+ * Only the CLI reads the table, so the shell and every `neha computer`
+ * command agree on what a pairing is. A machine paired with no Space is an
+ * empty table; a table that cannot be read is an error, so no caller
+ * mistakes a broken table for an unpaired machine and pairs the Space twice.
+ * The answer is kept until the file changes, so asking again while nothing
+ * was written starts no process.
+ */
+function readPairings(binaryPath, configFile) {
+  const stamp = tableStamp(configFile);
+  const known = pairingTables.get(configFile);
+  if (known && known.stamp === stamp) return known.table;
+  const table = loadPairings(binaryPath, configFile);
+  pairingTables.set(configFile, { stamp, table });
+
+  return table;
+}
+
+/**
+ * Reads the table ahead of the first synchronous ask, so a cold binary does
+ * not stall a menu. A failure here is only logged: the next read reports it.
+ */
+async function prefetchPairings(binaryPath, configFile) {
+  const stamp = tableStamp(configFile);
+  const { body } = await runPairingCommand(binaryPath, path.dirname(configFile), [
+    "computer", "pairings", "--json",
+  ]);
+  const table = pairingTable(body, configFile);
+  pairingTables.set(configFile, { stamp, table });
+
+  return table;
+}
+
 /** The record that names the same Space as `spaceUrl`, or null. */
-function findPairing(configFile, spaceUrl) {
+function findPairing(binaryPath, configFile, spaceUrl) {
   const key = spaceKey(spaceUrl);
   if (key === null) return null;
-  return readPairingsOptional(configFile).spaces.find((saved) => saved.space_key === key) ?? null;
+  return readPairings(binaryPath, configFile).spaces.find((saved) => saved.space_key === key) ?? null;
 }
 
 /** The paired Computer id, only when a valid pairing belongs to this Space. */
-function localComputerId(configFile, spaceUrl) {
+function localComputerId(binaryPath, configFile, spaceUrl) {
   try {
-    return findPairing(configFile, spaceUrl)?.computer ?? null;
+    return findPairing(binaryPath, configFile, spaceUrl)?.computer ?? null;
   } catch {
     return null;
   }
@@ -245,7 +278,9 @@ function runPairingCommand(binaryPath, computerHome, args, { input = null, timeo
 /** Applies one approved pairing through the CLI's locked writer. */
 async function applyPairing(binaryPath, computerHome, entry) {
   const record = pairingRecord(entry);
-  if (record === null) throw new Error("the pairing is not usable");
+  if (record === null || typeof entry.token !== "string") {
+    throw new Error("the pairing is not usable");
+  }
   const result = await runPairingCommand(binaryPath, computerHome, [
     "computer", "pairings", "apply",
     "--operation", "upsert",
@@ -253,7 +288,7 @@ async function applyPairing(binaryPath, computerHome, entry) {
     "--space-url", record.space_url,
     "--computer", record.computer,
     "--workspace", record.workspace,
-  ], { input: JSON.stringify({ token: record.token }) });
+  ], { input: JSON.stringify({ token: entry.token }) });
   if (result.body?.changed !== true) throw new Error("the pairing table refused the update");
   return true;
 }
@@ -272,10 +307,10 @@ async function refreshPairing(binaryPath, computerHome, key, spaceUrl) {
 }
 
 /** Finds the one old loopback Local Space record this start may migrate. */
-function migrationCandidate(configFile, spaceUrl, expectedWorkspace) {
+function migrationCandidate(binaryPath, configFile, spaceUrl, expectedWorkspace) {
   const canonical = spaceKey(spaceUrl);
   if (canonical === null || !/^http:\/\/neha-[0-9a-f]{16}\.localhost$/.test(canonical)) return null;
-  const pairings = readPairingsOptional(configFile);
+  const pairings = readPairings(binaryPath, configFile);
   if (pairings.spaces.some((saved) => saved.space_key === canonical)) return null;
   const workspace = resolvedPath(expectedWorkspace);
   const candidates = pairings.spaces.filter((saved) => {
@@ -309,17 +344,25 @@ async function migratePairing(binaryPath, computerHome, migration) {
   return result.body?.changed === true;
 }
 
-/** Forgets one Space through the CLI's locked unpair command. */
-async function removePairing(binaryPath, computerHome, key) {
-  await runPairingCommand(binaryPath, computerHome, [
-    "computer", "unpair", "--space", key,
-  ]);
-  return true;
+/**
+ * Forgets one Space's pairing through the CLI's locked writer, and says
+ * whether a record was removed.
+ *
+ * With `computer`, only the record naming that Computer goes. A rollback
+ * takes back what its own transaction wrote and leaves a record another
+ * process put under the same key meanwhile; a missing record is no error.
+ */
+async function removePairing(binaryPath, computerHome, key, { computer } = {}) {
+  const args = ["computer", "pairings", "apply", "--operation", "remove-if", "--space", key];
+  if (computer !== undefined) args.push("--computer", computer);
+  const result = await runPairingCommand(binaryPath, computerHome, args);
+
+  return result.body?.changed === true;
 }
 
 /** The Workspace a saved pairing already names for this Space, or null. */
-function pairingWorkspace(configFile, spaceUrl) {
-  const saved = findPairing(configFile, spaceUrl);
+function pairingWorkspace(binaryPath, configFile, spaceUrl) {
+  const saved = findPairing(binaryPath, configFile, spaceUrl);
   return typeof saved?.workspace === "string" && saved.workspace !== "" ? saved.workspace : null;
 }
 
@@ -576,16 +619,17 @@ module.exports = {
   machineName,
   migratePairing,
   migrationCandidate,
+  prefetchPairings,
   pairingWorkspace,
   pathsOverlap,
   pollRemotePairing,
   randomSecret,
   readPairings,
-  readPairingsOptional,
   refreshPairing,
   removePairing,
   spaceKey,
   startRemotePairing,
   stopComputerDaemon,
+  UNREADABLE_PAIRINGS,
   workspaceSlug,
 };
