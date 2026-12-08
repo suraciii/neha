@@ -47,9 +47,6 @@ export type SessionsStatus = SettingsReadStatus;
 export interface SettingsState {
   // The Control Plane's capabilities are the only source for deployment mode.
   deployment: DeploymentConfig | null;
-  // Whether this Space belongs to a hosted deployment, and the root where the
-  // Account manages its Spaces. Null means the deployment read has not landed.
-  hosted: boolean | null;
   yourSpacesUrl: string | null;
   accountUrl: string | null;
   // The Settings surface: every vendor the catalog knows, the cache state, and
@@ -110,7 +107,6 @@ export interface SettingsState {
 export function emptySettingsState(): SettingsState {
   return {
     deployment: null,
-    hosted: null,
     yourSpacesUrl: null,
     accountUrl: null,
     vendors: [],

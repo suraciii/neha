@@ -11,9 +11,9 @@ use neha::id::Id;
 use sqlx::Row;
 use subtle::ConstantTimeEq;
 
-use super::{
-    DEVICE_BYTES, IdentityError, PostgresIdentity, digest, finish_transaction, lock_invariant,
-    normalize_code, now, random_base64, random_code,
+use super::{PostgresIdentity, finish_transaction, lock_invariant};
+use crate::identity::{
+    DEVICE_BYTES, IdentityError, digest, normalize_code, now, random_base64, random_code,
 };
 
 /// How long a pairing code stays valid, in seconds.

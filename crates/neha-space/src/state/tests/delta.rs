@@ -1302,16 +1302,14 @@ fn file_added_delta_skips_untouched_messages_orders_and_history_iteration() {
         5,
     ))
     .unwrap();
-    let message = base.messages[0].clone();
+    let message = base.messages.iter().next().unwrap().clone();
     let file = base.files.iter().next().unwrap().clone();
-    base.messages = (0..100_000_i64)
-        .map(|index| {
-            let mut view = message.clone();
-            view.id = Id::from_deterministic(10, &[&(index as u64).to_be_bytes()]);
-            view.seq = seq(4 + index);
-            view
-        })
-        .collect();
+    base.messages = HistoryCollection::from_complete((0..100_000_i64).map(|index| {
+        let mut view = message.clone();
+        view.id = Id::from_deterministic(10, &[&(index as u64).to_be_bytes()]);
+        view.seq = seq(4 + index);
+        view
+    }));
     base.files = HistoryCollection::from_complete((0..100_000_i64).map(|index| {
         let mut view = file.clone();
         view.id = Id::from_deterministic(20, &[&(index as u64).to_be_bytes()]);
@@ -1348,7 +1346,10 @@ fn file_added_delta_skips_untouched_messages_orders_and_history_iteration() {
     assert_eq!(probes::history_base_iterations(), 0);
     assert_eq!(patched.messages.len(), 100_000);
     assert_eq!(patched.files.len(), 100_001);
-    assert_eq!(patched.files.get(chat, added).unwrap().seq, seq(200_004));
+    assert_eq!(
+        patched.files.get_keyed(&(added, chat)).unwrap().seq,
+        seq(200_004)
+    );
 }
 
 #[test]
@@ -1578,7 +1579,7 @@ fn bot_deletion_then_file_added_with_the_same_id_recreates_in_overlay_and_direct
         direct.files.iter().map(|file| file.id).collect::<Vec<_>>(),
         vec![survivor, file]
     );
-    let recreated = direct.files.get(new_chat, file).unwrap();
+    let recreated = direct.files.get_keyed(&(file, new_chat)).unwrap();
     assert_eq!((recreated.chat, recreated.seq), (new_chat, seq(13)));
     assert!(direct.files_of(old_chat, None).is_empty());
     assert_eq!(direct.files_of(new_chat, None).len(), 1);
@@ -1602,7 +1603,7 @@ fn bot_deletion_then_file_added_with_the_same_id_recreates_in_overlay_and_direct
             .unwrap()
             .is_empty()
     );
-    assert!(scoped.files.get(new_chat, file).is_some());
+    assert!(scoped.files.get_keyed(&(file, new_chat)).is_some());
     assert_eq!(
         scoped
             .files
@@ -1611,7 +1612,7 @@ fn bot_deletion_then_file_added_with_the_same_id_recreates_in_overlay_and_direct
             .len(),
         1
     );
-    assert!(scoped.files.get(new_chat, file).is_none());
+    assert!(scoped.files.get_keyed(&(file, new_chat)).is_none());
 }
 
 #[test]
@@ -1649,8 +1650,8 @@ fn cross_chat_file_keys_survive_the_opposite_scope_delete() {
     let snapshot = serde_cbor_2::to_vec(&base).unwrap();
     let restored: State = serde_cbor_2::from_slice(&snapshot).unwrap();
     assert_eq!(restored.files.len(), 2);
-    assert!(restored.files.get(chat_a, file).is_some());
-    assert!(restored.files.get(chat_b, file).is_some());
+    assert!(restored.files.get_keyed(&(file, chat_a)).is_some());
+    assert!(restored.files.get_keyed(&(file, chat_b)).is_some());
 
     let delete_b = event(
         EventKind::BotDeleted,
@@ -1662,8 +1663,8 @@ fn cross_chat_file_keys_survive_the_opposite_scope_delete() {
     let mut overlay_b = OverlayState::new(&base, ReadSet::all());
     apply_both_ok(&mut direct_b, &mut overlay_b, &delete_b);
     assert_eq!(direct_b.files.len(), 1);
-    assert!(direct_b.files.get(chat_a, file).is_some());
-    assert!(direct_b.files.get(chat_b, file).is_none());
+    assert!(direct_b.files.get_keyed(&(file, chat_a)).is_some());
+    assert!(direct_b.files.get_keyed(&(file, chat_b)).is_none());
     assert_eq!(overlay_b.materialize().files, direct_b.files);
     assert!(matches!(
         overlay_b
@@ -1688,8 +1689,8 @@ fn cross_chat_file_keys_survive_the_opposite_scope_delete() {
     let mut overlay_a = OverlayState::new(&base, ReadSet::all());
     apply_both_ok(&mut direct_a, &mut overlay_a, &delete_a);
     assert_eq!(direct_a.files.len(), 1);
-    assert!(direct_a.files.get(chat_a, file).is_none());
-    assert!(direct_a.files.get(chat_b, file).is_some());
+    assert!(direct_a.files.get_keyed(&(file, chat_a)).is_none());
+    assert!(direct_a.files.get_keyed(&(file, chat_b)).is_some());
     assert_eq!(overlay_a.materialize().files, direct_a.files);
     assert!(matches!(
         overlay_a
@@ -1787,7 +1788,7 @@ fn user_removal_then_file_added_with_the_same_id_recreates_in_overlay_and_direct
         direct.files.iter().map(|file| file.id).collect::<Vec<_>>(),
         vec![survivor, file]
     );
-    let recreated = direct.files.get(owner_chat, file).unwrap();
+    let recreated = direct.files.get_keyed(&(file, owner_chat)).unwrap();
     assert_eq!((recreated.chat, recreated.seq), (owner_chat, seq(11)));
     assert!(direct.files_of(member_chat, None).is_empty());
     assert_eq!(direct.files_of(owner_chat, None).len(), 2);
@@ -1811,7 +1812,7 @@ fn user_removal_then_file_added_with_the_same_id_recreates_in_overlay_and_direct
             .unwrap()
             .is_empty()
     );
-    assert!(scoped.files.get(owner_chat, file).is_some());
+    assert!(scoped.files.get_keyed(&(file, owner_chat)).is_some());
     assert_eq!(
         scoped
             .files
@@ -1820,5 +1821,5 @@ fn user_removal_then_file_added_with_the_same_id_recreates_in_overlay_and_direct
             .len(),
         2
     );
-    assert!(scoped.files.get(owner_chat, file).is_none());
+    assert!(scoped.files.get_keyed(&(file, owner_chat)).is_none());
 }

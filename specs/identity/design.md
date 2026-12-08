@@ -65,7 +65,7 @@ Attestation is none. A credential that has only ever reported zero is accepted; 
 
 A signed-in client is one row of the Control Plane's `sessions` table. The row holds the identifier the wire carries, the session token's digest, the Account, the client's kind, and the name it supplied.
 
-The row also holds when it signed in, when it last acted, and the nullable `passkey_id` of the passkey that signed it in. No Session row exists in a Space database.
+The row also holds when it signed in, when it last acted, and the nullable `passkey_id` of the passkey that signed it in. Space runtime code never reads or writes a Space-local Session row; the deprecated table remains physically present until the follow-up schema change.
 
 Login and join name the client. A browser is named by its user agent's family, and the CLI sends its machine name. No Session stores an address.
 

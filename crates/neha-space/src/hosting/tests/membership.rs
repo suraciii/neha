@@ -172,7 +172,7 @@ async fn delegated_space_settings_include_hosting_and_keep_general_updates() {
     let assert_settings = |settings: &Value, welcome_bot: bool, standing_work_paused: bool| {
         assert_eq!(settings["welcome_bot"], welcome_bot);
         assert_eq!(settings["standing_work_paused"], standing_work_paused);
-        assert_eq!(settings["hosted"], true);
+        assert!(settings.get("hosted").is_none());
         assert_eq!(settings["your_spaces_url"], ORIGIN);
         assert_eq!(settings["space_name"], "Settings");
     };

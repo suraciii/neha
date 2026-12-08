@@ -8,7 +8,8 @@ use neha::time::Timestamp;
 use sqlx::Row;
 
 use super::account::validate_display_name;
-use super::{Account, IdentityError, SqliteIdentity, begin_immediate, finish_immediate};
+use super::{IdentityError, SqliteIdentity, begin_immediate, finish_immediate};
+use crate::identity::Account;
 
 impl SqliteIdentity {
     /// Returns the local Membership one delegated Account subject belongs to.
@@ -63,14 +64,6 @@ impl SqliteIdentity {
         role: Role,
     ) -> Result<Account, IdentityError> {
         let display_name = validate_display_name(display_name)?;
-        if role == Role::Owner {
-            let accounts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM accounts")
-                .fetch_one(&self.pool)
-                .await?;
-            if accounts > 0 {
-                return Err(IdentityError::AlreadyInitialized);
-            }
-        }
         let mut connection = self.pool.acquire().await?;
         begin_immediate(&mut connection).await?;
         let result = async {
@@ -88,10 +81,17 @@ impl SqliteIdentity {
             }
             let id = Id::new();
             let created_at = Timestamp::now().as_microseconds();
-            sqlx::query(
-                "INSERT INTO accounts (id, display_name, password_hash, is_admin, created_at, role) \
-                 VALUES (?, ?, '', ?, ?, ?)",
-            )
+            let inserted = if role == Role::Owner {
+                sqlx::query(
+                    "INSERT INTO accounts (id, display_name, password_hash, is_admin, created_at, role) \
+                     SELECT ?, ?, '', ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM accounts)",
+                )
+            } else {
+                sqlx::query(
+                    "INSERT INTO accounts (id, display_name, password_hash, is_admin, created_at, role) \
+                     VALUES (?, ?, '', ?, ?, ?)",
+                )
+            }
             .bind(id.to_string())
             .bind(&display_name)
             .bind(role.administers())
@@ -105,6 +105,9 @@ impl SqliteIdentity {
                 }
                 error => error.into(),
             })?;
+            if inserted.rows_affected() != 1 {
+                return Err(IdentityError::AlreadyInitialized);
+            }
             sqlx::query(
                 "INSERT INTO account_identities (account_id, issuer, subject, created_at) \
                  VALUES (?, ?, ?, ?)",
@@ -142,14 +145,6 @@ impl SqliteIdentity {
         let mut connection = self.pool.acquire().await?;
         begin_immediate(&mut connection).await?;
         let result = async {
-            sqlx::query("DELETE FROM authenticators WHERE account_id = ?")
-                .bind(account.to_string())
-                .execute(&mut *connection)
-                .await?;
-            sqlx::query("DELETE FROM passkeys WHERE account_id = ?")
-                .bind(account.to_string())
-                .execute(&mut *connection)
-                .await?;
             sqlx::query("DELETE FROM account_identities WHERE account_id = ?")
                 .bind(account.to_string())
                 .execute(&mut *connection)

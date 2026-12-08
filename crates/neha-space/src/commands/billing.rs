@@ -23,7 +23,7 @@ use super::{
 async fn load_space_credit(
     context: &CommandContext<'_>,
 ) -> Option<neha::surface::SpaceCreditSummary> {
-    let (space_id, delegated) = context.auth_mode.delegated_models()?;
+    let (space_id, delegated) = context.delegated_models()?;
     match delegated.space_credit(space_id).await {
         Ok(credit) => credit,
         Err(error) => {

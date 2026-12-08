@@ -109,7 +109,7 @@ pub(crate) async fn resume_run(
             Some(record.as_ref()),
             state,
             secrets,
-            &plane.auth_mode,
+            plane.delegated_models(),
             deps.expiry.clock().now(),
             run,
         )
@@ -131,7 +131,7 @@ pub(crate) async fn resume_run(
                 Some(record.as_ref()),
                 state,
                 secrets,
-                &plane.auth_mode,
+                plane.delegated_models(),
                 deps.expiry.clock().now(),
                 run,
             )
@@ -220,7 +220,7 @@ pub(crate) async fn resume_run(
             Some(record.as_ref()),
             state,
             secrets,
-            &plane.auth_mode,
+            plane.delegated_models(),
             deps.expiry.clock().now(),
             run,
         )

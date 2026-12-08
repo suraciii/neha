@@ -205,7 +205,9 @@ where
         }
     }
     state.retain_chats(|chat, _| !chats.contains(chat));
-    state.retain_messages(|message| !chats.contains(&message.chat));
+    state
+        .remove_messages_in_chats(&chats, event.seq)
+        .map_err(|error| error.to_string())?;
     state
         .remove_files_in_chats(&chats, event.seq)
         .map_err(|error| error.to_string())?;

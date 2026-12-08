@@ -62,12 +62,12 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function harness(viewer: Account = account) {
+function harness(viewer: Account = account, deploymentConfig: DeploymentConfig = config) {
+  const hostConfig = vi.spyOn(api, "deploymentConfig").mockResolvedValue(deploymentConfig);
   const [state, setState] = createStore(emptySettingsState());
   const command = vi.fn(async (name: string): Promise<unknown> => {
     if (name === "space_settings") {
       return {
-        hosted: false,
         your_spaces_url: null,
         welcome_bot: true,
         standing_work_paused: false,
@@ -101,7 +101,7 @@ function harness(viewer: Account = account) {
     return () => end();
   });
   disposers.push(dispose);
-  return { settings, state, setState, command };
+  return { settings, state, setState, command, hostConfig };
 }
 
 describe("Space Settings requests", () => {
@@ -212,42 +212,38 @@ describe("Space Settings requests", () => {
     expect(state.members[1]?.has_authenticator).toBe(false);
   });
 
-  it("takes deployment mode from config rather than space_settings.hosted", async () => {
-    vi.spyOn(api, "deploymentConfig").mockResolvedValue({
+  it("takes deployment mode from the Control Plane config", async () => {
+    const deployment = {
       ...config,
       ux_mode: "multi",
       address_mode: "subdomain",
       require_email: true,
       default_space_id: null,
-    });
-    const { settings, state } = harness();
+    } as const;
+    const { settings, state, hostConfig } = harness(account, deployment);
 
     expect(await settings.refreshSpacePolicies()).toBe(true);
 
     expect(state.deployment?.address_mode).toBe("subdomain");
     expect(state.yourSpacesUrl).toBe("https://neha.test/your-spaces");
-    expect(state.hosted).toBe(true);
+    expect(state.deployment?.require_email).toBe(true);
+    expect(hostConfig).toHaveBeenCalledOnce();
   });
 
-  it("derives a Subdomain Space context without calling the root", async () => {
-    const hostConfig = vi.spyOn(api, "deploymentConfig");
-    const { settings, state, command } = harness();
-    command.mockImplementation(async (name: string) => {
-      if (name === "space_settings") {
-        return {
-          hosted: true,
-          your_spaces_url: "https://neha.test",
-          space_name: "Work",
-          welcome_bot: true,
-          standing_work_paused: false,
-        };
-      }
-      throw new Error(`unexpected command ${name}`);
-    });
+  it("reads a Subdomain Space context from the Control Plane config", async () => {
+    const deployment = {
+      ...config,
+      ux_mode: "multi",
+      address_mode: "subdomain",
+      require_email: true,
+      default_space_id: null,
+      space_name: "Work",
+    } as const;
+    const { settings, state, hostConfig } = harness(account, deployment);
 
     expect(await settings.refreshSpacePolicies()).toBe(true);
 
-    expect(hostConfig).not.toHaveBeenCalled();
+    expect(hostConfig).toHaveBeenCalledOnce();
     expect(state.deployment?.address_mode).toBe("subdomain");
     expect(state.deployment?.root_origin).toBe("https://neha.test");
     expect(state.deployment?.space_name).toBe("Work");
@@ -255,24 +251,12 @@ describe("Space Settings requests", () => {
   });
 
   it("treats an equal root origin as SingleOrigin for inline security", async () => {
-    const hostConfig = vi.spyOn(api, "deploymentConfig").mockResolvedValue({
+    const deployment = {
       ...config,
       root_origin: location.origin,
       passkey_enabled: true,
-    });
-    const { settings, state, command } = harness();
-    command.mockImplementation(async (name: string) => {
-      if (name === "space_settings") {
-        return {
-          hosted: true,
-          your_spaces_url: location.origin,
-          space_name: "Default",
-          welcome_bot: true,
-          standing_work_paused: false,
-        };
-      }
-      throw new Error(`unexpected command ${name}`);
-    });
+    };
+    const { settings, state, hostConfig } = harness(account, deployment);
 
     expect(await settings.refreshSpacePolicies()).toBe(true);
 

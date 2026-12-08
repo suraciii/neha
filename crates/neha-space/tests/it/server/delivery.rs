@@ -267,6 +267,7 @@ async fn a_finished_run_reaches_its_subscribed_device() {
                 session_time_zone: None,
                 budget_deadline: None,
                 message,
+                thread_id: None,
                 seq: neha::seq::Seq::ZERO,
                 started: None,
                 started_at: None,
@@ -488,6 +489,7 @@ async fn a_mute_stops_the_next_device_in_the_same_event() {
                 session_time_zone: None,
                 budget_deadline: None,
                 message,
+                thread_id: None,
                 seq: neha::seq::Seq::ZERO,
                 started: None,
                 started_at: None,
@@ -711,6 +713,7 @@ async fn a_revoked_device_behind_a_slow_endpoint_receives_nothing() {
                 session_time_zone: None,
                 budget_deadline: None,
                 message,
+                thread_id: None,
                 seq: neha::seq::Seq::ZERO,
                 started: None,
                 started_at: None,
@@ -767,14 +770,7 @@ async fn a_revoked_device_behind_a_slow_endpoint_receives_nothing() {
         .expect("the first device received the first request");
     // The second device sits behind the first endpoint. Ending its session
     // now must stop its queued send, not only the next notice.
-    assert!(
-        running
-            .test_fields()
-            .identity
-            .end_session(account, second_session)
-            .await
-            .unwrap()
-    );
+    neha_space::test_support::server::revoke_session(&running, second_session, false).await;
     let _ = release.send(());
     let first_request = tokio::time::timeout(std::time::Duration::from_secs(2), first_device)
         .await

@@ -66,6 +66,10 @@ struct SnapshotRun {
     /// The parent Run of a Subagent Run. Older snapshots have none.
     #[serde(default)]
     subagent_parent: Option<Id>,
+    /// The Run's anchor Thread, captured when it was queued. Older snapshots
+    /// have none.
+    #[serde(default)]
+    thread_id: Option<Id>,
     started: Option<Seq>,
     started_at: Option<Timestamp>,
     /// The event time of the end. Older snapshots have none.
@@ -95,6 +99,7 @@ pub fn encode(state: &State) -> Result<Vec<u8>, String> {
                 session_time_zone: run.session_time_zone.clone(),
                 budget_deadline: run.budget_deadline,
                 subagent_parent: run.subagent_parent,
+                thread_id: run.thread_id,
                 started: run.started,
                 started_at: run.started_at,
                 finished_at: run.finished_at,
@@ -214,6 +219,7 @@ fn apply_run(run: &mut RunView, runtime: SnapshotRun) {
     run.session_time_zone = runtime.session_time_zone;
     run.budget_deadline = runtime.budget_deadline;
     run.subagent_parent = runtime.subagent_parent;
+    run.thread_id = runtime.thread_id;
     run.started = runtime.started;
     run.started_at = runtime.started_at;
     run.finished_at = runtime.finished_at;
@@ -313,6 +319,7 @@ mod tests {
                 acting: neha::id::Id::new(),
                 command: neha::id::Id::new(),
                 message: neha::id::Id::new(),
+                thread_id: None,
                 settles_command: true,
                 allow_silent: false,
                 origin: neha::record::RunOrigin::User,

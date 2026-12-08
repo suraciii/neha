@@ -944,6 +944,7 @@ mod tests {
             budget_deadline: None,
             allow_silent: false,
             message: Id::new(),
+            thread_id: None,
             seq: neha::seq::Seq::ZERO,
             started: None,
             started_at: None,
@@ -1002,6 +1003,7 @@ mod tests {
                 Timestamp::from_microseconds(now.as_microseconds() - 61_000_000).unwrap(),
             ),
             message: Id::new(),
+            thread_id: None,
             seq: neha::seq::Seq::ZERO,
             started: None,
             started_at: Some(

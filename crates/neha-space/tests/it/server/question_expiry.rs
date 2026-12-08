@@ -41,7 +41,7 @@ async fn fixture_with_clock(script: Vec<ScriptedReply>, clock: Arc<ManualClock>)
     let running = start_with_clock(test_home(directory.path()), 0, clock.clone())
         .await
         .unwrap();
-    let invite = running.invite.clone().unwrap();
+    let invite = String::new();
     let (local, recorded, gates) = local_bot_recording_gated(&running, &invite, script).await;
     let mut events = open_socket_with(
         &running,
@@ -162,19 +162,7 @@ async fn restart_fixture(mut fixture: Fixture) -> Fixture {
 }
 
 async fn group_member(fixture: &mut Fixture, group: Id, name: &str) -> (Socket, Id, String) {
-    let invitation = command(
-        &mut fixture.local.socket,
-        Id::new(),
-        CommandCall::InvitationCreate,
-    )
-    .await;
-    let joined = join(
-        &fixture.running,
-        &format!("/invite#{}", invitation["secret"].as_str().unwrap()),
-        name,
-        "correct horse battery",
-    )
-    .await;
+    let joined = join(&fixture.running, "", name, "correct horse battery").await;
     let id: Id = serde_json::from_value(joined["account"]["id"].clone()).unwrap();
     let bots: Vec<Id> = {
         let state = fixture.running.test_fields().state.read().unwrap();
@@ -537,19 +525,7 @@ async fn only_the_acting_user_answers_and_skip_continues_without_a_message() {
     .await;
     let (run, requested) = ask(&mut fixture, json!({"text": "Continue?"})).await;
     let question: Id = serde_json::from_value(requested.data["question"].clone()).unwrap();
-    let invitation = command(
-        &mut fixture.local.socket,
-        Id::new(),
-        CommandCall::InvitationCreate,
-    )
-    .await;
-    let member = join(
-        &fixture.running,
-        &format!("/invite#{}", invitation["secret"].as_str().unwrap()),
-        "Bob",
-        "correct horse battery",
-    )
-    .await;
+    let member = join(&fixture.running, "", "Bob", "correct horse battery").await;
     let mut member_socket = open_socket(&fixture.running, member["token"].as_str().unwrap()).await;
     let refused = try_command(
         &mut member_socket,
@@ -887,7 +863,11 @@ async fn an_attended_question_has_no_deadline_and_does_not_expire() {
     command(
         &mut fixture.local.socket,
         Id::new(),
-        CommandCall::InvitationCreate,
+        CommandCall::SpaceUpdate {
+            welcome_bot: true,
+            standing_work_paused: false,
+            allow_personal_providers: None,
+        },
     )
     .await;
     wait_for_observations(&fixture.clock, before + 1).await;
@@ -1184,7 +1164,7 @@ async fn a_restart_before_the_deadline_still_writes_one_expiry() {
     let running = start_with_clock(home.clone(), 0, clock.clone())
         .await
         .unwrap();
-    let invite = running.invite.clone().unwrap();
+    let invite = String::new();
     let (local, recorded, gates) = local_bot_recording_gated(
         &running,
         &invite,

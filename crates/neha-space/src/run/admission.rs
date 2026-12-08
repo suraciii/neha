@@ -160,6 +160,7 @@ mod tests {
                 session_time_zone: None,
                 budget_deadline: None,
                 message: Id::new(),
+                thread_id: None,
                 seq: Seq::from_i64(seq).unwrap(),
                 started: None,
                 started_at: None,

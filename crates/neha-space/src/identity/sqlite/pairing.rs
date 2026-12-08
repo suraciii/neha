@@ -12,9 +12,9 @@ use neha::id::Id;
 use sqlx::Row;
 use subtle::ConstantTimeEq;
 
-use super::{
-    DEVICE_BYTES, IdentityError, SqliteIdentity, begin_immediate, digest, finish_immediate,
-    normalize_code, now, random_base64, random_code,
+use super::{SqliteIdentity, begin_immediate, finish_immediate};
+use crate::identity::{
+    DEVICE_BYTES, IdentityError, digest, normalize_code, now, random_base64, random_code,
 };
 
 /// How long a pairing code stays valid, in seconds.

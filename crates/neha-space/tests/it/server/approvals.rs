@@ -1072,7 +1072,7 @@ async fn a_restored_run_without_a_directory_marker_keeps_its_directory_read_only
     let dir = tempfile::tempdir().unwrap();
     let home = test_home(dir.path());
     let first = crate::start(home.clone(), 0).await.unwrap();
-    let invite = first.invite.clone().expect("a fresh Space invites");
+    let invite = String::new();
     let mut socket = admin_socket(&first, &invite).await;
     command(
         &mut socket,
@@ -1223,7 +1223,7 @@ async fn a_restart_keeps_a_waiting_run_and_resumes_it_after_an_allow() {
     let dir = tempfile::tempdir().unwrap();
     let root = test_home(dir.path());
     let first = crate::start(root.clone(), 0).await.unwrap();
-    let invite = first.invite.clone().unwrap();
+    let invite = String::new();
     let mut local = local_bot(
         &first,
         &invite,
@@ -1288,7 +1288,7 @@ async fn a_restart_keeps_an_allowed_first_use_and_a_rule() {
     let dir = tempfile::tempdir().unwrap();
     let root = test_home(dir.path());
     let first = crate::start(root.clone(), 0).await.unwrap();
-    let invite = first.invite.clone().unwrap();
+    let invite = String::new();
     let mut local = local_bot(
         &first,
         &invite,
@@ -1418,7 +1418,7 @@ async fn a_restart_fails_a_denied_run() {
     let dir = tempfile::tempdir().unwrap();
     let root = test_home(dir.path());
     let first = crate::start(root.clone(), 0).await.unwrap();
-    let invite = first.invite.clone().unwrap();
+    let invite = String::new();
     let mut local = local_bot(
         &first,
         &invite,
@@ -2680,7 +2680,7 @@ async fn a_windows_rule_scope_survives_a_restart_without_a_hello() {
     let dir = tempfile::tempdir().unwrap();
     let root = test_home(dir.path());
     let first = crate::start(root.clone(), 0).await.unwrap();
-    let invite = first.invite.clone().unwrap();
+    let invite = String::new();
     let (socket, token) = admin(&first, &invite).await;
     let mut local = local_bot_with_access(
         &first,

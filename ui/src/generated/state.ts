@@ -656,20 +656,6 @@ sandboxed?: boolean | null, };
 export type ConversationView = { "kind": "chat" } & ChatView | { "kind": "group" } & GroupView;
 
 /**
- * The invitation a create answered with, and the secret it showed once.
- */
-export type CreatedInvitation = { 
-/**
- * The invitation.
- */
-invitation: InvitationView, 
-/**
- * The secret its link carries; present only in the answer that made the
- * invitation, never in a recorded retry.
- */
-secret?: string, };
-
-/**
  * A User or Bot member of a Group.
  */
 export type GroupMemberView = { 
@@ -759,27 +745,6 @@ board_id?: string,
  * Subagents working in any Thread of this Group.
  */
 background?: Array<SubagentView>, };
-
-/**
- * An invitation that still admits one User.
- */
-export type InvitationView = { 
-/**
- * The invitation identifier.
- */
-id: string, 
-/**
- * The label the maker gave it, or empty.
- */
-label: string, 
-/**
- * When it was made.
- */
-created_at: string, 
-/**
- * When it stops working.
- */
-expires_at: string, };
 
 /**
  * One entry of a Bot's memory.
@@ -1262,6 +1227,13 @@ quiet: boolean,
  */
 message: string, 
 /**
+ * The Group Thread of that Message when the Run was queued.
+ *
+ * The Thread is captured at queue time: a later Message under the same
+ * identifier must not move a queued Run into another Thread.
+ */
+thread_id?: string | null, 
+/**
  * The Subagent this Run works for, when it is one.
  */
 subagent?: string | null, 
@@ -1375,36 +1347,6 @@ answer?: TakeoverAnswer | null,
  * restarts the wait; a record written before requests had one has none.
  */
 request?: string | null, };
-
-/**
- * A client signed in as a User, as the caller reads it.
- */
-export type SessionView = { 
-/**
- * The session's identifier.
- */
-id: string, 
-/**
- * The kind of client that signed in: a browser, the CLI, or an older
- * client whose kind was not recorded.
- */
-kind: string, 
-/**
- * The name the client gave itself; empty when it gave none.
- */
-name: string, 
-/**
- * When the client signed in.
- */
-created_at: number, 
-/**
- * When the client last used its session.
- */
-last_seen: number, 
-/**
- * Whether this is the caller's own session.
- */
-current: boolean, };
 
 /**
  * One Standing Work occurrence in history.

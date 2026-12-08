@@ -492,7 +492,7 @@ fn build_run_usage_meter(
     deps: &RunDeps,
     pending: &PendingRun,
 ) -> Arc<crate::billing::RunUsageMeter> {
-    let (space_id, delegated_models) = match deps.plane.auth_mode.delegated_models() {
+    let (space_id, delegated_models) = match deps.plane.delegated_models() {
         Some((space_id, delegated)) => (Some(space_id), Some(Arc::clone(delegated))),
         None => (None, None),
     };

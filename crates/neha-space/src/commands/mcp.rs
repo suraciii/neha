@@ -1012,9 +1012,9 @@ async fn mcp_attach_space_credential(
     name: &str,
     arguments: neha::surface::McpAdd,
 ) -> Result<Outcome, ApiError> {
-    if context.auth_mode.is_delegated() {
+    if !context.config.policy.security.allow_stdio_mcp {
         return Err(ApiError::invalid_argument(
-            "hosted Spaces allow only remote HTTP MCP servers",
+            "this deployment does not allow stdio MCP servers",
         ));
     }
     if !account.is_admin {

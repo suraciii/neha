@@ -155,7 +155,7 @@ where
             return Err("a handoff names its source Bot".to_owned());
         };
         let root = required(
-            state.message(&handoff.root),
+            state.message(handoff.root, data.chat),
             "a handoff root Message must exist",
         )?;
         let Some(target) = handoff.path.last() else {
@@ -172,7 +172,7 @@ where
         if let Some(run_id) = data.run {
             let run = required(state.run(&run_id), "a handoff names its source Run")?;
             let source_message = required(
-                state.message(&run.message),
+                state.message(run.message, data.chat),
                 "a handoff source Message must exist",
             )?;
             let continues = match &source_message.handoff {
@@ -196,11 +196,9 @@ where
             }
         }
     }
-    if data.reply_to.is_some_and(|reply| {
-        state
-            .messages()
-            .all(|message| message.id != reply || message.chat != data.chat)
-    }) {
+    if let Some(reply) = data.reply_to
+        && optional(state.message(reply, data.chat))?.is_none()
+    {
         return Err("a Reply must name a Message in the same Conversation".to_owned());
     }
     if let Some(file) = data.file
@@ -239,19 +237,18 @@ where
                     None => None,
                 };
                 match source {
-                    Some(run) => optional(state.message(&run.message))?
+                    Some(run) => optional(state.message(run.message, data.chat))?
                         .and_then(|message| message.thread_id)
                         .unwrap_or(data.message),
                     None => data.message,
                 }
             }
-            Some(parent) => optional(state.message(&parent))?
-                .filter(|message| message.chat == data.chat)
+            Some(parent) => optional(state.message(parent, data.chat))?
                 .and_then(|message| message.thread_id)
                 .unwrap_or(parent),
         })
     };
-    state.push_message(MessageView {
+    let message = MessageView {
         id: data.message,
         chat: data.chat,
         author: event.author,
@@ -271,13 +268,11 @@ where
         compacted: Some(false),
         compacted_summary: None,
         run_summary: None,
-    });
-    let recorded = state
-        .messages()
-        .last()
-        .expect("the Message was pushed above")
-        .clone();
-    apply_thread_message(state, &recorded)?;
+    };
+    // Every MessageAdded applies its Thread update, even when a retried write
+    // reuses an ID: the direct replay and a split batch must agree.
+    state.push_message(message.clone());
+    apply_thread_message(state, &message)?;
     Ok(())
 }
 
@@ -373,8 +368,8 @@ where
             return Err("a Group compaction names an existing Bot and User".to_owned());
         }
         let message = state
-            .messages()
-            .find(|message| message.chat == data.chat && message.seq == data.up_to_seq)
+            .message_at(data.chat, data.up_to_seq)
+            .map_err(|error| error.to_string())?
             .ok_or("a compaction ends at one of the Group's Messages")?;
         if message.thread_id != Some(thread) {
             return Err("a Group compaction ends inside its Thread".to_owned());
@@ -393,9 +388,10 @@ where
         if chat.owner != acting {
             return Err("a compaction is written for the Chat's owner".to_owned());
         }
-        if !state
-            .messages()
-            .any(|message| message.chat == data.chat && message.seq == data.up_to_seq)
+        if state
+            .message_at(data.chat, data.up_to_seq)
+            .map_err(|error| error.to_string())?
+            .is_none()
         {
             return Err("a compaction ends at one of the Chat's Messages".to_owned());
         }
@@ -458,7 +454,7 @@ impl State {
 
     /// Returns a Chat's Messages after a cursor.
     ///
-    /// Every Message stays in the array; the one a compaction ends at carries
+    /// Every Message stays in the collection; the one a compaction ends at carries
     /// `compacted: true` so a reader sees where the summary starts, and
     /// carries that summary as `compacted_summary`.
     #[must_use]
@@ -483,6 +479,15 @@ impl State {
                 }
             })
             .collect()
+    }
+
+    /// Returns one Message in a Conversation.
+    ///
+    /// A repeated Message ID may name several cursors. This is the old
+    /// positional read: the earliest entry, in cursor order.
+    #[must_use]
+    pub fn message(&self, id: Id, chat: Id) -> Option<&MessageView> {
+        self.messages.get_first(id, chat)
     }
 
     /// Returns one Thread of a Group.

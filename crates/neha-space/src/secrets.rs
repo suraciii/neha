@@ -377,6 +377,7 @@ impl Secrets {
     }
 
     /// Seals a value only this Space can read back.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn seal(&self, plaintext: &[u8]) -> Result<Vec<u8>, SecretsError> {
         self.seal_with_aad(plaintext, &[])
     }
@@ -387,11 +388,6 @@ impl Secrets {
             crypto::CryptoError::Encrypt => SecretsError::Encrypt,
             crypto::CryptoError::Decrypt => SecretsError::Encrypt,
         })
-    }
-
-    /// Opens a value [`Self::seal`] sealed.
-    pub(crate) fn open(&self, sealed: &[u8]) -> Result<Vec<u8>, SecretsError> {
-        self.open_with_aad(sealed, &[])
     }
 
     fn open_with_aad(&self, sealed: &[u8], aad: &[u8]) -> Result<Vec<u8>, SecretsError> {

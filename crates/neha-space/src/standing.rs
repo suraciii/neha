@@ -768,7 +768,7 @@ impl<'a> StandingOps<'a> {
         };
         if let Some(server) = self.server {
             let (bot_model_id, local_scope, _) = bot_model;
-            let has_delegated_models = server.auth_mode.delegated_models().is_some();
+            let has_delegated_models = server.plane.delegated_models().is_some();
             let scope = if let Some(scope) = local_scope {
                 scope
             } else if bot_model_id.is_some() {
@@ -778,7 +778,7 @@ impl<'a> StandingOps<'a> {
                     neha::usage::ProviderScope::Space
                 }
             } else {
-                let deployment = crate::commands::load_deployment_catalog(&server.auth_mode).await;
+                let deployment = crate::commands::load_deployment_catalog(server.plane.delegated_models()).await;
                 let policy = server.store.quota_policy().await.unwrap_or_default();
                 let (effective_default, has_space_default) = {
                     let state = self
@@ -811,7 +811,7 @@ impl<'a> StandingOps<'a> {
                     neha::usage::ProviderScope::Space
                 }
             };
-            let (space_id, delegated) = match server.auth_mode.delegated_models() {
+            let (space_id, delegated) = match server.plane.delegated_models() {
                 Some((space_id, delegated)) => (Some(space_id), Some(delegated)),
                 None => (None, None),
             };

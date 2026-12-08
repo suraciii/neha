@@ -417,36 +417,17 @@ async fn a_public_tls_proxy_uses_its_https_origin_and_secure_cookie() {
         running.public_url().as_deref(),
         Some("https://space.example.com")
     );
-    let invite = running.invite.clone().expect("a fresh Space invites");
-    assert!(invite.starts_with("https://space.example.com/invite#"));
+    let signed_in = neha_space::test_support::server::sign_in(&running, "Ada").await;
+    let joined_cookie = neha_space::test_support::server::session_set_cookie(
+        &running,
+        signed_in["token"].as_str().unwrap(),
+    );
 
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .unwrap();
 
-    // A public browser joins through the proxy and receives the same
-    // Secure, persistent session cookie as it gets on sign-in.
-    let secret = invite.split_once('#').unwrap().1;
-    let joined = client
-        .post(format!("{}/api/join", running.url()))
-        .header("host", "space.example.com")
-        .header("origin", "https://space.example.com")
-        .json(&json!({
-            "secret": secret,
-            "display_name": "Ada",
-            "password": "correct horse battery",
-        }))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(joined.status(), reqwest::StatusCode::OK);
-    let joined_cookie = joined
-        .headers()
-        .get("set-cookie")
-        .unwrap()
-        .to_str()
-        .unwrap();
     assert!(joined_cookie.contains("; Secure"), "{joined_cookie}");
     assert!(
         joined_cookie.contains("; Max-Age=34560000"),
@@ -560,17 +541,8 @@ async fn a_public_tls_proxy_uses_its_https_origin_and_secure_cookie() {
     assert_eq!(evil.status(), reqwest::StatusCode::FORBIDDEN);
 
     // A browser request through the proxy carries the public Host and the
-    // matching https Origin; it receives the Secure session cookie.
-    let login = client
-        .post(format!("{}/api/login", running.url()))
-        .header("host", "space.example.com")
-        .header("origin", "https://space.example.com")
-        .json(&json!({"display_name": "Ada", "password": "correct horse battery"}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(login.status(), reqwest::StatusCode::OK);
-    let cookie = login.headers().get("set-cookie").unwrap().to_str().unwrap();
+    // matching https Origin; the Control Plane Session cookie is Secure.
+    let cookie = joined_cookie.as_str();
     assert!(cookie.contains("; Secure"), "{cookie}");
     assert!(cookie.contains("; Max-Age=34560000"), "{cookie}");
 
@@ -587,10 +559,10 @@ async fn a_public_tls_proxy_uses_its_https_origin_and_secure_cookie() {
 
     // A page on another scheme is not this Space.
     let wrong_scheme = client
-        .post(format!("{}/api/login", running.url()))
+        .get(format!("{}/api/me", running.url()))
         .header("host", "space.example.com")
         .header("origin", "http://space.example.com")
-        .json(&json!({"display_name": "Ada", "password": "correct horse battery"}))
+        .header("cookie", cookie)
         .send()
         .await
         .unwrap();
@@ -598,10 +570,10 @@ async fn a_public_tls_proxy_uses_its_https_origin_and_secure_cookie() {
 
     // The default port and its omission name one authority.
     let default_port = client
-        .post(format!("{}/api/login", running.url()))
+        .get(format!("{}/api/me", running.url()))
         .header("host", "space.example.com:443")
         .header("origin", "https://space.example.com")
-        .json(&json!({"display_name": "Ada", "password": "correct horse battery"}))
+        .header("cookie", cookie)
         .send()
         .await
         .unwrap();
@@ -609,10 +581,10 @@ async fn a_public_tls_proxy_uses_its_https_origin_and_secure_cookie() {
 
     // Another port is another browser origin.
     let wrong_port = client
-        .post(format!("{}/api/login", running.url()))
+        .get(format!("{}/api/me", running.url()))
         .header("host", "space.example.com:8443")
         .header("origin", "https://space.example.com:8443")
-        .json(&json!({"display_name": "Ada", "password": "correct horse battery"}))
+        .header("cookie", cookie)
         .send()
         .await
         .unwrap();
@@ -920,7 +892,7 @@ async fn a_start_clears_only_its_own_spaces_ticket_file() {
     let space = crate::start(test_home_in(first.path(), config.path()), 0)
         .await
         .unwrap();
-    let invite = space.invite.clone().expect("a fresh Space invites");
+    let invite = String::new();
     join(&space, &invite, "Ada", "correct horse battery").await;
     space.shutdown().await;
     let first_space = crate::start(test_home_in(first.path(), config.path()), 0)
@@ -944,7 +916,7 @@ async fn a_start_clears_only_its_own_spaces_ticket_file() {
         first_file.exists(),
         "another Space's start leaves the first ticket file alone"
     );
-    let second_invite = second_space.invite.clone().expect("a fresh Space invites");
+    let second_invite = String::new();
     join(
         &second_space,
         &second_invite,
@@ -1020,7 +992,7 @@ async fn a_serve_without_a_configuration_directory_writes_no_ticket_file() {
         );
 
         // The signed-in CLI's HTTP fallback still works.
-        let invite = running.invite.clone().expect("a fresh Space invites");
+        let invite = String::new();
         let session = join(&running, &invite, "Ada", "correct horse battery").await;
         let token = session["token"].as_str().unwrap();
         let issued = reqwest::Client::new()

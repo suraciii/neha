@@ -1,5 +1,5 @@
 import { createSignal, Show } from "solid-js";
-import type { AuthenticatorStart, User } from "@/shared/api";
+import type { AuthenticatorSetup, User } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
 import QrCode from "./QrCode";
@@ -9,7 +9,7 @@ interface AccountAuthenticatorProps {
   users: User[];
   busy: boolean;
   error: string | null;
-  onStart: () => Promise<AuthenticatorStart | null>;
+  onStart: () => Promise<AuthenticatorSetup | null>;
   onConfirm: (code: string) => Promise<boolean>;
   onRemove: (code: string) => Promise<boolean>;
 }
@@ -19,7 +19,7 @@ interface AccountAuthenticatorProps {
 // dismissed. A wrong code keeps the form open, and a success clears both the
 // code and the secret that must never be shown again.
 export default function AccountAuthenticator(props: AccountAuthenticatorProps) {
-  const [enrollment, setEnrollment] = createSignal<AuthenticatorStart | null>(null);
+  const [enrollment, setEnrollment] = createSignal<AuthenticatorSetup | null>(null);
   const [removing, setRemoving] = createSignal(false);
   const [code, setCode] = createSignal("");
   const [error, setError] = createSignal<string | null>(null);

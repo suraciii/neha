@@ -21,7 +21,7 @@ use crate::usage::Usage;
 use crate::vault::{VaultBots, VaultKind};
 
 /// The protocol version this build speaks.
-pub const PROTOCOL_VERSION: u16 = 24;
+pub const PROTOCOL_VERSION: u16 = 25;
 
 /// The largest frame a client or the Space accepts.
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
@@ -412,21 +412,6 @@ pub enum CommandCall {
     ComputerDelete {
         /// The Desktop.
         computer: Id,
-    },
-    /// Approves a CLI's device code as the signed-in User.
-    DeviceApprove {
-        /// The device code the CLI showed.
-        code: String,
-    },
-    /// Describes the terminal a device code belongs to, before a User decides.
-    DevicePreview {
-        /// The device code the CLI showed, or the one the User typed.
-        code: String,
-    },
-    /// Declines a CLI's device code as the signed-in User.
-    DeviceDeny {
-        /// The device code the CLI showed, or the one the User typed.
-        code: String,
     },
     /// Creates a Bot with its Computer and Chat.
     BotCreate(BotCreate),
@@ -1062,42 +1047,6 @@ pub enum CommandCall {
     },
     /// Lists the Space's Users and their roles.
     UserList,
-    /// Makes an invitation link that admits one new User as a Member.
-    InvitationCreate,
-    /// Makes an invitation link that admits one new User as a Member and
-    /// carries the given label, which the pending list shows.
-    InvitationCreateLabeled {
-        /// A short label naming who the invitation is for, which the pending
-        /// list shows. It carries nothing the link needs.
-        label: String,
-    },
-    /// Lists the invitations that still admit one User.
-    InvitationList,
-    /// Revokes a pending invitation.
-    InvitationRevoke {
-        /// The invitation.
-        invitation: Id,
-    },
-    /// Starts an Authenticator for the caller. The Space answers the seed
-    /// once: as the URI a QR code carries, and as text to type.
-    AuthenticatorStart,
-    /// Confirms the caller's waiting seed with one code, which turns the
-    /// Authenticator on.
-    AuthenticatorConfirm {
-        /// A code the caller's Authenticator shows.
-        code: String,
-    },
-    /// Removes the caller's Authenticator with one code.
-    AuthenticatorRemove {
-        /// A code the caller's Authenticator shows.
-        code: String,
-    },
-    /// Removes another User's Authenticator, so that User can sign in with
-    /// the password alone and add a new one. Only the Space Owner or an Admin may.
-    AuthenticatorReset {
-        /// The User whose Authenticator to remove.
-        user: Id,
-    },
     /// Reads the Space's settings.
     SpaceSettings,
     /// Changes the Space's settings. Only the Space Owner or an Admin may.
@@ -1130,22 +1079,6 @@ pub enum CommandCall {
     UserTransfer {
         /// The User who becomes the Owner.
         user: Id,
-    },
-    /// Lists the clients signed in as the caller.
-    SessionList,
-    /// Ends one of the caller's sessions.
-    SessionRevoke {
-        /// The session.
-        session: Id,
-    },
-    /// Ends every session of the caller.
-    SessionRevokeAll,
-    /// Changes the caller's password.
-    PasswordChange {
-        /// The password the caller signed in with.
-        current: String,
-        /// The password that replaces it.
-        new: String,
     },
 }
 

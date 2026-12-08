@@ -5,6 +5,8 @@
 //! refresh reads the record's default before its HTTP call and writes after
 //! it, so each Provider write re-checks the command table under that lock.
 
+use std::sync::Arc;
+
 use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind};
 use neha::surface::{
@@ -98,9 +100,9 @@ pub(crate) fn effective_space_default_model_id(
 
 /// Fetches the Deployment Model catalog when this Space runs under a Control Plane.
 pub(crate) async fn load_deployment_catalog(
-    auth_mode: &crate::server::AuthMode,
+    deployment: Option<(Id, &Arc<dyn crate::server::DelegatedModels>)>,
 ) -> Option<DeploymentModelCatalog> {
-    let (space_id, delegated) = auth_mode.delegated_models()?;
+    let (space_id, delegated) = deployment?;
     match delegated.catalog(space_id).await {
         Ok(catalog) => Some(catalog),
         Err(error) => {
@@ -555,7 +557,7 @@ pub(super) async fn model_default(
                 events: appended.events,
             }
         } else {
-            let deployment = load_deployment_catalog(context.auth_mode).await;
+            let deployment = load_deployment_catalog(context.delegated_models()).await;
             let selected = deployment
                 .as_ref()
                 .and_then(|catalog| catalog.models.iter().find(|view| view.id == model))
@@ -673,7 +675,7 @@ pub(super) async fn provider_list(
     context: &CommandContext<'_>,
     account: &Account,
 ) -> Result<Outcome, ApiError> {
-    let deployment = load_deployment_catalog(context.auth_mode).await;
+    let deployment = load_deployment_catalog(context.delegated_models()).await;
     let mut providers: Vec<ProviderView> = {
         let state = context
             .state
@@ -703,7 +705,7 @@ pub(super) async fn model_list(
     context: &CommandContext<'_>,
     account: &Account,
 ) -> Result<Outcome, ApiError> {
-    let deployment = load_deployment_catalog(context.auth_mode).await;
+    let deployment = load_deployment_catalog(context.delegated_models()).await;
     let policy = context.store.quota_policy().await.unwrap_or_default();
     let (mut models, effective_default) = {
         let state = context

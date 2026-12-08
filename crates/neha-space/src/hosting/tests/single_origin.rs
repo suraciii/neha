@@ -1300,7 +1300,10 @@ async fn postgres_offline_refresh_cannot_overwrite_a_cross_host_transfer() {
     let owner_local = server.identity.owner_account().await.unwrap().unwrap();
     let member_local = server
         .identity
-        .account_by_name("Member")
+        .delegated_account(
+            crate::server::DELEGATED_ISSUER,
+            &first.hosting.subject(space_id, member.id),
+        )
         .await
         .unwrap()
         .unwrap();

@@ -35,7 +35,6 @@ use neha::surface::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::authenticator::Challenges;
 use crate::blobs::Blobs;
 use crate::catalog::CatalogStore;
 use crate::computer_link::ComputerLinks;
@@ -87,13 +86,9 @@ mod notifications;
 mod oauth_sign_in;
 pub mod plane;
 pub(crate) mod space_management;
-pub use plane::CommandPlane;
-// The tests drive the delegated check and the unkeyed fingerprint on their
-// own, so the module keeps both reachable without exporting them to callers.
-#[cfg(test)]
-pub(crate) use admission::changes_local_identity;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use admission::fingerprint;
+pub use plane::CommandPlane;
 mod page;
 mod plugins;
 mod preferences;
@@ -134,10 +129,7 @@ use crate::runs::{
 #[cfg(test)]
 use crate::runs::{pinned_access, resumed_access};
 use accounts::{
-    authenticator_confirm, authenticator_remove, authenticator_reset, authenticator_start,
-    invitation_create, invitation_list, invitation_revoke, password_change, session_list,
-    session_revoke, session_revoke_all, space_quotas_update, space_settings, space_update,
-    user_list, user_set_role, user_transfer,
+    space_quotas_update, space_settings, space_update, user_list, user_set_role, user_transfer,
 };
 pub(crate) use approvals::claim_takeover_drafts;
 use approvals::{
@@ -158,8 +150,7 @@ pub(crate) use chats::{prepare_file, record_prepared_file};
 use computers::{
     DesktopUsage, computer_add, computer_admin_inventory, computer_admin_stop, computer_create,
     computer_delete, computer_rename, computer_reset, computer_revoke, computer_stop,
-    computer_update, computer_wake, desktop_usage, device_approve, device_deny, device_preview,
-    list_computers,
+    computer_update, computer_wake, desktop_usage, list_computers,
 };
 #[cfg(test)]
 use mcp::mcp_view;
@@ -361,9 +352,6 @@ pub struct CommandContext<'a> {
     pub secrets: &'a Secrets,
     /// Accounts, device tokens, and pairings.
     pub identity: &'a Identity,
-    /// The sign-in second steps waiting for a code, and the confirmation
-    /// attempts each account made.
-    pub authenticators: &'a Challenges,
     /// The live Computer channels.
     pub links: &'a ComputerLinks,
     /// The screens clients are watching.
@@ -449,9 +437,29 @@ pub struct CommandContext<'a> {
     pub oauth: &'a crate::oauth::OAuthClient,
     /// The origin the browser client uses to reach this Space.
     pub browser_origin: String,
-    /// Who signs this Space's Users in.
-    pub auth_mode: &'a crate::server::AuthMode,
+    /// The Control Plane authority every Space uses.
+    pub authority: &'a dyn crate::server::SessionAuthority,
+    /// This Space's Control Plane directory seam.
+    pub(crate) directory: &'a dyn crate::server::SpaceDirectory,
+    /// The immutable identifier of this Space.
+    pub(crate) space_id: &'a str,
+    /// Deployment hosted Models and Space credit accounting, when this Space
+    /// runs under a Control Plane that hosts Models.
+    pub(crate) models: Option<&'a Arc<dyn crate::server::DelegatedModels>>,
 }
+
+impl CommandContext<'_> {
+    /// Returns the parsed Space identifier and Deployment Models seam, when
+    /// this Space runs under a Control Plane that hosts Models.
+    pub(crate) fn delegated_models(
+        &self,
+    ) -> Option<(Id, &Arc<dyn crate::server::DelegatedModels>)> {
+        let models = self.models?;
+        let space_id = self.space_id.parse::<Id>().ok()?;
+        Some((space_id, models))
+    }
+}
+
 /// The command a write answers: who asks, and the fingerprint the record
 /// keeps for a retry.
 ///
@@ -665,13 +673,6 @@ pub async fn execute(
         }
         CommandCall::ComputerDelete { computer } => {
             computer_delete(context, account, command_id, fingerprint, computer).await
-        }
-        CommandCall::DeviceApprove { code } => {
-            device_approve(context, account, command_id, fingerprint, code).await
-        }
-        CommandCall::DevicePreview { code } => device_preview(context, account, code).await,
-        CommandCall::DeviceDeny { code } => {
-            device_deny(context, account, command_id, fingerprint, code).await
         }
         CommandCall::BotCreate(arguments) => {
             bot_create(context, account, command_id, fingerprint, arguments).await
@@ -1296,60 +1297,11 @@ pub async fn execute(
             .await
         }
         CommandCall::UserList => user_list(context).await,
-        CommandCall::InvitationCreate => {
-            invitation_create(context, account, command_id, fingerprint, "").await
-        }
-        CommandCall::InvitationCreateLabeled { label } => {
-            invitation_create(context, account, command_id, fingerprint, &label).await
-        }
-        CommandCall::InvitationList => invitation_list(context, account).await,
-        CommandCall::AuthenticatorStart => {
-            authenticator_start(context, account, command_id, &fingerprint).await
-        }
-        CommandCall::AuthenticatorConfirm { code } => {
-            authenticator_confirm(context, account, command_id, &fingerprint, &code).await
-        }
-        CommandCall::AuthenticatorRemove { code } => {
-            authenticator_remove(context, account, command_id, &fingerprint, &code).await
-        }
-        CommandCall::AuthenticatorReset { user } => {
-            authenticator_reset(context, account, command_id, &fingerprint, user).await
-        }
-        CommandCall::InvitationRevoke { invitation } => {
-            invitation_revoke(context, account, command_id, fingerprint, invitation).await
-        }
         CommandCall::UserSetRole { user, role } => {
             user_set_role(context, account, command_id, fingerprint, user, role).await
         }
         CommandCall::UserTransfer { user } => {
             user_transfer(context, account, command_id, fingerprint, user).await
-        }
-        CommandCall::SessionList => session_list(context, account, session.id).await,
-        CommandCall::SessionRevoke { session: revoked } => {
-            session_revoke(
-                context,
-                account,
-                session.id,
-                command_id,
-                fingerprint,
-                revoked,
-            )
-            .await
-        }
-        CommandCall::SessionRevokeAll => {
-            session_revoke_all(context, account, session.id, command_id, fingerprint).await
-        }
-        CommandCall::PasswordChange { current, new } => {
-            password_change(
-                context,
-                account,
-                session.id,
-                command_id,
-                fingerprint,
-                current,
-                new,
-            )
-            .await
         }
         CommandCall::UsageSummary(arguments) => {
             billing::usage_summary(context, account, arguments).await
@@ -2598,7 +2550,12 @@ mod prompt_tests {
             },
         );
         let reply_id = reply.id;
-        state.messages = vec![root_message, reply, other_message, other_reply];
+        state.messages = crate::state::HistoryCollection::from_complete([
+            root_message,
+            reply,
+            other_message,
+            other_reply,
+        ]);
         let history = super::history_messages_for_run(
             &state,
             group,

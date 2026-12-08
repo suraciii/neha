@@ -72,11 +72,7 @@ pub(crate) fn require_group_file(state: &State, group: Id, file: Id) -> Result<(
 
 /// Checks that a Reply names a Message in the same Conversation.
 pub(crate) fn require_reply(state: &State, conversation: Id, reply: Id) -> Result<(), Error> {
-    if state
-        .messages
-        .iter()
-        .any(|message| message.id == reply && message.chat == conversation)
-    {
+    if state.message(reply, conversation).is_some() {
         return Ok(());
     }
 

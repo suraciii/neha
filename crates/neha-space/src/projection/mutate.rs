@@ -300,14 +300,18 @@ fn collect_messages(
     delta: &StateDelta,
     output: &mut MutationSet,
 ) -> Result<(), ProjectionMaterializeError> {
-    for change in &delta.messages.base {
-        match &change.change {
-            Change::Upsert(touch) => output.upsert(&message_row(&touch.value)?, false)?,
-            Change::Delete { .. } => output.delete(ProjectionMutation::MessageDelete(change.id)),
+    // `proj_messages.message_id` is a single-column primary key. The history
+    // keeps every `(id, seq)` entry, while this log keeps the last actual
+    // write or deletion for the ID, so the single row follows the latest
+    // cursor whether the writes share a batch or not.
+    for (id, change) in &delta.messages.projection {
+        match &change.value {
+            Some(message) => {
+                debug_assert_eq!(message.id, *id);
+                output.upsert(&message_row(message)?, false)?;
+            }
+            None => output.delete(ProjectionMutation::MessageDelete(*id)),
         }
-    }
-    for append in &delta.messages.appended {
-        output.upsert(&message_row(&append.touch.value)?, true)?;
     }
     Ok(())
 }
@@ -388,8 +392,9 @@ fn run_row(
     Ok(RunRow {
         run_id: run.id.to_string(),
         chat_id: run.chat.to_string(),
-        // Resolved by a primary-key message lookup after projection writes.
-        thread_id: None,
+        // Captured when the Run was queued: a later Message under the same
+        // identifier cannot move it into another Thread.
+        thread_id: id(run.thread_id),
         bot_id: run.bot.to_string(),
         acting_id: run.acting.to_string(),
         command_id: run.command.to_string(),
@@ -519,8 +524,6 @@ fn collect_runs(
                     run_id: touch.value.id,
                     chat_id: touch.value.chat,
                     message_id: touch.value.message,
-                    // Normal Subagents use origin `subagent`; delivery runs
-                    // have no subagent identity and remain thread-visible.
                     refresh_status: touch.value.subagent.is_none(),
                 });
                 for action in &touch.value.actions {
@@ -852,10 +855,13 @@ fn collect_threads(
     // Threads first created and then removed with their Group in this batch do
     // not appear in the nested-map delta. Their retained Messages still name
     // the final thread IDs, so delete those explicitly as well.
-    for append in &delta.messages.appended {
-        if let Some(thread) = append.touch.value.thread_id
+    for change in delta.messages.changes.values() {
+        let (HistoryChange::Upsert(message) | HistoryChange::Recreate(message)) = change else {
+            continue;
+        };
+        if let Some(thread) = message.thread_id
             && delta.group_threads.groups.iter().any(|(group, change)| {
-                *group == append.touch.value.chat && matches!(change, GroupChange::Delete { .. })
+                *group == message.chat && matches!(change, GroupChange::Delete { .. })
             })
         {
             output.delete(ProjectionMutation::ThreadDelete(thread));
@@ -927,8 +933,13 @@ fn collect_group_bot_activity(
                 .any(|(group, change)| *group == chat && matches!(change, Change::Upsert(_)))
     };
     let mut latest = BTreeMap::<(Id, Id), GroupBotActivityRow>::new();
-    for append in &delta.messages.appended {
-        let message = &append.touch.value;
+    // Every MessageAdded contributes to its Group's Bot activity, including a
+    // repeated ID at a later cursor: the direct replay applies each event and
+    // the row keeps the latest cursor either way.
+    for change in delta.messages.changes.values() {
+        let (HistoryChange::Upsert(message) | HistoryChange::Recreate(message)) = change else {
+            continue;
+        };
         if !is_group(message.chat) {
             continue;
         }

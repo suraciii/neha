@@ -124,14 +124,8 @@ fn decrypt_push_body(
 }
 
 async fn delivery_subscribe(fixture: &GroupFixture, token: &str, device: &PushDevice) {
-    let authenticated = fixture
-        .running
-        .test_fields()
-        .identity
-        .authenticate_session(token)
-        .await
-        .unwrap()
-        .unwrap();
+    let authenticated =
+        neha_space::test_support::server::authenticated(&fixture.running, token).await;
     neha_space::test_support::server::subscribe_push(
         &fixture.running,
         authenticated.account.id,
@@ -150,14 +144,8 @@ async fn delivery_command(
     token: &str,
     command: CommandCall,
 ) -> Option<neha::seq::Seq> {
-    let authenticated = fixture
-        .running
-        .test_fields()
-        .identity
-        .authenticate_session(token)
-        .await
-        .unwrap()
-        .unwrap();
+    let authenticated =
+        neha_space::test_support::server::authenticated(&fixture.running, token).await;
     let id = Id::new();
     let mut context = fixture.running.command_context();
     context.connection = if token == fixture.owner_token {
@@ -655,13 +643,7 @@ async fn delivery_hello_validates_time_zone_and_commands_require_their_capabilit
         .await
         .unwrap();
     let _ = next_frame(&mut socket).await;
-    let authenticated = running
-        .test_fields()
-        .identity
-        .authenticate_session(&token)
-        .await
-        .unwrap()
-        .unwrap();
+    let authenticated = neha_space::test_support::server::authenticated(&running, &token).await;
     assert_eq!(
         running
             .test_fields()
@@ -715,13 +697,7 @@ async fn delivery_hello_validates_time_zone_and_commands_require_their_capabilit
         .await
         .unwrap();
     let _ = next_frame(&mut invalid).await;
-    let invalid_session = running
-        .test_fields()
-        .identity
-        .authenticate_session(&token)
-        .await
-        .unwrap()
-        .unwrap();
+    let invalid_session = neha_space::test_support::server::authenticated(&running, &token).await;
     assert_eq!(
         running
             .test_fields()
@@ -768,15 +744,9 @@ async fn delivery_notification_mutes_survive_restart_but_presence_does_not() {
     )
     .await
     .unwrap();
-    let invite = running.invite.clone().unwrap();
+    let invite = String::new();
     let (_socket, user, token) = owner_socket(&running, &invite).await;
-    let authenticated = running
-        .test_fields()
-        .identity
-        .authenticate_session(&token)
-        .await
-        .unwrap()
-        .unwrap();
+    let authenticated = neha_space::test_support::server::authenticated(&running, &token).await;
     let connection = Id::new();
     running
         .test_fields()
@@ -1093,8 +1063,7 @@ async fn delivery_mute_replay_does_not_require_current_group_membership() {
 #[tokio::test(flavor = "multi_thread")]
 async fn delivery_named_all_user_is_not_addressed_by_the_structured_alias() {
     let (mut fixture, _outsider) = group_fixture(&[], vec![]).await;
-    let secret = make_invite(&mut fixture.owner).await;
-    let (_all_user, all_id, all_token) = member_socket(&fixture.running, &secret, "all").await;
+    let (_all_user, all_id, all_token) = member_socket(&fixture.running, "all").await;
     command(
         &mut fixture.owner,
         CommandCall::GroupMemberAdd {

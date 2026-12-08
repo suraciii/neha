@@ -74,21 +74,8 @@ async fn local_screen_observations_belong_to_the_active_channel() {
     assert_eq!(next_frame(&mut notices).await, changed);
     // Revoke at the authority without a socket broadcast. The next change
     // must check the session itself before revealing even the Computer ID.
-    let auth = running
-        .test_fields()
-        .identity
-        .authenticate_session(&owner)
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(
-        running
-            .test_fields()
-            .identity
-            .end_session(auth.account.id, auth.session.id)
-            .await
-            .unwrap()
-    );
+    let auth = neha_space::test_support::server::authenticated(&running, &owner).await;
+    neha_space::test_support::server::revoke_session(&running, auth.session.id, false).await;
     drop(reconnected);
     tokio::time::timeout(Duration::from_secs(2), async {
         while let Some(Ok(message)) = notices.next().await {

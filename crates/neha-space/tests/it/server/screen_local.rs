@@ -372,22 +372,12 @@ async fn member_leave_resumes_another_bot_on_the_same_local_computer() {
     ])
     .await;
     command(&mut socket, Id::new(), provider_add(base)).await;
-    let owner = running
-        .test_fields()
-        .identity
-        .authenticate_session(&owner_token)
+    let owner = neha_space::test_support::server::authenticated(&running, &owner_token)
         .await
-        .unwrap()
-        .unwrap()
         .account;
     let member_token = add_joined_account(&running, "Leaving").await;
-    let member = running
-        .test_fields()
-        .identity
-        .authenticate_session(&member_token)
+    let member = neha_space::test_support::server::authenticated(&running, &member_token)
         .await
-        .unwrap()
-        .unwrap()
         .account;
     let mut member_socket = open_socket(&running, &member_token).await;
     let (computer, machine) = paired_computer(&mut member_socket, &running).await;

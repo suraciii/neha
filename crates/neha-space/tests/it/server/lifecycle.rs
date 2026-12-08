@@ -96,7 +96,7 @@ async fn a_stop_ends_active_screens_before_the_home_opens() {
     )
     .await
     .unwrap();
-    let invite = running.invite.clone().expect("a fresh Space invites");
+    let invite = String::new();
     let (mut socket, owner) = admin(&running, &invite).await;
     let (bot, _chat, computer, mut device, provider_task) =
         worker_screen_bot(&mut socket, &running, &tokens, vec![text("unused")]).await;

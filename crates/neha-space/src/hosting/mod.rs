@@ -47,7 +47,9 @@ use crate::config::{AddressMode, DeploymentPolicy, Storage};
 use crate::home::Home;
 use crate::identity::{MAX_DISPLAY_NAME_CHARS, SessionClient};
 use crate::proxy::ProxyConfig;
-use crate::server::{DelegatedAuth, DelegatedIdentity, DelegatedSignIn, ServerError, SpaceServer};
+use crate::server::{
+    DelegatedIdentity, DelegatedSignIn, ServerError, SessionAuthority, SpaceServer,
+};
 use crate::space_backend::{SpaceBackend, SpaceBackendError, SqliteSpaceBackend};
 
 pub(crate) use transport::SharedTransport;
@@ -3386,7 +3388,7 @@ impl Hosting {
     }
 }
 
-impl DelegatedAuth for Hosting {
+impl SessionAuthority for Hosting {
     fn session_cookie_name(&self, space_id: &str) -> String {
         if self.single_origin() {
             return self.session_cookie_name();

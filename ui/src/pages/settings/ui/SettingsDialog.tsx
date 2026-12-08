@@ -2,7 +2,7 @@ import { createEffect, createSignal, Errored, For, onCleanup, onSettled, Show } 
 import { AccountSection } from "@/shared/account";
 import type {
   Account,
-  AuthenticatorStart,
+  AuthenticatorSetup,
   Bot,
   CatalogPreview,
   CatalogStatus,
@@ -120,8 +120,6 @@ export interface SettingsDialogState {
   vendors: CatalogVendor[];
   /** From SettingsState.catalog. */
   catalog: CatalogStatus | null;
-  /** From SettingsState.hosted. */
-  hosted: boolean | null;
   /** From SettingsState.yourSpacesUrl. */
   yourSpacesUrl: string | null;
   accountUrl: string | null;
@@ -295,7 +293,7 @@ export interface SettingsDialogActions {
     limitMicroUsd: number | null,
   ) => Promise<boolean>;
   /** From createSettings().startAuthenticator. */
-  onAuthenticatorStart: () => Promise<AuthenticatorStart | null>;
+  onAuthenticatorStart: () => Promise<AuthenticatorSetup | null>;
   /** From createSettings().confirmAuthenticator. */
   onAuthenticatorConfirm: (code: string) => Promise<boolean>;
   /** From createSettings().removeAuthenticator. */

@@ -217,16 +217,14 @@ export function createSettings(deps: SettingsDeps) {
     patch({ policiesStatus: "loading" });
     try {
       const space = await commands.command<SpaceSettings>("space_settings");
-      const derived =
-        space.hosted === true && space.your_spaces_url
-          ? deploymentFromSpaceSettings(space, location.origin)
-          : null;
+      // A Subdomain Space cannot reach the deployment root's Host API; its own
+      // settings answer the root origin, so derive the deployment from them.
+      const derived = deploymentFromSpaceSettings(space, location.origin);
       const deployment =
-        derived?.address_mode === "subdomain" ? derived : await api.deploymentConfig();
+        derived.address_mode === "subdomain" ? derived : await api.deploymentConfig();
       if (request !== policiesRequest) return false;
       patch({
         deployment,
-        hosted: deployment.require_email,
         yourSpacesUrl:
           deployment.address_mode === "subdomain"
             ? `${deployment.root_origin.replace(/\/$/, "")}/your-spaces`
@@ -1128,7 +1126,6 @@ export function createSettings(deps: SettingsDeps) {
   createEffect(
     () => ({
       shown: deps.open() ? (deps.section() ?? "preferences") : null,
-      hosted: state.hosted,
       // The section reads Sessions only where Account security renders inline,
       // so the mode belongs to the effect's tracked input.
       inline: state.deployment?.address_mode === "single_origin",

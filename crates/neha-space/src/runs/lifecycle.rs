@@ -239,7 +239,7 @@ pub async fn resume_pending(
         None,
         state,
         secrets,
-        &crate::server::AuthMode::Local,
+        None,
         neha::time::Timestamp::now(),
         run,
     )
@@ -252,7 +252,7 @@ pub(crate) async fn resume_pending_with_billing(
     store: Option<&crate::store::Store>,
     state: crate::state::StateRef<'_>,
     secrets: &Secrets,
-    auth_mode: &crate::server::AuthMode,
+    deployment: Option<(Id, &std::sync::Arc<dyn crate::server::DelegatedModels>)>,
     now: neha::time::Timestamp,
     run: &RunView,
 ) -> Result<PendingRun, ApiError> {
@@ -301,7 +301,7 @@ pub(crate) async fn resume_pending_with_billing(
         store,
         state,
         secrets,
-        auth_mode,
+        deployment,
         &bot,
         run.acting,
         is_group,
@@ -315,7 +315,7 @@ pub(crate) async fn resume_pending_with_billing(
     if !run.quiet
         && let Some(store) = store
     {
-        let (space_id, delegated) = match auth_mode.delegated_models() {
+        let (space_id, delegated) = match deployment {
             Some((space_id, delegated)) => (Some(space_id), Some(delegated)),
             None => (None, None),
         };
@@ -374,7 +374,7 @@ async fn resolve_run_model(
     store: Option<&crate::store::Store>,
     state: crate::state::StateRef<'_>,
     secrets: &Secrets,
-    auth_mode: &crate::server::AuthMode,
+    deployment: Option<(Id, &std::sync::Arc<dyn crate::server::DelegatedModels>)>,
     bot: &BotView,
     acting: Id,
     is_group: bool,
@@ -421,7 +421,7 @@ async fn resolve_run_model(
                 )
             })?;
             (model, provider, api_key)
-        } else if let Some((space_id, delegated)) = auth_mode.delegated_models() {
+        } else if let Some((space_id, delegated)) = deployment {
             let runtime = delegated
                 .resolve_runtime(space_id, selected)
                 .await
@@ -446,7 +446,7 @@ async fn resolve_run_model(
         };
         let mut resolved_dep = None;
         if let Some(dep_default) = policy.default_deployment_model
-            && let Some((space_id, delegated)) = auth_mode.delegated_models()
+            && let Some((space_id, delegated)) = deployment
             && let Ok(Some(runtime)) = delegated.resolve_runtime(space_id, dep_default).await
         {
             resolved_dep = Some((runtime.model, runtime.provider, runtime.api_key));
@@ -473,7 +473,7 @@ async fn resolve_run_model(
                     )
                 })?;
                 (model, provider, api_key)
-            } else if let Some((space_id, delegated)) = auth_mode.delegated_models() {
+            } else if let Some((space_id, delegated)) = deployment {
                 let catalog = delegated.catalog(space_id).await.ok();
                 let dep_id = catalog
                     .filter(|c| c.funded || c.ever_funded)

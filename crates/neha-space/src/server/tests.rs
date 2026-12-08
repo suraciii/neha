@@ -1,5 +1,5 @@
-use super::{counter_moved, settle_passkey};
 use crate::identity::IdentityError;
+use crate::passkey::{counter_moved, settle_passkey};
 use webauthn_authenticator_rs::AuthenticatorBackend;
 use webauthn_authenticator_rs::softpasskey::SoftPasskey;
 use webauthn_rs::prelude::{AuthenticationResult, Passkey, Url, Uuid, WebauthnBuilder};

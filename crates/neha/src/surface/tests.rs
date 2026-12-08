@@ -13,15 +13,17 @@ use crate::record::{Author, EventKind};
 use crate::seq::Seq;
 use crate::time::Timestamp;
 
-/// The unlabelled create stays on the wire exactly as an older client
-/// sends it, so a Space upgraded past the labeled command still reads it,
-/// and a command recorded before the upgrade keeps its fingerprint.
 #[test]
-fn an_unlabelled_invitation_create_keeps_its_legacy_wire_form() {
-    let json = serde_json::to_vec(&CommandCall::InvitationCreate).unwrap();
-    assert_eq!(json, br#"{"name":"invitation_create"}"#);
-    let legacy: CommandCall = serde_json::from_str(r#"{"name":"invitation_create"}"#).unwrap();
-    assert_eq!(legacy, CommandCall::InvitationCreate);
+fn removed_identity_commands_are_not_wire_variants() {
+    for json in [
+        r#"{"name":"authenticator_start"}"#,
+        r#"{"name":"password_change","args":{"current":"old","new":"new"}}"#,
+        r#"{"name":"session_list"}"#,
+        r#"{"name":"invitation_create"}"#,
+        r#"{"name":"device_approve","args":{"code":"ABCD2345"}}"#,
+    ] {
+        assert!(serde_json::from_str::<CommandCall>(json).is_err(), "{json}");
+    }
 }
 
 #[test]
@@ -224,16 +226,6 @@ fn a_computer_reset_round_trips() {
     let command = CommandCall::ComputerReset { computer };
     let text = serde_json::to_string(&command).unwrap();
     assert!(text.contains("\"computer_reset\""));
-    assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), command);
-}
-
-#[test]
-fn a_device_approval_round_trips() {
-    let command = CommandCall::DeviceApprove {
-        code: "ABCD2345".to_owned(),
-    };
-    let text = serde_json::to_string(&command).unwrap();
-    assert!(text.contains("\"device_approve\""));
     assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), command);
 }
 

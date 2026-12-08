@@ -1,7 +1,7 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
 import {
   type Account,
-  type AuthenticatorStart,
+  type AuthenticatorSetup,
   api,
   type DeploymentConfig,
   type HostAccount,
@@ -66,7 +66,7 @@ export default function AccountSection(props: {
   sessionsStatus: SessionsStatus;
   busy: boolean;
   error: string | null;
-  onAuthenticatorStart: () => Promise<AuthenticatorStart | null>;
+  onAuthenticatorStart: () => Promise<AuthenticatorSetup | null>;
   onAuthenticatorConfirm: (code: string) => Promise<boolean>;
   onAuthenticatorRemove: (code: string) => Promise<boolean>;
   onRevokeSession: (session: string) => Promise<boolean>;

@@ -1269,8 +1269,13 @@ async fn postgres_snapshot_tail_replay_matches_seq0_file_projections() {
     assert_eq!(snapshot_seq, rebuilt_seq);
     assert_eq!(snapshot_state.files, rebuilt_state.files);
     assert_eq!(snapshot_state.files, incremental_state.files);
-    assert!(rebuilt_state.files.get(chat, file).is_some());
-    assert!(rebuilt_state.files.get(second_chat, file).is_some());
+    assert!(rebuilt_state.files.get_keyed(&(file, chat)).is_some());
+    assert!(
+        rebuilt_state
+            .files
+            .get_keyed(&(file, second_chat))
+            .is_some()
+    );
     Arc::try_unwrap(record)
         .ok()
         .expect("the record is no longer shared")

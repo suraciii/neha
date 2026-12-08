@@ -1368,9 +1368,7 @@ fn full_visibility(state: &State, account: Id) -> Visibility {
             .iter()
             .map(|(run, view)| {
                 let thread = state
-                    .messages
-                    .iter()
-                    .find(|message| message.id == view.message)
+                    .message(view.message, view.chat)
                     .and_then(|message| message.thread_id);
                 (*run, thread)
             })
@@ -1745,9 +1743,7 @@ fn sparse_visibility(state: &State, account: Id, event: &neha::record::Event) ->
             view.run_subagent_titles.insert(run, title.clone());
         }
         let thread = state
-            .messages
-            .iter()
-            .find(|message| message.id == run_view.message)
+            .message(run_view.message, run_view.chat)
             .and_then(|message| message.thread_id);
         view.run_threads.insert(run, thread);
         conversations.insert(run_view.chat);
@@ -2547,9 +2543,7 @@ mod tests {
                     subagent_title: view.subagent_title.clone(),
                     thread_id: fixture
                         .state
-                        .messages
-                        .iter()
-                        .find(|message| message.id == view.message)
+                        .message(view.message, view.chat)
                         .and_then(|message| message.thread_id),
                 },
             );
@@ -4243,25 +4237,21 @@ mod tests {
     #[cfg(feature = "test-support")]
     #[tokio::test]
     async fn recovery_rechecks_session_before_any_snapshot() {
-        use crate::identity::SessionClient;
         use crate::store::AppendRequest;
         use crate::store::Projection as _;
 
         let directory = tempfile::tempdir().unwrap();
         let home = crate::home::Home::open(directory.path()).unwrap();
         let running = crate::server::start(home, 0).await.unwrap();
-        let account = running
-            .server
-            .identity
-            .add_account_for_test("Ada", "correct horse battery")
-            .await
-            .unwrap();
-        let (_token, session) = running
-            .server
-            .identity
-            .issue_session(account.id, SessionClient::new("cli", "test"))
-            .await
-            .unwrap();
+        let signed_in = crate::server::test_support::sign_in(&running, "Ada").await;
+        let account: crate::identity::Account =
+            serde_json::from_value(signed_in["account"].clone()).unwrap();
+        let session = crate::server::test_support::authenticated(
+            &running,
+            signed_in["token"].as_str().unwrap(),
+        )
+        .await
+        .session;
         running.server.state.write().unwrap().users.insert(
             account.id,
             crate::state::UserView {
@@ -4307,14 +4297,7 @@ mod tests {
             capabilities: &capabilities,
             visibility: VisibilitySource::Hook(&allows),
         };
-        assert!(
-            running
-                .server
-                .identity
-                .end_session(account.id, session.id)
-                .await
-                .unwrap()
-        );
+        crate::server::test_support::revoke_session(&running, session.id, false).await;
 
         // The first cursor exercises overflow recovery; the second exercises
         // the gap recovery used by an out-of-order Skipped item.
@@ -4331,7 +4314,6 @@ mod tests {
     #[cfg(feature = "test-support")]
     #[tokio::test]
     async fn overflow_recovery_drains_stale_items_before_one_record_recovery() {
-        use crate::identity::SessionClient;
         use crate::store::AppendRequest;
         use neha::record::EventDraft;
         use neha::surface::ServerFrame;
@@ -4340,18 +4322,15 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let home = crate::home::Home::open(directory.path()).unwrap();
         let running = crate::server::start(home, 0).await.unwrap();
-        let account = running
-            .server
-            .identity
-            .add_account_for_test("Ada", "correct horse battery")
-            .await
-            .unwrap();
-        let (_token, session) = running
-            .server
-            .identity
-            .issue_session(account.id, SessionClient::new("cli", "test"))
-            .await
-            .unwrap();
+        let signed_in = crate::server::test_support::sign_in(&running, "Ada").await;
+        let account: crate::identity::Account =
+            serde_json::from_value(signed_in["account"].clone()).unwrap();
+        let session = crate::server::test_support::authenticated(
+            &running,
+            signed_in["token"].as_str().unwrap(),
+        )
+        .await
+        .session;
         running.server.state.write().unwrap().users.insert(
             account.id,
             crate::state::UserView {

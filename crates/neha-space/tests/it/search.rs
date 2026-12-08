@@ -16,8 +16,6 @@ use neha_space::store::{AppendRequest, ProjectedStore, Store};
 use neha_space::{Home, Running, start};
 use serde_json::json;
 
-const PASSWORD: &str = "correct horse battery";
-
 /// A Space whose record holds two Users, each with a Bot, a Chat, a Message
 /// and a File that carry the same word.
 struct Seeded {
@@ -37,12 +35,28 @@ async fn seeded() -> Seeded {
     let fields = running.test_fields();
     let ada = Id::new();
     let eve = Id::new();
-    for (id, name) in [(ada, "Ada"), (eve, "Eve")] {
-        fields
-            .identity
-            .create_invited(id, name, PASSWORD)
-            .await
-            .unwrap();
+    let pool = neha_space::test_support::identity::pool(fields.identity);
+    for (id, name, role, is_admin) in [(ada, "Ada", "owner", 1), (eve, "Eve", "member", 0)] {
+        sqlx::query(
+            "INSERT INTO accounts (id, display_name, password_hash, is_admin, created_at, role) \
+             VALUES (?, ?, '', ?, 0, ?)",
+        )
+        .bind(id.to_string())
+        .bind(name)
+        .bind(is_admin)
+        .bind(role)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO account_identities (account_id, issuer, subject, created_at) \
+             VALUES (?, 'neha-host', ?, 0)",
+        )
+        .bind(id.to_string())
+        .bind(format!("test:{id}"))
+        .execute(pool)
+        .await
+        .unwrap();
     }
     let computer = Id::new();
     let scout = Id::new();
@@ -419,7 +433,14 @@ async fn an_old_nul_message_survives_restart_and_rebuild() {
         .unwrap();
     let projected = ProjectedStore::open(record.clone()).await.unwrap();
     assert_eq!(
-        projected.shared_state().read().unwrap().messages[0].text,
+        projected
+            .shared_state()
+            .read()
+            .unwrap()
+            .messages
+            .get_first(message, chat)
+            .unwrap()
+            .text,
         "before\0after"
     );
     drop(projected);
@@ -449,7 +470,14 @@ async fn an_old_nul_message_survives_restart_and_rebuild() {
     let record = Arc::new(Store::open(&home).await.unwrap());
     let rebuilt = ProjectedStore::open(record.clone()).await.unwrap();
     assert_eq!(
-        rebuilt.shared_state().read().unwrap().messages[0].text,
+        rebuilt
+            .shared_state()
+            .read()
+            .unwrap()
+            .messages
+            .get_first(message, chat)
+            .unwrap()
+            .text,
         "before\0after"
     );
     drop(rebuilt);

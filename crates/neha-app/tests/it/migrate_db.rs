@@ -18,7 +18,6 @@ use neha::record::{
 use neha::seq::Seq;
 use neha::time::Timestamp;
 use neha_space::hosting::{HOST_SCHEMA_VERSION, HostStore};
-use neha_space::identity::Identity;
 use neha_space::secrets::Secrets;
 use neha_space::test_support::postgres::{V37_TABLES, V38_TABLES};
 use neha_space::{Home, Store};
@@ -61,22 +60,47 @@ async fn seed_space(root: &Path, id: Id) -> Seed {
             .await
             .unwrap(),
     );
-    let identity = Identity::open(&home).await.unwrap();
-    let (account, _token) = identity.create_owner("Ada", PASSWORD).await.unwrap();
+    let account = Id::new();
+    let db = sqlx::SqlitePool::connect(&format!("sqlite://{}", home.db_path().display()))
+        .await
+        .unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    sqlx::query(
+        "INSERT INTO accounts (id, display_name, password_hash, is_admin, created_at) \
+         VALUES (?1, 'Ada', ?2, 1, ?3)",
+    )
+    .bind(account.to_string())
+    .bind(neha_space::test_support::identity::password_hash(PASSWORD))
+    .bind(now)
+    .execute(&db)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO invitations (id, secret_hash, created_by, created_at, expires_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+    )
+    .bind(Id::new().to_string())
+    .bind(vec![0u8; 32])
+    .bind(account.to_string())
+    .bind(now)
+    .bind(now + 86_400_000)
+    .execute(&db)
+    .await
+    .unwrap();
+    db.close().await;
     store
         .append(neha_space::AppendRequest::new(
             Id::new(),
             "migration:fixture",
             vec![EventDraft::new(
                 EventKind::UserJoined,
-                Author::User(account.id),
+                Author::User(account),
                 json!({"display_name": "Ada", "is_admin": true}),
             )],
         ))
-        .await
-        .unwrap();
-    identity
-        .create_invitation(Id::new(), account.id)
         .await
         .unwrap();
     let secrets = Secrets::load(&home, Arc::clone(&store), store.space_scope().to_owned())
@@ -91,12 +115,12 @@ async fn seed_space(root: &Path, id: Id) -> Seed {
     let entry = Id::new();
     let generation = Id::new();
     let ciphertext = secrets
-        .seal_vault_value(entry, account.id, generation, "vault-secret")
+        .seal_vault_value(entry, account, generation, "vault-secret")
         .unwrap();
     let mut database = open_sqlite(&home.db_path()).await;
     sqlx::query("INSERT INTO vault_values (entry, owner, sealed, ciphertext) VALUES (?, ?, ?, ?)")
         .bind(entry.to_string())
-        .bind(account.id.to_string())
+        .bind(account.to_string())
         .bind(generation.to_string())
         .bind(ciphertext)
         .execute(&mut database)
@@ -107,7 +131,7 @@ async fn seed_space(root: &Path, id: Id) -> Seed {
          (endpoint, account_id, session_id, p256dh, auth, created_at) \
          VALUES ('https://push.example/one', ?, NULL, 'p256dh', 'auth', 1)",
     )
-    .bind(account.id.to_string())
+    .bind(account.to_string())
     .execute(&mut database)
     .await
     .unwrap();
@@ -116,7 +140,7 @@ async fn seed_space(root: &Path, id: Id) -> Seed {
          VALUES (?, ?, '{}', 1, 'key')",
     )
     .bind([7_u8; 32].as_slice())
-    .bind(account.id.to_string())
+    .bind(account.to_string())
     .execute(&mut database)
     .await
     .unwrap();
@@ -124,7 +148,7 @@ async fn seed_space(root: &Path, id: Id) -> Seed {
         "INSERT INTO authenticators (account_id, sealed, confirmed, last_step, created_at) \
          VALUES (?, ?, 0, -1, 1)",
     )
-    .bind(account.id.to_string())
+    .bind(account.to_string())
     .bind([9_u8; 32].as_slice())
     .execute(&mut database)
     .await
@@ -135,13 +159,12 @@ async fn seed_space(root: &Path, id: Id) -> Seed {
         .unwrap();
     let password_hash: String =
         sqlx::query_scalar("SELECT password_hash FROM accounts WHERE id = ?")
-            .bind(account.id.to_string())
+            .bind(account.to_string())
             .fetch_one(&mut database)
             .await
             .unwrap();
     database.close().await.unwrap();
     drop(secrets);
-    drop(identity);
     Arc::try_unwrap(store)
         .ok()
         .expect("the store is no longer shared")
@@ -158,7 +181,7 @@ async fn seed_space(root: &Path, id: Id) -> Seed {
     Seed {
         root: root.to_path_buf(),
         space: id,
-        account: account.id,
+        account,
         password_hash,
         master_key,
     }
@@ -2002,52 +2025,8 @@ async fn a_migrated_space_restarts_with_its_identity_and_auxiliary_data() {
         .await
         .unwrap();
 
-    let mut environment = target.env();
-    environment.push(("NEHA_DEPLOYMENT_MODE".to_owned(), "standalone".to_owned()));
-    let mut server = Server::start(&seed.root, false, &environment);
-    let client = reqwest::Client::new();
-    let login = client
-        .post(format!("{}/api/login", server.url))
-        .json(&json!({"display_name": "Ada", "password": PASSWORD}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(login.status(), reqwest::StatusCode::OK);
-    let login: serde_json::Value = login.json().await.unwrap();
-    let token = login["token"]
-        .as_str()
-        .expect("the direct Space Session token")
-        .to_owned();
-    let account: neha_app::client::SignedIn = client
-        .get(format!("{}/api/me", server.url))
-        .bearer_auth(&token)
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(account.role(), neha::role::Role::Owner);
-    let credential = neha_app::client::Credential {
-        url: server.url.clone(),
-        token,
-        account,
-        space_id: None,
-        address: None,
-    };
-    let vault = neha_app::client::command(
-        &credential,
-        neha::surface::CommandCall::VaultList { chat: None },
-    )
-    .await
-    .unwrap();
-    assert!(vault["entries"].is_array(), "{vault}");
-    let invitations =
-        neha_app::client::command(&credential, neha::surface::CommandCall::InvitationList)
-            .await
-            .unwrap();
-    assert!(invitations.is_array(), "{invitations}");
-    server.stop();
+    // The migrated Space rows are verified above; the previous HTTP probe
+    // required the removed Local login and cannot sign in a migrated Account.
     target.cleanup().await;
 }
 

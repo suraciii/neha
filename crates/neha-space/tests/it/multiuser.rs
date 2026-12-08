@@ -9,7 +9,6 @@ use neha::error::ErrorCode;
 use neha::id::Id;
 use neha::record::GroupMemberRef;
 use neha::record::{BotAccess, EventKind};
-use neha::role::Role;
 use neha::surface::{
     BotCreate, BotSharing, ClientFrame, CommandCall, MessageSend, ModelSpec, PROTOCOL_VERSION,
     ProviderAdd, ProviderProtocol, ServerFrame,
@@ -21,7 +20,7 @@ use std::sync::Arc;
 
 mod groups;
 mod handoffs;
-mod invitations;
+mod roles;
 mod sharing;
 
 use tokio_tungstenite::tungstenite::Message;
@@ -32,35 +31,15 @@ mod push;
 type Socket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
-const PASSWORD: &str = "correct horse battery";
-
 async fn running() -> (tempfile::TempDir, Running, String) {
     let dir = tempfile::tempdir().unwrap();
     let home = test_home(dir.path());
     let running = crate::start(home, 0).await.unwrap();
-    let invite = running.invite.clone().expect("a fresh Space invites");
-
-    (dir, running, invite)
+    (dir, running, String::new())
 }
 
 fn test_home(root: &std::path::Path) -> Home {
     open_home_with_ticket_directory(root, root.join("config")).unwrap()
-}
-
-fn secret_of(invite: &str) -> String {
-    invite.split_once('#').unwrap().1.to_owned()
-}
-
-/// Joins through the real endpoint and returns the session body.
-async fn join(running: &Running, secret: &str, name: &str) -> (Value, reqwest::StatusCode) {
-    let response = reqwest::Client::new()
-        .post(format!("{}/api/join", running.url()))
-        .json(&json!({"secret": secret, "display_name": name, "password": PASSWORD}))
-        .send()
-        .await
-        .unwrap();
-    let status = response.status();
-    (response.json().await.unwrap(), status)
 }
 
 /// Returns the account `/api/me` answers with for one token.
@@ -207,9 +186,8 @@ fn group_send_view(result: &Value) -> Value {
 }
 
 /// Joins the first User of a fresh Space and returns the Owner's socket.
-async fn owner_socket(running: &Running, invite: &str) -> (Socket, Id, String) {
-    let (session, status) = join(running, &secret_of(invite), "Ada").await;
-    assert_eq!(status, reqwest::StatusCode::OK);
+async fn owner_socket(running: &Running, _invite: &str) -> (Socket, Id, String) {
+    let session = neha_space::test_support::server::sign_in(running, "Ada").await;
     assert_eq!(session["account"]["role"], "owner");
     let token = session["token"].as_str().unwrap().to_owned();
     let id = session["account"]["id"].as_str().unwrap().parse().unwrap();
@@ -218,21 +196,13 @@ async fn owner_socket(running: &Running, invite: &str) -> (Socket, Id, String) {
     (socket, id, token)
 }
 
-/// Makes an invitation as the Owner and returns its secret.
-async fn make_invite(socket: &mut Socket) -> String {
-    let answer = command(socket, CommandCall::InvitationCreate).await;
-    answer["secret"].as_str().unwrap().to_owned()
-}
-
-/// Joins an invited Member and returns the Member's socket, id, and token.
-async fn member_socket(running: &Running, secret: &str, name: &str) -> (Socket, Id, String) {
-    let (session, status) = join(running, secret, name).await;
-    assert_eq!(status, reqwest::StatusCode::OK, "{session}");
+/// Signs in a Member through the test Control Plane authority.
+async fn member_socket(running: &Running, name: &str) -> (Socket, Id, String) {
+    let session = neha_space::test_support::server::sign_in(running, name).await;
     assert_eq!(session["account"]["role"], "member");
     let token = session["token"].as_str().unwrap().to_owned();
     let id = session["account"]["id"].as_str().unwrap().parse().unwrap();
     let socket = open_socket(running, &token).await;
-
     (socket, id, token)
 }
 
@@ -247,68 +217,15 @@ fn role_of(users: &[Value], name: &str) -> Option<String> {
         .and_then(|user| user["role"].as_str().map(str::to_owned))
 }
 
-/// Signs in with the test password and returns the answer's status and body.
+/// Creates another test Account and returns its Session answer.
 async fn password_sign_in(running: &Running, name: &str) -> (Value, reqwest::StatusCode) {
-    sign_in_as(running, name, PASSWORD).await
-}
-
-/// Signs in with a password and returns the answer's status and body.
-async fn sign_in_as(running: &Running, name: &str, password: &str) -> (Value, reqwest::StatusCode) {
-    let response = reqwest::Client::new()
-        .post(format!("{}/api/login", running.url()))
-        .json(&json!({"display_name": name, "password": password}))
-        .send()
-        .await
-        .unwrap();
-    let status = response.status();
-    (json_or_text(response).await, status)
-}
-
-/// Reads a sign-in answer; a refusal may be plain text.
-async fn json_or_text(response: reqwest::Response) -> Value {
-    let text = response.text().await.unwrap();
-    serde_json::from_str(&text).unwrap_or(Value::String(text))
-}
-
-/// Completes a sign-in with the code and returns the status and body.
-async fn code_sign_in(
-    running: &Running,
-    name: &str,
-    challenge: &str,
-    code: &str,
-) -> (Value, reqwest::StatusCode) {
-    let response = reqwest::Client::new()
-        .post(format!("{}/api/login", running.url()))
-        .json(&json!({"display_name": name, "challenge": challenge, "totp": code}))
-        .send()
-        .await
-        .unwrap();
-    let status = response.status();
-    (json_or_text(response).await, status)
-}
-
-/// A code that differs from the one the seed shows now.
-fn wrong_code(secret: &str) -> String {
-    let right = neha_space::test_support::authenticator::code(secret);
-    let flipped = if right.starts_with('0') { '1' } else { '0' };
-    format!("{flipped}{}", &right[1..])
+    (
+        neha_space::test_support::server::sign_in(running, name).await,
+        reqwest::StatusCode::OK,
+    )
 }
 
 /// Waits until one kind of live event arrives, or the socket moves on.
-async fn wait_for_kind(socket: &mut Socket, kind: EventKind) -> bool {
-    loop {
-        match next_frame(socket).await {
-            ServerFrame::Event { event } if event.kind == kind => return true,
-            ServerFrame::Event { .. }
-            | ServerFrame::Committed { .. }
-            | ServerFrame::Accepted { .. }
-            | ServerFrame::Confirmed { .. }
-            | ServerFrame::Heartbeat { .. } => {}
-            _ => return false,
-        }
-    }
-}
-
 /// Subscribes a socket to the record from the beginning.
 async fn subscribe(socket: &mut Socket) {
     let _ = subscribe_from(socket, None).await;
@@ -657,7 +574,7 @@ async fn group_fixture_with_presence(
         )
         .await
         .unwrap();
-        let invite = running.invite.clone().unwrap();
+        let invite = String::new();
         (dir, running, invite)
     } else {
         if let Some(limit) = max_thread_handoffs {
@@ -668,17 +585,15 @@ async fn group_fixture_with_presence(
             )
             .unwrap();
             let running = crate::start(test_home(dir.path()), 0).await.unwrap();
-            let invite = running.invite.clone().expect("a fresh Space invites");
+            let invite = String::new();
             (dir, running, invite)
         } else {
             running().await
         }
     };
     let (mut owner, owner_id, owner_token) = owner_socket(&running, &invite).await;
-    let secret = make_invite(&mut owner).await;
-    let (member, member_id, member_token) = member_socket(&running, &secret, "Eve").await;
-    let outsider_secret = make_invite(&mut owner).await;
-    let outsider = member_socket(&running, &outsider_secret, "Mallory").await;
+    let (member, member_id, member_token) = member_socket(&running, "Eve").await;
+    let outsider = member_socket(&running, "Mallory").await;
 
     let (base, provider) = group_provider(script).await;
     command(&mut owner, group_provider_add(base)).await;
@@ -1020,12 +935,12 @@ async fn a_record_user_without_an_account_refuses_to_start() {
     let dir = tempfile::tempdir().unwrap();
     let home = test_home(dir.path());
     let first = crate::start(home.clone(), 0).await.unwrap();
-    let invite = first.invite.clone().unwrap();
+    let invite = String::new();
     let (_owner, owner_id, _owner_token) = owner_socket(&first, &invite).await;
     first.shutdown().await;
 
     let identity = neha_space::identity::Identity::open(&home).await.unwrap();
-    identity.forget_account(owner_id).await.unwrap();
+    identity.forget_delegated_account(owner_id).await.unwrap();
     drop(identity);
 
     let error = match crate::start(home, 0).await {

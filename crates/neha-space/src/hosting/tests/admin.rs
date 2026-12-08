@@ -370,7 +370,7 @@ async fn disabling_an_account_stops_its_queued_run_before_sessions_return() {
     };
 
     assert!(
-        crate::server::DelegatedAuth::member_active(
+        crate::server::SessionAuthority::member_active(
             fixture._running.hosting.as_ref(),
             space_id,
             &subject,
@@ -388,7 +388,7 @@ async fn disabling_an_account_stops_its_queued_run_before_sessions_return() {
         .await;
     assert_eq!(disabled.status(), StatusCode::OK);
     assert!(
-        !crate::server::DelegatedAuth::member_active(
+        !crate::server::SessionAuthority::member_active(
             fixture._running.hosting.as_ref(),
             space_id,
             &subject,

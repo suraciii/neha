@@ -1,11 +1,10 @@
 import type {
   Account,
   ApiErrorBody,
-  AuthenticatorStart,
+  AuthenticatorSetup,
   FileSummary,
   PushStatus,
   PushSubscriptionBody,
-  Session,
   SpaceSettings,
 } from "../wire";
 
@@ -224,6 +223,16 @@ interface HostSession {
   current: boolean;
 }
 
+/** One Control Plane Session as the Account security panel lists it. */
+export interface Session {
+  id: string;
+  kind: string;
+  name: string;
+  created_at: number;
+  last_seen: number;
+  current: boolean;
+}
+
 export const api = {
   me: () => apiRequest<Account>("/api/me"),
   deploymentConfig: () => apiRequest<DeploymentConfig>("/api/host/config"),
@@ -277,7 +286,7 @@ export const api = {
       body: JSON.stringify({ challenge, credential }),
     }),
   authenticatorStart: () =>
-    apiRequest<AuthenticatorStart>("/api/host/authenticator/start", { method: "POST" }),
+    apiRequest<AuthenticatorSetup>("/api/host/authenticator/start", { method: "POST" }),
   authenticatorConfirm: (code: string) =>
     apiRequestVoid("/api/host/authenticator/confirm", {
       method: "POST",

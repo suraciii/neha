@@ -1,4 +1,4 @@
-//! Computer pairing, device-login polling, and local tickets.
+//! Computer pairing and local tickets.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -149,14 +149,6 @@ fn is_pairing_secret(value: &str) -> bool {
             .is_ok_and(|bytes| bytes.len() == 32)
 }
 
-/// Decodes one base64url SHA-256 digest a CLI sent at device-login start.
-fn pairing_hash(value: &str) -> Option<Vec<u8>> {
-    if !is_pairing_secret(value) {
-        return None;
-    }
-    URL_SAFE_NO_PAD.decode(value).ok()
-}
-
 /// Returns whether a value has the shape of a device identifier this Space
 /// issues: 16 random bytes in URL-safe base64.
 fn is_pairing_device(value: &str) -> bool {
@@ -205,9 +197,9 @@ pub(super) async fn computer_pair_poll(
     }
     let source = server.proxy.client_ip(source.ip(), &method, &uri, &headers);
     if !server
-        .device_polls
+        .pair_polls
         .lock()
-        .expect("device polls lock")
+        .expect("pair polls lock")
         .allows_poll(source)
     {
         return Err(ApiError::new(
@@ -239,138 +231,6 @@ pub(super) async fn computer_pair_poll(
             Ok(Json(PairingReply::Approved { computer }))
         }
         None => Err(ApiError::not_found("no such pairing")),
-    }
-}
-
-#[derive(Deserialize)]
-pub(super) struct DeviceLoginStartRequest {
-    client: String,
-    /// The CLI token's SHA-256 digest, base64url encoded.
-    token_hash: String,
-    /// The polling secret's SHA-256 digest, base64url encoded.
-    poll_hash: String,
-}
-
-/// Starts a CLI device login.
-///
-/// The CLI generated its token and polling secret and keeps them; the Space
-/// stores only their digests and answers with the device identifier it polls
-/// by and the code a signed-in User enters.
-pub(super) async fn device_login_start(
-    State(server): State<Arc<SpaceServer>>,
-    ConnectInfo(source): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-    method: Method,
-    OriginalUri(uri): OriginalUri,
-    Json(request): Json<DeviceLoginStartRequest>,
-) -> Result<Json<Value>, ApiError> {
-    let source = server.proxy.client_ip(source.ip(), &method, &uri, &headers);
-    let client = request.client.trim();
-    if !is_pairing_text(client) {
-        return Err(ApiError::invalid_argument(
-            "the client name is not usable: it must be at most 256 bytes and carry no control characters",
-        ));
-    }
-    let Some(token_hash) = pairing_hash(&request.token_hash) else {
-        return Err(ApiError::invalid_argument(
-            "token_hash must be the base64url SHA-256 digest of the CLI token",
-        ));
-    };
-    let Some(poll_hash) = pairing_hash(&request.poll_hash) else {
-        return Err(ApiError::invalid_argument(
-            "poll_hash must be the base64url SHA-256 digest of the polling secret",
-        ));
-    };
-    if !server.pairs.lock().expect("pair lock").allows(source) {
-        return Err(ApiError::new(
-            StatusCode::TOO_MANY_REQUESTS,
-            ErrorCode::RateLimited,
-            "too many pairing starts; wait a minute",
-        ));
-    }
-    let _permit = server
-        .pair_work
-        .try_acquire()
-        .map_err(|_| ApiError::unavailable("the Space is busy with pairing; try again"))?;
-    let start = server
-        .identity
-        .begin_device_login(&source.to_string(), client, &token_hash, &poll_hash)
-        .await
-        .map_err(identity_error)?;
-
-    Ok(Json(serde_json::json!({
-        "device": start.device,
-        "code": start.code,
-        "expires_in": crate::identity::PAIRING_TTL_SECS,
-        "interval": crate::identity::PAIRING_POLL_SECS,
-    })))
-}
-
-#[derive(Deserialize)]
-pub(super) struct DeviceLoginPollRequest {
-    secret: String,
-}
-
-/// What a CLI learns when it polls its device login.
-#[derive(Serialize)]
-#[serde(tag = "state", rename_all = "snake_case")]
-pub(super) enum DeviceLoginReply {
-    /// No User approved this CLI yet.
-    Pending,
-    /// A User approved it; the CLI's own token is now a session.
-    Approved {
-        /// The account that approved the terminal.
-        account: crate::identity::Account,
-    },
-    /// A User declined it, so the terminal stops waiting.
-    Denied,
-}
-
-/// Answers a CLI's device-login poll.
-///
-/// The poll is a POST: the polling secret is a secret, and a request line ends
-/// up in proxy logs and browser history. A poll never changes the login.
-pub(super) async fn device_login_poll(
-    State(server): State<Arc<SpaceServer>>,
-    ConnectInfo(source): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-    method: Method,
-    OriginalUri(uri): OriginalUri,
-    PathParams(device): PathParams<String>,
-    Json(request): Json<DeviceLoginPollRequest>,
-) -> Result<Json<DeviceLoginReply>, ApiError> {
-    if !is_pairing_device(&device) || !is_pairing_secret(&request.secret) {
-        return Err(ApiError::not_found("no such device login"));
-    }
-    let source = server.proxy.client_ip(source.ip(), &method, &uri, &headers);
-    if !server
-        .device_polls
-        .lock()
-        .expect("device polls lock")
-        .allows_poll(source)
-    {
-        return Err(ApiError::new(
-            StatusCode::TOO_MANY_REQUESTS,
-            ErrorCode::RateLimited,
-            "too many device-login polls; slow down",
-        ));
-    }
-    let _permit = server
-        .pair_work
-        .try_acquire()
-        .map_err(|_| ApiError::unavailable("the Space is busy with pairing; try again"))?;
-    match server
-        .identity
-        .device_login(&device, &request.secret)
-        .await
-        .map_err(identity_error)?
-    {
-        Some(crate::identity::DeviceLoginState::Pending) => Ok(Json(DeviceLoginReply::Pending)),
-        Some(crate::identity::DeviceLoginState::Approved { account }) => {
-            Ok(Json(DeviceLoginReply::Approved { account }))
-        }
-        Some(crate::identity::DeviceLoginState::Denied) => Ok(Json(DeviceLoginReply::Denied)),
-        None => Err(ApiError::not_found("no such device login")),
     }
 }
 

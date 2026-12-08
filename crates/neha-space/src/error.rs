@@ -162,32 +162,7 @@ pub(crate) fn identity_error(error: IdentityError) -> ApiError {
         IdentityError::NameTaken | IdentityError::AlreadyInitialized => {
             ApiError::new(StatusCode::CONFLICT, ErrorCode::Conflict, error.to_string())
         }
-        IdentityError::Forbidden => {
-            ApiError::forbidden("only the Space Owner or an Admin changes an invitation")
-        }
-        IdentityError::CommandConflict => ApiError::new(
-            StatusCode::CONFLICT,
-            ErrorCode::Conflict,
-            "the command was used for a different request",
-        ),
-        IdentityError::InvalidCredentials => ApiError::new(
-            StatusCode::UNAUTHORIZED,
-            ErrorCode::Unauthorized,
-            "invalid credentials",
-        ),
-        IdentityError::InvalidDeviceCode => {
-            ApiError::invalid_argument("the device code is not usable")
-        }
-        IdentityError::InvalidLabel => {
-            ApiError::invalid_argument("the invitation label is not usable")
-        }
-        IdentityError::WrongPassword => ApiError::invalid_argument("the current password is wrong"),
-        IdentityError::SessionNotFound => ApiError::not_found("no such session"),
-        IdentityError::SessionEnded => ApiError::new(
-            StatusCode::UNAUTHORIZED,
-            ErrorCode::Unauthorized,
-            "this session was removed",
-        ),
+        IdentityError::Forbidden => ApiError::forbidden("not allowed"),
         IdentityError::TooManyPending => ApiError::new(
             StatusCode::TOO_MANY_REQUESTS,
             ErrorCode::RateLimited,

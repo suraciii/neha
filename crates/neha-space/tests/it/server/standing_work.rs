@@ -36,7 +36,7 @@ async fn fixture_with_config(config: &str, script: Vec<ScriptedReply>) -> Fixtur
     let running = start_with_clock(test_home(directory.path()), 0, clock.clone())
         .await
         .unwrap();
-    let invite = running.invite.clone().unwrap();
+    let invite = String::new();
     let (local, recorded, gates) = local_bot_recording_gated(&running, &invite, script).await;
     let mut events = open_socket_with(&running, &local.token, &[STANDING_WORK_CAPABILITY]).await;
     subscribe(&mut events).await;
@@ -1565,19 +1565,7 @@ async fn watcher_handoff_and_member_removal_share_one_replayable_boundary() {
         text("done"),
     ])
     .await;
-    let invitation = command(
-        &mut fixture.local.socket,
-        Id::new(),
-        CommandCall::InvitationCreate,
-    )
-    .await;
-    let joined = join(
-        &fixture.running,
-        &format!("/invite#{}", invitation["secret"].as_str().unwrap()),
-        "Grace",
-        "correct horse battery",
-    )
-    .await;
+    let joined = join(&fixture.running, "", "Grace", "correct horse battery").await;
     let creator: Id = serde_json::from_value(joined["account"]["id"].clone()).unwrap();
     command(
         &mut fixture.local.socket,
@@ -2077,19 +2065,7 @@ async fn a_non_creator_cannot_change_or_remove_standing_work() {
     ])
     .await;
     let (_created, work, _) = create_work(&mut fixture).await;
-    let invitation = command(
-        &mut fixture.local.socket,
-        Id::new(),
-        CommandCall::InvitationCreate,
-    )
-    .await;
-    let joined = join(
-        &fixture.running,
-        &format!("/invite#{}", invitation["secret"].as_str().unwrap()),
-        "Grace",
-        "correct horse battery",
-    )
-    .await;
+    let joined = join(&fixture.running, "", "Grace", "correct horse battery").await;
     let other: Id = serde_json::from_value(joined["account"]["id"].clone()).unwrap();
     command(
         &mut fixture.local.socket,
@@ -2150,28 +2126,9 @@ async fn history_returns_run_details_only_to_creator_or_bot_owner() {
         },
     ])
     .await;
-    let invitation = command(
-        &mut fixture.local.socket,
-        Id::new(),
-        CommandCall::InvitationCreate,
-    )
-    .await;
-    let invite = format!("/invite#{}", invitation["secret"].as_str().unwrap());
-    let creator = join(&fixture.running, &invite, "Grace", "correct horse battery").await;
+    let creator = join(&fixture.running, "", "Grace", "correct horse battery").await;
     let creator_id: Id = serde_json::from_value(creator["account"]["id"].clone()).unwrap();
-    let member_invitation = command(
-        &mut fixture.local.socket,
-        Id::new(),
-        CommandCall::InvitationCreate,
-    )
-    .await;
-    let member = join(
-        &fixture.running,
-        &format!("/invite#{}", member_invitation["secret"].as_str().unwrap()),
-        "Linus",
-        "correct horse battery",
-    )
-    .await;
+    let member = join(&fixture.running, "", "Linus", "correct horse battery").await;
     let member_id: Id = serde_json::from_value(member["account"]["id"].clone()).unwrap();
     command(
         &mut fixture.local.socket,
@@ -2322,19 +2279,7 @@ async fn a_creator_leaving_a_group_pauses_their_standing_work() {
         text("created"),
     ])
     .await;
-    let invitation = command(
-        &mut fixture.local.socket,
-        Id::new(),
-        CommandCall::InvitationCreate,
-    )
-    .await;
-    let joined = join(
-        &fixture.running,
-        &format!("/invite#{}", invitation["secret"].as_str().unwrap()),
-        "Grace",
-        "correct horse battery",
-    )
-    .await;
+    let joined = join(&fixture.running, "", "Grace", "correct horse battery").await;
     let other: Id = serde_json::from_value(joined["account"]["id"].clone()).unwrap();
     command(
         &mut fixture.local.socket,

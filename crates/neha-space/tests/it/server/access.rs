@@ -440,7 +440,7 @@ async fn a_restored_run_keeps_its_directory_as_a_write_root() {
     let directory = tempfile::tempdir().unwrap();
     let home = Home::open(directory.path()).unwrap();
     let first = crate::start(home, 0).await.unwrap();
-    let invite = first.invite.clone().expect("a fresh Space invites");
+    let invite = String::new();
     let work = tempfile::tempdir().unwrap();
     let cwd = work.path().to_string_lossy().into_owned();
     let mut local = local_bot(
@@ -614,7 +614,7 @@ async fn a_restored_run_replays_its_pinned_access() {
     let directory = tempfile::tempdir().unwrap();
     let home = Home::open(directory.path()).unwrap();
     let first = crate::start(home, 0).await.unwrap();
-    let invite = first.invite.clone().expect("a fresh Space invites");
+    let invite = String::new();
     let mut local = local_bot(
         &first,
         &invite,
@@ -2253,7 +2253,7 @@ async fn a_recorded_windows_grant_can_be_revoked_before_reconnect() {
     let dir = tempfile::tempdir().unwrap();
     let root = test_home(dir.path());
     let first = crate::start(root.clone(), 0).await.unwrap();
-    let invite = first.invite.clone().unwrap();
+    let invite = String::new();
     let (socket, token) = admin(&first, &invite).await;
     let mut local = local_bot_with_access(
         &first,

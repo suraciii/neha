@@ -4,8 +4,8 @@ import { flush } from "solid-js";
 import { afterEach, beforeAll, beforeEach, expect, vi } from "vitest";
 
 import App from "@/app/App";
-import type { Account, Author, Commands, EventKind, Invitation, User } from "@/shared/api";
-import { api } from "@/shared/api";
+import type { Account, Author, Commands, EventKind, User } from "@/shared/api";
+import { api, ProtocolError } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { setTheme, THEME_MEDIA_QUERY, THEME_STORAGE_KEY } from "@/shared/lib/theme";
 import { FakeCommands, space } from "./fakeSpace";
@@ -94,69 +94,129 @@ export function renderApp(): View {
     }));
   });
   vi.spyOn(api, "spaceInvitations").mockImplementation(async () => {
-    const rows = await fake.command<Invitation[]>("invitation_list");
-    return rows.map((row) => ({
-      id: row.id,
-      label: row.label,
-      created_at: Date.parse(row.created_at) * 1_000,
-      expires_at: Date.parse(row.expires_at) * 1_000,
-      status: "pending",
-    }));
+    space.invitationReads += 1;
+    const gate = space.holds.invitation_list?.shift();
+    if (gate) await gate;
+    if (space.refuse.invitation_list) throw space.refuse.invitation_list;
+    return space.invitations.map((row) => ({ ...row }));
   });
   vi.spyOn(api, "createSpaceInvitation").mockImplementation(async (label) => {
-    const command = fake.command.bind(fake) as unknown as (
-      name: string,
-      args?: object,
-    ) => Promise<{ invitation: Invitation; secret: string }>;
-    const answer = await command(
-      label === "" ? "invitation_create" : "invitation_create_labeled",
-      label === "" ? undefined : { label },
-    );
+    const name = label === "" ? "invitation_create" : "invitation_create_labeled";
+    const gate = space.holds[name]?.shift();
+    if (gate) await gate;
+    if (space.refuse[name]) throw space.refuse[name];
+    if (!space.account.is_admin) {
+      throw new ProtocolError("forbidden", "only the Space Owner or an Admin invites a User");
+    }
+    space.invitationSeq += 1;
+    const secret = `secret${space.invitationSeq}`;
+    const invitation = {
+      id: `inv${space.invitationSeq}`,
+      label,
+      created_at: new Date(2026, 0, 1, 12).getTime() * 1_000,
+      expires_at: new Date(2026, 0, 8, 12).getTime() * 1_000,
+      status: "pending" as const,
+    };
+    space.invitations = [invitation, ...space.invitations];
+    space.invitationCreates.push({ label, secret });
     return {
-      url:
-        typeof answer.secret === "string"
-          ? `${location.origin}/space-invite#${answer.secret}`
-          : null,
-      invitation: {
-        id: answer.invitation.id,
-        label: answer.invitation.label,
-        created_at: Date.parse(answer.invitation.created_at) * 1_000,
-        expires_at: Date.parse(answer.invitation.expires_at) * 1_000,
-        status: "pending",
-      },
+      url: space.redactInvitation ? null : `${location.origin}/space-invite#${secret}`,
+      invitation,
     };
   });
   vi.spyOn(api, "revokeSpaceInvitation").mockImplementation(async (id) => {
-    await fake.command("invitation_revoke", { invitation: id });
+    if (space.refuse.invitation_revoke) throw space.refuse.invitation_revoke;
+    if (!space.account.is_admin) {
+      throw new ProtocolError(
+        "forbidden",
+        "only the Space Owner or an Admin revokes an invitation",
+      );
+    }
+    if (!space.invitations.some((invitation) => invitation.id === id)) {
+      throw new ProtocolError("not_found", "no such invitation");
+    }
+    space.invitationRevokes.push(id);
+    space.invitations = space.invitations.filter((invitation) => invitation.id !== id);
   });
   vi.spyOn(api, "resetMemberAuthenticator").mockImplementation(async (id) => {
-    await fake.command("authenticator_reset", { user: id });
+    if (space.refuse.authenticator_reset) throw space.refuse.authenticator_reset;
+    if (!space.account.is_admin) throw new ProtocolError("forbidden", "an Admin must reset it");
+    if (!space.users.some((user) => user.id === id)) {
+      throw new ProtocolError("not_found", "no such User");
+    }
+    space.sent.push({ user: id });
+    space.users = space.users.map((user) =>
+      user.id === id ? { ...user, authenticator: false } : user,
+    );
   });
-  vi.spyOn(api, "sessions").mockImplementation(async () => fake.command("session_list"));
+  vi.spyOn(api, "sessions").mockImplementation(async () => {
+    space.asked.push("session_list");
+    const gate = space.holds.session_list?.shift();
+    if (gate) await gate;
+    if (space.refuse.session_list) throw space.refuse.session_list;
+    return space.sessions.map((known) => ({ ...known, current: known.id === space.sessionId }));
+  });
   vi.spyOn(api, "revokeSession").mockImplementation(async (id) => {
-    await fake.command("session_revoke", { session: id });
+    if (space.refuse.session_revoke) throw space.refuse.session_revoke;
+    if (!space.sessions.some((known) => known.id === id)) {
+      throw new ProtocolError("not_found", "no such session");
+    }
+    space.sessionRevokes.push(id);
+    space.sessions = space.sessions.filter((known) => known.id !== id);
   });
   vi.spyOn(api, "changePassword").mockImplementation(async (current, next) => {
-    await fake.command("password_change", { current, new: next });
+    if (space.refuse.password_change) throw space.refuse.password_change;
+    if (current !== "correct horse battery") {
+      throw new ProtocolError("invalid_argument", "the current password is not correct");
+    }
+    if (next.trim().length < 8) {
+      throw new ProtocolError("invalid_argument", "the new password is too short");
+    }
+    space.passwordChanges.push({ current, next });
+    space.sessions = space.sessions.filter((known) => known.id === space.sessionId);
   });
-  vi.spyOn(api, "authenticatorStart").mockImplementation(async () =>
-    fake.command("authenticator_start"),
-  );
+  vi.spyOn(api, "authenticatorStart").mockImplementation(async () => {
+    if (space.refuse.authenticator_start) throw space.refuse.authenticator_start;
+    if (space.users.find((user) => user.id === space.account.id)?.authenticator) {
+      throw new ProtocolError("conflict", "an Authenticator is already on");
+    }
+    space.sent.push({});
+    return {
+      uri: `otpauth://totp/Neha:${encodeURIComponent(space.account.display_name)}?secret=JBSWY3DPEHPK3PXP&issuer=Neha&algorithm=SHA1&digits=6&period=30`,
+      secret: "JBSWY3DPEHPK3PXP",
+      algorithm: "SHA1" as const,
+      digits: 6 as const,
+      period: 30 as const,
+    };
+  });
   vi.spyOn(api, "authenticatorConfirm").mockImplementation(async (code) => {
-    await fake.command("authenticator_confirm", { code });
+    if (space.refuse.authenticator_confirm) throw space.refuse.authenticator_confirm;
+    space.sent.push({ code });
+    if (code !== "123456") throw new ProtocolError("unauthorized", "invalid code");
+    space.users = space.users.map((user) =>
+      user.id === space.account.id ? { ...user, authenticator: true } : user,
+    );
   });
   vi.spyOn(api, "authenticatorRemove").mockImplementation(async (code) => {
-    await fake.command("authenticator_remove", { code });
+    if (space.refuse.authenticator_remove) throw space.refuse.authenticator_remove;
+    space.sent.push({ code });
+    if (code !== "123456") throw new ProtocolError("unauthorized", "invalid code");
+    space.users = space.users.map((user) =>
+      user.id === space.account.id ? { ...user, authenticator: false } : user,
+    );
   });
-  vi.spyOn(api, "devicePreview").mockImplementation(async (code) =>
-    fake.command("device_preview", { code }),
-  );
+  vi.spyOn(api, "devicePreview").mockImplementation(async (_code) => {
+    space.asked.push("device_preview");
+    return { client: space.deviceClient, expires_in: 900 };
+  });
   vi.spyOn(api, "deviceApprove").mockImplementation(async (code) => {
-    await fake.command("device_approve", { code });
+    space.asked.push("device_approve");
+    space.deviceApprovals.push(code);
     return { account: hostAccountFor(space.account), already_bound: false };
   });
   vi.spyOn(api, "deviceDeny").mockImplementation(async (code) => {
-    await fake.command("device_deny", { code });
+    space.asked.push("device_deny");
+    space.deviceDenials.push(code);
   });
   vi.spyOn(api, "logout").mockImplementation(async (all) => {
     if (space.logoutFails) throw new TypeError("Failed to fetch");

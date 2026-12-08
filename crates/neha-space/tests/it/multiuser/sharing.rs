@@ -6,8 +6,7 @@ use super::*;
 async fn a_member_saves_and_edits_a_private_memory_entry() {
     let (_dir, running, invite) = running().await;
     let (mut owner, _, _) = owner_socket(&running, &invite).await;
-    let secret = make_invite(&mut owner).await;
-    let (mut member, _, _) = member_socket(&running, &secret, "Eve").await;
+    let (mut member, _, _) = member_socket(&running, "Eve").await;
     let created = try_command(
         &mut owner,
         CommandCall::BotCreate(BotCreate {
@@ -184,8 +183,7 @@ async fn a_bot_owner_changes_its_picture_and_a_member_cannot() {
 
     let (_dir, running, invite) = running().await;
     let (mut owner, _, _) = owner_socket(&running, &invite).await;
-    let secret = make_invite(&mut owner).await;
-    let (mut member, _, _) = member_socket(&running, &secret, "Eve").await;
+    let (mut member, _, _) = member_socket(&running, "Eve").await;
     let (bot, _) = bot_of(&mut owner, "Scout").await;
     command(
         &mut owner,
@@ -332,8 +330,7 @@ async fn a_bot_owner_changes_its_picture_and_a_member_cannot() {
 async fn a_bot_owner_shares_it_with_a_member() {
     let (_dir, running, invite) = running().await;
     let (mut owner, owner_id, _owner_token) = owner_socket(&running, &invite).await;
-    let secret = make_invite(&mut owner).await;
-    let (mut member, member_id, member_token) = member_socket(&running, &secret, "Eve").await;
+    let (mut member, member_id, member_token) = member_socket(&running, "Eve").await;
     let (bot, owner_chat) = bot_of(&mut owner, "Scout").await;
     let bot_picture =
         command(&mut owner, CommandCall::BotShow { bot }).await["bot"]["picture"].clone();
@@ -641,9 +638,7 @@ async fn a_bot_owner_shares_it_with_a_member() {
             .0,
         ErrorCode::NotFound
     );
-
-    let newcomer_secret = make_invite(&mut owner).await;
-    let (mut newcomer, _, _) = member_socket(&running, &newcomer_secret, "New").await;
+    let (mut newcomer, _, _) = member_socket(&running, "New").await;
     assert!(
         command(&mut newcomer, CommandCall::ChatList)
             .await
@@ -784,8 +779,7 @@ async fn a_revoked_chat_skips_its_standing_work_with_the_new_reason() {
 async fn a_sharing_change_reaches_every_members_socket() {
     let (_dir, running, invite) = running().await;
     let (mut owner, _owner_id, _owner_token) = owner_socket(&running, &invite).await;
-    let secret = make_invite(&mut owner).await;
-    let (mut member, _member_id, _member_token) = member_socket(&running, &secret, "Eve").await;
+    let (mut member, _member_id, _member_token) = member_socket(&running, "Eve").await;
     subscribe(&mut member).await;
     let (bot, _owner_chat) = bot_of(&mut owner, "Scout").await;
 
@@ -817,8 +811,7 @@ async fn a_sharing_change_reaches_every_members_socket() {
 async fn sharing_names_only_users_of_the_space() {
     let (_dir, running, invite) = running().await;
     let (mut owner, owner_id, _owner_token) = owner_socket(&running, &invite).await;
-    let secret = make_invite(&mut owner).await;
-    let (mut member, member_id, _member_token) = member_socket(&running, &secret, "Eve").await;
+    let (mut member, member_id, _member_token) = member_socket(&running, "Eve").await;
     let (bot, _owner_chat) = bot_of(&mut owner, "Scout").await;
 
     // A User the Space does not hold cannot be named.
@@ -903,8 +896,7 @@ async fn sharing_names_only_users_of_the_space() {
 async fn a_revoked_member_reconnecting_reads_no_chat_events() {
     let (_dir, running, invite) = running().await;
     let (mut owner, _owner_id, _owner_token) = owner_socket(&running, &invite).await;
-    let secret = make_invite(&mut owner).await;
-    let (mut member, _member_id, member_token) = member_socket(&running, &secret, "Eve").await;
+    let (mut member, _member_id, member_token) = member_socket(&running, "Eve").await;
     let (bot, _owner_chat) = bot_of(&mut owner, "Scout").await;
     command(
         &mut owner,
@@ -1729,14 +1721,9 @@ async fn deleting_a_bot_notifies_other_standing_work_creators_and_messages_only_
     )
     .await;
 
-    let authenticated = fixture
-        .running
-        .test_fields()
-        .identity
-        .authenticate_session(&fixture.owner_token)
-        .await
-        .unwrap()
-        .unwrap();
+    let authenticated =
+        neha_space::test_support::server::authenticated(&fixture.running, &fixture.owner_token)
+            .await;
     let outcome = neha_space::commands::execute(
         &fixture.running.command_context(),
         &authenticated.account,

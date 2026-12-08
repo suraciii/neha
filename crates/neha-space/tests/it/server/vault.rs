@@ -482,7 +482,7 @@ async fn a_restart_keeps_a_waiting_credential_request_and_resumes_it_after_save(
     let dir = tempfile::tempdir().unwrap();
     let root = test_home(dir.path());
     let first = crate::start(root.clone(), 0).await.unwrap();
-    let invite = first.invite.clone().unwrap();
+    let invite = String::new();
     let mut local = local_bot(
         &first,
         &invite,
@@ -3415,7 +3415,6 @@ async fn a_version_fifteen_database_upgrades_with_writable_vault_values() {
     connection.close().await.unwrap();
 
     let restarted = crate::start(test_home(&home), 0).await.unwrap();
-    assert!(restarted.invite.is_none());
     let token = sign_in(&restarted, "Ada").await;
     let mut socket = open_socket(&restarted, &token).await;
     let entry = save_secret(

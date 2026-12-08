@@ -4,10 +4,9 @@
 import { fireEvent, waitFor, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiError, api, type CommandCall, ProtocolError } from "@/shared/api";
+import { ApiError, api, ProtocolError } from "@/shared/api";
 import { locale, setLocale } from "@/shared/i18n";
 import {
-  FakeCommands,
   PASSWORD,
   SESSION_LAST_SEEN,
   SESSION_SIGNED_IN,
@@ -35,24 +34,7 @@ type View = ReturnType<typeof renderApp>;
 // the Settings read so the real App still exercises every other command path.
 function hostSpace(yourSpacesUrl: string | null = "https://neha.test") {
   space.hosted = true;
-  const original = FakeCommands.prototype.command;
-  const implementation = async function (
-    this: FakeCommands,
-    name: CommandCall["name"],
-    args?: unknown,
-    timeoutMs?: number,
-  ) {
-    if (name === "space_settings") {
-      return {
-        hosted: true,
-        your_spaces_url: yourSpacesUrl,
-        welcome_bot: space.welcomeBot,
-        standing_work_paused: space.standingWorkPaused,
-      } as never;
-    }
-    return original.call(this, name, args, timeoutMs) as never;
-  } as FakeCommands["command"];
-  vi.spyOn(FakeCommands.prototype, "command").mockImplementation(implementation);
+  space.yourSpacesUrl = yourSpacesUrl;
 }
 
 afterEach(() => {
@@ -284,7 +266,7 @@ describe("Settings Account", () => {
 
     fireEvent.click(rowButton(sessionRow(view, "cli (laptop)"), "Sign out"));
     await waitFor(() => expect(sessionRows(view)).toHaveLength(1));
-    expect(space.frames).toContainEqual({ name: "session_revoke", args: { session: "s1" } });
+    expect(space.sessionRevokes).toEqual(["s1"]);
     expect(space.sessions.map((known) => known.id)).toEqual(["s2"]);
     expect(view.container.textContent).not.toContain("laptop");
     await waitFor(() =>
@@ -466,7 +448,7 @@ describe("Settings Account", () => {
     await waitFor(() =>
       expect(element(view, '[role="alert"]').textContent).toBe("The new passwords do not match."),
     );
-    expect(space.frames.some((frame) => frame.name === "password_change")).toBe(false);
+    expect(space.passwordChanges).toHaveLength(0);
     // The fields keep what the User typed, so the form is where it is fixed.
     expect(field<HTMLInputElement>(view, "new_password").value).toBe("a much better password");
   });
@@ -476,9 +458,9 @@ describe("Settings Account", () => {
 
     changePassword(view, PASSWORD, "a much better password");
     await waitFor(() =>
-      expect(space.frames).toContainEqual({
-        name: "password_change",
-        args: { current: PASSWORD, new: "a much better password" },
+      expect(space.passwordChanges).toContainEqual({
+        current: PASSWORD,
+        next: "a much better password",
       }),
     );
     // The answer ended the other clients: the list now holds this session alone.

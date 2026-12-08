@@ -915,7 +915,7 @@ async fn sqlite_user_removed_deletes_private_history_and_run_tombstones() {
 }
 
 #[tokio::test]
-async fn sqlite_duplicate_append_only_primary_key_is_rejected_before_sql() {
+async fn sqlite_repeated_message_id_in_one_batch_keeps_the_last_row() {
     let (directory, record, projected) = sqlite_store().await;
     let owner = Id::new();
     let bot = Id::new();
@@ -928,26 +928,161 @@ async fn sqlite_duplicate_append_only_primary_key_is_rejected_before_sql() {
         EventDraft::new(EventKind::ChatCreated, Author::User(owner), json!({"chat":chat,"owner":owner,"bot":bot})),
     ])).await.unwrap();
     let message = Id::new();
-    let duplicate = EventDraft::new(
-        EventKind::MessageAdded,
-        Author::User(owner),
-        json!({"message":message,"chat":chat,"text":"same"}),
-    );
-    assert!(
-        projected
+    // The record accepts a retried write under one identifier. Hot history
+    // keeps both cursors; the single-row projection follows the latest one.
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:duplicate".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message":message,"chat":chat,"text":"first"}),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message":message,"chat":chat,"text":"second"}),
+                ),
+            ],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(record.last_seq().await.unwrap(), Seq::from_i64(6).unwrap());
+    let pool = pool(&directory).await;
+    assert_eq!(count(&pool, "proj_messages").await, 1);
+    assert_eq!(count(&pool, "proj_messages_fts").await, 1);
+    let (text, stored_seq): (String, i64) =
+        sqlx::query_as("SELECT text, seq FROM proj_messages WHERE message_id = ?")
+            .bind(message.to_string())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(text, "second");
+    assert_eq!(stored_seq, 6);
+    assert_eq!(count(&pool, "events").await, 6);
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn sqlite_repeated_group_message_keeps_activity_and_thread_batched_or_split() {
+    let (batch_directory, batch_record, batch_store) = sqlite_store().await;
+    let (split_directory, split_record, split_store) = sqlite_store().await;
+    let (setup, ids) = group_setup();
+    for store in [&batch_store, &split_store] {
+        store
             .append(AppendRequest::new(
                 Id::new(),
-                "projection:duplicate".to_owned(),
-                vec![duplicate.clone(), duplicate],
+                "projection:repeat-group-setup".to_owned(),
+                setup.clone(),
             ))
             .await
-            .is_err()
+            .unwrap();
+    }
+    let reply = Id::new();
+    let first = EventDraft::new(
+        EventKind::MessageAdded,
+        Author::Bot(ids.bot),
+        json!({
+            "message":reply,"chat":ids.group,"text":"first reply","reply_to":ids.root,
+        }),
+    )
+    .acting(ids.owner);
+    let second = EventDraft::new(
+        EventKind::MessageAdded,
+        Author::Bot(ids.bot),
+        json!({
+            "message":reply,"chat":ids.group,"text":"second reply","reply_to":ids.root,
+        }),
+    )
+    .acting(ids.owner);
+    batch_store
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:repeat-group-batch".to_owned(),
+            vec![first.clone(), second.clone()],
+        ))
+        .await
+        .unwrap();
+    for (id, draft) in [
+        ("projection:repeat-group-split-1", first),
+        ("projection:repeat-group-split-2", second),
+    ] {
+        split_store
+            .append(AppendRequest::new(Id::new(), id.to_owned(), vec![draft]))
+            .await
+            .unwrap();
+    }
+
+    let mut rows = Vec::new();
+    for (directory, record) in [
+        (&batch_directory, &batch_record),
+        (&split_directory, &split_record),
+    ] {
+        let pool = pool(directory).await;
+        let last_seq = record.last_seq().await.unwrap().as_i64();
+        let (text, seq): (String, i64) =
+            sqlx::query_as("SELECT text, seq FROM proj_messages WHERE message_id = ?")
+                .bind(reply.to_string())
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let (last_message, last_activity): (String, i64) = sqlx::query_as(
+            "SELECT last_message_id, last_seq FROM proj_group_bot_activity \
+             WHERE group_id = ? AND bot_id = ?",
+        )
+        .bind(ids.group.to_string())
+        .bind(ids.bot.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let (reply_count, latest_json, last_thread_seq): (i64, Option<String>, i64) =
+            sqlx::query_as(
+                "SELECT reply_count, latest_json, last_activity_seq FROM proj_threads \
+                 WHERE thread_id = ?",
+            )
+            .bind(ids.root.to_string())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        // The append assigns its own wall-clock time per store, so compare the
+        // record-derived preview and cursor instead of the whole latest row.
+        let latest = latest_json.map(|json| {
+            let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+            (
+                value["preview"].as_str().unwrap().to_owned(),
+                value["seq"].as_str().unwrap().to_owned(),
+            )
+        });
+        rows.push((
+            text,
+            seq,
+            last_message,
+            last_activity,
+            reply_count,
+            latest,
+            last_thread_seq,
+            last_seq,
+        ));
+        pool.close().await;
+    }
+    assert_eq!(
+        rows[0], rows[1],
+        "one batch and two split batches write the same rows"
     );
-    assert_eq!(record.last_seq().await.unwrap(), Seq::from_i64(4).unwrap());
-    let pool = pool(&directory).await;
-    assert_eq!(count(&pool, "proj_messages").await, 0);
-    assert_eq!(count(&pool, "events").await, 4);
-    pool.close().await;
+    let (text, seq, last_message, last_activity, reply_count, latest, last_thread_seq, last_seq) =
+        &rows[0];
+    assert_eq!(text, "second reply");
+    assert_eq!(*seq, *last_seq);
+    assert_eq!(last_message, &reply.to_string());
+    assert_eq!(*last_activity, *last_seq);
+    assert_eq!(*reply_count, 3, "each MessageAdded counts as one reply");
+    assert_eq!(
+        latest,
+        &Some(("second reply".to_owned(), last_seq.to_string()))
+    );
+    assert_eq!(*last_thread_seq, *last_seq);
 }
 
 struct CountingBase<'a> {
@@ -989,9 +1124,11 @@ impl ProjectionBase for CountingBase<'_> {
 fn projection_planner_uses_constant_point_reads_with_large_base_history() {
     let chat = Id::new();
     let mut base = State::default();
-    base.messages = (0..30_000)
-        .map(|_| state_message(Id::new(), chat))
-        .collect();
+    base.messages = crate::state::HistoryCollection::from_complete((0..30_000_i64).map(|index| {
+        let mut message = state_message(Id::new(), chat);
+        message.seq = Seq::from_i64(index).unwrap();
+        message
+    }));
     base.pages = (0..5_000)
         .map(|_| {
             let page = Id::new();
@@ -3059,8 +3196,8 @@ async fn sqlite_file_projection_log_matches_batched_and_split_add_delete() {
     for projected in [&batch, &split] {
         let shared = projected.shared_state();
         let state = shared.read().unwrap();
-        assert!(state.files.get(chat_a, file).is_some());
-        assert!(state.files.get(chat_b, file).is_none());
+        assert!(state.files.get_keyed(&(file, chat_a)).is_some());
+        assert!(state.files.get_keyed(&(file, chat_b)).is_none());
     }
 }
 
@@ -3350,7 +3487,7 @@ async fn sqlite_repeated_scope_cleanup_does_not_erase_a_later_file_write() {
         assert_eq!(row.get::<String, _>("name"), "B.csv");
         let shared = projected.shared_state();
         let state = shared.read().unwrap();
-        assert!(state.files.get(chat_a, file).is_none());
-        assert!(state.files.get(chat_b, file).is_some());
+        assert!(state.files.get_keyed(&(file, chat_a)).is_none());
+        assert!(state.files.get_keyed(&(file, chat_b)).is_some());
     }
 }

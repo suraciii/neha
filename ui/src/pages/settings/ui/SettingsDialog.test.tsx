@@ -143,7 +143,6 @@ function defaults(): Props {
       bots: [bot],
       vendors: [],
       catalog: null,
-      hosted: false,
       yourSpacesUrl: null,
       accountUrl: null,
       users,
@@ -335,7 +334,6 @@ describe("SettingsDialog section boundaries", () => {
   it("keeps Invitations in a Hosted Space", () => {
     const view = renderDialog("invitations", {
       state: {
-        hosted: true,
         deployment: { ...deployment, ux_mode: "multi", address_mode: "subdomain" },
       },
     });
@@ -349,7 +347,6 @@ describe("SettingsDialog section boundaries", () => {
   it("keeps management controls hidden while the deployment is unknown", () => {
     const view = renderDialog("members", {
       state: {
-        hosted: null,
         deployment: null,
         users: [users[0] as User, { ...(users[1] as User), authenticator: true }],
       },
@@ -369,7 +366,7 @@ describe("SettingsDialog section boundaries", () => {
     const onWelcomeBot = vi.fn(async () => true);
     const onStandingWorkPaused = vi.fn(async () => true);
     const view = renderDialog("general", {
-      state: { hosted: true },
+      state: {},
       actions: { onWelcomeBot, onStandingWorkPaused },
     });
 
@@ -382,7 +379,6 @@ describe("SettingsDialog section boundaries", () => {
   it("keeps only identity, sign-out, and the Your Spaces guide on a Hosted Account", () => {
     const view = renderDialog("account", {
       state: {
-        hosted: true,
         deployment: { ...deployment, ux_mode: "multi", address_mode: "subdomain" },
         yourSpacesUrl: "https://neha.test",
         accountUrl: "https://neha.test/account",
@@ -415,7 +411,6 @@ describe("SettingsDialog section boundaries", () => {
   it("explains when a Hosted Account has no Your Spaces link", () => {
     const view = renderDialog("account", {
       state: {
-        hosted: true,
         deployment: { ...deployment, ux_mode: "multi", address_mode: "subdomain" },
         yourSpacesUrl: null,
       },

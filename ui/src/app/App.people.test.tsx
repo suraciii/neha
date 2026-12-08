@@ -2,7 +2,7 @@ import { fireEvent, waitFor } from "@solidjs/testing-library";
 import qrcode from "qrcode-generator";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
-import type { Invitation } from "@/shared/api";
+import type { SpaceInvitation } from "@/shared/api";
 import { ProtocolError } from "@/shared/api";
 import { space } from "@/test/fakeSpace";
 import {
@@ -24,12 +24,13 @@ vi.mock("@/shared/api", async (importOriginal) => ({
 type View = ReturnType<typeof renderApp>;
 
 // The invitation the fake Space holds, with the dates its creates use.
-function pendingInvitation(id = "inv7", label = ""): Invitation {
+function pendingInvitation(id = "inv7", label = ""): SpaceInvitation {
   return {
     id,
     label,
-    created_at: new Date(2026, 0, 1, 12).toISOString(),
-    expires_at: new Date(2026, 0, 8, 12).toISOString(),
+    created_at: new Date(2026, 0, 1, 12).getTime() * 1_000,
+    expires_at: new Date(2026, 0, 8, 12).getTime() * 1_000,
+    status: "pending",
   };
 }
 
@@ -182,10 +183,7 @@ describe("Settings Members and Invitations", () => {
     press(view, "Create invitation");
 
     await waitFor(() =>
-      expect(space.frames).toContainEqual({
-        name: "invitation_create_labeled",
-        args: { label: "Alice" },
-      }),
+      expect(space.invitationCreates).toContainEqual({ label: "Alice", secret: "secret1" }),
     );
     await waitFor(() => expect(space.invitations).toHaveLength(3));
     expect(userRow(view, "Alice").textContent).toBeTruthy();
@@ -199,16 +197,15 @@ describe("Settings Members and Invitations", () => {
     flush(() => fireEvent.input(input, { target: { value: widest } }));
     press(view, "Create invitation");
     await waitFor(() =>
-      expect(space.frames).toContainEqual({
-        name: "invitation_create_labeled",
-        args: { label: widest },
-      }),
+      expect(space.invitationCreates).toContainEqual({ label: widest, secret: "secret2" }),
     );
 
     // An empty label stays on the command every Space speaks.
     await waitFor(() => expect(input.value).toBe(""));
     press(view, "Create invitation");
-    await waitFor(() => expect(space.frames).toContainEqual({ name: "invitation_create" }));
+    await waitFor(() =>
+      expect(space.invitationCreates).toContainEqual({ label: "", secret: "secret3" }),
+    );
   });
 
   it("makes an invitation and shows its link and QR code once", async () => {
@@ -500,8 +497,8 @@ describe("Settings Members and Invitations", () => {
     await waitFor(() => expect(panelText(view, "General")).toContain("First Bot"));
     expect(view.container.querySelector('input[name="welcome_bot"]')).toBeNull();
     expect(view.container.querySelector('input[name="standing_work_paused"]')).toBeNull();
-    expect(space.asked).not.toContain("invitation_list");
-    expect(space.asked).not.toContain("invitation_create");
+    expect(space.invitationReads).toBe(0);
+    expect(space.invitationCreates).toHaveLength(0);
   });
 
   it("reads the Users again when another client moves a role", async () => {

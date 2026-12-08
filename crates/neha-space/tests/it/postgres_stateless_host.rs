@@ -778,7 +778,7 @@ async fn two_hosting_replicas_share_auth_and_cross_pod_control_child() {
         .space_server_for_test(space_id.parse().unwrap())
         .unwrap();
     let local = server_test::identity(&server)
-        .account_by_name("Member")
+        .test_account_by_name("Member")
         .await
         .unwrap()
         .unwrap();
@@ -1266,7 +1266,7 @@ async fn cluster_single_origin_bootstraps_the_default_and_authenticates_owner_co
         .unwrap()
         .unwrap();
     let member_local = server_test::identity(&server)
-        .account_by_name("Member")
+        .test_account_by_name("Member")
         .await
         .unwrap()
         .unwrap();

@@ -281,7 +281,7 @@ pub(super) async fn bot_create(
     {
         return Ok(outcome);
     }
-    let deployment = load_deployment_catalog(context.auth_mode).await;
+    let deployment = load_deployment_catalog(context.delegated_models()).await;
     let policy = context.store.quota_policy().await.unwrap_or_default();
     let created_model_name = {
         let state = context
@@ -512,13 +512,13 @@ pub async fn ensure_primary_bot(
     };
     if !has_local_default {
         let deployment_ready =
-            if let Some((space_id, delegated)) = context.auth_mode.delegated_models() {
+            if let Some((space_id, delegated)) = context.delegated_models() {
                 let credit = delegated.space_credit(space_id).await.ok().flatten();
                 let funded = credit.is_some_and(|credit| {
                     !credit.global_paused && !credit.suspended && credit.remaining_micro_usd > 0
                 });
                 if funded {
-                    let deployment = load_deployment_catalog(context.auth_mode).await;
+                    let deployment = load_deployment_catalog(context.delegated_models()).await;
                     let policy = context.store.quota_policy().await.unwrap_or_default();
                     let state = context
                         .state
@@ -1291,7 +1291,7 @@ pub(super) async fn bot_update(
         .bot_usage(update.bot, context.expiry.clock().now())
         .await
         .map_err(store_error)?;
-    let deployment = load_deployment_catalog(context.auth_mode).await;
+    let deployment = load_deployment_catalog(context.delegated_models()).await;
     let policy = context.store.quota_policy().await.unwrap_or_default();
     let plan = {
         let state = context

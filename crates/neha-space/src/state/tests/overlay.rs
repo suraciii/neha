@@ -280,27 +280,41 @@ fn read_set_distinguishes_absent_from_unloaded_and_writes_copy_on_write() {
     .unwrap();
 
     let overlay = OverlayState::new(&base, ReadSet::default());
-    assert!(matches!(overlay.message(&message), Lookup::NotLoaded(_)));
+    assert!(matches!(
+        overlay.message(message, chat),
+        Lookup::NotLoaded(_)
+    ));
     assert!(matches!(overlay.run(&run), Lookup::NotLoaded(_)));
     assert!(matches!(overlay.page(&page), Lookup::NotLoaded(_)));
-    assert!(matches!(overlay.message(&Id::new()), Lookup::NotLoaded(_)));
+    assert!(matches!(
+        overlay.message(Id::new(), chat),
+        Lookup::NotLoaded(_)
+    ));
 
     let mut overlay = OverlayState::new(
         &base,
         ReadSet::default()
-            .with_message(message)
+            .with_message(message, chat)
             .with_run(run)
             .with_page(page),
     );
-    assert!(matches!(overlay.message(&message), Lookup::Loaded(_)));
+    assert!(matches!(overlay.message(message, chat), Lookup::Loaded(_)));
     assert!(matches!(overlay.run(&run), Lookup::Loaded(_)));
     assert!(matches!(overlay.page(&page), Lookup::Loaded(_)));
-    assert!(matches!(overlay.message(&Id::new()), Lookup::NotLoaded(_)));
+    assert!(matches!(
+        overlay.message(Id::new(), chat),
+        Lookup::NotLoaded(_)
+    ));
 
     overlay.user_mut(&owner).unwrap().display_name = "Changed".to_owned();
     overlay.set_standing_work_paused(true);
     overlay.push_user_order(Id::new());
-    overlay.retain_messages(|_| false);
+    overlay
+        .remove_messages_in_chats(
+            &std::collections::HashSet::from([chat]),
+            Seq::from_i64(6).unwrap(),
+        )
+        .unwrap();
     assert_eq!(base.users[&owner].display_name, "Ada");
     assert!(!base.standing_work_paused);
     assert_eq!(base.messages.len(), 1);
@@ -1627,6 +1641,12 @@ fn duplicate_message_id_uses_the_just_pushed_value() {
         ),
     );
     assert_eq!(direct.group_threads[&group][&message].preview, "second");
+    assert_eq!(
+        direct.messages.len(),
+        2,
+        "two MessageAdded events keep two cursors for one ID"
+    );
+    assert_eq!(overlay.materialize(), direct);
 }
 
 #[test]
@@ -1848,7 +1868,7 @@ fn multiple_tasks_for_one_run_keep_btree_selection_order() {
 }
 
 #[test]
-fn ordered_vec_overlay_stores_only_touched_positions() {
+fn message_history_overlay_touches_only_the_changed_key() {
     let (mut base, owner, _bot, chat) = vault_state();
     let first = Id::new();
     base.apply(&event(
@@ -1859,9 +1879,10 @@ fn ordered_vec_overlay_stores_only_touched_positions() {
     ))
     .unwrap();
     let mut large = base.clone();
-    for _ in 0..1000 {
-        let mut message = large.messages[0].clone();
+    for index in 0..1000_i64 {
+        let mut message = large.messages.iter().next().unwrap().clone();
         message.id = Id::new();
+        message.seq = Seq::from_i64(5 + index).unwrap();
         large.messages.push(message);
     }
 
@@ -1869,14 +1890,22 @@ fn ordered_vec_overlay_stores_only_touched_positions() {
     let mut large = OverlayState::new(&large, ReadSet::all());
     assert_eq!(small.message_change_count(), 0);
     assert_eq!(large.message_change_count(), 0);
-    small.begin_event(Seq::from_i64(4).unwrap());
-    large.begin_event(Seq::from_i64(4).unwrap());
+    small.begin_event(Seq::from_i64(2000).unwrap());
+    large.begin_event(Seq::from_i64(2000).unwrap());
     assert_eq!(small.checkpoint_message_change_count(), 0);
     assert_eq!(large.checkpoint_message_change_count(), 0);
 
-    large.retain_messages(|message| message.id != first);
+    let mut changed = large.base().messages.iter().next().unwrap().clone();
+    changed.text = "changed".to_owned();
+    large.push_message(changed);
     assert_eq!(large.message_change_count(), 1);
     assert_eq!(large.checkpoint_message_change_count(), 0);
-    assert_eq!(large.materialize().messages.len(), 1000);
+    let patched = large.materialize();
+    assert_eq!(patched.messages.len(), 1001);
+    assert_eq!(
+        patched.messages.get_first(first, chat).unwrap().text,
+        "changed"
+    );
     assert_eq!(large.base().messages.len(), 1001);
+    assert_eq!(small.materialize().messages.len(), 1);
 }

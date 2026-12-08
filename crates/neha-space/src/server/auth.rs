@@ -1,20 +1,16 @@
-//! The authentication authority a Space runs under.
-//!
-//! A Space either signs its Users in itself or delegates every sign-in to the
-//! multi-Space hosting layer. The two modes are chosen when the Space opens,
-//! so a delegated Space has no local sign-in route to forget to disable.
+//! The Control Plane session authority every Space runs under.
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
 
-use crate::identity::DelegatedCredentialSource;
 use neha::id::Id;
 
-/// A future returned by a delegated-auth call.
+use crate::identity::Account;
+
+/// A future returned by a session-authority call.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// What the hosting layer knows about a signed-in Account.
+/// What the Control Plane knows about a signed-in Account.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DelegatedIdentity {
     /// The Control Plane Account this Membership belongs to.
@@ -23,7 +19,7 @@ pub struct DelegatedIdentity {
     pub subject: String,
     /// The Account's display name, the first name its Membership takes.
     pub display_name: String,
-    /// The hosting layer's session identifier.
+    /// The Control Plane's session identifier.
     pub host_session_id: Id,
     /// The client kind recorded by the Control Plane Session.
     pub kind: String,
@@ -37,32 +33,85 @@ pub struct DelegatedIdentity {
     pub credential_source: DelegatedCredentialSource,
 }
 
-/// A handoff exchanged for the host session token it names.
+/// A handoff exchanged for the Host Session token it names.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DelegatedSignIn {
-    /// The host session token the browser keeps in this Space's cookie.
+    /// The Host Session token the browser keeps in this Space's cookie.
     pub token: String,
     /// The Account behind the token.
     pub identity: DelegatedIdentity,
 }
 
-/// The narrow seam a delegated Space uses to reach the hosting layer.
+/// The client metadata a Control Plane Session records.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SessionClient {
+    /// The kind of client, such as `browser` or `cli`.
+    pub kind: String,
+    /// The name the client gave itself, or empty.
+    pub name: String,
+}
+
+impl SessionClient {
+    /// A client of a known kind and name.
+    pub fn new(kind: &str, name: &str) -> Self {
+        Self {
+            kind: kind.to_owned(),
+            name: name.to_owned(),
+        }
+    }
+}
+
+/// One signed-in client of an Account.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Session {
+    /// The Control Plane Session identifier, which the wire carries.
+    pub id: Id,
+    /// The kind of client that signed in.
+    pub kind: String,
+    /// The name the client gave itself, or empty.
+    pub name: String,
+    /// When the client signed in.
+    pub created_at: i64,
+    /// When the client last used its Session.
+    pub last_seen: i64,
+    /// The credential that admitted this Session.
+    pub credential_source: Option<DelegatedCredentialSource>,
+}
+
+/// Which credential admitted a Space Session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DelegatedCredentialSource {
+    /// The native Control Plane Bearer Session.
+    HostSession,
+    /// A browser credential derived by the one-time Space handoff.
+    SpaceSession,
+}
+
+/// A token's Account and the Session it belongs to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Authenticated {
+    /// The Account.
+    pub account: Account,
+    /// The Session that signed it in.
+    pub session: Session,
+}
+
+/// The narrow seam a Space uses to reach its Control Plane.
 ///
-/// Every method is scoped to one Space by the caller; the hosting layer
-/// decides whether an Account belongs here.
-pub trait DelegatedAuth: Send + Sync {
-    /// Returns the cookie name this Space uses for delegated Sessions.
+/// Every method is scoped to one Space by the caller; the Control Plane decides
+/// whether an Account belongs here. A Space keeps no second Session authority.
+pub trait SessionAuthority: Send + Sync {
+    /// Returns the cookie name this Space uses for browser Sessions.
     fn session_cookie_name(&self, space_id: &str) -> String;
 
-    /// Returns the Account a host session token names for this Space.
+    /// Returns the Account a Session token names for this Space.
     fn resolve_token<'a>(
         &'a self,
         space_id: &'a str,
         token: &'a str,
     ) -> BoxFuture<'a, Result<Option<DelegatedIdentity>, String>>;
 
-    /// Consumes a one-time handoff code and returns the session token it
-    /// carries. A code works once and only for the Space it was made for.
+    /// Consumes a one-time handoff code and returns the Session token it carries.
     fn exchange_handoff<'a>(
         &'a self,
         space_id: &'a str,
@@ -81,7 +130,7 @@ pub trait DelegatedAuth: Send + Sync {
     -> BoxFuture<'a, Result<Vec<Id>, String>>;
 
     /// Returns whether this Space's credential, its root Session, and the
-    /// delegated Account's Membership in this Space are all still live.
+    /// Account's Membership in this Space are all still live.
     fn space_session_active<'a>(
         &'a self,
         space_id: &'a str,
@@ -90,15 +139,22 @@ pub trait DelegatedAuth: Send + Sync {
         source: DelegatedCredentialSource,
     ) -> BoxFuture<'a, Result<bool, String>>;
 
-    /// Returns whether a delegated Account still belongs to this Space,
-    /// independently of any one login Session.
+    /// Returns whether an Account still belongs to this Space, independently of
+    /// any one Session.
     fn member_active<'a>(
         &'a self,
         space_id: &'a str,
         subject: &'a str,
     ) -> BoxFuture<'a, Result<bool, String>>;
 
-    /// Records that an admitted request used the host session.
+    /// Whether a caller must have a projected subject before membership can be
+    /// checked. Test authorities that never provision delegated identities
+    /// override this to skip the projection lookup.
+    fn requires_delegated_subject(&self) -> bool {
+        true
+    }
+
+    /// Records that an admitted request used the Host Session.
     fn touch_session<'a>(&'a self, session: Id) -> BoxFuture<'a, Result<(), String>>;
 
     /// Returns the root origin a handoff must come from.
@@ -107,21 +163,21 @@ pub trait DelegatedAuth: Send + Sync {
         space_id: &'a str,
     ) -> BoxFuture<'a, Result<Option<String>, String>>;
 
-    /// Returns the display name the hosting directory gives this Space.
+    /// Returns the display name the directory gives this Space.
     fn space_name<'a>(&'a self, space_id: &'a str)
     -> BoxFuture<'a, Result<Option<String>, String>>;
 
-    /// Ends one host session, and with it every Space it reached.
+    /// Ends one Host Session, and with it every Space it reached.
     fn revoke_session<'a>(&'a self, session: Id) -> BoxFuture<'a, Result<(), String>>;
 
-    /// Ends one host session's credentials in this Space only.
+    /// Ends one Host Session's credentials in this Space only.
     fn revoke_space_session<'a>(
         &'a self,
         space_id: &'a str,
         host_session_id: Id,
     ) -> BoxFuture<'a, Result<(), String>>;
 
-    /// Ends every session of one Account subject from one live caller.
+    /// Ends every Session of one Account from one live caller.
     fn revoke_all<'a>(
         &'a self,
         subject: &'a str,
@@ -129,89 +185,110 @@ pub trait DelegatedAuth: Send + Sync {
     ) -> BoxFuture<'a, Result<Option<Vec<Id>>, String>>;
 }
 
-/// The authentication authority one Space runs under.
-#[derive(Clone)]
-pub enum AuthMode {
-    /// The Space holds its own accounts and signs them in.
-    Local,
-    /// Every sign-in comes from the multi-Space hosting layer.
-    Delegated {
-        /// The immutable identifier of this Space.
-        space_id: String,
-        /// The hosting layer this Space asks.
-        auth: Arc<dyn DelegatedAuth>,
-        /// The Space-scoped Settings directory.
-        directory: Arc<dyn crate::server::SpaceDirectory>,
-        /// Deployment hosted Models and Space credit accounting seam.
-        models: Option<Arc<dyn crate::server::DelegatedModels>>,
-    },
-}
-
-impl AuthMode {
-    /// Returns whether this Space delegates its sign-ins.
-    #[must_use]
-    pub fn is_delegated(&self) -> bool {
-        matches!(self, Self::Delegated { .. })
-    }
-
-    /// Returns the Space identifier and hosting seam, when delegated.
-    #[must_use]
-    pub fn delegated(&self) -> Option<(&str, &Arc<dyn DelegatedAuth>)> {
-        match self {
-            Self::Local => None,
-            Self::Delegated {
-                space_id,
-                auth,
-                directory: _,
-                models: _,
-            } => Some((space_id, auth)),
-        }
-    }
-
-    /// Returns the parsed Space identifier and Deployment Models seam, when configured.
-    #[must_use]
-    pub fn delegated_models(&self) -> Option<(Id, &Arc<dyn crate::server::DelegatedModels>)> {
-        match self {
-            Self::Local => None,
-            Self::Delegated {
-                space_id, models, ..
-            } => {
-                let parsed = space_id.parse::<Id>().ok()?;
-                models.as_ref().map(|models| (parsed, models))
-            }
-        }
-    }
-
-    /// Returns the Space-scoped Settings directory, when delegated.
-    #[must_use]
-    pub fn space_directory(&self) -> Option<&Arc<dyn crate::server::SpaceDirectory>> {
-        match self {
-            Self::Local => None,
-            Self::Delegated { directory, .. } => Some(directory),
-        }
-    }
-
-    /// Returns the Space identifier, when delegated.
-    #[must_use]
-    pub fn space_id(&self) -> Option<&str> {
-        match self {
-            Self::Local => None,
-            Self::Delegated { space_id, .. } => Some(space_id),
-        }
-    }
-}
-
-/// The issuer name a delegated Space writes beside a pairwise subject.
+/// The issuer name a Space writes beside a pairwise subject.
 pub const DELEGATED_ISSUER: &str = "neha-host";
 
-impl std::fmt::Debug for AuthMode {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Local => formatter.write_str("AuthMode::Local"),
-            Self::Delegated { space_id, .. } => formatter
-                .debug_struct("AuthMode::Delegated")
-                .field("space_id", space_id)
-                .finish(),
-        }
+/// The authority used by a directly opened runtime outside a Deployment.
+///
+/// Unified `neha serve` always supplies the Hosting Control Plane. This refusal
+/// keeps the lower-level test/startup seam from becoming a second sign-in path.
+#[cfg(not(any(test, feature = "test-support")))]
+pub struct UnavailableSessionAuthority;
+
+#[cfg(not(any(test, feature = "test-support")))]
+impl SessionAuthority for UnavailableSessionAuthority {
+    fn session_cookie_name(&self, _space_id: &str) -> String {
+        "neha_session_unavailable".to_owned()
+    }
+
+    fn resolve_token<'a>(
+        &'a self,
+        _space_id: &'a str,
+        _token: &'a str,
+    ) -> BoxFuture<'a, Result<Option<DelegatedIdentity>, String>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn exchange_handoff<'a>(
+        &'a self,
+        _space_id: &'a str,
+        _code: &'a str,
+    ) -> BoxFuture<'a, Result<Option<DelegatedSignIn>, String>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn live_sessions<'a>(
+        &'a self,
+        _space_id: &'a str,
+        _subject: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<Id>, String>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn all_live_sessions<'a>(
+        &'a self,
+        _space_id: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<Id>, String>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn space_session_active<'a>(
+        &'a self,
+        _space_id: &'a str,
+        _subject: &'a str,
+        _host_session_id: Id,
+        _source: DelegatedCredentialSource,
+    ) -> BoxFuture<'a, Result<bool, String>> {
+        Box::pin(async { Ok(true) })
+    }
+
+    fn member_active<'a>(
+        &'a self,
+        _space_id: &'a str,
+        _subject: &'a str,
+    ) -> BoxFuture<'a, Result<bool, String>> {
+        Box::pin(async { Ok(true) })
+    }
+
+    fn requires_delegated_subject(&self) -> bool {
+        false
+    }
+
+    fn touch_session<'a>(&'a self, _session: Id) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn root_origin<'a>(
+        &'a self,
+        _space_id: &'a str,
+    ) -> BoxFuture<'a, Result<Option<String>, String>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn space_name<'a>(
+        &'a self,
+        _space_id: &'a str,
+    ) -> BoxFuture<'a, Result<Option<String>, String>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn revoke_session<'a>(&'a self, _session: Id) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn revoke_space_session<'a>(
+        &'a self,
+        _space_id: &'a str,
+        _host_session_id: Id,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn revoke_all<'a>(
+        &'a self,
+        _subject: &'a str,
+        _caller: Id,
+    ) -> BoxFuture<'a, Result<Option<Vec<Id>>, String>> {
+        Box::pin(async { Ok(None) })
     }
 }

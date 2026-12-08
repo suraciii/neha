@@ -171,9 +171,7 @@ async fn a_group_gives_both_users_the_same_history_and_new_members_the_past() {
         .0,
         ErrorCode::NotFound
     );
-
-    let secret = make_invite(&mut fixture.owner).await;
-    let (mut late, late_id, _late_token) = member_socket(&fixture.running, &secret, "Late").await;
+    let (mut late, late_id, _late_token) = member_socket(&fixture.running, "Late").await;
     command(
         &mut fixture.owner,
         CommandCall::GroupMemberAdd {

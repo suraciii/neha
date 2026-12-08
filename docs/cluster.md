@@ -205,9 +205,19 @@ Roll out in the same expand-then-apply order:
    sign-in and open the Space page directly; there is no Your Spaces step.
    The bundled browser UI uses the same root Setup, sign-in, and Space
    Settings surfaces as every other deployment; it no longer submits the
-   legacy `/api/join` or `/api/login` paths.
+   legacy `/api/join` or `/api/login` paths. The equivalent direct requests
+   through the Control Plane's `/api/host/setup` and `/api/host/login` routes
+   are:
 
-   Later sign-in uses `POST /api/host/login` with `identifier`, `password`,
+   ```bash
+   curl -fsS -c cookies.txt https://<domain>/api/host/setup \
+     -H 'Content-Type: application/json' \
+     -d '{"token":"<setup-token>","email":"owner@example.com","display_name":"Owner","password":"<password>"}'
+   curl -fsS -b cookies.txt https://<domain>/api/host/config
+   curl -fsS -b cookies.txt https://<domain>/api/me
+   ```
+
+    Later sign-in uses `POST /api/host/login` with `identifier`, `password`,
    and an optional `client` object, and sets the same `__Host-neha_host`
    cookie for Host APIs, `/api/me`, and the root WebSocket.
    If invitation registration returns `503` with
@@ -225,8 +235,10 @@ Roll out in the same expand-then-apply order:
     It reports `ux_mode: "single"`, `address_mode: "single_origin"`, and the
     `default_space_id`. While the default Space is absent, cold, or unplaced,
     the Host serves the SPA shell, static assets, and `/setup`, `/login`,
-    `/invite`, `/space-invite`, `/reset`, `/device`, `/register`, and `/account`
-    pages, so the published setup URL works before an Owner exists. Once the
+     `/invite`, `/space-invite`, `/reset`, `/device`, `/register`, and `/account`
+     pages, so the published setup URL works before an Owner exists. `/invite`
+     is the Control Plane's Account-invitation page; a Space has no local
+     `/api/join`, `/api/login`, passkey, or device-login route. Once the
     default Space is placed, those pages and assets go to its Owner. `/api/host/*`,
     `/healthz`, `/readyz`, and public root `/metrics` stay on the stateless Host.
     Every other `/api/*` path and WebSocket upgrade goes to the Owner; `/api/me`

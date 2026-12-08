@@ -20,6 +20,7 @@ use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 use neha::id::Id;
 use serde_json::json;
+use subtle::ConstantTimeEq as _;
 
 use crate::blobs::Blobs;
 use crate::catalog::{CatalogCache, CatalogStore};
@@ -206,17 +207,15 @@ fn authority_of(value: &str) -> Option<String> {
 ///
 /// A start is the one place that may rewrite the projection, so the order is
 /// the one the record depends on: replay, reconcile Board tasks, reconcile the
-/// identity, move any Workspace written before one root per Computer existed,
-/// then flush the invitation notices a crash left.
+/// identity, and move any Workspace written before one root per Computer existed.
 async fn replay_record(
     home: &Home,
     store: &ProjectedStore,
     runtime: &SharedRuntime,
     identity: &Identity,
-    delegated: bool,
     worker_backed: bool,
     space_id: Option<&str>,
-) -> Result<Option<Invite>, ServerError> {
+) -> Result<(), ServerError> {
     let recorded = {
         let shared = store.shared_state();
         let mut state = shared.write().map_err(|_| {
@@ -245,14 +244,7 @@ async fn replay_record(
             })?
             .hosted_workspaces = workspaces;
     }
-    flush_invitation_notices(store, identity).await?;
-    let invite = if delegated || identity.has_accounts().await? {
-        None
-    } else {
-        Some(Invite::generate())
-    };
-
-    Ok(invite)
+    Ok(())
 }
 
 /// Opens the services a start needs once the record is readable.
@@ -342,7 +334,6 @@ impl SpaceServer {
             proxy,
             Arc::new(crate::expiry::SystemClock),
             Box::new(crate::presence::SystemClock),
-            super::AuthMode::Local,
             crate::config::PrivateRoots::default(),
         )
         .await
@@ -358,7 +349,7 @@ impl SpaceServer {
         worker_config: Option<crate::workers::WorkerConfig>,
         proxy: ProxyConfig,
         space_id: String,
-        auth: Arc<dyn super::DelegatedAuth>,
+        auth: Arc<dyn super::SessionAuthority>,
         directory: Arc<dyn super::SpaceDirectory>,
         models: Option<Arc<dyn super::DelegatedModels>>,
         cluster_node: Option<ClusterNodeHandle>,
@@ -376,24 +367,23 @@ impl SpaceServer {
             proxy,
             Arc::new(crate::expiry::SystemClock),
             Box::new(crate::presence::SystemClock),
-            super::AuthMode::Delegated {
-                space_id,
-                auth,
-                directory,
-                models,
-            },
+            auth,
+            directory,
+            Some(space_id),
             policy,
             cluster_node,
             None,
             None,
             Some(storage),
             Some(shared),
+            models.clone(),
             private_roots,
         )
         .await?;
-        if let Some((parsed_space_id, delegated)) = server.auth_mode.delegated_models() {
+        if let Some(delegated) = models
+            && let Ok(parsed_space_id) = server.space_id.parse::<Id>()
+        {
             let store = server.store.record().clone();
-            let delegated = Arc::clone(delegated);
             tokio::spawn(async move {
                 crate::billing::reconcile_unsynced_deployment_usage(
                     &store,
@@ -430,7 +420,7 @@ impl SpaceServer {
         worker_config: Option<crate::workers::WorkerConfig>,
         proxy: ProxyConfig,
         space_id: String,
-        auth: Arc<dyn super::DelegatedAuth>,
+        auth: Arc<dyn super::SessionAuthority>,
         directory: Arc<dyn super::SpaceDirectory>,
         models: Option<Arc<dyn super::DelegatedModels>>,
         cluster_node: Option<ClusterNodeHandle>,
@@ -458,18 +448,16 @@ impl SpaceServer {
             proxy,
             Arc::new(crate::expiry::SystemClock),
             Box::new(crate::presence::SystemClock),
-            super::AuthMode::Delegated {
-                space_id,
-                auth,
-                directory,
-                models,
-            },
+            auth,
+            directory,
+            Some(space_id),
             policy,
             cluster_node,
             Some(crate::postgres::Database::Postgres(pools)),
             Some(space),
             Some(storage),
             Some(shared),
+            models,
             private_roots,
         )
         .await
@@ -525,11 +513,14 @@ impl SpaceServer {
             proxy.clone(),
             clock,
             Box::new(crate::presence::SystemClock),
-            super::AuthMode::Local,
+            Arc::new(super::test_support::TestSessionAuthority),
+            Arc::new(super::test_support::TestSpaceDirectory),
+            Some(space_id.to_string()),
             Self::local_test_policy(proxy.deployment()),
             None,
             Some(crate::postgres::Database::Postgres(pools)),
             Some(space_id),
+            None,
             None,
             None,
             crate::config::PrivateRoots::default(),
@@ -580,17 +571,28 @@ impl SpaceServer {
         proxy: ProxyConfig,
         clock: Arc<dyn crate::expiry::Clock>,
         presence_clock: Box<dyn crate::presence::Clock>,
-        auth_mode: super::AuthMode,
         private_roots: crate::config::PrivateRoots,
     ) -> Result<Self, ServerError> {
         let policy = DeploymentPolicy::resolve(
             proxy.deployment(),
-            auth_mode.is_delegated(),
+            false,
             public_url.as_deref().and_then(authority_of).as_deref(),
             worker_config.is_some(),
             crate::config::containerized_space(),
             None,
         )?;
+        #[cfg(any(test, feature = "test-support"))]
+        let authority: Arc<dyn super::SessionAuthority> =
+            Arc::new(super::test_support::TestSessionAuthority);
+        #[cfg(any(test, feature = "test-support"))]
+        let directory: Arc<dyn super::SpaceDirectory> =
+            Arc::new(super::test_support::TestSpaceDirectory);
+        #[cfg(not(any(test, feature = "test-support")))]
+        let authority: Arc<dyn super::SessionAuthority> =
+            Arc::new(super::auth::UnavailableSessionAuthority);
+        #[cfg(not(any(test, feature = "test-support")))]
+        let directory: Arc<dyn super::SpaceDirectory> =
+            Arc::new(super::directory::UnavailableSpaceDirectory);
         Self::open_with_ui_workers_with_clock_and_cluster(
             home,
             ui,
@@ -600,8 +602,11 @@ impl SpaceServer {
             proxy,
             clock,
             presence_clock,
-            auth_mode,
+            authority,
+            directory,
+            None,
             policy,
+            None,
             None,
             None,
             None,
@@ -622,13 +627,16 @@ impl SpaceServer {
         proxy: ProxyConfig,
         clock: Arc<dyn crate::expiry::Clock>,
         presence_clock: Box<dyn crate::presence::Clock>,
-        auth_mode: super::AuthMode,
+        authority: Arc<dyn super::SessionAuthority>,
+        directory: Arc<dyn super::SpaceDirectory>,
+        space_id: Option<String>,
         policy: DeploymentPolicy,
         _cluster_node: Option<ClusterNodeHandle>,
         _database_override: DatabaseSelection,
         _space_id_override: Option<Id>,
         storage_override: Option<Storage>,
         shared: Option<Arc<crate::hosting::SharedTransport>>,
+        models: Option<Arc<dyn super::DelegatedModels>>,
         private_roots: crate::config::PrivateRoots,
     ) -> Result<Self, ServerError> {
         let deployment_mode = proxy.deployment();
@@ -661,8 +669,8 @@ impl SpaceServer {
         let local_hosted = !worker_backed && !workers_disabled && !deployment_mode.is_cluster();
         let local_plugins = policy.security.allow_stdio_mcp;
         home.prepare_after_lock(local_hosted, local_plugins)?;
-        let delegated = auth_mode.is_delegated();
-        let session_cookie = session_cookie_name_for(&home, &auth_mode);
+        let session_cookie =
+            authority.session_cookie_name(space_id.as_deref().unwrap_or("space"));
         let browser_host = public_url
             .as_deref()
             .and_then(|value| reqwest::Url::parse(value).ok())
@@ -717,7 +725,7 @@ impl SpaceServer {
                 let space_id = if let Some(space_id) = _space_id_override {
                     space_id
                 } else {
-                    crate::postgres::space_id_for_home(&home, auth_mode.space_id())
+                    crate::postgres::space_id_for_home(&home, space_id.as_deref())
                         .map_err(|error| ServerError::Postgres(error.to_string()))?
                 };
                 let record = Arc::new(
@@ -755,7 +763,7 @@ impl SpaceServer {
             }
             crate::postgres::Database::Sqlite => {
                 let store = ProjectedStore::open(Arc::new(
-                    Store::open_with_space(&home, auth_mode.space_id()).await?,
+                    Store::open_with_space(&home, space_id.as_deref()).await?,
                 ))
                 .await?;
                 let identity = Identity::open(&home).await?;
@@ -773,7 +781,7 @@ impl SpaceServer {
             Arc<dyn crate::ownership::OwnershipGuard>,
         ) = {
             let store = ProjectedStore::open(Arc::new(
-                Store::open_with_space(&home, auth_mode.space_id()).await?,
+                Store::open_with_space(&home, space_id.as_deref()).await?,
             ))
             .await?;
             let identity = Identity::open(&home).await?;
@@ -783,6 +791,7 @@ impl SpaceServer {
                 home_lock.clone() as Arc<dyn crate::ownership::OwnershipGuard>,
             )
         };
+        let space_id = space_id.unwrap_or_else(|| store.space_scope().to_owned());
         let runtime = SharedRuntime::default();
         store.add_commit_observer({
             let runtime = Arc::clone(&runtime);
@@ -826,14 +835,13 @@ impl SpaceServer {
                 });
             }
         }
-        let invite = replay_record(
+        replay_record(
             &home,
             &store,
             &runtime,
             &identity,
-            delegated,
             worker_backed,
-            auth_mode.space_id(),
+            Some(&space_id),
         )
         .await?;
         let (secrets, push, model) = open_services(
@@ -863,11 +871,6 @@ impl SpaceServer {
             None => None,
         };
 
-        let auth_state = crate::auth_state::local();
-        let authenticators = crate::authenticator::Challenges::with_backend(
-            Arc::clone(&auth_state),
-            auth_mode.space_id().unwrap_or("space"),
-        );
         let state = store.shared_state();
         crate::commands::migrate_installed_packages(&home, &state, &blobs).await;
         let server = Self {
@@ -881,7 +884,6 @@ impl SpaceServer {
                 closed: Arc::clone(&closed),
                 identity,
                 blobs: Arc::new(blobs),
-                authenticators,
                 state: Arc::clone(&state),
                 runtime: Arc::clone(&runtime),
                 secrets: Arc::new(secrets),
@@ -926,21 +928,19 @@ impl SpaceServer {
                     }
                     None => crate::oauth::OAuthClient::with_policy(policy.security),
                 },
-                auth_mode,
+                authority,
+                directory,
+                space_id: space_id.clone(),
+                models,
                 browser_host,
                 public_url,
             }),
             storage,
-            invite: Mutex::new(invite),
-            login: Mutex::new(LoginLimiter::default()),
-            joins: Mutex::new(LoginLimiter::default()),
-            passkeys: None,
-            auth_state,
             model,
             stopping,
             tool_timeout,
             pairs: Mutex::new(PairLimiter::default()),
-            device_polls: Mutex::new(PairLimiter::default()),
+            pair_polls: Mutex::new(PairLimiter::default()),
             pair_work: tokio::sync::Semaphore::new(ANONYMOUS_PAIR_PERMITS),
             start_ticket: Mutex::new(None),
             closed,
@@ -957,7 +957,7 @@ impl SpaceServer {
             push,
             provisioning: tokio::sync::Mutex::new(()),
         };
-        if delegated {
+        if shared.is_some() {
             server
                 .links
                 .set_public_host(Some(server.browser_host.clone()));
@@ -1182,7 +1182,7 @@ impl SpaceServer {
             .route("/api", any(api_not_found))
             .route("/api/", any(api_not_found))
             .route("/api/{*rest}", any(api_not_found));
-        if self.delegated() {
+        {
             use super::directory;
             router = router
                 .route("/api/space/members", get(directory::members))
@@ -1212,37 +1212,14 @@ impl SpaceServer {
                     post(directory::revoke_invitation),
                 );
         }
-        if self.delegated() && !self.single_origin() {
-            router = router.route("/__auth", get(super::delegated::host_auth));
-        } else if !self.delegated() {
-            router = router
-                .route("/api/join", post(join))
-                .route("/api/login", post(login))
-                .route("/api/passkey", get(passkey_list))
-                .route(
-                    "/api/passkey/{id}",
-                    delete(passkey_remove).patch(passkey_rename),
-                )
-                .route("/api/passkey/register/start", post(passkey_register_start))
-                .route(
-                    "/api/passkey/register/finish",
-                    post(passkey_register_finish),
-                )
-                .route("/api/passkey/login/start", post(passkey_login_start))
-                .route("/api/passkey/login/finish", post(passkey_login_finish))
-                .route("/api/devices/login", post(device_login_start))
-                .route("/api/devices/login/{device}", post(device_login_poll));
-        }
         if !self.single_origin() {
-            router = router.route("/api/logout/space", post(logout_space));
+            router = router
+                .route("/__auth", get(super::delegated::host_auth))
+                .route("/api/logout/space", post(logout_space))
+                .fallback(get(super::delegated::space_page));
+        } else if self.ui.is_some() {
+            router = router.fallback(get(client_file));
         }
-        let router = if self.auth_mode.is_delegated() && !self.single_origin() {
-            router.fallback(get(super::delegated::space_page))
-        } else if self.single_origin() || self.ui.is_some() {
-            router.fallback(get(client_file))
-        } else {
-            router.route("/invite", get(invite_page))
-        };
         router
             .route_layer(middleware::from_fn(matched_route))
             .layer(DefaultBodyLimit::max(64 * 1024))
@@ -1253,19 +1230,6 @@ impl SpaceServer {
             .layer(middleware::from_fn_with_state(Arc::clone(self), guard))
             .layer(middleware::from_fn(trace_request))
             .with_state(Arc::clone(self))
-    }
-
-    /// Returns the invitation secret while the Space has no account.
-    pub fn invite_secret(&self) -> Option<String> {
-        self.invite
-            .lock()
-            .expect("invite lock")
-            .as_ref()
-            .map(|invite| invite.secret.clone())
-    }
-
-    pub(super) fn consume_invite(&self) {
-        *self.invite.lock().expect("invite lock") = None;
     }
 }
 
@@ -1297,11 +1261,7 @@ async fn wake_space(
     State(server): State<Arc<SpaceServer>>,
     AxumPath(id): AxumPath<Id>,
 ) -> Response {
-    if server
-        .auth_mode
-        .space_id()
-        .is_some_and(|space_id| space_id != id.to_string())
-    {
+    if server.space_id != id.to_string() {
         return StatusCode::NOT_FOUND.into_response();
     }
     server.wake();
@@ -1591,7 +1551,7 @@ pub(super) async fn start_prepared_with_clock(
     let home_root = home.root().to_path_buf();
     let ticket_path = ticket::path(&home);
     let ticket_configuration = ticket::configuration_directory(&home);
-    let mut server = SpaceServer::open_with_ui_workers_with_clock(
+    let server = SpaceServer::open_with_ui_workers_with_clock(
         home,
         ui,
         tool_timeout,
@@ -1600,22 +1560,9 @@ pub(super) async fn start_prepared_with_clock(
         proxy,
         clock,
         presence_clock,
-        super::AuthMode::Local,
         private_roots,
     )
     .await?;
-    // A ceremony names the origin the browser loaded, which includes the
-    // port a Space on port zero learns only after its listener is bound.
-    let browser_origin = match &server.public_url {
-        Some(public) => public.clone(),
-        None => format!("http://{}:{}", server.browser_host, addr.port()),
-    };
-    server.passkeys = browser_origin
-        .parse::<crate::passkey::Origin>()
-        .ok()
-        .and_then(|origin| {
-            crate::passkey::Passkeys::with_backend(&origin, server.auth_state.clone(), "space").ok()
-        });
     let server = Arc::new(server);
     validate_client_directory(&server, &home_root, ticket_configuration.as_deref()).await?;
     let browser_authority = match &server.public_url {
@@ -2028,42 +1975,20 @@ async fn diagnostics(
     })))
 }
 
-/// Heals a join a crash left between the account, the record, and the
-/// invitation it claimed.
+/// Reconciles Space-local Membership projections with the Record.
 ///
-/// A join claims the invitation, writes the account, appends
-/// `neha.user.joined`, and finishes the claim. A crash between any two steps
-/// leaves one of these states, and this settles each before the Space accepts
-/// connections:
-///
-/// - the claim names a User the record holds: finish the claim, so the link
-///   admits no one else;
-/// - the claim names no recorded User: release it, so the link admits one
-///   Person again; the account, when it exists, is dropped below;
-/// - an account the record never saw: drop it and its tokens.
-///
-/// The record decides every role, so the stored roles are brought in step
-/// here too. A record whose User has no account cannot sign in and is refused
-/// rather than served broken.
+/// The Control Plane owns Account admission. A crash can leave a projected
+/// Membership whose join Event never reached this Record; that projection is
+/// dropped. The Record decides every role, and a recorded User without a
+/// Membership projection refuses startup rather than serving broken authority.
 async fn reconcile_identity(
     identity: &Identity,
     recorded: &std::collections::HashMap<Id, neha::role::Role>,
 ) -> Result<(), ServerError> {
     let accounts = identity.account_ids().await?;
-    for claim in identity.invitation_claims().await? {
-        if recorded.contains_key(&claim) {
-            identity.finalize_invitation(claim).await?;
-        } else {
-            identity.release_invitation(claim).await?;
-        }
-    }
     for account in &accounts {
         if !recorded.contains_key(account) {
-            if identity.delegated_subject(*account).await?.is_some() {
-                identity.forget_delegated_account(*account).await?;
-            } else {
-                identity.forget_account(*account).await?;
-            }
+            identity.forget_delegated_account(*account).await?;
         }
     }
     for account in recorded.keys() {
@@ -2078,36 +2003,6 @@ async fn reconcile_identity(
         .map(|(account, role)| (*account, *role))
         .collect();
     identity.sync_roles(&roles).await?;
-
-    Ok(())
-}
-
-/// Appends the invitation-change events a crash left unappended.
-///
-/// A create or revoke records its event command in the transaction that made
-/// the change. A crash before the append leaves that notice behind; the start
-/// appends the same event and forgets the notice, so no open client keeps a
-/// stale pending invitation.
-async fn flush_invitation_notices(
-    store: &ProjectedStore,
-    identity: &Identity,
-) -> Result<(), ServerError> {
-    for (command, event_command, author) in identity.pending_notices().await? {
-        store
-            .append(AppendRequest::new(
-                event_command,
-                format!("invitation-notice:{command}"),
-                vec![EventDraft::new(
-                    EventKind::InvitationChanged,
-                    Author::User(author),
-                    serde_json::json!({}),
-                )],
-            ))
-            .await?;
-        // The projection holds nothing for this Presentation event, so the
-        // record's readers get it from the subscription they open next.
-        identity.clear_notice(command).await?;
-    }
 
     Ok(())
 }
@@ -2481,7 +2376,7 @@ mod projected_store_tests {
     }
 
     #[tokio::test]
-    async fn startup_cleanup_leaves_legacy_sessions_untouched_for_delegated_identities() {
+    async fn startup_cleanup_leaves_legacy_session_rows_untouched() {
         let directory = tempfile::tempdir().unwrap();
         let identity = Identity::open(&Home::open(directory.path()).unwrap())
             .await
@@ -2521,31 +2416,11 @@ mod projected_store_tests {
             "delegated cleanup must not touch Space Sessions"
         );
 
-        let (local, _) = identity
-            .create_invited(Id::new(), "Local", "correct horse battery")
+        let sessions_after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sessions")
+            .fetch_one(crate::identity::sqlite::test_support::pool(&identity))
             .await
             .unwrap();
-        assert!(
-            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM sessions WHERE account_id = ?")
-                .bind(local.id.to_string())
-                .fetch_one(crate::identity::sqlite::test_support::pool(&identity))
-                .await
-                .unwrap()
-                > 0
-        );
-        reconcile_identity(&identity, &std::collections::HashMap::new())
-            .await
-            .unwrap();
-        let local_sessions: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM sessions WHERE account_id = ?")
-                .bind(local.id.to_string())
-                .fetch_one(crate::identity::sqlite::test_support::pool(&identity))
-                .await
-                .unwrap();
-        assert_eq!(
-            local_sessions, 0,
-            "Local cleanup still deletes its Sessions"
-        );
+        assert_eq!(sessions_after, sessions, "no new Session rows are written");
     }
 
     #[tokio::test]

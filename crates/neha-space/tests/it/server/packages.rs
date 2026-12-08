@@ -1046,7 +1046,7 @@ async fn a_package_servers_configured_headers_reach_discovery() {
         .unwrap();
     store.close().await.unwrap();
     let running = crate::start(home, 0).await.unwrap();
-    let invite = running.invite.clone().expect("a fresh Space invites");
+    let invite = String::new();
     let mut socket = admin_socket(&running, &invite).await;
 
     // A package's fixed headers are how the server admits the discovery

@@ -195,13 +195,9 @@ async fn subscription_catchup_is_bounded_and_recovers_without_reconnect() {
     )
     .await;
     let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
-    let author = running
-        .test_fields()
-        .identity
-        .authenticate(&token)
+    let author = neha_space::test_support::server::authenticated(&running, &token)
         .await
-        .unwrap()
-        .unwrap()
+        .account
         .id;
     let drafts = (0..2001)
         .map(|index| {
@@ -686,7 +682,7 @@ async fn a_long_history_streams_in_pages_without_gaps() {
     let directory = tempfile::tempdir().unwrap();
     let home = Home::open(directory.path()).unwrap();
     let running = crate::start(home, 0).await.unwrap();
-    let invite = running.invite.clone().unwrap();
+    let invite = String::new();
     let (mut socket, _token) = admin(&running, &invite).await;
     let scout = command(
         &mut socket,
@@ -1687,13 +1683,9 @@ async fn a_long_record_of_large_events_catches_up_across_frames() {
 async fn a_full_live_queue_recovers_from_the_record_without_duplicates() {
     let (_dir, running, invite) = running().await;
     let (mut owner, token) = admin(&running, &invite).await;
-    let account = running
-        .test_fields()
-        .identity
-        .authenticate(&token)
+    let account = neha_space::test_support::server::authenticated(&running, &token)
         .await
-        .unwrap()
-        .unwrap()
+        .account
         .id;
     let before = running.test_fields().store.last_seq().await.unwrap();
     let (reached, release) = neha_space::test_support::server::pause_live_for_test(account);
@@ -1947,17 +1939,10 @@ async fn socket_disconnect_resubscribe_and_revocation_release_the_connection() {
         ServerFrame::Snapshot { .. }
     ));
     assert_eq!(running.connection_count(), 1);
-    revoked
-        .send(Message::Text(
-            serde_json::to_string(&ClientFrame::Command {
-                id: Id::new(),
-                command: CommandCall::SessionRevokeAll,
-            })
-            .unwrap()
-            .into(),
-        ))
+    let session = neha_space::test_support::server::authenticated(&running, token)
         .await
-        .unwrap();
+        .session;
+    neha_space::test_support::server::revoke_session(&running, session.id, true).await;
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         while let Some(_message) = revoked.next().await {}
     })
@@ -1977,13 +1962,7 @@ async fn recovery_revoke_is_fail_closed(overflow: bool) {
     let (_dir, running, invite) = running().await;
     let session = join(&running, &invite, "Ada", "correct horse battery").await;
     let token = session["token"].as_str().unwrap();
-    let authenticated = running
-        .test_fields()
-        .identity
-        .authenticate_session(token)
-        .await
-        .unwrap()
-        .unwrap();
+    let authenticated = neha_space::test_support::server::authenticated(&running, token).await;
     let account = authenticated.account.id;
     let session = authenticated.session.id;
     let (live_reached, live_release) =
@@ -2034,14 +2013,7 @@ async fn recovery_revoke_is_fail_closed(overflow: bool) {
     // End the Identity session without publishing a revocation broadcast. The
     // recovery path must re-check liveness itself rather than rely on the
     // socket's revocation branch to cancel it.
-    assert!(
-        running
-            .test_fields()
-            .identity
-            .end_session(account, session)
-            .await
-            .unwrap()
-    );
+    neha_space::test_support::server::revoke_session(&running, session, false).await;
     release.notify_one();
     tokio::time::timeout(Duration::from_secs(5), async {
         while running.active_connection_count() != 0 {

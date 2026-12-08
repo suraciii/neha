@@ -34,7 +34,7 @@ async fn fixture(config: &str, script: Vec<ScriptedReply>) -> Fixture {
     let running = start_with_clock(test_home(directory.path()), 0, clock.clone())
         .await
         .unwrap();
-    let invite = running.invite.clone().unwrap();
+    let invite = String::new();
     let (mut socket, _token) = admin(&running, &invite).await;
     let (base, provider_task, gates, recorded) = gated_provider(script).await;
     let (bot, chat, _computer) = tool_bot(&mut socket, base).await;
@@ -383,7 +383,7 @@ async fn a_recovered_run_whose_pump_dies_is_closed_after_the_handoff() {
     let running = start_with_clock(home.clone(), 0, clock.clone())
         .await
         .unwrap();
-    let invite = running.invite.clone().unwrap();
+    let invite = String::new();
     let (mut socket, _token) = admin(&running, &invite).await;
     let (base, provider_task, _gates, recorded) = gated_provider(vec![
         hold_tool("shell", json!({"command": "printf first"})),
@@ -538,7 +538,7 @@ async fn a_restored_run_without_a_recorded_deadline_uses_its_start_time() {
     let running = start_with_clock(home.clone(), 0, clock.clone())
         .await
         .unwrap();
-    let invite = running.invite.clone().unwrap();
+    let invite = String::new();
     let (mut socket, _token) = admin(&running, &invite).await;
     let (base, provider_task, _gates, recorded) =
         gated_provider(vec![hold_tool("shell", json!({"command": "printf old"}))]).await;
@@ -618,7 +618,7 @@ async fn a_restored_run_keeps_its_original_deadline_after_config_change() {
     let running = start_with_clock(home.clone(), 0, clock.clone())
         .await
         .unwrap();
-    let invite = running.invite.clone().unwrap();
+    let invite = String::new();
     let (mut socket, _token) = admin(&running, &invite).await;
     let (base, provider_task, _gates, recorded) =
         gated_provider(vec![hold_tool("shell", json!({"command": "printf old"}))]).await;
@@ -674,7 +674,7 @@ async fn compaction_stops_before_the_summary_and_main_requests_when_the_deadline
     let running = start_with_clock(test_home(directory.path()), 0, clock.clone())
         .await
         .unwrap();
-    let invite = running.invite.clone().unwrap();
+    let invite = String::new();
     let (mut socket, _token) = admin(&running, &invite).await;
     let (base, provider_task, requests) = clock_provider(
         clock.clone(),
@@ -736,7 +736,7 @@ async fn an_http_retry_does_not_send_another_request_after_the_deadline() {
     let running = start_with_clock(test_home(directory.path()), 0, clock.clone())
         .await
         .unwrap();
-    let invite = running.invite.clone().unwrap();
+    let invite = String::new();
     let (mut socket, _token) = admin(&running, &invite).await;
     let (base, provider_task, requests) = clock_provider(
         clock.clone(),
@@ -1022,7 +1022,7 @@ async fn bot_usage_keeps_billed_replies_of_a_cancelled_waiting_run_and_replays()
     let running = start_with_clock(test_home(directory.path()), 0, clock.clone())
         .await
         .unwrap();
-    let invite = running.invite.clone().unwrap();
+    let invite = String::new();
     let (mut local, _recorded, _gates) = local_bot_recording_gated(
         &running,
         &invite,

@@ -9,7 +9,6 @@ use neha::seq::Seq;
 use serde_json::{Value, json};
 
 use super::{CommandContext, GroupLocks, LoopCall, McpToolsCache, PendingSignIn};
-use crate::authenticator::Challenges;
 use crate::blobs::Blobs;
 use crate::catalog::CatalogStore;
 use crate::computer_link::ComputerLinks;
@@ -19,7 +18,7 @@ use crate::identity::{Account, Identity};
 use crate::local::{LocalPluginRoot, LocalSandboxRoot};
 use crate::runs::RunQueue;
 use crate::secrets::Secrets;
-use crate::server::PairingAttempts;
+use crate::server::{PairingAttempts, SessionAuthority, SpaceDirectory};
 use crate::state::{AccessView, BotView, RuleView, SharedRuntime, State};
 use crate::store::{AppendRequest, ProjectedStore, Store};
 
@@ -38,7 +37,9 @@ pub(super) struct TestSpace {
     pub(super) blobs: Blobs,
     pub(super) secrets: Secrets,
     pub(super) identity: Identity,
-    pub(super) authenticators: Challenges,
+    pub(super) authority: Arc<dyn SessionAuthority>,
+    pub(super) directory: Arc<dyn SpaceDirectory>,
+    pub(super) space_id: String,
     pub(super) links: ComputerLinks,
     pub(super) screens: crate::screens::Screens,
     pub(super) presence: crate::presence::Presence,
@@ -112,7 +113,9 @@ impl TestSpace {
             blobs,
             secrets,
             identity,
-            authenticators: Challenges::default(),
+            authority: Arc::new(crate::server::test_support::TestSessionAuthority),
+            directory: Arc::new(crate::server::test_support::TestSpaceDirectory),
+            space_id: Id::new().to_string(),
             links: ComputerLinks::new(),
             screens: crate::screens::Screens::default(),
             presence: crate::presence::Presence::default(),
@@ -187,6 +190,7 @@ impl TestSpace {
 
     pub(super) fn context(&self) -> CommandContext<'_> {
         CommandContext {
+            models: None,
             store: &self.store,
             state: &self.state,
             runtime: &self.runtime,
@@ -196,7 +200,6 @@ impl TestSpace {
             blobs: &self.blobs,
             secrets: &self.secrets,
             identity: &self.identity,
-            authenticators: &self.authenticators,
             links: &self.links,
             screens: &self.screens,
             presence: &self.presence,
@@ -226,7 +229,9 @@ impl TestSpace {
             signin_start: &self.signin_start,
             oauth: &self.oauth,
             browser_origin: self.browser_origin.clone(),
-            auth_mode: &LOCAL_AUTH,
+            authority: self.authority.as_ref(),
+            directory: self.directory.as_ref(),
+            space_id: &self.space_id,
         }
     }
 
@@ -392,8 +397,6 @@ impl TestSpace {
         server
     }
 }
-
-static LOCAL_AUTH: crate::server::AuthMode = crate::server::AuthMode::Local;
 
 pub(super) fn account(is_admin: bool) -> Account {
     let role = if is_admin {
@@ -740,6 +743,7 @@ pub(super) fn run_view(access: Option<AccessView>) -> crate::state::RunView {
         session_time_zone: None,
         budget_deadline: None,
         message: Id::new(),
+        thread_id: None,
         seq: Seq::from_i64(1).unwrap(),
         started: Some(Seq::from_i64(2).unwrap()),
         started_at: Some(neha::time::Timestamp::UNIX_EPOCH),
