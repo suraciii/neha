@@ -152,7 +152,7 @@ fn ceil_boundary(text: &str, mut index: usize) -> usize {
 
 /// Returns one text with the MCP credential and the run's Vault values
 /// removed, in one pass.
-pub(super) fn scrubbed_credential_text(
+pub(crate) fn scrubbed_credential_text(
     text: &str,
     credential: &str,
     scrubbed: Scrubbed<'_>,
@@ -291,13 +291,17 @@ fn scrubbed_scalar(text: String, value: Value, credential: &str, scrubbed: Scrub
 ///
 /// Every string the record keeps goes through the run's scrubber: the tool's
 /// arguments, the answer's raw result, and the policy. The credential is
-/// removed as it always was.
+/// removed as it always was. The Card names the server that made it, so a
+/// client can relay the app's calls, and the permissions the server's resource
+/// declared, which the Space already limited to the ones it understands.
 pub(crate) fn scrubbed_app_card(
     arguments: &Value,
     raw: &Value,
     credential: &str,
     csp: &str,
     scrubbed: Scrubbed<'_>,
+    server: Id,
+    permissions: &[String],
 ) -> CardData {
     let input = scrubbed_credential_json(arguments.clone(), credential, scrubbed);
     let result = scrubbed_credential_json(raw.clone(), credential, scrubbed);
@@ -307,6 +311,8 @@ pub(crate) fn scrubbed_app_card(
         input: matches!(input, Value::Object(_) | Value::Array(_) | Value::Null).then_some(input),
         result: Some(result),
         csp: Some(scrubbed_credential_text(csp, credential, scrubbed)),
+        server: Some(server),
+        permissions: (!permissions.is_empty()).then(|| permissions.to_vec()),
         question: None,
         task: None,
     }

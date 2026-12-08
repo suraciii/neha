@@ -314,6 +314,8 @@ mod tests {
                 input: Some(serde_json::json!({"page": page})),
                 result: None,
                 csp: None,
+                server: None,
+                permissions: None,
                 question: None,
                 task: None,
             }
@@ -328,6 +330,8 @@ mod tests {
                 input: Some(serde_json::json!({"page": page, "version": 1})),
                 result: None,
                 csp: None,
+                server: None,
+                permissions: None,
                 question: None,
                 task: None,
             }

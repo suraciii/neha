@@ -800,7 +800,7 @@ skill: string, } } | { "name": "mcp_add", "args": McpAdd } | { "name": "mcp_list
 /**
  * The server whose tools to read.
  */
-server: string, } } | { "name": "mcp_remove", "args": { 
+server: string, } } | { "name": "mcp_app_call", "args": McpAppCall } | { "name": "mcp_app_resource", "args": McpAppResource } | { "name": "mcp_remove", "args": { 
 /**
  * The server.
  */
@@ -1274,6 +1274,43 @@ credential?: string | null,
  * Probe the server without registering it or storing a credential.
  */
 probe_only?: boolean, };
+
+/**
+ * The parameters of `mcp_app_call`.
+ *
+ * The Message names the Card that recorded the server and the tool; the
+ * command surface never trusts a server the client names directly.
+ */
+export type McpAppCall = { 
+/**
+ * The Message whose `app` Card names the server and the tool.
+ */
+message: string, 
+/**
+ * The tool's original name, as the server declared it.
+ */
+tool: string, 
+/**
+ * The tool's arguments.
+ */
+arguments: unknown, 
+/**
+ * Whether the reader confirmed a tool the server marks destructive.
+ */
+confirmed?: boolean, };
+
+/**
+ * The parameters of `mcp_app_resource`.
+ */
+export type McpAppResource = { 
+/**
+ * The Message whose `app` Card names the server.
+ */
+message: string, 
+/**
+ * The `ui://` resource the app reads.
+ */
+uri: string, };
 
 /**
  * The parameters of `mcp_sign_in_start`.

@@ -1,16 +1,18 @@
 use super::{
-    APP_CARD_KIND, ActionFinished, ActionStatus, Author, BotAccess, BotAccessChanged, BotMoved,
-    BotRenamed, BotUpdated, CardData, Compacted, ComputerKind, ComputerSharing, ComputerUpdated,
-    EventData, EventDataError, EventDraft, EventKind, FileAdded, FileError, Handoff,
-    MAX_CARD_CSP_BYTES, MAX_CARD_VALUE_BYTES, MAX_HANDOFF_HOPS, MAX_INSTRUCTIONS_BYTES,
-    MAX_PLAN_ENTRIES, MAX_PLAN_TITLE_BYTES, MAX_PLUGIN_SKIPPED_LINE_BYTES,
-    MAX_PLUGIN_SKIPPED_LINES, MAX_PLUGIN_SOURCE_IDENTITY_BYTES, MAX_RESUME_INSTRUCTION_BYTES,
-    MAX_TAKEOVER_TEXT_BYTES, MemoryAdded, MemoryAnswered, MemoryRemoved, MessageAdded, PlanEntry,
-    PlanState, PluginInstalled, PluginReported, QuestionDecided, QuestionDecision, QuestionInput,
-    QuestionRequested, RunAccess, RunPlanned, RunQueued, RunResumeReason, RunResumed, RunStep,
-    RunWaitReason, RunWaiting, ScreenControl, ScreenControlAction, SkillAdded, SkillFile,
-    SkillLibrary, SkillScript, SkillUpdated, SkippedCall, TakeoverAnswer, VaultAnswered,
-    VaultDeclined, VaultRemoved, VaultRequested, VaultSaved, VaultUpdated, VaultUsed,
+    APP_CARD_KIND, APP_CARD_PERMISSION_CLIPBOARD_WRITE, ActionFinished, ActionStatus, Author,
+    BotAccess, BotAccessChanged, BotMoved, BotRenamed, BotUpdated, CardData, Compacted,
+    ComputerKind, ComputerSharing, ComputerUpdated, EventData, EventDataError, EventDraft,
+    EventKind, FileAdded, FileError, Handoff, MAX_CARD_CSP_BYTES, MAX_CARD_PERMISSIONS,
+    MAX_CARD_VALUE_BYTES, MAX_HANDOFF_HOPS, MAX_INSTRUCTIONS_BYTES, MAX_PLAN_ENTRIES,
+    MAX_PLAN_TITLE_BYTES, MAX_PLUGIN_SKIPPED_LINE_BYTES, MAX_PLUGIN_SKIPPED_LINES,
+    MAX_PLUGIN_SOURCE_IDENTITY_BYTES, MAX_RESUME_INSTRUCTION_BYTES, MAX_TAKEOVER_TEXT_BYTES,
+    MemoryAdded, MemoryAnswered, MemoryRemoved, MessageAdded, PAGE_CARD_KIND, PlanEntry, PlanState,
+    PluginInstalled, PluginReported, QUESTION_CARD_KIND, QuestionDecided, QuestionDecision,
+    QuestionInput, QuestionRequested, RunAccess, RunPlanned, RunQueued, RunResumeReason,
+    RunResumed, RunStep, RunWaitReason, RunWaiting, ScreenControl, ScreenControlAction, SkillAdded,
+    SkillFile, SkillLibrary, SkillScript, SkillUpdated, SkippedCall, TASK_CARD_KIND,
+    TakeoverAnswer, VaultAnswered, VaultDeclined, VaultRemoved, VaultRequested, VaultSaved,
+    VaultUpdated, VaultUsed,
 };
 use crate::event::EventClass;
 use crate::file::MAX_FILE_BYTES;
@@ -1290,6 +1292,8 @@ fn a_card_keeps_the_bounds_a_space_accepts() {
         input: Some(serde_json::json!([1, 2])),
         result: Some(serde_json::Value::Null),
         csp: Some("default-src 'none'".to_owned()),
+        server: None,
+        permissions: None,
         question: None,
         task: None,
     };
@@ -1384,6 +1388,176 @@ fn a_card_keeps_the_bounds_a_space_accepts() {
     let mut extra = app_card(file);
     extra["text"] = serde_json::json!("no");
     assert!(decoded(extra).is_err());
+}
+
+#[test]
+fn an_app_card_names_a_server_and_supported_permissions() {
+    let file = Id::new();
+    let server = Id::new();
+
+    // An app Card may name the server that made it and the one sandbox
+    // permission this build knows; both survive a decode.
+    let EventData::MessageAdded(data) = EventKind::MessageAdded
+        .decode(&serde_json::json!({
+            "message": Id::new(),
+            "chat": Id::new(),
+            "text": "",
+            "card": {
+                "kind": "app",
+                "file": file,
+                "server": server,
+                "permissions": [APP_CARD_PERMISSION_CLIPBOARD_WRITE],
+            },
+        }))
+        .unwrap()
+    else {
+        panic!("expected a Message");
+    };
+    let card = data.card.as_ref().expect("the Message carries its Card");
+    assert_eq!(card.server, Some(server));
+    assert_eq!(
+        card.permissions,
+        Some(vec![APP_CARD_PERMISSION_CLIPBOARD_WRITE.to_owned()])
+    );
+    assert!(card.validate().is_ok());
+
+    // Each non-app kind starts from a valid Card of its own; adding either
+    // app-only field is the one change that makes it invalid.
+    let page = CardData {
+        kind: PAGE_CARD_KIND.to_owned(),
+        file: None,
+        input: Some(serde_json::json!({"page": Id::new(), "version": 1})),
+        result: None,
+        csp: None,
+        server: None,
+        permissions: None,
+        question: None,
+        task: None,
+    };
+    let task = CardData {
+        kind: TASK_CARD_KIND.to_owned(),
+        file: None,
+        input: None,
+        result: None,
+        csp: None,
+        server: None,
+        permissions: None,
+        question: None,
+        task: Some(Id::new()),
+    };
+    let question = CardData {
+        kind: QUESTION_CARD_KIND.to_owned(),
+        file: None,
+        input: Some(serde_json::json!({
+            "text": "Which environment?",
+            "options": ["Staging", "Production"],
+        })),
+        result: None,
+        csp: None,
+        server: None,
+        permissions: None,
+        question: Some(Id::new()),
+        task: None,
+    };
+    for base in [page, task, question] {
+        assert!(base.validate().is_ok(), "{base:?}");
+        let mut with_server = base.clone();
+        with_server.server = Some(server);
+        assert!(
+            with_server.validate().is_err(),
+            "{} names a server",
+            base.kind
+        );
+        let mut with_permission = base.clone();
+        with_permission.permissions = Some(vec![APP_CARD_PERMISSION_CLIPBOARD_WRITE.to_owned()]);
+        assert!(
+            with_permission.validate().is_err(),
+            "{} names a permission",
+            base.kind
+        );
+    }
+    // A kind this build does not know is opaque bounded data, but it takes no
+    // app-only field either.
+    let mut future = CardData {
+        kind: "future".to_owned(),
+        file: None,
+        input: None,
+        result: None,
+        csp: None,
+        server: None,
+        permissions: None,
+        question: None,
+        task: None,
+    };
+    assert!(future.validate().is_ok());
+    future.server = Some(server);
+    assert!(future.validate().is_err());
+
+    // An app Card carries only a permission this build supports, once each,
+    // and never more than its bound.
+    let app = |permissions: Option<Vec<String>>| CardData {
+        kind: APP_CARD_KIND.to_owned(),
+        file: Some(file),
+        input: None,
+        result: None,
+        csp: None,
+        server: Some(server),
+        permissions,
+        question: None,
+        task: None,
+    };
+    assert!(app(None).validate().is_ok());
+    assert!(
+        app(Some(vec!["camera".to_owned()])).validate().is_err(),
+        "an unknown permission is refused"
+    );
+    assert!(
+        app(Some(vec![
+            APP_CARD_PERMISSION_CLIPBOARD_WRITE.to_owned(),
+            APP_CARD_PERMISSION_CLIPBOARD_WRITE.to_owned(),
+        ]))
+        .validate()
+        .is_err(),
+        "a repeated permission is refused"
+    );
+    assert!(
+        app(Some(vec![
+            APP_CARD_PERMISSION_CLIPBOARD_WRITE.to_owned();
+            MAX_CARD_PERMISSIONS + 1
+        ]))
+        .validate()
+        .is_err(),
+        "more permissions than a Card carries are refused"
+    );
+
+    // An app Card that names its server must be written as a newer version:
+    // a reader that predates the fields refuses the version instead of
+    // reporting the payload corrupt.
+    let named = serde_json::json!({
+        "message": Id::new(),
+        "chat": Id::new(),
+        "text": "",
+        "card": {"kind": "app", "file": file, "server": server},
+    });
+    assert!(
+        matches!(
+            EventKind::MessageAdded.check_version(1, &named),
+            Err(EventDataError::Data(_))
+        ),
+        "version 1 carries no app server"
+    );
+    assert!(EventKind::MessageAdded.check_version(2, &named).is_ok());
+    let historical = serde_json::json!({
+        "message": Id::new(),
+        "chat": Id::new(),
+        "text": "",
+        "card": {"kind": "app", "file": file},
+    });
+    assert!(
+        EventKind::MessageAdded
+            .check_version(1, &historical)
+            .is_ok()
+    );
 }
 
 fn computer_created_data(kind: &str) -> serde_json::Value {

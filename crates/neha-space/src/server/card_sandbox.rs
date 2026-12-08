@@ -37,7 +37,9 @@ use serde::Deserialize;
 /// The page fills the frame that the host allocates: a zero-margin document
 /// with no scrolling, and the app's frame absolutely positioned over it, so
 /// the app's viewport is the space the host gave the sandbox rather than the
-/// default body box.
+/// default body box. A Card whose server declared the clipboard permission
+/// mounts its frame with `allow="clipboard-write"` and nothing more; a Card
+/// that declared no permission leaves the frame's policy at its default.
 pub(crate) const CARD_SANDBOX_PAGE: &str = r##"<!doctype html>
 <html lang="en">
 <head>
@@ -85,6 +87,16 @@ html,body{margin:0;padding:0;height:100%;overflow:hidden}
     // Capture the one window message path the app's realm has before the app's
     // own `parent` is replaced: the channel's other half leaves through it.
     var sendToHost = hostWindow.postMessage.bind(hostWindow);
+    // The reader's Escape must reach the host even while the app's own document
+    // holds the keyboard: a focused sandboxed document takes the key, and the
+    // relay is the only line out. It reports the key and leaves the app's own
+    // handling of it alone.
+    window.addEventListener("keydown", function (event) {
+      if (event.key !== "Escape") return;
+      try {
+        sendToHost({ __nehaEscape: true }, "*");
+      } catch (_) {}
+    }, true);
     var channel = new MessageChannel();
     var appPort = channel.port1;
     var hostPort = channel.port2;
@@ -160,6 +172,12 @@ html,body{margin:0;padding:0;height:100%;overflow:hidden}
     mounted = true;
     var template = document.getElementById("neha-card-frame");
     var frame = template.content.firstElementChild.cloneNode(true);
+    // The host says whether the Card's resource declared the clipboard
+    // permission, and the frame grants it only then. The page itself is
+    // fixed: no request text reaches this attribute.
+    if (data.clipboardWrite === true) {
+      frame.setAttribute("allow", "clipboard-write");
+    }
     // The app's policy is the first thing in the document, so the browser
     // applies it before it parses the app's own bytes, which are never parsed
     // here.
@@ -209,6 +227,12 @@ html,body{margin:0;padding:0;height:100%;overflow:hidden}
     }
     if (!inner || event.source !== inner.contentWindow) return;
     if (inert) return;
+    // The mounted app's document reports an Escape from its own keyboard. It
+    // is forwarded without the app's handling being cancelled.
+    if (data && typeof data === "object" && data.__nehaEscape === true) {
+      post({ neha: "sandbox-escape" });
+      return;
+    }
     // The mounted document hands over one half of its channel exactly once,
     // during its bootstrap. That window message is the only one this page ever
     // takes from the frame: app data arrives over the port, and a document

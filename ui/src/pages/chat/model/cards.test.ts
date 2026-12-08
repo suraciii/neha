@@ -2,7 +2,9 @@ import { flush } from "solid-js";
 import { describe, expect, it } from "vitest";
 import { setTheme } from "@/shared/lib/theme";
 import {
+  cardAllowsClipboardWrite,
   cardCsp,
+  cardHostCapabilities,
   cardLink,
   cardMessageText,
   cardSandboxUrl,
@@ -154,13 +156,23 @@ describe("cards", () => {
 
   it("reads a card out of a record value", () => {
     expect(
-      readCard({ kind: "app", file: "f1", input: { q: "hi" }, result: [1], csp: "x" }),
+      readCard({
+        kind: "app",
+        file: "f1",
+        input: { q: "hi" },
+        result: [1],
+        csp: "x",
+        server: "s1",
+        permissions: ["clipboard-write", 7],
+      }),
     ).toEqual({
       kind: "app",
       file: "f1",
       input: { q: "hi" },
       result: [1],
       csp: "x",
+      server: "s1",
+      permissions: ["clipboard-write"],
     });
     expect(readCard({ kind: "future" })).toEqual({
       kind: "future",
@@ -169,10 +181,39 @@ describe("cards", () => {
       result: undefined,
       csp: null,
     });
+    // A historical Card that names no server keeps exactly the keys it had, so
+    // a refresh can still keep its row's identity.
+    expect(readCard({ kind: "app", file: "f1", server: "s1" })).toEqual({
+      kind: "app",
+      file: "f1",
+      input: undefined,
+      result: undefined,
+      csp: null,
+      server: "s1",
+    });
     expect(readCard(null)).toBeNull();
     expect(readCard([])).toBeNull();
     expect(readCard({})).toBeNull();
     expect(readCard({ kind: "  " })).toBeNull();
+  });
+
+  it("offers server tools and resources only to a card that names its server", () => {
+    // A historical Card that names no server has nothing to relay to: the host
+    // still answers its Messages and links, and offers no tools of its own.
+    expect(cardHostCapabilities({ kind: "app" })).toEqual({
+      message: { text: {} },
+      openLinks: {},
+    });
+    expect(cardHostCapabilities({ kind: "app", server: "s1" })).toEqual({
+      message: { text: {} },
+      openLinks: {},
+      serverTools: {},
+      serverResources: {},
+    });
+    // A Card that names no server is offered no clipboard permission either.
+    expect(cardAllowsClipboardWrite({ kind: "app" })).toBe(false);
+    expect(cardAllowsClipboardWrite({ kind: "app", permissions: [] })).toBe(false);
+    expect(cardAllowsClipboardWrite({ kind: "app", permissions: ["clipboard-write"] })).toBe(true);
   });
 
   it("tells a card the theme the client shows", () => {

@@ -1,0 +1,15 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "excalidraw",
+  "version": "1.0.0",
+  "description": "Draw diagrams and whiteboards from your conversations.",
+  "author": { "name": "Neha" },
+  "homepage": "https://excalidraw.com/",
+  "keywords": ["excalidraw", "diagram", "whiteboard", "canvas"],
+  "extensions": {
+    "ai.neha": {
+      "icon": "assets/icon.svg",
+      "engines": { "neha": ">=2026.12.1" }
+    }
+  }
+}

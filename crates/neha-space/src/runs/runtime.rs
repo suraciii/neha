@@ -1301,7 +1301,9 @@ pub(crate) async fn discover_tools(
     let mut found = Vec::new();
     for (server, list, credential) in discovered {
         for tool in list {
-            if !mcp_tool_fits_run(&tool, credential.as_deref()) {
+            // A server may hide a tool from the Model while an app still calls
+            // it: only a tool the Model sees becomes part of the run's offer.
+            if !tool.model_visible || !mcp_tool_fits_run(&tool, credential.as_deref()) {
                 continue;
             }
             let description = tool.description.clone();

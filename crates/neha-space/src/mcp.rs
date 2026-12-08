@@ -35,7 +35,7 @@ pub const APP_MIME_TYPE: &str = "text/html;profile=mcp-app";
 pub const DEFAULT_APP_CSP: &str = "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' data:; connect-src 'none'; object-src 'none'";
 
 /// The longest `ui://` resource URI this client accepts from one declaration.
-const MAX_UI_RESOURCE_URI: usize = 2048;
+pub(crate) const MAX_UI_RESOURCE_URI: usize = 2048;
 
 /// How a configured header name is treated.
 ///
@@ -107,6 +107,11 @@ pub(crate) const MAX_TOOL_PAGES: usize = 16;
 pub(crate) const MAX_TOOLS: usize = 256;
 
 /// A tool one server offers.
+///
+/// A declaration names who may see the tool and whether calling it may change
+/// data. A tool that names no visibility is offered to both the Model and an
+/// app; one that names `["model"]` or `["app"]` is offered only to that reader,
+/// and one that names neither is not offered at all.
 #[derive(Clone, Debug, PartialEq)]
 pub struct McpTool {
     /// The tool's original name.
@@ -117,6 +122,15 @@ pub struct McpTool {
     pub input_schema: Value,
     /// The `ui://` resource that renders this tool's answer, when it names one.
     pub ui_resource: Option<String>,
+    /// Whether the Model is offered this tool.
+    pub model_visible: bool,
+    /// Whether an app may call this tool.
+    pub app_visible: bool,
+    /// Whether the server marks a call as changing data.
+    ///
+    /// The hint is the server's promise, not the Space's: a destructive call
+    /// an app makes waits for the reader to confirm it.
+    pub destructive_hint: bool,
 }
 
 /// The tools a server declares across all pages of one listing.
@@ -253,6 +267,11 @@ impl McpContent {
     /// decoded bytes are searched instead. A resource's `blob` is decoded again
     /// here, under the answer bound [`content_from_json`] already enforces.
     pub(crate) fn carries_credential(&self, credential: &str) -> bool {
+        // An anonymous server has no credential, and an empty needle would
+        // match every media type: nothing carries what does not exist.
+        if credential.is_empty() {
+            return false;
+        }
         match self {
             Self::Image { media_type, data } => {
                 media_type.contains(credential) || bytes_carry_credential(data, credential)
@@ -293,11 +312,28 @@ pub struct McpResource {
     pub mime_type: Option<String>,
     /// The resource's bytes: its text, or its decoded base64 blob.
     pub data: Vec<u8>,
+    /// The sandbox permissions the resource declares, under the names a Card
+    /// records.
+    ///
+    /// Only permissions this build knows are kept, and each is mapped from the
+    /// MCP Apps name to the one the record holds.
+    permissions: Vec<String>,
     /// The domains the resource's `_meta.ui.csp` declares, when it does.
     csp: Option<UiCsp>,
 }
 
 impl McpResource {
+    /// The sandbox permissions the resource declares, under Card names.
+    ///
+    /// The MCP Apps extension names a permission the way a server declares it;
+    /// the record holds the name the client understands. A permission this
+    /// build does not know is dropped, so a server can only ask for a grant a
+    /// Card can carry.
+    #[must_use]
+    pub fn permissions(&self) -> Vec<String> {
+        self.permissions.clone()
+    }
+
     /// The Content Security Policy a client applies to the app this resource
     /// holds.
     ///
@@ -412,10 +448,12 @@ impl std::error::Error for McpError {}
 
 /// One tool as the server declared it.
 ///
-/// A tool that names its visibility without the model is not offered to the
-/// model at all; a tool that names a `ui://` resource carries it so a call can
-/// show its answer as a Card. A stdio client reads a declaration with this
-/// same rule.
+/// A declaration that names no visibility is offered to the Model and to an
+/// app, one that names only `"model"` or `"app"` is offered to that reader
+/// alone, and one that names neither is refused. A tool that names a `ui://`
+/// resource carries it so a call can show its answer as a Card, and a
+/// `destructiveHint` annotation marks a call an app must confirm. A stdio
+/// client reads a declaration with this same rule.
 pub(crate) fn tool_from_json(value: &Value) -> Result<Option<McpTool>, McpError> {
     let object = value.as_object().ok_or_else(malformed)?;
     let name = object
@@ -434,15 +472,34 @@ pub(crate) fn tool_from_json(value: &Value) -> Result<Option<McpTool>, McpError>
     let ui = meta
         .and_then(|meta| meta.get("ui"))
         .and_then(Value::as_object);
-    if let Some(visibility) = ui
-        .and_then(|ui| ui.get("visibility"))
-        .and_then(Value::as_array)
-        && !visibility
-            .iter()
-            .any(|entry| entry.as_str() == Some("model"))
-    {
-        return Ok(None);
-    }
+    // A declaration that names no visibility is offered to both readers; an
+    // array keeps only the two names this build knows, and one that keeps
+    // neither is refused rather than offered to a reader the server did not
+    // name.
+    let (model_visible, app_visible) = match ui.and_then(|ui| ui.get("visibility")) {
+        None => (true, true),
+        Some(Value::Array(visibility)) => {
+            let model = visibility
+                .iter()
+                .any(|entry| entry.as_str() == Some("model"));
+            let app = visibility.iter().any(|entry| entry.as_str() == Some("app"));
+            if !model && !app {
+                return Ok(None);
+            }
+            (model, app)
+        }
+        // A visibility of another shape names no reader this build can trust:
+        // the tool is refused rather than offered to both.
+        Some(_) => return Ok(None),
+    };
+    // `annotations` is a field of the tool object itself, not of `_meta`; only
+    // a literal `true` marks a call as changing data.
+    let destructive_hint = object
+        .get("annotations")
+        .and_then(Value::as_object)
+        .and_then(|annotations| annotations.get("destructiveHint"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     // The nested form is the current one; the flat key is the deprecated form
     // an older server still writes.
     let resource = ui
@@ -458,6 +515,9 @@ pub(crate) fn tool_from_json(value: &Value) -> Result<Option<McpTool>, McpError>
         description: description.to_owned(),
         input_schema,
         ui_resource: resource.and_then(ui_resource),
+        model_visible,
+        app_visible,
+        destructive_hint,
     }))
 }
 
@@ -657,6 +717,7 @@ fn resource_from_json(
         uri: uri.to_owned(),
         mime_type,
         data,
+        permissions: ui_permissions(content.get("_meta")),
         csp: ui_csp(content.get("_meta")),
     })
 }
@@ -704,6 +765,41 @@ fn ui_csp(meta: Option<&Value>) -> Option<UiCsp> {
         frame_domains: declared_domains(csp.get("frameDomains")),
         base_uri_domains: declared_domains(csp.get("baseUriDomains")),
     })
+}
+
+/// The sandbox permissions a resource's `_meta` declares, under Card names.
+///
+/// A declaration of another shape is no declaration. The MCP Apps extension
+/// names a permission `clipboardWrite`; the record holds `clipboard-write`.
+/// Only that one name is known here, and anything else is dropped before the
+/// permission can reach a Card. The object form is the extension's; the array
+/// form is accepted too, so a server that lists names is read the same way.
+fn ui_permissions(meta: Option<&Value>) -> Vec<String> {
+    let Some(ui) = meta
+        .and_then(Value::as_object)
+        .and_then(|meta| meta.get("ui"))
+        .and_then(Value::as_object)
+    else {
+        return Vec::new();
+    };
+    let granted = match ui.get("permissions") {
+        // The extension declares a permission as an object. A false or null
+        // value grants nothing, and a name the build does not know is dropped.
+        Some(Value::Object(fields)) => matches!(
+            fields.get("clipboardWrite"),
+            Some(Value::Object(_) | Value::Bool(true))
+        ),
+        // The array form names the permissions a server wants.
+        Some(Value::Array(entries)) => entries
+            .iter()
+            .any(|entry| entry.as_str() == Some("clipboardWrite")),
+        _ => false,
+    };
+    if granted {
+        return vec![neha::record::APP_CARD_PERMISSION_CLIPBOARD_WRITE.to_owned()];
+    }
+
+    Vec::new()
 }
 
 /// The domains one policy field declares.
@@ -1024,6 +1120,7 @@ mod tests {
             uri: "ui://charts/bar".to_owned(),
             mime_type: Some(APP_MIME_TYPE.to_owned()),
             data: b"<html></html>".to_vec(),
+            permissions: Vec::new(),
             csp,
         }
     }
@@ -1497,5 +1594,117 @@ mod tests {
         };
 
         assert_eq!(raw, block, "the Model reads the server's own block");
+    }
+
+    #[test]
+    fn a_tool_declaration_names_who_sees_it_and_whether_it_changes_data() {
+        let parsed = |value: Value| super::tool_from_json(&value).unwrap();
+
+        // No visibility names both readers, and no annotation is no hint.
+        let both = parsed(json!({"name": "search", "inputSchema": {"type": "object"}}))
+            .expect("a visible tool");
+        assert!(both.model_visible && both.app_visible);
+        assert!(!both.destructive_hint);
+
+        // An array keeps the two names this build knows, each on its own.
+        let app_only = parsed(json!({"name": "paint", "_meta": {"ui": {"visibility": ["app"]}}}))
+            .expect("an app-only tool");
+        assert!(!app_only.model_visible && app_only.app_visible);
+        let model_only =
+            parsed(json!({"name": "private", "_meta": {"ui": {"visibility": ["model"]}}}))
+                .expect("a model-only tool");
+        assert!(model_only.model_visible && !model_only.app_visible);
+        let named_both =
+            parsed(json!({"name": "chart", "_meta": {"ui": {"visibility": ["model", "app"]}}}))
+                .expect("a tool both readers see");
+        assert!(named_both.model_visible && named_both.app_visible);
+
+        // A declaration that keeps neither reader names no tool this client
+        // can offer, and an unknown name alone proves nothing either.
+        assert!(
+            parsed(json!({"name": "invisible", "_meta": {"ui": {"visibility": ["user"]}}}))
+                .is_none()
+        );
+        assert!(parsed(json!({"name": "empty", "_meta": {"ui": {"visibility": []}}})).is_none());
+        // A visibility of another shape says nothing this build can trust:
+        // it is refused instead of granting both readers.
+        assert!(parsed(json!({"name": "odd", "_meta": {"ui": {"visibility": "app"}}})).is_none());
+        assert!(parsed(json!({"name": "odd", "_meta": {"ui": {"visibility": true}}})).is_none());
+
+        // The hint is the server's literal `true`: a false or non-boolean
+        // value marks nothing.
+        let destructive = parsed(json!({
+            "name": "wipe",
+            "inputSchema": {},
+            "annotations": {"destructiveHint": true},
+        }))
+        .expect("a destructive tool");
+        assert!(destructive.destructive_hint);
+        let safe = parsed(json!({
+            "name": "read",
+            "annotations": {"destructiveHint": false},
+        }))
+        .expect("a safe tool");
+        assert!(!safe.destructive_hint);
+        let malformed = parsed(json!({
+            "name": "read",
+            "annotations": {"destructiveHint": "yes"},
+        }))
+        .expect("a safe tool");
+        assert!(!malformed.destructive_hint);
+    }
+
+    #[test]
+    fn a_resource_declares_only_the_permission_this_build_supports() {
+        let read = |meta: Value| {
+            super::resource_from_answer(
+                "ui://docs/app",
+                &json!({
+                    "contents": [{
+                        "uri": "ui://docs/app",
+                        "mimeType": APP_MIME_TYPE,
+                        "text": "<html></html>",
+                        "_meta": meta,
+                    }],
+                }),
+            )
+            .expect("one resource answer")
+            .permissions()
+        };
+        let expected = vec![neha::record::APP_CARD_PERMISSION_CLIPBOARD_WRITE.to_owned()];
+
+        // The extension declares permissions as an object keyed by name.
+        assert_eq!(
+            read(json!({"ui": {"permissions": {"clipboardWrite": {}}}})),
+            expected
+        );
+        // An unknown permission is dropped, and the known one still counts.
+        assert_eq!(
+            read(json!({"ui": {"permissions": {
+                "clipboardWrite": {},
+                "camera": {},
+            }}})),
+            expected
+        );
+        assert!(
+            read(json!({"ui": {"permissions": {"camera": {}}}})).is_empty(),
+            "a permission this build does not know never reaches a Card"
+        );
+        // The array form is read the same way, and a declaration of another
+        // shape is no declaration.
+        assert_eq!(
+            read(json!({"ui": {"permissions": ["clipboardWrite", "camera"]}})),
+            expected
+        );
+        assert!(read(json!({})).is_empty());
+        assert!(read(json!({"ui": {"permissions": "clipboardWrite"}})).is_empty());
+        // A declared permission that is not granted grants nothing: only an
+        // object (the extension's form) or a literal `true` grants it.
+        assert!(read(json!({"ui": {"permissions": {"clipboardWrite": false}}})).is_empty());
+        assert!(read(json!({"ui": {"permissions": {"clipboardWrite": null}}})).is_empty());
+        assert_eq!(
+            read(json!({"ui": {"permissions": {"clipboardWrite": true}}})),
+            expected
+        );
     }
 }

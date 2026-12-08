@@ -1661,6 +1661,8 @@ impl Recorder for RunRecorder<'_> {
             ),
             result: None,
             csp: None,
+            server: None,
+            permissions: None,
             question: Some(question),
             task: None,
         };
