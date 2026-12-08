@@ -9,6 +9,9 @@ use neha::record::{
     Author, BotAccess, BotAccessChanged, BotCreated, BotDeleted, BotMoved, BotRenamed, BotUpdated,
     ComputerSharing, Event, FULL_ACCESS_CONSENT_VERSION, RunStatus,
 };
+use std::collections::{BTreeSet, HashSet};
+
+use crate::projection::RunScope;
 
 use super::*;
 
@@ -178,21 +181,84 @@ where
     if bot.owner != author || data.deleted_by != author {
         return Err("only a Bot's owner deletes it".to_owned());
     }
-    if state.runs().any(|run| {
-        run.bot == data.bot
-            && matches!(
-                run.status,
-                RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
-            )
-    }) {
-        return Err("a deleted Bot cannot still have active Runs".to_owned());
-    }
     let name = bot.name.clone();
     let chats = state
-        .chats()
-        .filter(|chat| chat.bot == data.bot)
-        .map(|chat| chat.id)
-        .collect::<std::collections::HashSet<_>>();
+        .chats_entries()
+        .filter(|(_, chat)| chat.bot == data.bot)
+        .map(|(chat, _)| *chat)
+        .collect::<HashSet<_>>();
+    // The reducer removes every Run whose Bot is the deleted Bot or whose Chat
+    // the deletion removes. State that scope with the same predicate the
+    // projection and entity writers use (#657), so a preload can name the Runs
+    // without scanning the resident Run history.
+    let mut scope_chats = chats.iter().copied().collect::<Vec<_>>();
+    scope_chats.sort_unstable();
+    let scope = RunScope::Bot {
+        bot: data.bot,
+        chats: scope_chats,
+    };
+    let preloaded_runs = match state.preloaded_run_ids() {
+        Some(preloaded) => Some(
+            preloaded
+                .get(&scope)
+                .ok_or("the preload omitted the Run scope of a Bot deletion")?
+                .clone(),
+        ),
+        None => None,
+    };
+    // A preloaded batch may not walk the resident Run history, so the
+    // projection names the Bot's own still-active Runs. A Run the deletion
+    // would remove while it is still live therefore refuses the cascade,
+    // unless an earlier event in this batch already ended or removed it. The
+    // complete-State path keeps its historical walk.
+    let active = match state.preloaded_run_ids() {
+        Some(_) => {
+            let active = state
+                .preloaded_active_run_ids()
+                .and_then(|scopes| scopes.get(&scope))
+                .ok_or("the preload omitted the active Runs of a Bot deletion")?;
+            let mut blocked = false;
+            for run in active {
+                // The projection named this Run as active when the batch
+                // began. An earlier event in the same batch may have ended or
+                // removed it, so the overlay decides: a tombstone is gone, a
+                // terminal view no longer blocks, and a Run the partial State
+                // does not carry still counts because the preload proved it.
+                match state.run(run) {
+                    Lookup::Loaded(view) => {
+                        blocked |= matches!(
+                            view.status,
+                            RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
+                        );
+                    }
+                    Lookup::Absent => {}
+                    Lookup::NotLoaded(_) => blocked = true,
+                }
+                if blocked {
+                    break;
+                }
+            }
+            blocked
+        }
+        None => state.runs().any(|run| {
+            matches!(
+                run.status,
+                RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
+            ) && run.bot == data.bot
+        }),
+    };
+    if active {
+        return Err("a deleted Bot cannot still have active Runs".to_owned());
+    }
+    let typed_runs = preloaded_runs.is_some();
+    let removed_runs = match preloaded_runs {
+        Some(runs) => runs,
+        None => state
+            .runs_entries()
+            .filter(|(_, run)| run.bot == data.bot || chats.contains(&run.chat))
+            .map(|(run, _)| *run)
+            .collect::<BTreeSet<_>>(),
+    };
     for group in &data.groups {
         let group = state
             .group_mut(group)
@@ -217,14 +283,16 @@ where
     // The ACL index names the Pages this Bot leaves no read-only archive for,
     // so deleting them never scans Page bodies a later batch may not load.
     super::pages::sync_bot_deleted_page_acls(state, data.bot);
-    let removed_runs: Vec<Id> = state
-        .runs()
-        .filter(|run| run.bot == data.bot || chats.contains(&run.chat))
-        .map(|run| run.id)
-        .collect();
-    state.retain_runs(|_, run| run.bot != data.bot && !chats.contains(&run.chat));
-    for run in removed_runs {
-        state.remove_run_usage(&run);
+    if typed_runs {
+        // The projection named every Run this deletion removes; the Base State
+        // may not carry those views, so each key is tombstoned by id.
+        state.discard_runs(&removed_runs);
+    } else {
+        // A complete State still finds the Runs by walking its Run history.
+        state.retain_runs(|_, run| run.bot != data.bot && !chats.contains(&run.chat));
+        for run in &removed_runs {
+            state.remove_run_usage(run);
+        }
     }
     state.retain_approvals(|approval| approval.bot != data.bot);
     state.retain_vault_requests(|_, request| request.bot != data.bot);

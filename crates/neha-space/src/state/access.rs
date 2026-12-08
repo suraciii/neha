@@ -8,7 +8,7 @@
 use neha::id::Id;
 use neha::record::{GroupRole, NotificationScope, PlanState, RunStatus};
 use neha::seq::Seq;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use super::VaultRequestView;
 use super::chats::ChatRuns;
@@ -18,6 +18,7 @@ use super::{
     ModelView, PageAcl, PageRecord, PlanProgress, ProviderView, RunReply, RunUsage, RunView, State,
     ThreadView, Usage, UserView,
 };
+use crate::projection::RunScope;
 use neha::time::Timestamp;
 
 /// A typed entity key that a reducer expected to have loaded.
@@ -527,6 +528,41 @@ pub(crate) trait StateAccess: StateCollections {
             .copied()
             .unwrap_or(0)
     }
+
+    /// The Runs one preload snapshot typed for each cascade scope.
+    ///
+    /// `None` means the caller reduced over the complete Run history and must
+    /// reach a cascade through [`StateCollections::runs`] instead. `Some` means
+    /// the reducer may not scan the Run map: the projection read named exactly
+    /// the Runs the batch's cascade events remove.
+    fn preloaded_run_ids(&self) -> Option<&BTreeMap<RunScope, BTreeSet<Id>>> {
+        None
+    }
+
+    /// The still-active Runs of each preloaded Bot scope's own Bot.
+    ///
+    /// A Bot deletion reads these to refuse a cascade that would remove a live
+    /// Run, without scanning the resident Run history or trusting a Chat index
+    /// whose active set a complete State does not carry. Only the Bot's own
+    /// Runs appear: a foreign Bot's active Run in a removed private Chat goes
+    /// with the Chat, as it always has.
+    fn preloaded_active_run_ids(&self) -> Option<&BTreeMap<RunScope, BTreeSet<Id>>> {
+        None
+    }
+
+    /// Removes the Runs a preload snapshot typed for one cascade scope.
+    ///
+    /// The Base State may not carry a Run the projection still holds, so the
+    /// tombstone is recorded even for an absent key: the committed State must
+    /// never keep a Run the projection deleted. The billing ledger is the one
+    /// piece of reducer working state the old cascade also cleared; everything
+    /// else a Run keeps is live state an inactive Run has already released.
+    fn discard_runs(&mut self, runs: &BTreeSet<Id>) {
+        for run in runs {
+            self.remove_run_known(run);
+            self.remove_run_usage(run);
+        }
+    }
 }
 
 macro_rules! entity_kind {
@@ -955,6 +991,13 @@ macro_rules! define_state_access {
         pub(crate) struct OverlayState<'a> {
             pub(crate) base: &'a State,
             pub(crate) read_set: ReadSet,
+            /// The Runs one preload snapshot typed for each cascade scope.
+            ///
+            /// A batch reduced over a partially loaded Run history may not
+            /// scan [`State::runs`] to find the Runs its cascades remove.
+            preloaded_run_ids: Option<&'a BTreeMap<RunScope, BTreeSet<Id>>>,
+            /// The still-active Runs of each preloaded cascade scope.
+            preloaded_active_run_ids: Option<&'a BTreeMap<RunScope, BTreeSet<Id>>>,
             current_seq: Seq,
             checkpoint: Option<Box<OverlayState<'a>>>,
             $($field: super::overlay::OverlayMap<'a, $key, $value, $kind>,)*
@@ -985,6 +1028,8 @@ macro_rules! define_state_access {
                     $($cfield: super::overlay::OverlayScalar::default(),)*
                     group_threads: super::overlay::OverlayNestedMap::new(&base.group_threads),
                     read_set,
+                    preloaded_run_ids: None,
+                    preloaded_active_run_ids: None,
                     current_seq: Seq::ZERO,
                     checkpoint: None,
                 }
@@ -1265,7 +1310,7 @@ define_state_access! {
     } |key: &Id| ReadEntity::Page(*key);
     hmap runs : Runs, Id => RunView {
         get run; mut run_mut; iter runs; entries runs_entries;
-        insert insert_run; remove remove_run; retain retain_runs;
+        insert insert_run; remove remove_run; remove_known remove_run_known; retain retain_runs;
     } |key: &Id| ReadEntity::Run(*key);
     hmap vault_requests : VaultRequests, Id => VaultRequestView {
         get vault_request; mut vault_request_mut; iter vault_requests; entries vault_request_entries;
@@ -1363,6 +1408,14 @@ impl StateAccess for State {
 }
 
 impl StateAccess for OverlayState<'_> {
+    fn preloaded_run_ids(&self) -> Option<&BTreeMap<RunScope, BTreeSet<Id>>> {
+        self.preloaded_run_ids
+    }
+
+    fn preloaded_active_run_ids(&self) -> Option<&BTreeMap<RunScope, BTreeSet<Id>>> {
+        self.preloaded_active_run_ids
+    }
+
     fn begin_event(&mut self, seq: Seq) {
         self.checkpoint = Some(Box::new(self.clone()));
         self.current_seq = seq;
@@ -1385,5 +1438,20 @@ impl<'a> OverlayState<'a> {
     /// historical File.
     pub(crate) fn use_preloaded_files(&mut self, files: &'a super::HistoryCollection<FileView>) {
         self.files = super::history::HistoryOverlay::new(files);
+    }
+
+    /// Restricts a batch's cascade reads to the Runs one projection snapshot
+    /// typed for its events, so the reducer never scans the Run history.
+    pub(crate) fn use_preloaded_run_ids(&mut self, run_ids: &'a BTreeMap<RunScope, BTreeSet<Id>>) {
+        self.preloaded_run_ids = Some(run_ids);
+    }
+
+    /// Makes the still-active Runs of each cascade scope readable to the
+    /// activity guard without a resident Run history.
+    pub(crate) fn use_preloaded_active_run_ids(
+        &mut self,
+        active_run_ids: &'a BTreeMap<RunScope, BTreeSet<Id>>,
+    ) {
+        self.preloaded_active_run_ids = Some(active_run_ids);
     }
 }

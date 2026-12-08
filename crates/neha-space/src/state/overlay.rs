@@ -735,7 +735,14 @@ where
     /// a cascade over an index that is complete when the base is not needs.
     /// It returns nothing: the caller is deleting history it cannot use, so
     /// it must not clone the removed value to answer a return nobody reads.
+    ///
+    /// Two cascade scopes in one batch may name the same key. The first scope
+    /// to remove it owns the tombstone's sequence: the record position that
+    /// ended the entity is the first deletion, not a later repetition.
     pub(crate) fn remove_known(&mut self, key: &K, seq: Seq) {
+        if matches!(self.changes.get(key), Some(Change::Delete { .. })) {
+            return;
+        }
         self.changes.insert(key.clone(), Change::delete(seq));
     }
 

@@ -11,6 +11,8 @@ use neha::record::{
     UserRemoved, UserTransferred, UserUpdated,
 };
 
+use crate::projection::RunScope;
+
 use super::*;
 
 /// Adds the User named by the event's author.
@@ -162,13 +164,32 @@ where
     state
         .remove_files_in_chats(&chats, event.seq)
         .map_err(|error| error.to_string())?;
-    let removed_runs = state
-        .runs_entries()
-        .filter_map(|(id, run)| (chats.contains(&run.chat)).then_some(*id))
-        .collect::<std::collections::HashSet<_>>();
-    state.retain_runs(|id, _| !removed_runs.contains(id));
-    for run in removed_runs {
-        state.remove_run_usage(&run);
+    let mut scope_chats = chats.iter().copied().collect::<Vec<_>>();
+    scope_chats.sort_unstable();
+    let preloaded_runs = match state.preloaded_run_ids() {
+        Some(preloaded) => Some(
+            preloaded
+                .get(&RunScope::Chats(scope_chats))
+                .ok_or("the preload omitted the Run scope of a User removal")?
+                .clone(),
+        ),
+        None => None,
+    };
+    let typed_runs = preloaded_runs.is_some();
+    let removed_runs = match preloaded_runs {
+        Some(runs) => runs,
+        None => state
+            .runs_entries()
+            .filter_map(|(id, run)| chats.contains(&run.chat).then_some(*id))
+            .collect::<std::collections::BTreeSet<_>>(),
+    };
+    if typed_runs {
+        state.discard_runs(&removed_runs);
+    } else {
+        state.retain_runs(|id, _| !removed_runs.contains(id));
+        for run in &removed_runs {
+            state.remove_run_usage(run);
+        }
     }
     for chat in chats {
         state.remove_chat_runs(&chat);

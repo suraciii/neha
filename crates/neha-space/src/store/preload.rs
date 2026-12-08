@@ -1,4 +1,4 @@
-//! The historical Files a commit batch reads before reducing its events.
+//! The historical state a commit batch reads before reducing its events.
 //!
 //! The live State still carries every File today. A Space that unloads that
 //! history instead reads the Files one batch's reducer will point-read from the
@@ -14,19 +14,27 @@
 //! one snapshot, so a Conversation cascade either removes every File or fails
 //! as a whole before it changes anything.
 //!
-//! Only File history is preloaded at this stage. A batch that point-reads
-//! another historical collection needs that collection's own preload entries;
-//! `ReadSet::all()` remains the production build's mode until then.
+//! A cascade that deletes a Bot or removes a User also deletes Runs. The
+//! reducer may not scan the resident Run history for them once that history is
+//! unloaded, so the preload names the Runs each cascade scope removes: the
+//! projection is asked with the same predicate the projection and entity
+//! writers apply (#657), and the reducer deletes those typed ids instead of
+//! retaining the Run map.
+//!
+//! Only File history and the cascaded Run ids are preloaded at this stage. A
+//! batch that point-reads another historical collection needs that collection's
+//! own preload entries; `ReadSet::all()` remains the production build's mode
+//! until then.
 
 #![allow(dead_code)]
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use neha::id::Id;
-use neha::record::{EventData, EventDraft};
+use neha::record::{EventData, EventDraft, EventKind};
 use neha::seq::Seq;
 
-use crate::projection::HOT_STATE_MANIFEST_VERSION;
+use crate::projection::{HOT_STATE_MANIFEST_VERSION, RunScope};
 use crate::state::{FileView, HistoryCollection, ReadSet, State};
 
 use super::StoreError;
@@ -69,7 +77,8 @@ impl From<sqlx::Error> for PreloadError {
     }
 }
 
-/// The Files and watermark one commit batch needs from one projection snapshot.
+/// The Files, cascade Runs, and watermark one commit batch needs from one
+/// projection snapshot.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PreloadRequest {
     /// The base State's last applied sequence.
@@ -84,6 +93,12 @@ pub(crate) struct PreloadRequest {
     pub(crate) file_scopes: BTreeSet<Id>,
     /// The historical point reads the batch's reducer may make.
     pub(crate) read_set: ReadSet,
+    /// The Run-deletion scopes the batch's cascades remove.
+    ///
+    /// One batch may carry several cascades (two deleted Bots, or a User
+    /// removal beside a Bot deletion), so the scopes stay separate: the
+    /// reducer deletes the Runs of its own event and never another event's.
+    pub(crate) run_scopes: Vec<RunScope>,
 }
 
 impl PreloadRequest {
@@ -96,6 +111,12 @@ impl PreloadRequest {
     /// loaded base File history does not weaken the request: the reader either
     /// proves the whole scope or fails before the reducer runs.
     ///
+    /// The same pass states the Run-deletion scope of each `UserRemoved` and
+    /// `BotDeleted` in event order: the private Chats that exist when the
+    /// removal applies, and for a Bot deletion the Bot itself. That is the
+    /// predicate `projection::run_scopes` (#657) and the SQL writers apply, so
+    /// the reader can name the Runs without a resident Run view.
+    ///
     /// A draft that does not decode names nothing: the reducer rejects that
     /// batch, so no preloaded row could make it commit. This build has no
     /// File-deletion event kind: a File leaves the record only with the
@@ -106,9 +127,24 @@ impl PreloadRequest {
             file_ids: BTreeSet::new(),
             file_scopes: BTreeSet::new(),
             read_set: ReadSet::default(),
+            run_scopes: Vec::new(),
         };
-        let mut created = Vec::new();
-        let mut scopes = BTreeSet::new();
+        // Both cascades apply to the Chats that exist when the removal event
+        // runs, so one event-ordered Chat map states the File scopes and the
+        // Run scopes together. This mirrors `projection::run_scopes` (#657).
+        // A batch with no cascade pays no Chat copy at all.
+        let cascades = drafts
+            .iter()
+            .any(|draft| matches!(draft.kind, EventKind::BotDeleted | EventKind::UserRemoved));
+        let mut chats = if cascades {
+            base.chats
+                .iter()
+                .map(|(chat, view)| (*chat, (view.owner, view.bot)))
+                .collect::<BTreeMap<_, _>>()
+        } else {
+            BTreeMap::new()
+        };
+        let mut file_scopes = BTreeSet::new();
         for draft in drafts {
             let Ok(data) = draft.kind.decode(&draft.data) else {
                 continue;
@@ -123,35 +159,26 @@ impl PreloadRequest {
                         request.file(added.chat, file);
                     }
                 }
-                EventData::ChatCreated(added) => created.push(added),
+                EventData::ChatCreated(added) if cascades => {
+                    chats.insert(added.chat, (added.owner, added.bot));
+                }
                 EventData::UserRemoved(removed) => {
-                    for (chat, view) in &base.chats {
-                        if view.owner == removed.user {
-                            scopes.insert(*chat);
-                        }
-                    }
-                    for added in &created {
-                        if added.owner == removed.user {
-                            scopes.insert(added.chat);
-                        }
-                    }
+                    let chats = take_chats(&mut chats, |(owner, _)| *owner == removed.user);
+                    file_scopes.extend(chats.iter().copied());
+                    request.run_scopes.push(RunScope::Chats(chats));
                 }
                 EventData::BotDeleted(deleted) => {
-                    for (chat, view) in &base.chats {
-                        if view.bot == deleted.bot {
-                            scopes.insert(*chat);
-                        }
-                    }
-                    for added in &created {
-                        if added.bot == deleted.bot {
-                            scopes.insert(added.chat);
-                        }
-                    }
+                    let chats = take_chats(&mut chats, |(_, bot)| *bot == deleted.bot);
+                    file_scopes.extend(chats.iter().copied());
+                    request.run_scopes.push(RunScope::Bot {
+                        bot: deleted.bot,
+                        chats,
+                    });
                 }
                 _ => {}
             }
         }
-        request.file_scopes = scopes;
+        request.file_scopes = file_scopes;
         request
     }
 
@@ -161,6 +188,21 @@ impl PreloadRequest {
     }
 }
 
+/// Removes and returns the sorted Chats one cascade event deletes.
+fn take_chats(
+    chats: &mut BTreeMap<Id, (Id, Id)>,
+    mut matches: impl FnMut(&(Id, Id)) -> bool,
+) -> Vec<Id> {
+    let taken = chats
+        .iter()
+        .filter_map(|(chat, view)| matches(view).then_some(*chat))
+        .collect::<Vec<_>>();
+    for chat in &taken {
+        chats.remove(chat);
+    }
+    taken
+}
+
 /// The exact point reads one preload fetches, in deterministic bind order.
 pub(crate) fn requested_pairs(request: &PreloadRequest) -> Vec<(Id, Id)> {
     let mut pairs = request.read_set.files().collect::<Vec<_>>();
@@ -168,7 +210,8 @@ pub(crate) fn requested_pairs(request: &PreloadRequest) -> Vec<(Id, Id)> {
     pairs
 }
 
-/// One projection snapshot's preloaded Files and the cursor they describe.
+/// One projection snapshot's preloaded Files and cascade Runs, and the cursor
+/// they describe.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PreloadBatch {
     /// The projection cursor the rows were read at.
@@ -184,6 +227,18 @@ pub(crate) struct PreloadBatch {
     pub(crate) complete_file_scopes: HashSet<Id>,
     /// The historical point reads the rows make available.
     pub(crate) read_set: ReadSet,
+    /// The Runs each cascade scope removes, as the projection named them.
+    ///
+    /// Keyed by the event's scope because one batch may remove Runs for
+    /// several cascades and the reducer must delete only its own event's Runs.
+    pub(crate) run_ids: BTreeMap<RunScope, BTreeSet<Id>>,
+    /// The still-active Runs of each Bot scope's own Bot.
+    ///
+    /// A Bot deletion refuses a cascade that would remove a live Run without
+    /// reading a resident Run view. Only the Bot's own Runs may refuse it, so
+    /// the reader filters this subset by the scope's `bot_id`; a Chat scope
+    /// carries none.
+    pub(crate) active_run_ids: BTreeMap<RunScope, BTreeSet<Id>>,
 }
 
 impl PreloadBatch {
@@ -213,7 +268,33 @@ impl PreloadBatch {
             ),
             complete_file_scopes,
             read_set,
+            run_ids: BTreeMap::new(),
+            active_run_ids: BTreeMap::new(),
         }
+    }
+
+    /// Adds the typed Runs one cascade scope removes.
+    #[must_use]
+    pub(crate) fn with_run_ids(
+        mut self,
+        run_ids: impl IntoIterator<Item = (RunScope, BTreeSet<Id>)>,
+    ) -> Self {
+        for (scope, ids) in run_ids {
+            self.run_ids.entry(scope).or_default().extend(ids);
+        }
+        self
+    }
+
+    /// Adds the still-active Runs of each cascade scope.
+    #[must_use]
+    pub(crate) fn with_active_run_ids(
+        mut self,
+        active_run_ids: impl IntoIterator<Item = (RunScope, BTreeSet<Id>)>,
+    ) -> Self {
+        for (scope, ids) in active_run_ids {
+            self.active_run_ids.entry(scope).or_default().extend(ids);
+        }
+        self
     }
 
     /// Assembles a batch from one projection snapshot's row set.
@@ -221,14 +302,20 @@ impl PreloadBatch {
     /// The reader fetched each requested scope in full and every requested ID
     /// by exact key, so a requested `(file, chat)` without a row is `Absent`
     /// rather than unloaded, and a returned row always belongs to its own
-    /// Conversation. A whole scope is complete once its query succeeded.
+    /// Conversation. A whole scope is complete once its query succeeded. The
+    /// `run_ids` are the reader's `proj_runs` result for each cascade scope,
+    /// keyed by that scope; `active_run_ids` names the Bot's own live Runs there.
     pub(crate) fn from_projection(
         watermark: Seq,
         request: PreloadRequest,
         rows: impl IntoIterator<Item = FileView>,
+        run_ids: BTreeMap<RunScope, BTreeSet<Id>>,
+        active_run_ids: BTreeMap<RunScope, BTreeSet<Id>>,
     ) -> Self {
         let complete_file_scopes = request.file_scopes.into_iter().collect::<HashSet<_>>();
         Self::new(watermark, request.read_set, rows, complete_file_scopes)
+            .with_run_ids(run_ids)
+            .with_active_run_ids(active_run_ids)
     }
 
     /// The empty batch reported when the projection is not at the request's
@@ -243,6 +330,8 @@ impl PreloadBatch {
             ),
             complete_file_scopes: HashSet::new(),
             read_set,
+            run_ids: BTreeMap::new(),
+            active_run_ids: BTreeMap::new(),
         }
     }
 }
@@ -344,6 +433,7 @@ mod tests {
             file_ids: ids.into_iter().collect(),
             file_scopes: scopes.into_iter().collect(),
             read_set,
+            run_scopes: Vec::new(),
         }
     }
 
@@ -444,7 +534,95 @@ mod tests {
             PreloadRequest::for_batch(&base, Seq::ZERO, &[draft(EventKind::FileAdded, json!({}))]);
         assert!(request.file_ids.is_empty());
         assert!(request.file_scopes.is_empty());
+        assert!(request.run_scopes.is_empty());
         assert_eq!(request.read_set, ReadSet::default());
+    }
+
+    #[test]
+    fn for_batch_derives_cascade_run_scopes_in_event_order() {
+        let owner = Id::new();
+        let member = Id::new();
+        let bot = Id::new();
+        let other_bot = Id::new();
+        let (bot_chat, member_chat, pending) = (Id::new(), Id::new(), Id::new());
+        let mut base = State::default();
+        base.chats.insert(bot_chat, chat_view(owner, bot));
+        base.chats.insert(member_chat, chat_view(member, other_bot));
+        let drafts = vec![
+            // A Chat the same batch creates belongs to the member when the
+            // removal applies, so it is removed with their earlier Chat.
+            draft(
+                EventKind::ChatCreated,
+                json!({"chat": pending, "owner": member, "bot": bot}),
+            ),
+            draft(
+                EventKind::UserRemoved,
+                json!({"user": member, "owner": owner}),
+            ),
+            draft(
+                EventKind::BotDeleted,
+                json!({"bot": bot, "deleted_by": owner, "groups": []}),
+            ),
+        ];
+
+        let request = PreloadRequest::for_batch(&base, seq(9), &drafts);
+
+        let mut member_chats = vec![member_chat, pending];
+        member_chats.sort_unstable();
+        assert_eq!(
+            request.run_scopes,
+            vec![
+                RunScope::Chats(member_chats),
+                RunScope::Bot {
+                    bot,
+                    chats: vec![bot_chat],
+                },
+            ]
+        );
+        // The File scopes cascade over the same event-time Chats.
+        assert_eq!(
+            request.file_scopes,
+            BTreeSet::from([member_chat, pending, bot_chat])
+        );
+    }
+
+    #[test]
+    fn a_preload_batch_keys_run_ids_by_cascade_scope() {
+        let (bot, chat_a, chat_b) = (Id::new(), Id::new(), Id::new());
+        let (first, second, third) = (Id::new(), Id::new(), Id::new());
+        let bot_scope = RunScope::Bot {
+            bot,
+            chats: vec![chat_a],
+        };
+        let chat_scope = RunScope::Chats(vec![chat_b]);
+        let batch = PreloadBatch::new(
+            seq(4),
+            ReadSet::default(),
+            std::iter::empty::<FileView>(),
+            HashSet::new(),
+        )
+        .with_run_ids([
+            (bot_scope.clone(), BTreeSet::from([first, second])),
+            (chat_scope.clone(), BTreeSet::from([third])),
+        ])
+        .with_active_run_ids([(bot_scope.clone(), BTreeSet::from([first]))]);
+
+        assert_eq!(
+            batch.run_ids.get(&bot_scope),
+            Some(&BTreeSet::from([first, second]))
+        );
+        assert_eq!(
+            batch.run_ids.get(&chat_scope),
+            Some(&BTreeSet::from([third]))
+        );
+        assert_eq!(
+            batch.active_run_ids.get(&bot_scope),
+            Some(&BTreeSet::from([first]))
+        );
+        assert!(!batch.active_run_ids.contains_key(&chat_scope));
+        let stale = PreloadBatch::stale(seq(6), ReadSet::default());
+        assert!(stale.run_ids.is_empty());
+        assert!(stale.active_run_ids.is_empty());
     }
 
     #[test]
@@ -478,8 +656,13 @@ mod tests {
     #[test]
     fn a_requested_scope_is_complete_even_when_it_holds_no_files() {
         let (chat, file) = (Id::new(), Id::new());
-        let batch =
-            PreloadBatch::from_projection(seq(3), preload_request(3, [file], [chat], &[]), []);
+        let batch = PreloadBatch::from_projection(
+            seq(3),
+            preload_request(3, [file], [chat], &[]),
+            [],
+            BTreeMap::new(),
+            BTreeMap::new(),
+        );
         assert!(batch.files.is_empty());
         assert_eq!(batch.complete_file_scopes, HashSet::from([chat]));
         assert!(!batch.read_set.allows_file(file, chat));
@@ -488,7 +671,13 @@ mod tests {
     #[test]
     fn a_file_known_only_by_id_without_any_row_stays_absent() {
         let file = Id::new();
-        let batch = PreloadBatch::from_projection(seq(3), preload_request(3, [file], [], &[]), []);
+        let batch = PreloadBatch::from_projection(
+            seq(3),
+            preload_request(3, [file], [], &[]),
+            [],
+            BTreeMap::new(),
+            BTreeMap::new(),
+        );
         assert!(batch.files.is_empty());
         assert!(batch.complete_file_scopes.is_empty());
         assert!(!batch.read_set.allows_file(file, Id::new()));
@@ -508,6 +697,8 @@ mod tests {
             seq(3),
             request,
             [file_view(chat_a, file), file_view(chat_b, file)],
+            BTreeMap::new(),
+            BTreeMap::new(),
         );
         assert_eq!(batch.files.len(), 2);
         assert_eq!(batch.files.get_keyed(&(file, chat_a)).unwrap().chat, chat_a);
