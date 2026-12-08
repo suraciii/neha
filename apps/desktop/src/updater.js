@@ -126,6 +126,11 @@ function createUpdater(options) {
   let scheduled = false;
   let activeTask = null;
   let activeInstall = null;
+  // electron-updater emits "error" before the operation's promise rejects.
+  // Attribute a deferred error to a check when that check claims it first;
+  // otherwise an install that has started owns it.
+  const pendingUpdaterErrors = new Set();
+  const claimedCheckErrors = new WeakSet();
   let libraryQuitPending = false;
   let failedLibraryQuit = false;
 
@@ -242,6 +247,42 @@ function createUpdater(options) {
     if (activeTask !== null) activeTask.superseded = true;
   }
 
+  /** Marks the error a check's rejected promise carries as belonging to it. */
+  function claimCheckError(error) {
+    if (error !== null && typeof error === "object") claimedCheckErrors.add(error);
+    for (const entry of pendingUpdaterErrors) {
+      if (entry.error === error) entry.checkOwned = true;
+    }
+  }
+
+  /**
+   * Decides the source after the rejecting promise's microtask had its chance
+   * to claim the error.
+   *
+   * The error event comes before the promise rejects, so two microtask hops
+   * put the decision after that continuation. The decision still runs before
+   * the library's setImmediate quit, which must see the failed-install latch.
+   */
+  function attributeUpdaterError(error) {
+    const entry = {
+      error,
+      checkOwned: error !== null && typeof error === "object" && claimedCheckErrors.has(error),
+      install: activeInstall,
+    };
+    pendingUpdaterErrors.add(entry);
+    queueMicrotask(() => {
+      queueMicrotask(() => {
+        pendingUpdaterErrors.delete(entry);
+        if (entry.checkOwned) return;
+        if (entry.install?.installStarted && activeInstall === entry.install) {
+          entry.install.fail(entry.error);
+          return;
+        }
+        log("the desktop updater reported an error:", errorMessage(entry.error));
+      });
+    });
+  }
+
   function finishWithoutUpdate(task) {
     if (task.previousStatus === STATUS.READY) {
       update({
@@ -352,6 +393,7 @@ function createUpdater(options) {
       return { ok: true, status: state.status, version: state.availableVersion };
     } catch (error) {
       const message = errorMessage(error);
+      claimCheckError(error);
       if (task.superseded || installTookOver()) {
         log("the desktop update check ended during an install:", message);
         return { ok: false, status: state.status, message };
@@ -393,6 +435,14 @@ function createUpdater(options) {
       return Promise.resolve({ ok: false, supported: false, reason: state.reason, message });
     }
     if (activeTask !== null) {
+      if (activeTask.superseded) {
+        // The install that superseded this check may have failed; the old task
+        // will still settle and write nothing. Wait for its slot, then run the
+        // check the User just asked for instead of reusing the dead task.
+        if (manual && !state.manual) update({ manual: true });
+        const previous = activeTask;
+        return previous.promise.catch(() => {}).then(() => check({ manual }));
+      }
       activeTask.manual ||= manual;
       if (manual && activeTask.keepReady) {
         activeTask.keepReady = false;
@@ -725,15 +775,7 @@ function createUpdater(options) {
     libraryQuitPending = true;
   });
   onUpdater("error", (error) => {
-    // A check owns its own error: checkForUpdates/downloadUpdate reject with the
-    // same object and runCheck decides what to report. Handing that error to an
-    // install would abort a transaction the check can no longer speak for.
-    if (activeTask !== null) return;
-    if (activeInstall?.installStarted) {
-      activeInstall.fail(error);
-      return;
-    }
-    log("the desktop updater reported an error:", errorMessage(error));
+    attributeUpdaterError(error);
   });
 
   if (autoUpdater) {

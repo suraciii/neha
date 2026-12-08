@@ -948,6 +948,77 @@ test("two consecutive failed backups keep the last recoverable copy", async (t) 
   assert.equal(fs.existsSync(path.join(h.userData, "space-db-backup.tmp")), false);
 });
 
+test("an installer error is not swallowed by an in-flight check", async (t) => {
+  const h = harness(t);
+  const { updater, fake } = h.make("2026.12.3", {
+    deps: { waitForInstallExit: () => new Promise(() => {}) },
+  });
+  await updater.check({ manual: true });
+  assert.equal(updater.getState().status, STATUS.READY);
+
+  let releaseCheck;
+  const gate = new Promise((resolve) => { releaseCheck = resolve; });
+  fake.api.checkForUpdates = async () => {
+    fake.calls.push("check");
+    await gate;
+    return { updateInfo: { version: "2026.12.2" } };
+  };
+  const background = updater.check({ manual: false });
+  await flush();
+  assert.equal(updater.getState().status, STATUS.READY);
+
+  // quitAndInstall reports a real installer failure through the error event,
+  // not through a promise the check owns.
+  fake.api.quitAndInstall = () => {
+    const error = new Error("installer spawn EACCES");
+    queueMicrotask(() => fake.api.emit("error", error));
+  };
+  const answer = await updater.install({ confirmed: true });
+  assert.equal(answer.ok, false);
+  assert.equal(answer.reason, "install-failed", "the installer error reaches the install");
+  assert.match(answer.error, /EACCES/);
+  assert.equal(updater.getState().status, STATUS.READY);
+
+  releaseCheck();
+  await background;
+  assert.equal(updater.getState().status, STATUS.READY, "the stale check still writes nothing");
+});
+
+test("a manual retry after installer-missing starts a fresh check", async (t) => {
+  const h = harness(t, { currentVersion: "2026.12.1" });
+  const { updater, fake } = h.make("2026.12.3");
+  await updater.check({ manual: true });
+  fake.api.installerPath = path.join(h.root, "missing-installer.exe");
+
+  let releaseStale;
+  const staleGate = new Promise((resolve) => { releaseStale = resolve; });
+  let checks = 0;
+  fake.api.checkForUpdates = async () => {
+    checks += 1;
+    if (checks === 1) {
+      await staleGate;
+      return { updateInfo: { version: "2026.12.2" } };
+    }
+    return { updateInfo: { version: "2026.12.1" } };
+  };
+  const stale = updater.check({ manual: false });
+  await flush();
+
+  const missing = await updater.install({ confirmed: true });
+  assert.equal(missing.reason, "installer-missing");
+  assert.equal(updater.getState().status, STATUS.ERROR);
+
+  const retry = updater.check({ manual: true });
+  assert.notEqual(retry, stale, "a superseded check is not reused");
+  releaseStale();
+  const answer = await retry;
+  assert.equal(answer.ok, true);
+  assert.equal(checks, 2, "the retry calls checkForUpdates again");
+  assert.notEqual(updater.getState().status, STATUS.CHECKING);
+  assert.equal(updater.getState().status, STATUS.UP_TO_DATE);
+  await stale;
+});
+
 test("a cleanup exception and a backup failure both leave the app quit-safe", async (t) => {
   const failedCleanup = harness(t, {
     cleanup: async () => {
