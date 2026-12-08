@@ -32,6 +32,14 @@ export interface BridgeResult {
   message?: string;
 }
 
+/** The two choices a saved Local Space remembers. */
+export interface LocalChoices {
+  // Whether its Bots may run commands on this computer's Local Computer.
+  localComputer: boolean;
+  // Whether its Hosted Computers run in containers through the local Supervisor.
+  isolatedComputers: boolean;
+}
+
 // The list a trusted page reads and changes. It is the picker's whole surface,
 // and the launcher's way to add a Space on first run.
 export interface SpacesBridge {
@@ -62,6 +70,11 @@ export interface SpacesBridge {
 // stays off unless the page says otherwise.
 export interface LauncherBridge {
   chooseLocal(useLocalComputer: boolean, useIsolatedComputers?: boolean): Promise<BridgeResult>;
+  // A Local Space that is already saved is opened from the list, so it has no
+  // "This computer" action left. These carry the same choice for the next
+  // start; a shell from before they existed omits them.
+  localSettings?(): Promise<LocalChoices>;
+  setIsolatedComputers?(enabled: boolean): Promise<BridgeResult>;
   connectRemote(url: string): Promise<BridgeResult>;
   platform: string;
 }

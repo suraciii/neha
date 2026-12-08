@@ -131,6 +131,12 @@ const en = {
   "desktop.isolated.title": "Use isolated Hosted Computers (Docker)",
   "desktop.isolated.text":
     "Each Bot gets its own container with a Screen and a browser, apart from this computer's files. Needs a Docker-compatible engine such as Docker Engine, Docker Desktop, OrbStack, or Colima; the first Bot downloads its container.",
+  "desktop.isolated.savedTitle": "Local Space settings",
+  "desktop.isolated.savedText":
+    "Changes apply the next time this Local Space starts. A running Local Space keeps the backend it started with.",
+  "desktop.isolated.savedNote":
+    "Isolated Hosted Computers keep their files in Docker Workspaces; this computer's Hosted Computer files stay where they are. Switching backends does not move files between them.",
+  "desktop.isolated.savedFailed": "The setting could not be saved.",
   "desktop.fine": "The desktop app uses the same Space and the same sign-in as the web client.",
   "desktop.unavailable": "Open Neha from the desktop app to choose a Space.",
   "desktop.error.local": "The local Space could not start. Check the desktop logs.",
@@ -2665,7 +2671,13 @@ const zh: Record<MessageKey, string> = {
     "这台计算机上的本地 Space 没有内置的托管计算机。开启本地计算机后，Bot 可以在这里执行命令并使用文件；也可以开启隔离托管计算机，让 Bot 在容器中运行。",
   "desktop.isolated.title": "使用隔离的托管计算机（Docker）",
   "desktop.isolated.text":
-    "每个 Bot 在自己的容器里运行，有独立的屏幕和浏览器，不接触这台计算机的文件。需要 Docker 兼容的容器工具，例如 Docker Engine、Docker Desktop、OrbStack 或 Colima；第一个 Bot 会下载容器。",
+    "每个 Bot 在自己的容器里运行，有独立的屏幕和浏览器，不接触这台计算机的文件。需要兼容 Docker 的容器工具；第一个 Bot 会下载容器。",
+  "desktop.isolated.savedTitle": "本地 Space 设置",
+  "desktop.isolated.savedText":
+    "更改会在下次启动此本地 Space 时生效。正在运行的本地 Space 会保持启动时的后端。",
+  "desktop.isolated.savedNote":
+    "隔离的托管计算机把文件保存在 Docker 数据中；本机托管计算机的文件留在原处。切换后端不会在两者之间移动文件。",
+  "desktop.isolated.savedFailed": "设置无法保存。",
   "desktop.fine": "桌面端和 Web 端使用同一个 Space、同一套登录。",
   "desktop.unavailable": "请从桌面应用打开 Neha 来选择 Space。",
   "desktop.error.local": "本地 Space 无法启动。请查看桌面日志。",

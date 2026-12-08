@@ -33,9 +33,19 @@ const acme: SpaceEntry = {
 function bridges(spaces: SpaceEntry[] = [], platform = "linux") {
   const chooseLocal = vi.fn().mockResolvedValue({ ok: true });
   const connectRemote = vi.fn().mockResolvedValue({ ok: true });
+  const localSettings = vi
+    .fn()
+    .mockResolvedValue({ localComputer: false, isolatedComputers: false });
+  const setIsolatedComputers = vi.fn().mockResolvedValue({ ok: true });
   const list = vi.fn().mockResolvedValue({ spaces, last: null });
   const open = vi.fn().mockResolvedValue(undefined);
-  (window as Window).nehaDesktop = { chooseLocal, connectRemote, platform };
+  (window as Window).nehaDesktop = {
+    chooseLocal,
+    connectRemote,
+    localSettings,
+    setIsolatedComputers,
+    platform,
+  };
   (window as Window).nehaSpaces = {
     list,
     open,
@@ -48,7 +58,7 @@ function bridges(spaces: SpaceEntry[] = [], platform = "linux") {
     close: vi.fn(),
     onChanged: vi.fn(() => () => {}),
   };
-  return { chooseLocal, connectRemote, list, open };
+  return { chooseLocal, connectRemote, list, open, localSettings, setIsolatedComputers };
 }
 
 function field(view: ReturnType<typeof render>): HTMLInputElement {
@@ -203,7 +213,29 @@ describe("DesktopLauncher", () => {
     );
     expect(withLocal.container.querySelector(".spacelist__group-title")).toBeNull();
     expect(withLocal.container.querySelector(".desktop__choice")).toBeNull();
-    expect(withLocal.container.querySelector(".desktop__consent")).toBeNull();
+    // The saved Local Space keeps a settings section instead of the start
+    // action, so its Docker choice stays reachable after the first run.
+    await waitFor(() => expect(withLocal.container.querySelector(".desktop__saved")).toBeTruthy());
+  });
+
+  it("changes a saved Local Space's isolated choice for the next start", async () => {
+    const shell = bridges([local]);
+    shell.localSettings.mockResolvedValue({ localComputer: false, isolatedComputers: true });
+    const view = render(() => <DesktopLauncher />);
+    await waitFor(() => expect(view.container.querySelector(".desktop__saved")).toBeTruthy());
+
+    // The saved choice is read back rather than guessed unchecked.
+    const saved = consentInput(view, t("desktop.isolated.title"));
+    expect(saved.checked).toBe(true);
+    expect(view.container.querySelector(".desktop__saved")?.textContent).toContain("next time");
+    // The note is explicit that the two backends keep separate files.
+    expect(view.container.querySelector(".desktop__saved")?.textContent).toContain(
+      "does not move files",
+    );
+
+    flush(() => fireEvent.click(saved));
+    await waitFor(() => expect(shell.setIsolatedComputers).toHaveBeenCalledWith(false));
+    expect(view.container.querySelector(".desktop__saved")?.textContent).toContain("next time");
   });
 
   it("connects a Space from an address it can read", async () => {

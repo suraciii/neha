@@ -111,11 +111,13 @@ test("without the isolated choice no Supervisor starts and the Space gets no Sup
 
   assert.deepEqual(order, ["space:start"]);
   assert.deepEqual(supervisorVariables(seen.env), []);
+  assert.equal(Object.hasOwn(seen.env, "NEHA_WORKERS_DISABLED"), false);
   assert.equal(Object.hasOwn(seen.env, "NEHA_PUBLIC_URL"), false);
   // A list from before the choice existed reads the same way.
   vm.runInContext("model.local = { localComputer: true }", main.context);
   await vm.runInContext("localUrl = null; ensureLocalSpace(false)", main.context);
   assert.deepEqual(order, ["space:start", "space:start"]);
+  assert.equal(Object.hasOwn(seen.env, "NEHA_WORKERS_DISABLED"), false);
 });
 
 test("a Supervisor that cannot start leaves the Space running without one and says so", async (t) => {
@@ -125,6 +127,9 @@ test("a Supervisor that cannot start leaves the Space running without one and sa
 
   assert.deepEqual(order, ["supervisor:start", "space:start"]);
   assert.deepEqual(supervisorVariables(seen.env), []);
+  // The Space must not fall back to this computer's directories for a Hosted
+  // Computer whose files are in a Docker Workspace.
+  assert.equal(seen.env.NEHA_WORKERS_DISABLED, "true");
   assert.equal(vm.runInContext("localUrl", main.context), "http://neha-abc.localhost:7337/");
   assert.equal(vm.runInContext("hasLocalServices()", main.context), false);
 
@@ -132,6 +137,8 @@ test("a Supervisor that cannot start leaves the Space running without one and sa
   await flush();
   assert.equal(main.dialogs.length, 1);
   assert.equal(main.dialogs[0].message, "Isolated Hosted Computers are not available");
+  assert.match(main.dialogs[0].detail, /Hosted Computers stay offline/);
+  assert.match(main.dialogs[0].detail, /keep their Docker Workspaces/);
   assert.match(main.dialogs[0].detail, /Local Computer still works/);
   assert.match(main.dialogs[0].detail, /Docker, OrbStack, or Colima/);
   // The options were built in the main process's realm, so compare their text.
@@ -144,23 +151,23 @@ test("a Supervisor that cannot start leaves the Space running without one and sa
   );
 });
 
-test("a refused registration restarts the Space without the Supervisor instead of leaving it waiting", async (t) => {
+test("a refused registration keeps the worker-backed Space instead of switching Workspaces", async (t) => {
   const { main, order, seen } = shell(t, { failRegister: true });
   vm.runInContext("model.local = { localComputer: false, isolatedComputers: true }", main.context);
   await vm.runInContext("ensureLocalSpace(false)", main.context);
 
-  assert.deepEqual(order, [
-    "supervisor:start",
-    "space:start",
-    "supervisor:register:7337",
-    "space:stop",
-    "supervisor:stop",
-    "space:start",
-  ]);
-  assert.deepEqual(supervisorVariables(seen.env), []);
-  assert.equal(vm.runInContext("localSupervisor.isRunning()", main.context), false);
+  // Restarting without the Supervisor would silently move every Hosted
+  // Computer from its Docker Workspace to this computer's directory.
+  assert.deepEqual(order, ["supervisor:start", "space:start", "supervisor:register:7337"]);
+  assert.deepEqual(supervisorVariables(seen.env), [...SUPERVISOR_VARIABLES].sort());
+  assert.equal(seen.env.NEHA_WORKER_SUPERVISOR_URL, "http://127.0.0.1:41001");
+  assert.equal(vm.runInContext("localSupervisor.isRunning()", main.context), true);
+  assert.equal(vm.runInContext("model.local.isolatedComputers", main.context), true);
   await flush();
   assert.equal(main.dialogs.length, 1);
+  assert.equal(main.dialogs[0].message, "Isolated Hosted Computers are offline");
+  assert.match(main.dialogs[0].detail, /Docker Workspaces/);
+  assert.match(main.dialogs[0].detail, /Local Computer still works/);
 });
 
 test("cleanup stops the Space before the Supervisor, which counts as a local service", async (t) => {
@@ -213,4 +220,34 @@ test("the choose-local bridge takes two strict booleans, and only from a trusted
   assert.equal((await choose({ sender: main.context.__launcher }, true, true)).ok, true);
   assert.equal((await choose({ sender: main.context.__launcher }, "yes", 1)).ok, true);
   assert.deepEqual(opened, [[true, true], [false, false]]);
+});
+
+test("a saved Local Space reads and changes its settings through trusted IPC", async (t) => {
+  const { main } = shell(t);
+  const handlers = new Map();
+  main.electron.ipcMain.handle = (name, handler) => handlers.set(name, handler);
+  const trusted = { isDestroyed: () => false, send() {} };
+  main.context.__launcher = trusted;
+  vm.runInContext("model.local = { localComputer: true, isolatedComputers: false }", main.context);
+  vm.runInContext("launcherView = { webContents: __launcher }; registerIpc();", main.context);
+
+  const read = handlers.get("desktop:local-settings");
+  const write = handlers.get("desktop:local-settings-set");
+  assert.equal(typeof read, "function");
+  assert.equal(typeof write, "function");
+
+  // Only the launcher page may read or change the saved choices.
+  assert.equal(await read({ sender: {} }), null);
+  const settings = await read({ sender: trusted });
+  assert.equal(settings.localComputer, true);
+  assert.equal(settings.isolatedComputers, false);
+  assert.equal((await write({ sender: {} }, true)).ok, false);
+
+  assert.equal((await write({ sender: trusted }, true)).ok, true);
+  assert.equal(vm.runInContext("model.local.isolatedComputers", main.context), true);
+  const saved = selection.readModel(
+    JSON.parse(fs.readFileSync(path.join(main.home, "desktop-space.json"), "utf8")),
+  );
+  assert.equal(saved.local.isolatedComputers, true);
+  assert.equal(saved.local.localComputer, true);
 });

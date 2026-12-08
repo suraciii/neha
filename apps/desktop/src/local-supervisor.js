@@ -60,11 +60,14 @@ function generateToken(randomBytes = require("node:crypto").randomBytes) {
  * them. On Linux the Supervisor binds the bridge to the Docker bridge gateway
  * by itself, which is where a Worker on its network reaches it, so no bridge
  * address is passed there. Everywhere else the bridge is pinned to loopback.
+ * The token is never an argument: process listings are readable by other local
+ * accounts, and this token can delete and reset Computers. It travels in
+ * `NEHA_SUPERVISOR_TOKEN`, which the CLI reads first.
  */
-function supervisorArgs({ token, platform = process.platform, supervisorPort = 0, bridgePort = 0 }) {
+function supervisorArgs({ platform = process.platform, supervisorPort = 0, bridgePort = 0 }) {
   const args = ["supervisor", "--bind", `${LOOPBACK}:${supervisorPort}`];
   if (platform !== "linux") args.push("--bridge-bind", LOOPBACK);
-  args.push("--bridge-port", String(bridgePort), "--token", token);
+  args.push("--bridge-port", String(bridgePort));
   return args;
 }
 
@@ -138,8 +141,11 @@ function createLocalSupervisor(options = {}) {
       return Promise.reject(new Error("the local Supervisor is already started"));
     }
     const secret = generateToken(randomBytes);
-    const spawned = spawn(binaryPath, supervisorArgs({ token: secret, platform }), {
-      env,
+    const spawned = spawn(binaryPath, supervisorArgs({ platform }), {
+      // The token is the Supervisor's whole control boundary; keep it out of
+      // argv, where every local account can read it, and in the child's
+      // environment, which only this account and the child can read.
+      env: { ...env, NEHA_SUPERVISOR_TOKEN: secret },
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
     });

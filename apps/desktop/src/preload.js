@@ -24,6 +24,12 @@ if (pageKind === "trusted" && window.location.protocol === "neha:") {
         useLocalComputer === true,
         useIsolatedComputers === true,
       ),
+    // A Local Space that is already saved is opened from the list; these
+    // carry the same two choices to the launcher, which changes them for the
+    // next start without restarting the running Space.
+    localSettings: () => ipcRenderer.invoke("desktop:local-settings"),
+    setIsolatedComputers: (enabled) =>
+      ipcRenderer.invoke("desktop:local-settings-set", enabled === true),
     connectRemote: (url) => ipcRenderer.invoke("desktop:connect-remote", String(url)),
     // The launcher reads the platform only to word what a Local Space's
     // Local Computer consent enables on macOS and Windows.

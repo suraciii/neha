@@ -90,23 +90,25 @@ function harness(t, options = {}) {
   return { supervisor, calls, logs, output, ready, respawn, child: () => child };
 }
 
-test("the command line keeps every listener on this machine and names the token last", () => {
-  const linux = supervisorArgs({ token: TOKEN, platform: "linux" });
-  assert.deepEqual(linux, [
-    "supervisor", "--bind", "127.0.0.1:0", "--bridge-port", "0", "--token", TOKEN,
-  ]);
+test("the command line keeps every listener on this machine and carries no token", () => {
+  const linux = supervisorArgs({ platform: "linux" });
+  assert.deepEqual(linux, ["supervisor", "--bind", "127.0.0.1:0", "--bridge-port", "0"]);
   // Linux passes no bridge address: the Supervisor binds the Docker bridge
   // gateway itself, where a Worker on that network can reach the bridge.
   assert.equal(linux.includes("--bridge-bind"), false);
+  // A process listing is readable by other local accounts, and this token can
+  // delete and reset Computers, so it never reaches argv.
+  assert.equal(linux.includes("--token"), false);
 
   for (const platform of ["darwin", "win32"]) {
-    const elsewhere = supervisorArgs({ token: TOKEN, platform, bridgePort: 8790 });
+    const elsewhere = supervisorArgs({ platform, bridgePort: 8790 });
     assert.deepEqual(elsewhere, [
       "supervisor", "--bind", "127.0.0.1:0", "--bridge-bind", "127.0.0.1",
-      "--bridge-port", "8790", "--token", TOKEN,
+      "--bridge-port", "8790",
     ]);
+    assert.equal(JSON.stringify(elsewhere).includes(TOKEN), false);
   }
-  assert.equal(supervisorArgs({ token: TOKEN, platform: "darwin" }).includes("0.0.0.0"), false);
+  assert.equal(supervisorArgs({ platform: "darwin" }).includes("0.0.0.0"), false);
 });
 
 test("the two listening lines are read and nothing else is", () => {
@@ -145,7 +147,9 @@ test("start waits for both listening lines and points the Space at them", async 
 
   const [, binary, args, spawnOptions] = h.calls.find(([name]) => name === "spawn");
   assert.equal(binary, BIN);
-  assert.equal(args.at(-1), TOKEN, "the token is an argument");
+  assert.equal(args.some((arg) => arg.includes(TOKEN)), false, "the token is not an argument");
+  assert.equal(args.includes("--token"), false);
+  assert.equal(spawnOptions.env.NEHA_SUPERVISOR_TOKEN, TOKEN);
   assert.equal(spawnOptions.env.DOCKER_HOST, "unix:///tmp/docker.sock");
   assert.deepEqual([spawnOptions.stdio, spawnOptions.windowsHide], [["ignore", "pipe", "pipe"], true]);
   assert.equal(h.calls.find(([name]) => name === "randomBytes")[1], 32);
@@ -157,7 +161,7 @@ test("start waits for both listening lines and points the Space at them", async 
     NEHA_BOT_SPACE_URL: `http://${BRIDGE_HOST}:40002`,
     NEHA_BOT_HOST: "localhost",
   });
-  // The token reaches the arguments and the environment, never a log or relayed line.
+  // The token reaches the child's environment, never argv, a log, or a relayed line.
   const logged = [...h.logs, ...h.output].join("\n");
   assert.equal(logged.includes(TOKEN), false, logged);
   assert.match(logged, /listening on http:\/\/127\.0\.0\.1:40001; its bridge port is 40002/);
@@ -308,4 +312,14 @@ test("a new Supervisor starts after the previous one stopped", async (t) => {
   h.ready({ control: "http://127.0.0.1:40003", bridge: "http://127.0.0.1:40004" });
   assert.deepEqual(await second, { supervisorPort: 40003, bridgePort: 40004 });
   assert.equal(h.supervisor.spaceEnv().NEHA_WORKER_SUPERVISOR_URL, "http://127.0.0.1:40003");
+
+  // The next registration names the new bridge and the new Space port, so a
+  // Worker rebuilt on this start reaches this Space, not the previous one.
+  await h.supervisor.registerSpace(7444);
+  const [url, init] = h.calls.find(([name]) => name === "fetch").slice(1);
+  assert.equal(url, "http://127.0.0.1:40003/v1/local-space");
+  assert.deepEqual(JSON.parse(init.body), {
+    url: `http://${BRIDGE_HOST}:40004`,
+    host: "localhost:7444",
+  });
 });
