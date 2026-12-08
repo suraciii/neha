@@ -225,7 +225,7 @@ describe("Settings Account", () => {
     expect(space.asked).toContain("session_list");
 
     flush(() => setLocale("zh-CN"));
-    const chinese = panelText(view, "账户");
+    const chinese = panelText(view, "账号");
     expect(chinese).toContain(`登录于 ${stamp(SESSION_SIGNED_IN)}`);
     expect(chinese).toContain(`上次使用 ${stamp(SESSION_LAST_SEEN)}`);
   });
@@ -427,7 +427,7 @@ describe("Settings Account", () => {
 
     await waitFor(() => expect(panelText(view, "Account")).toContain(`Added ${stamp(createdAt)}`));
     flush(() => setLocale("zh-CN"));
-    expect(panelText(view, "账户")).toContain(`添加于 ${stamp(createdAt)}`);
+    expect(panelText(view, "账号")).toContain(`添加于 ${stamp(createdAt)}`);
   });
 
   it("signs out everywhere after a second press", async () => {

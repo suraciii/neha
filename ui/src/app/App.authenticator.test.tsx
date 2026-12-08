@@ -157,7 +157,7 @@ describe("Authenticator settings", () => {
       user.id === "u2" ? { ...user, authenticator: true } : user,
     );
     const view = await openSettings("Members");
-    await waitFor(() => expect(panelText(view, "Members")).toContain("Authenticator on"));
+    await waitFor(() => expect(panelText(view, "Members")).toContain("Authenticator · On"));
     const row = Array.from(view.container.querySelectorAll<HTMLElement>(".row")).find((known) =>
       known.querySelector(".row__name")?.textContent?.includes("Grace"),
     );
@@ -176,7 +176,7 @@ describe("Authenticator settings", () => {
     await waitFor(() =>
       expect(element(view, ".dialog__note").textContent).toBe("Authenticator reset"),
     );
-    expect(panelText(view, "Members")).not.toContain("Authenticator on");
+    expect(panelText(view, "Members")).not.toContain("Authenticator · On");
     expect(space.frames.filter((frame) => frame.name === "authenticator_reset")).toEqual([
       { name: "authenticator_reset", args: { user: "u2" } },
     ]);
@@ -195,7 +195,7 @@ describe("Authenticator settings", () => {
           : user,
     );
     const view = await openSettings("Members");
-    await waitFor(() => expect(panelText(view, "Members")).toContain("Authenticator on"));
+    await waitFor(() => expect(panelText(view, "Members")).toContain("Authenticator · On"));
     expect(maybeButton(view, "Reset Authenticator")).toBeNull();
   });
 });

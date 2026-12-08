@@ -231,7 +231,9 @@ export default function App() {
   // the address bar names.
   function readDeviceRoute(): string | null | undefined {
     if (location.pathname !== "/device") return undefined;
-    const code = new URLSearchParams(location.search).get("code")?.trim() ?? "";
+    const params = new URLSearchParams(location.search);
+    // `code` is canonical; `user_code` is the CLI's spelling and an alias.
+    const code = (params.get("code") ?? params.get("user_code") ?? "").trim();
     return code === "" ? null : code;
   }
 

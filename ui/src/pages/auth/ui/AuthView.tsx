@@ -28,9 +28,11 @@ export default function AuthView(props: AuthViewProps) {
   const [totp, setTotp] = createSignal("");
   const [codeError, setCodeError] = createSignal<string | null>(null);
   const [stepNote, setStepNote] = createSignal<string | null>(null);
+  let nameInput: HTMLInputElement | undefined;
 
   const isJoin = () => props.mode === "join";
-  const canUsePasskey = () => !isJoin() && !needsCode() && passkeySupported();
+  const passkeyOffered = () => !isJoin() && !needsCode();
+  const canUsePasskey = () => passkeyOffered() && passkeySupported();
   const needsCode = () => challenge() !== null;
 
   function restoreWorkspacePath(): void {
@@ -101,6 +103,13 @@ export default function AuthView(props: AuthViewProps) {
   // authenticator.
   async function signInWithPasskey() {
     if (pending()) return;
+    // The Space identifies the Account by its display name, so the name is the
+    // passkey's one prerequisite. Sending an empty one would only ask the Space
+    // for a passkey that cannot exist.
+    if (displayName().trim() === "") {
+      nameInput?.focus();
+      return;
+    }
     setError(null);
     setStepNote(null);
     setPending(true);
@@ -149,8 +158,15 @@ export default function AuthView(props: AuthViewProps) {
         <BotAvatar name="Lark" class="auth__shape auth__shape--2" />
         <BotAvatar name="Nimbus" class="auth__shape auth__shape--3" />
       </div>
-      <section class="auth__intro">
-        <Brand />
+      {/* One single-line entry head across the page: the Brand is the way
+          home, the language switch never wraps, and the form below is one
+          centred 440px column. */}
+      <header class="auth__head">
+        <Brand href="/" />
+        <LocaleSwitch />
+      </header>
+
+      <div class="auth__main">
         <div class="auth__copy">
           <h1>{t("auth.headline")}</h1>
         </div>
@@ -168,155 +184,166 @@ export default function AuthView(props: AuthViewProps) {
             {t("auth.point.computer")}
           </li>
         </ul>
-      </section>
 
-      <section class="auth__card-wrap">
-        <div class="auth__card">
-          <div class="auth__card-head">
-            <Show when={props.mode === "missing-invite"}>
-              <h2>{t("auth.missing.title")}</h2>
-            </Show>
-
-            <Show when={props.mode !== "missing-invite"}>
-              <h2>
-                {needsCode()
-                  ? t("auth.totp.title")
-                  : isJoin()
-                    ? t("auth.join.title")
-                    : t("auth.login.title")}
-              </h2>
-            </Show>
-            <div class="auth__locale">
-              <LocaleSwitch />
-            </div>
-          </div>
-          <Show when={props.mode === "missing-invite"}>
-            <p class="muted auth__missing">
-              {t("auth.missing.lead")} <code>neha serve</code> {t("auth.missing.mid")}{" "}
-              <code>#</code>
-              {t("auth.missing.tail")}
-            </p>
-          </Show>
-          <Show when={props.mode !== "missing-invite"}>
-            <p class="auth__hint">
-              {needsCode()
-                ? t("auth.totp.hint")
-                : isJoin()
-                  ? t("auth.join.hint")
-                  : t("auth.login.hint")}
-            </p>
-            <Show when={pendingDeviceCode()}>
-              {(banner) => (
-                <div class="banner auth__banner" role="status">
-                  {t("device.signin.banner", { code: banner() })}
-                </div>
-              )}
-            </Show>
-
-            <form class="form" onSubmit={submit}>
-              <Show
-                when={needsCode()}
-                fallback={
-                  <>
-                    <label class="field">
-                      <span class="field__label">{t("auth.name")}</span>
-                      <input
-                        class="input"
-                        name="display_name"
-                        autocomplete="username"
-                        maxlength={64}
-                        required
-                        value={displayName()}
-                        onInput={(event) => setDisplayName(event.currentTarget.value)}
-                      />
-                    </label>
-                    <label class="field">
-                      <span class="field__label">{t("auth.password")}</span>
-                      <input
-                        class="input"
-                        name="password"
-                        type="password"
-                        autocomplete={isJoin() ? "new-password" : "current-password"}
-                        required
-                        value={password()}
-                        onInput={(event) => setPassword(event.currentTarget.value)}
-                      />
-                      <span class="field__hint">{t("auth.password.hint")}</span>
-                    </label>
-                  </>
-                }
-              >
-                <label class="field">
-                  <span class="field__label">{t("auth.totp.code")}</span>
-                  <input
-                    class="input mono"
-                    name="totp"
-                    inputmode="numeric"
-                    autocomplete="one-time-code"
-                    pattern="[0-9]{6}"
-                    maxlength={6}
-                    required
-                    autofocus
-                    value={totp()}
-                    onInput={(event) => {
-                      setTotp(event.currentTarget.value);
-                      setCodeError(null);
-                    }}
-                  />
-                  <Show when={codeError()}>
-                    {(message) => (
-                      <span class="form__error" role="alert">
-                        {message()}
-                      </span>
-                    )}
-                  </Show>
-                </label>
+        <section class="auth__card-wrap">
+          <div class="auth__card">
+            <div class="auth__card-head">
+              <Show when={props.mode === "missing-invite"}>
+                <h2>{t("auth.missing.title")}</h2>
               </Show>
 
-              <Show when={stepNote()}>{(note) => <p class="field__hint">{note()}</p>}</Show>
-              <Show when={!needsCode() && error()}>
-                {(reason) => (
-                  <p class="form__error" role="alert">
-                    {messageFor(reason())}
-                  </p>
+              <Show when={props.mode !== "missing-invite"}>
+                <h2>
+                  {needsCode()
+                    ? t("auth.totp.title")
+                    : isJoin()
+                      ? t("auth.join.title")
+                      : t("auth.login.title")}
+                </h2>
+              </Show>
+            </div>
+            <Show when={props.mode === "missing-invite"}>
+              <p class="muted auth__missing">
+                {t("auth.missing.lead")} <code>neha serve</code> {t("auth.missing.mid")}{" "}
+                <code>#</code>
+                {t("auth.missing.tail")}
+              </p>
+            </Show>
+            <Show when={props.mode !== "missing-invite"}>
+              <p class="auth__hint">
+                {needsCode()
+                  ? t("auth.totp.hint")
+                  : isJoin()
+                    ? t("auth.join.hint")
+                    : t("auth.login.hint")}
+              </p>
+              <Show when={pendingDeviceCode()}>
+                {(banner) => (
+                  <div class="banner auth__banner" role="status">
+                    {t("device.signin.banner", { code: banner() })}
+                  </div>
                 )}
               </Show>
 
-              <button class="btn btn--primary btn--wide" type="submit" disabled={pending()}>
-                {pending()
-                  ? t("auth.working")
-                  : needsCode()
-                    ? t("auth.totp.action")
-                    : isJoin()
-                      ? t("auth.join.action")
-                      : t("auth.login.action")}
-              </button>
-              <Show when={needsCode()}>
-                <button
-                  class="link-btn"
-                  type="button"
-                  disabled={pending()}
-                  onClick={backToPassword}
+              <form class="form" onSubmit={submit}>
+                <Show
+                  when={needsCode()}
+                  fallback={
+                    <>
+                      <label class="field">
+                        <span class="field__label">{t("auth.name")}</span>
+                        <input
+                          class="input"
+                          name="display_name"
+                          autocomplete="username"
+                          maxlength={64}
+                          required
+                          ref={nameInput}
+                          value={displayName()}
+                          onInput={(event) => setDisplayName(event.currentTarget.value)}
+                        />
+                      </label>
+                      <label class="field">
+                        <span class="field__label">{t("auth.password")}</span>
+                        <input
+                          class="input"
+                          name="password"
+                          type="password"
+                          autocomplete={isJoin() ? "new-password" : "current-password"}
+                          required
+                          value={password()}
+                          onInput={(event) => setPassword(event.currentTarget.value)}
+                        />
+                        {/* A rule for creating a password says nothing to a User
+                          who is signing in with the one they already have. */}
+                        <Show when={isJoin()}>
+                          <span class="field__hint">{t("auth.password.hint")}</span>
+                        </Show>
+                      </label>
+                    </>
+                  }
                 >
-                  {t("auth.totp.back")}
-                </button>
-              </Show>
-              <Show when={canUsePasskey()}>
-                <button
-                  class="link-btn"
-                  type="button"
-                  disabled={pending() || displayName().trim() === ""}
-                  onClick={signInWithPasskey}
-                >
-                  {t("auth.passkey.action")}
-                </button>
-              </Show>
-            </form>
-          </Show>
+                  <label class="field">
+                    <span class="field__label">{t("auth.totp.code")}</span>
+                    <input
+                      class="input mono"
+                      name="totp"
+                      inputmode="numeric"
+                      autocomplete="one-time-code"
+                      pattern="[0-9]{6}"
+                      maxlength={6}
+                      required
+                      autofocus
+                      value={totp()}
+                      onInput={(event) => {
+                        setTotp(event.currentTarget.value);
+                        setCodeError(null);
+                      }}
+                    />
+                    <Show when={codeError()}>
+                      {(message) => (
+                        <span class="form__error" role="alert">
+                          {message()}
+                        </span>
+                      )}
+                    </Show>
+                  </label>
+                </Show>
 
-          <p class="auth__fine">{t("auth.fine")}</p>
-        </div>
-      </section>
+                <Show when={stepNote()}>{(note) => <p class="field__hint">{note()}</p>}</Show>
+                <Show when={!needsCode() && error()}>
+                  {(reason) => (
+                    <p class="form__error" role="alert">
+                      {messageFor(reason())}
+                    </p>
+                  )}
+                </Show>
+
+                <button class="btn btn--primary btn--wide" type="submit" disabled={pending()}>
+                  {pending()
+                    ? t("auth.working")
+                    : needsCode()
+                      ? t("auth.totp.action")
+                      : isJoin()
+                        ? t("auth.join.action")
+                        : t("auth.login.action")}
+                </button>
+                <Show when={needsCode()}>
+                  <button
+                    class="link-btn"
+                    type="button"
+                    disabled={pending()}
+                    onClick={backToPassword}
+                  >
+                    {t("auth.totp.back")}
+                  </button>
+                </Show>
+                <Show when={passkeyOffered()}>
+                  <Show
+                    when={passkeySupported()}
+                    fallback={
+                      <p class="field__hint auth__passkey-note">
+                        {t("settings.account.passkeys.unsupported")}
+                      </p>
+                    }
+                  >
+                    <button
+                      class="link-btn"
+                      type="button"
+                      disabled={pending()}
+                      onClick={signInWithPasskey}
+                    >
+                      {t("auth.passkey.action")}
+                    </button>
+                  </Show>
+                </Show>
+              </form>
+            </Show>
+
+            <p class="auth__fine">{t("auth.fine")}</p>
+          </div>
+        </section>
+      </div>
 
       <div class="auth__decor auth__decor--bottom" aria-hidden="true">
         <BotAvatar name="Halo" class="auth__shape auth__shape--4" />

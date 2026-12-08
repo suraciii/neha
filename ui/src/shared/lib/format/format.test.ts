@@ -56,8 +56,8 @@ describe("tokenCount", () => {
   });
 
   it("keeps token as the unit in Chinese", () => {
-    expect(tokenCount(1, "zh-CN")).toBe("1 token");
-    expect(tokenCount(12_345, "zh-CN")).toBe("12,345 token");
+    expect(tokenCount(1, "zh-CN")).toBe("1 个 Token");
+    expect(tokenCount(12_345, "zh-CN")).toBe("12,345 个 Token");
   });
 });
 

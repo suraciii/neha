@@ -1,5 +1,5 @@
 import { createEffect, createSignal, onSettled, Show, untrack } from "solid-js";
-import type { Message, TaskView, ThreadSummary } from "@/shared/api";
+import type { BoardView, Message, TaskView, ThreadSummary } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
 import GroupBoard from "@/shared/ui/GroupBoard";
@@ -96,6 +96,7 @@ export default function ChatView(props: ChatViewProps) {
   const [tasks, setTasks] = createSignal<TaskView[]>([]);
   const [boardTasks, setBoardTasks] = createSignal<TaskView[]>([]);
   const [boardTitles, setBoardTitles] = createSignal<Record<string, string>>({});
+  const [boardName, setBoardName] = createSignal<string | null>(null);
   const [tasksError, setTasksError] = createSignal<string | null>(null);
   const [boardTasksError, setBoardTasksError] = createSignal<string | null>(null);
   const [boardTasksLoading, setBoardTasksLoading] = createSignal(false);
@@ -254,8 +255,14 @@ export default function ChatView(props: ChatViewProps) {
     setBoardTasksLoading(true);
     setBoardTasksError(null);
     try {
-      const answer = await props.commands.command<TaskView[]>("task_list", { board });
+      const [answer, shown] = await Promise.all([
+        props.commands.command<TaskView[]>("task_list", { board }),
+        props.commands
+          .command<BoardView>("board_show", { board })
+          .catch(() => null as BoardView | null),
+      ]);
       if (current !== boardTaskGeneration) return;
+      setBoardName(shown?.name ?? null);
       const rows = Array.isArray(answer) ? answer : [];
       setBoardTasks(rows);
       const groups = [...new Set(rows.map((task) => task.group))];
@@ -348,6 +355,7 @@ export default function ChatView(props: ChatViewProps) {
         boardTaskGeneration += 1;
         setBoardTasks([]);
         setBoardTitles({});
+        setBoardName(null);
         setBoardTasksLoading(false);
         setBoardTasksError(null);
       }
@@ -667,6 +675,7 @@ export default function ChatView(props: ChatViewProps) {
                   <GroupBoard
                     group={group()}
                     account={props.account}
+                    boardName={boardName() ?? undefined}
                     tasks={boardTasks()}
                     titles={boardTitles()}
                     users={props.users}

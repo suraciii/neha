@@ -17,20 +17,20 @@ const COPY = {
     approval: "Needs your approval.",
     credential: "Waits for a credential.",
     question: "Has a question for you.",
-    standing_stopped: "A Standing Work you created stopped.",
+    standing_stopped: "An Automation you created stopped.",
     title: {
-      standing_stopped: "Standing Work stopped",
+      standing_stopped: "Automation stopped",
     },
   },
   zh: {
     finished: "完成了一次运行。",
     failed: "运行失败。",
     approval: "等待你的审批。",
-    credential: "等待你提供凭据。",
+    credential: "等待你提供凭证。",
     question: "有一个问题要问你。",
-    standing_stopped: "你创建的 Standing Work 已停止。",
+    standing_stopped: "你创建的自动化已停止。",
     title: {
-      standing_stopped: "Standing Work 已停止",
+      standing_stopped: "自动化已停止",
     },
   },
 };

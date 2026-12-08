@@ -7,7 +7,6 @@ import type {
   CatalogStatus,
   CatalogVendor,
   Computer,
-  CreatedInvitation,
   InFlightMode,
   Invitation,
   Model,
@@ -29,7 +28,10 @@ import type { CustomProviderInput } from "@/shared/ui/ProviderConnectForm";
 import type { SettingsSection } from "../model/settings";
 import type {
   AdminComputer,
+  CreatedInvitationAnswer,
+  DepartureImpact,
   DesktopCapability,
+  DirectoryMember,
   SessionsStatus,
   SettingsReadStatus,
 } from "../model/store";
@@ -103,8 +105,12 @@ export interface SettingsDialogState {
   yourSpacesUrl: string | null;
   /** From SettingsState.users. */
   users: User[];
+  /** From SettingsState.directoryMembers. */
+  directoryMembers: DirectoryMember[];
   /** From SettingsState.invitations. */
   invitations: Invitation[];
+  /** From SettingsState.managePending: a removed Member's cleanup is pending. */
+  managePending: boolean;
   /** From SettingsState.welcomeBot. */
   welcomeBot: boolean;
   /** From SettingsState.spaceSettingsLoaded. */
@@ -231,9 +237,13 @@ export interface SettingsDialogActions {
   /** From createSettings().refreshCatalog. */
   onCatalog: () => Promise<boolean>;
   /** From createSettings().createInvitation. */
-  onInvite: (label: string) => Promise<CreatedInvitation | null>;
+  onInvite: (label: string) => Promise<CreatedInvitationAnswer | null>;
   /** From createSettings().revokeInvitation. */
   onRevokeInvitation: (invitation: string) => Promise<boolean>;
+  /** From createSettings().memberRemoveImpact. */
+  onMemberRemoveImpact: (user: string) => Promise<DepartureImpact | null>;
+  /** From createSettings().removeMember. */
+  onMemberRemove: (user: string) => Promise<boolean>;
   /** From createSettings().setUserRole. */
   onSetRole: (user: string, role: "admin" | "member") => Promise<boolean>;
   /** From createSettings().transferSpace. */
@@ -327,7 +337,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   const reads = (section: SettingsSection) =>
     SETTINGS_GROUPS.some(({ sections }) => sections.includes(section)) &&
     ((section !== "space-computers" && section !== "invitations") || administers()) &&
-    (section !== "invitations" || props.state.hosted === false);
+    (section !== "invitations" || props.state.hosted !== null);
 
   // The same sections under the group that names their context. A group whose
   // only rows this User may not read draws no heading.
@@ -360,6 +370,15 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   // list, where no section is open yet.
   const active = (): SettingsSection | null =>
     props.section === null ? (props.mobile ? null : "preferences") : shown();
+
+  // The note above the panes belongs to the section that wrote it. Changing
+  // sections drops it, so a save from one section never reads as another's.
+  createEffect(
+    () => shown(),
+    () => {
+      setNote(null);
+    },
+  );
 
   // The dialog holds the keyboard while it is open, and opening it puts focus
   // on Close, so a keyboard reader can leave the way they arrived.
@@ -613,12 +632,16 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                   account={props.state.account}
                   hosted={props.state.hosted}
                   users={props.state.users}
+                  directoryMembers={props.state.directoryMembers}
                   status={props.state.usersStatus}
                   canManage={administers() && props.state.hosted !== null}
                   busy={props.state.busy}
                   onSetRole={props.actions.onSetRole}
                   onTransfer={props.actions.onTransfer}
                   onAuthenticatorReset={props.actions.onAuthenticatorReset}
+                  managePending={props.state.managePending}
+                  onMemberRemoveImpact={props.actions.onMemberRemoveImpact}
+                  onMemberRemove={props.actions.onMemberRemove}
                   onRefresh={props.actions.onRefreshPeople}
                   onNote={showNote}
                 />
@@ -627,7 +650,8 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                   so no other User reads this section or its navigation row. */}
                 <InvitationsSection
                   state={sections.invitations}
-                  shown={shown() === "invitations" && administers() && props.state.hosted === false}
+                  shown={shown() === "invitations" && administers() && props.state.hosted !== null}
+                  hosted={props.state.hosted === true}
                   invitations={props.state.invitations}
                   status={props.state.invitationsStatus}
                   busy={props.state.busy}

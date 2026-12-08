@@ -180,6 +180,11 @@ export default function ResetView(props: ResetViewProps) {
               </button>
             </form>
           </Show>
+          {/* A refused reset must not trap the reader on this route: the way
+              back to the sign-in card stays one quiet link. */}
+          <a class="host__forgot" href="/">
+            {t("host.reset.back")}
+          </a>
         </section>
       }
     >

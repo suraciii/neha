@@ -1,6 +1,7 @@
-import { Show } from "solid-js";
+import { For, Show } from "solid-js";
 import type { Account, CatalogVendor } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { createMediaQuery } from "@/shared/lib/viewport";
 import HelpPopover from "@/shared/ui/HelpPopover";
 import Icon from "@/shared/ui/Icon";
 import LocaleSwitch from "@/shared/ui/LocaleSwitch";
@@ -28,6 +29,10 @@ export interface SetupPageProps {
 export default function SetupPage(props: SetupPageProps) {
   // The form's own labels stay short. What a field means lives here, behind a
   // focusable help control, so first run reads as one quiet form.
+  // Only the widest layout has a free right margin for a floating note; at
+  // every narrower width the same words expand in the head's own row, so the
+  // note can never cover the form or its Connect action.
+  const roomy = createMediaQuery("(min-width: 1400px)");
   const helpEntries = () => [
     {
       term: t("setup.provider.mode"),
@@ -69,13 +74,34 @@ export default function SetupPage(props: SetupPageProps) {
         <div class="setup__top">
           <LocaleSwitch class="setup__locale" />
           <Show when={props.account.is_admin}>
-            <HelpPopover
-              class="setup__help"
-              label={t("setup.help")}
-              title={t("setup.provider.panelTitle")}
-              closeLabel={t("common.close")}
-              entries={helpEntries()}
-            />
+            <Show
+              when={roomy()}
+              fallback={
+                <details class="setup__help-inline">
+                  <summary aria-label={t("setup.help")}>
+                    <Icon name="info" size="sm" />
+                  </summary>
+                  <dl>
+                    <For each={helpEntries()}>
+                      {(entry) => (
+                        <>
+                          <dt>{entry.term}</dt>
+                          <dd>{entry.detail}</dd>
+                        </>
+                      )}
+                    </For>
+                  </dl>
+                </details>
+              }
+            >
+              <HelpPopover
+                class="setup__help"
+                label={t("setup.help")}
+                title={t("setup.provider.panelTitle")}
+                closeLabel={t("common.close")}
+                entries={helpEntries()}
+              />
+            </Show>
           </Show>
         </div>
         <h1>{t("setup.provider.title")}</h1>

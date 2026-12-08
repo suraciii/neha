@@ -1,4 +1,4 @@
-import { For, Show } from "solid-js";
+import { createSignal, For, Show } from "solid-js";
 import type { InFlightMode } from "@/shared/api";
 import { locale, type MessageKey, setLocale, t } from "@/shared/i18n";
 import { runDetailsEnabled, setRunDetailsEnabled } from "@/shared/lib/runDetails";
@@ -49,9 +49,11 @@ export default function PreferencesSection(props: {
   onInFlightMode: (mode: InFlightMode) => Promise<boolean>;
   onNote: (key: MessageKey | null) => void;
 }) {
+  const [error, setError] = createSignal<MessageKey | null>(null);
+
   async function chooseInFlightMode(mode: InFlightMode) {
     const saved = await props.onInFlightMode(mode);
-    if (!saved) props.onNote("settings.sending.error");
+    setError(saved ? null : "settings.sending.error");
   }
 
   return (
@@ -98,7 +100,7 @@ export default function PreferencesSection(props: {
                 <Icon name="globe" size="sm" />
               </span>
               <span class="row__text">
-                <span class="row__name">English</span>
+                <span class="row__name">{t("locale.name.en")}</span>
               </span>
               <input
                 class="settings-choice__input"
@@ -114,7 +116,7 @@ export default function PreferencesSection(props: {
                 <Icon name="globe" size="sm" />
               </span>
               <span class="row__text">
-                <span class="row__name">简体中文</span>
+                <span class="row__name">{t("locale.name.zh")}</span>
               </span>
               <input
                 class="settings-choice__input"
@@ -155,6 +157,13 @@ export default function PreferencesSection(props: {
               )}
             </For>
           </div>
+          <Show when={error()}>
+            {(key) => (
+              <p class="banner banner--error" role="alert">
+                {t(key())}
+              </p>
+            )}
+          </Show>
         </div>
 
         <div class="settings-preferences__group">

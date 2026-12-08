@@ -133,21 +133,21 @@ export default function SpaceList(props: SpaceListProps) {
               />
               <button
                 class="spacelist__action"
-                type="submit"
-                aria-label={t("spaces.rename.save")}
-                title={t("spaces.rename.save")}
-                disabled={draft().trim() === ""}
-              >
-                <Icon name="check" size="sm" />
-              </button>
-              <button
-                class="spacelist__action"
                 type="button"
                 aria-label={t("common.cancel")}
                 title={t("common.cancel")}
                 onClick={() => props.onCancelRename?.()}
               >
                 <Icon name="x" size="sm" />
+              </button>
+              <button
+                class="spacelist__action"
+                type="submit"
+                aria-label={t("spaces.rename.save")}
+                title={t("spaces.rename.save")}
+                disabled={draft().trim() === ""}
+              >
+                <Icon name="check" size="sm" />
               </button>
             </form>
           }

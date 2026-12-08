@@ -82,6 +82,8 @@ function VaultRow(props: {
   const [value, setValue] = createSignal("");
   // The message a refused write showed, kept while that editor stays open.
   const [error, setError] = createSignal<string | null>(null);
+  let editTrigger: HTMLButtonElement | undefined;
+  let replaceTrigger: HTMLButtonElement | undefined;
   // The editor that was open when the draft was last built, so opening another
   // editor (or reopening this one) starts from the entry again.
   // The editor and entry the draft was built for. A last-use update keeps the
@@ -155,9 +157,34 @@ function VaultRow(props: {
       !props.busy &&
       labelText() !== "" &&
       hintText() !== "" &&
+      // A chosen list with no Bot allows no one, so the editor refuses it.
+      (everyBot() || chosen().length > 0) &&
       (input.label !== undefined || input.hint !== undefined || input.bots !== undefined)
     );
   };
+
+  // Escape inside an inline editor leaves that editor only: the Settings
+  // dialog behind it stays open, and the row's own action takes the focus.
+  createEffect(
+    () => form(),
+    (current) => {
+      if (current === null) return;
+      const closing = current;
+      const onEscape = (event: KeyboardEvent) => {
+        if (event.key !== "Escape") return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        if (props.busy) return;
+        props.onClose();
+        queueMicrotask(() => {
+          if (closing === "replace") replaceTrigger?.focus();
+          else editTrigger?.focus();
+        });
+      };
+      document.addEventListener("keydown", onEscape, true);
+      return () => document.removeEventListener("keydown", onEscape, true);
+    },
+  );
 
   function toggleEveryBot(next: boolean) {
     setEveryBot(next);
@@ -220,6 +247,7 @@ function VaultRow(props: {
       </span>
       <div class="row__actions">
         <button
+          ref={editTrigger}
           class="btn btn--quiet"
           type="button"
           aria-expanded={form() === "edit" ? "true" : "false"}
@@ -230,6 +258,7 @@ function VaultRow(props: {
           {t("settings.vault.edit")}
         </button>
         <button
+          ref={replaceTrigger}
           class="btn btn--quiet"
           type="button"
           aria-expanded={form() === "replace" ? "true" : "false"}

@@ -25,12 +25,6 @@ export interface SpacesHomeState {
   renaming: string | null;
   /** From HostApp's renameTo signal. */
   renameTo: string;
-  /** From HostApp's generatedSpaceInvitation signal. */
-  generatedSpaceInvitation: (CreatedSpaceInvitation & { spaceName: string }) | null;
-  /** From HostApp's generatingSpaceInvitation signal. */
-  generatingSpaceInvitation: string | null;
-  /** From HostApp's spaceInvitationCopied signal. */
-  spaceInvitationCopied: boolean;
   /** From HostApp's configured email-verification flag. */
   emailVerification: boolean;
   /** From HostApp's emailCode signal. */
@@ -74,16 +68,6 @@ export interface SpacesHomeActions {
   requestDeleteSpace: (space: Space, trigger: HTMLButtonElement) => void;
   /** From HostApp's requestLeaveSpace handler. */
   requestLeaveSpace: (space: Space, trigger: HTMLButtonElement) => void;
-  /** From HostApp's requestSpaceMembers handler. */
-  requestSpaceMembers: (space: Space, trigger: HTMLButtonElement) => void;
-  /** From HostApp's requestSpaceInvitations handler. */
-  requestSpaceInvitations: (space: Space, trigger: HTMLButtonElement) => void;
-  /** From HostApp's generateSpaceInvitation handler. */
-  generateSpaceInvitation: (space: Space, event: MouseEvent) => void;
-  /** From HostApp's copySpaceInvitation handler. */
-  copySpaceInvitation: () => Promise<void>;
-  /** From HostApp's dismissSpaceInvitation handler. */
-  dismissSpaceInvitation: () => void;
   /** From HostApp's open handler. */
   open: (space: Space) => void;
   /** Routes to a checked invitation page without leaving the page. */
@@ -95,8 +79,6 @@ export interface SpacesHomeRefs {
   setSpacesHeading: (element: HTMLHeadingElement) => void;
   /** From HostApp's emailCodeInput assignment. */
   setEmailCodeInput: (element: HTMLInputElement) => void;
-  /** From HostApp's operatorRefs.spaceInviteUrl assignment. */
-  setSpaceInviteUrl: (element: HTMLInputElement) => void;
 }
 
 export interface SpacesHomeProps {
@@ -151,32 +133,11 @@ export default function SpacesHome(props: SpacesHomeProps) {
     props.actions.joinInvitation(link.url);
   }
 
-  // A Member has no administration action; the row then shows only Open and
-  // Leave rather than an ellipsis that opens an empty menu.
+  // Your Spaces lists only opening, renaming, deleting, and leaving a Space:
+  // Members and Invitations live in each Space's Settings. A Member therefore
+  // sees no administration action and no ellipsis.
   function spaceMenuItems(space: Space): ActionMenuItem[] {
     const items: ActionMenuItem[] = [];
-    if (props.actions.managesSpace(space)) {
-      items.push(
-        {
-          label: t("host.space_members.action"),
-          ariaLabel: t("host.space_members.aria", { name: space.name }),
-          disabled: props.state.busy,
-          onSelect: () => {
-            const trigger = menuTriggers.get(space.id);
-            if (trigger) props.actions.requestSpaceMembers(space, trigger);
-          },
-        },
-        {
-          label: t("host.space_invitations.action"),
-          ariaLabel: t("host.space_invitations.aria", { name: space.name }),
-          disabled: props.state.busy,
-          onSelect: () => {
-            const trigger = menuTriggers.get(space.id);
-            if (trigger) props.actions.requestSpaceInvitations(space, trigger);
-          },
-        },
-      );
-    }
     if (props.actions.ownsSpace(space)) {
       items.push(
         {
@@ -355,21 +316,6 @@ export default function SpacesHome(props: SpacesHomeProps) {
                             {t("host.space_leave.action")}
                           </button>
                         </Show>
-                        <Show when={props.actions.managesSpace(space)}>
-                          <button
-                            class="btn btn--quiet"
-                            type="button"
-                            onClick={(event) => props.actions.generateSpaceInvitation(space, event)}
-                            disabled={props.state.busy || space.status !== "active"}
-                            aria-label={t("host.space_invite.invite_aria", {
-                              name: space.name,
-                            })}
-                          >
-                            {props.state.generatingSpaceInvitation === space.id
-                              ? t("host.space_invite.generating")
-                              : t("host.space_invite.invite")}
-                          </button>
-                        </Show>
                         <Show when={spaceMenuItems(space).length > 0}>
                           <ActionMenu
                             label={t("notify.rowMenu", { name: space.name })}
@@ -400,9 +346,6 @@ export default function SpacesHome(props: SpacesHomeProps) {
                         onInput={(event) => props.actions.setRenameTo(event.currentTarget.value)}
                         required
                       />
-                      <button class="btn btn--primary" type="submit" disabled={props.state.busy}>
-                        {t("host.spaces.rename_action")}
-                      </button>
                       <button
                         class="btn btn--quiet"
                         type="button"
@@ -410,62 +353,15 @@ export default function SpacesHome(props: SpacesHomeProps) {
                       >
                         {t("common.cancel")}
                       </button>
+                      <button class="btn btn--primary" type="submit" disabled={props.state.busy}>
+                        {t("host.spaces.rename_action")}
+                      </button>
                     </form>
                   </Show>
                 </li>
               )}
             </For>
           </ul>
-        </Show>
-        <Show when={props.state.generatedSpaceInvitation}>
-          {(generated) => (
-            <section class="host__space-invite-link" aria-labelledby="host-space-invite-link-title">
-              <div class="host__space-invite-link-head">
-                <div>
-                  <h2 id="host-space-invite-link-title">{t("host.space_invite.link_title")}</h2>
-                  <p class="host__muted">
-                    {t("host.space_invite.link_hint", {
-                      space: generated().spaceName,
-                    })}
-                  </p>
-                </div>
-                <button
-                  class="btn btn--quiet"
-                  type="button"
-                  onClick={props.actions.dismissSpaceInvitation}
-                  disabled={props.state.busy}
-                >
-                  {t("host.space_invite.done")}
-                </button>
-              </div>
-              <label class="field">
-                <span class="field__label">{t("host.space_invite.link")}</span>
-                <input
-                  ref={(element) => {
-                    props.refs.setSpaceInviteUrl(element);
-                  }}
-                  class="input host__space-invite-url mono"
-                  readonly
-                  value={generated().url}
-                  onFocus={(event) => event.currentTarget.select()}
-                  spellcheck={false}
-                />
-              </label>
-              <p class="host__muted">{t("host.space_invite.once")}</p>
-              <div class="host__space-invite-link-actions">
-                <button
-                  class="btn btn--primary"
-                  type="button"
-                  onClick={() => void props.actions.copySpaceInvitation()}
-                  disabled={props.state.busy}
-                >
-                  {props.state.spaceInvitationCopied
-                    ? t("host.space_invite.copied")
-                    : t("host.space_invite.copy")}
-                </button>
-              </div>
-            </section>
-          )}
         </Show>
       </section>
 

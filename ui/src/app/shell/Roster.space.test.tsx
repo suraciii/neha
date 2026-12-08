@@ -253,6 +253,11 @@ describe("the roster's Hosted Space chip", () => {
     const form = view.container.querySelector<HTMLFormElement>(".spacejoin");
     if (!field || !form) throw new Error("no invitation form");
     await waitFor(() => expect(document.activeElement).toBe(field));
+    expect(
+      [...form.querySelectorAll(".spacejoin__actions .btn")].map((button) =>
+        button.textContent?.trim(),
+      ),
+    ).toEqual(["Cancel", "Continue"]);
 
     flush(() => fireEvent.input(field, { target: { value: "/space-invite#secret" } }));
     flush(() => fireEvent.submit(form));

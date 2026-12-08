@@ -25,13 +25,21 @@ import type {
   ThinkingLevel,
   User,
 } from "@/shared/api";
-import { type Commands, ProtocolError } from "@/shared/api";
+import { ApiError, type Commands, ProtocolError } from "@/shared/api";
 import { providerWriteError } from "@/shared/lib/errors";
 import { type CustomProviderInput, customProviderArguments } from "@/shared/ui/ProviderConnectForm";
 import { createPreferencesSection } from "./sections/preferences";
 import { createSessionSection } from "./sections/session";
 import { createVaultSection } from "./sections/vault";
-import type { AdminComputer, DesktopCapability, SettingsState } from "./store";
+import type {
+  AdminComputer,
+  CreatedInvitationAnswer,
+  DepartureImpact,
+  DesktopCapability,
+  DirectoryMember,
+  SettingsState,
+  SpaceInvitation,
+} from "./store";
 
 // What the Settings dialog lists: the Providers, the Models, the Computers, the
 // Vault, the People, the Devices, the catalog, the reader's own account, or the
@@ -112,6 +120,135 @@ export function createSettings(deps: SettingsDeps) {
   // Writes the fields one handler names into the settings slice.
   function patch(values: Partial<SettingsState>) {
     setState((draft) => Object.assign(draft, values));
+  }
+
+  // A Hosted Space's Members and invitations live in the Control Plane, so its
+  // Settings reads and writes reach the Space's own `/api/space/*` directory
+  // rather than a Record command. A Local Space never calls these.
+  async function directoryRequest<T>(
+    method: "GET" | "POST",
+    path: string,
+    body?: unknown,
+  ): Promise<T> {
+    const response = await fetch(path, {
+      method,
+      credentials: "same-origin",
+      headers: { "content-type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    if (!response.ok) {
+      let refusal: { code?: string; message?: string } = {};
+      try {
+        refusal = (await response.json()) as { code?: string; message?: string };
+      } catch {
+        // A refusal without a body still carries its status.
+      }
+      throw new ApiError(
+        response.status,
+        refusal.code ?? "http_error",
+        refusal.message ?? `Request failed (${response.status})`,
+      );
+    }
+    if (response.status === 204) return undefined as T;
+    return (await response.json()) as T;
+  }
+
+  // A directory timestamp is Unix microseconds; the Record's own invitation
+  // times are ISO strings, so map one to the other before the list renders.
+  function timestampText(micros: unknown): string | null {
+    if (typeof micros !== "number" || !Number.isSafeInteger(micros) || micros < 0) return null;
+    const date = new Date(Math.floor(micros / 1_000));
+    return Number.isNaN(date.getTime()) ? null : date.toISOString();
+  }
+
+  function parseDirectoryMembers(value: unknown): DirectoryMember[] | null {
+    if (!Array.isArray(value)) return null;
+    const members: DirectoryMember[] = [];
+    for (const entry of value) {
+      if (!entry || typeof entry !== "object") return null;
+      const member = entry as Record<string, unknown>;
+      const role = member.role;
+      if (
+        typeof member.local_user_id !== "string" ||
+        typeof member.display_name !== "string" ||
+        (role !== "owner" && role !== "admin" && role !== "member") ||
+        typeof member.is_owner !== "boolean" ||
+        typeof member.is_operator !== "boolean" ||
+        typeof member.has_authenticator !== "boolean"
+      ) {
+        return null;
+      }
+      members.push({
+        local_user_id: member.local_user_id,
+        display_name: member.display_name,
+        email: typeof member.email === "string" ? member.email : null,
+        username: typeof member.username === "string" ? member.username : null,
+        role,
+        is_owner: member.is_owner,
+        is_operator: member.is_operator,
+        has_authenticator: member.has_authenticator,
+      });
+    }
+    return members;
+  }
+
+  function parseDirectoryInvitation(value: unknown): SpaceInvitation | null {
+    if (!value || typeof value !== "object") return null;
+    const invitation = value as Record<string, unknown>;
+    const createdAt = timestampText(invitation.created_at);
+    const expiresAt = timestampText(invitation.expires_at);
+    if (typeof invitation.id !== "string" || createdAt === null || expiresAt === null) return null;
+    const status =
+      invitation.status === "pending" ||
+      invitation.status === "used" ||
+      invitation.status === "expired" ||
+      invitation.status === "revoked"
+        ? invitation.status
+        : undefined;
+    return {
+      id: invitation.id,
+      label: typeof invitation.label === "string" ? invitation.label : "",
+      created_at: createdAt,
+      expires_at: expiresAt,
+      ...(status === undefined ? {} : { status }),
+    };
+  }
+
+  function parseDirectoryInvitations(value: unknown): SpaceInvitation[] | null {
+    if (!Array.isArray(value)) return null;
+    const invitations: SpaceInvitation[] = [];
+    for (const entry of value) {
+      const invitation = parseDirectoryInvitation(entry);
+      if (invitation === null) return null;
+      // The directory lists history; this view admits only links that still
+      // work. A revoked/used/expired row must never offer a copy or a revoke.
+      // A Hosted row must state that it is pending; an unknown or missing state
+      // is never allowed to become a copy/revoke target.
+      if (invitation.status !== "pending") continue;
+      invitations.push(invitation);
+    }
+    return invitations;
+  }
+
+  // The six counts a removal preview names; a refused or malformed answer keeps
+  // the dialog from claiming what will happen.
+  function parseDepartureImpact(value: unknown): DepartureImpact | null {
+    if (!value || typeof value !== "object") return null;
+    const answer = value as Record<string, unknown>;
+    const impact: DepartureImpact = {
+      owned_bots: 0,
+      shared_bots: 0,
+      affected_other_standing_work: 0,
+      shared_pages_to_archive: 0,
+      private_pages_deleted: 0,
+      groups_needing_successor: 0,
+    };
+    for (const key of Object.keys(impact) as (keyof DepartureImpact)[]) {
+      const count = answer[key];
+      if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 0) return null;
+      impact[key] = count;
+    }
+    return impact;
   }
 
   // Each Settings read owns a request number. A retry or a record event can
@@ -210,31 +347,48 @@ export function createSettings(deps: SettingsDeps) {
     }
   }
 
-  // General owns its Retry. Only an unknown deployment that resolves Local
+  // General owns its Retry. An unknown deployment that resolves either way
   // needs the invitation follow-up; Members keeps its own Users read and Retry.
   async function refreshGeneral(): Promise<boolean> {
     const unknown = state.hosted === null;
     const ready = await refreshSpacePolicies();
-    if (ready && unknown && state.hosted === false) await refreshInvitations();
+    if (ready && unknown && state.hosted === true) {
+      // Members were read through the Local Record while the deployment was
+      // unknown; a Hosted Space's roster comes from its directory.
+      await Promise.all([refreshInvitations(), refreshPeople(false)]);
+    } else if (ready && unknown && state.hosted === false) {
+      await refreshInvitations();
+    }
     return ready;
   }
 
-  // Invitations are a Local Admin-only read with their own Retry. A Member or a
-  // Hosted Space has no invitation list, so the section stays idle.
+  // Invitations are an Owner or Admin read with their own Retry, in every
+  // Deployment: a Hosted Space reads its Control Plane directory.
   async function refreshInvitations(): Promise<void> {
     const request = ++invitationsRequest;
-    if (state.hosted !== false || !account()?.is_admin) {
+    if (state.hosted === null || !account()?.is_admin) {
       patch({ invitations: [], invitationsStatus: "idle" });
       return;
     }
     patch({ invitationsStatus: "loading" });
     try {
-      const invitations = await commands.command<Invitation[]>("invitation_list");
+      const invitations =
+        state.hosted === true
+          ? await readDirectoryInvitations()
+          : await commands.command<Invitation[]>("invitation_list");
       if (request !== invitationsRequest) return;
       patch({ invitations, invitationsStatus: "ready" });
     } catch {
       if (request === invitationsRequest) patch({ invitationsStatus: "error" });
     }
+  }
+
+  async function readDirectoryInvitations(): Promise<SpaceInvitation[]> {
+    const invitations = parseDirectoryInvitations(
+      await directoryRequest<unknown>("GET", "/api/space/invitations"),
+    );
+    if (invitations === null) throw new ApiError(502, "invalid_answer", "invalid invitation list");
+    return invitations;
   }
 
   async function loadSettings() {
@@ -244,12 +398,17 @@ export function createSettings(deps: SettingsDeps) {
     // barrier. Start them with the other reads so a slow unrelated list cannot
     // delay their data or Retry state; managing still covers the whole opening.
     const policies = refreshSpacePolicies();
-    const users = refreshUsers();
+    // The deployment decides where the People read goes, so it follows the
+    // policy answer while the other lists keep their own start.
+    const users = (async () => {
+      await policies;
+      return refreshUsers();
+    })();
     void vault.refreshVaultRead();
-    // Users do not wait for General. Only a confirmed Local Space may read the
+    // Users do not wait for General. Only a confirmed deployment may read the
     // invitation list, after both the deployment and the reader's role landed.
     const invitations = Promise.all([policies, users]).then(([known]) => {
-      if (known && state.hosted === false) return refreshInvitations();
+      if (known && state.hosted !== null) return refreshInvitations();
       return Promise.resolve();
     });
     // These reads fail independently: one refused list must not turn another
@@ -266,7 +425,10 @@ export function createSettings(deps: SettingsDeps) {
     if (request === settingsRequest) patch({ managing: false });
   }
 
-  function adoptUsers(users: User[]): void {
+  // The signed-in User's own role may have changed in the list just read; the
+  // Account the shell holds follows it, and a demotion stops reading an
+  // Admin's invitation list.
+  function adoptSelfRole(users: Pick<User, "id" | "role">[]): void {
     const me = account();
     const self = me ? users.find((known) => known.id === me.id) : undefined;
     if (me && self && (me.role !== self.role || me.is_admin !== (self.role !== "member"))) {
@@ -285,10 +447,43 @@ export function createSettings(deps: SettingsDeps) {
         });
       }
     }
+  }
+
+  function adoptUsers(users: User[]): void {
+    adoptSelfRole(users);
     patch({ users, usersStatus: "ready" });
   }
 
+  // A Hosted Space reads its Members from the Control Plane directory, which
+  // carries the sign-in identity, Operator flag, and Authenticator state the
+  // Record's own User list cannot.
+  async function readDirectoryUsers(request: number): Promise<boolean> {
+    try {
+      const members = parseDirectoryMembers(
+        await directoryRequest<unknown>("GET", "/api/space/members"),
+      );
+      if (request !== peopleRequest) return false;
+      if (members === null) throw new ApiError(502, "invalid_answer", "invalid member list");
+      adoptSelfRole(members.map((member) => ({ id: member.local_user_id, role: member.role })));
+      patch({
+        directoryMembers: members,
+        users: members.map((member) => ({
+          id: member.local_user_id,
+          display_name: member.display_name,
+          role: member.role,
+          authenticator: member.has_authenticator,
+        })),
+        usersStatus: "ready",
+      });
+      return true;
+    } catch {
+      if (request === peopleRequest) patch({ usersStatus: "error" });
+      return false;
+    }
+  }
+
   async function readUsers(request: number): Promise<boolean> {
+    if (untrack(() => state.hosted) === true) return readDirectoryUsers(request);
     try {
       const users = await commands.command<User[]>("user_list");
       if (request !== peopleRequest) return false;
@@ -322,7 +517,7 @@ export function createSettings(deps: SettingsDeps) {
     await Promise.all([
       readPolicies && !readDeployment ? refreshSpacePolicies() : Promise.resolve(),
       readPolicies ? refreshDesktopCapability() : Promise.resolve(),
-      state.hosted === false ? refreshInvitations() : Promise.resolve(),
+      state.hosted !== null ? refreshInvitations() : Promise.resolve(),
     ]);
   }
 
@@ -530,7 +725,10 @@ export function createSettings(deps: SettingsDeps) {
   }
 
   function peopleRefusal(reason: unknown, what: "role" | "invitation"): unknown {
-    if (reason instanceof ProtocolError && reason.code === "forbidden") {
+    if (
+      (reason instanceof ProtocolError || reason instanceof ApiError) &&
+      reason.code === "forbidden"
+    ) {
       return {
         key: what === "role" ? "settings.people.error.role" : "settings.people.error.invitation",
       };
@@ -538,7 +736,8 @@ export function createSettings(deps: SettingsDeps) {
     return reason;
   }
 
-  async function createInvitation(label: string): Promise<CreatedInvitation | null> {
+  async function createInvitation(label: string): Promise<CreatedInvitationAnswer | null> {
+    if (untrack(() => state.hosted) === true) return createDirectoryInvitation(label);
     const write = ++invitationWriteRequest;
     patch({ managing: true, manageError: null });
     try {
@@ -582,11 +781,96 @@ export function createSettings(deps: SettingsDeps) {
     }
   }
 
+  // A Hosted Space's directory makes the invitation and returns the
+  // root-origin link once; it has no Record secret to turn into a link.
+  async function createDirectoryInvitation(label: string): Promise<CreatedInvitationAnswer | null> {
+    const write = ++invitationWriteRequest;
+    patch({ managing: true, manageError: null });
+    try {
+      const answer = await directoryRequest<unknown>(
+        "POST",
+        "/api/space/invitations",
+        label === "" ? {} : { label },
+      );
+      const invitation =
+        answer && typeof answer === "object"
+          ? parseDirectoryInvitation((answer as { invitation?: unknown }).invitation)
+          : null;
+      // The link is shown only for a link that still admits someone: a
+      // missing/unknown state is never defaulted to pending here.
+      if (invitation === null || invitation.status !== "pending") {
+        throw new ApiError(502, "invalid_answer", "invalid invitation");
+      }
+      const url = (answer as { url?: unknown }).url;
+      void refreshInvitations();
+      if (write !== invitationWriteRequest) return null;
+      if (!account()?.is_admin) {
+        patch({ managing: false });
+        return null;
+      }
+      setState((draft) => {
+        draft.invitations = [
+          invitation,
+          ...draft.invitations.filter((known) => known.id !== invitation.id),
+        ];
+        draft.managing = false;
+      });
+      return { invitation, url: typeof url === "string" && url !== "" ? url : null };
+    } catch (reason) {
+      if (write !== invitationWriteRequest) {
+        void refreshInvitations();
+        return null;
+      }
+      if (!account()?.is_admin) {
+        void refreshInvitations();
+        patch({ managing: false });
+        return null;
+      }
+      patch({ manageError: peopleRefusal(reason, "invitation"), managing: false });
+      return null;
+    }
+  }
+
   async function revokeInvitation(invitation: string): Promise<boolean> {
+    if (untrack(() => state.hosted) === true) return revokeDirectoryInvitation(invitation);
     const write = ++invitationWriteRequest;
     patch({ managing: true, manageError: null });
     try {
       await commands.command("invitation_revoke", { invitation });
+      void refreshInvitations();
+      if (write !== invitationWriteRequest) return false;
+      if (!account()?.is_admin) {
+        patch({ managing: false });
+        return false;
+      }
+      setState((draft) => {
+        draft.invitations = draft.invitations.filter((known) => known.id !== invitation);
+        draft.managing = false;
+      });
+      return true;
+    } catch (reason) {
+      if (write !== invitationWriteRequest) {
+        void refreshInvitations();
+        return false;
+      }
+      if (!account()?.is_admin) {
+        void refreshInvitations();
+        patch({ managing: false });
+        return false;
+      }
+      patch({ manageError: peopleRefusal(reason, "invitation"), managing: false });
+      return false;
+    }
+  }
+
+  async function revokeDirectoryInvitation(invitation: string): Promise<boolean> {
+    const write = ++invitationWriteRequest;
+    patch({ managing: true, manageError: null });
+    try {
+      await directoryRequest<void>(
+        "POST",
+        `/api/space/invitations/${encodeURIComponent(invitation)}/revoke`,
+      );
       void refreshInvitations();
       if (write !== invitationWriteRequest) return false;
       if (!account()?.is_admin) {
@@ -620,7 +904,11 @@ export function createSettings(deps: SettingsDeps) {
         user,
         role,
       });
-      adoptUsers(answer.users);
+      // A Hosted Space's list also carries the directory's Authenticator and
+      // Operator facts, so its refresh reads the directory again instead of
+      // publishing the Record's narrower answer.
+      if (untrack(() => state.hosted) === true) await refreshUsers();
+      else adoptUsers(answer.users);
       patch({ managing: false });
       return true;
     } catch (reason) {
@@ -635,11 +923,88 @@ export function createSettings(deps: SettingsDeps) {
       const answer = await commands.command<{ user: string; users: User[] }>("user_transfer", {
         user,
       });
-      adoptUsers(answer.users);
+      if (untrack(() => state.hosted) === true) await refreshUsers();
+      else adoptUsers(answer.users);
       patch({ managing: false });
       return true;
     } catch (reason) {
       patch({ manageError: peopleRefusal(reason, "role"), managing: false });
+      return false;
+    }
+  }
+
+  // Removing a Member belongs to a Hosted Space's Control Plane directory: the
+  // preview names what leaves with them, and the remove ends their Membership.
+  async function memberRemoveImpact(user: string): Promise<DepartureImpact | null> {
+    if (untrack(() => state.hosted) !== true) return null;
+    try {
+      return parseDepartureImpact(
+        await directoryRequest<unknown>(
+          "GET",
+          `/api/space/members/${encodeURIComponent(user)}/remove-impact`,
+        ),
+      );
+    } catch {
+      return null;
+    }
+  }
+
+  // The directory has already ended the Member's access; take the row out of
+  // both cached lists before the roster read, so a failed read cannot leave a
+  // removed Member looking actionable while its Retry is shown.
+  function dropMember(user: string) {
+    patch({
+      users: untrack(() => state.users).filter((known) => known.id !== user),
+      directoryMembers: untrack(() => state.directoryMembers).filter(
+        (known) => known.local_user_id !== user,
+      ),
+    });
+  }
+
+  async function removeMember(user: string): Promise<boolean> {
+    if (untrack(() => state.hosted) !== true) return false;
+    patch({ managing: true, manageError: null, managePending: false });
+    try {
+      await directoryRequest<void>("POST", `/api/space/members/${encodeURIComponent(user)}/remove`);
+      dropMember(user);
+      await refreshUsers();
+      patch({ managing: false });
+      return true;
+    } catch (reason) {
+      // The directory answers 503 cleanup_pending after it has already removed
+      // the Member: the roster is refreshed and the row stays gone, with the
+      // background-cleanup notice rather than a failure.
+      if (
+        reason instanceof ApiError &&
+        reason.status === 503 &&
+        reason.code === "cleanup_pending"
+      ) {
+        dropMember(user);
+        await refreshUsers();
+        patch({ managing: false, managePending: true });
+        return true;
+      }
+      patch({ manageError: reason, managing: false });
+      return false;
+    }
+  }
+
+  // A Local Space resets another User's Authenticator with a Record command; a
+  // Hosted Space delegates to its Control Plane directory, where the Account's
+  // Authenticator actually lives.
+  async function resetAuthenticator(user: string): Promise<boolean> {
+    if (untrack(() => state.hosted) !== true) return session.resetAuthenticator(user);
+    patch({ managing: true, manageError: null });
+    try {
+      await directoryRequest<void>(
+        "POST",
+        `/api/space/members/${encodeURIComponent(user)}/reset-authenticator`,
+      );
+      await refreshUsers();
+      patch({ managing: false });
+      return true;
+    } catch (reason) {
+      patch({ manageError: reason, managing: false });
       return false;
     }
   }
@@ -875,6 +1240,15 @@ export function createSettings(deps: SettingsDeps) {
     },
   );
 
+  // Invitations read when their own section opens, so another Admin's create or
+  // revoke is in the list the first time this reader opens it.
+  createEffect(
+    () => deps.open() && deps.section() === "invitations",
+    (shown) => {
+      if (shown) void refreshInvitations();
+    },
+  );
+
   // The Space mute is read when its own section opens, so the rest of the
   // client does not depend on the push endpoint being configured.
   createEffect(
@@ -976,6 +1350,8 @@ export function createSettings(deps: SettingsDeps) {
     refreshCatalog,
     createInvitation,
     revokeInvitation,
+    memberRemoveImpact,
+    removeMember,
     setUserRole,
     transferSpace,
     setWelcomeBot,
@@ -985,7 +1361,7 @@ export function createSettings(deps: SettingsDeps) {
     startAuthenticator: session.startAuthenticator,
     confirmAuthenticator: session.confirmAuthenticator,
     removeAuthenticator: session.removeAuthenticator,
-    resetAuthenticator: session.resetAuthenticator,
+    resetAuthenticator,
     revokeSession: session.revokeSession,
     refreshSessions: session.refreshSessions,
     removeVaultEntry: vault.removeVaultEntry,

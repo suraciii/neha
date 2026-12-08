@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { type ComponentProps, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { setLocale } from "@/shared/i18n";
+import { setLocale, t } from "@/shared/i18n";
 import type { AdminComputer, DesktopCapability } from "../../model/store";
 import SpaceComputersSection from "./SpaceComputersSection";
 import { createSpaceComputersSectionState } from "./sectionState";
@@ -340,11 +340,7 @@ describe("SpaceComputersSection quotas", () => {
     expect(view.queryByText("Desktop quotas")).toBeNull();
     expect(view.queryByText("Managed Computers")).toBeNull();
     expect(view.queryByRole("button", { name: "Stop Work" })).toBeNull();
-    expect(
-      view.getByText(
-        "This Space does not run managed Desktops. Bots run on the Space Computer or a paired Computer.",
-      ),
-    ).toBeTruthy();
+    expect(view.getByText(t("settings.computers.desktop.unavailable"))).toBeTruthy();
   });
 });
 
@@ -372,7 +368,7 @@ describe("SpaceComputersSection managed inventory", () => {
     expect(within(hosted).getByText("Hosted Computer")).toBeTruthy();
     expect(within(hosted).getByText("Ada · Awake")).toBeTruthy();
     expect(within(hosted).getByText("AdaBot")).toBeTruthy();
-    expect(within(space).getByText("Space Computer")).toBeTruthy();
+    expect(within(space).getByText(t("settings.computers.admin.space"))).toBeTruthy();
     expect(within(space).getByText("Bob · Asleep")).toBeTruthy();
     expect(within(space).getByText("No Bots")).toBeTruthy();
 

@@ -1,4 +1,21 @@
 @layer pages {
+  /* One single-line entry head: Brand on the left, the language switch on the
+     right. It never wraps, so the phone card keeps its own centre and no
+     second header row appears above the form. */
+  .auth__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: nowrap;
+    gap: var(--sp-3);
+    width: 100%;
+    min-width: 0;
+  }
+
+  .auth__passkey-note {
+    text-align: left;
+  }
+
   .auth__decor {
     display: none;
   }

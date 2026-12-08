@@ -152,38 +152,27 @@ export default function DesktopLauncher() {
   }
 
   return (
-    <div class="auth">
-      <section class="auth__intro">
+    <div class="launcher">
+      {/* The standalone entry head is one line: the mark left, the language
+          switch right, and no second bar above the card. */}
+      <header class="launcher__head">
         <Brand />
-        <div class="auth__copy">
-          <h1>{t("desktop.title")}</h1>
-          <p class="auth__lede">{t("desktop.lede")}</p>
-        </div>
-        <ul class="auth__points">
-          <li>
-            <span class="auth__point-dot" />
-            {t("desktop.point.local")}
-          </li>
-          <li>
-            <span class="auth__point-dot" />
-            {t("desktop.point.remote")}
-          </li>
-          <li>
-            <span class="auth__point-dot" />
-            {t("desktop.point.login")}
-          </li>
-        </ul>
-      </section>
+        <LocaleSwitch />
+      </header>
 
-      <section class="auth__card-wrap">
-        <div class="auth__card desktop__card">
-          <div class="auth__locale">
-            <LocaleSwitch />
-          </div>
+      <section class="launcher__body">
+        <div class="launcher__card desktop__card">
           <h2>{t("desktop.spaces.title")}</h2>
           <p class="auth__hint">{hint()}</p>
 
-          <Show when={available()} fallback={<p class="form__error">{t("desktop.unavailable")}</p>}>
+          <Show
+            when={available()}
+            fallback={
+              <p class="banner" role="status">
+                {t("desktop.unavailable")}
+              </p>
+            }
+          >
             <Show when={list}>
               <Show when={loaded() && spaces().length > 0}>
                 <SpaceList
@@ -244,7 +233,7 @@ export default function DesktopLauncher() {
                     {t("common.cancel")}
                   </button>
                   <Show when={addError()}>
-                    <p class="form__error" role="alert">
+                    <p class="banner banner--error" role="alert">
                       {addError()}
                     </p>
                   </Show>
@@ -252,7 +241,7 @@ export default function DesktopLauncher() {
               </Show>
 
               <Show when={listError()}>
-                <p class="form__error" role="alert">
+                <p class="banner banner--error" role="alert">
                   {listError()}
                 </p>
               </Show>
@@ -298,7 +287,7 @@ export default function DesktopLauncher() {
                   </span>
                 </label>
                 <Show when={localError()}>
-                  <p class="form__error" role="alert">
+                  <p class="banner banner--error" role="alert">
                     {localError()}
                   </p>
                 </Show>

@@ -122,6 +122,8 @@ export default function SettingsPage(props: SettingsPageProps) {
     onCatalog: settings.refreshCatalog,
     onInvite: settings.createInvitation,
     onRevokeInvitation: settings.revokeInvitation,
+    onMemberRemoveImpact: settings.memberRemoveImpact,
+    onMemberRemove: settings.removeMember,
     onSetRole: settings.setUserRole,
     onTransfer: settings.transferSpace,
     onWelcomeBot: settings.setWelcomeBot,
@@ -184,8 +186,14 @@ export default function SettingsPage(props: SettingsPageProps) {
           get users() {
             return props.state.users;
           },
+          get directoryMembers() {
+            return props.state.directoryMembers;
+          },
           get invitations() {
             return props.state.invitations;
+          },
+          get managePending() {
+            return props.state.managePending;
           },
           get welcomeBot() {
             return props.state.welcomeBot;

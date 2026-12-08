@@ -74,7 +74,7 @@ describe("the Bot row menu", () => {
     flush(() => fireEvent.contextMenu(shared, { button: 2 }));
     expect(menuItems(view).map((item) => item.textContent?.trim())).toEqual([
       "Details",
-      "Mute notifications for Aria",
+      "Mute notifications",
     ]);
     expect(menuItems(view)[0]?.getAttribute("aria-label")).toBe("Details for Aria");
     expect(view.container.querySelector("[data-delete-action='b4']")).toBeNull();
@@ -89,7 +89,7 @@ describe("the Bot row menu", () => {
     const owned = menuItems(view);
     expect(owned.map((item) => item.textContent?.trim())).toEqual([
       "Details",
-      "Mute notifications for Quill",
+      "Mute notifications",
       "Set as Primary Bot",
       "Delete Quill",
     ]);
@@ -227,7 +227,7 @@ describe("the Bot row menu", () => {
         (line) => line.textContent,
       ),
     ).toEqual([
-      "Its private Chats, Pages, memory, and Standing Work are removed. Group Messages stay with its name marked deleted.",
+      "Its private Chats, Pages, memory, and Automations are removed. Group Messages stay with its name marked deleted.",
       "2 other Users use this Bot; they lose it and their Chats",
       "Its requests stop.",
       "Files it left on Workstation stay there.",
@@ -485,7 +485,7 @@ describe("the Bot row menu", () => {
       return node;
     };
     flush(() => fireEvent.keyDown(active(), { key: "ArrowDown" }));
-    expect(document.activeElement?.textContent).toContain("Mute notifications for Scout");
+    expect(document.activeElement?.textContent).toContain("Mute notifications");
     flush(() => fireEvent.keyDown(active(), { key: "End" }));
     expect(document.activeElement?.textContent).toContain("Delete Scout");
     flush(() => fireEvent.keyDown(active(), { key: "Home" }));

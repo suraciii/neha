@@ -58,7 +58,7 @@ describe("App computer management", () => {
       "No Computer added yet",
     );
     expect(view.container.textContent).toContain(
-      "Bots use the built-in Space Computer by default.",
+      "Bots run on your Default Computer unless you choose another.",
     );
     expect(field<HTMLInputElement>(view, "computer_name")).toBeTruthy();
   });
@@ -367,16 +367,16 @@ describe("App computer management", () => {
     const view = await openSettings("Space Computers", "space-computers");
 
     await waitFor(() =>
-      expect(anyPanelText(view, "Space Computers")).toContain("Managed Computers"),
+      expect(anyPanelText(view, "Space Computers")).toContain("Hosted Computers"),
     );
     expect(space.asked).toContain("computer_admin_inventory");
     const block = view.container.querySelector<HTMLElement>(".admin-computers");
-    if (block === null) throw new Error("no Managed Computers block");
+    if (block === null) throw new Error("no Hosted Computers block");
     expect(block.textContent).toContain("Linus Box");
     expect(block.textContent).toContain("Linus");
     expect(block.textContent).toContain("Quill");
     expect(block.textContent).toContain("Linus Space");
-    expect(block.textContent).toContain("Space Computer");
+    expect(block.textContent).toContain("Default Computer");
     expect(block.textContent).toContain("No Bots");
     // Inventory rows are read-only: only the confirmed Stop acts on a row.
     expect(block.querySelector('[name="computer_rename"]')).toBeNull();
@@ -462,7 +462,7 @@ describe("App computer management", () => {
 
     await waitFor(() => expect(view.container.querySelector(".admin-computers")).toBeTruthy());
     const block = view.container.querySelector<HTMLElement>(".admin-computers");
-    if (block === null) throw new Error("no Managed Computers block");
+    if (block === null) throw new Error("no Hosted Computers block");
     expect(block.textContent).toContain("Stop is off.");
     expect(
       Array.from(block.querySelectorAll("button")).some(
@@ -1004,6 +1004,17 @@ describe("App computer management", () => {
     expect(location.pathname).toBe("/");
     expect(view.container.querySelector(".settings")).toBeNull();
     expect(view.container.querySelector(".terminal-approval")).toBeNull();
+  });
+
+  it("accepts the CLI's user_code alias for the terminal link", async () => {
+    history.replaceState(null, "", "/device?user_code=WXYZ-9876");
+    const view = renderApp();
+
+    await waitFor(() =>
+      expect(element(view, ".terminal-approval__code").textContent).toBe("WXYZ-9876"),
+    );
+    expect(location.pathname).toBe("/device");
+    expect(view.container.querySelector("form.composer")).toBeNull();
   });
 
   it("opens terminal approval before the workspace and loads it before Sessions", async () => {
