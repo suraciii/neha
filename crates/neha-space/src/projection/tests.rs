@@ -909,6 +909,459 @@ async fn sqlite_bot_scope_delete_leaves_one_hundred_thousand_unrelated_runs() {
 }
 
 #[tokio::test]
+async fn sqlite_bot_delete_scopes_foreign_run_in_owned_chat_and_refreshes_thread() {
+    let (directory, record, projected) = sqlite_store().await;
+    let pool = pool(&directory).await;
+    let owner = Id::new();
+    let computer = Id::new();
+    let survivor_computer = Id::new();
+    let deleted_bot = Id::new();
+    let survivor_bot = Id::new();
+    let owned_chat = Id::new();
+    let chat_message = Id::new();
+    let foreign_run = Id::new();
+    let foreign_command = Id::new();
+    let foreign_action = Id::new();
+    let group = Id::new();
+    let group_root = Id::new();
+    let group_run = Id::new();
+    let group_command = Id::new();
+    let group_action = Id::new();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:scope-foreign-setup".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    json!({"display_name":"Owner","is_admin":true}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({"computer":computer,"owner":owner,"kind":"hosted","workspace":"/tmp/scope"}),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({"bot":deleted_bot,"owner":owner,"name":"Deleted","computer":computer,"chat":Id::new()}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({"computer":survivor_computer,"owner":owner,"kind":"hosted","workspace":"/tmp/survivor"}),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({"bot":survivor_bot,"owner":owner,"name":"Survivor","computer":survivor_computer,"chat":Id::new()}),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat":owned_chat,"owner":owner,"bot":deleted_bot}),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message":chat_message,"chat":owned_chat,"text":"Foreign run anchor"}),
+                ),
+                // A record written before runs were queued: the Started Run
+                // names a Bot that differs from its Chat's Bot.
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(survivor_bot),
+                    json!({
+                        "run":foreign_run,"chat":owned_chat,"bot":survivor_bot,
+                        "command":foreign_command,"message":chat_message,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStep,
+                    Author::Bot(survivor_bot),
+                    json!({"run":foreign_run,"step":1,"tool_calls":1}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::ActionStarted,
+                    Author::Bot(survivor_bot),
+                    json!({
+                        "run":foreign_run,"step":1,"action":foreign_action,
+                        "tool":"screenshot","arguments":{},
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::GroupCreated,
+                    Author::User(owner),
+                    json!({"group":group,"owner":owner,"name":"Team"}),
+                ),
+                EventDraft::new(
+                    EventKind::GroupMemberAdded,
+                    Author::User(owner),
+                    json!({"group":group,"member":{"kind":"bot","id":deleted_bot},"added_by":owner}),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message":group_root,"chat":group,"text":"Root"}),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(deleted_bot),
+                    json!({
+                        "run":group_run,"chat":group,"bot":deleted_bot,
+                        "command":group_command,"message":group_root,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(deleted_bot),
+                    json!({
+                        "run":group_run,"chat":group,"bot":deleted_bot,
+                        "command":group_command,"message":group_root,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStep,
+                    Author::Bot(deleted_bot),
+                    json!({"run":group_run,"step":1,"tool_calls":1}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::ActionStarted,
+                    Author::Bot(deleted_bot),
+                    json!({
+                        "run":group_run,"step":1,"action":group_action,
+                        "tool":"screenshot","arguments":{},
+                    }),
+                )
+                .acting(owner),
+            ],
+        ))
+        .await
+        .unwrap();
+    let foreign: (String, String) =
+        sqlx::query_as("SELECT bot_id, chat_id FROM proj_runs WHERE run_id = ?")
+            .bind(foreign_run.to_string())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        foreign,
+        (survivor_bot.to_string(), owned_chat.to_string()),
+        "the fixture must keep the Run's Bot different from its Chat's Bot"
+    );
+    assert_eq!(count(&pool, "proj_runs").await, 2);
+    assert_eq!(count(&pool, "proj_run_actions").await, 2);
+    assert_eq!(thread_status(&pool, group_root).await, "working");
+    let entities: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM space_entities WHERE kind IN ('active_run','run_action')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(entities, 4);
+
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:scope-foreign-delete".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(deleted_bot),
+                    json!({"run":group_run,"status":"failed","usage":null,"reply":null}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::BotDeleted,
+                    Author::User(owner),
+                    json!({"bot":deleted_bot,"deleted_by":owner,"groups":[group]}),
+                ),
+            ],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(count(&pool, "proj_runs").await, 0);
+    assert_eq!(count(&pool, "proj_run_actions").await, 0);
+    assert_eq!(thread_status(&pool, group_root).await, "idle");
+    for run in [foreign_run, group_run] {
+        let entities: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM space_entities \
+             WHERE (kind = 'active_run' AND entity_id = ?) \
+                OR (kind IN ('run_step','run_reply','run_steer','run_answer','reply_seq','wait_skip') \
+                    AND entity_id LIKE ?)",
+        )
+        .bind(run.to_string())
+        .bind(format!("[\"{run}\",%"))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(entities, 0, "Run {run} kept an entity");
+    }
+    let survivor: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM space_entities WHERE kind = 'bot' AND entity_id = ?",
+    )
+    .bind(survivor_bot.to_string())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(survivor, 1, "the surviving Bot's entity must stay");
+
+    drop(projected);
+    record.rebuild_projections().await.unwrap();
+    assert_eq!(count(&pool, "proj_runs").await, 0);
+    assert_eq!(count(&pool, "proj_run_actions").await, 0);
+    assert_eq!(thread_status(&pool, group_root).await, "idle");
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn sqlite_bot_delete_in_one_batch_leaves_no_foreign_run_rows() {
+    let (directory, record, projected) = sqlite_store().await;
+    let pool = pool(&directory).await;
+    let owner = Id::new();
+    let computer = Id::new();
+    let survivor_computer = Id::new();
+    let deleted_bot = Id::new();
+    let survivor_bot = Id::new();
+    let owned_chat = Id::new();
+    let chat_message = Id::new();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:same-batch-setup".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    json!({"display_name":"Owner","is_admin":true}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({"computer":computer,"owner":owner,"kind":"hosted","workspace":"/tmp/scope"}),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({"bot":deleted_bot,"owner":owner,"name":"Deleted","computer":computer,"chat":Id::new()}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({"computer":survivor_computer,"owner":owner,"kind":"hosted","workspace":"/tmp/survivor"}),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({"bot":survivor_bot,"owner":owner,"name":"Survivor","computer":survivor_computer,"chat":Id::new()}),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat":owned_chat,"owner":owner,"bot":deleted_bot}),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message":chat_message,"chat":owned_chat,"text":"Anchor"}),
+                ),
+            ],
+        ))
+        .await
+        .unwrap();
+    let foreign_run = Id::new();
+    let foreign_action = Id::new();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:same-batch-create-delete".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(survivor_bot),
+                    json!({
+                        "run":foreign_run,"chat":owned_chat,"bot":survivor_bot,
+                        "command":Id::new(),"message":chat_message,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStep,
+                    Author::Bot(survivor_bot),
+                    json!({"run":foreign_run,"step":1,"tool_calls":1}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::ActionStarted,
+                    Author::Bot(survivor_bot),
+                    json!({
+                        "run":foreign_run,"step":1,"action":foreign_action,
+                        "tool":"screenshot","arguments":{},
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::BotDeleted,
+                    Author::User(owner),
+                    json!({"bot":deleted_bot,"deleted_by":owner,"groups":[]}),
+                ),
+            ],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(count(&pool, "proj_runs").await, 0);
+    assert_eq!(count(&pool, "proj_run_actions").await, 0);
+    let entities: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM space_entities \
+         WHERE kind IN ('active_run','run_action','run_step')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(entities, 0);
+
+    drop(projected);
+    record.rebuild_projections().await.unwrap();
+    assert_eq!(count(&pool, "proj_runs").await, 0);
+    assert_eq!(count(&pool, "proj_run_actions").await, 0);
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn sqlite_user_removed_scopes_run_in_chat_reused_from_deleted_group() {
+    let (directory, record, projected) = sqlite_store().await;
+    let pool = pool(&directory).await;
+    let owner = Id::new();
+    let user = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let group = Id::new();
+    let root = Id::new();
+    let run = Id::new();
+    let command = Id::new();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:reused-group-setup".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    json!({"display_name":"Owner","is_admin":true}),
+                ),
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(user),
+                    json!({"display_name":"Member","is_admin":false}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({"computer":computer,"owner":owner,"kind":"hosted","workspace":"/tmp/scope"}),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({"bot":bot,"owner":owner,"name":"Shared","computer":computer,"chat":Id::new()}),
+                ),
+                EventDraft::new(
+                    EventKind::BotAccessChanged,
+                    Author::User(owner),
+                    json!({"bot":bot,"access":{"kind":"everyone"}}),
+                ),
+                EventDraft::new(
+                    EventKind::GroupCreated,
+                    Author::User(owner),
+                    json!({"group":group,"owner":owner,"name":"Team"}),
+                ),
+                EventDraft::new(
+                    EventKind::GroupMemberAdded,
+                    Author::User(owner),
+                    json!({"group":group,"member":{"kind":"bot","id":bot},"added_by":owner}),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message":root,"chat":group,"text":"Root"}),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run":run,"chat":group,"bot":bot,"command":command,"message":root,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run":run,"chat":group,"bot":bot,"command":command,"message":root,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({"run":run,"status":"succeeded","usage":null,"reply":null}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::GroupDeleted,
+                    Author::User(owner),
+                    json!({
+                        "group":group,"deleted_by":owner,"members":[owner],"was_public":false,
+                    }),
+                ),
+            ],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(count(&pool, "proj_runs").await, 1);
+
+    // The Group id is reused as this User's Chat id in the same batch that
+    // removes the User. The reducer deletes the Run in that Chat, so the
+    // projection scope must follow the Chat map the events build, not the
+    // batch-start map.
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:reused-group-user-removed".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(user),
+                    json!({"chat":group,"owner":user,"bot":bot}),
+                ),
+                EventDraft::new(
+                    EventKind::UserRemoved,
+                    Author::User(user),
+                    json!({"user":user,"owner":owner}),
+                ),
+            ],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        count(&pool, "proj_runs").await,
+        0,
+        "the Run in the Chat created earlier in the batch must leave the projection"
+    );
+
+    drop(projected);
+    record.rebuild_projections().await.unwrap();
+    assert_eq!(count(&pool, "proj_runs").await, 0);
+    pool.close().await;
+}
+
+#[tokio::test]
 async fn sqlite_bot_delete_retains_archived_read_only_pages_and_versions() {
     let (directory, _record, projected) = sqlite_store().await;
     let pool = pool(&directory).await;
@@ -1221,11 +1674,6 @@ impl ProjectionBase for CountingBase<'_> {
         self.reads.set(self.reads.get() + 1);
         self.state.groups.contains_key(group)
     }
-
-    fn owned_chats(&self, owner: &Id) -> Vec<Id> {
-        self.reads.set(self.reads.get() + 1);
-        self.state.owned_chats(owner)
-    }
 }
 
 #[test]
@@ -1248,7 +1696,8 @@ fn projection_planner_uses_constant_point_reads_with_large_base_history() {
         reads: Cell::new(0),
         run_reads: Cell::new(0),
     };
-    let mutations = ProjectionPlanner::mutations(&counted, &StateDelta::default(), &[]).unwrap();
+    let mutations =
+        ProjectionPlanner::mutations(&counted, &StateDelta::default(), &[], &[]).unwrap();
     assert!(mutations.is_empty());
     assert_eq!(
         counted.reads.get(),
@@ -1284,8 +1733,79 @@ fn owned_chat(id: Id, owner: Id) -> ChatView {
 }
 
 #[test]
+fn run_scopes_follow_chat_ownership_in_event_order() {
+    let owner = Id::new();
+    let user = Id::new();
+    let bot = Id::new();
+    let user_chat = Id::new();
+    let bot_chat = Id::new();
+    let created_bot_chat = Id::new();
+    // The reused Group id is a Chat only once this batch creates it.
+    let reused = Id::new();
+    let mut chats = std::collections::HashMap::new();
+    chats.insert(user_chat, owned_chat(user_chat, user));
+    let mut owned_by_bot = owned_chat(bot_chat, owner);
+    owned_by_bot.bot = bot;
+    chats.insert(bot_chat, owned_by_bot);
+    let events = [
+        recorded_event(
+            EventKind::ChatCreated,
+            Seq::from_i64(1).unwrap(),
+            json!({"chat":reused,"owner":user,"bot":bot}),
+        ),
+        recorded_event(
+            EventKind::ChatCreated,
+            Seq::from_i64(2).unwrap(),
+            json!({"chat":created_bot_chat,"owner":owner,"bot":bot}),
+        ),
+        // The reducer removes every Chat the User owns at this point,
+        // including the one this batch created under a reused Group id.
+        recorded_event(
+            EventKind::UserRemoved,
+            Seq::from_i64(3).unwrap(),
+            json!({"user":user,"owner":owner}),
+        ),
+        // The Bot keeps the Chats that still exist at this point: its own
+        // existing Chat and the one this batch created. The removed User
+        // Chats are already gone from the reducer's map.
+        recorded_event(
+            EventKind::BotDeleted,
+            Seq::from_i64(4).unwrap(),
+            json!({"bot":bot,"deleted_by":owner,"groups":[]}),
+        ),
+    ];
+    let mut removed = vec![user_chat, reused];
+    removed.sort_unstable();
+    let mut bot_owned = vec![bot_chat, created_bot_chat];
+    bot_owned.sort_unstable();
+    assert_eq!(
+        run_scopes(&chats, &events).unwrap(),
+        vec![
+            RunScope::Chats(removed),
+            RunScope::Bot {
+                bot,
+                chats: bot_owned,
+            },
+        ]
+    );
+}
+
+#[test]
 fn projection_planner_coalesces_a_bot_cascade_into_one_scope_delete() {
     let bot = Id::new();
+    let owned = Id::new();
+    let mut base = State::default();
+    let mut chat = owned_chat(owned, Id::new());
+    chat.bot = bot;
+    base.chats.insert(owned, chat);
+    base.chats
+        .insert(Id::new(), owned_chat(Id::new(), Id::new()));
+    let events = [recorded_event(
+        EventKind::BotDeleted,
+        Seq::from_i64(9).unwrap(),
+        json!({"bot":bot,"deleted_by":Id::new(),"groups":[]}),
+    )];
+    let scopes = run_scopes(&base.chats, &events).unwrap();
     let mut delta = StateDelta::default();
     // The reducer still emits one tombstone per Run; the derived scope must
     // replace all of them with a single predicate and no Run view reads.
@@ -1297,18 +1817,12 @@ fn projection_planner_coalesces_a_bot_cascade_into_one_scope_delete() {
             },
         ));
     }
-    let base = State::default();
     let counted = CountingBase {
         state: &base,
         reads: Cell::new(0),
         run_reads: Cell::new(0),
     };
-    let events = [recorded_event(
-        EventKind::BotDeleted,
-        Seq::from_i64(9).unwrap(),
-        json!({"bot":bot,"deleted_by":Id::new(),"groups":[]}),
-    )];
-    let mutations = ProjectionPlanner::mutations(&counted, &delta, &events).unwrap();
+    let mutations = ProjectionPlanner::mutations(&counted, &delta, &events, &scopes).unwrap();
     assert_eq!(
         counted.run_reads.get(),
         0,
@@ -1318,7 +1832,8 @@ fn projection_planner_coalesces_a_bot_cascade_into_one_scope_delete() {
     assert!(
         matches!(
             mutations.as_slice(),
-            [ProjectionMutation::RunScopeDelete { scope }] if *scope == RunScope::Bot(bot)
+            [ProjectionMutation::RunScopeDelete { scope }]
+                if *scope == RunScope::Bot { bot, chats: vec![owned] }
         ),
         "{mutations:?}"
     );
@@ -1333,6 +1848,12 @@ fn projection_planner_scopes_a_user_cascade_to_owned_chats() {
     let mut base = State::default();
     base.chats.insert(owned, owned_chat(owned, user));
     base.chats.insert(shared, owned_chat(shared, owner));
+    let events = [recorded_event(
+        EventKind::UserRemoved,
+        Seq::from_i64(9).unwrap(),
+        json!({"user":user,"owner":owner}),
+    )];
+    let scopes = run_scopes(&base.chats, &events).unwrap();
     let mut delta = StateDelta::default();
     delta.runs.changes.push((
         Id::new(),
@@ -1345,22 +1866,13 @@ fn projection_planner_scopes_a_user_cascade_to_owned_chats() {
         reads: Cell::new(0),
         run_reads: Cell::new(0),
     };
-    let events = [recorded_event(
-        EventKind::UserRemoved,
-        Seq::from_i64(9).unwrap(),
-        json!({"user":user,"owner":owner}),
-    )];
-    let mutations = ProjectionPlanner::mutations(&counted, &delta, &events).unwrap();
+    let mutations = ProjectionPlanner::mutations(&counted, &delta, &events, &scopes).unwrap();
     assert_eq!(
         counted.run_reads.get(),
         0,
         "a User scope needs no base Run view"
     );
-    assert_eq!(
-        counted.reads.get(),
-        1,
-        "only the Chat ownership index is read"
-    );
+    assert_eq!(counted.reads.get(), 0);
     assert!(
         matches!(
             mutations.as_slice(),
@@ -1408,7 +1920,7 @@ fn approval_cards_have_no_vec_ordinal_after_delete_and_append_replacement() {
         },
         replaces_base: Some(1),
     }];
-    let mutations = ProjectionPlanner::mutations(&base, &delta, &[]).unwrap();
+    let mutations = ProjectionPlanner::mutations(&base, &delta, &[], &[]).unwrap();
     let mut cards = BTreeMap::new();
     for mutation in mutations {
         if let ProjectionMutation::ApprovalUpsert(row) = mutation {

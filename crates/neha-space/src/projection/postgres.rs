@@ -397,11 +397,13 @@ async fn delete_one(
 /// States a Run scope as one PostgreSQL predicate plus its `$2` binding.
 fn run_scope_filter(scope: &RunScope) -> (&'static str, fn(PgQuery, &RunScope) -> PgQuery) {
     match scope {
-        RunScope::Bot(_) => ("bot_id = $2", |query, scope| {
-            let RunScope::Bot(bot) = scope else {
-                unreachable!("a Bot scope binds its Bot")
+        RunScope::Bot { .. } => ("(bot_id = $2 OR chat_id = ANY($3))", |query, scope| {
+            let RunScope::Bot { bot, chats } = scope else {
+                unreachable!("a Bot scope binds its Bot and owned Chats")
             };
-            query.bind(bot.to_string())
+            query
+                .bind(bot.to_string())
+                .bind(chats.iter().map(Id::to_string).collect::<Vec<_>>())
         }),
         RunScope::Chats(_) => ("chat_id = ANY($2)", |query, scope| {
             let RunScope::Chats(chats) = scope else {

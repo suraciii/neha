@@ -8,6 +8,7 @@ use neha::seq::Seq;
 use neha::time::Timestamp;
 use neha::vault::{VaultBots, VaultKind};
 use serde_json::{Value, json};
+use sqlx::{Connection as _, Row};
 
 use crate::commit::CommitPlan;
 use crate::projection::RunScope;
@@ -1366,14 +1367,15 @@ fn a_bot_cascade_scopes_run_child_deletion_and_suppresses_per_id_deletes() {
         command: Some(Id::new()),
         data: json!({"bot":bot,"deleted_by":owner,"groups":[]}),
     }];
-    let mutations = EntityMaterializer::mutations(&overlay.into_delta(), &base, &events).unwrap();
+    let scopes = crate::projection::run_scopes(&base.chats, &events).unwrap();
+    let mutations = EntityMaterializer::mutations(&overlay.into_delta(), &base, &scopes).unwrap();
     assert_eq!(
         mutations
             .iter()
             .filter(|mutation| matches!(
                 mutation.change,
                 EntityChange::DeleteRunScope {
-                    scope: RunScope::Bot(scope_bot),
+                    scope: RunScope::Bot { bot: scope_bot, .. },
                 } if scope_bot == bot
             ))
             .count(),
@@ -1388,6 +1390,143 @@ fn a_bot_cascade_scopes_run_child_deletion_and_suppresses_per_id_deletes() {
         mutation.entity_id == run_id.to_string()
             && matches!(mutation.change, EntityChange::Delete { .. })
     }));
+}
+
+async fn prefix_delete_fixture() -> sqlx::SqliteConnection {
+    let mut connection = sqlx::SqliteConnection::connect("sqlite::memory:")
+        .await
+        .unwrap();
+    sqlx::query(
+        "CREATE TABLE space_entities (\
+           kind TEXT NOT NULL, entity_id TEXT NOT NULL, dto_version INTEGER NOT NULL, \
+           data_json TEXT NOT NULL, updated_seq BIGINT NOT NULL, \
+           PRIMARY KEY (kind, entity_id))",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    connection
+}
+
+async fn insert_entity(connection: &mut sqlx::SqliteConnection, kind: &str, entity_id: &str) {
+    sqlx::query(
+        "INSERT INTO space_entities (kind, entity_id, dto_version, data_json, updated_seq) \
+         VALUES (?, ?, 1, '{}', 1)",
+    )
+    .bind(kind)
+    .bind(entity_id)
+    .execute(&mut *connection)
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn sqlite_run_prefix_delete_probes_the_entity_index() {
+    let mut connection = prefix_delete_fixture().await;
+    let runs = vec!["run-a".to_owned(), "run-b".to_owned(), "run-c".to_owned()];
+    for run in &runs {
+        insert_entity(&mut connection, "run_step", &format!("[\"{run}\",0]")).await;
+        insert_entity(&mut connection, "run_step", &format!("[\"{run}\",1]")).await;
+    }
+    insert_entity(&mut connection, "run_step", "[\"decoy\",0]").await;
+    insert_entity(&mut connection, "run_reply", "[\"run-a\",0]").await;
+
+    let sql = super::sqlite::run_prefix_delete_sql(runs.len());
+    let plan = sqlx::query(sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {sql}")))
+        .fetch_all(&mut connection)
+        .await
+        .unwrap();
+    let detail = plan
+        .iter()
+        .map(|row| row.get::<String, _>("detail"))
+        .collect::<Vec<_>>();
+    assert!(
+        detail.iter().any(|line| {
+            line.contains("USING COVERING INDEX")
+                && line.contains("kind=?")
+                && line.contains("entity_id>?")
+                && line.contains("entity_id<?")
+        }),
+        "the VALUES ranges must seek the composite entity index: {detail:?}"
+    );
+    assert!(
+        !detail
+            .iter()
+            .any(|line| line.starts_with("SCAN space_entities")),
+        "the delete must not scan the kind: {detail:?}"
+    );
+
+    super::sqlite::delete_entities_by_run_prefix(&mut connection, EntityKindName::RunStep, &runs)
+        .await
+        .unwrap();
+    let remaining = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM space_entities")
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(remaining, 2, "only the decoy rows survive");
+    let decoy_kind: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM space_entities WHERE kind = 'run_step'")
+            .fetch_one(&mut connection)
+            .await
+            .unwrap();
+    assert_eq!(decoy_kind, 1);
+}
+
+#[tokio::test]
+async fn sqlite_run_prefix_delete_chunks_many_runs_and_keeps_decoys() {
+    let mut connection = prefix_delete_fixture().await;
+    sqlx::query(
+        "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 1000) \
+         INSERT INTO space_entities (kind, entity_id, dto_version, data_json, updated_seq) \
+         SELECT 'run_step', '[\"scope-' || x || '\",0]', 1, '{}', 1 FROM n",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    sqlx::query(
+        "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 500) \
+         INSERT INTO space_entities (kind, entity_id, dto_version, data_json, updated_seq) \
+         SELECT 'run_step', '[\"other-' || x || '\",0]', 1, '{}', 1 FROM n",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    sqlx::query(
+        "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 500) \
+         INSERT INTO space_entities (kind, entity_id, dto_version, data_json, updated_seq) \
+         SELECT 'run_reply', '[\"scope-' || x || '\",0]', 1, '{}', 1 FROM n",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    let runs = (1..=1000)
+        .map(|index| format!("scope-{index}"))
+        .collect::<Vec<_>>();
+    super::sqlite::delete_entities_by_run_prefix(&mut connection, EntityKindName::RunStep, &runs)
+        .await
+        .unwrap();
+    let scoped: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM space_entities \
+         WHERE kind = 'run_step' AND entity_id LIKE '[\"scope-%'",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(scoped, 0, "every chunked range is removed");
+    let other_kind: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM space_entities WHERE kind = 'run_reply'")
+            .fetch_one(&mut connection)
+            .await
+            .unwrap();
+    assert_eq!(other_kind, 500, "another kind is untouched");
+    let decoys: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM space_entities \
+         WHERE kind = 'run_step' AND entity_id LIKE '[\"other-%'",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(decoys, 500);
 }
 
 #[test]

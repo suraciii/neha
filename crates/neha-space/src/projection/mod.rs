@@ -34,6 +34,8 @@ pub(crate) use postgres::{
 pub(crate) use sqlite::write_projections as write_sqlite_projections;
 pub(crate) use sqlite::{invalidate_sqlite_marker, reset_sqlite_projections, write_sqlite_marker};
 
+use std::collections::{BTreeMap, HashMap};
+
 use neha::id::Id;
 use neha::record::{Event, EventData, EventKind};
 use neha::seq::Seq;
@@ -42,6 +44,7 @@ use serde_json::Value;
 use thiserror::Error;
 
 use crate::search::fold_search_text;
+use crate::state::ChatView;
 
 /// A scalar stored in a portable TEXT/BIGINT/INTEGER projection column.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -263,8 +266,13 @@ impl ProjectionRowKey {
 /// without a Run view from Hot State.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum RunScope {
-    /// Every Run of one Bot: its private Chats and the Groups it works in.
-    Bot(Id),
+    /// Every Run of one Bot, and every Run in a private Chat that Bot owns.
+    ///
+    /// The reducer removes `run.bot == bot || bot_chats.contains(run.chat)`.
+    /// An older `RunStarted` may name a Bot that differs from its Chat's Bot,
+    /// so the owned Chats are part of the exact scope rather than implied by
+    /// the Bot id.
+    Bot { bot: Id, chats: Vec<Id> },
     /// Every Run in the listed private Chats of a removed User.
     Chats(Vec<Id>),
 }
@@ -273,16 +281,24 @@ impl RunScope {
     /// Whether a Run of `bot` in `chat` belongs to this scope.
     pub(crate) fn covers(&self, bot: Id, chat: Id) -> bool {
         match self {
-            Self::Bot(scope) => *scope == bot,
+            Self::Bot { bot: scope, chats } => *scope == bot || chats.contains(&chat),
             Self::Chats(chats) => chats.contains(&chat),
         }
     }
 
     /// A stable identity for coalescing the mutation and naming its entity
-    /// delete. Chats arrive sorted, so equal scopes name equal keys.
+    /// delete. Owned Chats arrive sorted and deduplicated, so equal scopes
+    /// name equal keys.
     pub(crate) fn key(&self) -> String {
         match self {
-            Self::Bot(bot) => format!("bot:{bot}"),
+            Self::Bot { bot, chats } => format!(
+                "bot:{bot}:{}",
+                chats
+                    .iter()
+                    .map(Id::to_string)
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
             Self::Chats(chats) => format!(
                 "chats:{}",
                 chats
@@ -304,30 +320,54 @@ pub(crate) struct RunScopeError {
     message: String,
 }
 
-/// Derives the Run-deletion scopes of one event batch.
+/// Derives the Run-deletion scopes of one event batch in event order.
 ///
-/// Only `BotDeleted` and `UserRemoved` remove Runs. The Runs themselves are
-/// never enumerated: a Bot scope is the Bot id, and a User scope is the
-/// private Chats `owned_chats` reports for that User, so a base State without
-/// resident Run views can still state the deletion completely.
+/// The reducer removes Runs from the private Chats that exist when the
+/// removal event applies. A Chat created earlier in the same batch therefore
+/// counts, including a Group identifier reused as a Chat identifier, and a
+/// Chat removed earlier in the batch no longer does. `base_chats` is the
+/// committed Chat map; the Runs themselves are never enumerated, so a base
+/// State without resident Run views can still state the deletion completely.
 pub(crate) fn run_scopes(
+    base_chats: &HashMap<Id, ChatView>,
     events: &[Event],
-    mut owned_chats: impl FnMut(Id) -> Vec<Id>,
 ) -> Result<Vec<RunScope>, RunScopeError> {
+    // A batch that removes no Runs pays no Chat copy; only these two kinds
+    // delete Runs.
+    if !events
+        .iter()
+        .any(|event| matches!(event.kind, EventKind::BotDeleted | EventKind::UserRemoved))
+    {
+        return Ok(Vec::new());
+    }
+    let mut chats = base_chats
+        .iter()
+        .map(|(id, chat)| (*id, (chat.owner, chat.bot)))
+        .collect::<BTreeMap<_, _>>();
     let mut scopes = Vec::new();
     for event in events {
-        if !matches!(event.kind, EventKind::BotDeleted | EventKind::UserRemoved) {
+        if !matches!(
+            event.kind,
+            EventKind::ChatCreated | EventKind::BotDeleted | EventKind::UserRemoved
+        ) {
             continue;
         }
         match event.kind.decode(&event.data) {
-            Ok(EventData::BotDeleted(deleted)) => scopes.push(RunScope::Bot(deleted.bot)),
+            Ok(EventData::BotDeleted(deleted)) => {
+                let chats = take_chats(&mut chats, |_, (_, bot)| *bot == deleted.bot);
+                scopes.push(RunScope::Bot {
+                    bot: deleted.bot,
+                    chats,
+                });
+            }
             Ok(EventData::UserRemoved(removed)) => {
-                let mut chats = owned_chats(removed.user);
-                chats.sort_unstable();
-                chats.dedup();
+                let chats = take_chats(&mut chats, |_, (owner, _)| *owner == removed.user);
                 if !chats.is_empty() {
                     scopes.push(RunScope::Chats(chats));
                 }
+            }
+            Ok(EventData::ChatCreated(created)) => {
+                chats.insert(created.chat, (created.owner, created.bot));
             }
             Ok(_) => unreachable!("a decoded event keeps its own kind"),
             Err(error) => {
@@ -340,6 +380,22 @@ pub(crate) fn run_scopes(
         }
     }
     Ok(scopes)
+}
+
+/// Removes and returns the sorted Chats one cascade event deletes.
+fn take_chats(
+    chats: &mut BTreeMap<Id, (Id, Id)>,
+    mut matches: impl FnMut(&Id, &(Id, Id)) -> bool,
+) -> Vec<Id> {
+    let taken = chats
+        .iter()
+        .filter(|(id, chat)| matches(id, chat))
+        .map(|(id, _)| *id)
+        .collect::<Vec<_>>();
+    for id in &taken {
+        chats.remove(id);
+    }
+    taken
 }
 
 /// One typed row. Field names and order exactly match the projection column catalog.

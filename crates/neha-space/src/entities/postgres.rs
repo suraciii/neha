@@ -159,12 +159,14 @@ async fn delete_run_scope(
     scope: &RunScope,
 ) -> Result<(), StoreError> {
     let runs: Vec<String> = match scope {
-        RunScope::Bot(bot) => space_raw_query(
+        RunScope::Bot { bot, chats } => space_raw_query(
             space_id,
-            "SELECT run_id FROM proj_runs WHERE space_id = $1 AND bot_id = $2",
+            "SELECT run_id FROM proj_runs \
+             WHERE space_id = $1 AND (bot_id = $2 OR chat_id = ANY($3))",
         )
         .bind(*space_id.as_uuid())
         .bind(bot.to_string())
+        .bind(chats.iter().map(Id::to_string).collect::<Vec<_>>())
         .fetch_all(&mut *transaction)
         .await?
         .iter()

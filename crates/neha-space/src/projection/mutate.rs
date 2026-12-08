@@ -34,24 +34,19 @@ pub(crate) enum ProjectionMaterializeError {
         seq: Seq,
         message: String,
     },
-    #[error(transparent)]
-    Scope(#[from] RunScopeError),
 }
 
 pub(crate) struct ProjectionPlanner;
 
 /// The point-only State surface the projection planner is allowed to use.
 /// Deliberately exposing no history iterators makes full-history scans
-/// unrepresentable and lets tests count every base access. `owned_chats` is
-/// the one collection scan: Chats stay resident so a cascade can name the
-/// private Chats a removed User owned without reading the Runs they hold.
+/// unrepresentable and lets tests count every base access.
 pub(crate) trait ProjectionBase {
     fn run(&self, id: &Id) -> Option<&RunView>;
     fn screenshot_generation(&self, id: &Id) -> Option<&u64>;
     fn compaction(&self, key: &(Id, Option<Id>, Id)) -> Option<&CompactionView>;
     fn group_threads(&self, group: &Id) -> Option<&HashMap<Id, ThreadView>>;
     fn is_group(&self, group: &Id) -> bool;
-    fn owned_chats(&self, owner: &Id) -> Vec<Id>;
 }
 
 impl ProjectionBase for State {
@@ -74,10 +69,6 @@ impl ProjectionBase for State {
     fn is_group(&self, group: &Id) -> bool {
         self.groups.contains_key(group)
     }
-
-    fn owned_chats(&self, owner: &Id) -> Vec<Id> {
-        State::owned_chats(self, owner)
-    }
 }
 
 impl ProjectionPlanner {
@@ -85,16 +76,18 @@ impl ProjectionPlanner {
         base: &dyn ProjectionBase,
         delta: &StateDelta,
         events: &[neha::record::Event],
+        scopes: &[RunScope],
     ) -> Result<Vec<ProjectionMutation>, ProjectionMaterializeError> {
         let mut output = MutationSet::default();
         let mut event_rows = EventRows::from_events(events)?;
-        let scopes = run_scopes(events, |owner| base.owned_chats(&owner))?;
         collect_messages(delta, &mut output)?;
         collect_files(delta, &mut output)?;
         collect_pages(delta, events, &mut output)?;
-        collect_runs(base, delta, &mut event_rows, &scopes, &mut output)?;
+        collect_runs(base, delta, &mut event_rows, scopes, &mut output)?;
         for scope in scopes {
-            output.delete(ProjectionMutation::RunScopeDelete { scope });
+            output.delete(ProjectionMutation::RunScopeDelete {
+                scope: scope.clone(),
+            });
         }
         collect_approvals_and_questions(delta, &mut output)?;
         collect_compactions(base, delta, &mut event_rows, &mut output)?;

@@ -115,6 +115,8 @@ struct ParityIds {
     cascade_action: Id,
     member_run: Id,
     member_action: Id,
+    foreign_run: Id,
+    foreign_action: Id,
     root: Id,
     vault: [Id; 3],
     replacement_vault: Id,
@@ -223,6 +225,11 @@ fn parity_corpus() -> (Vec<Vec<EventDraft>>, ParityIds) {
     let member_run = Id::new();
     let member_action = Id::new();
     let member_message = Id::new();
+    let foreign_chat = Id::new();
+    let foreign_message = Id::new();
+    let foreign_run = Id::new();
+    let foreign_action = Id::new();
+    let foreign_command = Id::new();
     let legacy_run = Id::new();
     let work = Id::new();
     let task = Id::new();
@@ -242,6 +249,8 @@ fn parity_corpus() -> (Vec<Vec<EventDraft>>, ParityIds) {
         cascade_action,
         member_run,
         member_action,
+        foreign_run,
+        foreign_action,
         root,
         vault,
         replacement_vault,
@@ -705,6 +714,43 @@ fn parity_corpus() -> (Vec<Vec<EventDraft>>, ParityIds) {
             }),
         )
         .acting(owner),
+        // A legacy RunStarted whose Bot differs from its Chat's Bot. Bot
+        // deletion removes it because the Chat is the deleted Bot's, not
+        // because of the Run's Bot id.
+        EventDraft::new(
+            EventKind::ChatCreated,
+            Author::User(owner),
+            json!({"chat":foreign_chat,"owner":owner,"bot":approval_a}),
+        ),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            json!({"message":foreign_message,"chat":foreign_chat,"text":"Foreign run"}),
+        ),
+        EventDraft::new(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            json!({
+                "run":foreign_run,"chat":foreign_chat,"bot":bot,
+                "command":foreign_command,"message":foreign_message,
+            }),
+        )
+        .acting(owner),
+        EventDraft::new(
+            EventKind::RunStep,
+            Author::Bot(bot),
+            json!({"run":foreign_run,"step":1,"tool_calls":1}),
+        )
+        .acting(owner),
+        EventDraft::new(
+            EventKind::ActionStarted,
+            Author::Bot(bot),
+            json!({
+                "run":foreign_run,"step":1,"action":foreign_action,
+                "tool":"screenshot","arguments":{},
+            }),
+        )
+        .acting(owner),
     ];
 
     let mut cascades = vec![
@@ -929,6 +975,7 @@ async fn sqlite_run_scope_cascades_match_a_rebuild_and_leave_no_orphans() {
     for (run, action) in [
         (ids.cascade_run, ids.cascade_action),
         (ids.member_run, ids.member_action),
+        (ids.foreign_run, ids.foreign_action),
     ] {
         let runs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM proj_runs WHERE run_id = ?")
             .bind(run.to_string())
@@ -1349,6 +1396,7 @@ async fn assert_postgres_run_scope_rows_are_gone(pool: &sqlx::PgPool, space: Id,
     for (run, action) in [
         (ids.cascade_run, ids.cascade_action),
         (ids.member_run, ids.member_action),
+        (ids.foreign_run, ids.foreign_action),
     ] {
         let runs: i64 = space_raw_query_scalar(
             space,

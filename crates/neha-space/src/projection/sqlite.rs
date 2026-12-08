@@ -382,7 +382,24 @@ async fn delete_one(
 /// statement still deletes by scope, never by Run.
 fn scope_predicates(scope: &RunScope) -> Vec<(String, Vec<String>)> {
     match scope {
-        RunScope::Bot(bot) => vec![("bot_id = ?".to_owned(), vec![bot.to_string()])],
+        RunScope::Bot { bot, chats } if chats.is_empty() => {
+            vec![("bot_id = ?".to_owned(), vec![bot.to_string()])]
+        }
+        RunScope::Bot { bot, chats } => chats
+            .chunks(MAX_BINDS - 1)
+            .map(|chunk| {
+                let placeholders = std::iter::repeat_n("?", chunk.len())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let mut binds = Vec::with_capacity(chunk.len() + 1);
+                binds.push(bot.to_string());
+                binds.extend(chunk.iter().map(Id::to_string));
+                (
+                    format!("(bot_id = ? OR chat_id IN ({placeholders}))"),
+                    binds,
+                )
+            })
+            .collect(),
         RunScope::Chats(chats) => chats
             .chunks(MAX_BINDS)
             .map(|chunk| {
