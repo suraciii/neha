@@ -39,20 +39,21 @@ public class UpdateInstallReceiver extends BroadcastReceiver {
                     confirmation.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                     application.startActivity(confirmation);
                 } catch (RuntimeException ignored) {
-                    AppUpdater.clearCommittedInstall(application);
+                    AppUpdater.clearCommittedInstallIfMatches(application, sessionId);
                 }
             } else {
-                AppUpdater.clearCommittedInstall(application);
+                AppUpdater.clearCommittedInstallIfMatches(application, sessionId);
             }
             return;
         }
         if (action == UpdatePolicy.CommittedReceiptAction.KEEP_VERIFIED_APK) {
             // A cancelled prompt keeps the verified APK for a later Install.
-            AppUpdater.clearCommittedInstall(application);
-            AppUpdater.finishCommittedReceipt(status);
+            if (AppUpdater.finishCommittedReceipt(application, sessionId, status)) return;
+            AppUpdater.clearCommittedInstallIfMatches(application, sessionId);
             return;
         }
         if (status == PackageInstaller.STATUS_SUCCESS || status == PackageInstaller.STATUS_FAILURE_CONFLICT) {
+            if (AppUpdater.finishCommittedReceipt(application, sessionId, status)) return;
             // Keep the process alive while the cache cleanup runs; a bare thread
             // could be reclaimed before it finishes.
             PendingResult pending = goAsync();
@@ -61,7 +62,6 @@ public class UpdateInstallReceiver extends BroadcastReceiver {
                     try {
                         AppUpdater.clearInstallCache(application);
                     } finally {
-                        AppUpdater.finishCommittedReceipt(status);
                         pending.finish();
                     }
                 },
@@ -72,7 +72,7 @@ public class UpdateInstallReceiver extends BroadcastReceiver {
             return;
         }
         // Every other terminal failure ends the committed session.
-        AppUpdater.clearCommittedInstall(application);
-        AppUpdater.finishCommittedReceipt(status);
+        if (AppUpdater.finishCommittedReceipt(application, sessionId, status)) return;
+        AppUpdater.clearCommittedInstallIfMatches(application, sessionId);
     }
 }

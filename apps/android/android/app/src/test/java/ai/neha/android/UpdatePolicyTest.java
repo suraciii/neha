@@ -2,6 +2,7 @@ package ai.neha.android;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import java.io.File;
@@ -144,6 +145,15 @@ public class UpdatePolicyTest {
             UpdatePolicy.InstallReceiptRoute.IGNORED,
             UpdatePolicy.routeInstallReceipt(-1, -1, 7)
         );
+        // A newer attempt is live: the old committed session is stale, not current.
+        assertEquals(
+            UpdatePolicy.InstallReceiptRoute.STALE_COMMITTED,
+            UpdatePolicy.routeInstallReceipt(7, 8, 7)
+        );
+        assertEquals(
+            UpdatePolicy.InstallReceiptRoute.IGNORED,
+            UpdatePolicy.routeInstallReceipt(6, 7, 8)
+        );
     }
 
     @Test
@@ -165,8 +175,34 @@ public class UpdatePolicyTest {
 
     @Test
     public void aCommittedAbortReturnsToInstallFromTheKeptApk() {
-        assertEquals(UpdateState.READY_TO_INSTALL, UpdatePolicy.afterCommittedAbort(true));
-        assertEquals(UpdateState.AVAILABLE, UpdatePolicy.afterCommittedAbort(false));
+        assertEquals(UpdateState.READY_TO_INSTALL, UpdatePolicy.afterCommittedAbort(7, -1, false, true));
+        assertEquals(UpdateState.AVAILABLE, UpdatePolicy.afterCommittedAbort(7, -1, false, false));
+        assertEquals(UpdateState.READY_TO_INSTALL, UpdatePolicy.afterCommittedAbort(7, 7, false, true));
+    }
+
+    @Test
+    public void anOlderCommittedReceiptCannotChangeANewerLiveAttempt() {
+        // live=B is writing, the receipt belongs to the old committed A.
+        assertFalse(UpdatePolicy.committedReceiptOwnsLive(7, 8, false));
+        assertFalse(UpdatePolicy.committedReceiptOwnsLive(7, 8, true));
+        assertFalse(UpdatePolicy.committedReceiptOwnsLive(7, 7, true));
+        assertTrue(UpdatePolicy.committedReceiptOwnsLive(7, -1, false));
+        assertTrue(UpdatePolicy.committedReceiptOwnsLive(7, 7, false));
+
+        // Neither an ABORTED nor a CONFLICT route may rewrite B's state.
+        assertNull(UpdatePolicy.afterCommittedAbort(7, 8, false, true));
+        assertNull(UpdatePolicy.afterCommittedAbort(7, 8, true, true));
+    }
+
+    @Test
+    public void oldCommittedCacheCleanupWaitsForTheNewerAttemptToEnd() {
+        // A different live session, an in-flight write, or a busy live instance all
+        // protect the new attempt's `.part` and rename target.
+        assertTrue(UpdatePolicy.shouldDeferCommittedCacheCleanup(7, 8, false, false));
+        assertTrue(UpdatePolicy.shouldDeferCommittedCacheCleanup(7, 8, true, false));
+        assertTrue(UpdatePolicy.shouldDeferCommittedCacheCleanup(7, -1, false, true));
+        assertFalse(UpdatePolicy.shouldDeferCommittedCacheCleanup(7, -1, false, false));
+        assertFalse(UpdatePolicy.shouldDeferCommittedCacheCleanup(7, 7, false, false));
     }
 
     @Test

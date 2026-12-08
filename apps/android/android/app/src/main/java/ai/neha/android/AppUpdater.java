@@ -13,6 +13,7 @@ import android.os.Looper;
 import android.provider.Settings;
 import android.system.ErrnoException;
 import android.system.Os;
+import android.util.Log;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
@@ -50,6 +51,7 @@ final class AppUpdater {
     private static final String AVAILABLE_MANIFEST = "available_manifest";
     private static final String PENDING_INSTALL_SESSION = "pending_install_session";
     private static final String PENDING_INSTALL_VERSION = "pending_install_version";
+    private static final String TAG = "NehaUpdates";
     private static final int NETWORK_TIMEOUT_MS = 15000;
     private static final int MAX_MANIFEST_BYTES = 16 * 1024;
     private static final int MAX_REDIRECTS = 5;
@@ -99,6 +101,7 @@ final class AppUpdater {
     private volatile boolean awaitingSystemConfirm;
     private boolean installDialogDismissed;
     private volatile Runnable changeListener;
+    private String deferredCleanupVersion;
     private AlertDialog dialog;
     private View dialogButtonPanel;
     private TextView dialogMessage;
@@ -171,6 +174,7 @@ final class AppUpdater {
             failure = null;
             if (reopenDialog) dialogLifecycle.request();
             changed();
+            runDeferredCleanup();
         }
     }
 
@@ -852,8 +856,12 @@ final class AppUpdater {
                 throw new InstallAbandoned();
             }
             // The committed session must stay recognizable after this Activity is
-            // replaced, so record it before the system can deliver a result.
-            persistPendingInstall(manifest.version(), attemptId);
+            // replaced, so record it before the system can deliver a result. A
+            // record that cannot be written refuses the install instead.
+            if (!persistPendingInstall(manifest.version(), attemptId)) {
+                Log.w(TAG, "Could not persist the install session; abandoning before commit");
+                throw new InstallRecordUnavailable();
+            }
             session.commit(result.getIntentSender());
             committed = true;
             // The write and commit are done; the pending confirmation owns the
@@ -866,6 +874,9 @@ final class AppUpdater {
         } catch (InstallAbandoned abandoned) {
             clearPendingInstall();
             main.post(this::abortInstallWrite);
+        } catch (InstallRecordUnavailable unavailable) {
+            clearPendingInstall();
+            main.post(() -> installFailed(UpdateFailure.INSTALL));
         } catch (FileNotFoundException missing) {
             clearPendingInstall();
             main.post(
@@ -883,6 +894,7 @@ final class AppUpdater {
                     state = UpdateState.AVAILABLE;
                     failure = null;
                     changed();
+                    runDeferredCleanup();
                 }
             );
         } catch (IOException | RuntimeException | NoSuchAlgorithmException refused) {
@@ -927,6 +939,7 @@ final class AppUpdater {
         state = UpdateState.ERROR;
         failure = reason;
         changed();
+        runDeferredCleanup();
     }
 
     /** Abandons a session whose write or commit no longer belongs to the current attempt. */
@@ -941,6 +954,7 @@ final class AppUpdater {
             failure = null;
             state = cached ? UpdateState.READY_TO_INSTALL : UpdateState.AVAILABLE;
             changed();
+            runDeferredCleanup();
         }
     }
 
@@ -973,12 +987,16 @@ final class AppUpdater {
         return Math.max(NEXT_INSTALL_SESSION.incrementAndGet(), persisted + 1);
     }
 
-    private void persistPendingInstall(String version, int attemptId) {
-        preferences
-            .edit()
-            .putInt(PENDING_INSTALL_SESSION, attemptId)
-            .putString(PENDING_INSTALL_VERSION, version)
-            .commit();
+    private boolean persistPendingInstall(String version, int attemptId) {
+        for (int attempt = 0; attempt < 2; attempt++) {
+            boolean saved = preferences
+                .edit()
+                .putInt(PENDING_INSTALL_SESSION, attemptId)
+                .putString(PENDING_INSTALL_VERSION, version)
+                .commit();
+            if (saved) return true;
+        }
+        return false;
     }
 
     private void clearPendingInstall() {
@@ -994,8 +1012,16 @@ final class AppUpdater {
         return installPreferences(context).getInt(PENDING_INSTALL_SESSION, -1);
     }
 
-    static void clearCommittedInstall(Context context) {
-        installPreferences(context).edit().remove(PENDING_INSTALL_SESSION).remove(PENDING_INSTALL_VERSION).apply();
+    /**
+     * Clears the persisted committed session when it still belongs to this receipt.
+     * Returns that session's manifest version so only its own cache can be removed.
+     */
+    static String clearCommittedInstallIfMatches(Context context, int sessionId) {
+        SharedPreferences preferences = installPreferences(context);
+        if (preferences.getInt(PENDING_INSTALL_SESSION, -1) != sessionId) return null;
+        String version = preferences.getString(PENDING_INSTALL_VERSION, null);
+        preferences.edit().remove(PENDING_INSTALL_SESSION).remove(PENDING_INSTALL_VERSION).apply();
+        return version;
     }
 
     /**
@@ -1018,17 +1044,27 @@ final class AppUpdater {
             updater.onInstallResult(sessionId, status, confirmation);
             return ReceiptDisposition.HANDLED;
         }
+        if (route == UpdatePolicy.InstallReceiptRoute.STALE_COMMITTED) {
+            if (updater == null) return ReceiptDisposition.IGNORED;
+            updater.onStaleCommittedResult(sessionId, status);
+            return ReceiptDisposition.HANDLED;
+        }
         // A committed session outlived its Activity: the receiver completes the
         // result itself and then updates any live instance that still exists.
         return ReceiptDisposition.FALLBACK;
     }
 
-    /** Applies a committed-session result to the live instance, when one exists. */
-    static void finishCommittedReceipt(int status) {
+    /**
+     * Applies a committed-session terminal result to the live instance when one
+     * exists. Returns false when no live instance can own the update.
+     */
+    static boolean finishCommittedReceipt(Context context, int sessionId, int status) {
         AppUpdater updater = active.get();
         if (updater != null && !updater.destroyed) {
-            updater.main.post(() -> updater.applyCommittedTerminal(status));
+            updater.main.post(() -> updater.applyCommittedReceipt(sessionId, status));
+            return true;
         }
+        return false;
     }
 
     /** Backup cleanup for a finished install whose activity is already gone. */
@@ -1092,6 +1128,7 @@ final class AppUpdater {
             installDialogDismissed,
             UpdatePolicy.InstallDialogEvent.TERMINAL_RESULT
         );
+        runDeferredCleanup();
         if (status == PackageInstaller.STATUS_SUCCESS) {
             available = null;
             cached = false;
@@ -1126,26 +1163,70 @@ final class AppUpdater {
 
     /**
      * Applies a terminal result for a committed session that a previous Activity
-     * created; the receiver already ended its persisted state and, for a finished
-     * install, pruned the cache.
+     * created. Only that receipt's own persisted state and cache are touched; a
+     * newer live attempt is never changed.
      */
-    private void applyCommittedTerminal(int status) {
+    private void applyCommittedReceipt(int sessionId, int status) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            main.post(() -> applyCommittedReceipt(sessionId, status));
+            return;
+        }
         if (destroyed) return;
-        installDialogDismissed = UpdatePolicy.installDialogDismissed(
-            installDialogDismissed,
-            UpdatePolicy.InstallDialogEvent.TERMINAL_RESULT
-        );
         UpdatePolicy.CommittedReceiptAction action = UpdatePolicy.committedReceiptAction(
             false,
             status == PackageInstaller.STATUS_FAILURE_ABORTED
         );
-        if (action == UpdatePolicy.CommittedReceiptAction.KEEP_VERIFIED_APK) {
-            if (available != null) {
-                cached = cacheMatches(available);
-                state = UpdatePolicy.afterCommittedAbort(cached);
-                failure = null;
-                changed();
+        String receiptVersion = clearCommittedInstallIfMatches(activity.getApplicationContext(), sessionId);
+        boolean owns = UpdatePolicy.committedReceiptOwnsLive(sessionId, currentSessionId, sessionInFlight)
+            && !isBusy();
+        if (
+            action == UpdatePolicy.CommittedReceiptAction.END_SESSION
+                && (status == PackageInstaller.STATUS_SUCCESS || status == PackageInstaller.STATUS_FAILURE_CONFLICT)
+        ) {
+            if (
+                UpdatePolicy.shouldDeferCommittedCacheCleanup(
+                    sessionId,
+                    currentSessionId,
+                    sessionInFlight,
+                    isBusy()
+                )
+            ) {
+                deferCommittedCacheCleanup(receiptVersion);
+            } else {
+                removeReceiptCache(receiptVersion);
             }
+        }
+        if (!owns) return;
+        installDialogDismissed = UpdatePolicy.installDialogDismissed(
+            installDialogDismissed,
+            UpdatePolicy.InstallDialogEvent.TERMINAL_RESULT
+        );
+        if (action == UpdatePolicy.CommittedReceiptAction.KEEP_VERIFIED_APK) {
+            UpdateManifest manifest = available;
+            if (manifest == null) return;
+            // The hash of a 128 MiB APK belongs on the io thread; the main thread
+            // only publishes the resulting state.
+            io.execute(
+                () -> {
+                    boolean valid = cacheMatches(manifest);
+                    main.post(
+                        () -> {
+                            if (destroyed || available != manifest) return;
+                            UpdateState next = UpdatePolicy.afterCommittedAbort(
+                                sessionId,
+                                currentSessionId,
+                                sessionInFlight,
+                                valid
+                            );
+                            if (next == null) return;
+                            cached = valid;
+                            state = next;
+                            failure = null;
+                            changed();
+                        }
+                    );
+                }
+            );
             return;
         }
         if (status == PackageInstaller.STATUS_SUCCESS) {
@@ -1172,6 +1253,72 @@ final class AppUpdater {
         state = UpdateState.ERROR;
         failure = status == PackageInstaller.STATUS_FAILURE_STORAGE ? UpdateFailure.STORAGE : UpdateFailure.INSTALL;
         changed();
+    }
+
+    /**
+     * Handles a result for an older committed session while a newer attempt is live.
+     * It may clean its own persisted record and cache, but never the new attempt.
+     */
+    private void onStaleCommittedResult(int sessionId, int status) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            main.post(() -> onStaleCommittedResult(sessionId, status));
+            return;
+        }
+        if (destroyed) return;
+        UpdatePolicy.CommittedReceiptAction action = UpdatePolicy.committedReceiptAction(
+            status == PackageInstaller.STATUS_PENDING_USER_ACTION,
+            status == PackageInstaller.STATUS_FAILURE_ABORTED
+        );
+        if (action == UpdatePolicy.CommittedReceiptAction.START_CONFIRMATION) {
+            // A newer attempt owns the install; the old prompt must not reopen.
+            return;
+        }
+        String receiptVersion = clearCommittedInstallIfMatches(activity.getApplicationContext(), sessionId);
+        if (
+            action == UpdatePolicy.CommittedReceiptAction.END_SESSION
+                && (status == PackageInstaller.STATUS_SUCCESS || status == PackageInstaller.STATUS_FAILURE_CONFLICT)
+        ) {
+            if (
+                UpdatePolicy.shouldDeferCommittedCacheCleanup(
+                    sessionId,
+                    currentSessionId,
+                    sessionInFlight,
+                    isBusy()
+                )
+            ) {
+                deferCommittedCacheCleanup(receiptVersion);
+            } else {
+                removeReceiptCache(receiptVersion);
+            }
+        }
+    }
+
+    private void deferCommittedCacheCleanup(String version) {
+        if (version != null) deferredCleanupVersion = version;
+    }
+
+    /** Runs only after a live attempt ends, so no new `.part` or target is in use. */
+    private void runDeferredCleanup() {
+        String version = deferredCleanupVersion;
+        if (version == null) return;
+        deferredCleanupVersion = null;
+        String liveVersion = available == null ? null : available.version();
+        if (version.equals(liveVersion)) return;
+        removeReceiptCache(version);
+    }
+
+    private void removeReceiptCache(String version) {
+        if (version == null) return;
+        try {
+            io.execute(
+                () -> {
+                    new File(cacheDirectory, UpdatePolicy.apkName(version)).delete();
+                    new File(cacheDirectory, UpdatePolicy.partName(version)).delete();
+                }
+            );
+        } catch (RejectedExecutionException stopped) {
+            // The updater is shutting down; Android reclaims this cache with the app.
+        }
     }
 
     private boolean cacheMatches(UpdateManifest manifest) {
@@ -1428,6 +1575,9 @@ final class AppUpdater {
     }
 
     private static final class InstallAbandoned extends IOException {
+    }
+
+    private static final class InstallRecordUnavailable extends IOException {
     }
 
     private static final class DownloadCancelled extends IOException {

@@ -104,19 +104,47 @@ final class UpdatePolicy {
     enum InstallReceiptRoute {
         CURRENT,
         COMMITTED,
+        STALE_COMMITTED,
         IGNORED
     }
 
     /**
      * Routes a receipt by its install session. A committed session can outlive the
-     * Activity that created it, so its persisted id is still authoritative; any
-     * older session is ignored.
+     * Activity that created it, so its persisted id is still authoritative. When a
+     * newer attempt is already live, the old committed result is stale: it may
+     * clean its own state but must not touch that attempt.
      */
     static InstallReceiptRoute routeInstallReceipt(int receiptSession, int liveSession, int committedSession) {
         if (receiptSession < 0) return InstallReceiptRoute.IGNORED;
         if (liveSession >= 0 && receiptSession == liveSession) return InstallReceiptRoute.CURRENT;
-        if (committedSession >= 0 && receiptSession == committedSession) return InstallReceiptRoute.COMMITTED;
+        if (committedSession >= 0 && receiptSession == committedSession) {
+            return liveSession >= 0 ? InstallReceiptRoute.STALE_COMMITTED : InstallReceiptRoute.COMMITTED;
+        }
         return InstallReceiptRoute.IGNORED;
+    }
+
+    /**
+     * A committed receipt may change the live instance only when no newer attempt is
+     * writing, and the live instance either has no attempt or is that same session.
+     */
+    static boolean committedReceiptOwnsLive(int receiptSession, int liveSession, boolean liveInFlight) {
+        if (liveInFlight) return false;
+        return liveSession < 0 || liveSession == receiptSession;
+    }
+
+    /**
+     * Cache cleanup for a committed receipt waits while a live attempt or download is
+     * running, or while the live instance owns a different session. That protects the
+     * new attempt's `.part` and the APK it is about to rename or install.
+     */
+    static boolean shouldDeferCommittedCacheCleanup(
+        int receiptSession,
+        int liveSession,
+        boolean liveInFlight,
+        boolean liveBusy
+    ) {
+        if (liveInFlight || liveBusy) return true;
+        return liveSession >= 0 && liveSession != receiptSession;
     }
 
     /** What a receipt for a committed session that no live attempt owns must do. */
@@ -132,8 +160,18 @@ final class UpdatePolicy {
         return CommittedReceiptAction.END_SESSION;
     }
 
-    /** A cancelled system prompt keeps the verified APK; the live instance returns to Install. */
-    static UpdateState afterCommittedAbort(boolean verifiedCache) {
+    /**
+     * A cancelled system prompt keeps the verified APK; the live instance returns to
+     * Install. Returns null when a newer attempt owns the instance, so an old receipt
+     * cannot rewrite its state.
+     */
+    static UpdateState afterCommittedAbort(
+        int receiptSession,
+        int liveSession,
+        boolean liveInFlight,
+        boolean verifiedCache
+    ) {
+        if (!committedReceiptOwnsLive(receiptSession, liveSession, liveInFlight)) return null;
         return verifiedCache ? UpdateState.READY_TO_INSTALL : UpdateState.AVAILABLE;
     }
 

@@ -108,6 +108,11 @@ public class UpdateDialogSpecTest {
         assertEquals(UpdateDialogSpec.Action.INSTALL, storage.positiveAction);
         assertEquals(UpdateDialogSpec.Action.VIEW_RELEASES, storage.neutralAction);
 
+        // An install that could not record its session is retryable.
+        UpdateDialogSpec install = spec(UpdateState.ERROR, UpdateFailure.INSTALL);
+        assertEquals(UpdateDialogSpec.Action.INSTALL, install.positiveAction);
+        assertEquals(UpdateDialogSpec.Action.VIEW_RELEASES, install.neutralAction);
+
         UpdateDialogSpec conflict = spec(UpdateState.ERROR, UpdateFailure.CONFLICT);
         assertEquals(UpdateDialogSpec.Action.VIEW_RELEASES, conflict.positiveAction);
         assertTrue(conflict.message.contains("different signature"));
