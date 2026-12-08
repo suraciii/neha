@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { packageVersion } from "./package-library.mjs";
+import { parseWorkspaceVersion, resolvePackageVersion } from "./package-library.mjs";
 
 const desktop = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const repo = path.resolve(desktop, "../..");
@@ -63,13 +63,28 @@ export function binaryArchitecture(arch) {
   throw new Error(`unsupported architecture: ${arch}`);
 }
 
-export function assertBinaryArchitecture(output, arch) {
+export function assertBinaryArchitecture(output, arch, label = "sidecar") {
   const actual = output.trim().split(/\s+/).filter(Boolean);
   const expected = binaryArchitecture(arch);
   if (actual.length !== 1 || actual[0] !== expected) {
-    throw new Error(`sidecar architecture mismatch: expected ${expected}, got ${actual.join(" ") || "none"}`);
+    throw new Error(`${label} architecture mismatch: expected ${expected}, got ${actual.join(" ") || "none"}`);
   }
   return actual;
+}
+
+/**
+ * Resolves the package version for a macOS build.
+ *
+ * Explicit `--version` wins, and Nightly builds already carry `-nightly.<n>`.
+ * An ad-hoc local preview without either gets `-preview` so the shell's update
+ * checker treats it as a test build rather than trying to run Squirrel.Mac on
+ * an unsigned bundle.
+ */
+export function resolveMacVersion(workspaceVersion, options, signing, env = process.env) {
+  if (options.version) return options.version;
+  const resolved = resolvePackageVersion(workspaceVersion, env);
+  if (!signing.signed && !resolved.includes("-")) return `${resolved}-preview`;
+  return resolved;
 }
 
 export function signingConfiguration(env) {
@@ -95,15 +110,19 @@ export function packagingEnvironment(env, signing) {
     delete next.CSC_KEY_PASSWORD;
     next.CSC_IDENTITY_AUTO_DISCOVERY = "false";
   }
+  // Always clear alternative Apple notarization variables so a developer's
+  // ambient APPLE_ID or keychain profile never overrides APPLE_API_KEY*.
+  for (const name of [
+    "APPLE_ID",
+    "APPLE_APP_SPECIFIC_PASSWORD",
+    "APPLE_TEAM_ID",
+    "APPLE_KEYCHAIN",
+    "APPLE_KEYCHAIN_PROFILE",
+  ]) {
+    delete next[name];
+  }
   if (!signing.notarize) {
-    for (const name of [
-      ...notarizationVariables,
-      "APPLE_ID",
-      "APPLE_APP_SPECIFIC_PASSWORD",
-      "APPLE_TEAM_ID",
-      "APPLE_KEYCHAIN",
-      "APPLE_KEYCHAIN_PROFILE",
-    ]) {
+    for (const name of notarizationVariables) {
       delete next[name];
     }
   }
@@ -146,20 +165,48 @@ export function electronBuilderArgs(options, version, signing) {
   return args;
 }
 
-/** The release files one architecture publishes. */
+/** The architecture-specific release files one build is safe to upload. */
 export function releaseAssetNames(version, arch) {
   return [
     `Neha-${version}-mac-${arch}.dmg`,
     `Neha-${version}-mac-${arch}.zip`,
     `Neha-${version}-mac-${arch}.zip.blockmap`,
-    "latest-mac.yml",
   ];
 }
 
-/** A published Stable package must be signed and notarized. */
-export function assertPublishable(publish, signing) {
-  if (publish === "always" && !(signing.signed && signing.notarize)) {
+/** Every file electron-builder must emit for one macOS build. */
+export function packageAssetNames(version, arch) {
+  return [...releaseAssetNames(version, arch), "latest-mac.yml"];
+}
+
+export function assertMacUpdateManifest(manifest, version, arch) {
+  const unquote = (value) => value.trim().replace(/^(['"])(.*)\1$/, "$2");
+  const lines = manifest.split(/\r?\n/);
+  const hasVersion = lines.some((line) => {
+    const match = /^version:\s*(.+)$/.exec(line);
+    return match !== null && unquote(match[1]) === version;
+  });
+  if (!hasVersion) {
+    throw new Error(`latest-mac.yml does not name the injected version ${version}`);
+  }
+  const expectedZip = `Neha-${version}-mac-${arch}.zip`;
+  const referencesZip = lines.some((line) => {
+    const match = /^(?:-\s+)?(?:url|path):\s*(.+)$/.exec(line.trim());
+    return match !== null && unquote(match[1]) === expectedZip;
+  });
+  if (!referencesZip) {
+    throw new Error(`latest-mac.yml does not reference ${expectedZip}`);
+  }
+}
+
+/** A published Stable package must be signed, notarized, and strict SemVer. */
+export function assertPublishable(publish, signing, version) {
+  if (publish !== "always") return;
+  if (!(signing.signed && signing.notarize)) {
     throw new Error("publishing a macOS release requires signing and notarization credentials");
+  }
+  if (typeof version !== "string" || !semver.test(version)) {
+    throw new Error(`publishing a macOS release requires a Stable X.Y.Z version, got ${version}`);
   }
 }
 
@@ -167,9 +214,17 @@ export function appOutputDirectories() {
   return ["mac", "mac-arm64", "mac-x64"];
 }
 
-export function cleanAppDirectories(outputDir) {
+export function cleanAppDirectories(outputDir, arch = null) {
+  if (arch !== null) binaryArchitecture(arch);
   for (const directory of appOutputDirectories()) {
     fs.rmSync(path.join(outputDir, directory), { recursive: true, force: true });
+  }
+  if (!arch || !fs.existsSync(outputDir)) return;
+  const stale = new RegExp(`^Neha-.*-mac-${arch}\\.(dmg|dmg\\.blockmap|zip|zip\\.blockmap)$`);
+  for (const entry of fs.readdirSync(outputDir)) {
+    if (entry === "latest-mac.yml" || stale.test(entry)) {
+      fs.rmSync(path.join(outputDir, entry), { force: true });
+    }
   }
 }
 
@@ -240,10 +295,13 @@ function findApp(arch) {
   throw new Error(`electron-builder did not produce a ${arch} Neha.app under ${path.join(desktop, "dist")}`);
 }
 
-function verifyPackage(arch) {
+function verifyPackage(arch, version, signing) {
+  const output = path.join(desktop, "dist");
   const app = findApp(arch);
+  const desktopBinary = path.join(app, "Contents", "MacOS", "Neha");
   const appResources = path.join(app, "Contents", "Resources");
   const sidecar = path.join(appResources, "neha");
+  requireFile(desktopBinary);
   for (const entry of [
     "neha",
     "checksums-v1.4.0.txt",
@@ -254,8 +312,18 @@ function verifyPackage(arch) {
   ]) {
     requireFile(path.join(appResources, entry));
   }
-  fs.accessSync(sidecar, fs.constants.X_OK);
-  assertBinaryArchitecture(capture("lipo", ["-archs", sidecar]), arch);
+  for (const [binary, label] of [[desktopBinary, "desktop app"], [sidecar, "sidecar"]]) {
+    fs.accessSync(binary, fs.constants.X_OK);
+    assertBinaryArchitecture(capture("lipo", ["-archs", binary]), arch, label);
+  }
+  for (const asset of packageAssetNames(version, arch)) {
+    requireFile(path.join(output, asset));
+  }
+  assertMacUpdateManifest(
+    fs.readFileSync(path.join(output, "latest-mac.yml"), "utf8"),
+    version,
+    arch,
+  );
 
   // Both previews (ad-hoc) and releases (Developer ID) carry the hardened
   // runtime, so every package this script writes is verified the same way.
@@ -266,10 +334,18 @@ function verifyPackage(arch) {
       throw new Error(`bundle is missing the runtime flag: ${binary}`);
     }
   }
+  if (signing.notarize) {
+    run("spctl", ["--assess", "--type", "execute", "--verbose=4", app]);
+    run("xcrun", ["stapler", "validate", app]);
+  }
   console.log(`Verified ${app}`);
 }
 
-/** Uploads the verified files to the existing draft release for the version. */
+/**
+ * Uploads the verified architecture-specific release files to the existing
+ * draft release. `latest-mac.yml` is intentionally excluded because a
+ * dual-architecture release merges arm64 and x64 entries in one manifest.
+ */
 function publishRelease(version, arch) {
   const output = path.join(desktop, "dist");
   const assets = releaseAssetNames(version, arch).map((name) => path.join(output, name));
@@ -280,7 +356,10 @@ function publishRelease(version, arch) {
 function main() {
   assertMacOS(process.platform);
   const options = parseArgs(process.argv.slice(2));
-  const version = options.version ?? packageVersion(path.join(repo, "Cargo.toml"));
+  const signing = signingConfiguration(process.env);
+  const workspaceVersion = parseWorkspaceVersion(fs.readFileSync(path.join(repo, "Cargo.toml"), "utf8"));
+  const version = resolveMacVersion(workspaceVersion, options, signing, process.env);
+  assertPublishable(options.publish, signing, version);
   const target = rustTarget(options.arch);
   console.log(`Packaging Neha ${version} for macOS ${options.arch}`);
 
@@ -289,15 +368,13 @@ function main() {
   run("pnpm", ["--dir", path.join(repo, "ui"), "build"]);
   stageResources(target);
 
-  const signing = signingConfiguration(process.env);
-  assertPublishable(options.publish, signing);
-  cleanAppDirectories(path.join(desktop, "dist"));
+  cleanAppDirectories(path.join(desktop, "dist"), options.arch);
   run(
     path.join(desktop, "node_modules", ".bin", "electron-builder"),
     electronBuilderArgs(options, version, signing),
     packagingEnvironment(process.env, signing),
   );
-  verifyPackage(options.arch);
+  verifyPackage(options.arch, version, signing);
   if (options.publish === "always") publishRelease(version, options.arch);
 }
 

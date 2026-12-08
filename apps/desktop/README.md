@@ -220,10 +220,13 @@ Apple Silicon.
 Signing reads `CSC_LINK` and `CSC_KEY_PASSWORD`. Notarization also needs
 `APPLE_API_KEY`, `APPLE_API_KEY_ID`, and `APPLE_API_ISSUER`, with `APPLE_API_KEY`
 naming the `.p8` file. Without a certificate the script disables identity
-discovery and builds an ad-hoc-signed preview package. `--publish always`
-requires signing and notarization credentials; it verifies the app and sidecar
-first, then uploads the release files to the draft release `v<version>` with
-`gh`.
+discovery, appends `-preview` to a non-nightly default version so the updater treats it
+as a test build, and writes an ad-hoc-signed preview package. `--publish always`
+requires a Stable `X.Y.Z` version plus signing and notarization credentials; it checks the app and sidecar
+architecture, hardened-runtime signatures, `spctl`, and stapled notarization
+ticket first, then uploads the architecture-specific `.dmg`, `.zip`, and
+`.zip.blockmap` files to the draft release `v<version>` with `gh` (leaving a
+merged dual-architecture `latest-mac.yml` to the release workflow).
 
 ## Test
 

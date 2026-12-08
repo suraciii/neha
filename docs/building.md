@@ -61,10 +61,14 @@ The build uses no Developer ID unless `CSC_LINK` and `CSC_KEY_PASSWORD` provide
 a certificate. Notarization adds `APPLE_API_KEY`, `APPLE_API_KEY_ID`, and
 `APPLE_API_ISSUER`, with `APPLE_API_KEY` set to the `.p8` file. The script sets
 `CSC_IDENTITY_AUTO_DISCOVERY=false` when no certificate is available, so a local
-run never picks up an unrelated keychain identity, and writes an ad-hoc-signed
-preview. `--publish always` requires both signing and notarization credentials.
-After the app and sidecar pass the architecture and signature checks, the script
-uploads the files to the existing draft release `v<version>` with `gh`.
+run never picks up an unrelated keychain identity, appends `-preview` to a
+non-nightly default version so the updater treats it as a test build, and writes
+an ad-hoc-signed preview. `--publish always` requires a Stable `X.Y.Z` version
+plus signing and notarization credentials. After the app and sidecar pass the architecture,
+hardened-runtime signature, `spctl`, and stapled notarization checks, the script
+uploads the architecture-specific `.dmg`, `.zip`, and `.zip.blockmap` files to
+the existing draft release `v<version>` with `gh` (the merged dual-architecture
+`latest-mac.yml` belongs to the release workflow).
 
 ## S3 test store
 

@@ -78,6 +78,7 @@ function buildMenuTemplate({
       { role: "editMenu" },
       {
         label: "Window",
+        role: "window",
         submenu: [
           { role: "minimize" },
           { role: "close", accelerator: "CommandOrControl+W" },

@@ -1,4 +1,7 @@
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
 const { before, test } = require("node:test");
 
 let mac;
@@ -66,8 +69,26 @@ test("checks both electron-builder output directory conventions", () => {
   assert.deepEqual(mac.appDirectoryCandidates("x64"), ["mac-x64", "mac"]);
 });
 
-test("cleans every app output directory used by either host architecture", () => {
+test("cleans every app output directory and stale artifacts for the target architecture", (t) => {
   assert.deepEqual(mac.appOutputDirectories(), ["mac", "mac-arm64", "mac-x64"]);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "neha-mac-dist-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(dir, "mac-arm64"));
+  for (const name of [
+    "Neha-0.1.0-preview-mac-arm64.dmg",
+    "Neha-0.1.0-preview-mac-arm64.dmg.blockmap",
+    "Neha-0.1.0-preview-mac-arm64.zip",
+    "Neha-0.1.0-preview-mac-arm64.zip.blockmap",
+    "Neha-0.1.0-preview-mac-x64.dmg",
+    "latest-mac.yml",
+  ]) {
+    fs.writeFileSync(path.join(dir, name), "stale");
+  }
+  mac.cleanAppDirectories(dir, "arm64");
+  assert.equal(fs.existsSync(path.join(dir, "mac-arm64")), false);
+  assert.deepEqual(fs.readdirSync(dir), ["Neha-0.1.0-preview-mac-x64.dmg"]);
+  assert.throws(() => mac.cleanAppDirectories(dir, "universal"));
+  assert.throws(() => mac.cleanAppDirectories(dir, "arm64|x64"));
 });
 
 test("builds without publishing and only adds the signing overrides the mode needs", () => {
@@ -109,8 +130,13 @@ test("builds without publishing and only adds the signing overrides the mode nee
   );
 });
 
-test("names every verified release asset", () => {
+test("names verified build assets separately from per-architecture upload assets", () => {
   assert.deepEqual(mac.releaseAssetNames("1.2.3", "arm64"), [
+    "Neha-1.2.3-mac-arm64.dmg",
+    "Neha-1.2.3-mac-arm64.zip",
+    "Neha-1.2.3-mac-arm64.zip.blockmap",
+  ]);
+  assert.deepEqual(mac.packageAssetNames("1.2.3", "arm64"), [
     "Neha-1.2.3-mac-arm64.dmg",
     "Neha-1.2.3-mac-arm64.zip",
     "Neha-1.2.3-mac-arm64.zip.blockmap",
@@ -118,11 +144,57 @@ test("names every verified release asset", () => {
   ]);
 });
 
-test("refuses to publish an unsigned or unnotarized macOS package", () => {
-  assert.doesNotThrow(() => mac.assertPublishable("never", { signed: false, notarize: false }));
-  assert.doesNotThrow(() => mac.assertPublishable("always", { signed: true, notarize: true }));
-  assert.throws(() => mac.assertPublishable("always", { signed: false, notarize: false }));
-  assert.throws(() => mac.assertPublishable("always", { signed: true, notarize: false }));
+test("validates that latest-mac.yml names the injected version and target ZIP", () => {
+  const valid = [
+    "version: 0.2.0",
+    "files:",
+    "  - url: Neha-0.2.0-mac-arm64.zip",
+    "    sha512: abc",
+    "path: Neha-0.2.0-mac-arm64.zip",
+  ].join("\n");
+  const nestedVersionOnly = [
+    "files:",
+    "  - url: Neha-0.2.0-mac-arm64.zip",
+    "    version: 0.2.0",
+    "path: Neha-0.2.0-mac-arm64.zip",
+  ].join("\n");
+  assert.doesNotThrow(() => mac.assertMacUpdateManifest(valid, "0.2.0", "arm64"));
+  assert.throws(() => mac.assertMacUpdateManifest(nestedVersionOnly, "0.2.0", "arm64"));
+  assert.throws(() => mac.assertMacUpdateManifest(valid, "0.3.0", "arm64"));
+  assert.throws(() => mac.assertMacUpdateManifest(valid, "0.2.0", "x64"));
+});
+
+test("marks ad-hoc local macOS previews as prereleases so the updater never treats them as Stable", () => {
+  assert.equal(
+    mac.resolveMacVersion("0.1.0", { arch: "arm64", publish: "never" }, { signed: false, notarize: false }, {}),
+    "0.1.0-preview",
+  );
+  assert.equal(
+    mac.resolveMacVersion(
+      "0.1.0",
+      { arch: "arm64", publish: "never" },
+      { signed: false, notarize: false },
+      { NEHA_DESKTOP_UPDATE_CHANNEL: "nightly", GITHUB_RUN_NUMBER: "42" },
+    ),
+    "0.1.0-nightly.42",
+  );
+  assert.equal(
+    mac.resolveMacVersion("0.1.0", { arch: "arm64", publish: "never" }, { signed: true, notarize: false }, {}),
+    "0.1.0",
+  );
+  assert.equal(
+    mac.resolveMacVersion("0.1.0", { arch: "arm64", version: "0.2.0", publish: "never" }, { signed: false, notarize: false }, {}),
+    "0.2.0",
+  );
+});
+
+test("refuses to publish an unsigned, unnotarized, or prerelease macOS package", () => {
+  assert.doesNotThrow(() => mac.assertPublishable("never", { signed: false, notarize: false }, "0.1.0-preview"));
+  assert.doesNotThrow(() => mac.assertPublishable("always", { signed: true, notarize: true }, "0.2.0"));
+  assert.throws(() => mac.assertPublishable("always", { signed: false, notarize: false }, "0.2.0"));
+  assert.throws(() => mac.assertPublishable("always", { signed: true, notarize: false }, "0.2.0"));
+  assert.throws(() => mac.assertPublishable("always", { signed: true, notarize: true }, "0.2.0-nightly.42"));
+  assert.throws(() => mac.assertPublishable("always", { signed: true, notarize: true }, "0.2.0-preview"));
 });
 
 test("reads the workspace version rather than a package version", () => {
@@ -213,10 +285,14 @@ test("removes empty certificate variables so an unsigned preview stays preview",
     APPLE_API_KEY: "key.p8",
     APPLE_API_KEY_ID: "KEY123",
     APPLE_API_ISSUER: "issuer",
+    APPLE_ID: "ambient@example.com",
+    APPLE_KEYCHAIN_PROFILE: "ambient-profile",
   }, { signed: true, notarize: true });
   assert.equal(signed.CSC_LINK, "certificate.p12");
   assert.equal(signed.CSC_IDENTITY_AUTO_DISCOVERY, "true");
   assert.equal(signed.APPLE_API_KEY, "key.p8");
+  assert.equal(Object.hasOwn(signed, "APPLE_ID"), false);
+  assert.equal(Object.hasOwn(signed, "APPLE_KEYCHAIN_PROFILE"), false);
 });
 
 test("recognizes the hardened runtime code-signing flag", () => {
