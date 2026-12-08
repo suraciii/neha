@@ -2424,7 +2424,7 @@ async fn read_history_snapshot(
         }
         for row in query.fetch_all(&mut *transaction).await? {
             let file = row.into_view()?;
-            files.insert(file.id, file);
+            files.insert((file.id, file.chat), file);
         }
     }
 
@@ -3926,7 +3926,7 @@ mod history_tests {
             .await
             .unwrap();
         assert_eq!(fresh.messages.len(), 2);
-        assert!(fresh.files.contains_key(&fixture.file));
+        assert!(fresh.files.contains_key(&(fixture.file, fixture.chat)));
         assert_eq!(fresh.compactions.len(), 1);
         assert_eq!(fresh.compactions[0].summary, "after summary");
         assert!(fresh.run(fixture.child).is_some());
@@ -3954,7 +3954,11 @@ mod history_tests {
             .history_snapshot(request.clone())
             .await
             .unwrap();
-        assert!(!without_file.files.contains_key(&fixture.file));
+        assert!(
+            !without_file
+                .files
+                .contains_key(&(fixture.file, fixture.chat))
+        );
         assert_eq!(
             without_file.model_text(
                 without_file

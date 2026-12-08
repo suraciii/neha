@@ -332,12 +332,23 @@ fn collect_files(
     delta: &StateDelta,
     output: &mut MutationSet,
 ) -> Result<(), ProjectionMaterializeError> {
-    for (id, change) in &delta.files.changes {
-        match change {
-            HistoryChange::Upsert(file) | HistoryChange::Recreate(file) => {
-                output.upsert(&file_row(file)?, true)?;
-            }
-            HistoryChange::Delete => output.delete(ProjectionMutation::FileDelete(*id)),
+    // `proj_files.file_id` is the existing single-column primary key. Hot
+    // history keeps `(file_id, chat)` keys, while this legacy projection keeps
+    // the latest event's after-image or tombstone for each file ID.
+    let mut latest = BTreeMap::<Id, (Seq, Option<&FileView>)>::new();
+    for (key, change) in &delta.files.changes {
+        let (seq, file) = match change {
+            HistoryChange::Upsert(file) | HistoryChange::Recreate(file) => (file.seq, Some(file)),
+            HistoryChange::Delete { seq } => (*seq, None),
+        };
+        if latest.get(&key.0).is_none_or(|(old, _)| seq >= *old) {
+            latest.insert(key.0, (seq, file));
+        }
+    }
+    for (id, (_, file)) in latest {
+        match file {
+            Some(file) => output.upsert(&file_row(file)?, true)?,
+            None => output.delete(ProjectionMutation::FileDelete(id)),
         }
     }
     Ok(())

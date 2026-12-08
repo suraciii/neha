@@ -47,8 +47,8 @@ pub(crate) trait EntityKind: Copy + std::fmt::Debug {
 pub(crate) enum ReadEntity {
     /// A Message.
     Message(Id),
-    /// A File.
-    File(Id),
+    /// A File in one Conversation.
+    File(super::history::HistoryKey),
     /// A Page and its versions.
     Page(Id),
     /// A Run and its retained history.
@@ -96,9 +96,9 @@ impl ReadSet {
         self
     }
 
-    /// Allows one File point read.
-    pub(crate) fn with_file(mut self, file: Id) -> Self {
-        self.entities.insert(ReadEntity::File(file));
+    /// Allows one File point read in a Conversation.
+    pub(crate) fn with_file(mut self, file: Id, chat: Id) -> Self {
+        self.entities.insert(ReadEntity::File((file, chat)));
         self
     }
 
@@ -234,7 +234,7 @@ pub(crate) trait StateAccess: StateCollections {
 
     /// Returns a File in a Conversation without hiding an unloaded point read.
     fn file_of(&self, chat: Id, file: Id) -> Lookup<&FileView, super::access::Files> {
-        match self.file(&file) {
+        match self.file(&(file, chat)) {
             Lookup::Loaded(view) if view.chat == chat => Lookup::Loaded(view),
             Lookup::Loaded(_) => Lookup::Absent,
             missing => missing,
@@ -676,7 +676,7 @@ macro_rules! define_state_access {
             $(
                 fn $histget(&self, key: &$histkey) -> Lookup<&$histvalue, $histkind>;
                 fn $histpush(&mut self, value: $histvalue);
-                fn $histremove_scopes(&mut self, scopes: &HashSet<Id>) -> Result<(), super::history::HistoryError>;
+                fn $histremove_scopes(&mut self, scopes: &HashSet<Id>, seq: Seq) -> Result<(), super::history::HistoryError>;
             )*
             $(
                 $(fn $scontains(&self, key: &$skey) -> bool;)?
@@ -778,9 +778,9 @@ macro_rules! define_state_access {
                 })?
             )*
             $(
-                fn $histget(&self, key: &$histkey) -> Lookup<&$histvalue, $histkind> { self.$histfield.get(key).map_or(Lookup::Absent, Lookup::Loaded) }
+                fn $histget(&self, key: &$histkey) -> Lookup<&$histvalue, $histkind> { self.$histfield.get(key.1, key.0).map_or(Lookup::Absent, Lookup::Loaded) }
                 fn $histpush(&mut self, value: $histvalue) { self.$histfield.push(value) }
-                fn $histremove_scopes(&mut self, scopes: &HashSet<Id>) -> Result<(), super::history::HistoryError> { self.$histfield.remove_scopes(scopes).map(|_| ()) }
+                fn $histremove_scopes(&mut self, scopes: &HashSet<Id>, _seq: Seq) -> Result<(), super::history::HistoryError> { self.$histfield.remove_scopes(scopes).map(|_| ()) }
             )*
             $(
                 $(fn $scontains(&self, key: &$skey) -> bool { self.$sfield.contains(key) })?
@@ -1082,7 +1082,7 @@ macro_rules! define_state_access {
             $(
                 fn $histget(&self, key: &$histkey) -> Lookup<&$histvalue, $histkind> { self.$histfield.get(key, &self.read_set) }
                 fn $histpush(&mut self, value: $histvalue) { self.$histfield.push(value) }
-                fn $histremove_scopes(&mut self, scopes: &HashSet<Id>) -> Result<(), super::history::HistoryError> { self.$histfield.remove_scopes(scopes) }
+                fn $histremove_scopes(&mut self, scopes: &HashSet<Id>, seq: Seq) -> Result<(), super::history::HistoryError> { self.$histfield.remove_scopes(scopes, seq) }
             )*
             $(
                 $(fn $scontains(&self, key: &$skey) -> bool { self.$sfield.contains(key) })?
@@ -1287,9 +1287,9 @@ define_state_access! {
     hvec messages : Messages, Id => MessageView {
         get message; iter messages; push push_message; retain retain_messages;
     } |key: &Id| ReadEntity::Message(*key);
-    history files : Files, Id => FileView {
+    history files : Files, (Id, Id) => FileView {
         get file; push push_file; remove_scopes remove_files_in_chats;
-    } |key: &Id| ReadEntity::File(*key);
+    } |key: &(Id, Id)| ReadEntity::File(*key);
     set primary_bot_initialized : PrimaryBotInitialized, Id {
         contains primary_bot_initialized_contains; insert insert_primary_bot_initialized;
     };

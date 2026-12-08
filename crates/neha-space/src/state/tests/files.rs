@@ -270,7 +270,7 @@ fn duplicate_file_added_is_last_wins_and_projects_once() {
     direct.apply(&duplicate).unwrap();
     assert_eq!(direct.files.len(), 1);
     assert_eq!(
-        direct.files.get(&file).unwrap().seq,
+        direct.files.get(chat, file).unwrap().seq,
         Seq::from_i64(5).unwrap()
     );
 
@@ -327,20 +327,21 @@ fn a_legacy_state_snapshot_with_a_duplicate_file_id_loads_the_last_value() {
 
     let decoded: State = serde_json::from_value(snapshot).unwrap();
     assert_eq!(decoded.files.len(), 1);
-    let restored = decoded.files.get(&file).unwrap();
+    let restored = decoded.files.get(chat, file).unwrap();
     assert_eq!(restored.name, "last.csv");
     assert_eq!(restored.seq, Seq::from_i64(5).unwrap());
 }
 
 #[test]
-fn cross_chat_file_id_reuse_is_ignored_and_never_rendered() {
+fn cross_chat_file_id_reuse_coexists_and_renders_per_chat() {
     let owner = Id::new();
     let user = Author::User(owner);
     let chat_a = Id::new();
     let chat_b = Id::new();
     let file = Id::new();
+    let bot_a = Id::new();
     let mut base = State::default();
-    bot_chat(&mut base, owner, Id::new(), chat_a, Id::new());
+    bot_chat(&mut base, owner, bot_a, chat_a, Id::new());
     let bot_b = a_bot(&mut base, owner, 4);
     base.apply(&event(
         EventKind::ChatCreated,
@@ -357,31 +358,45 @@ fn cross_chat_file_id_reuse_is_ignored_and_never_rendered() {
     let mut duplicate_data = file_added(file, chat_b);
     duplicate_data["name"] = serde_json::json!("B-secret.csv");
     let duplicate = event(EventKind::FileAdded, user, duplicate_data, 8);
-    let message_event = event(
+    let message_a = event(
         EventKind::MessageAdded,
         user,
         serde_json::json!({
             "message": Id::new(),
             "chat": chat_a,
-            "text": "attached",
+            "text": "attached-a",
             "file": file,
         }),
         9,
+    );
+    let message_b = event(
+        EventKind::MessageAdded,
+        user,
+        serde_json::json!({
+            "message": Id::new(),
+            "chat": chat_b,
+            "text": "attached-b",
+            "file": file,
+        }),
+        10,
     );
 
     let mut direct = planning_base.clone();
     direct.apply(&first).unwrap();
     direct.apply(&duplicate).unwrap();
-    direct.apply(&message_event).unwrap();
-    assert_eq!(direct.files.len(), 1);
-    let retained = direct.files.get(&file).unwrap();
-    assert_eq!(
-        (retained.chat, retained.name.as_str()),
-        (chat_a, "A-secret.csv")
-    );
-    let message = direct.messages_of(chat_a, None)[0].clone();
-    assert!(direct.model_text(&message).contains("A-secret.csv"));
-    assert!(!direct.model_text(&message).contains("B-secret.csv"));
+    direct.apply(&message_a).unwrap();
+    direct.apply(&message_b).unwrap();
+    assert_eq!(direct.files.len(), 2);
+    let file_a = direct.files.get(chat_a, file).unwrap().clone();
+    let file_b = direct.files.get(chat_b, file).unwrap().clone();
+    assert_eq!(file_a.name, "A-secret.csv");
+    assert_eq!(file_b.name, "B-secret.csv");
+    let message_a = direct.messages_of(chat_a, None)[0].clone();
+    let message_b = direct.messages_of(chat_b, None)[0].clone();
+    assert!(direct.model_text(&message_a).contains("A-secret.csv"));
+    assert!(!direct.model_text(&message_a).contains("B-secret.csv"));
+    assert!(direct.model_text(&message_b).contains("B-secret.csv"));
+    assert!(!direct.model_text(&message_b).contains("A-secret.csv"));
 
     let mut overlay = OverlayState::new(&planning_base, ReadSet::all());
     apply_event(&mut overlay, &first).unwrap();
@@ -406,19 +421,45 @@ fn cross_chat_file_id_reuse_is_ignored_and_never_rendered() {
         })
         .collect::<Vec<_>>();
     assert_eq!(file_rows.len(), 1);
-    assert_eq!(file_rows[0].chat_id, chat_a.to_string());
-    assert_eq!(file_rows[0].name, "A-secret.csv");
+    assert_eq!(file_rows[0].chat_id, chat_b.to_string());
+    assert_eq!(file_rows[0].name, "B-secret.csv");
+
+    let delete_a = event(
+        EventKind::BotDeleted,
+        user,
+        serde_json::json!({"bot": bot_a, "deleted_by": owner, "groups": []}),
+        11,
+    );
+    let delete_plan = CommitPlan::build(
+        &direct,
+        Seq::from_i64(10).unwrap(),
+        vec![delete_a],
+        &wakeup,
+        Timestamp::UNIX_EPOCH,
+    )
+    .unwrap();
+    let file_mutations = delete_plan
+        .projection_mutations()
+        .iter()
+        .filter(|mutation| {
+            matches!(
+                mutation,
+                ProjectionMutation::FileUpsert(_) | ProjectionMutation::FileDelete(_)
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(file_mutations.len(), 1);
+    assert!(matches!(
+        file_mutations[0],
+        ProjectionMutation::FileDelete(id) if *id == file
+    ));
 
     // Even a manually corrupted relationship must not render another Chat's File.
-    let mut foreign = retained.clone();
-    direct.files.remove(&file);
-    foreign.chat = chat_b;
-    foreign.name = "B-secret.csv".to_owned();
-    direct.files.push(foreign.clone());
-    assert_eq!(direct.model_text(&message), "attached");
+    direct.files.remove(&(file, chat_a));
+    assert_eq!(direct.model_text(&message_a), "attached-a");
     assert_eq!(
-        direct.message_text(chat_a, "attached", Some(file)),
-        "attached"
+        direct.message_text(chat_a, "attached-a", Some(file)),
+        "attached-a"
     );
     assert!(direct.file_of(chat_a, file).is_none());
     assert!(direct.file_of(chat_b, file).is_some());
@@ -429,16 +470,28 @@ fn cross_chat_file_id_reuse_is_ignored_and_never_rendered() {
         bot: Id::new(),
         acting: owner,
         cutoff: Seq::ZERO,
-        messages: vec![message],
-        files: std::collections::HashMap::from([(file, foreign)]),
+        messages: vec![message_a.clone(), message_b.clone()],
+        files: std::collections::HashMap::from([
+            ((file, chat_a), file_a.clone()),
+            ((file, chat_b), file_b.clone()),
+        ]),
         compactions: Vec::new(),
         runs: std::collections::HashMap::new(),
     };
-    assert_eq!(snapshot.model_text(&snapshot.messages[0]), "attached");
+    assert!(
+        snapshot
+            .model_text(&snapshot.messages[0])
+            .contains("A-secret.csv")
+    );
+    assert!(
+        snapshot
+            .model_text(&snapshot.messages[1])
+            .contains("B-secret.csv")
+    );
 }
 
 #[test]
-fn a_legacy_cross_chat_duplicate_snapshot_keeps_the_first_file_owner() {
+fn a_legacy_cross_chat_duplicate_snapshot_keeps_both_file_owners() {
     let owner = Id::new();
     let chat_a = Id::new();
     let chat_b = Id::new();
@@ -471,10 +524,67 @@ fn a_legacy_cross_chat_duplicate_snapshot_keeps_the_first_file_owner() {
     files.push(foreign);
 
     let decoded: State = serde_json::from_value(snapshot).unwrap();
-    assert_eq!(decoded.files.len(), 1);
-    let retained = decoded.files.get(&file).unwrap();
-    assert_eq!(retained.chat, chat_a);
-    assert_eq!(retained.name, "report.csv");
+    assert_eq!(decoded.files.len(), 2);
+    assert_eq!(decoded.files.get(chat_a, file).unwrap().name, "report.csv");
+    assert_eq!(
+        decoded.files.get(chat_b, file).unwrap().name,
+        "B-secret.csv"
+    );
+}
+
+#[test]
+fn card_file_validation_uses_the_chat_scoped_composite_key() {
+    let owner = Id::new();
+    let user = Author::User(owner);
+    let chat_a = Id::new();
+    let chat_b = Id::new();
+    let file = Id::new();
+    let mut base = State::default();
+    bot_chat(&mut base, owner, Id::new(), chat_a, Id::new());
+    let bot_b = a_bot(&mut base, owner, 4);
+    base.apply(&event(
+        EventKind::ChatCreated,
+        user,
+        chat_created(chat_b, owner, bot_b),
+        6,
+    ))
+    .unwrap();
+    for (seq, chat) in [(7, chat_a), (8, chat_b)] {
+        base.apply(&event(
+            EventKind::FileAdded,
+            user,
+            file_added(file, chat),
+            seq,
+        ))
+        .unwrap();
+    }
+    let card = |chat, seq| {
+        event(
+            EventKind::MessageAdded,
+            user,
+            serde_json::json!({
+                "message": Id::new(),
+                "chat": chat,
+                "text": "",
+                "card": {"kind": "app", "file": file},
+            }),
+            seq,
+        )
+    };
+    base.apply(&card(chat_a, 9)).unwrap();
+    base.apply(&card(chat_b, 10)).unwrap();
+
+    let snapshot = serde_cbor_2::to_vec(&base).unwrap();
+    let mut restored: State = serde_cbor_2::from_slice(&snapshot).unwrap();
+    restored.apply(&card(chat_a, 11)).unwrap();
+    restored.apply(&card(chat_b, 12)).unwrap();
+    assert_eq!(restored.messages_of(chat_a, None).len(), 2);
+    assert_eq!(restored.messages_of(chat_b, None).len(), 2);
+
+    restored.files.remove(&(file, chat_a));
+    assert!(restored.apply(&card(chat_a, 13)).is_err());
+    restored.apply(&card(chat_b, 14)).unwrap();
+    assert_eq!(restored.messages_of(chat_b, None).len(), 3);
 }
 
 #[test]
@@ -495,7 +605,21 @@ fn file_point_lookup_preserves_not_loaded() {
     let unloaded = OverlayState::new(&state, ReadSet::default());
     assert!(matches!(unloaded.file_of(chat, file), Lookup::NotLoaded(_)));
 
-    let loaded = OverlayState::new(&state, ReadSet::default().with_file(file));
+    let loaded = OverlayState::new(&state, ReadSet::default().with_file(file, chat));
     assert!(matches!(loaded.file_of(chat, file), Lookup::Loaded(_)));
-    assert!(matches!(loaded.file_of(Id::new(), file), Lookup::Absent));
+    let other_chat = Id::new();
+    assert!(matches!(
+        loaded.file_of(other_chat, file),
+        Lookup::NotLoaded(_)
+    ));
+    let loaded_both = OverlayState::new(
+        &state,
+        ReadSet::default()
+            .with_file(file, chat)
+            .with_file(file, other_chat),
+    );
+    assert!(matches!(
+        loaded_both.file_of(other_chat, file),
+        Lookup::Absent
+    ));
 }

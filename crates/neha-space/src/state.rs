@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 pub(crate) use access::{
     Lookup, ReadSet, StateAccess, StateCollections, optional, present, required,
 };
-pub(crate) use history::HistoryChange;
+pub(crate) use history::{HistoryChange, HistoryKey};
 pub use history::{HistoryCollection, HistoryIntoIter, HistoryIter};
 pub use neha::record::RunStatus;
 /// A File, as the projection holds it and a client reads it.

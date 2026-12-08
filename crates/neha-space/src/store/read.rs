@@ -27,7 +27,7 @@ use crate::projection::{
     ActionRow, CompactionRow, FileRow, MessageRow, PageRow, RunRow, TaskRow, ThreadRow,
 };
 use crate::state::{
-    ActionView, BotUsage, ChatStatus, CompactionView, FileView, MessageView, RunView,
+    ActionView, BotUsage, ChatStatus, CompactionView, FileView, HistoryKey, MessageView, RunView,
     StandingWorkFireView, State, TaskView, ThreadView,
 };
 
@@ -158,7 +158,7 @@ pub(crate) struct HistorySnapshot {
     pub(crate) acting: Id,
     pub(crate) cutoff: Seq,
     pub(crate) messages: Vec<MessageView>,
-    pub(crate) files: HashMap<Id, FileView>,
+    pub(crate) files: HashMap<HistoryKey, FileView>,
     pub(crate) compactions: Vec<CompactionView>,
     pub(crate) runs: HashMap<Id, RunView>,
 }
@@ -176,8 +176,7 @@ impl HistorySnapshot {
     pub(crate) fn model_text(&self, message: &MessageView) -> String {
         let Some(file) = message
             .file
-            .and_then(|file| self.files.get(&file))
-            .filter(|file| file.chat == message.chat)
+            .and_then(|file| self.files.get(&(file, message.chat)))
         else {
             return message.text.clone();
         };
@@ -211,13 +210,8 @@ impl HistorySnapshot {
         let files = messages
             .iter()
             .filter_map(|message| message.file)
-            .filter_map(|file| {
-                state
-                    .files
-                    .get(&file)
-                    .filter(|view| view.chat == request.chat)
-            })
-            .map(|file| (file.id, file.clone()))
+            .filter_map(|file| state.files.get(request.chat, file))
+            .map(|file| ((file.id, file.chat), file.clone()))
             .collect();
         let compactions = state
             .compactions
