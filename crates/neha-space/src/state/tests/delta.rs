@@ -1611,6 +1611,57 @@ fn bot_deletion_then_file_added_with_the_same_id_recreates_in_overlay_and_direct
 }
 
 #[test]
+fn cross_chat_file_reuse_then_scope_delete_matches_snapshot_and_replay() {
+    let owner = Id::new();
+    let user = Author::User(owner);
+    let chat_a = Id::new();
+    let chat_b = Id::new();
+    let file = Id::new();
+    let mut base = State::default();
+    bot_chat(&mut base, owner, Id::new(), chat_a, Id::new());
+    let bot_b = a_bot(&mut base, owner, 4);
+    base.apply(&event(
+        EventKind::ChatCreated,
+        user,
+        chat_created(chat_b, owner, bot_b),
+        6,
+    ))
+    .unwrap();
+    base.apply(&event(
+        EventKind::FileAdded,
+        user,
+        file_added(file, chat_a),
+        7,
+    ))
+    .unwrap();
+    let snapshot = serde_cbor_2::to_vec(&base).unwrap();
+    let mut restored: State = serde_cbor_2::from_slice(&snapshot).unwrap();
+
+    let duplicate = event(EventKind::FileAdded, user, file_added(file, chat_b), 8);
+    let delete_b = event(
+        EventKind::BotDeleted,
+        user,
+        serde_json::json!({"bot": bot_b, "deleted_by": owner, "groups": []}),
+        9,
+    );
+    let mut direct = base.clone();
+    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    apply_both_ok(&mut direct, &mut overlay, &duplicate);
+    apply_both_ok(&mut direct, &mut overlay, &delete_b);
+
+    assert_eq!(direct.files.len(), 1);
+    assert_eq!(direct.files.get(&file).unwrap().chat, chat_a);
+    assert_eq!(overlay.materialize().files, direct.files);
+    assert!(overlay.clone().into_delta().files.is_empty());
+    assert_eq!(restored.files.get(&file).unwrap().chat, chat_a);
+
+    restored.apply(&duplicate).unwrap();
+    restored.apply(&delete_b).unwrap();
+    assert_state_eq_ignoring_ephemeral(&restored, &direct);
+    assert_eq!(restored.files.get(&file).unwrap().chat, chat_a);
+}
+
+#[test]
 fn user_removal_then_file_added_with_the_same_id_recreates_in_overlay_and_direct_state() {
     let owner = Id::new();
     let member = Id::new();

@@ -4,6 +4,7 @@ use super::*;
 use crate::commit::CommitPlan;
 use crate::projection::ProjectionMutation;
 use crate::state::{StateAccess, WakeupState};
+use crate::store::read::HistorySnapshot;
 
 #[test]
 fn a_file_belongs_to_an_existing_chat() {
@@ -329,6 +330,151 @@ fn a_legacy_state_snapshot_with_a_duplicate_file_id_loads_the_last_value() {
     let restored = decoded.files.get(&file).unwrap();
     assert_eq!(restored.name, "last.csv");
     assert_eq!(restored.seq, Seq::from_i64(5).unwrap());
+}
+
+#[test]
+fn cross_chat_file_id_reuse_is_ignored_and_never_rendered() {
+    let owner = Id::new();
+    let user = Author::User(owner);
+    let chat_a = Id::new();
+    let chat_b = Id::new();
+    let file = Id::new();
+    let mut base = State::default();
+    bot_chat(&mut base, owner, Id::new(), chat_a, Id::new());
+    let bot_b = a_bot(&mut base, owner, 4);
+    base.apply(&event(
+        EventKind::ChatCreated,
+        user,
+        chat_created(chat_b, owner, bot_b),
+        6,
+    ))
+    .unwrap();
+    let planning_base = base.clone();
+
+    let mut first_data = file_added(file, chat_a);
+    first_data["name"] = serde_json::json!("A-secret.csv");
+    let first = event(EventKind::FileAdded, user, first_data, 7);
+    let mut duplicate_data = file_added(file, chat_b);
+    duplicate_data["name"] = serde_json::json!("B-secret.csv");
+    let duplicate = event(EventKind::FileAdded, user, duplicate_data, 8);
+    let message_event = event(
+        EventKind::MessageAdded,
+        user,
+        serde_json::json!({
+            "message": Id::new(),
+            "chat": chat_a,
+            "text": "attached",
+            "file": file,
+        }),
+        9,
+    );
+
+    let mut direct = planning_base.clone();
+    direct.apply(&first).unwrap();
+    direct.apply(&duplicate).unwrap();
+    direct.apply(&message_event).unwrap();
+    assert_eq!(direct.files.len(), 1);
+    let retained = direct.files.get(&file).unwrap();
+    assert_eq!(
+        (retained.chat, retained.name.as_str()),
+        (chat_a, "A-secret.csv")
+    );
+    let message = direct.messages_of(chat_a, None)[0].clone();
+    assert!(direct.model_text(&message).contains("A-secret.csv"));
+    assert!(!direct.model_text(&message).contains("B-secret.csv"));
+
+    let mut overlay = OverlayState::new(&planning_base, ReadSet::all());
+    apply_event(&mut overlay, &first).unwrap();
+    apply_event(&mut overlay, &duplicate).unwrap();
+    assert_eq!(overlay.materialize().files, direct.files);
+
+    let wakeup = WakeupState::from_state(&planning_base).unwrap();
+    let plan = CommitPlan::build(
+        &planning_base,
+        Seq::from_i64(6).unwrap(),
+        vec![first, duplicate],
+        &wakeup,
+        Timestamp::UNIX_EPOCH,
+    )
+    .unwrap();
+    let file_rows = plan
+        .projection_mutations()
+        .iter()
+        .filter_map(|mutation| match mutation {
+            ProjectionMutation::FileUpsert(row) => Some(row),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(file_rows.len(), 1);
+    assert_eq!(file_rows[0].chat_id, chat_a.to_string());
+    assert_eq!(file_rows[0].name, "A-secret.csv");
+
+    // Even a manually corrupted relationship must not render another Chat's File.
+    let mut foreign = retained.clone();
+    direct.files.remove(&file);
+    foreign.chat = chat_b;
+    foreign.name = "B-secret.csv".to_owned();
+    direct.files.push(foreign.clone());
+    assert_eq!(direct.model_text(&message), "attached");
+    assert_eq!(
+        direct.message_text(chat_a, "attached", Some(file)),
+        "attached"
+    );
+    assert!(direct.file_of(chat_a, file).is_none());
+    assert!(direct.file_of(chat_b, file).is_some());
+
+    let snapshot = HistorySnapshot {
+        chat: chat_a,
+        group: false,
+        bot: Id::new(),
+        acting: owner,
+        cutoff: Seq::ZERO,
+        messages: vec![message],
+        files: std::collections::HashMap::from([(file, foreign)]),
+        compactions: Vec::new(),
+        runs: std::collections::HashMap::new(),
+    };
+    assert_eq!(snapshot.model_text(&snapshot.messages[0]), "attached");
+}
+
+#[test]
+fn a_legacy_cross_chat_duplicate_snapshot_keeps_the_first_file_owner() {
+    let owner = Id::new();
+    let chat_a = Id::new();
+    let chat_b = Id::new();
+    let file = Id::new();
+    let mut state = State::default();
+    bot_chat(&mut state, owner, Id::new(), chat_a, Id::new());
+    let bot_b = a_bot(&mut state, owner, 4);
+    state
+        .apply(&event(
+            EventKind::ChatCreated,
+            Author::User(owner),
+            chat_created(chat_b, owner, bot_b),
+            6,
+        ))
+        .unwrap();
+    state
+        .apply(&event(
+            EventKind::FileAdded,
+            Author::User(owner),
+            file_added(file, chat_a),
+            7,
+        ))
+        .unwrap();
+
+    let mut snapshot = serde_json::to_value(&state).unwrap();
+    let files = snapshot["files"].as_array_mut().unwrap();
+    let mut foreign = files[0].clone();
+    foreign["chat"] = serde_json::json!(chat_b);
+    foreign["name"] = serde_json::json!("B-secret.csv");
+    files.push(foreign);
+
+    let decoded: State = serde_json::from_value(snapshot).unwrap();
+    assert_eq!(decoded.files.len(), 1);
+    let retained = decoded.files.get(&file).unwrap();
+    assert_eq!(retained.chat, chat_a);
+    assert_eq!(retained.name, "report.csv");
 }
 
 #[test]

@@ -174,7 +174,11 @@ impl HistorySnapshot {
 
     /// Renders one Message with the File row from this same snapshot.
     pub(crate) fn model_text(&self, message: &MessageView) -> String {
-        let Some(file) = message.file.and_then(|file| self.files.get(&file)) else {
+        let Some(file) = message
+            .file
+            .and_then(|file| self.files.get(&file))
+            .filter(|file| file.chat == message.chat)
+        else {
             return message.text.clone();
         };
         let line = format!(
@@ -207,7 +211,12 @@ impl HistorySnapshot {
         let files = messages
             .iter()
             .filter_map(|message| message.file)
-            .filter_map(|file| state.files.get(&file))
+            .filter_map(|file| {
+                state
+                    .files
+                    .get(&file)
+                    .filter(|view| view.chat == request.chat)
+            })
             .map(|file| (file.id, file.clone()))
             .collect();
         let compactions = state

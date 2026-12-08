@@ -575,12 +575,12 @@ impl State {
 
     /// Returns what the Model reads for one Message.
     pub(crate) fn model_text(&self, message: &MessageView) -> String {
-        self.message_text(&message.text, message.file)
+        self.message_text(message.chat, &message.text, message.file)
     }
 
-    /// Renders Message text and an optional File the way the Model reads it.
-    pub(crate) fn message_text(&self, text: &str, file_id: Option<Id>) -> String {
-        let Some(file) = file_id.and_then(|file| self.files.get(&file)) else {
+    /// Renders Message text and an optional File from the same Conversation.
+    pub(crate) fn message_text(&self, chat: Id, text: &str, file_id: Option<Id>) -> String {
+        let Some(file) = file_id.and_then(|file| self.file_of(chat, file)) else {
             return text.to_owned();
         };
         let line = format!(

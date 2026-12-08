@@ -3,6 +3,8 @@
 //! A complete collection can be serialized as the same plain array older
 //! snapshots stored. Partial preloads keep point lookup available without
 //! pretending that an iteration or cascade over the whole collection is safe.
+//! An ID keeps its first Conversation: same-Chat writes are last-wins, while
+//! cross-Chat ID reuse is ignored rather than migrating the entity.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, btree_map};
 use std::marker::PhantomData;
@@ -59,7 +61,7 @@ pub(crate) enum HistoryError {
 /// The final after-image or tombstone for one touched history identifier.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum HistoryChange<T> {
-    /// Insert a new entity or replace one at the entity's current cursor.
+    /// Insert a new entity or replace one in its current Conversation.
     Upsert(T),
     /// Replace an entity removed earlier in the same batch, at its new cursor.
     Recreate(T),
@@ -196,10 +198,15 @@ impl<T: HistoryEntity> HistoryCollection<T> {
         })
     }
 
-    /// Inserts an entity, or replaces the existing value for its identifier.
-    /// The last write wins and all three indexes follow the replacement.
+    /// Inserts an entity, or replaces it in the same Conversation. Reusing an
+    /// identifier in another Chat is ignored, preserving its first owner.
     pub(crate) fn push(&mut self, value: T) {
         let id = value.history_id();
+        if let Some(existing) = self.by_id.get(&id)
+            && existing.value.history_scope() != value.history_scope()
+        {
+            return;
+        }
         self.remove_value(&id);
         self.insert_value(value);
     }
@@ -252,8 +259,8 @@ impl<T: HistoryEntity> HistoryCollection<T> {
         Ok(removed)
     }
 
-    /// Applies a coalesced delta. Every after-image uses its entity's current
-    /// cursor and scope, so replacing an ID also moves all affected indexes.
+    /// Applies a coalesced delta. Upserts keep the first Conversation and use
+    /// the new cursor; recreates may use the new cursor and Conversation.
     pub(crate) fn apply(&mut self, delta: &HistoryDelta<T>) {
         if delta.is_empty() {
             return;
@@ -263,7 +270,10 @@ impl<T: HistoryEntity> HistoryCollection<T> {
                 HistoryChange::Delete => {
                     self.remove_value(id);
                 }
-                HistoryChange::Upsert(value) | HistoryChange::Recreate(value) => {
+                HistoryChange::Upsert(value) => {
+                    self.push(value.clone());
+                }
+                HistoryChange::Recreate(value) => {
                     self.remove_value(id);
                     self.insert_value(value.clone());
                 }
@@ -443,11 +453,27 @@ impl<'a, T: HistoryEntity, H: EntityKind<Key = Id>> HistoryOverlay<'a, T, H> {
 
     pub(crate) fn push(&mut self, value: T) {
         let id = value.history_id();
+        let incoming_scope = value.history_scope();
         let change = match self.changes.get(&id) {
-            Some(HistoryChange::Delete | HistoryChange::Recreate(_)) => {
-                HistoryChange::Recreate(value)
+            Some(HistoryChange::Upsert(existing) | HistoryChange::Recreate(existing)) => {
+                if existing.history_scope() != incoming_scope {
+                    return;
+                }
+                if matches!(self.changes.get(&id), Some(HistoryChange::Recreate(_))) {
+                    HistoryChange::Recreate(value)
+                } else {
+                    HistoryChange::Upsert(value)
+                }
             }
-            Some(HistoryChange::Upsert(_)) | None => HistoryChange::Upsert(value),
+            Some(HistoryChange::Delete) => HistoryChange::Recreate(value),
+            None => {
+                if let Some(existing) = self.base.get(&id)
+                    && existing.history_scope() != incoming_scope
+                {
+                    return;
+                }
+                HistoryChange::Upsert(value)
+            }
         };
         self.changes.insert(id, change);
     }
@@ -536,16 +562,15 @@ mod tests {
     }
 
     #[test]
-    fn upsert_uses_the_new_cursor_and_scope_indexes() {
-        let old_scope = Id::new();
-        let new_scope = Id::new();
+    fn upsert_uses_the_new_cursor_without_changing_scope() {
+        let scope = Id::new();
         let first = Id::new();
         let second = Id::new();
         let mut files = HistoryCollection::from_complete([
-            file(first, old_scope, 1, "first"),
-            file(second, new_scope, 2, "second"),
+            file(first, scope, 1, "first"),
+            file(second, scope, 2, "second"),
         ]);
-        let updated = file(first, new_scope, 3, "updated");
+        let updated = file(first, scope, 3, "updated");
         let mut delta = HistoryDelta::default();
         delta
             .changes
@@ -553,21 +578,37 @@ mod tests {
         files.apply(&delta);
         assert_eq!(ids(&files), vec![second, first]);
         assert_eq!(files.get(&first), Some(&updated));
-        assert!(
-            files
-                .remove_scopes(&HashSet::from([old_scope]))
-                .unwrap()
-                .is_empty()
-        );
-        assert!(files.get(&first).is_some());
         assert_eq!(
-            files
-                .remove_scopes(&HashSet::from([new_scope]))
-                .unwrap()
-                .len(),
+            files.remove_scopes(&HashSet::from([scope])).unwrap().len(),
             2
         );
         assert!(files.is_empty());
+    }
+
+    #[test]
+    fn cross_chat_id_reuse_is_ignored_and_keeps_the_first_owner() {
+        let first_scope = Id::new();
+        let second_scope = Id::new();
+        let first = Id::new();
+        let original = file(first, first_scope, 1, "first");
+        let mut files = HistoryCollection::from_complete([original.clone()]);
+        files.push(file(first, second_scope, 2, "ignored"));
+        assert_eq!(files.get(&first), Some(&original));
+
+        let mut delta = HistoryDelta::default();
+        delta.changes.insert(
+            first,
+            HistoryChange::Upsert(file(first, second_scope, 3, "also-ignored")),
+        );
+        files.apply(&delta);
+        assert_eq!(files.get(&first), Some(&original));
+
+        let rebuilt = HistoryCollection::from_complete([
+            original.clone(),
+            file(first, second_scope, 4, "legacy-ignored"),
+        ]);
+        assert_eq!(rebuilt.len(), 1);
+        assert_eq!(rebuilt.get(&first), Some(&original));
     }
 
     #[test]
@@ -618,7 +659,7 @@ mod tests {
     }
 
     #[test]
-    fn serde_is_a_plain_array_and_legacy_duplicates_are_last_wins() {
+    fn serde_keeps_same_chat_last_wins_and_cross_chat_first_wins() {
         let chat = Id::new();
         let first = file(Id::new(), chat, 1, "first");
         let second = file(Id::new(), chat, 2, "second");
@@ -638,6 +679,12 @@ mod tests {
         assert_eq!(decoded.len(), 2);
         assert_eq!(decoded.get(&first.id), Some(&last));
         assert_eq!(ids(&decoded), vec![second.id, first.id]);
+
+        let foreign = file(first.id, Id::new(), 4, "foreign");
+        let legacy = serde_cbor_2::to_vec(&vec![first.clone(), foreign]).unwrap();
+        let decoded: HistoryCollection<FileView> = serde_cbor_2::from_slice(&legacy).unwrap();
+        assert_eq!(decoded.len(), 1);
+        assert_eq!(decoded.get(&first.id), Some(&first));
 
         let mut partial = HistoryCollection::preloaded([first], HashSet::new());
         assert_eq!(partial.try_iter().err(), Some(HistoryError::Incomplete));
