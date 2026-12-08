@@ -12,7 +12,7 @@ const COMMAND_STACK_BYTES: usize = 8 * 1024 * 1024;
 
 fn main() -> anyhow::Result<()> {
     let command = std::thread::Builder::new()
-        .name("neha".to_owned())
+        .name("main".to_owned())
         .stack_size(COMMAND_STACK_BYTES)
         .spawn(neha_app::cli::run)?;
     match command.join() {
