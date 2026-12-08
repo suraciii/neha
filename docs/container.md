@@ -199,6 +199,7 @@ services:
     restart: unless-stopped
     networks:
       - mcp-internal
+      - mcp-egress
 
   mcp-proxy:
     image: caddy:2.10-alpine
@@ -230,6 +231,10 @@ networks:
   mcp-internal:
     name: neha-mcp-internal
     internal: true
+  # A dedicated outbound network for the MCP server, if it needs the
+  # internet. No Worker, the Space, or Caddy joins it.
+  mcp-egress:
+    name: neha-mcp-egress
 
 volumes:
   mcp_proxy_data:
@@ -248,7 +253,9 @@ mcp.neha.local {
 }
 ```
 
-`internal: true` leaves both networks without a default route. The TLS proxy has no published port, so only the Space on `mcp-edge` reaches its 443 listener, and only the proxy reaches the MCP server on `mcp-internal`. Workers are on neither network. If the MCP server itself needs the internet, add `workers` (or another outbound network) to `mcp-files`; it still has no public ingress.
+`internal: true` leaves `mcp-edge` and `mcp-internal` without a default route. The TLS proxy has no published port, so only the Space on `mcp-edge` reaches its 443 listener, and only the proxy reaches the MCP server on `mcp-internal`. Workers are on none of these networks.
+
+If the MCP server itself needs the internet, it joins `mcp-egress` (a separate bridge network with outbound NAT) in addition to `mcp-internal`. Do **not** attach it to `workers` or `internal`: that would put a plaintext MCP backend on the same network as ordinary Workers and bypass the TLS proxy. `mcp-egress` gives the MCP server a route off the host but no ingress; nothing else joins it.
 
 The proxy's root CA is created on its first run inside the `mcp_proxy_data` volume. Start it first, export the root, and build a bundle that keeps the Space image's public roots and adds the proxy's:
 
@@ -278,14 +285,31 @@ docker run --rm --network neha-mcp-edge \
 Verify that the proxy has **no external ingress**. Its port bindings must be empty, and only Caddy's 80 and 443 may be published on the host:
 
 ```bash
-docker inspect -f '{{json .HostConfig.PortBindings}}' \
-  "$(docker compose -f compose.yml -f compose.macos.yml -f compose.mcp.yml ps -q mcp-proxy)"
-# null or {} — no host port maps to the MCP proxy
+for service in mcp-proxy mcp-files; do
+  docker inspect -f '{{.Name}} {{json .HostConfig.PortBindings}}' \
+    "$(docker compose -f compose.yml -f compose.macos.yml -f compose.mcp.yml ps -q "$service")"
+done
+# both print null or {} — no host port maps to either MCP service
 
 docker compose -f compose.yml -f compose.macos.yml -f compose.mcp.yml \
   ps --format 'table {{.Service}}\t{{.Ports}}'
 # caddy      ... 0.0.0.0:80->80/tcp, 0.0.0.0:443->443/tcp ...
 # mcp-proxy  ... 443/tcp          (no host mapping)
+# mcp-files  ... 8080/tcp         (no host mapping)
+
+# The MCP backend is only on its two private networks and its egress network.
+docker inspect -f '{{json .NetworkSettings.Networks}}' \
+  "$(docker compose -f compose.yml -f compose.macos.yml -f compose.mcp.yml ps -q mcp-files)"
+# {"neha-mcp-egress": {...}, "neha-mcp-internal": {...}}
+
+docker network inspect neha-mcp-egress \
+  --format '{{range .Containers}}{{.Name}} {{end}}'
+# only this deployment's mcp-files container
+
+# A normal Worker cannot resolve or reach the MCP backend directly.
+docker run --rm --network neha-workers --entrypoint sh neha-worker:dev \
+  -c 'getent hosts mcp-files || echo "not visible from a Worker"'
+# not visible from a Worker
 ```
 
 From another machine, a request for the MCP hostname must not answer as the MCP server: nothing publishes the proxy, and the public Caddy has no MCP site in this pattern. For example, `curl --max-time 3 https://mcp.neha.local/` fails or reaches Caddy's default answer instead of the MCP server.
