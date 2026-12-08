@@ -20,24 +20,40 @@ import threading
 import urllib.parse
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 DOCKER_SOCKET = "/var/run/docker.sock"
+# A host bind mount has worked since API version 1.43. Named volumes reach a
+# Worker through `VolumeOptions.Subpath`, which Docker added in API version
+# 1.45 (Engine 26.0); volume mode selects that version, probes `/version` at
+# startup, and refuses an older daemon.
 API_VERSION = "v1.43"
+VOLUME_API_VERSION = "v1.45"
+MINIMUM_API_VERSION = (1, 45)
 TOKEN = os.environ.get("NEHA_SUPERVISOR_TOKEN", "")
 WORKER_IMAGE = os.environ.get("NEHA_WORKER_IMAGE", "neha-worker:dev")
 INTERNAL_NETWORK = os.environ.get("NEHA_WORKER_INTERNAL_NETWORK", "neha-internal")
 PUBLIC_NETWORK = os.environ.get("NEHA_WORKER_PUBLIC_NETWORK", "neha-workers")
 SPACE_URL = os.environ.get("NEHA_SPACE_URL", "http://localhost")
 PUBLIC_HOST = os.environ.get("NEHA_PUBLIC_HOST", "")
-HOST_DATA_DIR = Path(os.environ.get("NEHA_HOST_DATA_DIR", "/data")).resolve()
+# The host path is joined lexically: the Supervisor runs in its own container,
+# where the host directory does not exist, so resolving it would be wrong. The
+# Docker daemon interprets the resulting absolute path on the host. It is
+# empty when no host bind mount is configured, which is valid in volume mode.
+HOST_DATA_DIR = PurePosixPath(os.environ.get("NEHA_HOST_DATA_DIR", ""))
 CONTAINER_WORKSPACES_DIR = Path(
     os.environ.get("NEHA_CONTAINER_WORKSPACES_DIR", "/workspaces")
 ).resolve()
 CONTAINER_SPACES_DIR = Path(
     os.environ.get("NEHA_CONTAINER_SPACES_DIR", "/spaces")
 ).resolve()
+# When set, a Workspace is mounted from a Docker named volume through
+# `Subpath` instead of a host bind mount. The two trees are configured
+# separately because a Supervisor may serve only one of them.
+WORKSPACES_VOLUME = os.environ.get("NEHA_WORKSPACES_VOLUME", "").strip()
+SPACES_VOLUME = os.environ.get("NEHA_SPACES_VOLUME", "").strip()
+VOLUME_NAME = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]*$")
 WORKER_EGRESS = os.environ.get("NEHA_WORKER_EGRESS", "auto")
 # A Hosted Computer's Worker runs a desktop: Xvnc, openbox, and one Chromium
 # with its renderers. Chromium alone holds about a hundred threads, and cgroup
@@ -149,13 +165,20 @@ class UnixHTTPConnection(http.client.HTTPConnection):
         self.sock.connect(self.sock_path)
 
 
-def docker(method: str, path: str, payload: dict[str, Any] | None = None) -> Any:
+def _docker(
+    method: str,
+    path: str,
+    payload: dict[str, Any] | None = None,
+    *,
+    versioned: bool = True,
+) -> Any:
+    version = api_version() if versioned else None
     body = None if payload is None else json.dumps(payload).encode()
     connection = UnixHTTPConnection()
     try:
         connection.request(
             method,
-            f"/{API_VERSION}{path}",
+            f"/{version}{path}" if version else path,
             body=body,
             headers={"Content-Type": "application/json"} if body else {},
         )
@@ -172,6 +195,38 @@ def docker(method: str, path: str, payload: dict[str, Any] | None = None) -> Any
             return raw.decode(errors="replace")
     finally:
         connection.close()
+
+
+def api_version() -> str:
+    """The Docker API version for the configured Workspace mount mode.
+
+    Bind mounts keep the compatibility baseline; only a named-volume mount
+    needs `VolumeOptions.Subpath`, so only that mode requires API 1.45 and the
+    startup probe.
+    """
+    return VOLUME_API_VERSION if (WORKSPACES_VOLUME or SPACES_VOLUME) else API_VERSION
+
+
+def docker(method: str, path: str, payload: dict[str, Any] | None = None) -> Any:
+    return _docker(method, path, payload)
+
+
+def docker_version() -> dict[str, Any]:
+    """Reads the daemon version through Docker's unversioned `/version`."""
+    version = _docker("GET", "/version", versioned=False)
+    if not isinstance(version, dict):
+        raise DockerError("Docker returned no version information")
+    return version
+
+
+def api_version_at_least(value: Any) -> bool:
+    """Whether a Docker `ApiVersion` reaches the minimum this Supervisor needs."""
+    if not isinstance(value, str):
+        return False
+    match = re.fullmatch(r"(\d+)\.(\d+)", value.strip())
+    if match is None:
+        return False
+    return (int(match.group(1)), int(match.group(2))) >= MINIMUM_API_VERSION
 
 
 def docker_ignoring_missing(
@@ -221,13 +276,13 @@ def workspace_location(
     if not isinstance(workspace, str) or not workspace:
         raise ValueError("workspace is required")
     if space_id is not None:
-        if not isinstance(space_id, str) or not UUID.match(space_id):
+        if not isinstance(space_id, str) or not UUID.fullmatch(space_id):
             raise ValueError("space is not an identifier")
         prefix = f"spaces/{space_id}/workspaces/"
         if not workspace.startswith(prefix):
             raise ValueError("workspace does not belong to the Space")
         computer = workspace[len(prefix):]
-        if not UUID.match(computer):
+        if not UUID.fullmatch(computer):
             raise ValueError("workspace is not a Computer Workspace")
         if expected_computer is not None and computer != expected_computer:
             raise ValueError("workspace does not belong to the Computer")
@@ -238,7 +293,7 @@ def workspace_location(
         if not workspace.startswith(prefix):
             raise ValueError("workspace is not a Computer Workspace")
         computer = workspace[len(prefix):]
-        if not UUID.match(computer):
+        if not UUID.fullmatch(computer):
             raise ValueError("workspace is not a Computer Workspace")
         if expected_computer is not None and computer != expected_computer:
             raise ValueError("workspace does not belong to the Computer")
@@ -328,18 +383,108 @@ def workspace_host_path(
     space_id: str | None = None,
     expected_computer: str | None = None,
 ) -> str:
-    """Maps a verified container Workspace path onto the Docker host mount."""
+    """Maps a verified container Workspace path onto the Docker host mount.
+
+    The host path is joined lexically: the Supervisor container does not hold
+    the host directory, and the Docker daemon interprets the result on the
+    host. Every component was already verified inside the container with
+    `O_DIRECTORY | O_NOFOLLOW`, so no host-side resolution is needed or safe.
+    """
     path = workspace_container_path(workspace, space_id, False, expected_computer)
+    if not HOST_DATA_DIR.is_absolute():
+        raise ValueError(
+            "NEHA_HOST_DATA_DIR is required for a bind-mounted Workspace; "
+            "configure NEHA_WORKSPACES_VOLUME and NEHA_SPACES_VOLUME instead"
+        )
     if space_id is not None:
         relative = path.relative_to(CONTAINER_SPACES_DIR.resolve(strict=True))
-        host = (HOST_DATA_DIR / "spaces" / relative).resolve()
-        if not host.is_relative_to(HOST_DATA_DIR / "spaces" / space_id):
+        host = PurePosixPath(HOST_DATA_DIR, "spaces", *relative.parts)
+        if not host.is_relative_to(PurePosixPath(HOST_DATA_DIR, "spaces", space_id)):
             raise ValueError("workspace leaves the Space")
     else:
-        host = (HOST_DATA_DIR / "workspaces" / path.name).resolve()
+        host = PurePosixPath(HOST_DATA_DIR, "workspaces", path.name)
         if not host.is_relative_to(HOST_DATA_DIR):
             raise ValueError("workspace leaves the data directory")
     return str(host)
+
+
+def workspace_volume_mount(
+    workspace: str,
+    space_id: str | None = None,
+    expected_computer: str | None = None,
+) -> dict[str, list[dict[str, Any]]]:
+    """Builds the named-volume mount for a verified Computer Workspace.
+
+    Only the Computer's own subpath is mounted at `/workspace`; the shared
+    volume root is never a Worker mount, so one Computer cannot read another
+    Computer's or another Space's files.
+    """
+    if space_id is not None:
+        if not SPACES_VOLUME:
+            raise ValueError("NEHA_SPACES_VOLUME is not configured for this Workspace")
+        path = workspace_container_path(workspace, space_id, False, expected_computer)
+        relative = path.relative_to(CONTAINER_SPACES_DIR.resolve(strict=True))
+        source = SPACES_VOLUME
+    else:
+        if not WORKSPACES_VOLUME:
+            raise ValueError(
+                "NEHA_WORKSPACES_VOLUME is not configured for this Workspace"
+            )
+        path = workspace_container_path(workspace, space_id, False, expected_computer)
+        relative = path.relative_to(CONTAINER_WORKSPACES_DIR.resolve(strict=True))
+        source = WORKSPACES_VOLUME
+    if not VOLUME_NAME.fullmatch(source):
+        raise ValueError("a Workspace volume name is not a Docker volume name")
+    computer = expected_computer or path.name
+    subpath = volume_subpath(relative, space_id, computer)
+    return {
+        "Mounts": [
+            {
+                "Type": "volume",
+                "Source": source,
+                "Target": "/workspace",
+                "VolumeOptions": {"Subpath": subpath},
+            }
+        ]
+    }
+
+
+def volume_subpath(
+    relative: PurePosixPath,
+    space_id: str | None,
+    computer: str,
+) -> str:
+    """Validates the one subpath a named volume may mount for a Computer.
+
+    The empty path (the volume root), any `.` or `..` segment, and any shape
+    other than `<computer>` or `<space>/workspaces/<computer>` are refused, so
+    a Worker can never receive the shared volume root.
+    """
+    parts = relative.parts
+    if (
+        not parts
+        or any(part in ("", ".", "..") for part in parts)
+        or parts[-1] != computer
+        or (space_id is not None and parts != (space_id, "workspaces", computer))
+        or (space_id is None and parts != (computer,))
+    ):
+        raise ValueError("workspace is not a mountable volume subpath")
+    return "/".join(parts)
+
+
+def workspace_mount(
+    computer: str,
+    workspace: str,
+    space_id: str | None = None,
+) -> dict[str, Any]:
+    """Chooses the named-volume or host-bind mount for one Computer."""
+    volume_configured = SPACES_VOLUME if space_id is not None else WORKSPACES_VOLUME
+    if volume_configured:
+        return workspace_volume_mount(workspace, space_id, computer)
+    host_workspace = workspace_host_path(workspace, space_id, computer)
+    if PurePosixPath(host_workspace).name != computer:
+        raise ValueError("workspace does not belong to the Computer")
+    return {"Binds": [f"{host_workspace}:/workspace:rw"]}
 
 
 def workspace_for(computer: str, space_id: str | None = None) -> str:
@@ -450,11 +595,9 @@ def container_config(
     """Builds the create request for one worker.
 
     A worker has no public port, a read-only root, its own tmpfs, no Linux
-    capabilities, and one bind mount: the Computer's Workspace root.
+    capabilities, and one mount: the Computer's Workspace root.
     """
-    host_workspace = workspace_host_path(workspace, space_id, computer)
-    if Path(host_workspace).name != computer:
-        raise ValueError("workspace does not belong to the Computer")
+    workspace_mount_config = workspace_mount(computer, workspace, space_id)
     if WORKER_EGRESS == "restricted":
         network = INTERNAL_NETWORK
     elif WORKER_EGRESS in ("auto", "open"):
@@ -475,12 +618,19 @@ def container_config(
             raise ValueError("public host is required")
         public_base = PUBLIC_HOST.split(":", 1)[0].lower()
         if space_id is not None:
-            suffix = f".{public_base}"
-            if public_base and not hostname.endswith(suffix):
-                raise ValueError("public host leaves the deployment domain")
-            address = hostname[: -len(suffix)] if public_base else hostname
-            if not re.match(r"^[a-z0-9](?:[a-z0-9-]{1,46}[a-z0-9])?$", address):
-                raise ValueError("public host is not a Space address")
+            # A SingleOrigin deployment serves the Space on the bare public
+            # base, which no single-label Space address rule can accept. A
+            # subdomain deployment serves `<address>.<public_base>`.
+            if not (public_base and hostname == public_base):
+                if public_base:
+                    suffix = f".{public_base}"
+                    if not hostname.endswith(suffix):
+                        raise ValueError("public host leaves the deployment domain")
+                    address = hostname[: -len(suffix)]
+                else:
+                    address = hostname
+                if not re.match(r"^[a-z0-9](?:[a-z0-9-]{1,46}[a-z0-9])?$", address):
+                    raise ValueError("public host is not a Space address")
         worker_host = public_host
     environment = [
         f"NEHA_WORKER_SPACE_URL={SPACE_URL}",
@@ -500,7 +650,7 @@ def container_config(
         "WorkingDir": "/workspace",
         "Labels": labels,
         "HostConfig": {
-            "Binds": [f"{host_workspace}:/workspace:rw"],
+            **workspace_mount_config,
             "ReadonlyRootfs": True,
             "Tmpfs": {"/tmp": "rw,noexec,nosuid,size=256m"},
             "CapDrop": ["ALL"],
@@ -770,7 +920,7 @@ class Handler(BaseHTTPRequestHandler):
     def query_space(self) -> str | None:
         query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
         value = query.get("space_id", [None])[0]
-        if value is not None and not UUID.match(value):
+        if value is not None and not UUID.fullmatch(value):
             raise ValueError("space is not an identifier")
         return value
 
@@ -785,7 +935,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if len(parts) == 4 and parts[:2] == ["v1", "workers"] and parts[3] == "reset":
                 computer = parts[2]
-                if not UUID.match(computer):
+                if not UUID.fullmatch(computer):
                     raise ValueError("computer is not an identifier")
                 space_id = self.query_space()
                 state, generation = reset_snapshot(computer, space_id)
@@ -809,12 +959,12 @@ class Handler(BaseHTTPRequestHandler):
                 public_host = request.get("public_host")
                 image = request.get("image")
                 token = request.get("token")
-                if not isinstance(computer, str) or not UUID.match(computer):
+                if not isinstance(computer, str) or not UUID.fullmatch(computer):
                     raise ValueError("computer is not an identifier")
                 if not isinstance(workspace, str):
                     raise ValueError("workspace is required")
                 if space_id is not None and (
-                    not isinstance(space_id, str) or not UUID.match(space_id)
+                    not isinstance(space_id, str) or not UUID.fullmatch(space_id)
                 ):
                     raise ValueError("space is not an identifier")
                 if public_host is not None and not isinstance(public_host, str):
@@ -830,7 +980,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if len(parts) == 4 and parts[:2] == ["v1", "workers"]:
                 computer, action_name = parts[2], parts[3]
-                if not UUID.match(computer):
+                if not UUID.fullmatch(computer):
                     raise ValueError("computer is not an identifier")
                 if action_name not in ("start", "stop", "reset"):
                     self.reply(404)
@@ -883,7 +1033,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if len(parts) == 3 and parts[:2] == ["v1", "workers"]:
                 computer = parts[2]
-                if not UUID.match(computer):
+                if not UUID.fullmatch(computer):
                     raise ValueError("computer is not an identifier")
                 if not delete_worker(computer, self.query_space()):
                     self.reply(404)
@@ -906,11 +1056,51 @@ def main() -> int:
     if not TOKEN:
         print("supervisor: NEHA_SUPERVISOR_TOKEN is required", file=sys.stderr)
         return 2
-    configured = os.environ.get("NEHA_HOST_DATA_DIR", "/data")
-    if not Path(configured).is_absolute():
-        print("supervisor: NEHA_HOST_DATA_DIR must be absolute", file=sys.stderr)
+    volume_mode = bool(WORKSPACES_VOLUME or SPACES_VOLUME)
+    if volume_mode:
+        for name in (WORKSPACES_VOLUME, SPACES_VOLUME):
+            if name and not VOLUME_NAME.fullmatch(name):
+                print(
+                    f"supervisor: {name!r} is not a Docker volume name",
+                    file=sys.stderr,
+                )
+                return 2
+        if WORKSPACES_VOLUME and WORKSPACES_VOLUME == SPACES_VOLUME:
+            # Flat Computer roots and hosted Space roots would share one
+            # namespace; keep each tree on its own volume.
+            print(
+                "supervisor: NEHA_WORKSPACES_VOLUME and NEHA_SPACES_VOLUME "
+                "must be different volumes",
+                file=sys.stderr,
+            )
+            return 2
+        # Docker 26.0 added `VolumeOptions.Subpath`; an older daemon would
+        # ignore the field and mount the whole shared volume. Refuse to start
+        # rather than expose one Computer's files to another.
+        try:
+            version = docker_version()
+        except (DockerError, OSError, http.client.HTTPException) as error:
+            print(
+                f"supervisor: the Docker API version could not be read: {error}",
+                file=sys.stderr,
+            )
+            return 2
+        api_version = version.get("ApiVersion")
+        if not api_version_at_least(api_version):
+            print(
+                "supervisor: Docker API %s is older than 1.45; "
+                "a named-volume Workspace mount needs 1.45 or newer"
+                % (api_version or "unknown"),
+                file=sys.stderr,
+            )
+            return 2
+    elif not HOST_DATA_DIR.is_absolute():
+        print(
+            "supervisor: NEHA_HOST_DATA_DIR must be the absolute host path to "
+            "the deployment data directory",
+            file=sys.stderr,
+        )
         return 2
-    HOST_DATA_DIR.mkdir(parents=True, exist_ok=True)
     server = ThreadingHTTPServer((BIND, PORT), Handler)
     print(f"supervisor: listening on {BIND}:{PORT}", file=sys.stderr)
     try:

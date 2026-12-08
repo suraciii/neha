@@ -61,8 +61,12 @@ services:
       NEHA_BOT_HOST: ${NEHA_DOMAIN:?set NEHA_DOMAIN in .env}
       NEHA_WORKER_SUPERVISOR_URL: http://supervisor:8787
       NEHA_WORKER_SUPERVISOR_TOKEN: ${NEHA_SUPERVISOR_TOKEN:?set NEHA_SUPERVISOR_TOKEN in .env}
+      NEHA_WORKER_IMAGE: ${NEHA_WORKER_IMAGE:-neha-worker:dev}
       NEHA_WORKER_ALWAYS_ON: ${NEHA_WORKER_ALWAYS_ON:-0}
       NEHA_WORKER_IDLE_SECONDS: ${NEHA_WORKER_IDLE_SECONDS:-600}
+      NEHA_DESKTOPS_PER_USER: ${NEHA_DESKTOPS_PER_USER:-3}
+      NEHA_DESKTOPS_PER_SPACE: ${NEHA_DESKTOPS_PER_SPACE:-10}
+      NEHA_SINGLE_ORIGIN: ${NEHA_SINGLE_ORIGIN:-0}
       NEHA_LOG: ${NEHA_LOG:-info}
       NEHA_LOG_FORMAT: ${NEHA_LOG_FORMAT:-json}
       NEHA_ENV: ${NEHA_ENV:-production}
@@ -86,7 +90,9 @@ services:
       NEHA_WORKER_IMAGE: ${NEHA_WORKER_IMAGE:-neha-worker:dev}
       NEHA_WORKER_INTERNAL_NETWORK: neha-internal
       NEHA_WORKER_PUBLIC_NETWORK: neha-workers
-      NEHA_HOST_DATA_DIR: ${NEHA_HOST_DATA_DIR:?set the absolute host path in .env}
+      # Required for host bind mounts. A named-volume deployment (macOS)
+      # leaves it unset.
+      NEHA_HOST_DATA_DIR: ${NEHA_HOST_DATA_DIR:-}
       NEHA_CONTAINER_WORKSPACES_DIR: /workspaces
       NEHA_CONTAINER_SPACES_DIR: /spaces
       NEHA_SPACE_URL: http://space:7337
