@@ -1,4 +1,5 @@
 import { fireEvent, render } from "@solidjs/testing-library";
+import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { closeShortcutLayer, shortcutLayerCount } from "@/shared/lib/shortcuts";
@@ -89,6 +90,47 @@ describe("the dialog shell", () => {
 
     // Escape closes the top shortcut layer, which the dialog registered.
     expect(shortcutLayerCount()).toBe(before + 1);
+    closeShortcutLayer();
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("the dialog shell's focus", () => {
+  it("takes the keyboard inside the dialog and gives it back to the opener", async () => {
+    const opener = document.createElement("button");
+    opener.textContent = "Open";
+    document.body.append(opener);
+    opener.focus();
+    const view = render(() => (
+      <DialogShell title="Focus" closeLabel="Close" onClose={() => undefined}>
+        <p>Body</p>
+      </DialogShell>
+    ));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const dialog = document.querySelector<HTMLElement>(".dialog");
+    if (!dialog) throw new Error("no dialog");
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    view.unmount();
+    expect(document.activeElement).toBe(opener);
+  });
+});
+
+describe("the dialog shell's Escape layer", () => {
+  it("refuses Escape while busy without letting the next press fall through", () => {
+    const onClose = vi.fn();
+    const [busy, setBusy] = createSignal(true);
+    render(() => (
+      <DialogShell title="Create" closeLabel="Close" onClose={onClose} busy={busy()}>
+        <p>Body</p>
+      </DialogShell>
+    ));
+    const before = shortcutLayerCount();
+    closeShortcutLayer();
+    expect(onClose).not.toHaveBeenCalled();
+    // The refusal put the dialog back on top, so the layer count is intact.
+    expect(shortcutLayerCount()).toBe(before);
+    setBusy(false);
+    flush();
     closeShortcutLayer();
     expect(onClose).toHaveBeenCalledTimes(1);
   });

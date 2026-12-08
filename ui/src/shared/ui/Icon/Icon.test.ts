@@ -21,6 +21,11 @@ function unionNames(): string[] {
 }
 
 describe("the typed Icon names", () => {
+  it("stays a closed union instead of widening to string", () => {
+    const source = readFileSync(resolve(process.cwd(), "src/shared/ui/Icon/Icon.tsx"), "utf8");
+    expect(source).not.toMatch(/\|\s*(?:string|any)\b/);
+  });
+
   it("matches the sprite symbols in both directions", () => {
     const sprite = spriteNames().sort();
     const union = unionNames().sort();

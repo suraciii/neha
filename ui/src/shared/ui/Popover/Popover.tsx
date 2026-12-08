@@ -41,22 +41,45 @@ export default function Popover(props: {
     const above = box.top - gap - rect.height;
     const fitsBelow = below + rect.height <= window.innerHeight - gutter;
     const fitsAbove = above >= gutter;
-    const top =
-      fitsBelow || !fitsAbove
-        ? Math.min(below, Math.max(gutter, window.innerHeight - rect.height - gutter))
-        : above;
+    let top: number;
+    if (fitsBelow) {
+      top = below;
+    } else if (fitsAbove) {
+      top = above;
+    } else if (rect.height >= window.innerHeight - gutter * 2) {
+      // Taller than the viewport: pin to the top and let the panel scroll.
+      top = gutter;
+    } else {
+      // Neither side fits whole; the side with more room wins, clamped.
+      top = box.top > window.innerHeight - box.bottom ? above : below;
+    }
+    // The portal records the modal whose anchor opened it, so that modal's
+    // focus trap can accept the popover's controls and no other surface's.
+    const owner = props.anchor?.closest<HTMLElement>("[data-focus-owner]");
+    if (owner?.dataset.focusOwner) element.dataset.focusOwner = owner.dataset.focusOwner;
+    else delete element.dataset.focusOwner;
+    element.style.maxWidth = `${Math.min(
+      props.maxWidth ?? Number.POSITIVE_INFINITY,
+      window.innerWidth - gutter * 2,
+    )}px`;
     element.style.left = `${left}px`;
-    element.style.top = `${top}px`;
+    element.style.top = `${Math.max(gutter, Math.min(top, window.innerHeight - rect.height - gutter))}px`;
   }
 
   createEffect(
     () => (props.open ? props.anchor : undefined),
     (anchor) => {
       if (!anchor) return;
-      // The panel is measured after it enters the DOM, then once more after its
-      // own content has laid out.
+      // Claim the owner and size before a consumer's own focus microtask can
+      // fire, then measure again once the content has laid out.
+      place();
       queueMicrotask(place);
       requestAnimationFrame(place);
+      // A filtered list can grow after it was placed; the observer keeps the
+      // panel inside the viewport without waiting for a scroll or resize.
+      const observer =
+        typeof ResizeObserver === "function" ? new ResizeObserver(() => place()) : null;
+      if (observer && panel()) observer.observe(panel() as Element);
       const dismiss = (event: PointerEvent) => {
         const target = event.target as Node | null;
         if (target && (panel()?.contains(target) || anchor.contains(target))) return;
@@ -67,6 +90,7 @@ export default function Popover(props: {
       window.addEventListener("scroll", place, true);
       const release = openShortcutLayer({ id: "popover", close: props.onClose });
       return () => {
+        observer?.disconnect();
         document.removeEventListener("pointerdown", dismiss);
         window.removeEventListener("resize", place);
         window.removeEventListener("scroll", place, true);

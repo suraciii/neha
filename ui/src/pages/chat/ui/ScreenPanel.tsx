@@ -11,6 +11,7 @@ import { t } from "@/shared/i18n";
 import { holdFocusIn } from "@/shared/lib/focusTrap";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import Icon from "@/shared/ui/Icon";
+import StatePill from "@/shared/ui/StatePill";
 import { attachInput } from "../model/input";
 import { openScreen, type Screen, type ScreenState } from "../model/screen";
 import {
@@ -486,13 +487,11 @@ export default function ScreenPanel(props: ScreenPanelProps) {
         <h2 class="screen__title" title={title()}>
           {title()}
         </h2>
-        <span
-          class={
-            state() === "live" ? "screen__state screen__state--live badge" : "screen__state badge"
-          }
-        >
-          {t(`screen.state.${state()}`)}
-        </span>
+        <StatePill
+          class={state() === "live" ? "screen__state screen__state--live" : "screen__state"}
+          state={state() === "live" ? "connected" : state() === "failed" ? "failed" : "idle"}
+          label={t(`screen.state.${state()}`)}
+        />
         <span class="screen__spacer" />
         <Show when={state() === "live"}>
           <span

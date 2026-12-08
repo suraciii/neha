@@ -545,6 +545,9 @@ describe("App Groups", () => {
       'button[aria-label="Close Group members"]',
     );
     if (!close) throw new Error("no close Group members control");
+    // The revoke write has finished when its button re-enables; only then can
+    // the sheet be dismissed.
+    await waitFor(() => expect(close.disabled).toBe(false));
     flush(() => fireEvent.click(close));
     await waitFor(() => expect(document.activeElement).toBe(trigger));
   });

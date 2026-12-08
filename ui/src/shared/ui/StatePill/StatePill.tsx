@@ -10,9 +10,13 @@ const LABEL: Record<PillState, string> = {
   idle: "Idle",
 };
 
-export default function StatePill(props: { state: PillState; label?: string }) {
+export default function StatePill(props: { state: PillState; label?: string; class?: string }) {
   return (
-    <span class={`state-pill state-pill--${props.state}`}>
+    <span
+      class={["state-pill", `state-pill--${props.state}`, props.class ?? ""]
+        .filter(Boolean)
+        .join(" ")}
+    >
       <span class="state-pill__dot" aria-hidden="true" />
       {props.label ?? LABEL[props.state]}
     </span>

@@ -145,7 +145,7 @@ describe("the Chat's Computer panel", () => {
 describe("the Bot details panel", () => {
   it("keeps the head compact with a small semibold name", () => {
     const head = rule(styles, ".page__head");
-    expect(declaration(head, "min-height")).toBe("56px");
+    expect(declaration(head, "min-height")).toBe("var(--h-head-page)");
     expect(declaration(head, "padding")).toBe("8px 20px");
     const name = rule(styles, ".bot-panel .page__titles h1");
     expect(declaration(name, "font-size")).toBe("var(--text-lg)");

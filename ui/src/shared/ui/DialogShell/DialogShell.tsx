@@ -2,7 +2,7 @@ import type { JSX } from "@solidjs/web";
 import { Portal } from "@solidjs/web";
 import { createEffect, createUniqueId, Show } from "solid-js";
 
-import { holdFocusIn } from "@/shared/lib/focusTrap";
+import { firstFocusable, holdFocusIn } from "@/shared/lib/focusTrap";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import Button from "@/shared/ui/Button";
 import IconButton from "@/shared/ui/IconButton";
@@ -35,17 +35,47 @@ export default function DialogShell(props: {
   const titleId = createUniqueId();
   const formId = createUniqueId();
   let panel: HTMLDivElement | undefined;
+  // Captured during render, before focus moves into the dialog.
+  const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+
+  // A modal takes the keyboard when it opens and gives it back to the control
+  // that opened it when it closes.
+  createEffect(
+    () => undefined,
+    () => {
+      queueMicrotask(() => {
+        if (panel && !panel.contains(document.activeElement)) {
+          (firstFocusable(panel) ?? panel).focus();
+        }
+      });
+      return () => {
+        if (opener?.isConnected) opener.focus();
+      };
+    },
+  );
 
   createEffect(
     () => props.busy,
     (busy) => {
-      const releaseTrap = holdFocusIn({ panel: () => panel, fallback: () => undefined });
-      const releaseLayer = openShortcutLayer({
+      const releaseTrap = holdFocusIn({
+        panel: () => panel,
+        fallback: () => firstFocusable(panel),
+      });
+      let releaseLayer = () => {};
+      const layer = {
         id: "dialog",
         close: () => {
-          if (!busy) props.onClose();
+          if (busy) {
+            // The shortcut layer pops before it asks, so a refusal has to put
+            // the dialog back on top; otherwise the next Escape closes the
+            // surface underneath.
+            releaseLayer = openShortcutLayer(layer);
+            return;
+          }
+          props.onClose();
         },
-      });
+      };
+      releaseLayer = openShortcutLayer(layer);
       return () => {
         releaseTrap();
         releaseLayer();
@@ -69,6 +99,7 @@ export default function DialogShell(props: {
           role="dialog"
           aria-modal="true"
           aria-labelledby={titleId}
+          data-focus-owner={titleId}
         >
           <header class="dialog__head">
             <h2 class="dialog__title" id={titleId}>

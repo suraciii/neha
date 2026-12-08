@@ -1,6 +1,8 @@
 import type { JSX } from "@solidjs/web";
 import { Show } from "solid-js";
 
+import DetailRow from "@/shared/ui/DetailRow";
+
 interface CheckRowProps {
   label: string;
   note?: string;
@@ -9,23 +11,16 @@ interface CheckRowProps {
   status: string;
   ariaLabel?: string;
   disabled?: boolean;
-  rowClass?: "row" | "detail-row";
   onChange?: (checked: boolean) => void;
   children?: JSX.Element;
 }
 
-// One checkbox row across Settings and the Bot details: the label and note stay
-// together, followed by the receiving control. A details row places the control
-// beside the label and the note beneath both.
+// One checkbox row: a DetailRow puts the label and its note on the shared left
+// column and the control at the end of the shared right column, so Settings
+// and the Bot details draw the same two-column rhythm.
 export default function CheckRow(props: CheckRowProps) {
   return (
-    <div class={`check-row ${props.rowClass ?? "row"}`}>
-      <div class="check-row__text">
-        <span class="row__name">{props.label}</span>
-        <Show when={props.note}>
-          {(note) => <span class="row__meta check-row__note">{note()}</span>}
-        </Show>
-      </div>
+    <DetailRow label={props.label} note={props.note} class="check-row">
       {props.onChange ? (
         <label class="check">
           <input
@@ -44,6 +39,6 @@ export default function CheckRow(props: CheckRowProps) {
       <Show when={props.children}>
         {(children) => <div class="check-row__feedback">{children()}</div>}
       </Show>
-    </div>
+    </DetailRow>
   );
 }

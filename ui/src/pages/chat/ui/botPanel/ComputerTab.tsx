@@ -214,7 +214,6 @@ export default function ComputerTab(props: ComputerTabProps) {
                     props.bot().full_access ? t("bot.fullAccess.on") : t("bot.fullAccess.off")
                   }
                   disabled={props.busy()}
-                  rowClass="detail-row"
                   onChange={(checked) => {
                     // Turning it on asks first, and only where this
                     // Computer's daemon allows it. Turning it off never

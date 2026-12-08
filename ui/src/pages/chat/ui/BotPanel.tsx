@@ -886,7 +886,6 @@ export default function BotPanel(props: BotPanelProps) {
                             : t("settings.general.state.off")
                         }
                         disabled={props.busy}
-                        rowClass="detail-row"
                         onChange={(checked) => void setManageBots(checked)}
                       >
                         <Show when={settingsError() === "manage"}>
@@ -906,7 +905,6 @@ export default function BotPanel(props: BotPanelProps) {
                         botNotifications.muted() ? t("notify.scope.muted") : t("notify.scope.on")
                       }
                       disabled={botNotifications.busy()}
-                      rowClass="detail-row"
                       onChange={() => void botNotifications.toggle()}
                     >
                       <Show when={botNotifications.errorText()}>

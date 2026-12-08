@@ -396,6 +396,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
         aria-modal="true"
         aria-busy={props.state.busy ? "true" : "false"}
         aria-labelledby="settings-title"
+        data-focus-owner="settings"
         ref={panel}
       >
         <header class="dialog__head">

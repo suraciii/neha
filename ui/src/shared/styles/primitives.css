@@ -178,10 +178,10 @@
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    height: 24px;
+    height: var(--h-badge);
     padding: 0 8px;
     border: 1px solid var(--line);
-    border-radius: 999px;
+    border-radius: var(--r-pill);
     color: var(--ink-3);
     font-size: var(--text-sm);
     white-space: nowrap;
@@ -199,7 +199,7 @@
 
   .chip--button {
     height: auto;
-    min-height: 32px;
+    min-height: var(--h-ctl-sm);
     padding: 0 var(--sp-3);
     border-radius: 999px;
     background: var(--raised);
@@ -274,7 +274,7 @@
     display: inline-flex;
     align-items: center;
     gap: var(--sp-1);
-    min-height: 34px;
+    min-height: var(--h-tab);
     padding: 0 var(--sp-3);
     border-radius: var(--r-sm);
     color: var(--ink-3);
@@ -527,10 +527,25 @@
     display: flex;
     align-items: center;
     gap: var(--sp-3);
-    min-height: 56px;
+    min-height: var(--h-head-page);
     padding: 8px 20px;
     border-bottom: 1px solid var(--line);
     background: var(--bg);
+  }
+
+  /* A page head centres one measurable inner column; the wide measure is the
+     list and master-detail step. */
+  .page__head-inner {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    width: min(100%, var(--measure-read));
+    min-width: 0;
+    margin-inline: auto;
+  }
+
+  .page__head-inner--wide {
+    width: min(100%, var(--measure-wide));
   }
 
   /* The details pane's identity wrapper exists for the phone's floating pill;
@@ -557,10 +572,13 @@
   }
 
   .page__titles h1 {
+    overflow: hidden;
     font-size: var(--text-xl);
     line-height: 1.25;
     font-weight: 600;
     letter-spacing: -0.01em;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .page__sub {
@@ -735,19 +753,22 @@
    finger-sized target without letting the native box set the visual shape. */
 
   .check-row {
-    display: grid;
-    gap: 2px;
-    min-width: 0;
+    gap: 2px var(--sp-5);
+    align-items: center;
   }
 
-  .check-row__text {
-    display: grid;
-    gap: 2px;
-    min-width: 0;
+  .check-row .detail-row__label {
+    font-weight: 500;
   }
 
-  .check-row .chip {
-    justify-self: start;
+  .check-row .detail-row__value {
+    display: grid;
+    justify-items: end;
+    gap: 4px;
+  }
+
+  .check-row .check-row__feedback {
+    width: 100%;
   }
 
   .check {
@@ -1114,47 +1135,6 @@
     white-space: nowrap;
   }
 
-  /* A details checkbox keeps its label and control on the first line. The note
-   belongs to both, so it spans the row beneath them instead of making a third
-   stacked line beside the box. */
-
-  .detail-row.check-row {
-    grid-template-columns: minmax(120px, max-content) minmax(0, 1fr);
-    gap: 2px var(--sp-5);
-    align-items: center;
-  }
-
-  .detail-row.check-row .check-row__text {
-    display: contents;
-  }
-
-  .detail-row.check-row .row__name {
-    grid-column: 1;
-    grid-row: 1;
-    font-weight: 500;
-  }
-
-  .detail-row.check-row .check,
-  .detail-row.check-row .chip {
-    grid-column: 2;
-    grid-row: 1;
-    justify-self: end;
-  }
-
-  .detail-row.check-row .check-row__note,
-  .detail-row.check-row .check-row__feedback {
-    grid-column: 1 / -1;
-  }
-
-  .detail-row.check-row .check-row__note {
-    grid-row: 2;
-    line-height: 1.45;
-  }
-
-  .detail-row.check-row .check-row__feedback {
-    grid-row: 3;
-  }
-
   .detail-row .input {
     width: 100%;
   }
@@ -1442,11 +1422,11 @@
     }
     .chip--button {
       height: auto;
-      min-height: 40px;
+      min-height: var(--h-ctl-md);
       padding: 0 14px;
     }
     .tab-pill {
-      min-height: 40px;
+      min-height: var(--h-ctl-md);
     }
     /* The Settings and Search dialogs are the phone's sheets: they rise over a
      scrim with rounded top corners, and their header floats as a title pill
@@ -1506,20 +1486,11 @@
     .detail-row.check-row {
       grid-template-columns: minmax(0, 1fr);
     }
-    .detail-row.check-row .check-row__note,
-    .detail-row.check-row .check-row__feedback {
-      grid-column: 1;
-    }
     .detail-row.check-row .check {
-      grid-column: 1;
-      grid-row: 3;
       justify-self: start;
     }
-    .detail-row.check-row .check-row__note {
-      grid-row: 2;
-    }
-    .detail-row.check-row .check-row__feedback {
-      grid-row: 4;
+    .detail-row.check-row .detail-row__value {
+      justify-items: start;
     }
     .detail-row__head {
       max-width: 100%;
@@ -2078,9 +2049,14 @@
       height: var(--h-ctl-md);
     }
 
-    .icon-btn--lg {
+    .icon-btn--circle {
       width: var(--h-ctl-lg);
       height: var(--h-ctl-lg);
+    }
+
+    .icon-btn--lg {
+      width: var(--h-ctl-md);
+      height: var(--h-ctl-md);
     }
 
     .segmented {

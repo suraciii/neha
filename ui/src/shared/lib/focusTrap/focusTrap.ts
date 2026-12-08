@@ -9,10 +9,14 @@ const FOCUSABLE =
 
 // An open portaled popover renders above the modal that opened it, so its
 // controls are part of that surface's keyboard, not a stray focus outside it.
-function inOpenPopover(node: Node | null): boolean {
+function inOwnedPopover(node: Node | null, panel: HTMLElement | undefined): boolean {
   const element = node instanceof Element ? node : (node?.parentElement ?? null);
   const popover = element?.closest<HTMLElement>(".popover");
-  return popover !== null && popover !== undefined && popover.isConnected;
+  if (!popover?.isConnected) return false;
+  // A popover belongs to the surface whose anchor opened it, recorded when the
+  // portal mounted; a different surface's portal does not take this keyboard.
+  const owner = panel?.dataset.focusOwner;
+  return owner !== undefined && owner === popover.dataset.focusOwner;
 }
 
 export interface FocusTrap {
@@ -20,6 +24,11 @@ export interface FocusTrap {
   panel: () => HTMLElement | undefined;
   // The control a focus outside the panel comes back to.
   fallback: () => HTMLElement | undefined;
+}
+
+/** The first control a surface should focus when it opens. */
+export function firstFocusable(panel: HTMLElement | undefined): HTMLElement | undefined {
+  return panel?.querySelector<HTMLElement>(FOCUSABLE) ?? undefined;
 }
 
 /** Holds the keyboard in `trap` until the answer is called. */
@@ -45,7 +54,7 @@ export function holdFocusIn(trap: FocusTrap): () => void {
     }
     const panel = trap.panel();
     const active = document.activeElement;
-    if (inOpenPopover(active)) return;
+    if (inOwnedPopover(active, trap.panel())) return;
     const inside = panel !== undefined && active instanceof Node && panel.contains(active);
     if (!inside) {
       event.preventDefault();
@@ -64,8 +73,8 @@ export function holdFocusIn(trap: FocusTrap): () => void {
     const panel = trap.panel();
     const target = event.target;
     if (!panel?.isConnected || !(target instanceof Node) || panel.contains(target)) return;
-    if (inOpenPopover(target)) return;
-    trap.fallback()?.focus();
+    if (inOwnedPopover(target, panel)) return;
+    (trap.fallback() ?? focusable()[0])?.focus();
   }
   document.addEventListener("keydown", holdKey, true);
   document.addEventListener("focusin", holdFocus, true);

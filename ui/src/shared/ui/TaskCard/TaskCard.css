@@ -18,15 +18,8 @@
   }
 
   .task-card__state {
-    display: inline-flex;
-    align-items: center;
     flex: none;
-    padding: 0 8px;
-    border: 1px solid var(--line-strong);
-    border-radius: 999px;
     color: var(--ink-2);
-    font-size: var(--text-sm);
-    font-weight: 500;
   }
 
   .task-card__state--completed {

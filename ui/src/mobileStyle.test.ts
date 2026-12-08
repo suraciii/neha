@@ -737,7 +737,9 @@ describe("the phone sheets", () => {
     );
     expect(panel).toContain('class="page__identity"');
     // The Library's filters and pins keep a finger's target under the tabs.
-    expect(declaration(media(styles, PHONE, ".chip--button"), "min-height")).toBe("40px");
+    expect(declaration(media(styles, PHONE, ".chip--button"), "min-height")).toBe(
+      "var(--h-ctl-md)",
+    );
     expect(declaration(media(styles, PHONE, ".bot-library__item"), "min-height")).toBe("44px");
     expect(declaration(media(styles, PHONE, ".bot-library__pin"), "width")).toBe("44px");
   });
