@@ -1984,6 +1984,9 @@ describe("HostApp administration", () => {
     await waitFor(() => expect(view.getByRole("tab", { name: "Models" })).toBeTruthy());
     flush(() => fireEvent.click(view.getByRole("tab", { name: "Models" })));
     await waitFor(() => expect(view.container.textContent).toContain("GPT-4o mini"));
+    expect(
+      rowByText(view.container, "GPT-4o mini").querySelector(".host__badge.badge"),
+    ).toBeTruthy();
 
     // Unpriced Model cannot be published until pricing is configured.
     const modelRow = rowByText(view.container, "GPT-4o mini");
@@ -2078,6 +2081,9 @@ describe("HostApp administration", () => {
     );
     await waitFor(() => expect(view.container.textContent).toContain("Enterprise starter credit"));
     expect(view.container.textContent).toContain("+$100.00");
+    expect(
+      view.container.querySelector(".host__ledger-item .host__badge.badge")?.textContent?.trim(),
+    ).toBe("Grant");
   });
 });
 

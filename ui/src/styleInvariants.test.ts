@@ -104,11 +104,11 @@ function targetsClass(selector: string, name: string): boolean {
   return targetClasses(selector).includes(name);
 }
 
-// A compound names a badge family member when badge/status/state/tag/pill is
-// a whole class-name segment, anywhere in the last compound: `.badge`,
-// `.status-pill`, `.tag-count`, `.pill` and `.badge--default` all match,
-// while `.statusland` does not.
-const BADGE_NAME = /(?:^|[-_])(?:badge|status|state|tag|pill)(?:$|[-_])/i;
+// A compound names a badge/chip family member when badge/status/state/tag/pill/chip
+// is a whole class-name segment, anywhere in the last compound: `.badge`,
+// `.status-pill`, `.tag-count`, `.filter-chip` and `.badge--default` all match,
+// while `.statusland` and `.spacechip` do not.
+const BADGE_NAME = /(?:^|[-_])(?:badge|status|state|tag|pill|chip)(?:$|[-_])/i;
 
 // The private badge classes Step 1 unified. They stay listed by name so a
 // component that cannot rename them today still cannot re-invent their size.

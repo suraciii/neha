@@ -15,6 +15,7 @@ import {
   parseUsdInputToMicroUsd,
   totalTokens,
 } from "@/shared/lib/usage";
+import FilterChip from "@/shared/ui/FilterChip";
 import type { SettingsReadStatus } from "../../model/store";
 
 const PERIODS: UsagePeriod[] = ["today", "days7", "month", "days30", "all"];
@@ -158,15 +159,13 @@ export default function SpaceUsageSection(props: {
         <fieldset class="usage-periods" aria-label={t("settings.spaceUsage.title")}>
           <For each={PERIODS}>
             {(period) => (
-              <button
-                class={`filter-chip${props.period === period ? " is-active" : ""}`}
-                type="button"
-                aria-pressed={props.period === period ? "true" : "false"}
+              <FilterChip
+                active={props.period === period}
                 disabled={props.summaryStatus === "loading"}
                 onClick={() => void props.onPeriod(period)}
               >
                 {t(periodLabel(period))}
-              </button>
+              </FilterChip>
             )}
           </For>
         </fieldset>

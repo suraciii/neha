@@ -100,7 +100,7 @@
       --bav-size: 62px;
     }
     .auth__decor--top .auth__shape--2 {
-      bottom: 34px;
+      bottom: 24px;
       right: 7%;
       --bav-size: 42px;
       animation-delay: -2s;
@@ -124,9 +124,9 @@
       animation-delay: -5s;
     }
     .auth__decor--bottom .auth__shape--6 {
-      top: 0px;
-      right: -14px;
-      --bav-size: 74px;
+      top: 8px;
+      right: 2%;
+      --bav-size: 62px;
       animation-delay: -3s;
     }
   }
