@@ -1859,7 +1859,8 @@ function requestIsLive(request) {
   return (
     !request.cancelled &&
     computerControllers.get(request.key) === request.controller &&
-    request.controller.generation === request.generation
+    request.controller.generation === request.generation &&
+    spaceOriginFor(request.key) === request.origin
   );
 }
 
