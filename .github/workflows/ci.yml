@@ -1,11 +1,12 @@
 name: CI
 
-# Pull requests classify changed paths and run only the affected Linux checks
-# and tests in parallel. Checks is the required gate aggregating every domain
-# check job; Tests is the required Rust suite (skipped cleanly on non-Rust PRs).
-# Cluster chaos runs on PRs only when cluster/storage/schema paths change (or
-# the `run-chaos` label is already attached when opened/pushed/reopened), and
-# on every Rust push to main.
+# Pull requests run Preflight (path classification, docs/Python checks, and
+# conditional zizmor) followed by only the affected Linux checks and tests in
+# parallel. Checks is the required gate aggregating every domain check job;
+# Tests is the required Rust suite (skipped cleanly on non-Rust PRs).
+# Cluster chaos runs on PRs only when failover, schema rollout, hosting,
+# gateway, or toolchain paths change (or the `run-chaos` label is already
+# attached when opened/pushed/reopened), and on every Rust push to main.
 # Main also runs the macOS, Windows, and MSRV checks when platform code changed.
 # Packaging runs in nightly.yml.
 on:
@@ -26,10 +27,10 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  changes:
-    name: Detect changes
+  preflight:
+    name: Preflight
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
       contents: read
       actions: read
@@ -95,48 +96,39 @@ jobs:
               ;;
           esac
 
-  lint:
-    name: Fast lint
-    needs: changes
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
       - name: Install just
-        if: needs.changes.outputs.workflows != 'true'
+        if: steps.classify.outputs.workflows != 'true'
         uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: just
 
       - name: Install just and zizmor
-        if: needs.changes.outputs.workflows == 'true'
+        if: steps.classify.outputs.workflows == 'true'
         uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: just,zizmor@1.33.1
 
       - name: Run docs and Python checks with evidence
+        id: docs
         run: just verify "$RUNNER_TEMP/verification" checks-docs
 
       - name: Audit workflows and Dependabot with zizmor
-        if: needs.changes.outputs.workflows == 'true'
+        if: steps.classify.outputs.workflows == 'true'
         run: zizmor --offline --persona regular .github/workflows/ .github/dependabot.yml
 
       - name: Preserve verification evidence
-        if: always()
+        if: always() && (steps.docs.outcome == 'success' || steps.docs.outcome == 'failure')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: verification-lint
+          name: verification-preflight
           path: ${{ runner.temp }}/verification
           retention-days: 7
           if-no-files-found: error
 
   rust-checks:
     name: Rust checks
-    needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    needs: preflight
+    if: needs.preflight.outputs.rust == 'true'
     # A merged main push can use a trusted self-hosted Linux runner. Pull
     # requests and merge-queue groups stay on hosted runners because a merge
     # group contains unmerged pull-request code. Runner labels are not an
@@ -196,8 +188,8 @@ jobs:
 
   ui-checks:
     name: UI checks
-    needs: changes
-    if: needs.changes.outputs.ui == 'true'
+    needs: preflight
+    if: needs.preflight.outputs.ui == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -255,10 +247,13 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
-  desktop-checks:
-    name: Desktop checks
-    needs: changes
-    if: needs.changes.outputs.desktop == 'true'
+  shells-deploy:
+    name: Shells & deploy
+    needs: preflight
+    if: >-
+      needs.preflight.outputs.desktop == 'true' ||
+      needs.preflight.outputs.android == 'true' ||
+      needs.preflight.outputs.deploy == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -272,85 +267,37 @@ jobs:
           tool: just
 
       - name: Install pnpm
+        if: needs.preflight.outputs.desktop == 'true'
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 11.21.0
 
       - name: Install Node
+        if: needs.preflight.outputs.desktop == 'true' || needs.preflight.outputs.android == 'true'
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
           package-manager-cache: false
 
       - name: Run desktop checks with evidence
-        run: just verify "$RUNNER_TEMP/verification" desktop-check
-
-      - name: Preserve verification evidence
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: verification-desktop
-          path: ${{ runner.temp }}/verification
-          retention-days: 7
-          if-no-files-found: error
-
-  android-checks:
-    name: Android checks
-    needs: changes
-    if: needs.changes.outputs.android == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Install just
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
-        with:
-          tool: just
+        id: desktop
+        if: needs.preflight.outputs.desktop == 'true'
+        run: just verify "$RUNNER_TEMP/verification/desktop" desktop-check
 
       - name: Install Java
+        if: needs.preflight.outputs.android == 'true'
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: '21'
 
-      - name: Install Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24
-          package-manager-cache: false
-
       - name: Run Android checks with evidence
-        run: just verify "$RUNNER_TEMP/verification" checks-android
-
-      - name: Preserve verification evidence
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: verification-android
-          path: ${{ runner.temp }}/verification
-          retention-days: 7
-          if-no-files-found: error
-
-  deploy-checks:
-    name: Deploy checks
-    needs: changes
-    if: needs.changes.outputs.deploy == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Install just
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
-        with:
-          tool: just
+        id: android
+        if: needs.preflight.outputs.android == 'true'
+        run: just verify "$RUNNER_TEMP/verification/android" checks-android
 
       - name: Install Cluster manifest audit tools
+        if: needs.preflight.outputs.deploy == 'true'
         run: |
           curl -fsSLo "$RUNNER_TEMP/kubectl" \
             https://dl.k8s.io/release/v1.33.0/bin/linux/amd64/kubectl
@@ -364,13 +311,20 @@ jobs:
           fi
 
       - name: Run deploy checks with evidence
-        run: just verify "$RUNNER_TEMP/verification" test-deploy
+        id: deploy
+        if: needs.preflight.outputs.deploy == 'true'
+        run: just verify "$RUNNER_TEMP/verification/deploy" test-deploy
 
       - name: Preserve verification evidence
-        if: always()
+        if: >-
+          always() && (
+            steps.desktop.outcome == 'success' || steps.desktop.outcome == 'failure' ||
+            steps.android.outcome == 'success' || steps.android.outcome == 'failure' ||
+            steps.deploy.outcome == 'success' || steps.deploy.outcome == 'failure'
+          )
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: verification-deploy
+          name: verification-shells-deploy
           path: ${{ runner.temp }}/verification
           retention-days: 7
           if-no-files-found: error
@@ -379,37 +333,28 @@ jobs:
   # stable while allowing individual domains to skip cleanly.
   checks:
     name: Checks
-    needs: [changes, lint, rust-checks, ui-checks, desktop-checks, android-checks, deploy-checks]
+    needs: [preflight, rust-checks, ui-checks, shells-deploy]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Verify required check jobs
         env:
-          CHANGES_RESULT: ${{ needs.changes.result }}
-          LINT_RESULT: ${{ needs.lint.result }}
+          PREFLIGHT_RESULT: ${{ needs.preflight.result }}
           RUST_RESULT: ${{ needs.rust-checks.result }}
           UI_RESULT: ${{ needs.ui-checks.result }}
-          DESKTOP_RESULT: ${{ needs.desktop-checks.result }}
-          ANDROID_RESULT: ${{ needs.android-checks.result }}
-          DEPLOY_RESULT: ${{ needs.deploy-checks.result }}
+          SHELLS_DEPLOY_RESULT: ${{ needs.shells-deploy.result }}
         run: |
           set -euo pipefail
-          if [ "$CHANGES_RESULT" != "success" ]; then
-            echo "::error::Detect changes ended with '$CHANGES_RESULT'"
-            exit 1
-          fi
-          if [ "$LINT_RESULT" != "success" ]; then
-            echo "::error::Fast lint ended with '$LINT_RESULT'"
+          if [ "$PREFLIGHT_RESULT" != "success" ]; then
+            echo "::error::Preflight ended with '$PREFLIGHT_RESULT'"
             exit 1
           fi
           failed=0
           for pair in \
             "Rust checks:$RUST_RESULT" \
             "UI checks:$UI_RESULT" \
-            "Desktop checks:$DESKTOP_RESULT" \
-            "Android checks:$ANDROID_RESULT" \
-            "Deploy checks:$DEPLOY_RESULT"; do
+            "Shells & deploy:$SHELLS_DEPLOY_RESULT"; do
             name="${pair%%:*}"
             result="${pair#*:}"
             case "$result" in
@@ -426,8 +371,8 @@ jobs:
   # and nothing else. All runs exercise Local X11 capture. Main also exercises Hosted desktops.
   tests:
     name: Tests
-    needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    needs: preflight
+    if: needs.preflight.outputs.rust == 'true'
     # Same runner policy as Rust checks.
     runs-on: ${{ github.event_name == 'push' && vars.CI_MAIN_SELF_HOSTED == 'true' && fromJSON('["self-hosted","linux","x64","neha-main"]') || 'ubuntu-24.04' }}
     timeout-minutes: 20
@@ -439,6 +384,7 @@ jobs:
         ports:
           - 5432:5432
         options: >-
+          --tmpfs /var/lib/postgresql/data:rw,size=2g
           --health-cmd "pg_isready -U postgres"
           --health-interval 5s
           --health-timeout 5s
@@ -547,10 +493,10 @@ jobs:
 
   chaos:
     name: Cluster chaos
-    needs: changes
+    needs: preflight
     if: >-
-      needs.changes.outputs.chaos == 'true' ||
-      ((github.event_name == 'push' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch') && needs.changes.outputs.rust == 'true')
+      needs.preflight.outputs.chaos == 'true' ||
+      ((github.event_name == 'push' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch') && needs.preflight.outputs.rust == 'true')
     runs-on: ubuntu-24.04
     # The N-1 build and ten-round suite take about five minutes locally; keep
     # headroom for a cold dependency build.
@@ -563,6 +509,7 @@ jobs:
         ports:
           - 5432:5432
         options: >-
+          --tmpfs /var/lib/postgresql/data:rw,size=2g
           --health-cmd "pg_isready -U postgres"
           --health-interval 5s
           --health-timeout 5s
@@ -639,10 +586,10 @@ jobs:
 
   macos:
     name: macOS check
-    needs: changes
+    needs: preflight
     # Checked after merge so pull requests stay on Linux and do not consume the
     # five macOS runner slots. Skipped when only docs or non-platform files changed.
-    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.changes.outputs.platform == 'true'
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.preflight.outputs.platform == 'true'
     runs-on: macos-latest
     timeout-minutes: 35
     env:
@@ -684,8 +631,8 @@ jobs:
 
   macos-intel:
     name: macOS Intel link
-    needs: changes
-    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.changes.outputs.platform == 'true'
+    needs: preflight
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.preflight.outputs.platform == 'true'
     runs-on: macos-latest
     timeout-minutes: 30
     env:
@@ -720,8 +667,8 @@ jobs:
   # Windows-only code is checked after merge.
   windows:
     name: Windows check
-    needs: changes
-    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.changes.outputs.platform == 'true'
+    needs: preflight
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.preflight.outputs.platform == 'true'
     runs-on: windows-latest
     timeout-minutes: 30
     env:
@@ -774,8 +721,8 @@ jobs:
   # check, it runs after the merge rather than on every pull request.
   msrv:
     name: Minimum supported Rust
-    needs: changes
-    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.changes.outputs.rust == 'true'
+    needs: preflight
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.preflight.outputs.rust == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
