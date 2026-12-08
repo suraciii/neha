@@ -1265,11 +1265,9 @@ impl MachineEnv {
             .env("NEHA_COMPUTER_HOME", &self.computer_home)
             // The Space and this machine are the same machine, so they share
             // one configuration tree; pairing finds the Space's ticket there.
-            .env("XDG_CONFIG_HOME", self.space_home.join("xdg"))
-            // The physical-control lock belongs to one OS user/session, not to
-            // a configuration directory. Tests run many daemons at once, so
-            // each fixture gets its own runtime directory.
-            .env("XDG_RUNTIME_DIR", self.user_home.join("runtime"));
+            // The fixture's own HOME also isolates the machine-wide physical
+            // control lock, which every daemon of one user shares in production.
+            .env("XDG_CONFIG_HOME", self.space_home.join("xdg"));
     }
 }
 
