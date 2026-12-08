@@ -32,7 +32,10 @@ android {
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode releaseVersionCode == null ? 1 : releaseVersionCode.toInteger()
-        versionName releaseVersionName == null ? "0.1.0" : releaseVersionName
+        // A local build is a development build. The release workflow passes the
+        // CalVer version name and its formula-derived code; this file only
+        // forwards those values and never computes the code itself.
+        versionName releaseVersionName == null ? "0.0.0-dev" : releaseVersionName
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.

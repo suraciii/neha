@@ -62,6 +62,178 @@ final class UpdatePolicy {
         return versionCode == dismissedVersionCode;
     }
 
+    /** A development, nightly, or otherwise unsupported build never offers an update. */
+    static boolean shouldShowBanner(boolean supported, boolean spaceVisible, boolean hasUpdate, boolean dismissed) {
+        return supported && spaceVisible && hasUpdate && !dismissed;
+    }
+
+    /** A saved manifest is restored only when this build may install that update. */
+    static boolean shouldRestoreAvailable(boolean supported, boolean usable) {
+        return supported && usable;
+    }
+
+    /**
+     * Returns to Install when the system installer never reached a terminal result.
+     *
+     * <p>Android may block the confirmation activity of a background install. A
+     * resumed activity that still reports installing, left the foreground after the
+     * confirmation started, has no session write in flight, and still has the
+     * verified APK has something to offer again. A terminal receipt leaves the
+     * installing state, so it also fails this test.
+     */
+    static boolean shouldRecoverInstallAfterResume(
+        boolean awaitingSystemConfirm,
+        boolean leftForegroundSinceConfirm,
+        boolean sessionWriteInFlight,
+        UpdateState state,
+        boolean verifiedCache
+    ) {
+        return awaitingSystemConfirm
+            && leftForegroundSinceConfirm
+            && !sessionWriteInFlight
+            && state == UpdateState.INSTALLING
+            && verifiedCache;
+    }
+
+    /** A receipt applies only to the session this updater is currently running. */
+    static boolean isCurrentInstallResult(int receiptSessionId, int currentSessionId) {
+        return receiptSessionId >= 0 && receiptSessionId == currentSessionId;
+    }
+
+    /** Where an install receipt belongs: the live attempt, the persisted one, or nowhere. */
+    enum InstallReceiptRoute {
+        CURRENT,
+        COMMITTED,
+        STALE_COMMITTED,
+        IGNORED
+    }
+
+    /**
+     * Routes a receipt by its install session. A committed session can outlive the
+     * Activity that created it, so its persisted id is still authoritative. When a
+     * newer attempt is already live, or is being attempted and has no id yet, the
+     * old committed result is stale: it may clean its own state but must not touch
+     * that attempt or open its prompt.
+     */
+    static InstallReceiptRoute routeInstallReceipt(
+        int receiptSession,
+        int liveSession,
+        boolean liveAttempting,
+        int committedSession
+    ) {
+        if (receiptSession < 0) return InstallReceiptRoute.IGNORED;
+        if (liveSession >= 0 && receiptSession == liveSession) return InstallReceiptRoute.CURRENT;
+        if (committedSession >= 0 && receiptSession == committedSession) {
+            return liveSession >= 0 || liveAttempting
+                ? InstallReceiptRoute.STALE_COMMITTED
+                : InstallReceiptRoute.COMMITTED;
+        }
+        return InstallReceiptRoute.IGNORED;
+    }
+
+    /**
+     * A committed receipt may change the live instance only when no newer attempt is
+     * writing, and the live instance either has no attempt or is that same session.
+     */
+    static boolean committedReceiptOwnsLive(int receiptSession, int liveSession, boolean liveInFlight) {
+        if (liveInFlight) return false;
+        return liveSession < 0 || liveSession == receiptSession;
+    }
+
+    /**
+     * Cache cleanup for a committed receipt waits while a live attempt or download is
+     * running, or while the live instance owns a different session. That protects the
+     * new attempt's `.part` and the APK it is about to rename or install.
+     */
+    static boolean shouldDeferCommittedCacheCleanup(
+        int receiptSession,
+        int liveSession,
+        boolean liveInFlight,
+        boolean liveBusy
+    ) {
+        if (liveInFlight || liveBusy) return true;
+        return liveSession >= 0 && liveSession != receiptSession;
+    }
+
+    /** What a receipt for a committed session that no live attempt owns must do. */
+    enum CommittedReceiptAction {
+        START_CONFIRMATION,
+        KEEP_VERIFIED_APK,
+        END_SESSION
+    }
+
+    static CommittedReceiptAction committedReceiptAction(boolean pendingUserAction, boolean aborted) {
+        if (pendingUserAction) return CommittedReceiptAction.START_CONFIRMATION;
+        if (aborted) return CommittedReceiptAction.KEEP_VERIFIED_APK;
+        return CommittedReceiptAction.END_SESSION;
+    }
+
+    /**
+     * A cancelled system prompt keeps the verified APK; the live instance returns to
+     * Install. Returns null when a newer attempt owns the instance, so an old receipt
+     * cannot rewrite its state.
+     */
+    static UpdateState afterCommittedAbort(
+        int receiptSession,
+        int liveSession,
+        boolean liveInFlight,
+        boolean verifiedCache
+    ) {
+        if (!committedReceiptOwnsLive(receiptSession, liveSession, liveInFlight)) return null;
+        return verifiedCache ? UpdateState.READY_TO_INSTALL : UpdateState.AVAILABLE;
+    }
+
+    /** The events that can change whether our own update dialog stays closed. */
+    enum InstallDialogEvent {
+        USER_CLOSE,
+        SYSTEM_PROMPT,
+        NEW_ATTEMPT,
+        TERMINAL_RESULT
+    }
+
+    /**
+     * An explicit Close keeps our dialog closed across the system prompt. Only a new
+     * attempt or a terminal result let the dialog appear again.
+     */
+    static boolean installDialogDismissed(boolean dismissed, InstallDialogEvent event) {
+        switch (event) {
+            case USER_CLOSE:
+                return true;
+            case NEW_ATTEMPT:
+            case TERMINAL_RESULT:
+                return false;
+            case SYSTEM_PROMPT:
+            default:
+                return dismissed;
+        }
+    }
+
+    /** The state and cache fact after a download stops, before the UI renders it. */
+    static final class DownloadOutcome {
+        final UpdateState state;
+        final boolean cached;
+
+        private DownloadOutcome(UpdateState state, boolean cached) {
+            this.state = state;
+            this.cached = cached;
+        }
+    }
+
+    /**
+     * A verified rename is always cached; a cancel after it stops at Install. Before
+     * the rename there is no APK, so a cancellation returns to the available update.
+     */
+    static DownloadOutcome afterDownload(boolean cancelled, boolean verifiedRenameFinished) {
+        if (!verifiedRenameFinished) return new DownloadOutcome(UpdateState.AVAILABLE, false);
+        if (cancelled) return new DownloadOutcome(UpdateState.READY_TO_INSTALL, true);
+        return new DownloadOutcome(UpdateState.VERIFYING, true);
+    }
+
+    /** Creates the update cache directory when Android reclaimed it. */
+    static boolean ensureDirectory(File directory) {
+        return directory != null && (directory.isDirectory() || directory.mkdirs() || directory.isDirectory());
+    }
+
     static String apkName(String version) {
         return "Neha-" + version + "-release.apk";
     }
@@ -114,5 +286,17 @@ final class UpdatePolicy {
             if (!file.isFile()) continue;
             if (isPartName(name) || (isApkName(name) && !name.equals(keepApkName))) file.delete();
         }
+    }
+
+    /** Removes only the receipt's own APK and partial file; other versions stay. */
+    static void pruneReceipt(File directory, String version) {
+        if (directory == null || version == null) return;
+        new File(directory, apkName(version)).delete();
+        new File(directory, partName(version)).delete();
+    }
+
+    /** A cached manifest may be cleared only when it names the receipt's version. */
+    static boolean manifestBelongsToReceipt(String manifestVersion, String receiptVersion) {
+        return receiptVersion != null && receiptVersion.equals(manifestVersion);
     }
 }

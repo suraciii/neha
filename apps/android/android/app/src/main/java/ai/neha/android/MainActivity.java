@@ -10,6 +10,7 @@ import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
 import android.os.Build;
@@ -36,7 +37,9 @@ import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.NonNull;
 import androidx.core.content.ContextCompat;
+import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 import com.getcapacitor.BridgeActivity;
 import java.util.ArrayList;
 import java.util.List;
@@ -130,6 +133,7 @@ public class MainActivity extends BridgeActivity {
         CookieManager.getInstance().flush();
         if (space != null && space.getVisibility() != View.GONE) space.onPause();
         if (auth != null) auth.onPause();
+        if (updater != null) updater.onPause();
     }
 
     @Override
@@ -204,6 +208,7 @@ public class MainActivity extends BridgeActivity {
         bannerText.setTextSize(14);
         bannerText.setSingleLine(true);
         bannerText.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        bannerText.setGravity(Gravity.CENTER_VERTICAL);
         bannerText.setPadding(dp(16), 0, dp(4), 0);
         banner.addView(bannerText, new LinearLayout.LayoutParams(
             0,
@@ -253,8 +258,18 @@ public class MainActivity extends BridgeActivity {
         ViewCompat.setOnApplyWindowInsetsListener(
             shell,
             (view, insets) -> {
-                view.setPadding(0, insets.getSystemWindowInsetTop(), 0, 0);
-                return insets;
+                Insets bars = insets.getInsets(
+                    WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
+                );
+                view.setPadding(bars.left, bars.top, bars.right, 0);
+                // This column consumes the top and horizontal bars; the Space's
+                // WebView keeps the bottom bar and the IME for its own layout.
+                return new WindowInsetsCompat.Builder(insets)
+                    .setInsets(
+                        WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout(),
+                        Insets.of(0, 0, 0, bars.bottom)
+                    )
+                    .build();
             }
         );
         ViewCompat.requestApplyInsets(shell);
@@ -274,7 +289,10 @@ public class MainActivity extends BridgeActivity {
         button.setPadding(dp(10), 0, dp(10), 0);
         TypedValue highlight = new TypedValue();
         getTheme().resolveAttribute(android.R.attr.colorControlHighlight, highlight, true);
-        button.setBackground(new RippleDrawable(ColorStateList.valueOf(highlight.data), null, null));
+        // A mask bounds the ripple to this button instead of the whole window.
+        button.setBackground(
+            new RippleDrawable(ColorStateList.valueOf(highlight.data), null, new ColorDrawable(Color.WHITE))
+        );
         button.setStateListAnimator(null);
         return button;
     }

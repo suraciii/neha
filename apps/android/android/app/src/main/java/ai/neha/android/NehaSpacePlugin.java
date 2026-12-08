@@ -32,10 +32,25 @@ public class NehaSpacePlugin extends Plugin {
     private static final int SIGNOUT_TIMEOUT_MS = 5000;
 
     private SpaceStore store;
+    private AppUpdater updateUpdater;
+    private Runnable updateListener;
 
     @Override
     public void load() {
         store = new SpaceStore(getContext());
+        registerUpdateListener();
+    }
+
+    @Override
+    protected void handleOnStart() {
+        super.handleOnStart();
+        registerUpdateListener();
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        clearUpdateListener();
+        super.handleOnDestroy();
     }
 
     @PluginMethod
@@ -223,19 +238,6 @@ public class NehaSpacePlugin extends Plugin {
         );
     }
 
-    @PluginMethod
-    public void openReleases(PluginCall call) {
-        onBundledPage(
-            call,
-            () -> {
-                AppUpdater updater = updater(call);
-                if (updater == null) return;
-                call.resolve();
-                updater.openReleases();
-            }
-        );
-    }
-
     private void onBundledPage(PluginCall call, Runnable action) {
         MainActivity activity = shell();
         if (activity == null) {
@@ -244,6 +246,7 @@ public class NehaSpacePlugin extends Plugin {
         }
         activity.runOnUiThread(
             () -> {
+                registerUpdateListener();
                 if (!isBundledPage()) {
                     call.reject("Updates are available only in the Neha app.");
                     return;
@@ -251,6 +254,41 @@ public class NehaSpacePlugin extends Plugin {
                 action.run();
             }
         );
+    }
+
+    /**
+     * Pushes native update state to the bundled pages so the chooser footer follows
+     * a download, cancellation, or install without polling. The updater may not exist
+     * when the plugin loads; the start callback and every plugin call retry.
+     */
+    private void registerUpdateListener() {
+        MainActivity activity = shell();
+        AppUpdater updater = activity == null ? null : activity.appUpdater();
+        if (updater == null) {
+            clearUpdateListener();
+            return;
+        }
+        if (updateUpdater == updater && updateListener != null) return;
+        clearUpdateListener();
+        updateUpdater = updater;
+        updateListener = () -> {
+            if (updateUpdater != updater) return;
+            try {
+                if (!isBundledPage()) return;
+                notifyListeners("updateChanged", updateState(updater));
+            } catch (RuntimeException ignored) {
+                // The bridge may be tearing down while a dialog closes.
+            }
+        };
+        updater.setChangeListener(updateListener);
+    }
+
+    private void clearUpdateListener() {
+        if (updateUpdater != null && updateListener != null) {
+            updateUpdater.setChangeListener(null);
+        }
+        updateUpdater = null;
+        updateListener = null;
     }
 
     private AppUpdater updater(PluginCall call) {

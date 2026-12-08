@@ -57,6 +57,12 @@ Space's session and a provider sign-in still work.
   installation confirmation. A cancelled confirmation keeps the verified APK
   for Install. Development and nightly builds open Releases on a manual check.
 
+  A Stable release is a calendar version, `YYYY.M.N` without leading zeros
+  (`2026.12.1`, tag `v2026.12.1`); its `versionCode` is
+  `YYYY * 100_000 + M * 1_000 + N` (`202612001`). A nightly build is
+  `0.0.<N>-ci.g<sha7>` with its CI run number as the code, and a local build is
+  `0.0.0-dev` with code `1`.
+
 ## Requirements
 
 - Node 24 and pnpm 11.
@@ -100,11 +106,14 @@ A release APK is signed only when all four variables are set:
 | `NEHA_ANDROID_KEY_PASSWORD` | Key password |
 
 `NEHA_ANDROID_VERSION_CODE` and `NEHA_ANDROID_VERSION_NAME` override the
-defaults (`1` and `0.1.0`); a nightly build sets the code from its run number.
-The keystore belongs outside the repository. Never commit it or its passwords.
-Keep a backup: an installed app only updates over an APK signed with the same
-key. A release built without these variables is unsigned and cannot be
-installed; a debug APK is installable but is not a distributable release.
+defaults (`1` and `0.0.0-dev`). A Stable release passes the CalVer version name
+(`YYYY.M.N`, such as `2026.12.1`) and its formula-derived code (such as
+`202612001`); a nightly build passes `0.0.<N>-ci.g<sha7>` and the CI run number
+as the code. The keystore belongs outside the repository. Never commit it or
+its passwords. Keep a backup: an installed app only updates over an APK signed
+with the same key. A release built without these variables is unsigned and
+cannot be installed; a debug APK is installable but is not a distributable
+release.
 
 The nightly workflow reads four repository secrets: `ANDROID_KEYSTORE_BASE64`
 (the keystore, base64-encoded), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`,
@@ -119,6 +128,14 @@ Verify a signed APK with the SDK's tools:
 "$ANDROID_HOME/build-tools/36.0.0/aapt2" dump badging \
   android/app/build/outputs/apk/release/app-release.apk
 ```
+
+## Update channel
+
+`NEHA_ANDROID_UPDATE_CHANNEL` selects a build's update behaviour and accepts
+`debug`, `nightly`, or `stable`; any other value fails the build. Debug builds
+default to `debug` and release builds to `stable`. Only `stable` in a
+non-debuggable build checks for shell updates automatically; `debug` and
+`nightly` builds open the official Releases page on a manual check instead.
 
 ## Test on an emulator
 

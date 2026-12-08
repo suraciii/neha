@@ -13,6 +13,7 @@ import android.os.Looper;
 import android.provider.Settings;
 import android.system.ErrnoException;
 import android.system.Os;
+import android.util.Log;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
@@ -37,7 +38,9 @@ import java.security.NoSuchAlgorithmException;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /** Owns update checks, the verified APK cache, and Android's install session. */
 final class AppUpdater {
@@ -46,6 +49,10 @@ final class AppUpdater {
     private static final String LAST_CHECK = "last_check_ms";
     private static final String DISMISSED = "dismissed_version_code";
     private static final String AVAILABLE_MANIFEST = "available_manifest";
+    private static final String PENDING_INSTALL_SESSION = "pending_install_session";
+    private static final String PENDING_INSTALL_VERSION = "pending_install_version";
+    private static final String LAST_INSTALL_ATTEMPT = "last_install_attempt";
+    private static final String TAG = "NehaUpdates";
     private static final int NETWORK_TIMEOUT_MS = 15000;
     private static final int MAX_MANIFEST_BYTES = 16 * 1024;
     private static final int MAX_REDIRECTS = 5;
@@ -53,42 +60,13 @@ final class AppUpdater {
         "https://github.com/suraciii/neha/releases/latest/download/android-latest.json";
 
     private static WeakReference<AppUpdater> active = new WeakReference<>(null);
+    private static final AtomicInteger NEXT_INSTALL_SESSION = new AtomicInteger();
 
-    private enum State {
-        IDLE,
-        CHECKING,
-        UP_TO_DATE,
-        AVAILABLE,
-        DOWNLOADING,
-        VERIFYING,
-        PERMISSION_REQUIRED,
-        INSTALLING,
-        READY_TO_INSTALL,
-        ERROR
-    }
-
-    private enum Failure {
-        CHECK,
-        DOWNLOAD,
-        VERIFY,
-        STORAGE,
-        CONFLICT,
-        INSTALL,
-        INCOMPATIBLE,
-        UNSUPPORTED,
-        PERMISSION
-    }
-
-    private enum DialogAction {
-        NONE,
-        CLOSE,
-        CANCEL_DOWNLOAD,
-        CANCEL_PERMISSION,
-        RETRY_CHECK,
-        START_DOWNLOAD,
-        OPEN_SETTINGS,
-        INSTALL,
-        VIEW_RELEASES
+    /** How the receiver should treat an install result it just delivered. */
+    enum ReceiptDisposition {
+        HANDLED,
+        IGNORED,
+        FALLBACK
     }
 
     private final MainActivity activity;
@@ -105,10 +83,10 @@ final class AppUpdater {
     private final Button bannerLater;
     private final Runnable automaticCheck = () -> check(false, null);
 
-    private volatile State state = State.IDLE;
+    private volatile UpdateState state = UpdateState.IDLE;
     private volatile UpdateManifest available;
     private volatile boolean cached;
-    private volatile Failure failure;
+    private volatile UpdateFailure failure;
     private boolean checkHasManualCaller;
     private volatile int progress;
     private volatile boolean downloadCancelled;
@@ -117,6 +95,14 @@ final class AppUpdater {
     private boolean spaceVisible;
     private final UpdateDialogLifecycle dialogLifecycle = new UpdateDialogLifecycle();
     private boolean awaitingPermissionResult;
+    private volatile boolean foreground;
+    private volatile boolean leftForegroundSinceConfirm;
+    private volatile boolean sessionInFlight;
+    private volatile int currentSessionId = -1;
+    private volatile boolean awaitingSystemConfirm;
+    private boolean installDialogDismissed;
+    private volatile Runnable changeListener;
+    private String deferredCleanupVersion;
     private AlertDialog dialog;
     private View dialogButtonPanel;
     private TextView dialogMessage;
@@ -124,10 +110,6 @@ final class AppUpdater {
     private Button dialogPositive;
     private Button dialogNegative;
     private Button dialogNeutral;
-    private DialogAction positiveAction = DialogAction.NONE;
-    private DialogAction negativeAction = DialogAction.NONE;
-    private DialogAction neutralAction = DialogAction.NONE;
-
     AppUpdater(
         MainActivity activity,
         View spaceShell,
@@ -168,10 +150,38 @@ final class AppUpdater {
     }
 
     void onResume() {
+        foreground = true;
         if (UpdatePolicy.shouldContinueAfterResume(awaitingPermissionResult, hasInstallPermission())) {
             awaitingPermissionResult = false;
             continueInstall();
+            return;
         }
+        if (
+            UpdatePolicy.shouldRecoverInstallAfterResume(
+                awaitingSystemConfirm,
+                leftForegroundSinceConfirm,
+                sessionInFlight,
+                state,
+                cached
+            )
+        ) {
+            // Android may have blocked the background confirmation activity, so
+            // no terminal result will arrive; return to the Install action. An
+            // explicit Close keeps its intent: the banner returns, no dialog.
+            boolean reopenDialog = !installDialogDismissed;
+            awaitingSystemConfirm = false;
+            leftForegroundSinceConfirm = false;
+            state = UpdateState.READY_TO_INSTALL;
+            failure = null;
+            if (reopenDialog) dialogLifecycle.request();
+            changed();
+            runDeferredCleanup();
+        }
+    }
+
+    void onPause() {
+        foreground = false;
+        if (awaitingSystemConfirm) leftForegroundSinceConfirm = true;
     }
 
     void onConfigurationChanged() {
@@ -190,14 +200,23 @@ final class AppUpdater {
     void destroy() {
         destroyed = true;
         awaitingPermissionResult = false;
+        sessionInFlight = false;
+        awaitingSystemConfirm = false;
+        leftForegroundSinceConfirm = false;
+        installDialogDismissed = false;
+        currentSessionId = -1;
         main.removeCallbacks(automaticCheck);
         checkCallbacks.finishAll();
         downloadCancelled = true;
-        HttpURLConnection connection = downloadConnection;
-        if (connection != null) connection.disconnect();
+        disconnectInBackground(downloadConnection);
         io.shutdownNow();
+        changeListener = null;
         dismissDialog();
         if (active.get() == this) active.clear();
+    }
+
+    void setChangeListener(Runnable listener) {
+        changeListener = listener;
     }
 
     String currentVersion() {
@@ -245,15 +264,15 @@ final class AppUpdater {
             return;
         }
         if (!automaticUpdatesEnabled()) {
-            state = State.ERROR;
-            failure = Failure.UNSUPPORTED;
+            state = UpdateState.ERROR;
+            failure = UpdateFailure.UNSUPPORTED;
             dialogLifecycle.request();
             changed();
             activity.openExternal(Uri.parse(UpdateManifest.releasesPageUrl()));
             if (callback != null) callback.run();
             return;
         }
-        if (state == State.CHECKING) {
+        if (state == UpdateState.CHECKING) {
             checkHasManualCaller = UpdatePolicy.mergeManualCaller(checkHasManualCaller, manual);
             if (manual) dialogLifecycle.request();
             changed();
@@ -282,7 +301,7 @@ final class AppUpdater {
         if (callback != null) checkCallbacks.add(callback);
         checkHasManualCaller = manual;
         preferences.edit().putLong(LAST_CHECK, now).apply();
-        state = State.CHECKING;
+        state = UpdateState.CHECKING;
         failure = null;
         progress = 0;
         if (manual) dialogLifecycle.request();
@@ -315,7 +334,7 @@ final class AppUpdater {
             check(true, null);
             return;
         }
-        if (state == State.CHECKING || isBusy()) {
+        if (state == UpdateState.CHECKING || isBusy()) {
             dialogLifecycle.request();
             changed();
             return;
@@ -339,7 +358,7 @@ final class AppUpdater {
             return;
         }
         UpdateManifest manifest = available;
-        boolean list = manifest == null || failure == Failure.CONFLICT || failure == Failure.UNSUPPORTED;
+        boolean list = manifest == null || failure == UpdateFailure.CONFLICT || failure == UpdateFailure.UNSUPPORTED;
         String url = list ? UpdateManifest.releasesPageUrl() : UpdateManifest.releasePageUrl(manifest.version());
         activity.openExternal(Uri.parse(url));
     }
@@ -351,10 +370,10 @@ final class AppUpdater {
     }
 
     private boolean isBusy() {
-        return state == State.DOWNLOADING
-            || state == State.VERIFYING
-            || state == State.PERMISSION_REQUIRED
-            || state == State.INSTALLING;
+        return state == UpdateState.DOWNLOADING
+            || state == UpdateState.VERIFYING
+            || state == UpdateState.PERMISSION_REQUIRED
+            || state == UpdateState.INSTALLING;
     }
 
     private void scheduleAutomaticCheck(long delayMs) {
@@ -377,8 +396,8 @@ final class AppUpdater {
     private void clearAvailable() {
         available = null;
         cached = false;
-        preferences.edit().remove(AVAILABLE_MANIFEST).apply();
-        UpdatePolicy.prune(cacheDirectory, null);
+        InstallSessionRecord.clearManifest(manifestStore(preferences));
+        pruneInBackground(null);
     }
 
     private void onCheckWithoutUpdate() {
@@ -387,7 +406,7 @@ final class AppUpdater {
                 if (destroyed) return;
                 boolean manual = checkHasManualCaller;
                 if (UpdatePolicy.shouldWithdrawAvailable(true, false)) clearAvailable();
-                state = manual ? State.UP_TO_DATE : State.IDLE;
+                state = manual ? UpdateState.UP_TO_DATE : UpdateState.IDLE;
                 failure = null;
                 changed();
                 finishCheckCallbacks();
@@ -403,11 +422,11 @@ final class AppUpdater {
                 boolean manual = checkHasManualCaller;
                 if (UpdatePolicy.shouldWithdrawAvailable(true, false)) clearAvailable();
                 if (manual) {
-                    state = State.ERROR;
-                    failure = Failure.INCOMPATIBLE;
+                    state = UpdateState.ERROR;
+                    failure = UpdateFailure.INCOMPATIBLE;
                     dialogLifecycle.request();
                 } else {
-                    state = State.IDLE;
+                    state = UpdateState.IDLE;
                 }
                 changed();
                 finishCheckCallbacks();
@@ -421,15 +440,15 @@ final class AppUpdater {
             () -> {
                 if (destroyed) return;
                 boolean manual = checkHasManualCaller;
-                failure = Failure.CHECK;
+                failure = UpdateFailure.CHECK;
                 if (UpdatePolicy.shouldWithdrawAvailable(false, false)) clearAvailable();
                 if (manual) {
-                    state = State.ERROR;
+                    state = UpdateState.ERROR;
                     dialogLifecycle.request();
                 } else if (available == null) {
-                    state = State.IDLE;
+                    state = UpdateState.IDLE;
                 } else {
-                    state = cached ? State.READY_TO_INSTALL : State.AVAILABLE;
+                    state = cached ? UpdateState.READY_TO_INSTALL : UpdateState.AVAILABLE;
                 }
                 changed();
                 finishCheckCallbacks();
@@ -443,13 +462,13 @@ final class AppUpdater {
         UpdatePolicy.prune(cacheDirectory, keep);
         boolean validCache = cacheMatches(manifest);
         if (!validCache) new File(cacheDirectory, keep).delete();
-        preferences.edit().putString(AVAILABLE_MANIFEST, manifest.toJson()).apply();
+        InstallSessionRecord.writeManifest(manifestStore(preferences), manifest.toJson());
         main.post(
             () -> {
                 if (destroyed) return;
                 available = manifest;
                 cached = validCache;
-                state = validCache ? State.READY_TO_INSTALL : State.AVAILABLE;
+                state = validCache ? UpdateState.READY_TO_INSTALL : UpdateState.AVAILABLE;
                 failure = null;
                 changed();
                 finishCheckCallbacks();
@@ -459,7 +478,7 @@ final class AppUpdater {
     }
 
     private UpdateManifest fetchManifest() throws IOException {
-        HttpURLConnection connection = openConnection(MANIFEST_URL);
+        HttpURLConnection connection = openConnection(MANIFEST_URL, false);
         try {
             ByteArrayOutputStream output = new ByteArrayOutputStream();
             try (InputStream input = connection.getInputStream()) {
@@ -476,58 +495,89 @@ final class AppUpdater {
         }
     }
 
-    private HttpURLConnection openConnection(String address) throws IOException {
+    private HttpURLConnection openConnection(String address, boolean cancellable) throws IOException {
         URL current = new URL(address);
         for (int redirects = 0; redirects <= MAX_REDIRECTS; redirects++) {
+            if (cancellable && downloadCancelled) throw new DownloadCancelled();
             if (!"https".equalsIgnoreCase(current.getProtocol()) || current.getUserInfo() != null) {
                 throw new IOException("Unsafe update URL");
             }
             HttpURLConnection connection = (HttpURLConnection) current.openConnection();
-            connection.setConnectTimeout(NETWORK_TIMEOUT_MS);
-            connection.setReadTimeout(NETWORK_TIMEOUT_MS);
-            connection.setInstanceFollowRedirects(false);
-            connection.setRequestProperty("Accept", "application/json, application/octet-stream");
-            connection.setRequestProperty("Accept-Encoding", "identity");
-            connection.setRequestProperty("User-Agent", "Neha-Android/" + BuildConfig.VERSION_NAME);
-            int status = connection.getResponseCode();
-            if (status == HttpURLConnection.HTTP_MOVED_PERM
-                || status == HttpURLConnection.HTTP_MOVED_TEMP
-                || status == HttpURLConnection.HTTP_SEE_OTHER
-                || status == 307
-                || status == 308) {
-                String location = connection.getHeaderField("Location");
-                connection.disconnect();
-                if (location == null) throw new IOException("Missing redirect");
-                current = new URL(current, location);
-                continue;
+            // Register before the request so a cancellation can disconnect it,
+            // including while a redirect is still being followed.
+            if (cancellable) downloadConnection = connection;
+            try {
+                // A cancel between the flag check above and this publication would
+                // otherwise leave getResponseCode() waiting for the read timeout.
+                if (cancellable && downloadCancelled) throw cancelConnection(connection);
+                connection.setConnectTimeout(NETWORK_TIMEOUT_MS);
+                connection.setReadTimeout(NETWORK_TIMEOUT_MS);
+                connection.setInstanceFollowRedirects(false);
+                connection.setRequestProperty("Accept", "application/json, application/octet-stream");
+                connection.setRequestProperty("Accept-Encoding", "identity");
+                connection.setRequestProperty("User-Agent", "Neha-Android/" + BuildConfig.VERSION_NAME);
+                int status = connection.getResponseCode();
+                if (status == HttpURLConnection.HTTP_MOVED_PERM
+                    || status == HttpURLConnection.HTTP_MOVED_TEMP
+                    || status == HttpURLConnection.HTTP_SEE_OTHER
+                    || status == 307
+                    || status == 308) {
+                    String location = connection.getHeaderField("Location");
+                    disconnectConnection(connection);
+                    if (location == null) throw new IOException("Missing redirect");
+                    current = new URL(current, location);
+                    continue;
+                }
+                if (status != HttpURLConnection.HTTP_OK) {
+                    disconnectConnection(connection);
+                    throw new IOException("Update HTTP " + status);
+                }
+                if (cancellable && downloadCancelled) throw cancelConnection(connection);
+                return connection;
+            } catch (IOException | RuntimeException refused) {
+                disconnectConnection(connection);
+                throw refused;
             }
-            if (status != HttpURLConnection.HTTP_OK) {
-                connection.disconnect();
-                throw new IOException("Update HTTP " + status);
-            }
-            return connection;
         }
         throw new IOException("Too many update redirects");
     }
 
+    private DownloadCancelled cancelConnection(HttpURLConnection connection) {
+        disconnectConnection(connection);
+        return new DownloadCancelled();
+    }
+
+    private void disconnectConnection(HttpURLConnection connection) {
+        try {
+            connection.disconnect();
+        } catch (RuntimeException ignored) {
+            // The download thread may already have closed it.
+        }
+        if (downloadConnection == connection) downloadConnection = null;
+    }
+
     private void restoreCache() {
+        boolean supported = automaticUpdatesEnabled();
         io.execute(
             () -> {
-                if (!cacheDirectory.exists() && !cacheDirectory.mkdirs() && !cacheDirectory.isDirectory()) return;
+                UpdatePolicy.ensureDirectory(cacheDirectory);
                 UpdatePolicy.clean(cacheDirectory, BuildConfig.VERSION_CODE);
                 UpdateManifest manifest = null;
-                String saved = preferences.getString(AVAILABLE_MANIFEST, null);
+                String saved = InstallSessionRecord.readManifest(manifestStore(preferences));
                 if (saved != null) {
+                    UpdateManifest parsed = null;
                     try {
-                        UpdateManifest parsed = UpdateManifest.parse(saved);
-                        if (parsed.isNewerThan(BuildConfig.VERSION_CODE, BuildConfig.VERSION_NAME)
-                            && parsed.isCompatibleWith(Build.VERSION.SDK_INT)) {
-                            manifest = parsed;
-                        } else {
-                            preferences.edit().remove(AVAILABLE_MANIFEST).apply();
-                        }
+                        parsed = UpdateManifest.parse(saved);
                     } catch (IllegalArgumentException invalid) {
-                        preferences.edit().remove(AVAILABLE_MANIFEST).apply();
+                        parsed = null;
+                    }
+                    boolean usable = parsed != null
+                        && parsed.isNewerThan(BuildConfig.VERSION_CODE, BuildConfig.VERSION_NAME)
+                        && parsed.isCompatibleWith(Build.VERSION.SDK_INT);
+                    if (UpdatePolicy.shouldRestoreAvailable(supported, usable)) {
+                        manifest = parsed;
+                    } else {
+                        InstallSessionRecord.clearManifest(manifestStore(preferences));
                     }
                 }
                 boolean validCache = manifest != null && cacheMatches(manifest);
@@ -540,7 +590,7 @@ final class AppUpdater {
                         if (restored != null) {
                             available = restored;
                             cached = restoredCache;
-                            if (state == State.IDLE) state = restoredCache ? State.READY_TO_INSTALL : State.AVAILABLE;
+                            if (state == UpdateState.IDLE) state = restoredCache ? UpdateState.READY_TO_INSTALL : UpdateState.AVAILABLE;
                         }
                         changed();
                     }
@@ -559,7 +609,7 @@ final class AppUpdater {
     private void beginDownload() {
         UpdateManifest manifest = available;
         if (manifest == null) return;
-        state = State.DOWNLOADING;
+        state = UpdateState.DOWNLOADING;
         failure = null;
         progress = 0;
         downloadCancelled = false;
@@ -573,12 +623,14 @@ final class AppUpdater {
         File apk = new File(cacheDirectory, UpdatePolicy.apkName(manifest.version()));
         HttpURLConnection connection = null;
         try {
-            connection = openConnection(manifest.apkUrl());
+            connection = openConnection(manifest.apkUrl(), true);
             downloadConnection = connection;
             long declared = connection.getContentLengthLong();
             if (declared >= 0 && declared != manifest.size()) throw new VerificationFailed();
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             long total = 0;
+            // Android may have reclaimed the cache directory since the cold start.
+            if (!UpdatePolicy.ensureDirectory(cacheDirectory)) throw new StorageUnavailable();
             try (InputStream input = connection.getInputStream(); FileOutputStream output = new FileOutputStream(part)) {
                 byte[] buffer = new byte[32 * 1024];
                 int count;
@@ -605,16 +657,13 @@ final class AppUpdater {
             main.post(
                 () -> {
                     if (destroyed) return;
-                    cached = true;
+                    UpdatePolicy.DownloadOutcome outcome = UpdatePolicy.afterDownload(downloadCancelled, true);
+                    cached = outcome.cached;
                     progress = 100;
-                    if (downloadCancelled) {
-                        state = State.AVAILABLE;
-                        changed();
-                    } else {
-                        state = State.VERIFYING;
-                        changed();
-                        main.post(this::continueInstall);
-                    }
+                    state = outcome.state;
+                    failure = null;
+                    changed();
+                    if (outcome.state == UpdateState.VERIFYING) main.post(this::continueInstall);
                 }
             );
         } catch (DownloadCancelled cancelled) {
@@ -622,7 +671,10 @@ final class AppUpdater {
             main.post(
                 () -> {
                     if (destroyed) return;
-                    state = State.AVAILABLE;
+                    UpdatePolicy.DownloadOutcome outcome = UpdatePolicy.afterDownload(true, false);
+                    cached = outcome.cached;
+                    state = outcome.state;
+                    failure = null;
                     progress = 0;
                     changed();
                 }
@@ -630,23 +682,29 @@ final class AppUpdater {
         } catch (VerificationFailed invalid) {
             part.delete();
             apk.delete();
-            main.post(() -> downloadFailed(Failure.VERIFY));
+            main.post(() -> downloadFailed(UpdateFailure.VERIFY));
+        } catch (StorageUnavailable unavailable) {
+            part.delete();
+            main.post(() -> downloadFailed(UpdateFailure.STORAGE));
         } catch (IOException | RuntimeException | NoSuchAlgorithmException refused) {
             part.delete();
             if (downloadCancelled) {
                 main.post(
                     () -> {
                         if (destroyed) return;
-                        state = State.AVAILABLE;
+                        UpdatePolicy.DownloadOutcome outcome = UpdatePolicy.afterDownload(true, false);
+                        cached = outcome.cached;
+                        state = outcome.state;
+                        failure = null;
                         progress = 0;
                         changed();
                     }
                 );
             } else {
-                main.post(() -> downloadFailed(Failure.DOWNLOAD));
+                main.post(() -> downloadFailed(UpdateFailure.DOWNLOAD));
             }
         } finally {
-            downloadConnection = null;
+            if (downloadConnection == connection) downloadConnection = null;
             if (connection != null) connection.disconnect();
         }
     }
@@ -657,28 +715,55 @@ final class AppUpdater {
         progress = percent;
         main.post(
             () -> {
-                if (!destroyed && state == State.DOWNLOADING) changed();
+                if (!destroyed && state == UpdateState.DOWNLOADING) changed();
             }
         );
     }
 
-    private void downloadFailed(Failure reason) {
+    private void downloadFailed(UpdateFailure reason) {
         if (destroyed) return;
         cached = false;
-        state = State.ERROR;
+        state = UpdateState.ERROR;
         failure = reason;
         progress = 0;
         changed();
     }
 
     private void cancelDownload() {
-        if (state != State.DOWNLOADING) return;
+        if (state != UpdateState.DOWNLOADING) return;
+        boolean firstCancel = !downloadCancelled;
         downloadCancelled = true;
-        HttpURLConnection connection = downloadConnection;
-        if (connection != null) connection.disconnect();
+        // disconnect() can wait on the downloading thread's connection lock, so it
+        // never runs on the UI thread. The single-threaded io executor cannot
+        // preempt its own blocked download, so a disposable daemon thread does it.
+        if (firstCancel) disconnectInBackground(downloadConnection);
         dialogLifecycle.close();
         dismissDialog();
         renderBanner();
+    }
+
+    private void disconnectInBackground(HttpURLConnection connection) {
+        if (connection == null) return;
+        Thread thread = new Thread(
+            () -> {
+                try {
+                    connection.disconnect();
+                } catch (RuntimeException ignored) {
+                    // The download thread may already have closed it.
+                }
+            },
+            "neha-update-disconnect"
+        );
+        thread.setDaemon(true);
+        thread.start();
+    }
+
+    private void pruneInBackground(String keepApkName) {
+        try {
+            io.execute(() -> UpdatePolicy.prune(cacheDirectory, keepApkName));
+        } catch (RejectedExecutionException stopped) {
+            // The updater is shutting down; Android reclaims this cache with the app.
+        }
     }
 
     private boolean hasInstallPermission() {
@@ -696,12 +781,20 @@ final class AppUpdater {
         if (!hasInstallPermission()) {
             awaitingPermissionResult = false;
             failure = null;
-            state = State.PERMISSION_REQUIRED;
+            state = UpdateState.PERMISSION_REQUIRED;
             dialogLifecycle.request();
             changed();
             return;
         }
-        state = State.INSTALLING;
+        state = UpdateState.INSTALLING;
+        sessionInFlight = true;
+        currentSessionId = -1;
+        awaitingSystemConfirm = false;
+        leftForegroundSinceConfirm = false;
+        installDialogDismissed = UpdatePolicy.installDialogDismissed(
+            installDialogDismissed,
+            UpdatePolicy.InstallDialogEvent.NEW_ATTEMPT
+        );
         failure = null;
         dialogLifecycle.request();
         changed();
@@ -709,6 +802,24 @@ final class AppUpdater {
     }
 
     private void writeSessionAndCommit(UpdateManifest manifest) {
+        final int attemptId;
+        try {
+            attemptId = InstallSessionRecord.allocate(
+                installRecordStore(preferences),
+                highWaterStore(preferences),
+                NEXT_INSTALL_SESSION
+            );
+        } catch (RuntimeException refused) {
+            Log.w(TAG, "Could not persist the install attempt id", refused);
+            main.post(() -> installFailed(UpdateFailure.INSTALL, -1));
+            return;
+        }
+        if (attemptId < 0) {
+            Log.w(TAG, "Could not persist the install attempt id; abandoning before session creation");
+            main.post(() -> installFailed(UpdateFailure.INSTALL, -1));
+            return;
+        }
+        currentSessionId = attemptId;
         PackageInstaller installer = null;
         int sessionId = -1;
         PackageInstaller.Session session = null;
@@ -717,6 +828,7 @@ final class AppUpdater {
             installer = activity.getPackageManager().getPackageInstaller();
             PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
             params.setAppPackageName(activity.getPackageName());
+            params.setSize(manifest.size());
             if (Build.VERSION.SDK_INT >= 34) params.setRequestUpdateOwnership(true);
             sessionId = installer.createSession(params);
             session = installer.openSession(sessionId);
@@ -741,29 +853,71 @@ final class AppUpdater {
                 session.fsync(output);
             }
             Intent intent = new Intent(activity, UpdateInstallReceiver.class).setPackage(activity.getPackageName());
+            intent.putExtra(UpdateInstallReceiver.EXTRA_SESSION_ID, attemptId);
+            // The system fills the receiver intent on Android 12 and later, so it
+            // must be mutable there; older releases have no mutability flag.
+            int resultFlags = android.app.PendingIntent.FLAG_UPDATE_CURRENT;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                resultFlags |= android.app.PendingIntent.FLAG_MUTABLE;
+            }
             android.app.PendingIntent result = android.app.PendingIntent.getBroadcast(
                 activity,
                 sessionId,
                 intent,
-                android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_MUTABLE
+                resultFlags
             );
+            if (
+                destroyed
+                    || state != UpdateState.INSTALLING
+                    || !UpdatePolicy.isCurrentInstallResult(attemptId, currentSessionId)
+            ) {
+                throw new InstallAbandoned();
+            }
+            // The committed session must stay recognizable after this Activity is
+            // replaced, so record it before the system can deliver a result. A
+            // record that cannot be written refuses the install instead.
+            if (!persistPendingInstall(manifest.version(), attemptId)) {
+                Log.w(TAG, "Could not persist the install session; abandoning before commit");
+                throw new InstallRecordUnavailable();
+            }
             session.commit(result.getIntentSender());
             committed = true;
+            // The write and commit are done; the pending confirmation owns the
+            // install from here, so a Resume may recover a blocked prompt.
+            sessionInFlight = false;
         } catch (VerificationFailed invalid) {
+            clearPendingInstallFor(attemptId);
             new File(cacheDirectory, UpdatePolicy.apkName(manifest.version())).delete();
-            main.post(() -> installFailed(Failure.VERIFY));
+            main.post(() -> installFailed(UpdateFailure.VERIFY, attemptId));
+        } catch (InstallAbandoned abandoned) {
+            clearPendingInstallFor(attemptId);
+            main.post(() -> abortInstallWrite(attemptId));
+        } catch (InstallRecordUnavailable unavailable) {
+            clearPendingInstallFor(attemptId);
+            main.post(() -> installFailed(UpdateFailure.INSTALL, attemptId));
         } catch (FileNotFoundException missing) {
+            clearPendingInstallFor(attemptId);
             main.post(
                 () -> {
                     if (destroyed) return;
+                    sessionInFlight = false;
+                    currentSessionId = -1;
+                    awaitingSystemConfirm = false;
+                    leftForegroundSinceConfirm = false;
+                    installDialogDismissed = UpdatePolicy.installDialogDismissed(
+                        installDialogDismissed,
+                        UpdatePolicy.InstallDialogEvent.TERMINAL_RESULT
+                    );
                     cached = false;
-                    state = State.AVAILABLE;
+                    state = UpdateState.AVAILABLE;
                     failure = null;
                     changed();
+                    runDeferredCleanup();
                 }
             );
         } catch (IOException | RuntimeException | NoSuchAlgorithmException refused) {
-            main.post(() -> installFailed(Failure.INSTALL));
+            clearPendingInstallFor(attemptId);
+            main.post(() -> installFailed(UpdateFailure.INSTALL, attemptId));
         } finally {
             if (session != null) {
                 if (!committed) {
@@ -788,12 +942,38 @@ final class AppUpdater {
         }
     }
 
-    private void installFailed(Failure reason) {
+    private void installFailed(UpdateFailure reason, int attemptId) {
         if (destroyed) return;
-        if (reason == Failure.VERIFY) cached = false;
-        state = State.ERROR;
+        if (reason == UpdateFailure.VERIFY) cached = false;
+        sessionInFlight = false;
+        currentSessionId = -1;
+        awaitingSystemConfirm = false;
+        leftForegroundSinceConfirm = false;
+        installDialogDismissed = UpdatePolicy.installDialogDismissed(
+            installDialogDismissed,
+            UpdatePolicy.InstallDialogEvent.TERMINAL_RESULT
+        );
+        clearPendingInstallFor(attemptId);
+        state = UpdateState.ERROR;
         failure = reason;
         changed();
+        runDeferredCleanup();
+    }
+
+    /** Abandons a session whose write or commit no longer belongs to the current attempt. */
+    private void abortInstallWrite(int attemptId) {
+        sessionInFlight = false;
+        currentSessionId = -1;
+        clearPendingInstallFor(attemptId);
+        if (destroyed) return;
+        if (state == UpdateState.INSTALLING) {
+            awaitingSystemConfirm = false;
+            leftForegroundSinceConfirm = false;
+            failure = null;
+            state = cached ? UpdateState.READY_TO_INSTALL : UpdateState.AVAILABLE;
+            changed();
+            runDeferredCleanup();
+        }
     }
 
     private void openInstallSettings() {
@@ -807,77 +987,221 @@ final class AppUpdater {
             awaitingPermissionResult = true;
         } catch (RuntimeException refused) {
             awaitingPermissionResult = false;
-            state = State.ERROR;
-            failure = Failure.PERMISSION;
+            state = UpdateState.ERROR;
+            failure = UpdateFailure.PERMISSION;
             changed();
         }
     }
 
     private void cancelPermissionPrompt() {
         awaitingPermissionResult = false;
-        state = cached ? State.READY_TO_INSTALL : State.AVAILABLE;
+        state = cached ? UpdateState.READY_TO_INSTALL : UpdateState.AVAILABLE;
         dialogLifecycle.close();
         changed();
     }
 
-    static void deliverInstallResult(Context context, int status, Intent confirmation) {
-        AppUpdater updater = active.get();
-        if (updater != null) {
-            updater.onInstallResult(status, confirmation);
-            return;
-        }
-        if (status == PackageInstaller.STATUS_PENDING_USER_ACTION && confirmation != null) {
-            try {
-                confirmation.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                context.startActivity(confirmation);
-            } catch (RuntimeException ignored) {
-                // With no live activity there is no dialog to update.
-            }
-            return;
-        }
-        if (status == PackageInstaller.STATUS_SUCCESS || status == PackageInstaller.STATUS_FAILURE_CONFLICT) {
-            File directory = new File(context.getCacheDir(), "updates");
-            UpdatePolicy.prune(directory, null);
-            context.getSharedPreferences(PREFS, 0).edit().remove(AVAILABLE_MANIFEST).apply();
-        }
+    private boolean persistPendingInstall(String version, int attemptId) {
+        return InstallSessionRecord.persist(installRecordStore(preferences), attemptId, version);
     }
 
-    private void onInstallResult(int status, Intent confirmation) {
+    private void clearPendingInstallFor(int attemptId) {
+        InstallSessionRecord.clearIfMatches(installRecordStore(preferences), attemptId);
+    }
+
+    private static SharedPreferences installPreferences(Context context) {
+        Context application = context.getApplicationContext();
+        return (application == null ? context : application).getSharedPreferences(PREFS, 0);
+    }
+
+    private static InstallSessionRecord.Store installRecordStore(SharedPreferences preferences) {
+        return new InstallSessionRecord.Store() {
+            @Override
+            public InstallSessionRecord.Record read() {
+                int sessionId = preferences.getInt(PENDING_INSTALL_SESSION, -1);
+                if (sessionId < 0) return null;
+                return new InstallSessionRecord.Record(sessionId, preferences.getString(PENDING_INSTALL_VERSION, null));
+            }
+
+            @Override
+            public boolean write(InstallSessionRecord.Record record) {
+                return preferences
+                    .edit()
+                    .putInt(PENDING_INSTALL_SESSION, record.sessionId)
+                    .putString(PENDING_INSTALL_VERSION, record.version)
+                    .commit();
+            }
+
+            @Override
+            public void clear() {
+                preferences.edit().remove(PENDING_INSTALL_SESSION).remove(PENDING_INSTALL_VERSION).apply();
+            }
+        };
+    }
+
+    private static InstallSessionRecord.HighWaterStore highWaterStore(SharedPreferences preferences) {
+        return new InstallSessionRecord.HighWaterStore() {
+            @Override
+            public int read() {
+                return preferences.getInt(LAST_INSTALL_ATTEMPT, 0);
+            }
+
+            @Override
+            public boolean write(int value) {
+                return preferences.edit().putInt(LAST_INSTALL_ATTEMPT, value).commit();
+            }
+        };
+    }
+
+    private static InstallSessionRecord.ManifestStore manifestStore(SharedPreferences preferences) {
+        return new InstallSessionRecord.ManifestStore() {
+            @Override
+            public String read() {
+                return preferences.getString(AVAILABLE_MANIFEST, null);
+            }
+
+            @Override
+            public void write(String value) {
+                preferences.edit().putString(AVAILABLE_MANIFEST, value).apply();
+            }
+
+            @Override
+            public void clear() {
+                preferences.edit().remove(AVAILABLE_MANIFEST).apply();
+            }
+        };
+    }
+
+    static int committedInstallSession(Context context) {
+        InstallSessionRecord.Record record = InstallSessionRecord.read(
+            installRecordStore(installPreferences(context))
+        );
+        return record == null ? -1 : record.sessionId;
+    }
+
+    /**
+     * Clears the persisted committed session when it still belongs to this receipt.
+     * Returns that session's manifest version so only its own cache can be removed.
+     */
+    static String clearCommittedInstallIfMatches(Context context, int sessionId) {
+        return InstallSessionRecord.clearIfMatches(
+            installRecordStore(installPreferences(context)),
+            sessionId
+        );
+    }
+
+    /**
+     * Routes a result by its install session: the live attempt, the committed
+     * session that outlived its Activity, or an older one to ignore. The receiver
+     * completes a result the live updater cannot own.
+     */
+    static ReceiptDisposition deliverInstallResult(Context context, int sessionId, int status, Intent confirmation) {
+        AppUpdater updater = active.get();
+        if (updater != null && updater.destroyed) updater = null;
+        int liveSession = updater == null ? -1 : updater.currentSessionId;
+        boolean liveAttempting = updater != null && updater.sessionInFlight;
+        UpdatePolicy.InstallReceiptRoute route = UpdatePolicy.routeInstallReceipt(
+            sessionId,
+            liveSession,
+            liveAttempting,
+            committedInstallSession(context)
+        );
+        if (route == UpdatePolicy.InstallReceiptRoute.IGNORED) return ReceiptDisposition.IGNORED;
+        if (route == UpdatePolicy.InstallReceiptRoute.CURRENT) {
+            if (updater == null) return ReceiptDisposition.IGNORED;
+            updater.onInstallResult(sessionId, status, confirmation);
+            return ReceiptDisposition.HANDLED;
+        }
+        if (route == UpdatePolicy.InstallReceiptRoute.STALE_COMMITTED) {
+            if (updater == null) return ReceiptDisposition.IGNORED;
+            updater.onStaleCommittedResult(sessionId, status);
+            return ReceiptDisposition.HANDLED;
+        }
+        // A committed session outlived its Activity: the receiver completes the
+        // result itself and then updates any live instance that still exists.
+        return ReceiptDisposition.FALLBACK;
+    }
+
+    /**
+     * Applies a committed-session terminal result to the live instance when one
+     * exists. Returns false when no live instance can own the update.
+     */
+    static boolean finishCommittedReceipt(Context context, int sessionId, int status) {
+        AppUpdater updater = active.get();
+        if (updater != null && !updater.destroyed) {
+            updater.main.post(() -> updater.applyCommittedReceipt(sessionId, status));
+            return true;
+        }
+        return false;
+    }
+
+    private void onInstallResult(int sessionId, int status, Intent confirmation) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
-            main.post(() -> onInstallResult(status, confirmation));
+            main.post(() -> onInstallResult(sessionId, status, confirmation));
             return;
         }
         if (destroyed) return;
+        if (!UpdatePolicy.isCurrentInstallResult(sessionId, currentSessionId)) {
+            // A receipt from an older session must not overwrite this attempt.
+            return;
+        }
         if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+            // The commit behind this receipt is already done.
+            sessionInFlight = false;
+            // An explicit Close suppresses our dialog, not the system prompt.
+            installDialogDismissed = UpdatePolicy.installDialogDismissed(
+                installDialogDismissed,
+                UpdatePolicy.InstallDialogEvent.SYSTEM_PROMPT
+            );
             if (confirmation == null) {
-                state = State.ERROR;
-                failure = Failure.INSTALL;
+                awaitingSystemConfirm = false;
+                leftForegroundSinceConfirm = false;
+                currentSessionId = -1;
+                clearCommittedInstallIfMatches(activity.getApplicationContext(), sessionId);
+                state = UpdateState.ERROR;
+                failure = UpdateFailure.INSTALL;
                 changed();
                 return;
             }
             try {
                 confirmation.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 activity.startActivity(confirmation);
+                awaitingSystemConfirm = true;
+                leftForegroundSinceConfirm = !foreground;
             } catch (RuntimeException refused) {
-                state = State.ERROR;
-                failure = Failure.INSTALL;
+                awaitingSystemConfirm = false;
+                leftForegroundSinceConfirm = false;
+                currentSessionId = -1;
+                clearCommittedInstallIfMatches(activity.getApplicationContext(), sessionId);
+                state = UpdateState.ERROR;
+                failure = UpdateFailure.INSTALL;
                 changed();
             }
             return;
         }
+        // A terminal result closes this session; later receipts for it are stale.
+        sessionInFlight = false;
+        awaitingSystemConfirm = false;
+        leftForegroundSinceConfirm = false;
+        currentSessionId = -1;
+        clearCommittedInstallIfMatches(activity.getApplicationContext(), sessionId);
+        installDialogDismissed = UpdatePolicy.installDialogDismissed(
+            installDialogDismissed,
+            UpdatePolicy.InstallDialogEvent.TERMINAL_RESULT
+        );
+        runDeferredCleanup();
         if (status == PackageInstaller.STATUS_SUCCESS) {
             available = null;
             cached = false;
-            state = State.IDLE;
+            state = UpdateState.IDLE;
             failure = null;
             dialogLifecycle.close();
-            preferences.edit().remove(AVAILABLE_MANIFEST).apply();
-            UpdatePolicy.prune(cacheDirectory, null);
+            InstallSessionRecord.clearManifest(manifestStore(preferences));
+            pruneInBackground(null);
             changed();
             return;
         }
         if (status == PackageInstaller.STATUS_FAILURE_ABORTED) {
-            state = State.READY_TO_INSTALL;
+            state = UpdateState.READY_TO_INSTALL;
             failure = null;
             changed();
             return;
@@ -885,16 +1209,197 @@ final class AppUpdater {
         if (status == PackageInstaller.STATUS_FAILURE_CONFLICT) {
             cached = false;
             available = null;
-            state = State.ERROR;
-            failure = Failure.CONFLICT;
-            preferences.edit().remove(AVAILABLE_MANIFEST).apply();
-            UpdatePolicy.prune(cacheDirectory, null);
+            state = UpdateState.ERROR;
+            failure = UpdateFailure.CONFLICT;
+            InstallSessionRecord.clearManifest(manifestStore(preferences));
+            pruneInBackground(null);
             changed();
             return;
         }
-        state = State.ERROR;
-        failure = status == PackageInstaller.STATUS_FAILURE_STORAGE ? Failure.STORAGE : Failure.INSTALL;
+        state = UpdateState.ERROR;
+        failure = status == PackageInstaller.STATUS_FAILURE_STORAGE ? UpdateFailure.STORAGE : UpdateFailure.INSTALL;
         changed();
+    }
+
+    /**
+     * Applies a terminal result for a committed session that a previous Activity
+     * created. Only that receipt's own persisted state and cache are touched; a
+     * newer live attempt is never changed.
+     */
+    private void applyCommittedReceipt(int sessionId, int status) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            main.post(() -> applyCommittedReceipt(sessionId, status));
+            return;
+        }
+        if (destroyed) return;
+        UpdatePolicy.CommittedReceiptAction action = UpdatePolicy.committedReceiptAction(
+            false,
+            status == PackageInstaller.STATUS_FAILURE_ABORTED
+        );
+        String receiptVersion = clearCommittedInstallIfMatches(activity.getApplicationContext(), sessionId);
+        boolean owns = UpdatePolicy.committedReceiptOwnsLive(sessionId, currentSessionId, sessionInFlight)
+            && !isBusy()
+            && liveVersionMatchesReceipt(receiptVersion);
+        if (
+            action == UpdatePolicy.CommittedReceiptAction.END_SESSION
+                && (status == PackageInstaller.STATUS_SUCCESS || status == PackageInstaller.STATUS_FAILURE_CONFLICT)
+        ) {
+            if (
+                UpdatePolicy.shouldDeferCommittedCacheCleanup(
+                    sessionId,
+                    currentSessionId,
+                    sessionInFlight,
+                    isBusy()
+                )
+            ) {
+                deferCommittedCacheCleanup(receiptVersion);
+            } else {
+                removeReceiptCache(receiptVersion);
+            }
+        }
+        if (!owns) return;
+        installDialogDismissed = UpdatePolicy.installDialogDismissed(
+            installDialogDismissed,
+            UpdatePolicy.InstallDialogEvent.TERMINAL_RESULT
+        );
+        if (action == UpdatePolicy.CommittedReceiptAction.KEEP_VERIFIED_APK) {
+            UpdateManifest manifest = available;
+            if (manifest == null) return;
+            // The hash of a 128 MiB APK belongs on the io thread; the main thread
+            // only publishes the resulting state.
+            io.execute(
+                () -> {
+                    boolean valid = cacheMatches(manifest);
+                    main.post(
+                        () -> {
+                            if (destroyed || available != manifest) return;
+                            UpdateState next = UpdatePolicy.afterCommittedAbort(
+                                sessionId,
+                                currentSessionId,
+                                sessionInFlight,
+                                valid
+                            );
+                            if (next == null) return;
+                            cached = valid;
+                            state = next;
+                            failure = null;
+                            changed();
+                        }
+                    );
+                }
+            );
+            return;
+        }
+        if (status == PackageInstaller.STATUS_SUCCESS) {
+            available = null;
+            cached = false;
+            state = UpdateState.IDLE;
+            failure = null;
+            dialogLifecycle.close();
+            removeManifestIfReceiptVersion(receiptVersion);
+            changed();
+            return;
+        }
+        if (status == PackageInstaller.STATUS_FAILURE_CONFLICT) {
+            cached = false;
+            available = null;
+            state = UpdateState.ERROR;
+            failure = UpdateFailure.CONFLICT;
+            removeManifestIfReceiptVersion(receiptVersion);
+            changed();
+            return;
+        }
+        state = UpdateState.ERROR;
+        failure = status == PackageInstaller.STATUS_FAILURE_STORAGE ? UpdateFailure.STORAGE : UpdateFailure.INSTALL;
+        changed();
+    }
+
+    /**
+     * Handles a result for an older committed session while a newer attempt is live.
+     * It may clean its own persisted record and cache, but never the new attempt.
+     */
+    private void onStaleCommittedResult(int sessionId, int status) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            main.post(() -> onStaleCommittedResult(sessionId, status));
+            return;
+        }
+        if (destroyed) return;
+        UpdatePolicy.CommittedReceiptAction action = UpdatePolicy.committedReceiptAction(
+            status == PackageInstaller.STATUS_PENDING_USER_ACTION,
+            status == PackageInstaller.STATUS_FAILURE_ABORTED
+        );
+        if (action == UpdatePolicy.CommittedReceiptAction.START_CONFIRMATION) {
+            // A newer attempt owns the install; the old prompt must not reopen.
+            return;
+        }
+        String receiptVersion = clearCommittedInstallIfMatches(activity.getApplicationContext(), sessionId);
+        if (
+            action == UpdatePolicy.CommittedReceiptAction.END_SESSION
+                && (status == PackageInstaller.STATUS_SUCCESS || status == PackageInstaller.STATUS_FAILURE_CONFLICT)
+        ) {
+            if (
+                UpdatePolicy.shouldDeferCommittedCacheCleanup(
+                    sessionId,
+                    currentSessionId,
+                    sessionInFlight,
+                    isBusy()
+                )
+            ) {
+                deferCommittedCacheCleanup(receiptVersion);
+            } else {
+                removeReceiptCache(receiptVersion);
+            }
+        }
+    }
+
+    private void deferCommittedCacheCleanup(String version) {
+        if (version != null) deferredCleanupVersion = version;
+    }
+
+    /** Runs only after a live attempt ends, so no new `.part` or target is in use. */
+    private void runDeferredCleanup() {
+        String version = deferredCleanupVersion;
+        if (version == null) return;
+        deferredCleanupVersion = null;
+        String liveVersion = available == null ? null : available.version();
+        if (version.equals(liveVersion)) return;
+        removeReceiptCache(version);
+    }
+
+    private void removeReceiptCache(String version) {
+        if (version == null) return;
+        try {
+            io.execute(() -> UpdatePolicy.pruneReceipt(cacheDirectory, version));
+        } catch (RejectedExecutionException stopped) {
+            // The updater is shutting down; Android reclaims this cache with the app.
+        }
+    }
+
+    /** Version cleanup for a receipt whose Activity is gone; other versions stay. */
+    static void clearReceiptCache(Context context, String version) {
+        if (version == null) return;
+        UpdatePolicy.pruneReceipt(new File(context.getCacheDir(), "updates"), version);
+        SharedPreferences preferences = installPreferences(context);
+        InstallSessionRecord.clearManifestIfVersion(manifestStore(preferences), version);
+    }
+
+    private boolean liveVersionMatchesReceipt(String receiptVersion) {
+        if (receiptVersion == null) {
+            return available == null && InstallSessionRecord.readManifest(manifestStore(preferences)) == null;
+        }
+        if (available != null && !receiptVersion.equals(available.version())) return false;
+        String saved = InstallSessionRecord.readManifest(manifestStore(preferences));
+        if (saved == null) return true;
+        try {
+            return UpdatePolicy.manifestBelongsToReceipt(UpdateManifest.parse(saved).version(), receiptVersion);
+        } catch (IllegalArgumentException invalid) {
+            return false;
+        }
+    }
+
+    private void removeManifestIfReceiptVersion(String receiptVersion) {
+        if (receiptVersion == null) return;
+        InstallSessionRecord.clearManifestIfVersion(manifestStore(preferences), receiptVersion);
     }
 
     private boolean cacheMatches(UpdateManifest manifest) {
@@ -944,144 +1449,68 @@ final class AppUpdater {
         if (destroyed) return;
         renderBanner();
         renderDialog();
+        Runnable listener = changeListener;
+        if (listener != null) {
+            try {
+                listener.run();
+            } catch (RuntimeException ignored) {
+                // A closed bridge must not stop the updater.
+            }
+        }
     }
 
     private void renderBanner() {
         UpdateManifest manifest = available;
         int dismissed = preferences.getInt(DISMISSED, 0);
-        boolean show = spaceVisible && manifest != null && !UpdatePolicy.isDismissed(manifest.versionCode(), dismissed);
+        boolean show = UpdatePolicy.shouldShowBanner(
+            automaticUpdatesEnabled(),
+            spaceVisible,
+            manifest != null,
+            manifest != null && UpdatePolicy.isDismissed(manifest.versionCode(), dismissed)
+        );
         bannerRow.setVisibility(show ? View.VISIBLE : View.GONE);
         bannerDivider.setVisibility(show ? View.VISIBLE : View.GONE);
         bannerUpdate.setText(text("Update", "更新"));
         bannerLater.setText(text("Not now", "稍后"));
         if (show) bannerText.setText(UpdatePolicy.bannerText(manifest.version(), manifest.size()));
-        boolean enabled = !isBusy() && state != State.CHECKING;
+        boolean enabled = !isBusy() && state != UpdateState.CHECKING;
         bannerUpdate.setEnabled(enabled);
         bannerLater.setEnabled(enabled);
     }
 
     private void renderDialog() {
-        if (destroyed) return;
-        String title = "Neha";
-        String message = "";
-        String positive = "";
-        String negative = "";
-        String neutral = "";
-        positiveAction = DialogAction.NONE;
-        negativeAction = DialogAction.NONE;
-        neutralAction = DialogAction.NONE;
-        boolean indeterminate = false;
-        boolean horizontal = false;
-        boolean cancelable = true;
-
-        switch (state) {
-            case CHECKING:
-                message = text("Checking for updates…", "正在检查更新…");
-                negative = text("Close", "关闭");
-                negativeAction = DialogAction.CLOSE;
-                indeterminate = true;
-                break;
-            case UP_TO_DATE:
-                message = text("Up to date", "已是最新版本");
-                positive = text("Close", "关闭");
-                positiveAction = DialogAction.CLOSE;
-                break;
-            case AVAILABLE:
-                if (dialogLifecycle.isRequested() && available != null) {
-                    message = text(
-                        "Neha v" + available.version() + " is available (" + formattedSize(available.size()) + ")",
-                        "Neha v" + available.version() + " 可用（" + formattedSize(available.size()) + "）"
-                    );
-                    positive = text("Update", "更新");
-                    positiveAction = DialogAction.START_DOWNLOAD;
-                    negative = text("Not now", "稍后");
-                    negativeAction = DialogAction.CLOSE;
-                }
-                break;
-            case DOWNLOADING:
-                message = downloadCancelled
-                    ? text("Cancelling…", "正在取消…")
-                    : text("Downloading v" + available.version() + " (" + progress + "%)", "正在下载 v" + available.version() + "（" + progress + "%）");
-                negative = text("Cancel", "取消");
-                negativeAction = DialogAction.CANCEL_DOWNLOAD;
-                horizontal = true;
-                cancelable = !downloadCancelled;
-                break;
-            case VERIFYING:
-                message = text("Verifying update…", "正在校验更新包…");
-                indeterminate = true;
-                cancelable = false;
-                break;
-            case PERMISSION_REQUIRED:
-                message = text("Allow Neha to install app updates to continue", "允许 Neha 安装应用更新以继续");
-                positive = text("Open settings", "前往设置");
-                positiveAction = DialogAction.OPEN_SETTINGS;
-                negative = text("Cancel", "取消");
-                negativeAction = DialogAction.CANCEL_PERMISSION;
-                break;
-            case INSTALLING:
-                message = text("Follow Android's prompt to install Neha v" + available.version() + ".", "请按 Android 提示安装 Neha v" + available.version() + "。");
-                indeterminate = true;
-                cancelable = false;
-                break;
-            case READY_TO_INSTALL:
-                if (dialogLifecycle.isRequested() && available != null) {
-                    message = text("Neha v" + available.version() + " is downloaded", "Neha v" + available.version() + " 已下载");
-                    positive = text("Install", "安装");
-                    positiveAction = DialogAction.INSTALL;
-                    negative = text("Not now", "稍后");
-                    negativeAction = DialogAction.CLOSE;
-                }
-                break;
-            case ERROR:
-                title = text("Update", "更新");
-                message = errorMessage();
-                if (failure == Failure.CHECK) {
-                    positive = text("Retry", "重试");
-                    positiveAction = DialogAction.RETRY_CHECK;
-                } else if (failure == Failure.DOWNLOAD || failure == Failure.VERIFY) {
-                    positive = text("Retry", "重试");
-                    positiveAction = DialogAction.START_DOWNLOAD;
-                } else if (failure == Failure.STORAGE || failure == Failure.INSTALL || failure == Failure.PERMISSION) {
-                    positive = text("Retry", "重试");
-                    positiveAction = DialogAction.INSTALL;
-                    if (failure == Failure.STORAGE || failure == Failure.INSTALL) {
-                        neutral = text("View releases", "查看发布页");
-                        neutralAction = DialogAction.VIEW_RELEASES;
-                    }
-                } else {
-                    positive = text("View releases", "查看发布页");
-                    positiveAction = DialogAction.VIEW_RELEASES;
-                }
-                negative = text("Close", "关闭");
-                negativeAction = DialogAction.CLOSE;
-                break;
-            case IDLE:
-            default:
-                dialogLifecycle.close();
-                break;
-        }
-
-        if (!dialogLifecycle.isRequested()) {
+        if (destroyed || activity.isFinishing() || activity.isDestroyed()) return;
+        UpdateDialogSpec spec = UpdateDialogSpec.forUpdate(
+            state,
+            failure,
+            availableVersion(),
+            availableSize(),
+            progress,
+            downloadCancelled,
+            dialogLifecycle.isRequested(),
+            textIsChinese()
+        );
+        if (!spec.visible) {
+            dialogLifecycle.close();
             dismissDialog();
             return;
         }
-        if (dialogLifecycle.shouldCreate()) createDialog();
-        dialog.setTitle(title);
-        dialogMessage.setText(message);
-        dialog.setCancelable(cancelable);
-        dialogProgress.setVisibility(indeterminate || horizontal ? View.VISIBLE : View.GONE);
-        dialogProgress.setIndeterminate(indeterminate);
-        if (horizontal) {
+        if (dialogLifecycle.shouldCreate()) createDialog(spec.title);
+        dialog.setTitle(spec.title);
+        dialogMessage.setText(spec.message);
+        dialog.setCancelable(spec.cancelable);
+        dialogProgress.setVisibility(spec.indeterminate || spec.horizontal ? View.VISIBLE : View.GONE);
+        dialogProgress.setIndeterminate(spec.indeterminate);
+        if (spec.horizontal) {
             dialogProgress.setMax(100);
             dialogProgress.setProgress(progress);
         }
-        bindButton(dialogPositive, positive, positiveAction);
-        bindButton(dialogNegative, negative, negativeAction);
-        bindButton(dialogNeutral, neutral, neutralAction);
-        boolean hasActions = positiveAction != DialogAction.NONE
-            || negativeAction != DialogAction.NONE
-            || neutralAction != DialogAction.NONE;
+        bindButton(dialogPositive, spec.positive, spec.positiveAction);
+        bindButton(dialogNegative, spec.negative, spec.negativeAction);
+        bindButton(dialogNeutral, spec.neutral, spec.neutralAction);
+        boolean hasActions = spec.positiveAction != UpdateDialogSpec.Action.NONE
+            || spec.negativeAction != UpdateDialogSpec.Action.NONE
+            || spec.neutralAction != UpdateDialogSpec.Action.NONE;
         if (dialogButtonPanel != null) dialogButtonPanel.setVisibility(hasActions ? View.VISIBLE : View.GONE);
     }
 
@@ -1094,19 +1523,29 @@ final class AppUpdater {
         dialogLifecycle.hidden();
     }
 
-    private void createDialog() {
-        LinearLayout content = new LinearLayout(activity);
+    private void createDialog(CharSequence initialTitle) {
+        // The dialog theme, not the light Activity theme, owns every child view:
+        // in dark mode the builder's context supplies the light-on-dark text and
+        // progress colors that the dialog ground needs.
+        AlertDialog.Builder builder = new AlertDialog.Builder(
+            activity,
+            androidx.appcompat.R.style.Theme_AppCompat_DayNight_Dialog
+        );
+        builder.setTitle(initialTitle);
+        Context dialogContext = builder.getContext();
+
+        LinearLayout content = new LinearLayout(dialogContext);
         content.setOrientation(LinearLayout.VERTICAL);
-        int padding = dp(24);
-        content.setPadding(padding, dp(4), padding, 0);
-        dialogMessage = new TextView(activity);
+        int padding = dp(dialogContext, 24);
+        content.setPadding(padding, dp(dialogContext, 4), padding, 0);
+        dialogMessage = new TextView(dialogContext);
         dialogMessage.setTextSize(16);
         content.addView(
             dialogMessage,
             new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         );
-        dialogProgress = new ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal);
-        int margin = dp(16);
+        dialogProgress = new ProgressBar(dialogContext, null, android.R.attr.progressBarStyleHorizontal);
+        int margin = dp(dialogContext, 16);
         LinearLayout.LayoutParams progressParams = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
@@ -1114,16 +1553,20 @@ final class AppUpdater {
         progressParams.topMargin = margin;
         content.addView(dialogProgress, progressParams);
 
-        dialog = new AlertDialog.Builder(activity, androidx.appcompat.R.style.Theme_AppCompat_DayNight_Dialog)
-            .setView(content)
-            .create();
+        dialog = builder.setView(content).create();
         dialog.setOnCancelListener(
             ignored -> {
-                if (state == State.DOWNLOADING) {
+                if (state == UpdateState.DOWNLOADING) {
                     cancelDownload();
-                } else if (state == State.PERMISSION_REQUIRED) {
+                } else if (state == UpdateState.PERMISSION_REQUIRED) {
                     cancelPermissionPrompt();
                 } else {
+                    if (state == UpdateState.INSTALLING) {
+                        installDialogDismissed = UpdatePolicy.installDialogDismissed(
+                            installDialogDismissed,
+                            UpdatePolicy.InstallDialogEvent.USER_CLOSE
+                        );
+                    }
                     dialogLifecycle.close();
                     renderDialog();
                 }
@@ -1140,16 +1583,22 @@ final class AppUpdater {
         }
     }
 
-    private void bindButton(Button button, String label, DialogAction action) {
-        button.setVisibility(action == DialogAction.NONE ? View.GONE : View.VISIBLE);
+    private void bindButton(Button button, String label, UpdateDialogSpec.Action action) {
+        button.setVisibility(action == UpdateDialogSpec.Action.NONE ? View.GONE : View.VISIBLE);
         button.setText(label);
-        button.setEnabled(action != DialogAction.NONE);
+        button.setEnabled(action != UpdateDialogSpec.Action.NONE);
         button.setOnClickListener(view -> performAction(action));
     }
 
-    private void performAction(DialogAction action) {
+    private void performAction(UpdateDialogSpec.Action action) {
         switch (action) {
             case CLOSE:
+                if (state == UpdateState.INSTALLING) {
+                    installDialogDismissed = UpdatePolicy.installDialogDismissed(
+                        installDialogDismissed,
+                        UpdatePolicy.InstallDialogEvent.USER_CLOSE
+                    );
+                }
                 dialogLifecycle.close();
                 renderDialog();
                 break;
@@ -1163,7 +1612,7 @@ final class AppUpdater {
                 check(true, null);
                 break;
             case START_DOWNLOAD:
-                if (failure == Failure.VERIFY || failure == Failure.DOWNLOAD) cached = false;
+                if (failure == UpdateFailure.VERIFY || failure == UpdateFailure.DOWNLOAD) cached = false;
                 beginDownload();
                 break;
             case OPEN_SETTINGS:
@@ -1172,8 +1621,8 @@ final class AppUpdater {
             case INSTALL:
                 if (cached) {
                     continueInstall();
-                } else if (failure == Failure.PERMISSION) {
-                    state = State.PERMISSION_REQUIRED;
+                } else if (failure == UpdateFailure.PERMISSION) {
+                    state = UpdateState.PERMISSION_REQUIRED;
                     changed();
                 } else {
                     beginDownload();
@@ -1188,41 +1637,6 @@ final class AppUpdater {
         }
     }
 
-    private String errorMessage() {
-        if (failure == Failure.CHECK) {
-            return text("Could not check for updates. Check your connection and try again.", "无法检查更新。请检查网络后重试。");
-        }
-        if (failure == Failure.DOWNLOAD) {
-            return text("The update could not be downloaded. Check your connection or free storage, then try again.", "无法下载更新包。请检查网络或释放存储空间后重试。");
-        }
-        if (failure == Failure.VERIFY) {
-            return text("Update verification failed. The downloaded file was discarded.", "更新包校验失败，已删除下载的文件。");
-        }
-        if (failure == Failure.STORAGE) {
-            return text("Not enough storage to install the update. Free some space and try again.", "存储空间不足，无法安装更新。请释放空间后重试。");
-        }
-        if (failure == Failure.CONFLICT) {
-            return text(
-                "This build uses a different signature and cannot update in place",
-                "当前安装包签名与官方版本不一致，无法直接覆盖更新"
-            );
-        }
-        if (failure == Failure.INCOMPATIBLE) {
-            return text("This update requires a newer version of Android.", "此更新需要更高版本的 Android。");
-        }
-        if (failure == Failure.UNSUPPORTED) {
-            return text("Development and test builds do not update automatically", "当前为开发/测试构建，不支持自动更新");
-        }
-        if (failure == Failure.PERMISSION) {
-            return text("Android could not open the install-permission screen.", "无法打开 Android 安装权限设置。");
-        }
-        return text("Android could not install the update. Try again, or view the official releases.", "Android 无法安装更新。请重试或查看官方发布页。");
-    }
-
-    private String formattedSize(long bytes) {
-        return UpdatePolicy.formatSize(bytes);
-    }
-
     private boolean textIsChinese() {
         return "zh".equals(activity.getResources().getConfiguration().locale.getLanguage());
     }
@@ -1231,11 +1645,20 @@ final class AppUpdater {
         return textIsChinese() ? chinese : english;
     }
 
-    private int dp(int value) {
-        return Math.round(value * activity.getResources().getDisplayMetrics().density);
+    private int dp(Context context, int value) {
+        return Math.round(value * context.getResources().getDisplayMetrics().density);
     }
 
     private static final class VerificationFailed extends IOException {
+    }
+
+    private static final class StorageUnavailable extends IOException {
+    }
+
+    private static final class InstallAbandoned extends IOException {
+    }
+
+    private static final class InstallRecordUnavailable extends IOException {
     }
 
     private static final class DownloadCancelled extends IOException {

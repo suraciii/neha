@@ -66,7 +66,6 @@
       updateState: () => bridge.updateState(),
       checkUpdate: () => bridge.checkUpdate(),
       startUpdate: () => bridge.startUpdate(),
-      openReleases: () => bridge.openReleases(),
     };
   }
 
@@ -279,6 +278,22 @@
     }
   }
 
+  function listenForUpdates() {
+    const bridge = nativePlugin();
+    if (!bridge || typeof bridge.addListener !== "function") return;
+    try {
+      Promise.resolve(
+        bridge.addListener("updateChanged", () => {
+          void refreshUpdate();
+        })
+      ).catch(() => {
+        // An older shell has no push; the initial read and visibility fallback remain.
+      });
+    } catch {
+      // A bridge that is still starting falls back to the initial read.
+    }
+  }
+
   updateAction.addEventListener("click", async () => {
     if (updateBusy) return;
     const bridge = plugin();
@@ -288,7 +303,11 @@
         await bridge.startUpdate();
       } catch {
         showError(updateCopy.failed);
+        return;
       }
+      // The native dialog owns the next steps; this keeps the footer in step
+      // with the state the call just entered.
+      await refreshUpdate();
       return;
     }
     updateBusy = true;
@@ -418,6 +437,7 @@
       document.body.classList.remove("booting");
       return;
     }
+    listenForUpdates();
     try {
       await refresh();
       if (notice === "logout-unconfirmed") {
@@ -488,9 +508,11 @@
     if (window.nehaChooserBack()) event.preventDefault();
   });
 
-  window.setInterval(() => {
+  // The native updater pushes every state change. This fallback covers a page
+  // that missed an event while its bridge was reconnecting.
+  document.addEventListener("visibilitychange", () => {
     if (!document.hidden) void refreshUpdate();
-  }, 5000);
+  });
 
   void start();
 })();
