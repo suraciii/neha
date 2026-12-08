@@ -550,10 +550,12 @@ const en = {
   "browse.category.knowledge": "Knowledge",
   "browse.category.monitoring": "Monitoring",
   "browse.category.documentation": "Documentation",
+  "browse.category.design": "Design",
   "package.description.context7": "Look up current library documentation and code examples.",
   "package.description.linear": "Plan and track Linear issues and projects from Neha.",
   "package.description.notion": "Search and work with Notion pages and databases from Neha.",
   "package.description.sentry": "Inspect Sentry issues and events from Neha.",
+  "package.description.excalidraw": "Draw diagrams and whiteboards from your conversations.",
   "plugins.tools.more": "Show more",
   "plugins.tools.less": "Show less",
   "browse.keywords": "Keywords",
@@ -729,6 +731,12 @@ const en = {
   "chat.card.loading": "Loading card…",
   "chat.card.failed": "This card could not be shown.",
   "chat.card.placeholder": "This card cannot be shown.",
+  "chat.card.fullscreen.exit": "Exit fullscreen",
+  "chat.card.confirm.hint": "This tool may change data. Continue?",
+  "chat.card.confirm.confirm": "Confirm",
+  "chat.card.confirm.cancel": "Cancel",
+  "chat.card.authRequired": "Connect your account to continue interacting.",
+  "chat.card.authConnect": "Open Plugins",
 
   // A Page Card and the Page viewer: the Page's own words, shared by every
   // surface that shows one. A reader who may not read a Page sees only the
@@ -3075,10 +3083,12 @@ const zh: Record<MessageKey, string> = {
   "browse.category.knowledge": "知识库",
   "browse.category.monitoring": "监控",
   "browse.category.documentation": "文档",
+  "browse.category.design": "设计",
   "package.description.context7": "查询最新的库文档和代码示例。",
   "package.description.linear": "在 Neha 中规划和跟踪 Linear 问题与项目。",
   "package.description.notion": "在 Neha 中搜索和使用 Notion 页面与数据库。",
   "package.description.sentry": "在 Neha 中查看 Sentry 问题和事件。",
+  "package.description.excalidraw": "在对话中生成图表和示意图。",
   "plugins.tools.more": "展开",
   "plugins.tools.less": "收起",
   "browse.keywords": "关键词",
@@ -3250,6 +3260,12 @@ const zh: Record<MessageKey, string> = {
   "chat.card.loading": "正在加载应用…",
   "chat.card.failed": "无法加载这个应用。",
   "chat.card.placeholder": "无法显示这个内容。",
+  "chat.card.fullscreen.exit": "退出全屏",
+  "chat.card.confirm.hint": "该工具可能修改数据，确认后继续。",
+  "chat.card.confirm.confirm": "确认",
+  "chat.card.confirm.cancel": "取消",
+  "chat.card.authRequired": "连接你的账号后即可继续。",
+  "chat.card.authConnect": "打开插件",
 
   // A Page Card and the Page viewer: the Page's own words, shared by every
   // surface that shows one. A reader who may not read a Page sees only the

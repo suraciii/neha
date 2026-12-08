@@ -866,6 +866,10 @@ pub enum CommandCall {
         /// The server whose tools to read.
         server: Id,
     },
+    /// Calls one tool an app Card's server offers the app.
+    McpAppCall(McpAppCall),
+    /// Reads one `ui://` resource an app Card's server offers the app.
+    McpAppResource(McpAppResource),
     /// Disconnects an MCP server.
     McpRemove {
         /// The server.
@@ -1255,6 +1259,37 @@ pub struct McpAdd {
     /// Probe the server without registering it or storing a credential.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub probe_only: bool,
+}
+
+/// The parameters of `mcp_app_call`.
+///
+/// The Message names the Card that recorded the server and the tool; the
+/// command surface never trusts a server the client names directly.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(deny_unknown_fields)]
+pub struct McpAppCall {
+    /// The Message whose `app` Card names the server and the tool.
+    pub message: Id,
+    /// The tool's original name, as the server declared it.
+    pub tool: String,
+    /// The tool's arguments.
+    #[ts(type = "unknown")]
+    pub arguments: serde_json::Value,
+    /// Whether the reader confirmed a tool the server marks destructive.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub confirmed: bool,
+}
+
+/// The parameters of `mcp_app_resource`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(deny_unknown_fields)]
+pub struct McpAppResource {
+    /// The Message whose `app` Card names the server.
+    pub message: Id,
+    /// The `ui://` resource the app reads.
+    pub uri: String,
 }
 
 /// The parameters of `mcp_sign_in_start`.

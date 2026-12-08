@@ -378,8 +378,10 @@ describe("the App Card shell", () => {
     expect(declaration(placeholder, "border-radius")).toBe("var(--r-xl)");
     expect(declaration(placeholder, "background")).toBe("var(--raised)");
     // The Card's own document paints inside the shell; the wrapper owns only
-    // the edge and the surface.
-    expect(appCard).toContain('<div class="app-card" ref={container}>');
+    // the edge and the surface. Its class also carries the display mode, so the
+    // same element is both the inline Card and the fullscreen surface.
+    expect(appCard).toContain("ref={container}");
+    expect(appCard).toContain("app-card--fullscreen");
     expect(appCard).toContain('class="app-card__frame"');
   });
 });

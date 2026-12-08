@@ -169,6 +169,9 @@ export interface ChatViewProps {
   onOpenThreads?: () => void;
   // Opens the app-level Run details reader over this mounted Chat.
   onOpenRun?: (run: string, trigger: HTMLElement) => void;
+  // Opens the Plugins page where an app Card's server signs in. An app that
+  // needs a sign-in offers the control only when the Chat was given one.
+  onOpenPlugins?: () => void;
   onOpenBoards?: () => void;
   onOpenTask?: (task: TaskView) => void;
   onGroupAction?: (action: GroupAction) => Promise<string | null>;

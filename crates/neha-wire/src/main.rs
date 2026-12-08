@@ -179,6 +179,8 @@ fn main() {
         neha::surface::FileSummary,
         neha::surface::GroupCreate,
         neha::surface::McpAdd,
+        neha::surface::McpAppCall,
+        neha::surface::McpAppResource,
         neha::surface::McpSignInStart,
         neha::surface::MessageSend,
         neha::surface::DispatchTarget,

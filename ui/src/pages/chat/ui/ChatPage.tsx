@@ -156,6 +156,8 @@ export interface ChatPageProps {
   onOpenBoards: () => void;
   onOpenTask: (task: TaskView) => void;
   onOpenRun?: (run: string, trigger: HTMLElement) => void;
+  /** Opens the Plugins page where an app Card's server signs in. */
+  onOpenPlugins?: () => void;
 }
 
 export default function ChatPage(props: ChatPageProps) {
@@ -469,6 +471,7 @@ export default function ChatPage(props: ChatPageProps) {
                 onOpenBoards={props.onOpenBoards}
                 onOpenTask={props.onOpenTask}
                 onOpenRun={props.onOpenRun}
+                onOpenPlugins={props.onOpenPlugins}
                 bot={bot()}
                 chat={openChat()}
                 group={group()}

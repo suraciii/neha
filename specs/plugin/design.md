@@ -86,7 +86,7 @@ The built-in official Plugin index is a read-only snapshot embedded in the Neha 
 
 An Operator MAY disable it with `[plugins] builtin_index = false`. The setting changes discovery only; installed Plugins remain.
 
-The built-in index contains official first-party remote Streamable HTTP MCP servers. Its initial entries are Context7, Linear, Notion, and Sentry.
+The built-in index contains official first-party remote Streamable HTTP MCP servers. Its initial entries are Context7, Excalidraw, Linear, Notion, and Sentry.
 
 Built-in entries use the same validation, digest, preview, and installation path as external entries. They need no network request, and external archive rules do not apply.
 
@@ -213,7 +213,15 @@ A Skill whose name is unchanged keeps its id, Bot bindings, and script Approval 
 
 ## Cards
 
-A tool's result MAY carry an interactive Card of kind `app`. The client renders it in a frame that shares no origin with the Space, and the Space relays its messages to the server.
+A tool's result MAY carry an interactive Card of kind `app`. The Card records the `server` that made it and, optionally, a bounded `permissions` list. `clipboard-write` is the only permission Neha recognizes, and one Card lists at most eight.
+
+A Card that names either field is written under the newer version of `neha.message.added`, so a reader that predates them refuses the Event as a newer version instead of reporting its payload corrupt. A Card written before the fields stays version 1 and reads as a Card that cannot reach its server.
+
+A command from the Card reaches only the server the Card records, never a server the client names. The Space relays it with the reader's credential, or with the Space's credential when the reader has none. It never uses the credential of the Account that sent the Message.
+
+The App sees only the server's app-visible tools, and it reads only `ui://` resources. The Space asks once in the Card before it calls a tool whose `annotations.destructiveHint` is true.
+
+The Card's frame shares no origin with the Space and holds no Session access or credential.
 
 A Card of an unknown kind shows a placeholder and stops no reader.
 

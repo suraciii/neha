@@ -3,6 +3,7 @@ import { flush } from "solid-js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_CARD_CSP, liveRetained, MAX_CARD_BYTES } from "@/pages/chat";
 import type { Card, FileSummary, Message } from "@/shared/api";
+import { ProtocolError } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
 import { setTheme } from "@/shared/lib/theme";
 import { appCard, appFile, appHtml, serveFiles, space } from "@/test/fakeSpace";
@@ -55,6 +56,14 @@ async function openCard(card: Card = appCard, html = appHtml): Promise<View> {
   serveFiles();
   space.showAppCard(card, html);
   return openChat();
+}
+
+// Opens the Chat with one Card that names the MCP server that made it, so the
+// host may relay the app's own tool calls and resource reads to that server.
+async function openServerCard(): Promise<{ view: View; message: Message }> {
+  serveFiles();
+  const message = space.showAppCard({ ...appCard, server: "s1" }, appHtml);
+  return { view: await openChat(), message };
 }
 
 // The URL a Card's proxy frame is loaded from: the Space's route, carrying the
@@ -453,6 +462,24 @@ describe("App with an app Card", () => {
     expect(frame.getAttribute("src")).toBe(sandboxSrc(csp));
   });
 
+  it("passes the clipboard permission to both the frame and the proxy's mount", async () => {
+    const view = await openCard({ ...appCard, permissions: ["clipboard-write"] });
+    const { frame, spy } = await mountedApp(view);
+
+    // The outer frame carries the permission the resource declared, and the
+    // proxy mirrors it onto the inner frame it mounts; the app never gets a
+    // permission its resource did not name.
+    expect(frame.getAttribute("allow")).toBe("clipboard-write");
+    expect(mountNotice(spy)?.clipboardWrite).toBe(true);
+  });
+
+  it("mounts without the clipboard permission when the card declared none", async () => {
+    const view = await openCard();
+    const { frame, spy } = await mountedApp(view);
+    expect(frame.hasAttribute("allow")).toBe(false);
+    expect(mountNotice(spy)).not.toHaveProperty("clipboardWrite");
+  });
+
   it("refuses a File larger than a Card may be without reading it", async () => {
     const fetchSpy = serveFiles();
     space.showAppCard(appCard, appHtml);
@@ -568,7 +595,13 @@ describe("App with an app Card", () => {
       (message) => message.method === "ui/notifications/host-context-changed",
     );
     expect(changed?.jsonrpc).toBe("2.0");
-    expect(changed?.params).toEqual({ theme: "light", locale: "zh" });
+    expect(changed?.params).toMatchObject({
+      theme: "light",
+      locale: "zh",
+      displayMode: "inline",
+      availableDisplayModes: ["inline", "fullscreen"],
+    });
+    expect(changed?.params.containerDimensions).toEqual({ width: 0, height: 320 });
 
     // The reader switches to Dark while the app is open, so the app is told the
     // theme it must paint with too.
@@ -583,7 +616,7 @@ describe("App with an app Card", () => {
     const themed = postsToApp(spy).filter(
       (message) => message.method === "ui/notifications/host-context-changed",
     );
-    expect(themed.at(-1)?.params).toEqual({ theme: "dark", locale: "zh" });
+    expect(themed.at(-1)?.params).toMatchObject({ theme: "dark", locale: "zh" });
   });
 
   it("opens a safe link and refuses every other scheme", async () => {
@@ -647,6 +680,345 @@ describe("App with an app Card", () => {
     await waitFor(() =>
       expect(postsToApp(spy).find((message) => message.id === 21)?.error.code).toBe(-32601),
     );
+  });
+
+  it("advertises the card's server tools and resources when the card names it", async () => {
+    const { view } = await openServerCard();
+    const { frame, spy } = await mountedApp(view);
+    fromCard(frame, { jsonrpc: "2.0", id: 1, method: "ui/initialize", params: {} });
+    await waitFor(() => expect(postsToApp(spy).some((message) => message.id === 1)).toBe(true));
+
+    // The Card may call the server that made it and read that server's
+    // resources; the host context also names the two display modes.
+    const init = postsToApp(spy).find((message) => message.id === 1);
+    expect(init?.result.hostCapabilities).toEqual({
+      message: { text: {} },
+      openLinks: {},
+      serverTools: {},
+      serverResources: {},
+    });
+    expect(init?.result.hostContext).toMatchObject({
+      displayMode: "inline",
+      availableDisplayModes: ["inline", "fullscreen"],
+    });
+  });
+
+  it("relays a card's tool call to its server and answers with the result", async () => {
+    const { view, message } = await openServerCard();
+    const { frame, spy } = await mountedApp(view);
+    await handshake(frame, spy);
+    const result = {
+      content: [{ type: "text", text: "the notes" }],
+      structuredContent: { notes: 3 },
+    };
+    space.mcpAppCallReply = { status: "ok", result };
+
+    fromCard(frame, {
+      jsonrpc: "2.0",
+      id: 21,
+      method: "tools/call",
+      params: { name: "list_notes", arguments: { query: "all" } },
+    });
+    await waitFor(() =>
+      expect(postsToApp(spy).find((item) => item.id === 21 && "result" in item)).toBeTruthy(),
+    );
+
+    // The call names the Message, the tool, and its arguments; the server and
+    // the credential stay on the Space's side.
+    expect(postsToApp(spy).find((item) => item.id === 21)?.result).toEqual(result);
+    expect(space.mcpAppCalls).toEqual([
+      { message: message.id, tool: "list_notes", arguments: { query: "all" } },
+    ]);
+    expect(space.timeouts.mcp_app_call).toBe(90_000);
+  });
+
+  it("asks inside the card before a destructive tool runs, then sends it confirmed", async () => {
+    const { view, message } = await openServerCard();
+    const { frame, spy } = await mountedApp(view);
+    await handshake(frame, spy);
+    space.mcpAppCallReply = {
+      status: "confirmation_required",
+      // The label names the tool; the App's own request name stays the
+      // identifier the confirmed call submits.
+      tool: "Delete notes",
+      description: "Deletes every note.",
+    };
+
+    fromCard(frame, {
+      jsonrpc: "2.0",
+      id: 31,
+      method: "tools/call",
+      params: { name: "delete_notes", arguments: { all: true } },
+    });
+    const row = await waitFor(() => element<HTMLElement>(view, ".app-card__confirm"));
+    expect(row.textContent).toContain("Delete notes");
+    expect(row.textContent).toContain("Deletes every note.");
+    expect(row.textContent).toContain(t("chat.card.confirm.hint"));
+    expect(row.querySelector("button.btn--quiet")?.textContent).toBe(t("chat.card.confirm.cancel"));
+    expect(row.querySelector("button.btn--primary")?.textContent).toBe(
+      t("chat.card.confirm.confirm"),
+    );
+    // Nothing ran: the Space only asked the reader first.
+    expect(space.mcpAppCalls).toHaveLength(1);
+    expect(postsToApp(spy).some((item) => item.id === 31)).toBe(false);
+
+    space.mcpAppCallReply = {
+      status: "ok",
+      result: { content: [{ type: "text", text: "deleted" }] },
+    };
+    fireEvent.click(element<HTMLButtonElement>(view, ".app-card__confirm-actions .btn--primary"));
+    await waitFor(() => expect(space.mcpAppCalls).toHaveLength(2));
+
+    // The confirmed call repeats the reader's answer, and the held request is
+    // answered with the tool's result.
+    expect(space.mcpAppCalls[1]).toEqual({
+      message: message.id,
+      tool: "delete_notes",
+      arguments: { all: true },
+      confirmed: true,
+    });
+    await waitFor(() =>
+      expect(postsToApp(spy).find((item) => item.id === 31 && "result" in item)?.result).toEqual({
+        content: [{ type: "text", text: "deleted" }],
+      }),
+    );
+    await waitFor(() => expect(view.container.querySelector(".app-card__confirm")).toBeNull());
+  });
+
+  it("declines a destructive call and tells the app the reader did not confirm", async () => {
+    const { view } = await openServerCard();
+    const { frame, spy } = await mountedApp(view);
+    await handshake(frame, spy);
+    space.mcpAppCallReply = {
+      status: "confirmation_required",
+      tool: "delete_notes",
+      description: "Deletes every note.",
+    };
+
+    fromCard(frame, {
+      jsonrpc: "2.0",
+      id: 32,
+      method: "tools/call",
+      params: { name: "delete_notes", arguments: {} },
+    });
+    await waitFor(() => expect(element(view, ".app-card__confirm")).toBeTruthy());
+    fireEvent.click(element<HTMLButtonElement>(view, ".app-card__confirm-actions .btn--quiet"));
+
+    await waitFor(() =>
+      expect(postsToApp(spy).find((item) => item.id === 32)?.error?.code).toBe(-32603),
+    );
+    expect(space.mcpAppCalls).toHaveLength(1);
+    await waitFor(() => expect(view.container.querySelector(".app-card__confirm")).toBeNull());
+  });
+
+  it("shows a quiet sign-in hint and opens Plugins when the server needs the account", async () => {
+    const { view } = await openServerCard();
+    const { frame, spy } = await mountedApp(view);
+    await handshake(frame, spy);
+    space.mcpAppCallReply = { status: "auth_required", server: "s1" };
+
+    fromCard(frame, {
+      jsonrpc: "2.0",
+      id: 41,
+      method: "tools/call",
+      params: { name: "list_notes", arguments: {} },
+    });
+    const hint = await waitFor(() => element<HTMLElement>(view, ".app-card__auth"));
+    expect(hint.textContent).toContain(t("chat.card.authRequired"));
+    await waitFor(() =>
+      expect(postsToApp(spy).find((item) => item.id === 41)?.error?.code).toBe(-32603),
+    );
+
+    // The control lands on Added, where the server's connection is managed.
+    fireEvent.click(element(view, ".app-card__auth-action"));
+    await waitFor(() => expect(element(view, ".library__head h1").textContent).toBe("Plugins"));
+    expect(view.container.querySelector('[data-plugins-tab="added"]')).toBeTruthy();
+  });
+
+  it("reads a ui resource through the card's server and answers with its text", async () => {
+    const { view, message } = await openServerCard();
+    const { frame, spy } = await mountedApp(view);
+    await handshake(frame, spy);
+    const resource = {
+      contents: [{ uri: "ui://notes/1", mimeType: "text/html", text: "<p>notes</p>" }],
+    };
+    space.mcpAppResourceReply = { status: "ok", result: resource };
+
+    fromCard(frame, {
+      jsonrpc: "2.0",
+      id: 51,
+      method: "resources/read",
+      params: { uri: "ui://notes/1" },
+    });
+    await waitFor(() =>
+      expect(postsToApp(spy).find((item) => item.id === 51 && "result" in item)).toBeTruthy(),
+    );
+
+    expect(postsToApp(spy).find((item) => item.id === 51)?.result).toEqual(resource);
+    expect(space.mcpAppResources).toEqual([{ message: message.id, uri: "ui://notes/1" }]);
+    expect(space.timeouts.mcp_app_resource).toBe(90_000);
+  });
+
+  it("answers a failed resource read without echoing the Space's error", async () => {
+    const { view } = await openServerCard();
+    const { frame, spy } = await mountedApp(view);
+    await handshake(frame, spy);
+    space.refuse.mcp_app_resource = new ProtocolError(
+      "unavailable",
+      "the MCP server did not answer",
+    );
+
+    fromCard(frame, {
+      jsonrpc: "2.0",
+      id: 52,
+      method: "resources/read",
+      params: { uri: "ui://notes/1" },
+    });
+    const answer = await waitFor(() => {
+      const found = postsToApp(spy).find((item) => item.id === 52);
+      expect(found?.error?.code).toBe(-32603);
+      if (!found) throw new Error("no answer to the resource read");
+      return found;
+    });
+    expect(answer.error.message).toBe("the resource could not be read");
+  });
+
+  it("shows the sign-in hint when a resource read needs the reader's account", async () => {
+    const { view } = await openServerCard();
+    const { frame, spy } = await mountedApp(view);
+    await handshake(frame, spy);
+    space.mcpAppResourceReply = { status: "auth_required", server: "s1" };
+
+    fromCard(frame, {
+      jsonrpc: "2.0",
+      id: 53,
+      method: "resources/read",
+      params: { uri: "ui://notes/1" },
+    });
+
+    // A resource-only App reaches the same recovery as a tool call: one quiet
+    // line with the way to Plugins, and a refused read for the App.
+    const hint = await waitFor(() => element<HTMLElement>(view, ".app-card__auth"));
+    expect(hint.textContent).toContain(t("chat.card.authRequired"));
+    await waitFor(() =>
+      expect(postsToApp(spy).find((item) => item.id === 53)?.error?.code).toBe(-32603),
+    );
+  });
+
+  it("drops a relayed answer that arrives after its document navigated", async () => {
+    const { view } = await openServerCard();
+    const { frame, spy } = await mountedApp(view);
+    await handshake(frame, spy);
+    let release!: () => void;
+    space.holds.mcp_app_call = [
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    ];
+    space.mcpAppCallReply = {
+      status: "confirmation_required",
+      tool: "delete_notes",
+      description: "Deletes every note.",
+    };
+
+    fromCard(frame, {
+      jsonrpc: "2.0",
+      id: 72,
+      method: "tools/call",
+      params: { name: "delete_notes", arguments: {} },
+    });
+    // The fake holds the command until the test releases it; an empty hold
+    // queue means the page has reached the relayed call.
+    await waitFor(() => expect(space.holds.mcp_app_call).toHaveLength(0));
+
+    // The App navigated away while the Space was still deciding. Its answer
+    // belongs to the document that is gone: it must neither revive a
+    // confirmation row nor answer into the replacement.
+    fromProxy(frame, { neha: "sandbox-navigation" });
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(view.container.querySelector(".app-card__confirm")).toBeNull();
+    expect(postsToApp(spy).some((item) => item.id === 72)).toBe(false);
+  });
+
+  it("moves the same frame fullscreen and back when the app asks", async () => {
+    const view = await openCard();
+    const { frame, spy } = await mountedApp(view);
+    await handshake(frame, spy);
+
+    fromCard(frame, {
+      jsonrpc: "2.0",
+      id: 61,
+      method: "ui/request-display-mode",
+      params: { mode: "fullscreen" },
+    });
+    await waitFor(() => expect(view.container.querySelector(".app-card--fullscreen")).toBeTruthy());
+
+    // The host answers the mode it took and tells the app its whole context.
+    expect(postsToApp(spy).find((item) => item.id === 61)?.result).toEqual({ mode: "fullscreen" });
+    const changed = await waitFor(() => {
+      const found = postsToApp(spy)
+        .filter((item) => item.method === "ui/notifications/host-context-changed")
+        .at(-1);
+      expect(found?.params?.displayMode).toBe("fullscreen");
+      if (!found) throw new Error("no host context notification");
+      return found;
+    });
+    expect(changed.params.availableDisplayModes).toEqual(["inline", "fullscreen"]);
+    expect(changed.params.containerDimensions.width).toEqual(0);
+    // The fullscreen room is the frame's measured height, not the 320 the
+    // inline Card asked for; jsdom lays out no box, so the measurement is zero.
+    expect(changed.params.containerDimensions.height).toEqual(0);
+
+    // The switch moved no node: the very same frame element, with the app's
+    // document still running in it, now fills the viewport.
+    expect(view.container.querySelector("iframe.app-card__frame")).toBe(frame);
+    expect(frame.isConnected).toBe(true);
+    expect(frame.style.height).toBe("");
+
+    // The quiet exit control returns it to the Message without a remount.
+    fireEvent.click(element(view, ".app-card__exit"));
+    await waitFor(() => expect(view.container.querySelector(".app-card--fullscreen")).toBeNull());
+    expect(view.container.querySelector("iframe.app-card__frame")).toBe(frame);
+    expect(frame.style.height).toBe("320px");
+    await waitFor(() =>
+      expect(
+        postsToApp(spy)
+          .filter((item) => item.method === "ui/notifications/host-context-changed")
+          .at(-1)?.params?.displayMode,
+      ).toBe("inline"),
+    );
+
+    // Escape is the same surface control; the frame stays the one it was.
+    fromCard(frame, {
+      jsonrpc: "2.0",
+      id: 62,
+      method: "ui/request-display-mode",
+      params: { mode: "fullscreen" },
+    });
+    await waitFor(() => expect(view.container.querySelector(".app-card--fullscreen")).toBeTruthy());
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(view.container.querySelector(".app-card--fullscreen")).toBeNull());
+    expect(view.container.querySelector("iframe.app-card__frame")).toBe(frame);
+  });
+
+  it("returns from fullscreen when Escape reaches the host through the relay", async () => {
+    const view = await openCard();
+    const { frame, spy } = await mountedApp(view);
+    await handshake(frame, spy);
+    fromCard(frame, {
+      jsonrpc: "2.0",
+      id: 63,
+      method: "ui/request-display-mode",
+      params: { mode: "fullscreen" },
+    });
+    await waitFor(() => expect(view.container.querySelector(".app-card--fullscreen")).toBeTruthy());
+
+    // The app's own document held the keyboard; the proxy relayed the key.
+    fromProxy(frame, { neha: "sandbox-escape" });
+    await waitFor(() => expect(view.container.querySelector(".app-card--fullscreen")).toBeNull());
+    expect(view.container.querySelector("iframe.app-card__frame")).toBe(frame);
   });
 
   it("shows a placeholder for a kind it does not know and keeps the text", async () => {

@@ -9,14 +9,33 @@ export { externalLink as cardLink } from "@/shared/lib/domain";
 export const CARD_PROTOCOL_VERSION = "2026-01-26";
 
 // Who answers a Card's initialize request, and the capabilities this host
-// really implements: messages into the Chat and opening a safe link. The host
-// offers the Card no tools and no resources of its own, so it advertises
-// neither `serverTools` nor `serverResources`.
+// implements for it. Every Card may put a Message into the Chat and open a safe
+// link. A Card that names the MCP server that made it may also call that
+// server's tools and read its resources, so only then does the host advertise
+// `serverTools` and `serverResources`: a historical Card that names no server
+// has nothing to relay to, so it is offered neither.
 export const CARD_HOST_INFO = { name: "Neha", version: "1" } as const;
-export const CARD_HOST_CAPABILITIES = {
-  message: { text: {} },
-  openLinks: {},
-} as const;
+
+// The one sandbox permission this build knows: an app whose resource declared
+// it may write the clipboard while it runs.
+export const CARD_PERMISSION_CLIPBOARD_WRITE = "clipboard-write";
+
+export interface CardHostCapabilities {
+  message: { text: Record<string, never> };
+  openLinks: Record<string, never>;
+  serverTools?: Record<string, never>;
+  serverResources?: Record<string, never>;
+}
+
+export function cardHostCapabilities(card: Card): CardHostCapabilities {
+  const base: CardHostCapabilities = { message: { text: {} }, openLinks: {} };
+  return card.server ? { ...base, serverTools: {}, serverResources: {} } : base;
+}
+
+// Whether a Card's resource declared that its app may write the clipboard.
+export function cardAllowsClipboardWrite(card: Card): boolean {
+  return card.permissions?.includes(CARD_PERMISSION_CLIPBOARD_WRITE) === true;
+}
 
 // What a Card's frame may load when the Card names no policy of its own: no
 // network at all, its own inline scripts and styles, and data: media. A Card
@@ -177,6 +196,18 @@ export function readCard(value: unknown): Card | null {
     input: record.input,
     result: record.result,
     csp: typeof record.csp === "string" ? record.csp : null,
+    // The server and permissions an `app` Card's resource brought. The Space
+    // leaves a field out when it recorded none, so a Card that names no server
+    // keeps exactly the keys it arrived with: a refresh's equal Message still
+    // keeps its row, and its app's frame, instead of remounting it.
+    ...(typeof record.server === "string" && record.server !== "" ? { server: record.server } : {}),
+    ...(Array.isArray(record.permissions)
+      ? {
+          permissions: record.permissions.filter(
+            (permission): permission is string => typeof permission === "string",
+          ),
+        }
+      : {}),
     ...(record.kind === "question" && typeof record.question === "string"
       ? { question: record.question }
       : {}),

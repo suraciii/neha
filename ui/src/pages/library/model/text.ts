@@ -7,12 +7,14 @@ const CATEGORY_KEYS: Record<string, MessageKey> = {
   knowledge: "browse.category.knowledge",
   monitoring: "browse.category.monitoring",
   documentation: "browse.category.documentation",
+  design: "browse.category.design",
 };
 
-// Built-in packages carry one manifest description. These four are product
+// Built-in packages carry one manifest description. These are product
 // copy, so a Chinese client reads Chinese instead of the manifest's English.
 const DESCRIPTION_KEYS: Record<string, MessageKey> = {
   context7: "package.description.context7",
+  excalidraw: "package.description.excalidraw",
   linear: "package.description.linear",
   notion: "package.description.notion",
   sentry: "package.description.sentry",

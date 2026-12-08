@@ -22,7 +22,7 @@ Neha embeds a read-only official Plugin index with the identifier `builtin://off
 
 An Operator MAY disable the built-in index with `[plugins] builtin_index = false`. Disabling it hides the built-in entries from discovery and leaves installed Plugins unchanged.
 
-The built-in index contains official first-party remote Streamable HTTP MCP servers. Its initial entries are Context7, Linear, Notion, and Sentry.
+The built-in index contains official first-party remote Streamable HTTP MCP servers. Its initial entries are Context7, Excalidraw, Linear, Notion, and Sentry.
 
 A built-in Plugin receives the same preview and validation as any other Plugin.
 
@@ -143,7 +143,13 @@ A Plugin's `stdio` MCP server runs only in a Local Space or a non-containerized 
 
 ## Cards
 
-A tool MAY answer with an interactive Card in the Chat. The Card cannot read the User's Session, and it shows the client's current theme and language. The client frames it in the same raised, hairline card shell as the Chat's other in-chat cards, with the 14px corner those cards carry.
+A tool MAY answer with an interactive Card in the Chat. The Card records the server that made it and MAY record the sandbox permissions that server declared. It cannot read the User's Session, and it shows the client's current theme and language.
+
+The client frames it in the same raised, hairline card shell as the Chat's other in-chat cards, with the 14px corner those cards carry.
+
+Through the Space, the App calls the server's app-visible tools and reads its `ui://` resources. The Card asks once before it runs a destructive tool. An App whose server needs authentication shows a quiet connect hint.
+
+The reader MAY expand the Card to fullscreen and return without losing the App's state. A declared `clipboard-write` permission reaches the App.
 
 ## Skills
 

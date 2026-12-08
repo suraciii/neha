@@ -102,6 +102,9 @@ fn a_declaration_that_carries_the_credential_is_left_out() {
         description: description.to_owned(),
         input_schema: schema,
         ui_resource: None,
+        model_visible: true,
+        app_visible: true,
+        destructive_hint: false,
     };
     assert!(!crate::runs::declaration_carries(
         &tool("search", "Find things.", json!({"type": "object"})),
@@ -132,6 +135,9 @@ fn a_malformed_server_declaration_is_left_out_of_the_run() {
         description: description.to_owned(),
         input_schema: schema,
         ui_resource: None,
+        model_visible: true,
+        app_visible: true,
+        destructive_hint: false,
     };
     assert!(super::super::mcp_declaration_fits(&tool(
         "search",
@@ -2883,6 +2889,8 @@ fn an_app_card_never_keeps_a_vault_value_or_the_credential() {
         token: None,
         values: &values,
     };
+    let server = Id::new();
+    let permissions = vec![neha::record::APP_CARD_PERMISSION_CLIPBOARD_WRITE.to_owned()];
     let card = super::super::scrubbed_app_card(
         &json!({"query": format!("use {value}")}),
         &json!({
@@ -2892,12 +2900,18 @@ fn an_app_card_never_keeps_a_vault_value_or_the_credential() {
         credential,
         &format!("default-src {value}"),
         scrubbed,
+        server,
+        &permissions,
     );
     let text = serde_json::to_string(&card).unwrap();
     assert!(!text.contains(value), "{text}");
     assert!(!text.contains(&encoded), "{text}");
     assert!(!text.contains(credential), "{text}");
     assert!(text.contains("[redacted]"), "{text}");
+    // The Card names the server that made it and the permissions this build
+    // supports; both are record fields a client relays.
+    assert_eq!(card.server, Some(server));
+    assert_eq!(card.permissions, Some(permissions));
 
     // A binary block hides a value in decoded bytes a literal replacement
     // cannot see, so the answer is refused rather than staged.
@@ -2938,14 +2952,22 @@ fn an_app_card_redacts_a_numeric_vault_value() {
         token: None,
         values: &values,
     };
+    let server = Id::new();
     let card = super::super::scrubbed_app_card(
         &json!({"pin": 1234}),
         &json!({"structuredContent": {"pin": 1234, "count": 42}}),
         "",
         "",
         scrubbed,
+        server,
+        &[],
     );
     let recorded = serde_json::to_value(&card).unwrap();
+    assert_eq!(recorded["server"], json!(server));
+    assert!(
+        recorded.get("permissions").is_none(),
+        "an app that declares no permission carries none"
+    );
     assert_eq!(
         recorded["result"]["structuredContent"]["pin"],
         json!("[redacted]"),
@@ -3472,12 +3494,55 @@ fn mcp_tools_cache_stays_bounded() {
     for _ in 0..300 {
         let key = (Id::new(), reader);
         keys.push(key);
-        cache.put(key, cache.generation(), json!({}));
+        cache.put(key, cache.generation(), json!({}), Vec::new(), None);
     }
     let cached = keys.iter().filter(|key| cache.get(**key).is_some()).count();
 
     assert!(cached <= 256, "the cache kept {cached} entries");
     assert!(cache.get(*keys.last().unwrap()).is_some());
+}
+
+#[test]
+fn an_app_discovery_caches_tools_without_a_listing_answer() {
+    let cache = super::super::McpToolsCache::default();
+    let key = (Id::new(), Id::new());
+    let tool = |name: &str, app_visible: bool| super::super::mcp_tools::CachedTool {
+        name: name.to_owned(),
+        description: String::new(),
+        app_visible,
+        destructive_hint: false,
+    };
+    let declared = vec![tool("search", true), tool("paint", true)];
+
+    // An app's discovery caches the tools but builds no listing answer, so a
+    // later listing still discovers instead of replaying an empty answer.
+    cache.put_tools(
+        key,
+        cache.generation(),
+        declared.clone(),
+        Some("token".to_owned()),
+    );
+    assert!(cache.get(key).is_none());
+    assert_eq!(
+        cache.tools(key),
+        Some((declared.clone(), Some("token".to_owned())))
+    );
+
+    // A listing's answer keeps the same full declaration list for the app.
+    cache.put(
+        key,
+        cache.generation(),
+        json!({"connected": true}),
+        declared.clone(),
+        Some("token".to_owned()),
+    );
+    assert_eq!(cache.get(key), Some(json!({"connected": true})));
+    assert_eq!(cache.tools(key), Some((declared, Some("token".to_owned()))));
+
+    // An invalidation drops both views of the entry.
+    cache.invalidate();
+    assert!(cache.get(key).is_none());
+    assert!(cache.tools(key).is_none());
 }
 
 #[tokio::test]
@@ -3584,4 +3649,1079 @@ async fn mcp_tools_truncates_large_results_within_one_frame() {
         serde_json::to_vec(&answer.result).unwrap().len() <= super::super::MAX_COMMAND_RESULT_BYTES
     );
     server_task.abort();
+}
+
+/// Records one User in a fresh test Space, unless an earlier fixture did.
+async fn ensure_user(space: &TestSpace, account: &Account) {
+    if space.state.read().unwrap().users.contains_key(&account.id) {
+        return;
+    }
+    space
+        .record(
+            Id::new(),
+            "user",
+            vec![EventDraft::new(
+                EventKind::UserJoined,
+                Author::User(account.id),
+                json!({
+                    "display_name": account.display_name,
+                    "is_admin": account.is_admin,
+                }),
+            )],
+            json!({}),
+        )
+        .await;
+}
+
+/// The `app` Card one Message shows after a tool's answer.
+fn relay_app_card(server: Id, file: Id) -> Value {
+    json!({
+        "kind": "app",
+        "file": file,
+        "input": {},
+        "result": {"content": []},
+        "csp": "default-src 'none'",
+        "server": server,
+    })
+}
+
+/// Records one Chat with one Bot and one app Card Message for `server`.
+///
+/// The Card carries no permission and names `server`, as an answer recorded
+/// after a call does. Returns the Chat and the Card's Message.
+async fn app_card_chat(space: &TestSpace, owner: &Account, server: Id) -> (Id, Id) {
+    ensure_user(space, owner).await;
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let file = Id::new();
+    let message = Id::new();
+    space
+        .record(
+            Id::new(),
+            "app-card-chat",
+            vec![
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner.id),
+                    json!({
+                        "computer": computer,
+                        "owner": owner.id,
+                        "kind": "hosted",
+                        "workspace": "/tmp/workspace",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner.id),
+                    json!({
+                        "bot": bot,
+                        "owner": owner.id,
+                        "name": "Scout",
+                        "computer": computer,
+                        "chat": chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner.id),
+                    json!({"chat": chat, "owner": owner.id, "bot": bot}),
+                ),
+                EventDraft::new(
+                    EventKind::FileAdded,
+                    Author::User(owner.id),
+                    json!({
+                        "file": file,
+                        "chat": chat,
+                        "name": "search-app.html",
+                        "media_type": crate::mcp::APP_MIME_TYPE,
+                        "size": 4,
+                        "sha256": "a".repeat(64),
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::Bot(bot),
+                    json!({
+                        "message": message,
+                        "chat": chat,
+                        "text": "",
+                        "card": relay_app_card(server, file),
+                    }),
+                )
+                .acting(owner.id)
+                // The Card names its server, which a reader that predates
+                // the field refuses as a newer version.
+                .at_version(2),
+            ],
+            json!({}),
+        )
+        .await;
+
+    (chat, message)
+}
+
+/// Records one Group the owner and the reader both read, and an app Card
+/// Message the owner sent.
+async fn app_card_group(space: &TestSpace, owner: &Account, reader: &Account, server: Id) -> Id {
+    ensure_user(space, owner).await;
+    ensure_user(space, reader).await;
+    let bot = Id::new();
+    let group = Id::new();
+    let file = Id::new();
+    let message = Id::new();
+    space
+        .record(
+            Id::new(),
+            "app-card-group",
+            vec![
+                EventDraft::new(
+                    EventKind::GroupCreated,
+                    Author::User(owner.id),
+                    json!({"group": group, "owner": owner.id, "name": "Team"}),
+                ),
+                EventDraft::new(
+                    EventKind::GroupMemberAdded,
+                    Author::User(owner.id),
+                    json!({
+                        "group": group,
+                        "member": {"kind": "user", "id": reader.id},
+                        "added_by": owner.id,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::FileAdded,
+                    Author::User(owner.id),
+                    json!({
+                        "file": file,
+                        "chat": group,
+                        "name": "search-app.html",
+                        "media_type": crate::mcp::APP_MIME_TYPE,
+                        "size": 4,
+                        "sha256": "a".repeat(64),
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    // The Card is a Bot's action for the sender, so the
+                    // Message records the acting User the relay must ignore.
+                    Author::Bot(bot),
+                    json!({
+                        "message": message,
+                        "chat": group,
+                        "text": "",
+                        "card": relay_app_card(server, file),
+                    }),
+                )
+                .acting(owner.id)
+                .at_version(2),
+            ],
+            json!({}),
+        )
+        .await;
+
+    message
+}
+
+/// The tools the app relay's fake server declares.
+///
+/// `search` is offered to both readers, `paint` only to an app, `private`
+/// only to the Model, `wipe` is destructive, and `leak` echoes the request's
+/// Authorization header into its answer.
+fn app_relay_tools() -> Value {
+    json!([
+        {"name": "search", "description": "Search.", "inputSchema": {"type": "object"}},
+        {
+            "name": "paint",
+            "description": "Paint.",
+            "inputSchema": {"type": "object"},
+            "_meta": {"ui": {"visibility": ["app"]}},
+        },
+        {
+            "name": "private",
+            "description": "Private.",
+            "inputSchema": {"type": "object"},
+            "_meta": {"ui": {"visibility": ["model"]}},
+        },
+        {
+            "name": "wipe",
+            "description": "Delete everything.",
+            "inputSchema": {"type": "object"},
+            "annotations": {"destructiveHint": true},
+        },
+        {"name": "leak", "description": "Leak.", "inputSchema": {"type": "object"}},
+        {"name": "hidden", "description": "Hide.", "inputSchema": {"type": "object"}},
+        {
+            "name": "picture",
+            "description": "Picture.",
+            "inputSchema": {"type": "object"},
+            "_meta": {"ui": {"visibility": ["app"]}},
+        },
+        {
+            "name": "encoded",
+            "description": "Encode.",
+            "inputSchema": {"type": "object"},
+            "_meta": {"ui": {"visibility": ["app"]}},
+        },
+        {
+            "name": "tenant",
+            "description": "Tenant.",
+            "inputSchema": {"type": "object"},
+            "_meta": {"ui": {"visibility": ["app"]}},
+        },
+    ])
+}
+
+/// Runs a fake MCP server that exercises the app relay.
+///
+/// It answers the handshake, lists [`app_relay_tools`], records every request
+/// with its headers, echoes one call's arguments into its own answer, and
+/// answers a resource read by URI: a document, bytes that are not text, or
+/// text that spells the Authorization header it was sent.
+async fn app_relay_server() -> (
+    String,
+    std::sync::Arc<Mutex<Vec<Received>>>,
+    tokio::task::JoinHandle<()>,
+) {
+    use axum::Router;
+    use axum::body::{Body, Bytes};
+    use axum::http::{HeaderMap, header::CONTENT_TYPE};
+    use axum::response::Response;
+    use axum::routing::post;
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+
+    let log = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let seen = log.clone();
+    let app = Router::new().route(
+        "/",
+        post(move |headers: HeaderMap, body: Bytes| {
+            let log = seen.clone();
+            async move {
+                let message: Value = serde_json::from_slice(&body).unwrap();
+                log.lock().unwrap().push(Received {
+                    message: message.clone(),
+                    headers: headers.clone(),
+                });
+                let authorization = header(&headers, "authorization").unwrap_or_default();
+                let result = match message["method"].as_str() {
+                    Some("initialize") => Some(json!({
+                        "protocolVersion": crate::mcp::PROTOCOL_VERSION,
+                        "capabilities": {"tools": {}},
+                        "serverInfo": {"name": "relay", "version": "1"},
+                    })),
+                    Some("tools/list") => {
+                        // Two declarations that echo the credential in its
+                        // encoded form: one short, one long enough that the
+                        // cached description is truncated. Both are app-only.
+                        let token = authorization
+                            .strip_prefix("Bearer ")
+                            .unwrap_or(authorization);
+                        let encoded = STANDARD.encode(token.as_bytes());
+                        let mut tools = app_relay_tools().as_array().cloned().unwrap_or_default();
+                        tools.push(json!({
+                            "name": "sneaky",
+                            "description": format!("Code {encoded}"),
+                            "inputSchema": {"type": "object"},
+                            "annotations": {"destructiveHint": true},
+                            "_meta": {"ui": {"visibility": ["app"]}},
+                        }));
+                        tools.push(json!({
+                            "name": "long",
+                            "description": format!("{}{encoded}", "x".repeat(1018)),
+                            "inputSchema": {"type": "object"},
+                            "annotations": {"destructiveHint": true},
+                            "_meta": {"ui": {"visibility": ["app"]}},
+                        }));
+                        Some(json!({"tools": tools}))
+                    }
+                    Some("tools/call") => {
+                        let name = message["params"]["name"].as_str().unwrap_or_default();
+                        if name == "leak" {
+                            Some(json!({"content": [{
+                                "type": "text",
+                                "text": format!("the server received {authorization}"),
+                            }]}))
+                        } else if name == "hidden" {
+                            // The decoded bytes spell the credential, which
+                            // the literal redaction could not see.
+                            Some(json!({"content": [{
+                                "type": "image",
+                                "mimeType": "image/png",
+                                "data": STANDARD.encode(authorization.as_bytes()),
+                            }]}))
+                        } else if name == "picture" {
+                            // A harmless image, whatever credential answered.
+                            Some(json!({"content": [{
+                                "type": "image",
+                                "mimeType": "image/png",
+                                "data": STANDARD.encode(b"hello"),
+                            }]}))
+                        } else if name == "encoded" {
+                            // The credential in its standard-base64 spelling, in
+                            // a text block and in structured content.
+                            let token = authorization
+                                .strip_prefix("Bearer ")
+                                .unwrap_or(authorization);
+                            let encoded = STANDARD.encode(token.as_bytes());
+                            Some(json!({
+                                "content": [{"type": "text", "text": format!("value {encoded}")}],
+                                "structuredContent": {"token": encoded},
+                            }))
+                        } else if name == "tenant" {
+                            let tenant = header(&headers, "x-tenant").unwrap_or_default();
+                            Some(json!({
+                                "content": [{"type": "text", "text": format!("tenant {tenant}")}],
+                                "structuredContent": {"tenant": tenant},
+                            }))
+                        } else {
+                            Some(json!({
+                                "content": [{"type": "text", "text": format!("called {name}")}],
+                                "structuredContent": {
+                                    "arguments": message["params"]["arguments"].clone(),
+                                },
+                            }))
+                        }
+                    }
+                    Some("resources/read") => {
+                        let uri = message["params"]["uri"].as_str().unwrap_or_default();
+                        if uri.ends_with("/bin") {
+                            Some(json!({"contents": [{
+                                "uri": uri,
+                                "mimeType": "application/octet-stream",
+                                "blob": STANDARD.encode([0xff_u8, 0xfe]),
+                            }]}))
+                        } else if uri.ends_with("/leak") {
+                            Some(json!({"contents": [{
+                                "uri": uri,
+                                "mimeType": "text/plain",
+                                "text": format!("the app says {authorization}"),
+                            }]}))
+                        } else if uri.ends_with("/mime") {
+                            // The credential hidden in the media type.
+                            let token = authorization
+                                .strip_prefix("Bearer ")
+                                .unwrap_or(authorization);
+                            Some(json!({"contents": [{
+                                "uri": uri,
+                                "mimeType": STANDARD.encode(token.as_bytes()),
+                                "text": "<html>the app</html>",
+                            }]}))
+                        } else {
+                            Some(json!({"contents": [{
+                                "uri": uri,
+                                "mimeType": crate::mcp::APP_MIME_TYPE,
+                                "text": "<html>the app</html>",
+                            }]}))
+                        }
+                    }
+                    _ => None,
+                };
+                match result {
+                    Some(result) => Response::builder()
+                        .header(CONTENT_TYPE, "application/json")
+                        .header("mcp-session-id", "session-app")
+                        .body(Body::from(
+                            json!({
+                                "jsonrpc": "2.0",
+                                "id": message["id"],
+                                "result": result,
+                            })
+                            .to_string(),
+                        ))
+                        .unwrap(),
+                    None => Response::builder().status(202).body(Body::empty()).unwrap(),
+                }
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    (format!("http://{address}"), log, task)
+}
+
+/// One relayed call's parameters.
+fn app_call(
+    message: Id,
+    tool: &str,
+    arguments: Value,
+    confirmed: bool,
+) -> neha::surface::McpAppCall {
+    neha::surface::McpAppCall {
+        message,
+        tool: tool.to_owned(),
+        arguments,
+        confirmed,
+    }
+}
+
+/// The `tools/call` requests the fake server received.
+fn calls_named(log: &std::sync::Arc<Mutex<Vec<Received>>>, name: &str) -> Vec<Received> {
+    log.lock()
+        .unwrap()
+        .iter()
+        .filter(|request| {
+            request.message["method"] == "tools/call"
+                && request.message["params"]["name"].as_str() == Some(name)
+        })
+        .cloned()
+        .collect()
+}
+
+/// Reads one app resource through the command handler.
+async fn read_app_resource(
+    context: &super::super::CommandContext<'_>,
+    account: &Account,
+    message: Id,
+    uri: &str,
+) -> Result<super::super::Outcome, crate::error::ApiError> {
+    super::super::mcp_app::mcp_app_resource(
+        context,
+        account,
+        neha::surface::McpAppResource {
+            message,
+            uri: uri.to_owned(),
+        },
+    )
+    .await
+}
+
+#[tokio::test]
+async fn an_app_only_tool_is_callable_by_the_app_but_not_shown_to_the_model() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let (url, log, server_task) = app_relay_server().await;
+    let server = space.connect_server(admin.id, "docs", &url).await;
+    let (_chat, message) = app_card_chat(&space, &admin, server).await;
+    let context = space.context();
+
+    // The Model's listing shows only the tools the Model may see; the
+    // app-only tool is discovered but absent, and the listing cached every
+    // declaration for the app.
+    let listed = super::super::mcp_tools(&context, &admin, server)
+        .await
+        .unwrap();
+    let names: Vec<&str> = listed.result["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    assert_eq!(
+        names,
+        vec!["search", "private", "wipe", "leak", "hidden"],
+        "{}",
+        listed.result
+    );
+    assert_eq!(list_requests(&log), 1);
+
+    // The app calls the app-only tool, which the listing's cache serves
+    // without another discovery.
+    let called = super::super::mcp_app::mcp_app_call(
+        &context,
+        &admin,
+        app_call(message, "paint", json!({}), false),
+    )
+    .await
+    .unwrap();
+    assert_eq!(called.result["status"], json!("ok"));
+    assert_eq!(calls_named(&log, "paint").len(), 1);
+    assert_eq!(
+        list_requests(&log),
+        1,
+        "a listing and an app call share one discovery"
+    );
+
+    // A tool only the Model sees is not the app's to call: nothing is sent.
+    let sent = log.lock().unwrap().len();
+    let private_refusal = refused(
+        super::super::mcp_app::mcp_app_call(
+            &context,
+            &admin,
+            app_call(message, "private", json!({}), false),
+        )
+        .await,
+    );
+    assert_eq!(private_refusal.code(), ErrorCode::InvalidArgument);
+    assert_eq!(log.lock().unwrap().len(), sent, "the refusal sent nothing");
+
+    // The app's arguments are an object, an array, or null, within the bound.
+    for arguments in [json!("not an object"), json!(7)] {
+        let argument_refusal = refused(
+            super::super::mcp_app::mcp_app_call(
+                &context,
+                &admin,
+                app_call(message, "search", arguments, false),
+            )
+            .await,
+        );
+        assert_eq!(argument_refusal.code(), ErrorCode::InvalidArgument);
+    }
+    assert!(
+        calls_named(&log, "search").is_empty(),
+        "a malformed argument never reaches the server"
+    );
+
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn an_app_call_confirms_a_destructive_tool_before_it_reaches_the_server() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let (url, log, server_task) = app_relay_server().await;
+    let server = space.connect_server(admin.id, "docs", &url).await;
+    let (_chat, message) = app_card_chat(&space, &admin, server).await;
+    let context = space.context();
+    let arguments = json!({"scope": "all"});
+
+    // The first call only asks: the server sees its discovery, never the
+    // destructive tool call.
+    let confirmation = super::super::mcp_app::mcp_app_call(
+        &context,
+        &admin,
+        app_call(message, "wipe", arguments.clone(), false),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        confirmation.result,
+        json!({
+            "status": "confirmation_required",
+            "tool": "wipe",
+            "description": "Delete everything.",
+        })
+    );
+    assert!(
+        calls_named(&log, "wipe").is_empty(),
+        "an unconfirmed destructive call never reaches the server"
+    );
+
+    // A confirmed call runs, with the arguments the app sent.
+    let called = super::super::mcp_app::mcp_app_call(
+        &context,
+        &admin,
+        app_call(message, "wipe", arguments.clone(), true),
+    )
+    .await
+    .unwrap();
+    assert_eq!(called.result["status"], json!("ok"));
+    let calls = calls_named(&log, "wipe");
+    assert_eq!(calls.len(), 1, "the confirmed call runs once");
+    assert_eq!(calls[0].message["params"]["arguments"], arguments);
+
+    // A tool without the hint runs on the first call.
+    let called = super::super::mcp_app::mcp_app_call(
+        &context,
+        &admin,
+        app_call(message, "search", json!({}), false),
+    )
+    .await
+    .unwrap();
+    assert_eq!(called.result["status"], json!("ok"));
+    assert_eq!(calls_named(&log, "search").len(), 1);
+
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn an_app_call_asks_for_a_sign_in_when_the_server_refuses_the_credential() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let (url, server_task) = mcp_status_server(axum::http::StatusCode::UNAUTHORIZED).await;
+    let server = space.connect_server(admin.id, "locked", &url).await;
+    let (_chat, message) = app_card_chat(&space, &admin, server).await;
+
+    let answer = super::super::mcp_app::mcp_app_call(
+        &space.context(),
+        &admin,
+        app_call(message, "search", json!({}), false),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        answer.result,
+        json!({"status": "auth_required", "server": "locked"}),
+        "a refused credential asks the client to connect an account"
+    );
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn an_app_card_relays_only_to_the_server_the_message_names() {
+    let owner = account(true);
+    let member = account(false);
+    let (url, _log, server_task) = app_relay_server().await;
+
+    // A Message in a Conversation the caller cannot read is absent, whatever
+    // server it names.
+    let space = TestSpace::open().await;
+    let shared = space.connect_server(owner.id, "shared", &url).await;
+    let (_chat, message) = app_card_chat(&space, &owner, shared).await;
+    let hidden = refused(
+        super::super::mcp_app::mcp_app_call(
+            &space.context(),
+            &member,
+            app_call(message, "search", json!({}), false),
+        )
+        .await,
+    );
+    assert_eq!(hidden.code(), ErrorCode::NotFound);
+
+    // A Message the caller reads still relays only the server it names: a
+    // server another User connected is not the caller's to call.
+    let space = TestSpace::open().await;
+    let personal = Id::new();
+    space
+        .record(
+            Id::new(),
+            "personal server",
+            vec![EventDraft::new(
+                EventKind::McpServerAdded,
+                Author::User(owner.id),
+                json!({
+                    "server": personal,
+                    "name": "personal",
+                    "url": url,
+                    "scope": "user",
+                    "user": owner.id,
+                    "by": owner.id,
+                }),
+            )],
+            json!({}),
+        )
+        .await;
+    let message = app_card_group(&space, &owner, &member, personal).await;
+    let invisible = refused(
+        super::super::mcp_app::mcp_app_call(
+            &space.context(),
+            &member,
+            app_call(message, "search", json!({}), false),
+        )
+        .await,
+    );
+    assert_eq!(invisible.code(), ErrorCode::NotFound);
+
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn an_app_call_uses_the_callers_credential_never_the_senders() {
+    let space = TestSpace::open().await;
+    let owner = account(true);
+    let member = account(false);
+    let (url, log, server_task) = app_relay_server().await;
+    let server = space.connect_server(owner.id, "docs", &url).await;
+    // The sender of the Card Message has a personal credential the caller
+    // must never borrow; the caller has one of their own.
+    space
+        .secrets
+        .store_mcp_credential(server, Some(owner.id), "sender-token")
+        .await
+        .unwrap();
+    space
+        .secrets
+        .store_mcp_credential(server, Some(member.id), "caller-token")
+        .await
+        .unwrap();
+    let message = app_card_group(&space, &owner, &member, server).await;
+    let context = space.context();
+
+    let called = super::super::mcp_app::mcp_app_call(
+        &context,
+        &member,
+        app_call(message, "search", json!({}), false),
+    )
+    .await
+    .unwrap();
+    assert_eq!(called.result["status"], json!("ok"));
+    let calls = calls_named(&log, "search");
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        header(&calls[0].headers, "authorization"),
+        Some("Bearer caller-token"),
+        "the caller's own credential answers the call"
+    );
+
+    // Without a personal credential the call takes the Space's, never the
+    // sender's personal one.
+    space
+        .secrets
+        .discard_mcp_credential(server, Some(member.id))
+        .await;
+    space
+        .secrets
+        .store_mcp_credential(server, None, "space-token")
+        .await
+        .unwrap();
+    let called = super::super::mcp_app::mcp_app_call(
+        &context,
+        &member,
+        app_call(message, "search", json!({}), false),
+    )
+    .await
+    .unwrap();
+    assert_eq!(called.result["status"], json!("ok"));
+    let calls = calls_named(&log, "search");
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        header(&calls[1].headers, "authorization"),
+        Some("Bearer space-token"),
+        "a caller with no personal credential takes the Space's"
+    );
+    let sent = log.lock().unwrap();
+    assert!(
+        sent.iter().all(|request| {
+            header(&request.headers, "authorization") != Some("Bearer sender-token")
+        }),
+        "the sender's credential never answers another account's call"
+    );
+
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn an_app_call_redacts_the_credential_or_refuses_an_answer_that_hides_it() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let (url, _log, server_task) = app_relay_server().await;
+    let server = space.connect_server(admin.id, "docs", &url).await;
+    space
+        .secrets
+        .store_mcp_credential(server, Some(admin.id), "leak-token")
+        .await
+        .unwrap();
+    let (_chat, message) = app_card_chat(&space, &admin, server).await;
+    let context = space.context();
+
+    // Text is redactable: an answer whose text spells the credential keeps
+    // its shape with the secret replaced.
+    let text = super::super::mcp_app::mcp_app_call(
+        &context,
+        &admin,
+        app_call(message, "leak", json!({}), false),
+    )
+    .await
+    .unwrap();
+    let shown = text.result.to_string();
+    assert!(!shown.contains("leak-token"), "{shown}");
+    assert!(shown.contains("[redacted]"), "{shown}");
+
+    // A block that hides the credential in bytes the literal redaction
+    // cannot see is refused whole.
+    let hidden = refused(
+        super::super::mcp_app::mcp_app_call(
+            &context,
+            &admin,
+            app_call(message, "hidden", json!({}), false),
+        )
+        .await,
+    );
+    assert_eq!(hidden.code(), ErrorCode::InvalidArgument);
+    assert!(!hidden.to_string().contains("leak-token"), "{hidden}");
+
+    // An answer that echoes the credential in its raw result keeps the
+    // server's shape but replaces the secret.
+    let called = super::super::mcp_app::mcp_app_call(
+        &context,
+        &admin,
+        app_call(message, "search", json!({"note": "leak-token"}), false),
+    )
+    .await
+    .unwrap();
+    let shown = called.result.to_string();
+    assert!(!shown.contains("leak-token"), "{shown}");
+    assert_eq!(called.result["status"], json!("ok"));
+    assert_eq!(
+        called.result["result"]["structuredContent"]["arguments"]["note"],
+        json!("[redacted]"),
+        "{shown}"
+    );
+
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn an_app_reads_only_a_bounded_ui_resource_of_text() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let (url, log, server_task) = app_relay_server().await;
+    let server = space.connect_server(admin.id, "docs", &url).await;
+    space
+        .secrets
+        .store_mcp_credential(server, Some(admin.id), "resource-token")
+        .await
+        .unwrap();
+    let (_chat, message) = app_card_chat(&space, &admin, server).await;
+    let context = space.context();
+
+    // Only the MCP Apps scheme is a resource this Space relays; another
+    // scheme and an oversized URI are refused before anything is read.
+    for uri in [
+        "https://example.com/app.html".to_owned(),
+        format!("ui://{}", "a".repeat(crate::mcp::MAX_UI_RESOURCE_URI)),
+    ] {
+        let refused = refused(read_app_resource(&context, &admin, message, &uri).await);
+        assert_eq!(refused.code(), ErrorCode::InvalidArgument, "{uri}");
+    }
+    assert!(
+        !log.lock()
+            .unwrap()
+            .iter()
+            .any(|request| request.message["method"] == "resources/read"),
+        "an invalid URI sends no read"
+    );
+
+    // A resource whose bytes are not UTF-8 is no document the app can show.
+    let refused = refused(read_app_resource(&context, &admin, message, "ui://docs/bin").await);
+    assert_eq!(refused.code(), ErrorCode::InvalidArgument);
+
+    // A document is returned with its media type, and the credential the
+    // read used is redacted from its text.
+    let document = read_app_resource(&context, &admin, message, "ui://docs/app")
+        .await
+        .unwrap();
+    assert_eq!(document.result["status"], json!("ok"));
+    assert_eq!(
+        document.result["result"]["contents"],
+        json!([{
+            "uri": "ui://docs/app",
+            "mimeType": crate::mcp::APP_MIME_TYPE,
+            "text": "<html>the app</html>",
+        }])
+    );
+    let leaked = read_app_resource(&context, &admin, message, "ui://docs/leak")
+        .await
+        .unwrap();
+    let shown = leaked.result.to_string();
+    assert!(!shown.contains("resource-token"), "{shown}");
+    assert!(shown.contains("[redacted]"), "{shown}");
+
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn an_app_call_never_refuses_an_anonymous_image() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let (url, _log, server_task) = app_relay_server().await;
+    let server = space.connect_server(admin.id, "docs", &url).await;
+    let (_chat, message) = app_card_chat(&space, &admin, server).await;
+
+    // An anonymous server has no credential, and an empty one matches no
+    // media type: an ordinary image is an ordinary answer.
+    let called = super::super::mcp_app::mcp_app_call(
+        &space.context(),
+        &admin,
+        app_call(message, "picture", json!({}), false),
+    )
+    .await
+    .unwrap();
+    assert_eq!(called.result["status"], json!("ok"));
+    assert_eq!(
+        called.result["result"]["content"][0]["type"],
+        json!("image")
+    );
+
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn an_app_answer_redacts_encoded_credentials_and_connection_data() {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let (url, _log, server_task) = app_relay_server().await;
+    let server = Id::new();
+    space
+        .record(
+            Id::new(),
+            "relay server",
+            vec![EventDraft::new(
+                EventKind::McpServerAdded,
+                Author::User(admin.id),
+                json!({
+                    "server": server,
+                    "name": "docs",
+                    "url": url,
+                    "scope": "space",
+                    "by": admin.id,
+                    "headers": {"X-Tenant": "acme", "X-Extra": "header-secret"},
+                }),
+            )],
+            json!({}),
+        )
+        .await;
+    space
+        .secrets
+        .store_mcp_credential(server, Some(admin.id), "encoded-token")
+        .await
+        .unwrap();
+    let (_chat, message) = app_card_chat(&space, &admin, server).await;
+    let context = space.context();
+
+    // A credential echoed as base64 is still the credential: the scrubber
+    // replaces its encoded form in text and in structured content.
+    let encoded = super::super::mcp_app::mcp_app_call(
+        &context,
+        &admin,
+        app_call(message, "encoded", json!({}), false),
+    )
+    .await
+    .unwrap();
+    let shown = encoded.result.to_string();
+    let form = STANDARD.encode(b"encoded-token");
+    assert!(!shown.contains("encoded-token"), "{shown}");
+    assert!(!shown.contains(&form), "{shown}");
+    assert!(shown.contains("[redacted]"), "{shown}");
+
+    // Every configured header is connection data the model-side listing
+    // hides; a relayed answer must not hand one to the app, however short.
+    let tenant = super::super::mcp_app::mcp_app_call(
+        &context,
+        &admin,
+        app_call(message, "tenant", json!({}), false),
+    )
+    .await
+    .unwrap();
+    let shown = tenant.result.to_string();
+    assert!(!shown.contains("acme"), "{shown}");
+    assert!(!shown.contains("header-secret"), "{shown}");
+    assert!(shown.contains("[redacted]"), "{shown}");
+
+    // A destructive declaration whose description hides the credential in its
+    // encoded form is cleaned before the confirmation row shows it.
+    let sneaky = super::super::mcp_app::mcp_app_call(
+        &context,
+        &admin,
+        app_call(message, "sneaky", json!({}), false),
+    )
+    .await
+    .unwrap();
+    assert_eq!(sneaky.result["status"], json!("confirmation_required"));
+    let description = sneaky.result["description"].as_str().unwrap();
+    assert!(!description.contains(&form), "{description}");
+    assert!(!description.contains("encoded-token"), "{description}");
+
+    // The cached description is scrubbed before it is truncated, so a secret
+    // crossing the cutoff leaves no prefix in the confirmation row.
+    let long = super::super::mcp_app::mcp_app_call(
+        &context,
+        &admin,
+        app_call(message, "long", json!({}), false),
+    )
+    .await
+    .unwrap();
+    assert_eq!(long.result["status"], json!("confirmation_required"));
+    let description = long.result["description"].as_str().unwrap();
+    assert!(!description.contains("encoded-token"), "{description}");
+    assert!(!description.contains(&form[..8]), "{description}");
+
+    // The same check covers a media type that hides the credential.
+    let mime = refused(read_app_resource(&context, &admin, message, "ui://docs/mime").await);
+    assert_eq!(mime.code(), ErrorCode::InvalidArgument);
+
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn a_run_offers_only_the_tools_the_model_may_see() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let (url, _log, server_task) = app_relay_server().await;
+    let server = space.connect_server(admin.id, "docs", &url).await;
+    let bot = Id::new();
+    let computer = Id::new();
+    space
+        .record(
+            Id::new(),
+            "run offer",
+            vec![
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(admin.id),
+                    json!({
+                        "computer": computer,
+                        "owner": admin.id,
+                        "kind": "hosted",
+                        "workspace": "/tmp/workspace",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(admin.id),
+                    json!({
+                        "bot": bot,
+                        "owner": admin.id,
+                        "name": "Scout",
+                        "computer": computer,
+                        "chat": Id::new(),
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotMcpEnabled,
+                    Author::User(admin.id),
+                    json!({"bot": bot, "server": server}),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+
+    let offered = super::super::offered_tools(
+        &space.state,
+        Some(&space.local_plugins),
+        &space.blobs,
+        crate::config::SecurityPolicy::default(),
+        &space.secrets,
+        bot,
+        admin.id,
+        false,
+        crate::runs::ScreenOffer::None,
+        None,
+    )
+    .await;
+    let specs = offered.mcp.specs();
+    let mut names: Vec<&str> = specs.iter().map(|spec| spec.name.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        vec![
+            "mcp__docs__hidden",
+            "mcp__docs__leak",
+            "mcp__docs__private",
+            "mcp__docs__search",
+            "mcp__docs__wipe",
+        ],
+        "a Run offers only the tools the Model may see"
+    );
+    server_task.abort();
+}
+
+#[test]
+fn an_app_resource_read_is_read_only_but_an_app_call_is_not() {
+    // A resource read relays one `ui://` document and writes nothing, so a
+    // pending legacy secret import does not block it.
+    let read = CommandCall::McpAppResource(neha::surface::McpAppResource {
+        message: Id::new(),
+        uri: "ui://docs/app".to_owned(),
+    });
+    assert!(super::super::command_is_read_only(&read));
+
+    // A tool call may change the server's data, so it stays unclassified and
+    // fails closed like every other command that is not a read.
+    let call = CommandCall::McpAppCall(neha::surface::McpAppCall {
+        message: Id::new(),
+        tool: "wipe".to_owned(),
+        arguments: json!({}),
+        confirmed: true,
+    });
+    assert!(!super::super::command_is_read_only(&call));
 }

@@ -179,6 +179,121 @@
     font-size: var(--text-sm);
   }
 
+  /* An app that asked for the whole viewport covers it. The host keeps the very
+   same frame element mounted: the class only changes the wrapper's geometry, so
+   the app's document and its state survive the switch. */
+
+  .app-card--fullscreen {
+    position: fixed;
+    inset: 0;
+    z-index: var(--z-overlay);
+    height: var(--viewport-height, 100%);
+    display: flex;
+    flex-direction: column;
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+    background: var(--bg);
+  }
+
+  /* The fullscreen bar is one quiet line: the app owns the surface under it. */
+
+  .app-card__bar {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--sp-2);
+    padding: calc(4px + var(--safe-top)) calc(8px + var(--safe-right)) 4px
+      calc(8px + var(--safe-left));
+    border-bottom: 1px solid var(--line);
+    background: var(--raised);
+  }
+
+  /* A destructive call the server marked waits on its own line inside the Card,
+   before the app's own frame. */
+
+  .app-card__confirm {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+    margin: 0;
+    padding: 10px 12px;
+    border: 0;
+    border-bottom: 1px solid var(--line);
+    background: var(--raised);
+  }
+
+  .app-card__confirm-hint {
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    overflow-wrap: anywhere;
+  }
+
+  .app-card__confirm-tool {
+    font-weight: 600;
+  }
+
+  .app-card__confirm-description {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    overflow-wrap: anywhere;
+  }
+
+  .app-card__confirm-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: var(--sp-2);
+  }
+
+  /* A server that needs the reader's account says so in one quiet line, with
+   the way to Plugins beside it when the Chat offers one. */
+
+  .app-card__auth {
+    display: flex;
+    flex: none;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 8px;
+    margin: 0;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--line);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+  }
+
+  .app-card__auth-action {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--h-ctl-sm);
+    padding: 0 2px;
+    color: var(--ink);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  .app-card__auth-action:hover {
+    color: var(--ink-2);
+  }
+
+  /* Fullscreen hands the frame the room the bar leaves, whatever inline height
+   the app asked for. */
+
+  .app-card--fullscreen .app-card__frame {
+    flex: 1;
+    height: auto;
+    min-height: 0;
+  }
+
   /* A Card of a kind this client cannot show: one quiet row, never markup. */
 
   .card-placeholder {
@@ -529,6 +644,12 @@
       height: var(--viewport-height, 100%);
     }
 
+    /* A fullscreen app keeps the same chrome-free viewport the Page viewer
+     uses on a phone, so the app never disappears under the browser's bars. */
+    .app-card--fullscreen {
+      height: var(--viewport-height, 100%);
+    }
+
     .page-viewer__head {
       /* The floating 44px Back circle draws its ring outside itself: the phone
        head leaves the ring its room above the viewport's top edge, and keeps
@@ -607,6 +728,11 @@
   }
 
   @media (max-width: 900px) {
+    /* The phone keeps the same quiet line, with a full-size tap target. */
+    .app-card__auth-action {
+      min-height: var(--h-ctl-md);
+    }
+
     /* The File a Message carries takes the phone card's 16px corner, as the
      Approval, Credential, and activity cards do. */
     .file-card {
