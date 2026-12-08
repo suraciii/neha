@@ -23,7 +23,7 @@ use crate::commands::plane::CommandPlane;
 use crate::commands::{append, provider_protocol};
 use crate::computer_link::ComputerLinks;
 use crate::expiry::Expiry;
-use crate::local::LocalSandboxRoot;
+use crate::local::{LocalPluginRoot, LocalSandboxRoot};
 use crate::model::ModelClient;
 use crate::remote::{RemoteRuntime, TIMEOUT_GRACE};
 use crate::runs::RunDeps;
@@ -55,7 +55,8 @@ pub(crate) async fn finish_quiet_run(
         store,
         state,
         runtime,
-        local,
+        local_hosted,
+        local_plugins,
         blobs,
         config,
         secrets,
@@ -75,7 +76,8 @@ pub(crate) async fn finish_quiet_run(
     let store: &ProjectedStore = store;
     let state: crate::state::StateRef<'_> = state;
     let blobs: &Blobs = blobs;
-    let local: Option<&LocalSandboxRoot> = local.as_ref();
+    let local: Option<&LocalSandboxRoot> = local_hosted.as_ref();
+    let local_plugins: Option<&LocalPluginRoot> = local_plugins.as_ref();
     let instructions_only: bool = config.skills.instructions_only;
     let secrets: &Secrets = secrets;
     let model: &ModelClient = model;
@@ -236,7 +238,7 @@ pub(crate) async fn finish_quiet_run(
         computer: pending.computer,
         state,
         store,
-        local,
+        local_plugins,
         blobs,
         bot: pending.bot.id,
         run: pending.run,
@@ -490,7 +492,7 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
     let RunDeps {
         store,
         state,
-        local,
+        local_plugins,
         blobs,
         config,
         secrets,
@@ -507,7 +509,7 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
     let store: &ProjectedStore = store;
     let state: crate::state::StateRef<'_> = state;
     let blobs: &Blobs = blobs;
-    let local: Option<&LocalSandboxRoot> = local.as_ref();
+    let local_plugins: Option<&LocalPluginRoot> = local_plugins.as_ref();
     let instructions_only: bool = config.skills.instructions_only;
     let secrets: &Secrets = secrets;
     let model: &ModelClient = model;
@@ -528,7 +530,7 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
     // the prompt they shape, and the run itself uses the same offer.
     let mut offered = offered_tools(
         state,
-        local,
+        local_plugins,
         blobs,
         plane.config.policy.security,
         secrets,
@@ -639,7 +641,8 @@ pub(super) async fn finish_run_with(
         store,
         state,
         runtime,
-        local,
+        local_hosted,
+        local_plugins,
         blobs,
         config,
         secrets,
@@ -659,7 +662,8 @@ pub(super) async fn finish_run_with(
     let store: &ProjectedStore = store;
     let state: crate::state::StateRef<'_> = state;
     let blobs: &Blobs = blobs;
-    let local: Option<&LocalSandboxRoot> = local.as_ref();
+    let local: Option<&LocalSandboxRoot> = local_hosted.as_ref();
+    let local_plugins: Option<&LocalPluginRoot> = local_plugins.as_ref();
     let instructions_only: bool = config.skills.instructions_only;
     let secrets: &Secrets = secrets;
     let model: &ModelClient = model;
@@ -828,7 +832,7 @@ pub(super) async fn finish_run_with(
         computer,
         state,
         store,
-        local,
+        local_plugins,
         blobs,
         bot: pending.bot.id,
         run: pending.run,
@@ -870,7 +874,7 @@ pub(super) async fn finish_run_with(
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn offered_tools(
     state: crate::state::StateRef<'_>,
-    local: Option<&LocalSandboxRoot>,
+    local_plugins: Option<&LocalPluginRoot>,
     blobs: &Blobs,
     security: crate::config::SecurityPolicy,
     secrets: &Secrets,
@@ -882,7 +886,7 @@ pub(crate) async fn offered_tools(
 ) -> OfferedTools {
     let mut offered = discover_tools(
         state,
-        local,
+        local_plugins,
         secrets,
         bot,
         acting,
@@ -958,7 +962,7 @@ impl RunMcpCapabilities for CommandMcp<'_> {
     fn stdio_spec<'a>(
         &'a self,
         state: crate::state::StateRef<'a>,
-        local: Option<&'a LocalSandboxRoot>,
+        local_plugins: Option<&'a LocalPluginRoot>,
         secrets: &'a Secrets,
         bot: Id,
         acting: Id,
@@ -966,7 +970,7 @@ impl RunMcpCapabilities for CommandMcp<'_> {
     ) -> StdioSpecFuture<'a> {
         Box::pin(stdio_spec(
             state,
-            local,
+            local_plugins,
             self.blobs,
             self.security.allow_stdio_mcp,
             secrets,

@@ -601,6 +601,7 @@ impl Hosting {
             config.multi_space,
             Some(&config.domain),
             config.worker_config.is_some(),
+            crate::config::containerized_space(),
             None,
         )
         .expect("a test deployment policy");
@@ -782,6 +783,7 @@ impl Hosting {
             config.multi_space,
             Some(&config.domain),
             config.worker_config.is_some(),
+            crate::config::containerized_space(),
             max_spaces,
         )
         .map_err(|error| HostingError::Message(error.to_string()))?;
@@ -1056,6 +1058,7 @@ impl Hosting {
             config.multi_space,
             Some(&config.domain),
             config.worker_config.is_some(),
+            crate::config::containerized_space(),
             None,
         )
         .map_err(|error| HostingError::Message(error.to_string()))?;

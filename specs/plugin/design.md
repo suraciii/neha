@@ -139,6 +139,10 @@ A `stdio` server runs on the Space's machine in a sandbox that mounts the system
 
 Multi-Space and Cluster deployments MUST refuse both installation and launch. A containerized Standalone deployment MUST refuse both.
 
+On macOS a `Local Space` runs a `stdio` server under Seatbelt (`sandbox-exec`) with a profile built for that server. The profile keeps the Space's home (`NEHA_HOME`) unreadable and unwritable, makes the extracted package (`PLUGIN_ROOT`) read-only, and allows read and write only in the server's data directory (`PLUGIN_DATA`).
+
+It denies `process-info*` and `signal` against processes outside the sandbox, so a server cannot read the Space's process environment or credentials through another process. A data directory nested inside the Space's home gets metadata-only rules for each ancestor. The server's `NEHA_MCP_TOKEN` reaches it only through its environment.
+
 An allowed `stdio` launch extracts the stored Plugin archive into a temporary directory before it starts the process. The launch's client owns that directory and removes it after the process exits. `${PLUGIN_ROOT}` names the extraction; `${PLUGIN_DATA}` continues to name the Plugin's persistent data directory.
 
 On Windows an Admin allows an unsandboxed server with `NEHA_ALLOW_UNSANDBOXED_MCP=1`. Without it, Neha skips the server and reports why.

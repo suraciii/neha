@@ -243,7 +243,7 @@ impl RedactingRuntime<'_> {
                     .run(async {
                         stdio_spec(
                             self.state,
-                            self.local,
+                            self.local_plugins,
                             self.blobs,
                             self.security().allow_stdio_mcp,
                             secrets,

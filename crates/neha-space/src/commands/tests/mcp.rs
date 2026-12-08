@@ -395,7 +395,7 @@ async fn a_stdio_launch_spec_resolves_roots_arguments_cwd_and_credential() {
 
     let spec = super::super::stdio_spec(
         &space.state,
-        Some(&space.local),
+        Some(&space.local_plugins),
         &space.blobs,
         true,
         &space.secrets,
@@ -461,7 +461,7 @@ async fn a_stdio_launch_spec_resolves_roots_arguments_cwd_and_credential() {
     // Another account reads the Space's credential.
     let spec = super::super::stdio_spec(
         &space.state,
-        Some(&space.local),
+        Some(&space.local_plugins),
         &space.blobs,
         true,
         &space.secrets,
@@ -479,7 +479,7 @@ async fn a_stdio_launch_spec_resolves_roots_arguments_cwd_and_credential() {
     space.corrupt_secret(&format!("mcp:{server}:space")).await;
     let error = super::super::stdio_spec(
         &space.state,
-        Some(&space.local),
+        Some(&space.local_plugins),
         &space.blobs,
         true,
         &space.secrets,
@@ -504,7 +504,7 @@ async fn a_stdio_launch_spec_resolves_roots_arguments_cwd_and_credential() {
         .await;
     let error = super::super::stdio_spec(
         &space.state,
-        Some(&space.local),
+        Some(&space.local_plugins),
         &space.blobs,
         true,
         &space.secrets,
@@ -525,7 +525,7 @@ async fn a_stdio_launch_spec_resolves_roots_arguments_cwd_and_credential() {
     space.secrets.discard_mcp_credential(server, None).await;
     let spec = super::super::stdio_spec(
         &space.state,
-        Some(&space.local),
+        Some(&space.local_plugins),
         &space.blobs,
         true,
         &space.secrets,
@@ -562,7 +562,7 @@ async fn a_stdio_launch_spec_resolves_roots_arguments_cwd_and_credential() {
     let view = space.state.read().unwrap().mcp(orphan).cloned().unwrap();
     let error = super::super::stdio_spec(
         &space.state,
-        Some(&space.local),
+        Some(&space.local_plugins),
         &space.blobs,
         true,
         &space.secrets,
@@ -592,7 +592,7 @@ async fn a_containerized_space_refuses_a_recorded_stdio_launch() {
     let view = space.state.read().unwrap().mcp(server).cloned().unwrap();
     let error = super::super::stdio_spec(
         &space.state,
-        Some(&space.local),
+        Some(&space.local_plugins),
         &space.blobs,
         false,
         &space.secrets,
@@ -635,7 +635,7 @@ async fn a_stdio_launch_refuses_a_record_name_that_differs_from_the_manifest() {
         space.state.write().unwrap().plugins[0].name = name.to_owned();
         let error = super::super::stdio_spec(
             &space.state,
-            Some(&space.local),
+            Some(&space.local_plugins),
             &space.blobs,
             true,
             &space.secrets,
@@ -1325,7 +1325,7 @@ async fn a_stdio_server_that_cannot_launch_keeps_its_tools_out_of_a_run() {
 
     let offered = super::super::offered_tools(
         &space.state,
-        Some(&space.local),
+        Some(&space.local_plugins),
         &space.blobs,
         crate::config::SecurityPolicy::default(),
         &space.secrets,
@@ -1683,7 +1683,7 @@ async fn the_admin_attaches_the_space_credential_to_a_package_stdio_server() {
     let view = space.state.read().unwrap().mcp(server).cloned().unwrap();
     let spec = super::super::stdio_spec(
         &space.state,
-        Some(&space.local),
+        Some(&space.local_plugins),
         &space.blobs,
         true,
         &space.secrets,
@@ -2325,7 +2325,7 @@ async fn discovery_and_calls_send_the_configured_headers_without_a_credential() 
 
     let offered = super::super::offered_tools(
         &space.state,
-        Some(&space.local),
+        Some(&space.local_plugins),
         &space.blobs,
         crate::config::SecurityPolicy::default(),
         &space.secrets,
@@ -2372,7 +2372,7 @@ async fn discovery_and_calls_send_the_configured_headers_without_a_credential() 
         computer: Id::new(),
         state: &space.state,
         store: &space.store,
-        local: Some(&space.local),
+        local_plugins: Some(&space.local_plugins),
         blobs: &space.blobs,
         bot,
         run,
@@ -2548,7 +2548,7 @@ async fn an_mcp_server_error_never_carries_a_vault_value() {
         .unwrap();
     let offered = super::super::offered_tools(
         &space.state,
-        Some(&space.local),
+        Some(&space.local_plugins),
         &space.blobs,
         crate::config::SecurityPolicy::default(),
         &space.secrets,
@@ -2570,7 +2570,7 @@ async fn an_mcp_server_error_never_carries_a_vault_value() {
         computer,
         state: &space.state,
         store: &space.store,
-        local: Some(&space.local),
+        local_plugins: Some(&space.local_plugins),
         blobs: &space.blobs,
         bot,
         run,
@@ -2657,7 +2657,7 @@ async fn a_generated_header_the_record_holds_never_overrides_the_clients_own() {
 
     let offered = super::super::offered_tools(
         &space.state,
-        Some(&space.local),
+        Some(&space.local_plugins),
         &space.blobs,
         crate::config::SecurityPolicy::default(),
         &space.secrets,

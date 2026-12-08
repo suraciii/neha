@@ -36,7 +36,7 @@ mod spaces;
 fn each_deployment_policy_states_its_own_sign_in_and_egress_rules() {
     use crate::config::{AddressMode, DeploymentMode, DeploymentPolicy, SecurityPolicy, UxMode};
 
-    let local = DeploymentPolicy::resolve(DeploymentMode::Local, false, None, false, None)
+    let local = DeploymentPolicy::resolve(DeploymentMode::Local, false, None, false, false, None)
         .expect("a Local policy");
     assert_eq!(local.ux_mode, UxMode::Single);
     assert_eq!(
@@ -56,21 +56,47 @@ fn each_deployment_policy_states_its_own_sign_in_and_egress_rules() {
     );
 
     let hosted_single =
-        DeploymentPolicy::resolve(DeploymentMode::Standalone, false, None, false, None)
+        DeploymentPolicy::resolve(DeploymentMode::Standalone, false, None, false, false, None)
             .expect("a Hosted single-Space policy");
     assert_eq!(hosted_single.ux_mode, UxMode::Single);
     assert!(hosted_single.security.require_email);
     assert!(hosted_single.security.allow_stdio_mcp);
     assert_eq!(hosted_single.max_spaces, Some(1));
 
-    let containerized =
-        DeploymentPolicy::resolve(DeploymentMode::Standalone, false, None, true, None)
-            .expect("a containerized policy");
-    assert!(!containerized.security.allow_stdio_mcp);
+    let worker_backed =
+        DeploymentPolicy::resolve(DeploymentMode::Standalone, false, None, true, false, None)
+            .expect("a Worker-backed Hosted policy");
+    assert!(
+        !worker_backed.security.allow_stdio_mcp,
+        "a Supervisor-backed Hosted Space refuses stdio servers"
+    );
 
-    let cluster_single =
-        DeploymentPolicy::resolve(DeploymentMode::Cluster, false, Some(DOMAIN), false, None)
-            .expect("a Cluster single-Space policy");
+    let local_worker_backed =
+        DeploymentPolicy::resolve(DeploymentMode::Local, false, None, true, false, None)
+            .expect("a Local policy with a Supervisor");
+    assert!(
+        local_worker_backed.security.allow_stdio_mcp,
+        "a Local Space keeps its host-native stdio sandbox even when a Supervisor supplies its \
+         Hosted Computers"
+    );
+
+    let containerized =
+        DeploymentPolicy::resolve(DeploymentMode::Standalone, false, None, false, true, None)
+            .expect("a containerized policy");
+    assert!(
+        !containerized.security.allow_stdio_mcp,
+        "a container image refuses stdio servers even when Workers are disabled"
+    );
+
+    let cluster_single = DeploymentPolicy::resolve(
+        DeploymentMode::Cluster,
+        false,
+        Some(DOMAIN),
+        false,
+        false,
+        None,
+    )
+    .expect("a Cluster single-Space policy");
     assert!(cluster_single.security.require_email);
     assert!(!cluster_single.security.allow_stdio_mcp);
     assert_eq!(cluster_single.max_spaces, Some(1));
@@ -79,6 +105,7 @@ fn each_deployment_policy_states_its_own_sign_in_and_egress_rules() {
         DeploymentMode::Standalone,
         true,
         Some("neha.test"),
+        false,
         false,
         Some(5),
     )
@@ -96,7 +123,8 @@ fn each_deployment_policy_states_its_own_sign_in_and_egress_rules() {
     assert!(!hosted_multi.security.allow_process_master_key);
     assert_eq!(hosted_multi.max_spaces, Some(5));
 
-    let no_domain = DeploymentPolicy::resolve(DeploymentMode::Standalone, true, None, false, None);
+    let no_domain =
+        DeploymentPolicy::resolve(DeploymentMode::Standalone, true, None, false, false, None);
     assert!(
         no_domain.is_err(),
         "a multi-Space deployment needs a domain"
@@ -263,9 +291,15 @@ async fn two_hostings_keep_their_own_deployment_policy() {
 async fn a_multi_space_pool_refuses_a_loopback_destination() {
     use crate::config::{DeploymentMode, DeploymentPolicy};
 
-    let policy =
-        DeploymentPolicy::resolve(DeploymentMode::Standalone, true, Some(DOMAIN), false, None)
-            .expect("a multi-Space policy");
+    let policy = DeploymentPolicy::resolve(
+        DeploymentMode::Standalone,
+        true,
+        Some(DOMAIN),
+        false,
+        false,
+        None,
+    )
+    .expect("a multi-Space policy");
     let transport = SharedTransport::new(policy.security).expect("the shared HTTP pools");
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")

@@ -1,20 +1,18 @@
 //! Linux stdio sandbox, launch, probe, and process lifetime.
 //!
-//! This module owns the bubblewrap policy and the descriptor-anchored working
-//! directory walk. The parent owns the protocol, session, and shared launch
+//! This module owns the bubblewrap policy. The parent owns the protocol,
+//! session, descriptor-anchored working directory walk, and shared launch
 //! validation.
 
 use std::ffi::OsString;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use tokio::process::{Child, Command};
 
 use super::{
-    MOUNT_UNREADABLE, StdioError, StdioSpec, WORKING_DIRECTORY_ESCAPES, WORKING_DIRECTORY_MISSING,
-    WORKING_DIRECTORY_UNCREATABLE, WORKING_DIRECTORY_UNREADABLE, bwrap_environment,
-    canonical_or_original, finish_working_directory, is_executable, prepare_launch,
-    sandbox_unavailable_error, sandboxed_environment, unreachable_error, unusable_error,
+    StdioError, StdioSpec, bwrap_environment, canonical_or_original, is_executable, prepare_launch,
+    sandbox_unavailable_error, sandboxed_environment, unreachable_error,
 };
 
 /// The sanitized `PATH` a sandboxed server starts from.
@@ -215,107 +213,6 @@ pub(super) fn sandbox_path() -> OsString {
 #[cfg(target_os = "linux")]
 pub(super) fn sandbox_temp_directory(_spec: &StdioSpec) -> OsString {
     OsString::from("/tmp")
-}
-
-/// The data root's walk, anchored to opened directory descriptors.
-///
-/// The root is opened first, and every step is relative to the descriptor of
-/// the directory before it: `statat` with `AT_SYMLINK_NOFOLLOW` classifies the
-/// component, and `openat` with `O_DIRECTORY | O_NOFOLLOW` opens it only when
-/// it is a real directory. A symlink is a fixed escape refusal and any other
-/// non-directory is the fixed "not a directory" refusal, so nothing is created
-/// through a path the walk did not verify. A missing component is created with
-/// `mkdirat` beside the same descriptor and opened the same way, and the
-/// working directory is built from the canonical root plus the names the
-/// descriptors verified.
-///
-/// The walk is the Linux sandbox's: only a Linux launch reaches it, and only
-/// Linux builds the module's sandbox-scoped helpers.
-#[cfg(target_os = "linux")]
-pub(super) fn walk_data_root(
-    canonical_root: &Path,
-    relative: &Path,
-    create: bool,
-) -> Result<PathBuf, StdioError> {
-    use rustix::fs::{AtFlags, CWD, FileType, Mode, OFlags, openat, statat};
-
-    let directory_flags = OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let mut directory = openat(CWD, canonical_root, directory_flags, Mode::empty())
-        .map_err(|_| unusable_error(MOUNT_UNREADABLE))?;
-    let mut resolved = canonical_root.to_path_buf();
-    for component in relative.components() {
-        let Component::Normal(name) = component else {
-            return Err(unusable_error(WORKING_DIRECTORY_ESCAPES));
-        };
-        let path = Path::new(name);
-        // Classify the component before opening it: with `O_DIRECTORY` a
-        // symlink fails as "not a directory", and the fixed reason a link
-        // deserves is the escape one.
-        let exists = match statat(&directory, path, AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(stat) => match FileType::from_raw_mode(stat.st_mode) {
-                FileType::Symlink => {
-                    return Err(sandbox_unavailable_error(WORKING_DIRECTORY_ESCAPES));
-                }
-                FileType::Directory => true,
-                _ => return Err(unusable_error(WORKING_DIRECTORY_MISSING)),
-            },
-            Err(error) if error == rustix::io::Errno::NOENT => false,
-            Err(_) => return Err(unusable_error(WORKING_DIRECTORY_MISSING)),
-        };
-        if !exists {
-            if !create {
-                // A listing checks only what is there; the launch creates the
-                // missing components and everything after them.
-                return Ok(resolved);
-            }
-            create_data_component(&directory, path)?;
-        }
-        match openat(&directory, path, directory_flags, Mode::empty()) {
-            Ok(opened) => {
-                directory = opened;
-                resolved.push(name);
-            }
-            Err(error) => return Err(working_directory_open_error(error)),
-        }
-    }
-    finish_working_directory(&resolved)?;
-    Ok(resolved)
-}
-
-/// Creates one missing data-rooted component beside its parent descriptor.
-///
-/// A component another launch created after the walk classified it as missing
-/// is not a failure: `mkdirat` answers `EEXIST`, and the caller's `openat`
-/// still decides whether the component is a directory it can enter. A file or
-/// link that replaced it is refused there.
-#[cfg(target_os = "linux")]
-fn create_data_component(directory: &rustix::fd::OwnedFd, name: &Path) -> Result<(), StdioError> {
-    use rustix::fs::{Mode, mkdirat};
-
-    match mkdirat(directory, name, Mode::from_bits_truncate(0o777)) {
-        Ok(()) | Err(rustix::io::Errno::EXIST) => Ok(()),
-        Err(_) => Err(unusable_error(WORKING_DIRECTORY_UNCREATABLE)),
-    }
-}
-
-/// Maps an error opening one working-directory component to its fixed reason.
-///
-/// The component's type was checked with `statat` first, so these are the
-/// races and permission failures left: either way the walk refuses instead of
-/// creating or starting anything through the path.
-#[cfg(target_os = "linux")]
-fn working_directory_open_error(error: rustix::io::Errno) -> StdioError {
-    match error {
-        // `O_NOFOLLOW` refuses a symlink that replaced the checked directory
-        // between the two calls, and a path below one could leave the root.
-        rustix::io::Errno::LOOP | rustix::io::Errno::NOTDIR => {
-            sandbox_unavailable_error(WORKING_DIRECTORY_ESCAPES)
-        }
-        rustix::io::Errno::ACCESS | rustix::io::Errno::PERM => {
-            unusable_error(WORKING_DIRECTORY_UNREADABLE)
-        }
-        _ => unusable_error(WORKING_DIRECTORY_MISSING),
-    }
 }
 
 /// Resolves one program name on this machine's `PATH`.

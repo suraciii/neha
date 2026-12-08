@@ -17,7 +17,7 @@ use serde_json::json;
 
 use crate::blobs::Blobs;
 use crate::commands::plane::CommandPlane;
-use crate::local::LocalSandboxRoot;
+use crate::local::LocalPluginRoot;
 use crate::runs::{
     ActionScrubber, McpCatalog, ReasoningRedactor, RunActionRuntime, RunLog, RunRuntime,
 };
@@ -52,8 +52,9 @@ pub(crate) struct RedactingRuntime<'a> {
     pub(crate) state: crate::state::StateRef<'a>,
     /// The record and its current Vault values.
     pub(crate) store: &'a Store,
-    /// The local Package-data root, absent for Worker-backed Spaces.
-    pub(crate) local: Option<&'a LocalSandboxRoot>,
+    /// The local Package-data root, absent when this deployment refuses
+    /// `stdio` MCP servers.
+    pub(crate) local_plugins: Option<&'a LocalPluginRoot>,
     pub(crate) blobs: &'a Blobs,
     pub(crate) bot: Id,
     pub(crate) run: Id,

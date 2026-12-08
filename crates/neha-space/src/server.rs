@@ -625,6 +625,19 @@ pub mod test_support {
         server.worker_runtime.is_some()
     }
 
+    /// Returns whether the resolved policy allows `stdio` MCP servers.
+    pub fn stdio_allowed_for_test(server: &SpaceServer) -> bool {
+        server.config.policy.security.allow_stdio_mcp
+    }
+
+    /// Returns which local roots the real startup path created.
+    pub fn local_roots_for_test(server: &SpaceServer) -> (bool, bool) {
+        (
+            server.local_hosted.is_some(),
+            server.local_plugins.is_some(),
+        )
+    }
+
     /// Opens an independent PostgreSQL runtime for multi-owner tests.
     #[cfg(feature = "postgres")]
     pub async fn open_postgres(

@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 
 use crate::blobs::Blobs;
 use crate::identity::Account;
-use crate::local::LocalSandboxRoot;
+use crate::local::LocalPluginRoot;
 use crate::plugins::{PackageExtraction, materialize_package, package_executable_paths};
 use crate::secrets::Secrets;
 use crate::server::ApiError;
@@ -215,7 +215,7 @@ pub(super) async fn selected_mcp_credential(
     }
 }
 
-/// Resolves one stdio server's launch specification against the local sandbox root.
+/// Resolves one stdio server's launch specification against the local package root.
 ///
 /// The record keeps the package's symbolic form: the command is resolved
 /// against the temporary directory extracted for this launch, and the two
@@ -232,7 +232,7 @@ pub(super) async fn selected_mcp_credential(
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn stdio_spec(
     state: crate::state::StateRef<'_>,
-    local: Option<&LocalSandboxRoot>,
+    local_plugins: Option<&LocalPluginRoot>,
     blobs: &Blobs,
     allow_stdio: bool,
     secrets: &Secrets,
@@ -240,10 +240,10 @@ pub(super) async fn stdio_spec(
     acting: Id,
     server: &McpServerView,
 ) -> Result<crate::stdio::StdioSpec, String> {
-    let local = local.ok_or_else(|| crate::hosting::STDIO_REFUSAL.to_owned())?;
+    let local_plugins = local_plugins.ok_or_else(|| crate::hosting::STDIO_REFUSAL.to_owned())?;
     let (locations, plugin_root, guard) =
         installed_stdio_package(state, blobs, allow_stdio, server).await?;
-    let plugin_data = local.plugin_data_dir(&locations.name);
+    let plugin_data = local_plugins.plugin_data_dir(&locations.name);
     let StdioLocations { recorded, .. } = locations;
     let command = crate::stdio::resolve_command(&recorded.command, &plugin_root)
         .map_err(|error| error.to_string())?;
@@ -285,7 +285,7 @@ pub(super) async fn stdio_spec(
         cwd,
         plugin_root,
         plugin_data,
-        space_home: local.root().to_path_buf(),
+        space_home: local_plugins.space_home().to_path_buf(),
         credential,
         package_guard: Some(guard),
     })
@@ -305,8 +305,8 @@ async fn stdio_launchable(
     context: &CommandContext<'_>,
     server: &McpServerView,
 ) -> Result<(), String> {
-    let local = context
-        .local
+    let local_plugins = context
+        .local_plugins
         .ok_or_else(|| crate::hosting::STDIO_REFUSAL.to_owned())?;
     let (locations, plugin_root, guard) = installed_stdio_package(
         context.state,
@@ -315,7 +315,7 @@ async fn stdio_launchable(
         server,
     )
     .await?;
-    let plugin_data = local.plugin_data_dir(&locations.name);
+    let plugin_data = local_plugins.plugin_data_dir(&locations.name);
     let StdioLocations { recorded, .. } = locations;
     let command = crate::stdio::resolve_command(&recorded.command, &plugin_root)
         .map_err(|error| error.to_string())?;
@@ -329,7 +329,7 @@ async fn stdio_launchable(
         cwd: recorded_working_directory(&recorded, &plugin_root, &plugin_data)?,
         plugin_root,
         plugin_data,
-        space_home: local.root().to_path_buf(),
+        space_home: local_plugins.space_home().to_path_buf(),
         credential: None,
         package_guard: Some(guard),
     };

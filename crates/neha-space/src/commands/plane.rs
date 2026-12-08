@@ -14,7 +14,7 @@ use crate::computer_link::ComputerLinks;
 use crate::config::SpaceConfig;
 use crate::expiry::Expiry;
 use crate::identity::{Account, Identity};
-use crate::local::LocalSandboxRoot;
+use crate::local::{LocalPluginRoot, LocalSandboxRoot};
 use crate::oauth::OAuthClient;
 use crate::package_index::PackageIndexCache;
 use crate::presence::Presence;
@@ -196,7 +196,12 @@ pub struct CommandPlane {
     pub(crate) runtime: SharedRuntime,
     pub(crate) closed: Arc<AtomicBool>,
     pub(crate) config: Arc<SpaceConfig>,
-    pub(crate) local: Option<LocalSandboxRoot>,
+    /// The path root of a process-local Hosted Computer; absent when a
+    /// Supervisor supplies the Workspaces or the deployment keeps none.
+    pub(crate) local_hosted: Option<LocalSandboxRoot>,
+    /// The path root a `stdio` MCP server's data lives in; absent when this
+    /// deployment refuses `stdio` servers.
+    pub(crate) local_plugins: Option<LocalPluginRoot>,
     pub(crate) blobs: Arc<Blobs>,
     pub(crate) secrets: Arc<Secrets>,
     pub(crate) identity: Identity,
@@ -266,7 +271,8 @@ impl CommandPlane {
             state: &self.state,
             runtime: &self.runtime,
             config: &self.config,
-            local: self.local.as_ref(),
+            local_hosted: self.local_hosted.as_ref(),
+            local_plugins: self.local_plugins.as_ref(),
             blobs: &self.blobs,
             secrets: &self.secrets,
             identity: &self.identity,

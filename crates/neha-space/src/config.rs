@@ -184,12 +184,22 @@ impl DeploymentPolicy {
     /// Resolves the policy a deployment runs under before it opens a listener.
     ///
     /// `multi_space` is the Operator's request to host many Spaces, `domain`
-    /// is the public host that request needs, and `containerized` is whether
-    /// the Space runs on a Worker backend instead of a local sandbox.
+    /// is the public host that request needs, `worker_backed` is whether a
+    /// Supervisor supplies the deployment's Hosted Computers, and
+    /// `containerized` is whether this Space runs in its container image
+    /// (`NEHA_CONTAINERIZED=1`).
+    ///
+    /// The two last values answer different questions and both are needed: a
+    /// containerized Space has no supported local-process sandbox even when it
+    /// disables its Workers, and a Local Space keeps its local `stdio` sandbox
+    /// even when a Supervisor supplies its Hosted Computers. A missing value
+    /// never widens the policy: a containerized Space and a Worker-backed
+    /// Hosted Space both refuse `stdio` MCP servers.
     pub fn resolve(
         deployment: DeploymentMode,
         multi_space: bool,
         domain: Option<&str>,
+        worker_backed: bool,
         containerized: bool,
         max_spaces: Option<u32>,
     ) -> Result<Self, ConfigError> {
@@ -223,13 +233,27 @@ impl DeploymentPolicy {
             },
             security: SecurityPolicy {
                 require_email: deployment != DeploymentMode::Local,
-                allow_stdio_mcp: deployment != DeploymentMode::Cluster && !containerized,
+                allow_stdio_mcp: !deployment.is_cluster()
+                    && !containerized
+                    && (deployment == DeploymentMode::Local || !worker_backed),
                 allow_private_endpoints: true,
                 allow_process_master_key: true,
             },
             max_spaces: Some(1),
         })
     }
+}
+
+/// Whether this process runs inside the Space's container image.
+///
+/// The image sets the variable itself, so a containerized Deployment that
+/// disables its Workers still refuses `stdio` MCP servers: the flag states the
+/// runtime boundary rather than the presence of a Supervisor, which is why a
+/// missing variable can only narrow the policy at the callers that know the
+/// Worker configuration.
+#[must_use]
+pub(crate) fn containerized_space() -> bool {
+    std::env::var("NEHA_CONTAINERIZED").is_ok_and(|value| value == "1")
 }
 
 /// Validates deployment configuration without opening a database or listener.
@@ -307,7 +331,15 @@ pub fn validate_startup_config_with_resources(
         }
     }
     match deployment {
-        DeploymentMode::Local => {}
+        DeploymentMode::Local => {
+            if space_resources {
+                validate_workers_values(
+                    deployment,
+                    std::env::var("NEHA_WORKER_SUPERVISOR_URL").ok().as_deref(),
+                    std::env::var("NEHA_WORKERS_DISABLED").ok().as_deref(),
+                )?;
+            }
+        }
         DeploymentMode::Standalone => {
             validate_kek(deployment)?;
             if space_resources {

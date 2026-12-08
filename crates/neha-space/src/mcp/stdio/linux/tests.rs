@@ -1,10 +1,11 @@
 use tempfile::TempDir;
 
-use super::super::resolve_command;
+use super::super::{
+    WORKING_DIRECTORY_ESCAPES, WORKING_DIRECTORY_MISSING, create_data_component, resolve_command,
+};
 use super::{
-    BASE_PATH, StdioError, StdioSpec, WORKING_DIRECTORY_ESCAPES, WORKING_DIRECTORY_MISSING,
-    check_launch, check_space_home, prepare_launch, sandbox_arguments, sandbox_command,
-    sandboxed_environment,
+    BASE_PATH, StdioError, StdioSpec, check_launch, check_space_home, prepare_launch,
+    sandbox_arguments, sandbox_command, sandboxed_environment,
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -598,8 +599,8 @@ fn creating_a_data_working_directory_component_twice_is_not_a_failure() {
     .expect("the temporary root opens");
     let name = Path::new("work");
 
-    super::create_data_component(&directory, name).expect("the first launch creates it");
-    super::create_data_component(&directory, name)
+    create_data_component(&directory, name).expect("the first launch creates it");
+    create_data_component(&directory, name)
         .expect("the second launch is answered EEXIST, not a failure");
 
     assert!(root.path().join("work").is_dir());
@@ -607,7 +608,7 @@ fn creating_a_data_working_directory_component_twice_is_not_a_failure() {
     // Accepting `EEXIST` is not accepting the component: a file another
     // creator left is refused by the `openat` the walk enters it with.
     std::fs::write(root.path().join("file"), b"not a directory").unwrap();
-    super::create_data_component(&directory, Path::new("file"))
+    create_data_component(&directory, Path::new("file"))
         .expect("a component that is already there is not created twice");
     assert!(
         rustix::fs::openat(

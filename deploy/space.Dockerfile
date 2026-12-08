@@ -27,6 +27,7 @@ USER 10001:10001
 ENV NEHA_HOME=/data \
     HOME=/data/home \
     NEHA_BIND=0.0.0.0 \
+    NEHA_CONTAINERIZED=1 \
     NEHA_UI_DIR=/app/ui
 EXPOSE 7337
 ENTRYPOINT ["neha", "serve", "--port", "7337", "--ui", "/app/ui"]

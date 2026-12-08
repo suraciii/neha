@@ -616,7 +616,8 @@ jobs:
 
       - name: Check the Rust workspace
         run: cargo check --locked --workspace --all-targets --all-features
-
+      - name: Exercise the macOS stdio MCP Seatbelt
+        run: cargo test --locked -p neha-space --lib --all-features mcp::stdio
       - name: Exercise the macOS Local Computer fence and live permissions
         run: 'cargo test --locked -p neha-computer --lib local::'
 

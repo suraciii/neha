@@ -27,7 +27,7 @@ use crate::commands;
 use crate::computer_link::ComputerLinks;
 use crate::config::{Config, DeploymentMode, DeploymentPolicy, SecurityPolicy, Storage};
 use crate::conversation::drafts::MessageDraft;
-use crate::local::LocalSandboxRoot;
+use crate::local::{LocalPluginRoot, LocalSandboxRoot};
 use crate::model::ModelClient;
 use crate::proxy::ProxyConfig;
 use crate::runs::{RecoveryPlan, RunDeps, RunQueue, known_usage};
@@ -518,7 +518,7 @@ impl SpaceServer {
     /// The single-Space policy a test-only PostgreSQL open runs under.
     #[cfg(all(feature = "postgres", feature = "test-support"))]
     fn local_test_policy(deployment: DeploymentMode) -> DeploymentPolicy {
-        DeploymentPolicy::resolve(deployment, false, None, false, Some(1))
+        DeploymentPolicy::resolve(deployment, false, None, false, false, Some(1))
             .expect("a single-origin policy needs no domain")
     }
 
@@ -544,6 +544,7 @@ impl SpaceServer {
             auth_mode.is_delegated(),
             public_url.as_deref().and_then(authority_of).as_deref(),
             worker_config.is_some(),
+            crate::config::containerized_space(),
             None,
         )?;
         Self::open_with_ui_workers_with_clock_and_cluster(
@@ -614,8 +615,11 @@ impl SpaceServer {
             )));
         }
         let home_lock = Arc::new(HomeLock::acquire(&home)?);
-        home.prepare_after_lock(worker_config.is_some())?;
         let worker_backed = worker_config.is_some();
+        let workers_disabled = crate::workers::workers_disabled_from_env();
+        let local_hosted = !worker_backed && !workers_disabled && !deployment_mode.is_cluster();
+        let local_plugins = policy.security.allow_stdio_mcp;
+        home.prepare_after_lock(local_hosted, local_plugins)?;
         let delegated = auth_mode.is_delegated();
         let session_cookie = session_cookie_name_for(&home, &auth_mode);
         let browser_host = public_url
@@ -657,8 +661,8 @@ impl SpaceServer {
             ),
             None => CatalogStore::with_cache(&config.catalog, catalog_cache, policy.security),
         });
-        let local = (!worker_backed && !deployment_mode.is_cluster())
-            .then(|| LocalSandboxRoot::from_home(&home));
+        let local_hosted = local_hosted.then(|| LocalSandboxRoot::from_home(&home));
+        let local_plugins = local_plugins.then(|| LocalPluginRoot::from_home(&home));
         #[cfg(feature = "postgres")]
         let (store, identity, ownership): (
             Arc<ProjectedStore>,
@@ -827,7 +831,8 @@ impl SpaceServer {
             ownership,
             plane: Arc::new(crate::commands::plane::CommandPlane {
                 config: space_config.clone(),
-                local,
+                local_hosted,
+                local_plugins,
                 store: Arc::clone(&store),
                 closed: Arc::clone(&closed),
                 identity,
@@ -1023,7 +1028,8 @@ impl SpaceServer {
             state: Arc::clone(&self.state),
             runtime: Arc::clone(&self.runtime),
             config: self.config.clone(),
-            local: self.local.clone(),
+            local_hosted: self.local_hosted.clone(),
+            local_plugins: self.local_plugins.clone(),
             blobs: Arc::clone(&self.blobs),
             secrets: Arc::clone(&self.secrets),
             model: Arc::clone(&self.model),
