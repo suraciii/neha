@@ -4,6 +4,7 @@ import { t } from "@/shared/i18n";
 import DesktopUpdateFooter from "@/shared/ui/DesktopUpdateFooter";
 import Icon from "@/shared/ui/Icon";
 import SpaceList from "@/shared/ui/SpaceList";
+import "./SpacesMenu.css";
 
 // The picker the desktop shell shows over a Space's chip: every Space the shell
 // remembers, with the two row actions, and the way to add one. It reads and

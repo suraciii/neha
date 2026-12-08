@@ -1,4 +1,5 @@
-/* The Bot's picture.
+@layer primitives {
+  /* The Bot's picture.
  *
  * Every Bot is a d20: a central triangular face carries the roll, a faceted surround
  * gives it the dice silhouette, and a cream numeral sits inside the
@@ -11,145 +12,151 @@
  * a derived theme role.
  */
 
-.bav {
-  --bav-size: 32px;
-  --bav-dot: 7px;
-  /* The ground the picture stands on, so the state dot reads as a badge on it
+  .bav {
+    --bav-size: 32px;
+    --bav-dot: 7px;
+    /* The ground the picture stands on, so the state dot reads as a badge on it
    * rather than as part of the shape. The roster sets it per row. */
-  --bav-ground: var(--raised);
-  position: relative;
-  display: inline-grid;
-  place-items: center;
-  width: var(--bav-size);
-  height: var(--bav-size);
-  flex: none;
-  vertical-align: middle;
-}
+    --bav-ground: var(--raised);
+    position: relative;
+    display: inline-grid;
+    place-items: center;
+    width: var(--bav-size);
+    height: var(--bav-size);
+    flex: none;
+    vertical-align: middle;
+  }
 
-.bav--sm {
-  --bav-size: 26px;
-  --bav-dot: 5px;
-}
+  .bav--sm {
+    --bav-size: 26px;
+    --bav-dot: 5px;
+  }
 
-.bav--md {
-  --bav-size: 32px;
-  --bav-dot: 6px;
-}
+  .bav--md {
+    --bav-size: 32px;
+    --bav-dot: 6px;
+  }
 
-.bav--lg {
-  --bav-size: 42px;
-  --bav-dot: 7px;
-}
+  .bav--lg {
+    --bav-size: 42px;
+    --bav-dot: 7px;
+  }
 
-.bav--xl {
-  --bav-size: 96px;
-  --bav-dot: 7px;
-}
+  .bav--xl {
+    --bav-size: 96px;
+    --bav-dot: 7px;
+  }
 
-.bav__art {
-  display: block;
-  width: 100%;
-  height: 100%;
-}
+  .bav__art {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
 
-/* The d20 SVG fills the slot. */
-.bav__art > svg {
-  display: block;
-  width: 100%;
-  height: 100%;
-}
+  /* The d20 SVG fills the slot. */
 
-.bav__result {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: -1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-  border: 0;
-}
+  .bav__art > svg {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
 
-/* The eleven colour names resolve to the measured coat palette in styles.css;
+  .bav__result {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  /* The eleven colour names resolve to the measured coat palette in styles.css;
  * this list only gives the wrapper's fill one name. */
-.bav-c--black {
-  --bav-fill: var(--bav-c-black);
-}
 
-.bav-c--blue {
-  --bav-fill: var(--bav-c-blue);
-}
+  .bav-c--black {
+    --bav-fill: var(--bav-c-black);
+  }
 
-.bav-c--brown {
-  --bav-fill: var(--bav-c-brown);
-}
+  .bav-c--blue {
+    --bav-fill: var(--bav-c-blue);
+  }
 
-.bav-c--cyan {
-  --bav-fill: var(--bav-c-cyan);
-}
+  .bav-c--brown {
+    --bav-fill: var(--bav-c-brown);
+  }
 
-.bav-c--gray {
-  --bav-fill: var(--bav-c-gray);
-}
+  .bav-c--cyan {
+    --bav-fill: var(--bav-c-cyan);
+  }
 
-.bav-c--green {
-  --bav-fill: var(--bav-c-green);
-}
+  .bav-c--gray {
+    --bav-fill: var(--bav-c-gray);
+  }
 
-.bav-c--magenta {
-  --bav-fill: var(--bav-c-magenta);
-}
+  .bav-c--green {
+    --bav-fill: var(--bav-c-green);
+  }
 
-.bav-c--orange {
-  --bav-fill: var(--bav-c-orange);
-}
+  .bav-c--magenta {
+    --bav-fill: var(--bav-c-magenta);
+  }
 
-.bav-c--red {
-  --bav-fill: var(--bav-c-red);
-}
+  .bav-c--orange {
+    --bav-fill: var(--bav-c-orange);
+  }
 
-.bav-c--violet {
-  --bav-fill: var(--bav-c-violet);
-}
+  .bav-c--red {
+    --bav-fill: var(--bav-c-red);
+  }
 
-.bav-c--yellow {
-  --bav-fill: var(--bav-c-yellow);
-}
+  .bav-c--violet {
+    --bav-fill: var(--bav-c-violet);
+  }
 
-/* The state dot. A wait, an unread answer, or a block adds it at the
+  .bav-c--yellow {
+    --bav-fill: var(--bav-c-yellow);
+  }
+
+  /* The state dot. A wait, an unread answer, or a block adds it at the
  * picture's top-right corner. The one-pixel lift and the size step keep its
  * ring clear of the artwork at every roster size. */
-.bav__dot {
-  position: absolute;
-  top: -1px;
-  right: 0;
-  width: var(--bav-dot);
-  height: var(--bav-dot);
-  border-radius: 50%;
-  background: var(--attention);
-  box-shadow: 0 0 0 1.5px var(--bav-ground);
-}
 
-.bav--unread .bav__dot {
-  background: var(--accent);
-}
+  .bav__dot {
+    position: absolute;
+    top: -1px;
+    right: 0;
+    width: var(--bav-dot);
+    height: var(--bav-dot);
+    border-radius: 50%;
+    background: var(--attention);
+    box-shadow: 0 0 0 1.5px var(--bav-ground);
+  }
 
-.bav--blocked .bav__dot {
-  background: var(--danger);
-}
+  .bav--unread .bav__dot {
+    background: var(--accent);
+  }
 
-/* The dice engine. The SVG contains the whole d20; the live layer only
+  .bav--blocked .bav__dot {
+    background: var(--danger);
+  }
+
+  /* The dice engine. The SVG contains the whole d20; the live layer only
  * transforms its [data-die-live] group. */
-.bav__die {
-  display: block;
-  width: 100%;
-  height: 100%;
-}
 
-/* A 26px avatar is smaller than the numeral's design size can comfortably
+  .bav__die {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+
+  /* A 26px avatar is smaller than the numeral's design size can comfortably
  * carry. The class raises the scaled numeral so a two-digit result still has
  * a readable stroke; the central face has room for it. */
-.bav--sm .bav__die text {
-  font-size: 32px;
+
+  .bav--sm .bav__die text {
+    font-size: 32px;
+  }
 }

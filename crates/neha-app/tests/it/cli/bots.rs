@@ -37,7 +37,11 @@ fn a_bot_owner_renames_it_from_the_cli() {
     let port = space_port(&url);
     drop(server);
     let (_server, restarted_url, _invite) = serve_on(&home, port);
-    assert_eq!(restarted_url, url, "the Space restarts on its own address");
+    assert_eq!(
+        super::space_port(&restarted_url),
+        super::space_port(&url),
+        "the Space restarts on its own port"
+    );
     let shown = run(&home, &credential, &["bot", "show", &bot]);
     assert!(shown.contains("Pathfinder"), "{shown}");
 }

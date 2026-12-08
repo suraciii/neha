@@ -37,9 +37,9 @@ use super::read::{
     HistoryRequest, HistorySnapshot, MESSAGE_COLUMNS, MessageSearch, NotificationRow, PAGE_COLUMNS,
     RUN_COLUMNS, ReadRequest, ReadResponse, RunActionTool, RunIdentityRow, RunListQuery,
     RunReadRequest, RunReadRow, RunSnapshot, RunSnapshotBatch, RunUsageRow,
-    StandingBaselineCandidateRow, StandingBaselineRequest, SubagentQuery, SubagentReadRow,
-    TASK_COLUMNS, TERMINAL_RUN_STATUSES, THREAD_COLUMNS, bot_usages, optional_id, ordered_events,
-    read_limit, search_like_pattern, sorted_unique_ids, sqlite_fts_query,
+    StandingBaselineCandidateRow, StandingBaselineRequest, StandingHistoryRow, SubagentQuery,
+    SubagentReadRow, TASK_COLUMNS, TERMINAL_RUN_STATUSES, THREAD_COLUMNS, bot_usages, optional_id,
+    ordered_events, read_limit, search_like_pattern, sorted_unique_ids, sqlite_fts_query,
     standing_baseline_from_rows,
 };
 use super::{
@@ -2424,7 +2424,7 @@ async fn read_history_snapshot(
         }
         for row in query.fetch_all(&mut *transaction).await? {
             let file = row.into_view()?;
-            files.insert(file.id, file);
+            files.insert((file.id, file.chat), file);
         }
     }
 
@@ -3114,6 +3114,9 @@ async fn read_projection(
         ReadRequest::HistorySnapshot(request) => ReadResponse::HistorySnapshot(
             read_history_snapshot(&mut transaction, request, &mut || Box::pin(async {})).await?,
         ),
+        ReadRequest::StandingHistory { work, limit } => ReadResponse::StandingHistory(
+            read_standing_history(&mut transaction, work, limit).await?,
+        ),
         ReadRequest::StandingBaseline(request) => {
             ReadResponse::StandingBaseline(read_standing_baseline(&mut transaction, request).await?)
         }
@@ -3254,6 +3257,36 @@ async fn read_projection(
     };
     transaction.commit().await?;
     Ok(response)
+}
+
+async fn read_standing_history(
+    connection: &mut SqliteConnection,
+    work: Id,
+    limit: usize,
+) -> Result<Option<Vec<crate::state::StandingWorkFireView>>, StoreError> {
+    let legacy: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM proj_standing_firings WHERE work_id = ? AND seq IS NULL",
+    )
+    .bind(work.to_string())
+    .fetch_one(&mut *connection)
+    .await?;
+    if legacy != 0 {
+        return Ok(None);
+    }
+    let limit = read_limit(Some(limit))?.expect("a Standing Work history limit");
+    let rows = sqlx::query_as::<sqlx::Sqlite, StandingHistoryRow>(sqlx::AssertSqlSafe(
+        "SELECT scheduled_at, fired_at, outcome_json, run_status, run_error \
+         FROM proj_standing_firings WHERE work_id = ? \
+         ORDER BY seq DESC, fired_at DESC, scheduled_at DESC LIMIT ?",
+    ))
+    .bind(work.to_string())
+    .bind(limit)
+    .fetch_all(&mut *connection)
+    .await?;
+    rows.into_iter()
+        .map(|row| row.into_view())
+        .collect::<Result<Vec<_>, _>>()
+        .map(Some)
 }
 
 async fn read_standing_baseline(
@@ -3893,7 +3926,7 @@ mod history_tests {
             .await
             .unwrap();
         assert_eq!(fresh.messages.len(), 2);
-        assert!(fresh.files.contains_key(&fixture.file));
+        assert!(fresh.files.contains_key(&(fixture.file, fixture.chat)));
         assert_eq!(fresh.compactions.len(), 1);
         assert_eq!(fresh.compactions[0].summary, "after summary");
         assert!(fresh.run(fixture.child).is_some());
@@ -3921,7 +3954,11 @@ mod history_tests {
             .history_snapshot(request.clone())
             .await
             .unwrap();
-        assert!(!without_file.files.contains_key(&fixture.file));
+        assert!(
+            !without_file
+                .files
+                .contains_key(&(fixture.file, fixture.chat))
+        );
         assert_eq!(
             without_file.model_text(
                 without_file

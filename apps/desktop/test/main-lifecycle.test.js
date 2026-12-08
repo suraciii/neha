@@ -79,8 +79,8 @@ function loadMain(t, options = {}) {
     WebContentsView: class {},
     dialog: {
       showErrorBox: () => {},
-      showMessageBox: async (_window, options) => {
-        dialogs.push(options);
+      showMessageBox: async (windowOrOptions, maybeOptions) => {
+        dialogs.push(maybeOptions ?? windowOrOptions);
         return { response: 0 };
       },
     },

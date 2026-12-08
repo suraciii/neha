@@ -579,7 +579,7 @@ fn plan_send(
                 .state
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
-            state.message_text(&arguments.text, arguments.file)
+            state.message_text(arguments.chat, &arguments.text, arguments.file)
         };
         question_answers.push((question, run, answer_text));
     }

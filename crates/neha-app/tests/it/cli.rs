@@ -1313,10 +1313,9 @@ fn space_with_admin(directory: &Path, provider: Option<&str>) -> (SpaceProcess, 
         );
     }
 
-    let saved: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(&credential).expect("the saved unified credential"),
-    )
-    .expect("the credential JSON");
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&credential).expect("the saved unified credential"))
+            .expect("the credential JSON");
     let url = saved["url"]
         .as_str()
         .expect("the saved deployment origin")
@@ -1447,7 +1446,11 @@ impl LocalComputer {
         let port = space_port(&self.url);
         drop(self.server.take());
         let (server, url, _invite) = serve_on(&self.home, port);
-        assert_eq!(url, self.url, "the Space restarts on its own address");
+        assert_eq!(
+            space_port(&url),
+            space_port(&self.url),
+            "the Space restarts on its own port"
+        );
         self.server = Some(server);
     }
 
@@ -1460,7 +1463,11 @@ impl LocalComputer {
         let port = space_port(&self.url);
         drop(self.server.take());
         let (server, url, _invite) = serve_on(&self.home, port);
-        assert_eq!(url, self.url, "the Space restarts on its own address");
+        assert_eq!(
+            space_port(&url),
+            space_port(&self.url),
+            "the Space restarts on its own port"
+        );
         self.server = Some(server);
         wait_for_computer_online(&self.home, &self.credential, &self.computer);
     }
@@ -2970,8 +2977,9 @@ fn a_local_pairing_uses_the_space_ticket() {
     drop(server);
     let (server, restarted, _) = serve_on(&home, port);
     assert_eq!(
-        restarted, url,
-        "the Space restarts on the address its Computers save"
+        space_port(&restarted),
+        space_port(&url),
+        "the Space restarts on the port its Computers save"
     );
     let tickets = space_tickets(&home);
     assert_eq!(

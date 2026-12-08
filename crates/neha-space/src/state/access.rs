@@ -47,8 +47,8 @@ pub(crate) trait EntityKind: Copy + std::fmt::Debug {
 pub(crate) enum ReadEntity {
     /// A Message.
     Message(Id),
-    /// A File.
-    File(Id),
+    /// A File in one Conversation.
+    File(super::history::HistoryKey),
     /// A Page and its versions.
     Page(Id),
     /// A Run and its retained history.
@@ -93,6 +93,12 @@ impl ReadSet {
     /// Allows one Message point read.
     pub(crate) fn with_message(mut self, message: Id) -> Self {
         self.entities.insert(ReadEntity::Message(message));
+        self
+    }
+
+    /// Allows one File point read in a Conversation.
+    pub(crate) fn with_file(mut self, file: Id, chat: Id) -> Self {
+        self.entities.insert(ReadEntity::File((file, chat)));
         self
     }
 
@@ -226,10 +232,13 @@ pub(crate) trait StateAccess: StateCollections {
             .find(|entry| entry.owner == owner && entry.name == name)
     }
 
-    /// Returns a File in a Conversation.
-    fn file_of(&self, chat: Id, file: Id) -> Option<&FileView> {
-        self.files()
-            .find(|view| view.id == file && view.chat == chat)
+    /// Returns a File in a Conversation without hiding an unloaded point read.
+    fn file_of(&self, chat: Id, file: Id) -> Lookup<&FileView, super::access::Files> {
+        match self.file(&(file, chat)) {
+            Lookup::Loaded(view) if view.chat == chat => Lookup::Loaded(view),
+            Lookup::Loaded(_) => Lookup::Absent,
+            missing => missing,
+        }
     }
 
     /// Returns whether a Memory entry's Conversation is gone.
@@ -580,6 +589,11 @@ macro_rules! define_state_access {
             $(retain $hvretain:ident;)?
             $(update_where $hvupdate_where:ident;)?
         } $hvread:expr;)*
+        $(history $histfield:ident : $histkind:ident, $histkey:ty => $histvalue:ty {
+            get $histget:ident;
+            push $histpush:ident;
+            remove_scopes $histremove_scopes:ident;
+        } $histread:expr;)*
         $(set $sfield:ident : $skind:ident, $skey:ty {
             $(contains $scontains:ident;)?
             $(iter $siter:ident;)?
@@ -600,6 +614,7 @@ macro_rules! define_state_access {
         $(entity_kind!($bkind, $bkey);)*
         $(entity_kind!($vkind, $vkey);)*
         $(entity_kind!($hvkind, $hvkey, $hvread);)*
+        $(entity_kind!($histkind, $histkey, $histread);)*
         $(entity_kind!($skind, $skey);)*
 
         #[allow(dead_code)]
@@ -657,6 +672,11 @@ macro_rules! define_state_access {
                 $(fn $hvremove(&mut self, key: &$hvkey) -> Option<$hvvalue>;)?
                 $(fn $hvretain(&mut self, keep: impl FnMut(&$hvvalue) -> bool);)?
                 $(fn $hvupdate_where(&mut self, filter: impl FnMut(&$hvvalue) -> bool, update: impl FnMut(&mut $hvvalue));)?
+            )*
+            $(
+                fn $histget(&self, key: &$histkey) -> Lookup<&$histvalue, $histkind>;
+                fn $histpush(&mut self, value: $histvalue);
+                fn $histremove_scopes(&mut self, scopes: &HashSet<Id>, seq: Seq) -> Result<(), super::history::HistoryError>;
             )*
             $(
                 $(fn $scontains(&self, key: &$skey) -> bool;)?
@@ -758,6 +778,11 @@ macro_rules! define_state_access {
                 })?
             )*
             $(
+                fn $histget(&self, key: &$histkey) -> Lookup<&$histvalue, $histkind> { self.$histfield.get(key.1, key.0).map_or(Lookup::Absent, Lookup::Loaded) }
+                fn $histpush(&mut self, value: $histvalue) { self.$histfield.push(value) }
+                fn $histremove_scopes(&mut self, scopes: &HashSet<Id>, _seq: Seq) -> Result<(), super::history::HistoryError> { self.$histfield.remove_scopes(scopes).map(|_| ()) }
+            )*
+            $(
                 $(fn $scontains(&self, key: &$skey) -> bool { self.$sfield.contains(key) })?
                 $(fn $siter(&self) -> impl Iterator<Item = &$skey> { self.$sfield.iter() })?
                 $(fn $sinsert(&mut self, key: $skey) { self.$sfield.insert(key); })?
@@ -823,6 +848,10 @@ macro_rules! define_state_access {
                 pub(crate) $hvfield: super::overlay::VecDelta<$hvvalue>,
             )*
             $(
+                /// Touched identifiers in `State::$histfield`.
+                pub(crate) $histfield: super::history::HistoryDelta<$histvalue>,
+            )*
+            $(
                 /// Touched membership in `State::$sfield`.
                 pub(crate) $sfield: super::overlay::SetDelta<$skey>,
             )*
@@ -845,10 +874,23 @@ macro_rules! define_state_access {
                 $(self.$field.apply_to(&mut state.$field);)*
                 $(self.$hfield.apply_to(&mut state.$hfield);)*
                 $(self.$bfield.apply_to(&mut state.$bfield);)*
-                $(self.$vfield.apply_to(&mut state.$vfield);)*
-                $(self.$hvfield.apply_to(&mut state.$hvfield);)*
+                $(
+                    if !self.$vfield.is_empty() {
+                        self.$vfield.apply_to(&mut state.$vfield);
+                    }
+                )*
+                $(
+                    if !self.$hvfield.is_empty() {
+                        self.$hvfield.apply_to(&mut state.$hvfield);
+                    }
+                )*
+                $(self.$histfield.apply_to(&mut state.$histfield);)*
                 $(self.$sfield.apply_to(&mut state.$sfield);)*
-                $(self.$ofield.apply_to(&mut state.$ofield);)*
+                $(
+                    if !self.$ofield.is_empty() {
+                        self.$ofield.apply_to(&mut state.$ofield);
+                    }
+                )*
                 $(self.$cfield.apply_to(&mut state.$cfield);)*
                 self.group_threads.apply_to(&mut state.group_threads);
             }
@@ -890,6 +932,7 @@ macro_rules! define_state_access {
             $($bfield: super::overlay::OverlayBTreeMap<'a, $bkey, $bvalue, $bkind>,)*
             $($vfield: super::overlay::OverlayVec<'a, $vvalue, $vkind>,)*
             $($hvfield: super::overlay::OverlayVec<'a, $hvvalue, $hvkind>,)*
+            $($histfield: super::history::HistoryOverlay<'a, $histvalue, $histkind>,)*
             $($sfield: super::overlay::OverlaySet<'a, $skey>,)*
             $($ofield: super::overlay::OverlayOrder<'a>,)*
             $($cfield: super::overlay::OverlayScalar<$ctype>,)*
@@ -906,6 +949,7 @@ macro_rules! define_state_access {
                     $($bfield: super::overlay::OverlayBTreeMap::new(&base.$bfield),)*
                     $($vfield: super::overlay::OverlayVec::new(&base.$vfield, super::overlay::id_of::<$vkind>),)*
                     $($hvfield: super::overlay::OverlayVec::new(&base.$hvfield, super::overlay::id_of::<$hvkind>),)*
+                    $($histfield: super::history::HistoryOverlay::new(&base.$histfield),)*
                     $($sfield: super::overlay::OverlaySet::new(&base.$sfield),)*
                     $($ofield: super::overlay::OverlayOrder::new(&base.$ofield),)*
                     $($cfield: super::overlay::OverlayScalar::default(),)*
@@ -923,6 +967,7 @@ macro_rules! define_state_access {
                 $(state.$bfield = self.$bfield.materialize(&self.base.$bfield);)*
                 $(state.$vfield = self.$vfield.materialize(&self.base.$vfield);)*
                 $(state.$hvfield = self.$hvfield.materialize(&self.base.$hvfield);)*
+                $(state.$histfield = self.$histfield.materialize();)*
                 $(state.$sfield = self.$sfield.materialize(&self.base.$sfield);)*
                 $(state.$ofield = self.$ofield.materialize(&self.base.$ofield);)*
                 $(state.$cfield = self.$cfield.get(&self.base.$cfield);)*
@@ -938,6 +983,7 @@ macro_rules! define_state_access {
                     $($bfield: self.$bfield.into_delta(),)*
                     $($vfield: self.$vfield.into_delta(),)*
                     $($hvfield: self.$hvfield.into_delta(),)*
+                    $($histfield: self.$histfield.into_delta(),)*
                     $($sfield: self.$sfield.into_delta(),)*
                     $($ofield: self.$ofield.into_delta(),)*
                     $($cfield: self.$cfield.into_delta(),)*
@@ -967,6 +1013,7 @@ macro_rules! define_state_access {
                 $(state.$bfield = self.$bfield.materialize(&base.$bfield);)*
                 $(state.$vfield = self.$vfield.materialize(&base.$vfield);)*
                 $(state.$hvfield = self.$hvfield.materialize(&base.$hvfield);)*
+                $(state.$histfield = self.$histfield.materialize(&base.$histfield);)*
                 $(state.$sfield = self.$sfield.materialize(&base.$sfield);)*
                 $(state.$ofield = self.$ofield.materialize(&base.$ofield);)*
                 $(state.$cfield = self.$cfield.get(&base.$cfield);)*
@@ -1031,6 +1078,11 @@ macro_rules! define_state_access {
                 $(fn $hvremove(&mut self, key: &$hvkey) -> Option<$hvvalue> { self.$hvfield.remove(key, self.current_seq) })?
                 $(fn $hvretain(&mut self, keep: impl FnMut(&$hvvalue) -> bool) { self.$hvfield.retain(keep, self.current_seq); })?
                 $(fn $hvupdate_where(&mut self, filter: impl FnMut(&$hvvalue) -> bool, update: impl FnMut(&mut $hvvalue)) { self.$hvfield.update_where(filter, update, self.current_seq); })?
+            )*
+            $(
+                fn $histget(&self, key: &$histkey) -> Lookup<&$histvalue, $histkind> { self.$histfield.get(key, &self.read_set) }
+                fn $histpush(&mut self, value: $histvalue) { self.$histfield.push(value) }
+                fn $histremove_scopes(&mut self, scopes: &HashSet<Id>, seq: Seq) -> Result<(), super::history::HistoryError> { self.$histfield.remove_scopes(scopes, seq) }
             )*
             $(
                 $(fn $scontains(&self, key: &$skey) -> bool { self.$sfield.contains(key) })?
@@ -1235,9 +1287,9 @@ define_state_access! {
     hvec messages : Messages, Id => MessageView {
         get message; iter messages; push push_message; retain retain_messages;
     } |key: &Id| ReadEntity::Message(*key);
-    hvec files : Files, Id => FileView {
-        iter files; push push_file; retain retain_files;
-    } |key: &Id| ReadEntity::File(*key);
+    history files : Files, (Id, Id) => FileView {
+        get file; push push_file; remove_scopes remove_files_in_chats;
+    } |key: &(Id, Id)| ReadEntity::File(*key);
     set primary_bot_initialized : PrimaryBotInitialized, Id {
         contains primary_bot_initialized_contains; insert insert_primary_bot_initialized;
     };

@@ -200,7 +200,7 @@ impl ProjectionTable {
             Self::PageVersions => matches!(column, "version" | "size" | "at" | "seq"),
             Self::Compactions => matches!(column, "up_to_seq" | "seq"),
             Self::Tasks => matches!(column, "created" | "changed_seq"),
-            Self::StandingFirings => matches!(column, "scheduled_at" | "fired_at"),
+            Self::StandingFirings => matches!(column, "scheduled_at" | "fired_at" | "seq"),
             Self::GroupBotActivity => matches!(column, "last_seq"),
         }
     }
@@ -758,6 +758,7 @@ pub(crate) struct StandingFiringRow {
     pub(crate) work_id: String,
     pub(crate) scheduled_at: i64,
     pub(crate) fired_at: i64,
+    pub(crate) seq: Option<i64>,
     pub(crate) outcome_json: String,
     pub(crate) run_id: Option<String>,
     pub(crate) run_status: Option<String>,
@@ -771,6 +772,7 @@ projection_row!(
         work_id,
         scheduled_at,
         fired_at,
+        seq,
         outcome_json,
         run_id,
         run_status,

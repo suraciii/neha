@@ -19,8 +19,9 @@ use neha::seq::Seq;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    ChatStatus, ChatView, CompactionView, FileView, MessageView, RunStatus, State, StateAccess,
-    ThreadReplyView, ThreadSummary, ThreadView, optional, required, speaks_to_the_model,
+    ChatStatus, ChatView, CompactionView, FileView, Lookup, MessageView, RunStatus, State,
+    StateAccess, ThreadReplyView, ThreadSummary, ThreadView, optional, required,
+    speaks_to_the_model,
 };
 
 /// The runs one Chat follows, for the state the projection shows.
@@ -202,17 +203,13 @@ where
     }) {
         return Err("a Reply must name a Message in the same Conversation".to_owned());
     }
-    if data
-        .file
-        .is_some_and(|file| state.file_of(data.chat, file).is_none())
+    if let Some(file) = data.file
+        && optional(state.file_of(data.chat, file))?.is_none()
     {
         return Err("a Message's File must belong to its Chat".to_owned());
     }
-    if data
-        .card
-        .as_ref()
-        .and_then(|card| card.file)
-        .is_some_and(|file| state.file_of(data.chat, file).is_none())
+    if let Some(file) = data.card.as_ref().and_then(|card| card.file)
+        && optional(state.file_of(data.chat, file))?.is_none()
     {
         return Err("a Card's File must belong to its Message's Chat".to_owned());
     }
@@ -453,7 +450,10 @@ impl State {
     /// Returns a File of a Chat.
     #[must_use]
     pub fn file_of(&self, chat: Id, file: Id) -> Option<&FileView> {
-        StateAccess::file_of(self, chat, file)
+        match StateAccess::file_of(self, chat, file) {
+            Lookup::Loaded(view) => Some(view),
+            Lookup::Absent | Lookup::NotLoaded(_) => None,
+        }
     }
 
     /// Returns a Chat's Messages after a cursor.
@@ -512,7 +512,7 @@ impl State {
             .map(|thread| ThreadSummary {
                 thread: thread.clone(),
                 status: self.thread_status(group, thread.id),
-                background: Some(self.background_for_thread(group, thread.id)),
+                background: Some(self.background_for_thread(group, thread.id, None)),
             })
             .collect()
     }
@@ -576,13 +576,12 @@ impl State {
 
     /// Returns what the Model reads for one Message.
     pub(crate) fn model_text(&self, message: &MessageView) -> String {
-        self.message_text(&message.text, message.file)
+        self.message_text(message.chat, &message.text, message.file)
     }
 
-    /// Renders Message text and an optional File the way the Model reads it.
-    pub(crate) fn message_text(&self, text: &str, file_id: Option<Id>) -> String {
-        let Some(file) = file_id.and_then(|file| self.files.iter().find(|view| view.id == file))
-        else {
+    /// Renders Message text and an optional File from the same Conversation.
+    pub(crate) fn message_text(&self, chat: Id, text: &str, file_id: Option<Id>) -> String {
+        let Some(file) = file_id.and_then(|file| self.file_of(chat, file)) else {
             return text.to_owned();
         };
         let line = format!(

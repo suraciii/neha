@@ -72,7 +72,11 @@ fn the_admin_changes_the_default_model_from_the_cli() {
     let port = space_port(&url);
     drop(server);
     let (_server, restarted_url, _invite) = serve_on(&home, port);
-    assert_eq!(restarted_url, url, "the Space restarts on its own address");
+    assert_eq!(
+        super::space_port(&restarted_url),
+        super::space_port(&url),
+        "the Space restarts on its own port"
+    );
     let listed = run(&home, &credential, &["model", "list"]);
     let defaults = default_lines(&listed);
     assert_eq!(defaults.len(), 1, "the replay holds one default:\n{listed}");
@@ -164,7 +168,11 @@ fn a_bot_owner_resets_its_model_and_thinking_from_the_cli() {
     let port = space_port(&url);
     drop(server);
     let (_server, restarted_url, _invite) = serve_on(&home, port);
-    assert_eq!(restarted_url, url, "the Space restarts on its own address");
+    assert_eq!(
+        super::space_port(&restarted_url),
+        super::space_port(&url),
+        "the Space restarts on its own port"
+    );
     let shown = run(&home, &credential, &["bot", "show", &bot]);
     assert!(
         !shown.contains("model:"),

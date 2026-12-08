@@ -27,6 +27,7 @@ import {
   zoomAt,
   zoomPercent,
 } from "../model/screenViewport";
+import "./ScreenPanel.css";
 
 // The Space's stable error codes, in the reader's language. An error without
 // one, or with a code this client does not know, keeps the Space's message.

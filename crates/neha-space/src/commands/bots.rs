@@ -1729,7 +1729,7 @@ pub(super) async fn bot_show(
             .chat_with(bot.id, account.id)
             .map(|chat| {
                 let mut chat = chat.clone();
-                chat.background = Some(state.background_for_chat(chat.id));
+                chat.background = Some(state.background_for_chat(chat.id, Some(account.id)));
                 chat
             })
             .map(serde_json::to_value)

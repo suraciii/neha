@@ -67,6 +67,7 @@ where
         bot: data.bot,
         computer: data.computer,
         chat: data.chat,
+        thread: None,
         subagent_title,
         acting: data.acting,
         action: data.action,

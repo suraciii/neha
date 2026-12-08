@@ -17,7 +17,11 @@ pub(crate) fn approval_cards_in(
             if audience.waiting_on == account {
                 state
                     .approval(audience.approval)
-                    .map(|view| serde_json::to_value(view).map_err(json_error))
+                    .map(|view| {
+                        let mut view = view.clone();
+                        view.thread = audience.thread;
+                        serde_json::to_value(&view).map_err(json_error)
+                    })
                     .unwrap_or_else(|| serde_json::to_value(audience).map_err(json_error))
             } else {
                 serde_json::to_value(audience).map_err(json_error)

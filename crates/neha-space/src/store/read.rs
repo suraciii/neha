@@ -27,8 +27,8 @@ use crate::projection::{
     ActionRow, CompactionRow, FileRow, MessageRow, PageRow, RunRow, TaskRow, ThreadRow,
 };
 use crate::state::{
-    ActionView, BotUsage, ChatStatus, CompactionView, FileView, MessageView, RunView, State,
-    TaskView, ThreadView,
+    ActionView, BotUsage, ChatStatus, CompactionView, FileView, HistoryKey, MessageView, RunView,
+    StandingWorkFireView, State, TaskView, ThreadView,
 };
 
 use super::{StoreError, StoredRunMetadata, thinking_level_from_text};
@@ -158,7 +158,7 @@ pub(crate) struct HistorySnapshot {
     pub(crate) acting: Id,
     pub(crate) cutoff: Seq,
     pub(crate) messages: Vec<MessageView>,
-    pub(crate) files: HashMap<Id, FileView>,
+    pub(crate) files: HashMap<HistoryKey, FileView>,
     pub(crate) compactions: Vec<CompactionView>,
     pub(crate) runs: HashMap<Id, RunView>,
 }
@@ -174,7 +174,10 @@ impl HistorySnapshot {
 
     /// Renders one Message with the File row from this same snapshot.
     pub(crate) fn model_text(&self, message: &MessageView) -> String {
-        let Some(file) = message.file.and_then(|file| self.files.get(&file)) else {
+        let Some(file) = message
+            .file
+            .and_then(|file| self.files.get(&(file, message.chat)))
+        else {
             return message.text.clone();
         };
         let line = format!(
@@ -207,8 +210,8 @@ impl HistorySnapshot {
         let files = messages
             .iter()
             .filter_map(|message| message.file)
-            .filter_map(|file| state.files.iter().find(|view| view.id == file))
-            .map(|file| (file.id, file.clone()))
+            .filter_map(|file| state.files.get(request.chat, file))
+            .map(|file| ((file.id, file.chat), file.clone()))
             .collect();
         let compactions = state
             .compactions
@@ -267,6 +270,21 @@ impl HistorySnapshot {
 }
 
 impl super::StoreReader {
+    /// Reads one Standing Work's projected firings, newest first.
+    ///
+    /// `None` means at least one legacy row has no record sequence, so the
+    /// caller must use Hot history rather than mix unknown and known ordering.
+    pub(crate) async fn standing_history(
+        &self,
+        work: Id,
+        limit: usize,
+    ) -> Result<Option<Vec<StandingWorkFireView>>, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::StandingHistory { work, limit })
+            .await?
+            .standing_history()
+    }
+
     /// Reads every projected row one prompt or recovery history needs in a
     /// single repeatable-read transaction.
     pub(crate) async fn history_snapshot(
@@ -486,6 +504,10 @@ pub(crate) enum ReadRequest {
     SearchMessages(MessageSearch),
     SearchFiles(FileSearch),
     HistorySnapshot(HistoryRequest),
+    StandingHistory {
+        work: Id,
+        limit: usize,
+    },
     StandingBaseline(StandingBaselineRequest),
     PushNotifications(PushNotificationRequest),
     RunStatusCounts,
@@ -526,6 +548,7 @@ pub(crate) enum ReadResponse {
     SearchMessages(Vec<MessageView>),
     SearchFiles(Vec<FileSearchMatch>),
     HistorySnapshot(HistorySnapshot),
+    StandingHistory(Option<Vec<StandingWorkFireView>>),
     StandingBaseline(Option<neha_computer::ShellOutput>),
     PushNotifications(PushNotifications),
     RunStatusCounts(RunStatusCounts),
@@ -672,6 +695,13 @@ impl ReadResponse {
         }
     }
 
+    pub(crate) fn standing_history(self) -> Result<Option<Vec<StandingWorkFireView>>, StoreError> {
+        match self {
+            Self::StandingHistory(history) => Ok(history),
+            _ => Err(Self::wrong_response("Standing Work history")),
+        }
+    }
+
     pub(crate) fn standing_baseline(
         self,
     ) -> Result<Option<neha_computer::ShellOutput>, StoreError> {
@@ -720,6 +750,7 @@ pub(crate) const PG_MESSAGE_COLUMNS: &str = "message_id, chat_id, thread_id, run
 pub(crate) const PG_THREAD_COLUMNS: &str = "thread_id, group_id, author, preview, card_kind, file_id, created, created_seq, reply_count::BIGINT AS reply_count, latest_json, participants_json, last_activity, last_activity_seq, last_run_status";
 #[cfg(feature = "postgres")]
 pub(crate) const PG_RUN_COLUMNS: &str = "run_id, chat_id, thread_id, bot_id, acting_id, command_id, message_id, origin, quiet::BIGINT AS quiet, standing_work_id, standing_scheduled_at, standing_command, standing_interval, standing_generation, standing_manual::BIGINT AS standing_manual, status, started_at, started_seq, seq, usage_seq, reply_id, error, approval_id, vault_request_id, question_id, cwd, cwd_writable::BIGINT AS cwd_writable, computer_id, access_json, usage_uncached_input, usage_cache_read, usage_cache_write, usage_output, usage_reasoning, steps_json, actions_json, plan_json, waiting_json, subagent, subagent_title, subagent_parent, input, result, delivered::BIGINT AS delivered";
+#[cfg(feature = "postgres")]
 pub(crate) const PG_ACTION_COLUMNS: &str = "action_id, run_id, step::BIGINT AS step, seq, tool, arguments_json, server_id, skill_id, script, script_sha256, finished::BIGINT AS finished, status, output, shell_json, truncated::BIGINT AS truncated, omitted_bytes, error, image_sha256";
 #[cfg(feature = "postgres")]
 pub(crate) const PG_PAGE_COLUMNS: &str = "page_id, chat_id, owner_id, bot_id, title, access, read_only::BIGINT AS read_only, current_version::BIGINT AS current_version, media_type, size, sha256, created, updated, seq";
@@ -1522,6 +1553,36 @@ impl_projection_row!(
     reasoning
 );
 
+/// The Standing Work firing columns needed to rebuild its public history view.
+#[derive(Debug)]
+pub(crate) struct StandingHistoryRow {
+    pub(crate) scheduled_at: i64,
+    pub(crate) fired_at: i64,
+    pub(crate) outcome_json: String,
+    pub(crate) run_status: Option<String>,
+    pub(crate) run_error: Option<String>,
+}
+
+impl_projection_row!(
+    StandingHistoryRow,
+    sqlx::sqlite::SqliteRow,
+    scheduled_at,
+    fired_at,
+    outcome_json,
+    run_status,
+    run_error
+);
+#[cfg(feature = "postgres")]
+impl_projection_row!(
+    StandingHistoryRow,
+    sqlx::postgres::PgRow,
+    scheduled_at,
+    fired_at,
+    outcome_json,
+    run_status,
+    run_error
+);
+
 fn corrupt(reason: impl Into<String>) -> StoreError {
     StoreError::Corrupt(reason.into())
 }
@@ -1883,6 +1944,18 @@ impl CompactionRow {
             up_to_seq: seq(self.up_to_seq)?,
             summary: self.summary,
             seq: seq(self.seq)?,
+        })
+    }
+}
+
+impl StandingHistoryRow {
+    pub(crate) fn into_view(self) -> Result<StandingWorkFireView, StoreError> {
+        Ok(StandingWorkFireView {
+            scheduled_at: timestamp(self.scheduled_at)?,
+            fired_at: timestamp(self.fired_at)?,
+            outcome: json(&self.outcome_json)?,
+            run_status: self.run_status.map(scalar).transpose()?,
+            run_error: self.run_error,
         })
     }
 }

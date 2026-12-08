@@ -42,9 +42,10 @@ use super::read::{
     HistorySnapshot, MessageSearch, NotificationRow, PG_ACTION_COLUMNS, PG_MESSAGE_COLUMNS,
     PG_PAGE_COLUMNS, PG_RUN_COLUMNS, PG_THREAD_COLUMNS, ReadRequest, ReadResponse, RunActionTool,
     RunIdentityRow, RunListQuery, RunReadRequest, RunReadRow, RunSnapshot, RunSnapshotBatch,
-    RunUsageRow, StandingBaselineCandidateRow, StandingBaselineRequest, SubagentQuery,
-    SubagentReadRow, TASK_COLUMNS, TERMINAL_RUN_STATUSES, bot_usages, optional_id, ordered_events,
-    read_limit, search_like_pattern, sorted_unique_ids, standing_baseline_from_rows,
+    RunUsageRow, StandingBaselineCandidateRow, StandingBaselineRequest, StandingHistoryRow,
+    SubagentQuery, SubagentReadRow, TASK_COLUMNS, TERMINAL_RUN_STATUSES, bot_usages, optional_id,
+    ordered_events, read_limit, search_like_pattern, sorted_unique_ids,
+    standing_baseline_from_rows,
 };
 use super::{
     AppendPlanner, AppendRequest, AppendResult, ApprovalRouting, CommandRecord, EventPage,
@@ -2243,7 +2244,7 @@ async fn read_history_snapshot(
         .await?;
         for row in rows {
             let file = row.into_view()?;
-            files.insert(file.id, file);
+            files.insert((file.id, file.chat), file);
         }
     }
 
@@ -3017,6 +3018,9 @@ async fn read_projection_snapshot(
             })
             .await?,
         ),
+        ReadRequest::StandingHistory { work, limit } => ReadResponse::StandingHistory(
+            read_standing_history(&mut transaction, space_id, work, limit).await?,
+        ),
         ReadRequest::StandingBaseline(request) => ReadResponse::StandingBaseline(
             read_standing_baseline(&mut transaction, space_id, request).await?,
         ),
@@ -3175,6 +3179,42 @@ async fn read_projection_snapshot(
     };
     transaction.commit().await?;
     Ok(response)
+}
+
+async fn read_standing_history(
+    connection: &mut PgConnection,
+    space_id: Id,
+    work: Id,
+    limit: usize,
+) -> Result<Option<Vec<crate::state::StandingWorkFireView>>, StoreError> {
+    let legacy: i64 = space_raw_query_scalar(
+        space_id,
+        "SELECT COUNT(*) FROM proj_standing_firings \
+         WHERE space_id = $1 AND work_id = $2 AND seq IS NULL",
+    )
+    .bind(*space_id.as_uuid())
+    .bind(work.to_string())
+    .fetch_one(&mut *connection)
+    .await?;
+    if legacy != 0 {
+        return Ok(None);
+    }
+    let limit = read_limit(Some(limit))?.expect("a Standing Work history limit");
+    let rows = space_raw_query_as::<StandingHistoryRow>(
+        space_id,
+        "SELECT scheduled_at, fired_at, outcome_json, run_status, run_error \
+         FROM proj_standing_firings WHERE space_id = $1 AND work_id = $2 \
+         ORDER BY seq DESC, fired_at DESC, scheduled_at DESC LIMIT $3",
+    )
+    .bind(*space_id.as_uuid())
+    .bind(work.to_string())
+    .bind(limit)
+    .fetch_all(&mut *connection)
+    .await?;
+    rows.into_iter()
+        .map(|row| row.into_view())
+        .collect::<Result<Vec<_>, _>>()
+        .map(Some)
 }
 
 async fn read_standing_baseline(
@@ -4391,7 +4431,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(fresh.messages.len(), 2);
-        assert!(fresh.files.contains_key(&fixture.file));
+        assert!(fresh.files.contains_key(&(fixture.file, fixture.chat)));
         assert_eq!(fresh.compactions.len(), 1);
         assert!(fresh.run(fixture.child).is_some());
 

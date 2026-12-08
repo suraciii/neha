@@ -524,6 +524,7 @@ export interface Approval {
   run: string;
   bot: string;
   chat: string;
+  thread?: string | null;
   subagent_title?: string | null;
   action: string;
   step: number;
@@ -914,6 +915,8 @@ export interface RunView {
   status: RunStatus;
   // Quiet Watcher checks stay out of Chat state and the roster.
   quiet: boolean;
+  // The Subagent this Run works for, when it is a Subagent Run.
+  subagent?: string | null;
   seq: string;
   // The run's place in its Bot's queue; only a queued run has one.
   position?: number;

@@ -206,7 +206,9 @@ where
     }
     state.retain_chats(|chat, _| !chats.contains(chat));
     state.retain_messages(|message| !chats.contains(&message.chat));
-    state.retain_files(|file| !chats.contains(&file.chat));
+    state
+        .remove_files_in_chats(&chats, event.seq)
+        .map_err(|error| error.to_string())?;
     state.retain_pages(|_, page| page.view.bot != data.bot || page.view.read_only);
     let removed_runs: Vec<Id> = state
         .runs()

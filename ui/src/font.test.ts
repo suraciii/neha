@@ -68,7 +68,10 @@ describe("the interface font wiring", () => {
     // Removing the face, or dropping Inter from the stack, would silently fall
     // back to another installed font while the bundle sat unused. The three
     // places must agree: the face, the stack, and the service worker's shell.
-    const styles = readFileSync(resolve(process.cwd(), "src", "app", "styles.css"), "utf8");
+    const styles = readFileSync(
+      resolve(process.cwd(), "src", "shared", "styles", "tokens.css"),
+      "utf8",
+    );
     expect(styles).toMatch(
       /@font-face\s*\{\s*font-family:\s*"Inter";\s*src:\s*url\("\/fonts\/Inter-latin\.woff2"\)\s*format\("woff2"\);/,
     );

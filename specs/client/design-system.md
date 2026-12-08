@@ -4,7 +4,7 @@
 
 ## Authority
 
-Owned by client. The design system applies to the browser client and the shells that reuse it. Exact token values live in [styles.css](../../ui/src/app/styles.css); visual checks live in [testing.md](../../eng/testing.md).
+Owned by client. The design system applies to the browser client and the shells that reuse it. Exact token values live in [tokens.css](../../ui/src/shared/styles/tokens.css); visual checks live in [testing.md](../../eng/testing.md).
 
 ## Design language
 
@@ -39,7 +39,7 @@ Neutral monochrome: a white ground, black ink, and a neutral grotesk. The client
 
 The client draws one palette of neutral roles in two themes. The light theme's ground is white with black ink, white raised surfaces, and neutral hairlines; the dark theme keeps the product's near-black ground and turns the same roles over into light ink and hairlines raised just enough to see.
 
-The exact role values live in [styles.css](../../ui/src/app/styles.css).
+The exact role values live in [tokens.css](../../ui/src/shared/styles/tokens.css).
 
 The chrome carries no hue: every surface, line, and text role is a neutral gray in both themes. Only a Bot's picture and the danger and success marks spend real saturation. The Chat header attention pill uses solid ink fill with inverse ink text and no border in both themes, while focus rings and selected rows stay neutral.
 
@@ -87,11 +87,11 @@ A management surface's title uses the small title step (16px) at semibold, and s
 
 No panel, dialog, or details surface draws a display-size heading. A surface title never repeats its own value.
 
-The scale is role-named in [styles.css](../../ui/src/app/styles.css).
+The scale is role-named in [tokens.css](../../ui/src/shared/styles/tokens.css).
 
 #### Space
 
-Spacing uses a 4px scale, and its shared steps are the `--sp-*` tokens in [styles.css](../../ui/src/app/styles.css). Component groups stay tight; sections separate with generous space.
+Spacing uses a 4px scale, and its shared steps are the `--sp-*` tokens in [tokens.css](../../ui/src/shared/styles/tokens.css). Component groups stay tight; sections separate with generous space.
 
 #### Elevation
 
@@ -154,7 +154,7 @@ The client states two content measures as tokens: a 720px reading column for pro
 
 The in-chat banner and the Group Board and Task List columns draw the reading measure.
 
-The product owns the narrow breakpoint and the Computer panel's breakpoint; the visual breakpoints and shell sizes live in the client ([styles.css](../../ui/src/app/styles.css), [ComputerPanel.css](../../ui/src/pages/chat/ui/ComputerPanel.css), [ComputerPanel.tsx](../../ui/src/pages/chat/ui/ComputerPanel.tsx)). The setup steps fill the main area on a narrow viewport; the roster and Chat share that viewport after setup.
+The product owns the narrow breakpoint and the Computer panel's breakpoint; the visual breakpoints and shell sizes live in the client ([tokens.css](../../ui/src/shared/styles/tokens.css), [ComputerPanel.css](../../ui/src/pages/chat/ui/ComputerPanel.css), [ComputerPanel.tsx](../../ui/src/pages/chat/ui/ComputerPanel.tsx)). The setup steps fill the main area on a narrow viewport; the roster and Chat share that viewport after setup.
 
 On a viewport 900 CSS pixels or narrower, the composition is the reference's iOS app: floating controls over the white ground instead of a bar. The Chat header floats a Back circle and the Bot's name pill, the composer floats the `+` circle beside the pill field, and the roster is the white raised home surface.
 
@@ -183,10 +183,10 @@ First-run Provider setup remains inside the signed-in shell's 720px reading colu
 | Account menu | Name, role, Settings, Sign out | Closed, open | [Roster.tsx](../../ui/src/app/shell/Roster.tsx) |
 | Bot details panel | Compact head with Back, Bot picture and name; five shared quiet tab pills and a sixth for Automations when supported; two-column label-value rows with hairlines | Activity, Computer, Info, Rules & memory, Library, Automations; working, failed, loading | [BotPanel.tsx](../../ui/src/pages/chat/ui/BotPanel.tsx) |
 | Details row | Fixed or max-content label column with an optional explanation, then an end-aligned value or control column (including checkbox rows) | Read-only, editable, destructive | [BotPanel.tsx](../../ui/src/pages/chat/ui/BotPanel.tsx), [CheckRow.tsx](../../ui/src/shared/ui/CheckRow/CheckRow.tsx) |
-| Badge | One pill label at the 24px step: an owner, a count, or a tag | Default, warning | [styles.css](../../ui/src/app/styles.css) |
-| State pill | A 24px pill with a dot: connected spends `--success`, attention its soft fill with its own edge, failed `--danger`, and idle the quiet ink | Done, attention, failed, idle | [styles.css](../../ui/src/app/styles.css) |
-| Filter chip | A pill toggle at the 32px step (40px on a phone): resting surface, hairline edge, label | Resting, hover, chosen (`--accent-soft` fill, `--line-strong` edge, ink, medium), pressed | [styles.css](../../ui/src/app/styles.css) |
-| Tab pill | A page's own view switch: an 8px-corner transparent pill at the 34px step (40px on a phone), `--ink-3` at rest | Resting, hover, chosen (`--accent-soft` fill, ink); a count inside flips to `--raised` when chosen | [styles.css](../../ui/src/app/styles.css) |
+| Badge | One pill label at the 24px step: an owner, a count, or a tag | Default, warning | [primitives.css](../../ui/src/shared/styles/primitives.css) |
+| State pill | A 24px pill with a dot: connected spends `--success`, attention its soft fill with its own edge, failed `--danger`, and idle the quiet ink | Done, attention, failed, idle | [primitives.css](../../ui/src/shared/styles/primitives.css) |
+| Filter chip | A pill toggle at the 32px step (40px on a phone): resting surface, hairline edge, label | Resting, hover, chosen (`--accent-soft` fill, `--line-strong` edge, ink, medium), pressed | [primitives.css](../../ui/src/shared/styles/primitives.css) |
+| Tab pill | A page's own view switch: an 8px-corner transparent pill at the 34px step (40px on a phone), `--ink-3` at rest | Resting, hover, chosen (`--accent-soft` fill, ink); a count inside flips to `--raised` when chosen | [primitives.css](../../ui/src/shared/styles/primitives.css) |
 | Settings dialog | Small semibold title, quiet flat section list with icons under Personal and then Space, chosen section, Close | List, section, working, error; full-screen sheet | [SettingsDialog.tsx](../../ui/src/pages/settings/ui/SettingsDialog.tsx) |
 | Inline confirmation | Consequence text with Cancel on the left and Confirm on the right; danger ink for destructive actions, neutral ink for Move, Reset, Resume, Restore, and Hosted Computer Stop | Idle, armed, working, refused; arming focuses Cancel, Escape cancels and returns focus to the trigger or its persistent fallback, and controls keep a 40px minimum target | [InlineConfirm.tsx](../../ui/src/shared/ui/InlineConfirm/InlineConfirm.tsx) |
 | Action menu | A quiet ellipsis trigger and a portaled menu of row actions; Delete stays last in danger ink | Closed, open, disabled; arrow keys, Home, End, and Escape work, and close returns focus to the trigger | [ActionMenu.tsx](../../ui/src/shared/ui/ActionMenu/ActionMenu.tsx) |
@@ -469,7 +469,7 @@ These patterns state composition; behavior is in [product.md](product.md).
 
 ### Do's and Don'ts
 
-- Do use the semantic tokens and radius scale in [styles.css](../../ui/src/app/styles.css).
+- Do use the semantic tokens and radius scale in [tokens.css](../../ui/src/shared/styles/tokens.css).
 - Do reuse an existing component and state.
 - Do keep the chrome neutral; a Bot's picture and the semantic marks carry the only color.
 - Don't place a kicker or eyebrow above a heading.
@@ -486,20 +486,20 @@ These patterns state composition; behavior is in [product.md](product.md).
 
 | Group | Contract | Source |
 | --- | --- | --- |
-| Color | White or near-black ground, black or light ink, one semantic role list per theme; no hue in the neutral roles; 4.5:1 body, placeholder, and selected-row text contrast; 3:1 form-field boundary. | `--ground`, `--ink`, `--accent`, `--control-line` in [styles.css](../../ui/src/app/styles.css) |
-| Theme | System follows the device; Light and Dark pin the client; both themes stand behind one token list, and no component carries a theme-specific rule. | `data-theme` in [styles.css](../../ui/src/app/styles.css), the pre-paint script in [theme-boot.js](../../ui/public/theme-boot.js) |
-| Type | 13px functional floor; 14px body; role-named scale; Inter substitutes the product's Chirp under the OFL. | `--font-*`, `--text-*` in [styles.css](../../ui/src/app/styles.css) |
-| Space | 4px scale; the shared steps are tokens. | `--sp-*` in [styles.css](../../ui/src/app/styles.css) |
-| Radius | Chat bubbles 18px, and 24px on a phone; the composer is a full-round pill; raised cards and panels 12–14px, and 16px for phone inline cards; fields and File cards 10px; controls 8–10px; pills for small controls. | `--r-*` in [styles.css](../../ui/src/app/styles.css) |
-| Measure | One 720px reading column for prose, forms, and details; one 960px measure for a list or a master-detail view; a 24px page gutter, 14px on a phone. | `--measure-read`, `--measure-wide`, `--gutter-page` in [styles.css](../../ui/src/app/styles.css) |
-| Elevation | Border or shadow, not both; no default card shadow. | `--line`, `--line-strong`, `--control-line` in [styles.css](../../ui/src/app/styles.css) |
-| Control heights | Fixed 4px-grid steps (24, 28, 32, 40, 44, 52, 56px) plus 34px for Tab pills; standard buttons and fields share 40px. | `--h-*` in [styles.css](../../ui/src/app/styles.css) |
-| Stacking | Four ordered z-index tiers: sticky < overlay < modal dialog < portal popover. | `--z-*` in [styles.css](../../ui/src/app/styles.css) |
+| Color | White or near-black ground, black or light ink, one semantic role list per theme; no hue in the neutral roles; 4.5:1 body, placeholder, and selected-row text contrast; 3:1 form-field boundary. | `--ground`, `--ink`, `--accent`, `--control-line` in [tokens.css](../../ui/src/shared/styles/tokens.css) |
+| Theme | System follows the device; Light and Dark pin the client; both themes stand behind one token list, and no component carries a theme-specific rule. | `data-theme` in [tokens.css](../../ui/src/shared/styles/tokens.css), the pre-paint script in [theme-boot.js](../../ui/public/theme-boot.js) |
+| Type | 13px functional floor; 14px body; role-named scale; Inter substitutes the product's Chirp under the OFL. | `--font-*`, `--text-*` in [tokens.css](../../ui/src/shared/styles/tokens.css) |
+| Space | 4px scale; the shared steps are tokens. | `--sp-*` in [tokens.css](../../ui/src/shared/styles/tokens.css) |
+| Radius | Chat bubbles 18px, and 24px on a phone; the composer is a full-round pill; raised cards and panels 12–14px, and 16px for phone inline cards; fields and File cards 10px; controls 8–10px; pills for small controls. | `--r-*` in [tokens.css](../../ui/src/shared/styles/tokens.css) |
+| Measure | One 720px reading column for prose, forms, and details; one 960px measure for a list or a master-detail view; a 24px page gutter, 14px on a phone. | `--measure-read`, `--measure-wide`, `--gutter-page` in [tokens.css](../../ui/src/shared/styles/tokens.css) |
+| Elevation | Border or shadow, not both; no default card shadow. | `--line`, `--line-strong`, `--control-line` in [tokens.css](../../ui/src/shared/styles/tokens.css) |
+| Control heights | Fixed 4px-grid steps (24, 28, 32, 40, 44, 52, 56px) plus 34px for Tab pills; standard buttons and fields share 40px. | `--h-*` in [tokens.css](../../ui/src/shared/styles/tokens.css) |
+| Stacking | Four ordered z-index tiers: sticky < overlay < modal dialog < portal popover. | `--z-*` in [tokens.css](../../ui/src/shared/styles/tokens.css) |
 | Container adaptation | Narrow containers inside wide viewports adapt inline cards and forms via CSS container queries. | `@container` rules in client stylesheets |
-| Picture | Neha's own d20 engine, not generic dice art: a front-facing d20 icon with a central triangular face and a faceted surround, a cream numeral, and eleven die colors (dark-theme black die softened). The create dialog rolls 1 through 20 and persists the result; a new create with no picture gets one from the Space, and only a historical picture without a result derives one from the name. Identity surfaces use the still die; the create preview runs the live layer with body motion and reduced-motion support. A corner dot (5px sm, 6px md, 7px lg) with a 2px surface cutout ring marks a wait, an unread answer, or a block; no ring or halo is drawn around the body. | `--bav-c-*`, `--die-ink`, `--die-number` in [styles.css](../../ui/src/app/styles.css); [BotAvatar/diceArt.ts](../../ui/src/shared/ui/BotAvatar/diceArt.ts); [BotAvatar/DiceAvatar.tsx](../../ui/src/shared/ui/BotAvatar/DiceAvatar.tsx) |
-| Motion | One easing token; 140ms for hover and press feedback. | `--ease-soft` in [styles.css](../../ui/src/app/styles.css) |
-| Touch | 40px primary and row-action controls; 44px navigation and attachment circles on a phone, including the screen room's Back circle and its Fit and zoom controls, except the Chat header's 40px Back circle and the compact composer's 40px `+` at 560px and narrower; 40px hit areas around the 28px die-colour swatches; 36px compact language switch. | [styles.css](../../ui/src/app/styles.css) |
-| Link | A link inherits the ink and carries its underline in `--line-strong`; the browser's blue and a visited hue never appear. | the `a` rule in [styles.css](../../ui/src/app/styles.css) |
-| Breakpoints | 900px product boundary; 1280px Computer panel boundary; 1080, 560, and 360px visual breakpoints. | [product.md](product.md), [ComputerPanel.tsx](../../ui/src/pages/chat/ui/ComputerPanel.tsx), [styles.css](../../ui/src/app/styles.css) |
+| Picture | Neha's own d20 engine, not generic dice art: a front-facing d20 icon with a central triangular face and a faceted surround, a cream numeral, and eleven die colors (dark-theme black die softened). The create dialog rolls 1 through 20 and persists the result; a new create with no picture gets one from the Space, and only a historical picture without a result derives one from the name. Identity surfaces use the still die; the create preview runs the live layer with body motion and reduced-motion support. A corner dot (5px sm, 6px md, 7px lg) with a 2px surface cutout ring marks a wait, an unread answer, or a block; no ring or halo is drawn around the body. | `--bav-c-*`, `--die-ink`, `--die-number` in [tokens.css](../../ui/src/shared/styles/tokens.css); [BotAvatar/diceArt.ts](../../ui/src/shared/ui/BotAvatar/diceArt.ts); [BotAvatar/DiceAvatar.tsx](../../ui/src/shared/ui/BotAvatar/DiceAvatar.tsx) |
+| Motion | One easing token; 140ms for hover and press feedback. | `--ease-soft` in [tokens.css](../../ui/src/shared/styles/tokens.css) |
+| Touch | 40px primary and row-action controls; 44px navigation and attachment circles on a phone, including the screen room's Back circle and its Fit and zoom controls, except the Chat header's 40px Back circle and the compact composer's 40px `+` at 560px and narrower; 40px hit areas around the 28px die-colour swatches; 36px compact language switch. | [tokens.css](../../ui/src/shared/styles/tokens.css) |
+| Link | A link inherits the ink and carries its underline in `--line-strong`; the browser's blue and a visited hue never appear. | the `a` rule in [reset.css](../../ui/src/shared/styles/reset.css) |
+| Breakpoints | 900px product boundary; 1280px Computer panel boundary; 1080, 560, and 360px visual breakpoints. | [product.md](product.md), [ComputerPanel.tsx](../../ui/src/pages/chat/ui/ComputerPanel.tsx), [tokens.css](../../ui/src/shared/styles/tokens.css) |
 
-These rules are the contract. The exact values live in [styles.css](../../ui/src/app/styles.css). A change to a value that keeps these rules does not change this document.
+These rules are the contract. The exact values live in [tokens.css](../../ui/src/shared/styles/tokens.css). A change to a value that keeps these rules does not change this document.

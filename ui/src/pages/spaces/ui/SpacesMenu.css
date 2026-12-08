@@ -1,0 +1,219 @@
+@layer pages {
+  /* ----------------------------------------------------------- spaces menu --- */
+
+  /* The picker's page: a 320px raised panel over the Space it names. The page's
+   own ground is transparent, so the panel's soft shadow falls on the Space; the
+   height follows the content up to the shell's first-frame cap, and the list
+   scrolls inside it. The shell sizes the view; this page owns only the panel. */
+
+  html.spaces-page,
+  html.spaces-page body,
+  html.spaces-page #root {
+    height: auto;
+    min-height: 0;
+  }
+
+  html.spaces-page body {
+    /* The shell draws the panel over a Space's page, so the page keeps a margin
+     the panel's shadow can land in and paints nothing of its own. */
+    padding: 12px;
+    background: transparent;
+  }
+
+  .spaces {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    max-height: 420px;
+    padding: var(--sp-1);
+    border-radius: var(--r-xl);
+    background: var(--raised);
+    box-shadow: var(--shadow-pop);
+  }
+
+  .spaces__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    flex: none;
+    padding: 4px 4px 4px 10px;
+  }
+
+  .spaces__sync {
+    margin-left: auto;
+    min-height: 28px;
+    padding-block: 0;
+  }
+
+  .spaces__title {
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-weight: 600;
+  }
+
+  .spaces__close {
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    border-radius: var(--r-sm);
+    color: var(--ink-4);
+    transition:
+      background-color 140ms var(--ease-soft),
+      color 140ms var(--ease-soft),
+      transform 140ms var(--ease-soft);
+  }
+
+  .spaces__close:hover {
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
+
+  .spaces__body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+    min-height: 0;
+    /* A scroller clips its children's outlines on both axes, so the body keeps a
+     ring's width of padding and takes it back with an equal negative margin. */
+    padding: var(--sp-1);
+    margin: calc(-1 * var(--sp-1));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  /* The Local Space's way in, shown while this computer has none: the same word
+   and hint the launcher uses. */
+
+  .spaces__local {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    min-height: 44px;
+    padding: 6px 10px;
+    border-radius: var(--r-md);
+    color: var(--ink);
+    text-align: left;
+    transition: background-color 140ms var(--ease-soft);
+  }
+
+  .spaces__local:hover:not(:disabled) {
+    background: var(--ink-hover-soft);
+  }
+
+  .spaces__local:disabled {
+    cursor: progress;
+    opacity: 0.7;
+  }
+
+  .spaces__local > .icon {
+    flex: none;
+    color: var(--ink-3);
+  }
+
+  .spaces__local-copy {
+    display: grid;
+    gap: 1px;
+    min-width: 0;
+  }
+
+  .spaces__local-title {
+    font-size: var(--text-md);
+    font-weight: 500;
+  }
+
+  .spaces__local-text {
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+  }
+
+  .spaces__note,
+  .spaces__empty {
+    padding: var(--sp-2) 10px;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+  }
+
+  .spaces__error {
+    margin: 0 4px;
+    padding: var(--sp-1) 6px;
+    color: var(--danger);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+  }
+
+  .spaces__add {
+    flex: none;
+    margin-top: var(--sp-1);
+    padding-top: var(--sp-1);
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .spaces__add-button {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    width: 100%;
+    min-height: 38px;
+    padding: 6px 10px;
+    border-radius: var(--r-md);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    text-align: left;
+    transition:
+      background-color 140ms var(--ease-soft),
+      color 140ms var(--ease-soft),
+      transform 140ms var(--ease-soft);
+  }
+
+  .spaces__add-button:hover {
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
+
+  .spaces__add-form {
+    display: grid;
+    gap: var(--sp-2);
+    padding: 10px;
+  }
+
+  .spaces__add-actions {
+    display: flex;
+    gap: var(--sp-2);
+  }
+
+  .spaces__add-actions .btn {
+    flex: 1;
+  }
+
+  /* The quiet secondary entry under the Add action: the deployment's own Your
+   Spaces page, when this app knows a root to open. */
+
+  .spaces__foot {
+    display: flex;
+    padding: 2px 10px 4px;
+  }
+
+  .spaces__foot .link-btn {
+    min-height: 40px;
+  }
+
+  .spaces .desktop-update {
+    margin-inline: 10px;
+  }
+
+  @media (max-width: 900px) {
+    .spaces__add-button {
+      min-height: 40px;
+    }
+
+    .spaces__close {
+      width: 40px;
+      height: 40px;
+    }
+  }
+}

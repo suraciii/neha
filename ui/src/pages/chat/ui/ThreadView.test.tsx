@@ -30,7 +30,7 @@ const root: Message = {
 };
 const background = [{ subagent: "s1", title: "Research", status: "running" as const, run: "sub1" }];
 
-function summary(thread: string): ThreadSummary {
+function summary(thread: string, items = background): ThreadSummary {
   return {
     thread: {
       id: thread,
@@ -45,7 +45,7 @@ function summary(thread: string): ThreadSummary {
       last_activity_seq: thread,
     },
     status: "idle",
-    background,
+    background: items,
   };
 }
 
@@ -55,7 +55,13 @@ function element<T extends Element>(container: HTMLElement, selector: string): T
   return found;
 }
 
-function threadView(options: { account?: Account } = {}) {
+function threadView(
+  options: {
+    account?: Account;
+    groupApprovals?: Parameters<typeof ThreadView>[0]["groupApprovals"];
+    background?: typeof background;
+  } = {},
+) {
   const command = vi.fn(async (name: string, args?: { subagent?: string; thread?: string }) => {
     if (name === "conversation_read") return [root];
     if (name === "subagent_show") {
@@ -81,6 +87,7 @@ function threadView(options: { account?: Account } = {}) {
   });
   const commands = { command } as unknown as Commands;
   const [thread, setThread] = createSignal("t1");
+  const [threadBackground, setThreadBackground] = createSignal(options.background ?? background);
   const viewer = options.account ?? account;
   const base = {
     conversationId: "g1:t1",
@@ -93,7 +100,7 @@ function threadView(options: { account?: Account } = {}) {
     chat: null,
     group,
     bots: [bot],
-    groupApprovals: [],
+    groupApprovals: options.groupApprovals ?? [],
     activities: [],
     groupWaitingOn: null,
     computer: null,
@@ -145,7 +152,7 @@ function threadView(options: { account?: Account } = {}) {
     <ThreadView
       {...base}
       thread={thread()}
-      summaries={[summary("t1"), summary("t2")]}
+      summaries={[summary("t1", threadBackground()), summary("t2", [])]}
       tasks={[]}
       onCreateTask={() => {}}
       onPromoteTask={() => {}}
@@ -155,7 +162,7 @@ function threadView(options: { account?: Account } = {}) {
       onOpenPage={() => {}}
     />
   );
-  return { ...render(Harness), command, setThread };
+  return { ...render(Harness), command, setThread, setThreadBackground };
 }
 
 afterEach(() => {
@@ -211,5 +218,72 @@ describe("ThreadView Subagent panel", () => {
 
     flush(() => view.setThread("t2"));
     expect(view.container.querySelector(".chat__background-panel")).toBeNull();
+  });
+
+  it("keeps an answered Subagent Approval Card in its Thread after background clears", async () => {
+    const view = threadView({
+      background: [],
+      groupApprovals: [
+        {
+          approval: "a-sub",
+          run: "sub-finished",
+          bot: "b1",
+          chat: "g1",
+          thread: "t1",
+          subagent_title: "Research",
+          acting: "u1",
+          action: "act-1",
+          step: 1,
+          tool: "shell",
+          summary: "shell: ls",
+          reason: "rule",
+          decided: true,
+        },
+        {
+          approval: "a-other",
+          run: "sub-other",
+          bot: "b1",
+          chat: "g1",
+          thread: "t2",
+          subagent_title: "Other",
+          acting: "u1",
+          action: "act-2",
+          step: 1,
+          tool: "shell",
+          summary: "shell: pwd",
+          reason: "rule",
+          decided: true,
+        },
+      ],
+    });
+    await waitFor(() => expect(view.container.textContent).toContain("shell: ls"));
+    expect(view.container.textContent).toContain("From Subagent Research");
+    expect(view.container.textContent).not.toContain("shell: pwd");
+  });
+
+  it("keeps a live answered Subagent Approval Card anchored when background clears before reload", async () => {
+    const view = threadView({
+      groupApprovals: [
+        {
+          approval: "a-live-sub",
+          run: "sub1",
+          bot: "b1",
+          chat: "g1",
+          subagent_title: "Research",
+          acting: "u1",
+          action: "act-live",
+          step: 1,
+          tool: "shell",
+          summary: "shell: live-check",
+          reason: "rule",
+          decided: true,
+        },
+      ],
+    });
+    await waitFor(() => expect(view.container.textContent).toContain("shell: live-check"));
+    flush(() => view.setThreadBackground([]));
+    expect(view.container.textContent).toContain("shell: live-check");
+    flush(() => view.setThread("t2"));
+    expect(view.container.textContent).not.toContain("shell: live-check");
   });
 });

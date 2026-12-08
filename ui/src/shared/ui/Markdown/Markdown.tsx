@@ -25,6 +25,7 @@ import { t } from "@/shared/i18n";
 import { externalLink } from "@/shared/lib/domain";
 import Icon from "../Icon";
 import { parseMarkdown } from "./parse";
+import "./Markdown.css";
 
 interface MarkdownProps {
   text: string;

@@ -17,7 +17,7 @@ Neha is a Rust workspace. Product scope lives in [specs/](specs/); the domain an
 - Require measured evidence for numerical and performance claims.
 - Keep plans, research, probes, logs, build artifacts, session state, and every other transient artifact outside the repository, ignored or not; durable non-contract conclusions go in the relevant Issue or pull request.
 - Before adding or changing a test, read [eng/testing.md](eng/testing.md).
-- For UI work, read [design-system.md](specs/client/design-system.md) for the design language, [product.md](specs/client/product.md) for behavior, and [design.md](specs/client/design.md) for technical boundaries; exact visual values live in [styles.css](ui/src/app/styles.css).
+- For UI work, read [design-system.md](specs/client/design-system.md) for the design language, [product.md](specs/client/product.md) for behavior, and [design.md](specs/client/design.md) for technical boundaries; exact visual values live in [tokens.css](ui/src/shared/styles/tokens.css).
 
 ## Verification
 

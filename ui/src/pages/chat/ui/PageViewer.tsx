@@ -10,6 +10,7 @@ import { holdFocusIn } from "@/shared/lib/focusTrap";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import Icon from "@/shared/ui/Icon";
 import { pageContentUrl } from "../model/pages";
+import "./PageViewer.css";
 
 interface PageViewerProps {
   // The Page to open.

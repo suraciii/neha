@@ -7,6 +7,7 @@ import {
 } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
+import "./DesktopUpdateFooter.css";
 
 // The shell update stays on the two trusted desktop pages. A browser, a Space,
 // or a deployment root has no bridge and therefore draws no update chrome.

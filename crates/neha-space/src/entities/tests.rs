@@ -190,6 +190,7 @@ fn approval(id: Id, run: Id) -> ApprovalView {
         bot: Id::new(),
         computer: Id::new(),
         chat: Id::new(),
+        thread: None,
         acting: Id::new(),
         action: Id::new(),
         index: 0,

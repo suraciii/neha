@@ -42,6 +42,7 @@ import JoinView from "./JoinView";
 import OperatorInvitationControls from "./OperatorInvitationControls";
 import { SpaceDeleteDialog, SpaceLeaveDialog } from "./SpaceDialogs";
 import SpacesHome from "./SpacesHome";
+import "./HostApp.css";
 
 type InvitationStatus = "pending" | "used" | "expired";
 

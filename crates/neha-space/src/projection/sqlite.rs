@@ -365,7 +365,14 @@ async fn upsert_rows(
         .columns()
         .iter()
         .filter(|column| !first.row.table().primary_key().contains(column))
-        .map(|column| format!("{column} = excluded.{column}"))
+        .map(|column| {
+            if table == ProjectionTable::StandingFirings && *column == "seq" {
+                // Status-only updates do not repeat StandingWorkFired.
+                format!("seq = COALESCE(excluded.seq, {}.seq)", table.name())
+            } else {
+                format!("{column} = excluded.{column}")
+            }
+        })
         .collect::<Vec<_>>()
         .join(", ");
     sql.push_str(" ON CONFLICT(");

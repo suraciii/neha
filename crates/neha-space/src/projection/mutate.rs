@@ -332,14 +332,14 @@ fn collect_files(
     delta: &StateDelta,
     output: &mut MutationSet,
 ) -> Result<(), ProjectionMaterializeError> {
-    for change in &delta.files.base {
-        match &change.change {
-            Change::Upsert(touch) => output.upsert(&file_row(&touch.value)?, true)?,
-            Change::Delete { .. } => output.delete(ProjectionMutation::FileDelete(change.id)),
+    // `proj_files.file_id` is the existing single-column primary key. Hot
+    // history keeps `(file_id, chat)` keys; this independent log preserves the
+    // last actual write or deletion even when the net Hot change is empty.
+    for (id, change) in &delta.files.projection {
+        match &change.value {
+            Some(file) => output.upsert(&file_row(file)?, true)?,
+            None => output.delete(ProjectionMutation::FileDelete(*id)),
         }
-    }
-    for append in &delta.files.appended {
-        output.upsert(&file_row(&append.touch.value)?, true)?;
     }
     Ok(())
 }
@@ -860,6 +860,7 @@ fn collect_standing_firings(
                     fired_at: fired
                         .map_or(firing.fired_at, |event| event.at)
                         .as_microseconds(),
+                    seq: fired.map(|event| event.seq.as_i64()),
                     outcome_json: text(&firing.outcome)?,
                     run_id: id(outcome_run(&firing.outcome)),
                     run_status: firing

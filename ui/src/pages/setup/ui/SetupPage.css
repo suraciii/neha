@@ -1,0 +1,53 @@
+@layer pages {
+  /* -------------------------------------------------------------- setup --- */
+
+  .setup {
+    width: min(100% - 40px, 720px);
+    margin: 0 auto;
+    padding: clamp(28px, 5vh, 64px) 0 48px;
+    overflow-y: auto;
+  }
+
+  .setup__head {
+    margin-bottom: var(--sp-4);
+  }
+
+  .setup__top {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--sp-2);
+  }
+
+  .setup__head h1 {
+    margin-top: var(--sp-1);
+    font-size: var(--text-display);
+    line-height: 1.15;
+    letter-spacing: -0.02em;
+    font-weight: 500;
+  }
+
+  /* First run reads as one provider form. The form's own hints move into the
+   help surface; the labels, errors and live preview stay. */
+
+  .setup .provider-connect {
+    max-width: none;
+  }
+
+  .setup .banner {
+    margin-bottom: var(--sp-4);
+  }
+
+  @media (min-width: 901px) {
+    .setup__locale {
+      display: none;
+    }
+  }
+
+  @media (max-width: 900px) {
+    .setup {
+      width: calc(100% - 28px);
+      padding-top: 28px;
+    }
+  }
+}

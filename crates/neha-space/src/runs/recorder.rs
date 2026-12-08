@@ -2879,9 +2879,7 @@ fn subagent_catalog_answer(runs: &[crate::store::read::SubagentRun], one: Option
         let Some(runs) = grouped.get(&id) else {
             return "No such Subagent belongs to this Conversation.".to_owned();
         };
-        let latest = runs
-            .last()
-            .expect("a grouped Subagent has at least one Run");
+        let latest = select_subagent_record(runs).expect("a grouped Subagent has at least one Run");
         return json!({
             "subagent": id,
             "title": latest.title,
@@ -2898,9 +2896,7 @@ fn subagent_catalog_answer(runs: &[crate::store::read::SubagentRun], one: Option
     }
     let mut items = Vec::new();
     for (id, runs) in grouped.iter().rev().take(20) {
-        let latest = runs
-            .last()
-            .expect("a grouped Subagent has at least one Run");
+        let latest = select_subagent_record(runs).expect("a grouped Subagent has at least one Run");
         items.push(json!({
             "subagent": id,
             "title": latest.title,
@@ -2941,6 +2937,18 @@ pub(crate) fn snapshot_subagent_list_answer(
     )
 }
 
+fn select_subagent_record<'a>(
+    runs: &[&'a crate::store::read::SubagentRun],
+) -> Option<&'a crate::store::read::SubagentRun> {
+    crate::state::select_subagent_run(runs.iter().copied(), |run| run.status, |run| run.seq)
+}
+
+fn select_subagent_view<'a>(
+    runs: &[&'a crate::state::RunView],
+) -> Option<&'a crate::state::RunView> {
+    crate::state::select_subagent_run(runs.iter().copied(), |run| run.status, |run| run.seq)
+}
+
 fn subagent_list_answer_from<'a>(
     runs: impl Iterator<Item = &'a crate::state::RunView>,
     thread: Option<Id>,
@@ -2969,9 +2977,7 @@ fn subagent_list_answer_from<'a>(
         let Some(runs) = grouped.get(&id) else {
             return "No such Subagent belongs to this Conversation.".to_owned();
         };
-        let latest = runs
-            .last()
-            .expect("a grouped Subagent has at least one Run");
+        let latest = select_subagent_view(runs).expect("a grouped Subagent has at least one Run");
         return json!({
             "subagent": id,
             "title": latest.subagent_title,
@@ -2988,9 +2994,7 @@ fn subagent_list_answer_from<'a>(
     }
     let mut items = Vec::new();
     for (id, runs) in grouped.iter().rev().take(20) {
-        let latest = runs
-            .last()
-            .expect("a grouped Subagent has at least one Run");
+        let latest = select_subagent_view(runs).expect("a grouped Subagent has at least one Run");
         items.push(json!({
             "subagent": id,
             "title": latest.subagent_title,

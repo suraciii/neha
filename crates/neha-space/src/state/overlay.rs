@@ -27,10 +27,62 @@ use neha::seq::Seq;
 use neha::time::Timestamp;
 
 use super::access::{EntityKind, Lookup, ReadSet};
-use super::{FileView, MessageView, State, ThreadView};
+use super::{MessageView, State, ThreadView};
 
 pub(crate) use super::access::OverlayState;
 pub(crate) use super::access::StateDelta;
+
+/// Test-only counters on the same apply paths production uses.
+#[cfg(test)]
+pub(crate) mod probes {
+    use std::cell::Cell;
+
+    thread_local! {
+        static VEC_APPLY_CALLS: Cell<usize> = const { Cell::new(0) };
+        static ORDER_APPLY_CALLS: Cell<usize> = const { Cell::new(0) };
+        static HISTORY_BASE_ITERATIONS: Cell<usize> = const { Cell::new(0) };
+        static HISTORY_SCOPE_IDS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(crate) fn reset() {
+        VEC_APPLY_CALLS.with(|count| count.set(0));
+        ORDER_APPLY_CALLS.with(|count| count.set(0));
+        HISTORY_BASE_ITERATIONS.with(|count| count.set(0));
+        HISTORY_SCOPE_IDS.with(|count| count.set(0));
+    }
+
+    pub(crate) fn record_vec_apply() {
+        VEC_APPLY_CALLS.with(|count| count.set(count.get() + 1));
+    }
+
+    pub(crate) fn record_order_apply() {
+        ORDER_APPLY_CALLS.with(|count| count.set(count.get() + 1));
+    }
+
+    pub(crate) fn record_history_base_iteration() {
+        HISTORY_BASE_ITERATIONS.with(|count| count.set(count.get() + 1));
+    }
+
+    pub(crate) fn record_history_scope_id() {
+        HISTORY_SCOPE_IDS.with(|count| count.set(count.get() + 1));
+    }
+
+    pub(crate) fn vec_apply_calls() -> usize {
+        VEC_APPLY_CALLS.with(Cell::get)
+    }
+
+    pub(crate) fn order_apply_calls() -> usize {
+        ORDER_APPLY_CALLS.with(Cell::get)
+    }
+
+    pub(crate) fn history_base_iterations() -> usize {
+        HISTORY_BASE_ITERATIONS.with(Cell::get)
+    }
+
+    pub(crate) fn history_scope_ids() -> usize {
+        HISTORY_SCOPE_IDS.with(Cell::get)
+    }
+}
 
 /// Test-only A/B materialization of an owned delta over its immutable base.
 #[cfg(test)]
@@ -233,6 +285,11 @@ impl<T> Default for VecDelta<T> {
 }
 
 impl<T> VecDelta<T> {
+    /// Returns whether this delta changes no ordered-Vec position.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.base.is_empty() && self.appended.is_empty()
+    }
+
     /// Returns each entity ID that occurs more than once in this delta.
     /// This diagnostic never rewrites or deduplicates the positional delta.
     pub(crate) fn duplicate_ids(&self, id: fn(&T) -> Id) -> Vec<Id> {
@@ -255,6 +312,11 @@ impl<T> VecDelta<T> {
 impl<T: Clone> VecDelta<T> {
     /// Applies point replacements, removals, and appends in place.
     pub(crate) fn apply_to(&self, state: &mut Vec<T>) {
+        #[cfg(test)]
+        probes::record_vec_apply();
+        if self.is_empty() {
+            return;
+        }
         for change in &self.base {
             if let Change::Upsert(touch) = &change.change {
                 state[change.index] = touch.value.clone();
@@ -287,6 +349,9 @@ impl<T: Clone> VecDelta<T> {
     /// Applies the delta without changing the order of untouched base values.
     /// Used by the test-only State A/B check.
     pub(crate) fn materialize(&self, base: &[T]) -> Vec<T> {
+        if self.is_empty() {
+            return base.to_vec();
+        }
         let removed = self
             .base
             .iter()
@@ -384,8 +449,18 @@ pub(crate) struct OrderDelta {
 }
 
 impl OrderDelta {
+    /// Returns whether this delta changes no order membership.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.appended.is_empty() && self.removed.is_empty()
+    }
+
     /// Applies removed base positions and appends without cloning the Vec.
     pub(crate) fn apply_to(&self, state: &mut Vec<Id>) {
+        #[cfg(test)]
+        probes::record_order_apply();
+        if self.is_empty() {
+            return;
+        }
         let removed = self
             .removed
             .iter()
@@ -402,6 +477,9 @@ impl OrderDelta {
 
     /// Applies the order delta. Used by the test-only State A/B check.
     pub(crate) fn materialize(&self, base: &[Id]) -> Vec<Id> {
+        if self.is_empty() {
+            return base.to_vec();
+        }
         let removed = self
             .removed
             .iter()
@@ -1709,12 +1787,6 @@ pub(crate) trait IdOf<K: EntityKind> {
 }
 
 impl IdOf<super::access::Messages> for MessageView {
-    fn id(&self) -> Id {
-        self.id
-    }
-}
-
-impl IdOf<super::access::Files> for FileView {
     fn id(&self) -> Id {
         self.id
     }

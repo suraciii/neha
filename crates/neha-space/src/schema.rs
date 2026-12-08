@@ -493,6 +493,7 @@ pub(crate) const VERSION_THIRTY_SEVEN_STATEMENTS: &[&str] = &[
       ON proj_tasks(owner_id, changed_seq DESC)",
     "CREATE TABLE IF NOT EXISTS proj_standing_firings (\
          work_id TEXT NOT NULL, scheduled_at BIGINT NOT NULL, fired_at BIGINT NOT NULL, \
+         seq BIGINT, \
          outcome_json TEXT NOT NULL, run_id TEXT, run_status TEXT, run_error TEXT, \
          PRIMARY KEY (work_id, scheduled_at))",
     "CREATE INDEX IF NOT EXISTS proj_standing_firings_run ON proj_standing_firings(run_id)",
@@ -560,6 +561,10 @@ const V38_RUN_BASELINE_COLUMN_STATEMENTS: [&str; 4] = [
     "ALTER TABLE proj_runs ADD COLUMN standing_generation BIGINT",
     "ALTER TABLE proj_runs ADD COLUMN standing_manual INTEGER NOT NULL DEFAULT 0",
 ];
+
+/// Additive Standing Work history order; legacy rows keep NULL and use Hot.
+const V38_STANDING_HISTORY_COLUMN_STATEMENT: &str =
+    "ALTER TABLE proj_standing_firings ADD COLUMN seq BIGINT";
 
 /// The statements for each schema version, in upgrade order.
 ///
@@ -749,6 +754,7 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
     ensure_v37_search_index(connection).await?;
     ensure_v37_search_normalization(connection).await?;
     ensure_v38_task_index(connection).await?;
+    ensure_v38_standing_history_column(connection).await?;
     // A restored or partially-created database may predate the projection
     // table; it has no Subagent columns to add yet.
     let present: i64 = sqlx::query_scalar(
@@ -843,6 +849,30 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
     .all(|column| columns.iter().any(|known| known == column))
     {
         sqlx::query(V38_SUBAGENT_THREAD_INDEX)
+            .execute(&mut *connection)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Adds the Standing Work firing sequence once an expanded table exists.
+async fn ensure_v38_standing_history_column(
+    connection: &mut SqliteConnection,
+) -> Result<(), SchemaError> {
+    let present: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'proj_standing_firings'",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if present == 0 {
+        return Ok(());
+    }
+    let columns: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_standing_firings')")
+            .fetch_all(&mut *connection)
+            .await?;
+    if !columns.iter().any(|column| column == "seq") {
+        sqlx::query(V38_STANDING_HISTORY_COLUMN_STATEMENT)
             .execute(&mut *connection)
             .await?;
     }
@@ -1067,6 +1097,93 @@ pub enum SchemaError {
     /// The stored minimum reader version is not an integer.
     #[error("min_reader_version is not an integer")]
     InvalidMinReaderVersion,
+}
+
+#[cfg(test)]
+mod standing_history_schema_tests {
+    use super::{SCHEMA_VERSION, migrate};
+    use sqlx::Connection as _;
+    use sqlx::SqliteConnection;
+    use sqlx::sqlite::SqliteConnectOptions;
+
+    async fn connection() -> SqliteConnection {
+        SqliteConnection::connect_with(&SqliteConnectOptions::new().in_memory(true))
+            .await
+            .unwrap()
+    }
+
+    async fn seq_shape(connection: &mut SqliteConnection) -> (String, i64, Option<String>) {
+        sqlx::query_as(
+            "SELECT type, \"notnull\", dflt_value FROM pragma_table_info('proj_standing_firings') \
+             WHERE name = 'seq'",
+        )
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn standing_firing_seq_is_fresh_expanded_legacy_guarded_and_idempotent() {
+        let mut connection = connection().await;
+        migrate(&mut connection).await.unwrap();
+        assert_eq!(
+            seq_shape(&mut connection).await,
+            ("BIGINT".to_owned(), 0, None)
+        );
+        sqlx::query(
+            "INSERT INTO proj_standing_firings \
+             (work_id, scheduled_at, fired_at, outcome_json) \
+             VALUES ('work', 1, 0, '{\"kind\":\"skipped\",\"reason\":\"paused\"}')",
+        )
+        .execute(&mut connection)
+        .await
+        .unwrap();
+        sqlx::query("ALTER TABLE proj_standing_firings DROP COLUMN seq")
+            .execute(&mut connection)
+            .await
+            .unwrap();
+
+        migrate(&mut connection).await.unwrap();
+        migrate(&mut connection).await.unwrap();
+
+        assert_eq!(
+            seq_shape(&mut connection).await,
+            ("BIGINT".to_owned(), 0, None)
+        );
+        let legacy_seq: Option<i64> = sqlx::query_scalar(
+            "SELECT seq FROM proj_standing_firings WHERE work_id = 'work' AND scheduled_at = 1",
+        )
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+        assert_eq!(legacy_seq, None);
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(&mut connection)
+            .await
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        let minimum: String =
+            sqlx::query_scalar("SELECT value FROM meta WHERE key = 'min_reader_version'")
+                .fetch_one(&mut connection)
+                .await
+                .unwrap();
+        assert_eq!(minimum, SCHEMA_VERSION.to_string());
+
+        sqlx::query("DROP TABLE proj_standing_firings")
+            .execute(&mut connection)
+            .await
+            .unwrap();
+        migrate(&mut connection).await.unwrap();
+        migrate(&mut connection).await.unwrap();
+        let present: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master \
+             WHERE type = 'table' AND name = 'proj_standing_firings'",
+        )
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+        assert_eq!(present, 0, "a legacy partial schema stays partial");
+    }
 }
 
 #[cfg(test)]

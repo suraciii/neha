@@ -171,7 +171,9 @@ where
         .collect::<std::collections::HashSet<_>>();
     state.retain_chats(|id, _| !chats.contains(id));
     state.retain_messages(|message| !chats.contains(&message.chat));
-    state.retain_files(|file| !chats.contains(&file.chat));
+    state
+        .remove_files_in_chats(&chats, event.seq)
+        .map_err(|error| error.to_string())?;
     let removed_runs = state
         .runs_entries()
         .filter_map(|(id, run)| (chats.contains(&run.chat)).then_some(*id))
