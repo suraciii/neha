@@ -1955,6 +1955,45 @@ mod pairings_tests {
     }
 
     #[test]
+    fn a_version_three_pairing_is_refused() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("computer.json");
+        std::fs::write(&path, r#"{"version":3,"spaces":[]}"#).unwrap();
+
+        let error = format!("{:#}", Pairings::load_from(&path).unwrap_err());
+        assert!(error.contains("version 3"), "{error}");
+    }
+
+    #[test]
+    fn origin_rules_match_the_desktop_identity_check() {
+        // The desktop tests mirror these cases in local-computer.test.js.
+        for refused in [
+            "https://a.example.com?",
+            "https://a.example.com#",
+            "ftp://a.example.com",
+            "http://a.example.com",
+        ] {
+            assert!(space_key_for(refused).is_err(), "{refused} must be refused");
+        }
+        assert_eq!(
+            space_key_for("https://A.EXAMPLE.COM").unwrap(),
+            "https://a.example.com"
+        );
+        assert_eq!(
+            space_key_for("https://a.example.com/").unwrap(),
+            "https://a.example.com"
+        );
+        assert_ne!(
+            space_key_for("http://neha-0123456789abcdef.localhost:7000").unwrap(),
+            space_key_for("http://neha-dev.localhost:7000").unwrap()
+        );
+        assert_eq!(
+            space_key_for("http://neha-0123456789abcdef.localhost:7000").unwrap(),
+            space_key_for("http://neha-0123456789abcdef.localhost:7001").unwrap()
+        );
+    }
+
+    #[test]
     fn a_version_two_pairing_refuses_a_key_that_is_not_its_url() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("computer.json");

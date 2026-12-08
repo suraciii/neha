@@ -11,18 +11,31 @@ const { spawnSync } = require("node:child_process");
  */
 function spaceKey(value) {
   if (typeof value !== "string" || value === "") return null;
+  // An empty `?` or `#` survives URL normalization in `href` but not in
+  // `search`/`hash`; the Rust reader sees a query or fragment either way.
+  if (value.includes("?") || value.includes("#")) return null;
   let url;
   try {
     url = new URL(value);
   } catch {
     return null;
   }
+  if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+  // A Space reached over the network must use https; only this machine's
+  // loopback may use http.
+  if (url.protocol === "http:" && !isLoopbackHostname(url.hostname)) return null;
   if (url.username !== "" || url.password !== "") return null;
-  if (url.pathname !== "/" || url.search !== "" || url.hash !== "") return null;
+  if (url.pathname !== "/") return null;
   if (url.protocol === "http:" && /^neha-[0-9a-f]{16}\.localhost$/.test(url.hostname)) {
     return `http://${url.hostname}`;
   }
   return url.origin;
+}
+
+/** Whether a URL hostname names this machine's loopback. */
+function isLoopbackHostname(hostname) {
+  const host = hostname.replace(/^\[|\]$/g, "");
+  return host === "127.0.0.1" || host === "::1" || host === "localhost" || host.endsWith(".localhost");
 }
 
 /** The Computer id one version 2 entry records for this key, if it is valid.
@@ -56,13 +69,17 @@ function localComputerId(configFile, spaceUrl) {
   if (expected === null) return null;
   try {
     const config = JSON.parse(fs.readFileSync(configFile, "utf8"));
-    if (Array.isArray(config?.spaces)) {
+    // Version 2 is the only version this build writes and reads. A version
+    // this build does not know is refused whole, as the Rust reader does.
+    if (config?.version === 2) {
+      if (!Array.isArray(config.spaces)) return null;
       for (const entry of config.spaces) {
         const computer = entryComputer(entry, expected);
         if (computer !== null) return computer;
       }
       return null;
     }
+    if (config?.version !== undefined) return null;
     return versionOneComputer(config, expected);
   } catch {
     return null;

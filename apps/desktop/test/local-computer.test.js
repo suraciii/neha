@@ -157,6 +157,38 @@ test("matches a version 2 local Space across port and letter case", (t) => {
   assert.equal(localComputerId(file, "http://neha-0123456789abcdef.localhost/path"), null);
 });
 
+test("matches the CLI's origin rules for version, scheme, and empty query", (t) => {
+  const v2 = (space_url, space_key = "https://a.example.com") => ({
+    version: 2,
+    spaces: [{ space_key, space_url, computer: "fixture-id", token: "never expose this", workspace: "/w" }],
+  });
+
+  // Ranked as the Rust reader ranks them: an unknown version is refused
+  // whole, not read as a version 2 fixture.
+  const versionThree = fixture(t, { version: 3, spaces: v2("https://a.example.com").spaces });
+  assert.equal(localComputerId(versionThree, "https://a.example.com"), null);
+
+  for (const space_url of [
+    "https://a.example.com?",
+    "https://a.example.com#",
+    "ftp://a.example.com",
+    "http://a.example.com",
+  ]) {
+    const file = fixture(t, v2(space_url));
+    assert.equal(localComputerId(file, "https://a.example.com"), null, space_url);
+  }
+  // The same rejected values as the query target find nothing either.
+  for (const query of ["https://a.example.com?", "https://a.example.com#", "ftp://a.example.com", "http://a.example.com"]) {
+    const file = fixture(t, v2("https://a.example.com"));
+    assert.equal(localComputerId(file, query), null, query);
+  }
+  // Uppercase host and a trailing slash are the same origin as the CLI's key.
+  const upper = fixture(t, v2("HTTPS://A.EXAMPLE.COM", "https://a.example.com"));
+  assert.equal(localComputerId(upper, "https://a.example.com"), "fixture-id");
+  const slash = fixture(t, v2("https://a.example.com/"));
+  assert.equal(localComputerId(slash, "https://a.example.com"), "fixture-id");
+});
+
 test("returns null for a missing or unreadable pairing", (t) => {
   assert.equal(localComputerId(path.join(os.tmpdir(), "missing-computer.json"), "http://127.0.0.1:7337"), null);
   const file = fixture(t, "not json");

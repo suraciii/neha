@@ -72,11 +72,15 @@ pub(super) type Screens = Arc<Mutex<HashMap<String, ScreenSession>>>;
 /// other claim until that Space's lease ends. The Space's own `ControlState`
 /// still decides which of its sessions may drive the screen.
 ///
-/// A second `neha computer run --space` process also reaches for this machine.
-/// The gate holds an exclusive file lock for as long as its Space owns the
-/// screen, so only one process can offer physical control at a time. A process
-/// that cannot take the lock refuses the claim instead of waiting: the User
-/// asks for control again after the current owner releases.
+/// Every daemon of this OS user/session reaches for this machine, whatever
+/// configuration directory it uses: the desktop app's private Computer home
+/// and a CLI `NEHA_COMPUTER_HOME` still name one physical screen. The gate
+/// holds an exclusive lock on one machine-wide file (`machine-control.lock`)
+/// for as long as its Space owns the screen, so only one process can offer
+/// physical control at a time. A process that cannot take the lock refuses the
+/// claim instead of waiting: the User asks for control again after the owner
+/// releases. Bot actions and input injection hold the same lock for their own
+/// duration, so a claim cannot slip between the admission check and the action.
 #[derive(Default)]
 pub(super) struct MachineControl {
     /// The Space whose User owns the machine now.
@@ -90,7 +94,7 @@ pub(super) struct MachineControl {
 }
 
 impl MachineControl {
-    /// Creates a gate whose ownership also holds `<config>/machine-control.lock`.
+    /// Creates a gate whose ownership and actions hold the machine-wide lock.
     pub(super) fn with_lock_file(lock_path: PathBuf) -> Self {
         Self {
             lock_path: Some(lock_path),
@@ -166,6 +170,36 @@ impl MachineControl {
         }
     }
 
+    /// Holds the cross-process machine lock for one physical action.
+    ///
+    /// The lock's domain is one OS user/session, not a configuration
+    /// directory: the desktop app and every CLI daemon on this machine share
+    /// the default lock path, and `NEHA_COMPUTER_HOME` does not create a
+    /// separate physical machine. Only an explicit different OS user or
+    /// session is outside the domain.
+    ///
+    /// Ownership already holds the file lock for as long as this process owns
+    /// the screen, so an action taken by the owner needs no second lock: the
+    /// file is already exclusively this process's. Any other action takes the
+    /// lock for its own duration, so another process cannot claim the machine
+    /// between this check and the action finishing.
+    pub(super) fn begin_physical_action(&mut self) -> std::io::Result<PhysicalAction> {
+        if self.lock_file.is_some() {
+            return Ok(PhysicalAction::none());
+        }
+        let Some(path) = &self.lock_path else {
+            return Ok(PhysicalAction::none());
+        };
+        let file = open_lock_file(path)?;
+        match file.try_lock() {
+            Ok(()) => Ok(PhysicalAction { file: Some(file) }),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                Err(std::io::Error::from(std::io::ErrorKind::WouldBlock))
+            }
+            Err(std::fs::TryLockError::Error(error)) => Err(error),
+        }
+    }
+
     /// Whether another process holds the cross-process lock now.
     fn cross_process_lock_held(&self) -> bool {
         let Some(path) = &self.lock_path else {
@@ -189,6 +223,11 @@ impl MachineControl {
 fn open_lock_file(path: &std::path::Path) -> std::io::Result<std::fs::File> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))?;
+        }
     }
     let mut options = std::fs::OpenOptions::new();
     options.read(true).write(true).create(true);
@@ -197,11 +236,43 @@ fn open_lock_file(path: &std::path::Path) -> std::io::Result<std::fs::File> {
         use std::os::unix::fs::OpenOptionsExt as _;
         options.mode(0o600);
     }
-    options.open(path)
+    let file = options.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(file)
 }
 
 /// The machine-level control gate every local channel shares.
 pub(super) type MachineControls = Arc<Mutex<MachineControl>>;
+
+/// One physical action's hold on the machine's cross-process lock.
+///
+/// Dropping the guard (including while unwinding from a panic) releases the
+/// lock, so a cancelled or failed action cannot keep another `run --space`
+/// process out of the machine.
+pub(super) struct PhysicalAction {
+    /// The lock taken for this action, or `None` when the caller already owns
+    /// the machine through its cross-process lock.
+    file: Option<std::fs::File>,
+}
+
+impl PhysicalAction {
+    /// An action taken while this process already owns the machine.
+    fn none() -> Self {
+        Self { file: None }
+    }
+}
+
+impl Drop for PhysicalAction {
+    fn drop(&mut self) {
+        if let Some(file) = &self.file {
+            let _ = file.unlock();
+        }
+    }
+}
 
 /// The screens a User holds on this Computer, as the Space last stated.
 ///
@@ -326,6 +397,33 @@ impl ControlState {
                 .lock()
                 .map(|mut gate| gate.owned_by_other(&self.space_key))
                 .unwrap_or(true),
+        }
+    }
+
+    /// Holds the machine's cross-process lock for one Bot screen action.
+    ///
+    /// The in-process action mutex serializes local channels; this lock also
+    /// excludes another `run --space` process for the action's duration, so a
+    /// machine claimed after the check cannot receive input while this action
+    /// still touches the screen.
+    pub(super) fn begin_physical_action(controls: &Controls) -> Result<PhysicalAction, String> {
+        let mut state = controls
+            .lock()
+            .map_err(|_| "control state unavailable".to_owned())?;
+        state.physical_action()
+    }
+
+    /// Holds the machine's cross-process lock for one physical action.
+    fn physical_action(&mut self) -> Result<PhysicalAction, String> {
+        match &self.machine {
+            None => Ok(PhysicalAction::none()),
+            Some(machine) => {
+                let mut gate = machine
+                    .lock()
+                    .map_err(|_| "machine control unavailable".to_owned())?;
+                gate.begin_physical_action()
+                    .map_err(|_| PHYSICAL_SCREEN_BUSY.to_owned())
+            }
         }
     }
 
@@ -540,6 +638,12 @@ pub(super) type Draining = Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>;
 /// User took over, and its input would race the User's.
 const USER_USING_SCREEN: &str = "the User is using the screen right now";
 
+/// What a Local Computer reports when another process holds the machine.
+///
+/// The local copy is refused before it touches the screen; the Space learns a
+/// local status, never the other Space's identity or configuration.
+const PHYSICAL_SCREEN_BUSY: &str = "the machine's screen is busy in another Computer process";
+
 /// Runs one action on a Bot's screen.
 ///
 /// The screen is the Computer's own desktop for that Bot, so the daemon drives
@@ -600,17 +704,6 @@ pub(super) async fn execute_screen_action(
     screen_generation: Option<u64>,
 ) -> DeviceFrame {
     let _ordering = ControlState::order_local_action(context.controls).await;
-    if !context.worker
-        && let Err(reason) = neha_computer::screen_backend::LocalScreen::from_environment()
-            .release_held(&mut HeldInput::default())
-    {
-        return DeviceFrame::Result {
-            id,
-            status: ActionStatus::Failed,
-            output: ToolOutput::full(reason),
-            picture: None,
-        };
-    }
     // A User holding the screen pauses the Bot: its input would race the
     // User's, and the picture it acts on is out of date. The action is
     // refused before it touches the desktop.
@@ -637,6 +730,35 @@ pub(super) async fn execute_screen_action(
             id,
             status: ActionStatus::Failed,
             output: ToolOutput::full(SCREEN_CHANGED_WHILE_READY),
+            picture: None,
+        };
+    }
+    // Admission is settled; now hold the cross-process machine lock for the
+    // whole physical part of the action. A failure here is a refusal before
+    // the screen is touched, never a partial action.
+    let _physical = if context.worker {
+        None
+    } else {
+        match ControlState::begin_physical_action(context.controls) {
+            Ok(guard) => Some(guard),
+            Err(reason) => {
+                return DeviceFrame::Result {
+                    id,
+                    status: ActionStatus::Failed,
+                    output: ToolOutput::full(reason),
+                    picture: None,
+                };
+            }
+        }
+    };
+    if !context.worker
+        && let Err(reason) = neha_computer::screen_backend::LocalScreen::from_environment()
+            .release_held(&mut HeldInput::default())
+    {
+        return DeviceFrame::Result {
+            id,
+            status: ActionStatus::Failed,
+            output: ToolOutput::full(reason),
             picture: None,
         };
     }
@@ -1049,6 +1171,17 @@ pub(super) fn inject_control(
     if !state.may_inject() {
         return Ok(());
     }
+    // Keep the cross-process lock for the injection too. The owner already
+    // holds it for the whole control lease, so this is the same guard in the
+    // ordinary case; a non-owner that slipped through fails closed.
+    let _physical = if state.local {
+        match state.physical_action() {
+            Ok(guard) => Some(guard),
+            Err(_) => return Ok(()),
+        }
+    } else {
+        None
+    };
     match state.inject(desktops, bot, &[event]) {
         Ok(()) => state.record_input(session, bot, event),
         Err(reason) if state.local => {
@@ -2274,5 +2407,164 @@ mod tests {
         probe.try_lock().expect("the released file lock is free");
         let _ = probe.unlock();
         assert!(second.claim("https://b.example.com"));
+    }
+
+    /// A local channel whose machine gate uses one lock file.
+    fn locked_controls(lock_path: &std::path::Path) -> (super::MachineControls, super::Controls) {
+        let machine: super::MachineControls = Arc::new(Mutex::new(
+            super::MachineControl::with_lock_file(lock_path.to_path_buf()),
+        ));
+        let controls = gated_controls("https://a.example.com", &machine);
+        (machine, controls)
+    }
+
+    #[test]
+    fn a_physical_action_is_refused_while_another_process_holds_the_lock() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("machine-control.lock");
+        let (machine, _controls) = locked_controls(&path);
+        let external = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .unwrap();
+        external.try_lock().unwrap();
+
+        assert!(machine.lock().unwrap().begin_physical_action().is_err());
+        external.unlock().unwrap();
+        assert!(machine.lock().unwrap().begin_physical_action().is_ok());
+    }
+
+    #[test]
+    fn an_action_holds_the_machine_lock_until_it_ends() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("machine-control.lock");
+        let (machine, _controls) = locked_controls(&path);
+        let guard = machine.lock().unwrap().begin_physical_action().unwrap();
+        let probe = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .unwrap();
+        assert!(probe.try_lock().is_err(), "the action holds the lock");
+        drop(guard);
+        probe.try_lock().expect("the lock is free after the action");
+    }
+
+    #[test]
+    fn a_cancelled_action_releases_the_machine_lock() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("machine-control.lock");
+        let (machine, _controls) = locked_controls(&path);
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = machine.lock().unwrap().begin_physical_action().unwrap();
+            panic!("cancelled while acting");
+        }))
+        .unwrap_err();
+        let probe = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .unwrap();
+        probe
+            .try_lock()
+            .expect("dropping the guard during unwinding releases the lock");
+    }
+
+    #[test]
+    fn an_owner_takes_actions_under_its_held_lock() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("machine-control.lock");
+        let (machine, _controls) = locked_controls(&path);
+        assert!(machine.lock().unwrap().claim("https://a.example.com"));
+        // The gate already holds the file, so the action reuses it instead of
+        // trying to lock a second descriptor it would deadlock on.
+        let guard = machine.lock().unwrap().begin_physical_action().unwrap();
+        let probe = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .unwrap();
+        assert!(probe.try_lock().is_err(), "ownership holds the lock");
+        drop(guard);
+        machine.lock().unwrap().release("https://a.example.com");
+        probe.try_lock().expect("release frees the machine lock");
+    }
+
+    #[tokio::test]
+    async fn a_bot_screen_action_is_refused_while_another_process_holds_the_lock() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("machine-control.lock");
+        let (_machine, controls) = locked_controls(&path);
+        let external = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .unwrap();
+        external.try_lock().unwrap();
+
+        let config = super::Config {
+            space_key: "https://a.example.com".to_owned(),
+            space_url: "https://a.example.com".to_owned(),
+            computer: "01890a5d-ac96-774b-bcce-b302099a8057".to_owned(),
+            token: "machine-token".to_owned(),
+            workspace: directory.path().to_path_buf(),
+        };
+        let desktops = Arc::new(Desktops::new(directory.path(), DesktopSettings::default()));
+        let runtimes: crate::computer::Runtimes = Arc::new(Mutex::new(HashMap::new()));
+        let current = Mutex::new(None);
+        let local_apps = neha_computer::screen_backend::LocalApps::default();
+        let screens = Arc::new(Mutex::new(HashMap::new()));
+        let activities = Arc::new(Mutex::new(HashMap::new()));
+        let draining = Arc::new(Mutex::new(Vec::new()));
+        let context = super::FrameContext {
+            config: &config,
+            hidden: &[],
+            denied: &[],
+            runtimes: &runtimes,
+            current: &current,
+            desktops: &desktops,
+            local_apps: &local_apps,
+            screens: &screens,
+            controls: &controls,
+            activities: &activities,
+            draining: &draining,
+            stop: None,
+            worker: false,
+        };
+        let frame = super::execute_screen_action(
+            context,
+            1,
+            "bot-1",
+            &neha_computer::screen_driver::ScreenCommand::Screenshot,
+            None,
+        )
+        .await;
+        match frame {
+            neha_computer::DeviceFrame::Result { status, output, .. } => {
+                assert_eq!(status, neha_computer::ActionStatus::Failed);
+                assert!(
+                    output.text.contains("using the screen")
+                        || output.text.contains("busy in another Computer process"),
+                    "a local refusal, not an action: {}",
+                    output.text
+                );
+            }
+            other => panic!("a busy machine must fail the action, got {other:?}"),
+        }
+
+        // The refused action never held the lock; the external owner is free
+        // to release it afterwards.
+        external.unlock().unwrap();
     }
 }

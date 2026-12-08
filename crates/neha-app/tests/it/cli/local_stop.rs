@@ -76,6 +76,7 @@ async fn stopping_the_managed_daemon_releases_a_held_key_and_disconnects_its_vie
             "token":"fixture","workspace":dir.path().join("workspace")}).to_string()).unwrap();
         let mut daemon = tokio::process::Command::new(BIN).args(["computer", "run"])
             .env("DISPLAY", name).env("NEHA_COMPUTER_HOME", home).env("HOME", dir.path())
+            .env("XDG_RUNTIME_DIR", dir.path().join("runtime"))
             .env("NEHA_DESKTOP_SPACE_URL", origin).env("NEHA_DESKTOP_STOP_ON_EOF", "1")
             .env("TOKIO_WORKER_THREADS", "1").stdin(Stdio::piped()).kill_on_drop(true).spawn().unwrap();
         let mut channel = accept(&peer).await;

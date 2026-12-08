@@ -136,7 +136,7 @@ pub async fn run(space: Option<String>, workspace: Option<PathBuf>) -> Result<()
     // asks. All channels share this gate, and its file lock also excludes a
     // second `run --space` process; Workspaces and credentials stay separate.
     let machine_controls: screen::MachineControls = Arc::new(Mutex::new(
-        screen::MachineControl::with_lock_file(pairing_directory.join("machine-control.lock")),
+        screen::MachineControl::with_lock_file(machine_control_lock_path()?),
     ));
     let (stop_tx, _) = tokio::sync::watch::channel(false);
     let mut shutdown = signals::Stop::install().context("cannot listen for a stop signal")?;
@@ -451,6 +451,71 @@ fn pairing_table_workspaces(pairings: &Pairings, selected: &[Config]) -> Vec<Pat
     }
 
     table
+}
+
+/// Returns the machine-wide lock file for physical screen control.
+///
+/// The path is deliberately independent of `NEHA_COMPUTER_HOME` and the
+/// pairing table: the desktop app keeps its Computer pairing under its own
+/// Electron directory while the CLI keeps another, and both run on one
+/// machine with one physical screen. Every daemon of this OS user/session
+/// must contend for this one file. An explicit override of the configuration
+/// directory still shares the machine.
+fn machine_control_lock_path() -> Result<PathBuf> {
+    machine_control_lock_path_from(
+        std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from),
+        std::env::var_os("HOME").map(PathBuf::from),
+        std::env::var_os("LOCALAPPDATA").map(PathBuf::from),
+    )
+}
+
+/// Returns the machine lock from known environment values, for tests.
+#[cfg(target_os = "macos")]
+pub(super) fn machine_control_lock_path_from(
+    _runtime_directory: Option<PathBuf>,
+    user_home: Option<PathBuf>,
+    _local_app_data: Option<PathBuf>,
+) -> Result<PathBuf> {
+    let user_home =
+        user_home.context("HOME is not set; cannot find the machine's physical-screen lock")?;
+
+    Ok(user_home
+        .join("Library")
+        .join("Application Support")
+        .join("Neha")
+        .join("machine-control.lock"))
+}
+
+/// Returns the machine lock from known environment values, for tests.
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(super) fn machine_control_lock_path_from(
+    runtime_directory: Option<PathBuf>,
+    user_home: Option<PathBuf>,
+    _local_app_data: Option<PathBuf>,
+) -> Result<PathBuf> {
+    if let Some(directory) = runtime_directory.filter(|path| path.is_absolute()) {
+        return Ok(directory.join("neha").join("machine-control.lock"));
+    }
+    let user_home =
+        user_home.context("HOME is not set; cannot find the machine's physical-screen lock")?;
+
+    Ok(user_home
+        .join(".cache")
+        .join("neha")
+        .join("machine-control.lock"))
+}
+
+/// Returns the machine lock from known environment values, for tests.
+#[cfg(windows)]
+pub(super) fn machine_control_lock_path_from(
+    _runtime_directory: Option<PathBuf>,
+    _user_home: Option<PathBuf>,
+    local_app_data: Option<PathBuf>,
+) -> Result<PathBuf> {
+    let base = local_app_data
+        .context("LOCALAPPDATA is not set; cannot find the machine's physical-screen lock")?;
+
+    Ok(base.join("Neha").join("machine-control.lock"))
 }
 
 /// Watches stdin for the desktop shell closing its private pipe.
@@ -1259,5 +1324,63 @@ mod tests {
 
         assert_eq!(supervisor.finished(SpaceOutcome::Stopped), Decision::Exit);
         assert_eq!(supervisor.failed, 0);
+    }
+
+    #[test]
+    fn the_machine_control_lock_does_not_depend_on_the_pairing_directory() {
+        let runtime = Some(PathBuf::from("/run/user/1000"));
+        let home = PathBuf::from("/home/ada");
+        let local = PathBuf::from("C:\\Users\\ada\\AppData\\Local");
+        let first = machine_control_lock_path_from(
+            runtime.clone(),
+            Some(home.clone()),
+            Some(local.clone()),
+        )
+        .unwrap();
+        let second =
+            machine_control_lock_path_from(runtime, Some(home.clone()), Some(local)).unwrap();
+        assert_eq!(first, second);
+        assert!(first.ends_with("machine-control.lock"));
+
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            first,
+            home.join("Library")
+                .join("Application Support")
+                .join("Neha")
+                .join("machine-control.lock")
+        );
+        #[cfg(all(unix, not(target_os = "macos")))]
+        assert_eq!(
+            first,
+            PathBuf::from("/run/user/1000/neha/machine-control.lock")
+        );
+        #[cfg(windows)]
+        assert_eq!(
+            first,
+            PathBuf::from("C:\\Users\\ada\\AppData\\Local")
+                .join("Neha")
+                .join("machine-control.lock")
+        );
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn a_relative_runtime_directory_falls_back_to_the_cache_lock() {
+        let lock = machine_control_lock_path_from(
+            Some(PathBuf::from("relative")),
+            Some(PathBuf::from("/home/ada")),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            lock,
+            PathBuf::from("/home/ada/.cache/neha/machine-control.lock")
+        );
+
+        let error = machine_control_lock_path_from(None, None, None)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("HOME"), "{error}");
     }
 }
