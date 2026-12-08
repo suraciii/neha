@@ -13,6 +13,7 @@ import {
   mobile,
   openChat,
   record,
+  setViewWidth,
   useView,
   type View,
 } from "@/test/view";
@@ -154,6 +155,16 @@ describe("the Page viewer", () => {
     // Everything the viewer covers in its own surface is inert; the Roster
     // outside that surface keeps the keyboard.
     expect(element(view, ".page-viewer").parentElement?.querySelector("[inert]")).toBeTruthy();
+    expect(element(view, ".roster").hasAttribute("inert")).toBe(false);
+  });
+
+  it("makes the covered Computer panel inert with the Chat", async () => {
+    flush(() => setViewWidth(1440));
+    space.bot.computer = space.hostedComputer.id;
+    const view = await openPageViewer();
+    const screen = view.container.querySelector<HTMLElement>(".computer__screen--button");
+    expect(screen).toBeTruthy();
+    expect(screen?.closest("[inert]")).toBeTruthy();
     expect(element(view, ".roster").hasAttribute("inert")).toBe(false);
   });
 

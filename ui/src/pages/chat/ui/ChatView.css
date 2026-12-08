@@ -2120,10 +2120,6 @@
       padding: 6px var(--chat-gutter) 4px;
     }
 
-    .chat__head .chat__state:not(.chat__state--failed) {
-      display: none;
-    }
-
     .chat__back {
       width: 40px;
       min-width: 40px;
@@ -2284,6 +2280,12 @@
 
     /* A phone's header has room for the picture and the name, then glyph
      controls: the words stay on the controls' accessible names. */
+    /* A phone hides the Working pill only when Stop already carries the
+       same "work in progress" meaning; without Stop it stays. */
+    .chat__head--stoppable .chat__state:not(.chat__state--failed) {
+      display: none;
+    }
+
     .chat__attention,
     .chat__state,
     .chat__stop,

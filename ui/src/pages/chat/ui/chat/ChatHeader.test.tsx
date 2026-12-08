@@ -75,6 +75,7 @@ function header(
     status?: ChatStatus;
     approvals?: Approval[];
     busy?: boolean;
+    canStop?: boolean;
     canJump?: boolean;
   } = {},
 ) {
@@ -114,7 +115,7 @@ function header(
     computer: null,
     localComputerId: null,
     busy: options.busy ?? false,
-    canStop: false,
+    canStop: options.canStop ?? false,
     stopping: false,
     screenOpen: false,
     onStop: vi.fn(),

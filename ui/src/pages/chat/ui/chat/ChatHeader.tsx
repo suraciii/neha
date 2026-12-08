@@ -457,7 +457,11 @@ export default function ChatHeader(props: ChatHeaderProps) {
   };
 
   return (
-    <header class={`chat__head${props.group ? " chat__head--group" : ""}`}>
+    <header
+      class={`chat__head${props.group ? " chat__head--group" : ""}${
+        props.canStop ? " chat__head--stoppable" : ""
+      }`}
+    >
       <button class="chat__back" type="button" onClick={props.onBack} aria-label={t("chat.back")}>
         <Icon name="chevron-left" size="sm" />
       </button>

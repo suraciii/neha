@@ -110,9 +110,21 @@ export default function PageViewer(props: PageViewerProps) {
     const remove = openShortcutLayer({ id: "page-viewer", close: closeTop });
     // The viewer covers its parent's other content: that content is inert
     // while the reader is open, while the Roster outside the parent is not.
-    const covered = root?.parentElement
-      ? [...root.parentElement.children].filter((element) => element !== root)
-      : [];
+    // Mark every covered sibling on the way up to `.main`: the Page viewer is
+    // nested in the Chat pane, so the Computer panel beside that pane is
+    // covered too. The Roster is outside `.main` and stays reachable.
+    const main = root?.closest(".main");
+    const covered: Element[] = [];
+    let node: Element | null = root ?? null;
+    while (node) {
+      const parent = node.parentElement;
+      if (!parent) break;
+      for (const sibling of [...parent.children]) {
+        if (sibling !== node) covered.push(sibling);
+      }
+      if (parent === main) break;
+      node = parent;
+    }
     for (const element of covered) element.setAttribute("inert", "");
     return () => {
       remove();
