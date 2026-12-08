@@ -39,7 +39,7 @@ target/debug/neha invitation list
 target/debug/neha invitation revoke <invitation-id>
 ```
 
-The invited person opens the link in an app or a browser, sets a display name and a password, and joins as a Member. A used or revoked Space invitation admits no one.
+The invited person opens the link in an app or a browser, chooses a username and password in a Local Deployment (or email, display name, and password in a Hosted Deployment), and joins as a Member. An existing Account signs in and accepts the invitation. A used or revoked Space invitation admits no one.
 
 A Local Space's link works only from a device that can reach the machine that runs the Space.
 

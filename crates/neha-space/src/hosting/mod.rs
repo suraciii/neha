@@ -89,6 +89,69 @@ pub fn local_domain(root: &Path) -> String {
     crate::server::local_browser_host(&root)
 }
 
+/// Refuses the pre-unification flat Space layout without changing its files.
+///
+/// The Deployment layout owns `host/` and `spaces/`; a root that still holds
+/// the old Space database or auxiliary directories belongs to an alpha build.
+/// Migration is deliberately unsupported, so the Operator archives it first.
+pub fn reject_legacy_home(root: &Path) -> Result<(), HostingError> {
+    const LEGACY_ENTRIES: [&str; 9] = [
+        "db/neha.sqlite3",
+        "db/neha-1.sqlite3",
+        "db.sqlite",
+        "home.json",
+        "attachments",
+        "pages",
+        "space.json",
+        "identity.db",
+        "db",
+    ];
+    let mut markers = LEGACY_ENTRIES
+        .iter()
+        .map(|name| name.to_string())
+        .collect::<Vec<_>>();
+    if !root.join("host").exists() && !root.join("spaces").exists() {
+        if root.join("secrets/master.key").exists() {
+            markers.push("secrets/master.key".to_owned());
+        }
+        let directories = [
+            "secrets",
+            "state",
+            "blobs",
+            "workspaces",
+            "computers",
+            "plugin-data",
+            "plugins",
+        ];
+        let present = directories
+            .into_iter()
+            .filter(|name| root.join(name).exists())
+            .collect::<Vec<_>>();
+        if present.len() >= 2 {
+            markers.push(present[0].to_owned());
+        }
+    }
+    for name in markers {
+        let path = root.join(&name);
+        match std::fs::symlink_metadata(&path) {
+            Ok(_) => {
+                return Err(HostingError::Message(format!(
+                    "the old flat Space layout at {} contains {name}; archive that directory and start with an empty NEHA_HOME (the unified layout uses host/ and spaces/<space_id>/)",
+                    root.display()
+                )));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(HostingError::Message(format!(
+                    "cannot inspect the old Space layout at {}: {error}",
+                    path.display()
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Returns whether an HTTP origin names this loopback listener safely.
 fn local_http_host(host: &str) -> bool {
     let host = host.to_ascii_lowercase();
@@ -745,6 +808,7 @@ impl Hosting {
         deployment: crate::config::DeploymentMode,
         private_roots: crate::config::PrivateRoots,
     ) -> Result<RunningHosting, HostingError> {
+        reject_legacy_home(&config.root)?;
         let origin = reqwest::Url::parse(config.origin.trim_end_matches('/'))
             .map_err(|error| HostingError::Message(format!("the deployment origin: {error}")))?;
         if !matches!(origin.scheme(), "http" | "https")
@@ -797,11 +861,6 @@ impl Hosting {
             if let Some(token) = &mut mailer.token {
                 *token = token.trim().to_owned();
             }
-        }
-        if std::env::var_os("NEHA_MASTER_KEY").is_some() {
-            return Err(HostingError::Message(
-                "a multi-Space deployment keeps one master key per Space and refuses the shared NEHA_MASTER_KEY".to_owned(),
-            ));
         }
         config.origin = origin.origin().ascii_serialization();
         let addr = listener.local_addr()?;
@@ -2413,7 +2472,12 @@ impl Hosting {
             .ok_or_else(|| {
                 HostingError::Message("the deployment has no Operator Account".to_owned())
             })?;
-        self.ensure_default_space(&owner).await?;
+        let space = self.ensure_default_space(&owner).await?;
+        if self.proxy.deployment() == crate::config::DeploymentMode::Local {
+            self.open_runtime(&space.address).await.map_err(|status| {
+                HostingError::Unavailable(format!("the default Space returned {status}"))
+            })?;
+        }
         Ok(())
     }
 
@@ -3343,15 +3407,15 @@ impl DelegatedAuth for Hosting {
             let Ok(space) = space_id.parse::<Id>() else {
                 return Ok(None);
             };
-            if self.single_origin() {
-                let Some((account, session)) = self
-                    .store
-                    .authenticate(&store::hash_token(token))
-                    .await
-                    .map_err(|error| error.to_string())?
-                else {
-                    return Ok(None);
-                };
+            // Native clients keep one Host Session and send it to both planes.
+            // Browsers on Space subdomains still use the one-use /__auth
+            // handoff below, so their Origin and cookie isolation is unchanged.
+            if let Some((account, session)) = self
+                .store
+                .authenticate(&store::hash_token(token))
+                .await
+                .map_err(|error| error.to_string())?
+            {
                 let Some(space) = self
                     .store
                     .space(space)
@@ -3385,7 +3449,11 @@ impl DelegatedAuth for Hosting {
                     name: session.name,
                     created_at: session.created_at,
                     last_seen: session.last_seen,
+                    credential_source: crate::identity::DelegatedCredentialSource::HostSession,
                 }));
+            }
+            if self.single_origin() {
+                return Ok(None);
             }
             let Some(session) = self
                 .store
@@ -3452,6 +3520,7 @@ impl DelegatedAuth for Hosting {
                 name: host_session.name,
                 created_at: host_session.created_at,
                 last_seen: host_session.last_seen,
+                credential_source: crate::identity::DelegatedCredentialSource::SpaceSession,
             }))
         })
     }
@@ -3543,6 +3612,7 @@ impl DelegatedAuth for Hosting {
                     name: session.name,
                     created_at: session.created_at,
                     last_seen: session.last_seen,
+                    credential_source: crate::identity::DelegatedCredentialSource::SpaceSession,
                 },
             }))
         })
@@ -3630,21 +3700,23 @@ impl DelegatedAuth for Hosting {
         space_id: &'a str,
         subject: &'a str,
         host_session_id: Id,
+        source: crate::identity::DelegatedCredentialSource,
     ) -> crate::server::BoxFuture<'a, Result<bool, String>> {
         Box::pin(async move {
             let Ok(space_id) = space_id.parse::<Id>() else {
                 return Ok(false);
             };
-            let account = if self.single_origin() {
-                self.store
+            let account = match source {
+                crate::identity::DelegatedCredentialSource::HostSession => self
+                    .store
                     .host_session_account(space_id, host_session_id)
                     .await
-                    .map_err(|error| error.to_string())?
-            } else {
-                self.store
+                    .map_err(|error| error.to_string())?,
+                crate::identity::DelegatedCredentialSource::SpaceSession => self
+                    .store
                     .space_session_account(space_id, host_session_id)
                     .await
-                    .map_err(|error| error.to_string())?
+                    .map_err(|error| error.to_string())?,
             };
             Ok(account.is_some_and(|account| self.subject(space_id, account) == subject))
         })

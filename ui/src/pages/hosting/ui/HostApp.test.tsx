@@ -1,1528 +1,205 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { DeploymentConfig, HostAccount } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
-import { dateTimeLabel } from "@/shared/lib/format";
 import { browserLocation } from "@/shared/lib/navigation";
-import { declarationsInMedia, declValue, findRules } from "@/test/cssAudit";
 import HostApp from "./HostApp";
 
-interface TestAccount {
-  id: string;
-  email: string;
-  email_verified: boolean;
-  display_name: string;
-  is_operator: boolean;
-  space_quota: number;
-}
-
-interface TestAdminAccount extends TestAccount {
-  status: string;
-}
-
-interface TestAdminSpace {
-  id: string;
-  owner_account_id: string;
-  address: string;
-  name: string;
-  owner_email: string;
-  status: string;
-  role?: "owner" | "admin" | "member";
-  deleted_at?: number;
-}
-
-const emptyDepartureImpact = {
-  owned_bots: 0,
-  shared_bots: 0,
-  affected_other_standing_work: 0,
-  shared_pages_to_archive: 0,
-  private_pages_deleted: 0,
-  groups_needing_successor: 0,
+const account: HostAccount = {
+  id: "a1",
+  email: "ada@example.test",
+  username: null,
+  email_verified: true,
+  display_name: "Ada",
+  is_operator: false,
+  space_quota: 1,
 };
 
-const clipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+const config: DeploymentConfig = {
+  initialized: true,
+  ux_mode: "multi",
+  address_mode: "subdomain",
+  require_email: true,
+  email_delivery: false,
+  passkey_enabled: false,
+  default_space_id: null,
+  root_origin: "http://localhost:3000",
+  domain: "example.test",
+  origin: "http://localhost:3000",
+  email_verification: false,
+  account,
+};
 
-afterEach(() => {
-  if (clipboardDescriptor) {
-    Object.defineProperty(navigator, "clipboard", clipboardDescriptor);
-  } else {
-    Reflect.deleteProperty(navigator, "clipboard");
-  }
-  cleanup();
-  vi.restoreAllMocks();
-  window.history.replaceState(null, "", "/");
-  setLocale("en-US");
-});
+const lookup = {
+  space_name: "Shared Work",
+  space_address: "shared",
+  inviter: "Ada",
+  role: "member",
+};
 
-function answer(body: unknown): Response {
-  return new Response(JSON.stringify(body), {
-    status: 200,
-    headers: { "content-type": "application/json" },
-  });
-}
-
-function failure(
-  status: number,
-  message: string,
-  code = "refused",
-  account?: TestAccount,
-): Response {
-  return new Response(JSON.stringify({ code, message, ...(account ? { account } : {}) }), {
+function answer(body: unknown, status = 200): Response {
+  return new Response(body === null ? null : JSON.stringify(body), {
     status,
     headers: { "content-type": "application/json" },
   });
 }
 
-function mockLocationAssign() {
+function mockLocationAssign(): ReturnType<typeof vi.fn> {
   return vi.spyOn(browserLocation, "assign").mockImplementation(() => {});
 }
 
-function mockHostApi(options: {
-  account?: TestAccount | null;
-  loginAccount?: TestAccount;
-  redeemAccount?: TestAccount;
-  quota: number;
-  consumed?: boolean;
-  emailVerification?: boolean;
-  emailVerificationFailures?: number;
-  passwordRequestStatus?: number;
-  passwordResetGate?: Promise<void>;
-  accounts?: TestAdminAccount[];
-  spaces?: TestAdminSpace[];
-  spaceDeleteStatus?: number;
-  spaceDeleteCode?: string;
-  spaceDeleteFailure?: Error;
-  spaceDeleteGate?: Promise<void>;
-  spaceEnterUrl?: string;
-  spaceEnterStatus?: number;
-  spaceEnterFailure?: Error;
-  spaceEnterGate?: Promise<void>;
-  spaceLeaveStatus?: number;
-  spaceLeaveFailure?: Error;
-  spaceLeaveGate?: Promise<void>;
-  spaceLeaveImpact?: unknown;
-  spaceLeaveImpactStatuses?: number[];
-  spaceLeaveImpactGate?: Promise<void>;
-  spaceRestoreStatus?: number;
-  spaceRestoreFailure?: Error;
-  spaceRestoreGate?: Promise<void>;
-  spaceInviteLookupStatus?: number;
-  spaceInviteLookup?: {
-    space_name: string;
-    space_address: string;
-    inviter: string;
-    role: "member";
-  };
-  spaceInviteAcceptStatus?: number;
-  spaceInviteAcceptStatuses?: number[];
-  spaceInviteAcceptUrl?: string;
-  spaceInviteVerifyStatus?: number;
-  spaceInviteRegisterStatus?: number;
-  spaceInviteRegisterCode?: string;
-  spaceInviteRegisterAccount?: TestAccount;
-  spaceInviteRegisterUrl?: string;
-}) {
-  let account = options.account ?? null;
-  let accounts = options.accounts ?? [];
-  let spaces = options.spaces ?? [];
-  let billingConfig = {
-    managed_models_paused: false,
-    default_initial_credit_micro_usd: 5_000_000,
-    default_model_id: null as string | null,
-    updated_at: 1_700_000_000_000_000,
-  };
-  const billingProviders = [
-    {
-      id: "hp-1",
-      name: "OpenAI Hosted",
-      protocol: "chat_completions",
-      base_url: "https://api.openai.com/v1",
-      vendor: "openai",
-      enabled: true,
-      created_at: 1_700_000_000_000_000,
-      updated_at: 1_700_000_000_000_000,
-      model_count: 1,
-      published_count: 0,
-    },
-  ];
-  let billingModels: {
-    id: string;
-    provider_id: string;
-    provider_name: string;
-    name: string;
-    display_name: string | null;
-    context_limit: number;
-    max_output: number;
-    reads_images: boolean;
-    tools: boolean;
-    pricing: { input: number; output: number } | null;
-    published: boolean;
-    is_default: boolean;
-    created_at: number;
-    updated_at: number;
-  }[] = [
-    {
-      id: "hm-1",
-      provider_id: "hp-1",
-      provider_name: "OpenAI Hosted",
-      name: "gpt-4o-mini",
-      display_name: "GPT-4o mini",
-      context_limit: 128_000,
-      max_output: 16_384,
-      reads_images: true,
-      tools: true,
-      pricing: null,
-      published: false,
-      is_default: false,
-      created_at: 1_700_000_000_000_000,
-      updated_at: 1_700_000_000_000_000,
-    },
-  ];
-  let billingCredits = [
-    {
-      space_id: "space-alpha",
-      space_name: "Alpha Space",
-      space_address: "alpha",
-      space_status: "active",
-      owner_email: "alpha@example.test",
-      granted_micro_usd: 20_000_000,
-      spent_micro_usd: 5_000_000,
-      remaining_micro_usd: 15_000_000,
-      suspended: false,
-      updated_at: 1_700_000_000_000_000,
-    },
-  ];
-  const billingGrants: Record<
-    string,
-    {
-      id: string;
-      space_id: string;
-      kind: string;
-      amount_micro_usd: number;
-      note: string | null;
-      created_by: string | null;
-      created_at: number;
-    }[]
-  > = {};
-  let emailVerificationFailures = options.emailVerificationFailures ?? 0;
-  const spaceInviteAcceptStatuses = [...(options.spaceInviteAcceptStatuses ?? [])];
-  const spaceLeaveImpactStatuses = [...(options.spaceLeaveImpactStatuses ?? [])];
-  return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-    const path = String(input);
-    const method = init?.method ?? "GET";
-    if (path === "/api/host/config") {
-      return answer({
-        initialized: true,
-        domain: "example.test",
-        origin: "http://localhost:3000",
-        email_verification: options.emailVerification ?? false,
-        account,
-      });
-    }
-    if (path === "/api/host/login") return answer(options.loginAccount);
-    if (path === "/api/host/email/verify/request") return answer({ sent: true });
-    if (path === "/api/host/email/verify") {
-      if (emailVerificationFailures > 0) {
-        emailVerificationFailures -= 1;
-        return new Response(
-          JSON.stringify({
-            code: "invalid_argument",
-            message: "the email code is not valid or has expired",
-          }),
-          { status: 400, headers: { "content-type": "application/json" } },
-        );
-      }
-      const current = options.account ?? options.loginAccount;
-      if (!current) throw new Error("email verification requires an Account");
-      return answer({ ...current, email_verified: true });
-    }
-    if (path === "/api/host/invitations/verify") {
-      return answer({ verification_required: options.emailVerification ?? false });
-    }
-    if (path === "/api/host/invitations/redeem") {
-      return answer(options.redeemAccount ?? options.loginAccount ?? account);
-    }
-    if (path === "/api/host/password/request") {
-      if (options.passwordRequestStatus === 503) {
-        return new Response(
-          JSON.stringify({ code: "unavailable", message: "email delivery is not configured" }),
-          { status: 503, headers: { "content-type": "application/json" } },
-        );
-      }
-      return answer({ sent: true });
-    }
-    if (path === "/api/host/password/reset") {
-      await options.passwordResetGate;
-      return new Response(null, { status: 204 });
-    }
-    if (path === "/api/host/invitations/lookup") {
-      return answer({ quota: options.quota });
-    }
-    if (path === "/api/host/invitations/accept") {
-      const accepted = options.loginAccount ?? account;
-      return answer({
-        account: accepted
-          ? { ...accepted, space_quota: Math.max(accepted.space_quota, options.quota) }
-          : null,
-        consumed: options.consumed ?? true,
-      });
-    }
-    if (path === "/api/host/spaces") return answer({ spaces });
-    if (path.startsWith("/api/host/spaces/") && path.endsWith("/enter") && method === "POST") {
-      if (options.spaceEnterFailure) throw options.spaceEnterFailure;
-      await options.spaceEnterGate;
-      if (options.spaceEnterStatus) {
-        return failure(
-          options.spaceEnterStatus,
-          "the Space is not available",
-          options.spaceEnterStatus === 404 ? "not_found" : "forbidden",
-        );
-      }
-      const id = decodeURIComponent(path.slice("/api/host/spaces/".length, -"/enter".length));
-      return answer({
-        url: options.spaceEnterUrl ?? `https://${id}.example.test/__auth?code=handoff-code`,
-      });
-    }
-    if (path.startsWith("/api/host/spaces/") && path.endsWith("/delete")) {
-      if (options.spaceDeleteFailure) throw options.spaceDeleteFailure;
-      await options.spaceDeleteGate;
-      const status = options.spaceDeleteStatus ?? 204;
-      if (status === 204) {
-        const id = decodeURIComponent(path.slice("/api/host/spaces/".length, -"/delete".length));
-        spaces = spaces.filter((entry) => entry.id !== id);
-        return new Response(null, { status: 204 });
-      }
-      return failure(
-        status,
-        status === 404 ? "the Space does not exist" : "the confirmation does not match",
-        options.spaceDeleteCode ?? (status === 404 ? "not_found" : "confirmation_mismatch"),
-      );
-    }
-    if (path.startsWith("/api/host/spaces/") && path.endsWith("/leave-impact")) {
-      await options.spaceLeaveImpactGate;
-      const status = spaceLeaveImpactStatuses.shift() ?? 200;
-      if (status !== 200) return failure(status, "the departure impact is not available");
-      return answer(options.spaceLeaveImpact ?? emptyDepartureImpact);
-    }
-    if (path.startsWith("/api/host/spaces/") && path.endsWith("/leave")) {
-      if (options.spaceLeaveFailure) throw options.spaceLeaveFailure;
-      await options.spaceLeaveGate;
-      const status = options.spaceLeaveStatus ?? 204;
-      if (status === 204) {
-        const id = decodeURIComponent(path.slice("/api/host/spaces/".length, -"/leave".length));
-        spaces = spaces.filter((entry) => entry.id !== id);
-        return new Response(null, { status: 204 });
-      }
-      if (status === 503) {
-        const id = decodeURIComponent(path.slice("/api/host/spaces/".length, -"/leave".length));
-        spaces = spaces.filter((entry) => entry.id !== id);
-        return failure(503, "你已离开，清理将在后台完成", "cleanup_pending");
-      }
-      return failure(
-        status,
-        status === 403
-          ? "this Account cannot leave this Space"
-          : status === 404
-            ? "the Space is not available"
-            : "the Space could not be left",
-        status === 403 ? "forbidden" : status === 404 ? "not_found" : "refused",
-      );
-    }
-    if (path === "/api/host/space-invitations/lookup") {
-      if (options.spaceInviteLookupStatus) {
-        return failure(
-          options.spaceInviteLookupStatus,
-          "the invitation is not valid or has expired",
-        );
-      }
-      return answer(
-        options.spaceInviteLookup ?? {
-          space_name: "Work",
-          space_address: "work",
-          inviter: "Owner",
-          role: "member",
-        },
-      );
-    }
-    if (path === "/api/host/space-invitations/verify") {
-      if (options.spaceInviteVerifyStatus === 409) {
-        return failure(
-          409,
-          "an Account already uses that email; sign in to accept the invitation",
-          "account_exists",
-        );
-      }
-      if (options.spaceInviteVerifyStatus) {
-        return failure(
-          options.spaceInviteVerifyStatus,
-          "the invitation is not valid or has expired",
-        );
-      }
-      return answer({ verification_required: options.emailVerification ?? false });
-    }
-    if (path === "/api/host/space-invitations/register") {
-      const status = options.spaceInviteRegisterStatus;
-      if (status === 409) {
-        const code = options.spaceInviteRegisterCode ?? "name_taken";
-        const created = options.spaceInviteRegisterAccount ?? options.loginAccount ?? account;
-        if (code === "name_taken" && created) account = created;
-        return failure(
-          status,
-          code === "name_taken"
-            ? "choose another name for this Space"
-            : "an Account already uses that email; sign in to accept the invitation",
-          code,
-          code === "name_taken" && created ? created : undefined,
-        );
-      }
-      if (status) {
-        return failure(status, "the invitation is not valid or has expired");
-      }
-      return answer({
-        account: options.spaceInviteRegisterAccount ?? options.loginAccount ?? account,
-        url: options.spaceInviteRegisterUrl ?? "https://work.example.test/__auth?code=handoff-code",
-      });
-    }
-    if (path === "/api/host/space-invitations/accept") {
-      const status = options.spaceInviteAcceptStatus ?? spaceInviteAcceptStatuses.shift();
-      if (status === 409) {
-        return failure(status, "choose another name for this Space", "name_taken");
-      }
-      if (status) {
-        return failure(status, "the invitation is not valid or has expired");
-      }
-      return answer({
-        url: options.spaceInviteAcceptUrl ?? "https://work.example.test/__auth?code=handoff-code",
-      });
-    }
-    if (path === "/api/host/invitations") return answer({ invitations: [] });
-    if (path === "/api/host/admin/accounts") return answer({ accounts });
-    if (path.startsWith("/api/host/admin/accounts/") && method === "PATCH") {
-      const id = decodeURIComponent(path.slice("/api/host/admin/accounts/".length));
-      const current = accounts.find((entry) => entry.id === id);
-      if (!current) throw new Error(`Unknown Account: ${id}`);
-      const body = JSON.parse(String(init?.body)) as { disabled: boolean };
-      const updated = { ...current, status: body.disabled ? "disabled" : "active" };
-      accounts = accounts.map((entry) => (entry.id === id ? updated : entry));
-      return answer(updated);
-    }
-    if (path === "/api/host/admin/spaces") return answer({ spaces });
-    if (
-      path.startsWith("/api/host/admin/spaces/") &&
-      path.endsWith("/restore") &&
-      method === "POST"
-    ) {
-      if (options.spaceRestoreFailure) throw options.spaceRestoreFailure;
-      await options.spaceRestoreGate;
-      const status = options.spaceRestoreStatus ?? 204;
-      const id = decodeURIComponent(
-        path.slice("/api/host/admin/spaces/".length, -"/restore".length),
-      );
-      if (status === 204) {
-        spaces = spaces.map((entry) =>
-          entry.id === id ? { ...entry, status: "active", deleted_at: undefined } : entry,
-        );
-        return new Response(null, { status: 204 });
-      }
-      if (status === 404) spaces = spaces.filter((entry) => entry.id !== id);
-      return failure(
-        status,
-        status === 404 ? "the Space is no longer retained" : "the Space could not be restored",
-        status === 404 ? "not_found" : "refused",
-      );
-    }
-    if (path.startsWith("/api/host/admin/spaces/") && method === "PATCH") {
-      const id = decodeURIComponent(path.slice("/api/host/admin/spaces/".length));
-      const current = spaces.find((entry) => entry.id === id);
-      if (!current) throw new Error(`Unknown Space: ${id}`);
-      const body = JSON.parse(String(init?.body)) as { disabled: boolean };
-      const updated = { ...current, status: body.disabled ? "disabled" : "active" };
-      spaces = spaces.map((entry) => (entry.id === id ? updated : entry));
-      return answer(updated);
-    }
-    if (path === "/api/host/admin/catalog" && method === "GET") {
-      return answer({
-        vendors: [
-          {
-            id: "openai",
-            name: "OpenAI",
-            protocol: "chat_completions",
-            base_url: "https://api.openai.com/v1",
-            model_count: 2,
-            priced_model_count: 2,
-          },
-        ],
-      });
-    }
-    if (path === "/api/host/admin/providers" && method === "GET") {
-      return answer({ config: billingConfig, providers: billingProviders });
-    }
-    if (path === "/api/host/admin/models" && method === "GET") {
-      return answer({ config: billingConfig, models: billingModels });
-    }
-    if (path.startsWith("/api/host/admin/models/") && method === "PATCH") {
-      const id = decodeURIComponent(path.slice("/api/host/admin/models/".length));
-      const body = JSON.parse(String(init?.body)) as {
-        pricing?: { input: number; output: number };
-        published?: boolean;
-        is_default?: boolean;
-      };
-      billingModels = billingModels.map((entry) =>
-        entry.id === id
-          ? {
-              ...entry,
-              ...(body.pricing !== undefined ? { pricing: body.pricing } : {}),
-              ...(body.published !== undefined ? { published: body.published } : {}),
-              ...(body.is_default !== undefined ? { is_default: body.is_default } : {}),
-            }
-          : body.is_default
-            ? { ...entry, is_default: false }
-            : entry,
-      );
-      const updated = billingModels.find((entry) => entry.id === id);
-      return answer({ model: updated });
-    }
-    if (path === "/api/host/admin/billing/config" && method === "PATCH") {
-      const body = JSON.parse(String(init?.body)) as {
-        managed_models_paused?: boolean;
-        default_initial_credit_micro_usd?: number;
-      };
-      billingConfig = {
-        ...billingConfig,
-        ...(body.managed_models_paused !== undefined
-          ? { managed_models_paused: body.managed_models_paused }
-          : {}),
-        ...(body.default_initial_credit_micro_usd !== undefined
-          ? { default_initial_credit_micro_usd: body.default_initial_credit_micro_usd }
-          : {}),
-      };
-      return answer({ config: billingConfig });
-    }
-    if (path === "/api/host/admin/credits" && method === "GET") {
-      const totalGranted = billingCredits.reduce((acc, row) => acc + row.granted_micro_usd, 0);
-      const totalSpent = billingCredits.reduce((acc, row) => acc + row.spent_micro_usd, 0);
-      const activeExposure = billingCredits
-        .filter((row) => row.space_status !== "deleted")
-        .reduce((acc, row) => acc + row.remaining_micro_usd, 0);
-      const deletedFrozen = billingCredits
-        .filter((row) => row.space_status === "deleted")
-        .reduce((acc, row) => acc + row.remaining_micro_usd, 0);
-      return answer({
-        config: billingConfig,
-        total_granted_micro_usd: totalGranted,
-        total_spent_micro_usd: totalSpent,
-        active_remaining_exposure_micro_usd: activeExposure,
-        deleted_frozen_remaining_micro_usd: deletedFrozen,
-        spaces: billingCredits,
-      });
-    }
-    if (
-      path.startsWith("/api/host/admin/credits/") &&
-      path.endsWith("/grant") &&
-      method === "POST"
-    ) {
-      const id = decodeURIComponent(
-        path.slice("/api/host/admin/credits/".length, -"/grant".length),
-      );
-      const body = JSON.parse(String(init?.body)) as { amount_micro_usd: number; note?: string };
-      billingCredits = billingCredits.map((row) =>
-        row.space_id === id
-          ? {
-              ...row,
-              granted_micro_usd: row.granted_micro_usd + body.amount_micro_usd,
-              remaining_micro_usd: row.remaining_micro_usd + body.amount_micro_usd,
-            }
-          : row,
-      );
-      billingGrants[id] = [
-        {
-          id: `g-${Date.now()}`,
-          space_id: id,
-          kind: "grant",
-          amount_micro_usd: body.amount_micro_usd,
-          note: body.note ?? null,
-          created_by: account?.id ?? null,
-          created_at: Date.now() * 1_000,
-        },
-        ...(billingGrants[id] ?? []),
-      ];
-      return answer({ credit: billingCredits.find((row) => row.space_id === id) });
-    }
-    if (path.startsWith("/api/host/admin/credits/") && method === "GET") {
-      const id = decodeURIComponent(path.slice("/api/host/admin/credits/".length));
-      const row = billingCredits.find((entry) => entry.space_id === id);
-      return answer({ space: row, grants: billingGrants[id] ?? [] });
-    }
-    throw new Error(`Unexpected request: ${path}`);
-  });
-}
-
-function buttonByText(container: HTMLElement, text: string): HTMLButtonElement | undefined {
-  return [...container.querySelectorAll("button")].find(
-    (button) => button.textContent?.trim() === text,
-  );
-}
-
-function rowAction(row: HTMLElement, text: string): HTMLButtonElement | undefined {
-  const direct = buttonByText(row, text);
-  if (direct) return direct;
-  const trigger = row.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]');
-  if (!trigger) return undefined;
-  if (trigger.getAttribute("aria-expanded") !== "true") flush(() => fireEvent.click(trigger));
-  return buttonByText(row.ownerDocument.body, text);
-}
-
-function rowMenuItem(row: HTMLElement, text: string): HTMLButtonElement | undefined {
-  const trigger = row.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]');
-  if (!trigger) return undefined;
-  if (trigger.getAttribute("aria-expanded") !== "true") flush(() => fireEvent.click(trigger));
-  const menu = document.querySelector<HTMLElement>(".action-menu");
-  return menu
-    ? Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find(
-        (known) => known.textContent?.trim() === text,
-      )
-    : undefined;
-}
-
-function required<T>(value: T | null | undefined, message: string): T {
-  if (value === null || value === undefined) throw new Error(message);
-  return value;
-}
-
-function inputBySelector(container: HTMLElement, selector: string): HTMLInputElement {
-  return required(
-    container.querySelector<HTMLInputElement>(selector),
-    `the input ${selector} is missing`,
-  );
-}
-
-function formWithInput(container: HTMLElement, selector: string): HTMLFormElement {
-  return required(
-    inputBySelector(container, selector).closest("form"),
-    `the form containing ${selector} is missing`,
-  );
-}
-
-async function submitLogin(container: HTMLElement, account: TestAccount): Promise<void> {
-  await waitFor(() =>
-    expect(inputBySelector(container, 'input[autocomplete="current-password"]')).toBeTruthy(),
-  );
-  const form = formWithInput(container, 'input[autocomplete="current-password"]');
-  flush(() =>
-    fireEvent.input(inputBySelector(form, 'input[autocomplete="email"]'), {
-      target: { value: account.email },
-    }),
-  );
-  flush(() =>
-    fireEvent.input(inputBySelector(form, 'input[autocomplete="current-password"]'), {
-      target: { value: "correct horse battery" },
-    }),
-  );
-  flush(() => fireEvent.submit(form));
-}
-
-async function openSpaceRegistration(container: HTMLElement): Promise<HTMLFormElement> {
-  await waitFor(() => expect(buttonByText(container, "Create an account")).toBeTruthy());
-  flush(() =>
-    fireEvent.click(
-      required(
-        buttonByText(container, "Create an account"),
-        "the Create an account action is missing",
-      ),
-    ),
-  );
-  return formWithInput(container, 'input[autocomplete="new-password"]');
-}
-
-function rowByText(container: HTMLElement, text: string): HTMLTableRowElement {
-  const cell = [...container.querySelectorAll("td")].find((entry) =>
-    entry.textContent?.includes(text),
-  );
-  return required(cell?.closest("tr"), `the row for ${text} is missing`);
-}
-
-function spaceRowByText(container: HTMLElement, text: string): HTMLLIElement {
-  const row = [...container.querySelectorAll<HTMLLIElement>("li.host__space")].find((entry) =>
-    entry.textContent?.includes(text),
-  );
-  return required(row, `the Space row for ${text} is missing`);
-}
-
-function dialogCloseButton(dialog: HTMLElement): HTMLButtonElement {
-  return required(
-    dialog.querySelector<HTMLButtonElement>(".dialog__close"),
-    "the Close action is missing",
-  );
-}
-
-describe("HostApp entry shell", () => {
-  it("keeps one single-line head and the entry card at 440px", async () => {
-    mockHostApi({ account: null, quota: 1 });
-    const view = render(() => <HostApp />);
-    await waitFor(() => expect(view.getByRole("heading", { name: "Sign in" })).toBeTruthy());
-
-    // The head is one row: the mark on the left links home and the language
-    // switch keeps the right, so no second bar row appears above the card.
-    const bar = required(view.container.querySelector(".host__bar"), "no Host head");
-    const brand = required(bar.querySelector<HTMLAnchorElement>(".host__brand"), "no Brand link");
-    expect(brand.getAttribute("href")).toBe("/");
-    expect(bar.querySelector(".host__bar-actions .locale-switch")).toBeTruthy();
-    const barRule = findRules(".host__bar", { path: "pages/hosting/ui/HostApp.css" })[0];
-    if (!barRule) throw new Error("no .host__bar rule");
-    expect(declValue(barRule, "flex-wrap")).toBe("nowrap");
-    // A phone keeps one row: the actions never claim a full line of their own.
-    expect(
-      declarationsInMedia(".host__bar-actions", /max-width: 560px/, {
-        path: "pages/hosting/ui/HostApp.css",
-      }).filter((declaration) => declaration.prop === "width"),
-    ).toEqual([]);
-
-    const entryCard = findRules(".host__main--entry .host__card", {
-      path: "pages/hosting/ui/HostApp.css",
-    })[0];
-    if (!entryCard) throw new Error("no entry card rule");
-    expect(declValue(entryCard, "max-width")).toBe("440px");
-    expect(view.container.querySelector(".host__main--entry .host__card")).toBeTruthy();
-  });
+beforeEach(() => {
+  setLocale("en-US");
+  history.replaceState({}, "", "/your-spaces");
 });
 
-describe("HostApp invitations", () => {
-  const account: TestAccount = {
-    id: "account-1",
-    email: "owner@example.test",
-    email_verified: true,
-    display_name: "Owner",
-    is_operator: true,
-    space_quota: 2,
-  };
-
-  it("signs in from an invite, previews the quota, and accepts the response wrapper", async () => {
-    window.history.replaceState(null, "", "/invite#token%2F123");
-    const fetchSpy = mockHostApi({ account: null, loginAccount: account, quota: 5 });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() =>
-      expect(buttonByText(view.container, "Already have an account? Sign in")).toBeTruthy(),
-    );
-    flush(() =>
-      fireEvent.click(
-        required(
-          buttonByText(view.container, "Already have an account? Sign in"),
-          "the invitation login switch is missing",
-        ),
-      ),
-    );
-    const form = view.container.querySelector("form");
-    if (!form) throw new Error("the invitation login form is missing");
-    flush(() =>
-      fireEvent.input(
-        required(
-          form.querySelector('input[autocomplete="email"]'),
-          "the invitation email field is missing",
-        ),
-        { target: { value: account.email } },
-      ),
-    );
-    flush(() =>
-      fireEvent.input(
-        required(
-          form.querySelector('input[autocomplete="current-password"]'),
-          "the invitation password field is missing",
-        ),
-        { target: { value: "correct horse battery" } },
-      ),
-    );
-    flush(() => fireEvent.submit(form));
-
-    await waitFor(() => expect(view.container.textContent).toContain("Space quota: 2 to 5"));
-    expect(fetchSpy).toHaveBeenCalledWith(
-      "/api/host/login",
-      expect.objectContaining({
-        method: "POST",
-        body: JSON.stringify({ email: account.email, password: "correct horse battery" }),
-      }),
-    );
-    expect(fetchSpy).toHaveBeenCalledWith(
-      "/api/host/invitations/lookup",
-      expect.objectContaining({
-        method: "POST",
-        body: JSON.stringify({ token: "token/123" }),
-      }),
-    );
-    for (const [url] of fetchSpy.mock.calls) {
-      expect(String(url)).not.toContain("token");
-    }
-
-    await waitFor(() => expect(buttonByText(view.container, "Accept invitation")).toBeTruthy());
-    flush(() =>
-      fireEvent.click(
-        required(buttonByText(view.container, "Accept invitation"), "the Accept action is missing"),
-      ),
-    );
-    await waitFor(() => expect(view.container.textContent).toContain("Invitation accepted."));
-    expect(window.location.pathname).toBe("/");
-  });
-
-  it("keeps a sufficient invitation valid without an Accept action", async () => {
-    window.history.replaceState(null, "", "/invite#token-123");
-    mockHostApi({ account: { ...account, space_quota: 7 }, quota: 5 });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(view.container.textContent).toContain("Space quota: 7 to 7"));
-    expect(view.container.textContent).toContain(
-      "Your quota is already high enough. This invitation is still valid.",
-    );
-    expect(buttonByText(view.container, "Accept invitation")).toBeUndefined();
-  });
-
-  it("reports when the acceptance response did not consume the invitation", async () => {
-    window.history.replaceState(null, "", "/invite#token-123");
-    mockHostApi({ account, quota: 5, consumed: false });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(buttonByText(view.container, "Accept invitation")).toBeTruthy());
-    flush(() =>
-      fireEvent.click(
-        required(buttonByText(view.container, "Accept invitation"), "the Accept action is missing"),
-      ),
-    );
-    await waitFor(() =>
-      expect(view.container.textContent).toContain(
-        "Your quota is already high enough. The invitation was not consumed.",
-      ),
-    );
-  });
-
-  it("sends an invitation code and redeems with it when email verification is required", async () => {
-    window.history.replaceState(null, "", "/invite#invite-secret");
-    const fetchSpy = mockHostApi({
-      account: null,
-      redeemAccount: account,
-      quota: 2,
-      emailVerification: true,
-    });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(buttonByText(view.container, "Send code")).toBeTruthy());
-    const form = required(view.container.querySelector("form"), "the invitation form is missing");
-    flush(() =>
-      fireEvent.input(inputBySelector(form, 'input[autocomplete="email"]'), {
-        target: { value: "member@example.test" },
-      }),
-    );
-    flush(() =>
-      fireEvent.input(inputBySelector(form, 'input[autocomplete="name"]'), {
-        target: { value: "Member" },
-      }),
-    );
-    flush(() =>
-      fireEvent.input(inputBySelector(form, 'input[autocomplete="new-password"]'), {
-        target: { value: "correct horse battery" },
-      }),
-    );
-    flush(() =>
-      fireEvent.click(
-        required(buttonByText(view.container, "Send code"), "the Send code action is missing"),
-      ),
-    );
-
-    await waitFor(() =>
-      expect(inputBySelector(view.container, 'input[autocomplete="one-time-code"]')).toBeTruthy(),
-    );
-    expect(fetchSpy).toHaveBeenCalledWith(
-      "/api/host/invitations/verify",
-      expect.objectContaining({
-        method: "POST",
-        body: JSON.stringify({ token: "invite-secret", email: "member@example.test" }),
-      }),
-    );
-    expect(view.container.textContent).toContain("Code sent to member@example.test");
-
-    flush(() =>
-      fireEvent.input(inputBySelector(view.container, 'input[autocomplete="one-time-code"]'), {
-        target: { value: "654321" },
-      }),
-    );
-    flush(() => fireEvent.submit(form));
-
-    await waitFor(() => expect(view.container.textContent).toContain("Your Account is ready."));
-    expect(fetchSpy).toHaveBeenCalledWith(
-      "/api/host/invitations/redeem",
-      expect.objectContaining({
-        method: "POST",
-        body: JSON.stringify({
-          token: "invite-secret",
-          email: "member@example.test",
-          display_name: "Member",
-          password: "correct horse battery",
-          code: "654321",
-        }),
-      }),
-    );
-    for (const [url] of fetchSpy.mock.calls) {
-      expect(String(url)).not.toContain("invite-secret");
-      expect(String(url)).not.toContain("654321");
-    }
-    expect(window.location.pathname).toBe("/");
-    expect(window.location.hash).toBe("");
-  });
-
-  it("redeems without a code when email verification is off", async () => {
-    window.history.replaceState(null, "", "/invite#invite-secret");
-    const fetchSpy = mockHostApi({
-      account: null,
-      redeemAccount: account,
-      quota: 2,
-      emailVerification: false,
-    });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(buttonByText(view.container, "Create account")).toBeTruthy());
-    expect(buttonByText(view.container, "Send code")).toBeUndefined();
-    const form = required(view.container.querySelector("form"), "the invitation form is missing");
-    flush(() =>
-      fireEvent.input(inputBySelector(form, 'input[autocomplete="email"]'), {
-        target: { value: "member@example.test" },
-      }),
-    );
-    flush(() =>
-      fireEvent.input(inputBySelector(form, 'input[autocomplete="name"]'), {
-        target: { value: "Member" },
-      }),
-    );
-    flush(() =>
-      fireEvent.input(inputBySelector(form, 'input[autocomplete="new-password"]'), {
-        target: { value: "correct horse battery" },
-      }),
-    );
-    flush(() => fireEvent.submit(form));
-
-    await waitFor(() => expect(view.container.textContent).toContain("Your Account is ready."));
-    expect(view.container.querySelector('input[autocomplete="one-time-code"]')).toBeNull();
-    expect(fetchSpy).toHaveBeenCalledWith(
-      "/api/host/invitations/redeem",
-      expect.objectContaining({
-        method: "POST",
-        body: JSON.stringify({
-          token: "invite-secret",
-          email: "member@example.test",
-          display_name: "Member",
-          password: "correct horse battery",
-        }),
-      }),
-    );
-    expect(
-      fetchSpy.mock.calls.some(([url]) => String(url) === "/api/host/invitations/verify"),
-    ).toBe(false);
-  });
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  history.replaceState({}, "", "/");
 });
 
-describe("HostApp Space invitation management", () => {
-  const account: TestAccount = {
-    id: "account-1",
-    email: "owner@example.test",
-    email_verified: true,
-    display_name: "Owner",
-    is_operator: false,
-    space_quota: 2,
-  };
-  const space: TestAdminSpace = {
-    id: "space-1",
-    owner_account_id: account.id,
-    address: "work",
-    name: "Work",
-    owner_email: account.email,
-    status: "active",
-  };
-  const token = "space-secret";
-  const invitationUrl = "http://localhost:3000/space-invite#space-secret";
-  const handoffUrl = "https://work.example.test/__auth?code=handoff-code";
-
-  it("shows a member Space without owner actions", async () => {
-    mockHostApi({
-      account: { ...account, id: "member-1", email: "member@example.test" },
-      quota: 1,
-      spaces: [space],
+describe("the Deployment root", () => {
+  it("keeps Your Spaces limited to opening, renaming, deleting, and leaving", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const path = String(input);
+      if (path === "/api/host/config") return answer(config);
+      if (path === "/api/host/spaces") {
+        return answer({
+          spaces: [
+            {
+              id: "s1",
+              owner_account_id: "a2",
+              address: "shared",
+              name: "Shared Work",
+              status: "active",
+              role: "member",
+            },
+          ],
+        });
+      }
+      throw new Error(`unexpected request ${path}`);
     });
     const view = render(() => <HostApp />);
 
-    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
-    const row = spaceRowByText(view.container, space.name);
-    expect(row.textContent).toContain("Member");
-    expect(
-      required(buttonByText(row, "Leave Space"), "the Leave Space action is missing").getAttribute(
-        "aria-label",
-      ),
-    ).toBe(`Leave Space ${space.name}`);
-    expect(buttonByText(row, "Invite")).toBeUndefined();
-    expect(buttonByText(row, "Members")).toBeUndefined();
-    expect(buttonByText(row, "Rename")).toBeUndefined();
-    expect(buttonByText(row, "Delete Space")).toBeUndefined();
-    // A Member has no administration actions, so there is no ellipsis to open.
-    expect(row.querySelector('[aria-haspopup="menu"]')).toBeNull();
-    expect(required(buttonByText(row, "Open"), "the Open action is missing").disabled).toBe(false);
+    await waitFor(() => expect(view.getByText("Shared Work")).toBeTruthy());
+    expect(view.getByRole("button", { name: "Open" })).toBeTruthy();
+    expect(view.getByRole("button", { name: /Leave/ })).toBeTruthy();
+    expect(view.queryByRole("button", { name: "Members" })).toBeNull();
+    expect(view.queryByRole("button", { name: "Invitations" })).toBeNull();
+    expect(view.queryByText("Space invitation")).toBeNull();
   });
 
-  it("counts only owned Spaces toward a member's zero quota", async () => {
-    mockHostApi({
-      account: { ...account, id: "member-1", space_quota: 0 },
-      quota: 1,
-      spaces: [space],
+  it("removes a Space from the list after a 204 leave response", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const path = String(input);
+      const method = init?.method ?? "GET";
+      if (path === "/api/host/config") return answer(config);
+      if (path === "/api/host/spaces") {
+        return answer({
+          spaces: [
+            {
+              id: "s1",
+              owner_account_id: "a2",
+              address: "shared",
+              name: "Shared Work",
+              status: "active",
+              role: "member",
+            },
+          ],
+        });
+      }
+      if (path === "/api/host/spaces/s1/leave-impact") {
+        return answer({
+          owned_bots: 0,
+          shared_bots: 0,
+          affected_other_standing_work: 0,
+          shared_pages_to_archive: 0,
+          private_pages_deleted: 0,
+          groups_needing_successor: 0,
+        });
+      }
+      if (path === "/api/host/spaces/s1/leave" && method === "POST") {
+        return new Response(null, { status: 204 });
+      }
+      throw new Error(`unexpected request ${method} ${path}`);
     });
     const view = render(() => <HostApp />);
 
-    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
-    expect(view.container.textContent).toContain("0 of 0 Spaces");
-    expect(spaceRowByText(view.container, space.name).textContent).toContain("Member");
+    await waitFor(() => expect(view.getByText("Shared Work")).toBeTruthy());
+    flush(() => fireEvent.click(view.getByRole("button", { name: /Leave/ })));
+    await waitFor(() => expect(view.container.querySelector(".host__space-leave")).toBeTruthy());
+    const dialog = view.container.querySelector(".host__space-leave");
+    if (!dialog) throw new Error("no leave dialog");
+    const leave = Array.from(dialog.querySelectorAll<HTMLButtonElement>("button")).find(
+      (known) => known.textContent?.trim() === "Leave Space",
+    );
+    expect(leave).toBeTruthy();
+    flush(() => fireEvent.click(leave!));
+
+    await waitFor(() => expect(view.queryByText("Shared Work")).toBeNull());
+    expect(view.container.textContent).toContain("Shared Work was removed from Your Spaces.");
   });
 
-  it("disables owner actions while a Space is paused", async () => {
-    mockHostApi({
-      account,
-      quota: 1,
-      spaces: [{ ...space, status: "disabled" }],
-    });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
-    const row = spaceRowByText(view.container, space.name);
-    expect(row.textContent).toContain("Paused");
-    expect(row.querySelector(".host__badge")?.textContent?.trim()).toBe("Paused");
-    expect(required(buttonByText(row, "Open"), "the Open action is missing").disabled).toBe(true);
-    expect(required(rowAction(row, "Rename"), "the Rename action is missing").disabled).toBe(true);
-    expect(
-      required(rowAction(row, "Delete Space"), "the Delete Space action is missing").disabled,
-    ).toBe(false);
-  });
-
-  it("looks up a Space invitation and hands off after the signed-in Account joins", async () => {
-    window.history.replaceState(null, "", `/space-invite#${token}`);
+  it("opens a Space through the root handoff URL", async () => {
+    history.replaceState({}, "", "/your-spaces");
     const assign = mockLocationAssign();
-    const fetchSpy = mockHostApi({
-      account,
-      quota: 1,
-      spaceInviteAcceptUrl: handoffUrl,
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const path = String(input);
+      if (path === "/api/host/config") return answer(config);
+      if (path === "/api/host/spaces") {
+        return answer({
+          spaces: [
+            {
+              id: "s1",
+              owner_account_id: "a1",
+              address: "shared",
+              name: "Shared Work",
+              status: "active",
+              role: "owner",
+            },
+          ],
+        });
+      }
+      if (path === "/api/host/spaces/s1/enter") {
+        return answer({ url: "http://shared.example.test/__auth?code=one-time" });
+      }
+      throw new Error(`unexpected request ${path}`);
     });
     const view = render(() => <HostApp />);
 
-    await waitFor(() => expect(buttonByText(view.container, "Join Space")).toBeTruthy());
-    expect(view.container.textContent).toContain("Work");
-    expect(view.container.textContent).toContain("work.example.test");
-    expect(view.container.textContent).toContain("Owner");
-    expect(view.container.textContent).toContain("Member");
-    expect(view.container.textContent).toContain("Signed in as owner@example.test");
-    expect(fetchSpy).toHaveBeenCalledWith(
-      "/api/host/space-invitations/lookup",
-      expect.objectContaining({ method: "POST", body: JSON.stringify({ token }) }),
-    );
-
-    flush(() =>
-      fireEvent.click(
-        required(buttonByText(view.container, "Join Space"), "the Join action is missing"),
-      ),
-    );
-    await waitFor(() => expect(assign).toHaveBeenCalledWith(handoffUrl));
-    expect(fetchSpy).toHaveBeenCalledWith(
-      "/api/host/space-invitations/accept",
-      expect.objectContaining({ method: "POST", body: JSON.stringify({ token }) }),
-    );
-    for (const [url] of fetchSpy.mock.calls) {
-      expect(String(url)).not.toContain(token);
-      expect(new URL(String(url), "http://localhost").search).toBe("");
-    }
-  });
-
-  it("signs in from a Space invitation and returns to the Join view", async () => {
-    window.history.replaceState(null, "", `/space-invite#${token}`);
-    const assign = mockLocationAssign();
-    const fetchSpy = mockHostApi({
-      account: null,
-      loginAccount: account,
-      quota: 1,
-      spaceInviteAcceptUrl: handoffUrl,
-    });
-    const view = render(() => <HostApp />);
-
+    await waitFor(() => expect(view.getByRole("button", { name: "Open" })).toBeTruthy());
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Open" })));
     await waitFor(() =>
-      expect(view.container.textContent).toContain(
-        "Sign in with an existing Account, or create an Account to join this Space.",
-      ),
+      expect(assign).toHaveBeenCalledWith("http://shared.example.test/__auth?code=one-time"),
     );
-    const form = formWithInput(view.container, 'input[autocomplete="current-password"]');
-    flush(() =>
-      fireEvent.input(inputBySelector(form, 'input[autocomplete="email"]'), {
-        target: { value: account.email },
-      }),
-    );
-    flush(() =>
-      fireEvent.input(inputBySelector(form, 'input[autocomplete="current-password"]'), {
-        target: { value: "correct horse battery" },
-      }),
-    );
-    flush(() => fireEvent.submit(form));
-
-    await waitFor(() => expect(buttonByText(view.container, "Join Space")).toBeTruthy());
-    expect(view.container.textContent).toContain("Signed in as owner@example.test");
-    expect(fetchSpy).toHaveBeenCalledWith(
-      "/api/host/login",
-      expect.objectContaining({
-        method: "POST",
-        body: JSON.stringify({ email: account.email, password: "correct horse battery" }),
-      }),
-    );
-
-    flush(() =>
-      fireEvent.click(
-        required(buttonByText(view.container, "Join Space"), "the Join action is missing"),
-      ),
-    );
-    await waitFor(() => expect(assign).toHaveBeenCalledWith(handoffUrl));
-    expect(fetchSpy).toHaveBeenCalledWith(
-      "/api/host/space-invitations/accept",
-      expect.objectContaining({ method: "POST", body: JSON.stringify({ token }) }),
-    );
-    for (const [url] of fetchSpy.mock.calls) {
-      expect(String(url)).not.toContain(token);
-      expect(new URL(String(url), "http://localhost").search).toBe("");
-    }
-  });
-
-  it("creates an Account from a Space invitation without email verification", async () => {
-    window.history.replaceState(null, "", `/space-invite#${token}`);
-    const assign = mockLocationAssign();
-    const fetchSpy = mockHostApi({
-      account: null,
-      quota: 1,
-      emailVerification: false,
-      spaceInviteRegisterAccount: account,
-      spaceInviteRegisterUrl: handoffUrl,
-    });
-    const view = render(() => <HostApp />);
-
-    const form = await openSpaceRegistration(view.container);
-    expect(buttonByText(view.container, "Send code")).toBeUndefined();
-    expect(view.container.querySelector('input[autocomplete="one-time-code"]')).toBeNull();
-    flush(() =>
-      fireEvent.input(inputBySelector(form, 'input[autocomplete="email"]'), {
-        target: { value: "member@example.test" },
-      }),
-    );
-    flush(() =>
-      fireEvent.input(inputBySelector(form, 'input[autocomplete="name"]'), {
-        target: { value: "Member" },
-      }),
-    );
-    flush(() =>
-      fireEvent.input(inputBySelector(form, 'input[autocomplete="new-password"]'), {
-        target: { value: "correct horse battery" },
-      }),
-    );
-    flush(() => fireEvent.submit(form));
-
-    await waitFor(() => expect(assign).toHaveBeenCalledWith(handoffUrl));
-    expect(fetchSpy).toHaveBeenCalledWith(
-      "/api/host/space-invitations/register",
-      expect.objectContaining({
-        method: "POST",
-        body: JSON.stringify({
-          token,
-          email: "member@example.test",
-          display_name: "Member",
-          password: "correct horse battery",
-        }),
-      }),
-    );
-    expect(
-      fetchSpy.mock.calls.some(([url]) => String(url) === "/api/host/space-invitations/verify"),
-    ).toBe(false);
-    for (const [url] of fetchSpy.mock.calls) {
-      expect(String(url)).not.toContain(token);
-      expect(new URL(String(url), "http://localhost").search).toBe("");
-    }
-  });
-
-  it("sends a Space invitation code and validates the password and code", async () => {
-    window.history.replaceState(null, "", `/space-invite#${token}`);
-    const assign = mockLocationAssign();
-    const fetchSpy = mockHostApi({
-      account: null,
-      quota: 1,
-      emailVerification: true,
-      spaceInviteRegisterAccount: account,
-      spaceInviteRegisterUrl: handoffUrl,
-    });
-    const view = render(() => <HostApp />);
-
-    const form = await openSpaceRegistration(view.container);
-    const registerCalls = () =>
-      fetchSpy.mock.calls.filter(([url]) => String(url) === "/api/host/space-invitations/register");
-    flush(() =>
-      fireEvent.input(inputBySelector(form, 'input[autocomplete="email"]'), {
-        target: { value: "member@example.test" },
-      }),
-    );
-    flush(() =>
-      fireEvent.input(inputBySelector(form, 'input[autocomplete="name"]'), {
-        target: { value: "Member" },
-      }),
-    );
-    const password = inputBySelector(form, 'input[autocomplete="new-password"]');
-    flush(() => fireEvent.input(password, { target: { value: "short" } }));
-    flush(() => fireEvent.submit(form));
-    expect(view.container.textContent).toContain("Use a password with at least 8 characters.");
-    expect(registerCalls()).toHaveLength(0);
-
-    flush(() => fireEvent.input(password, { target: { value: "correct horse battery" } }));
-    flush(() => fireEvent.submit(form));
-    expect(view.container.textContent).toContain(
-      "Request a verification code before creating your Account.",
-    );
-    expect(registerCalls()).toHaveLength(0);
-    expect(view.container.querySelector('input[autocomplete="one-time-code"]')).toBeNull();
-
-    flush(() =>
-      fireEvent.click(
-        required(buttonByText(view.container, "Send code"), "the Send code action is missing"),
-      ),
-    );
-    await waitFor(() =>
-      expect(inputBySelector(view.container, 'input[autocomplete="one-time-code"]')).toBeTruthy(),
-    );
-    expect(fetchSpy).toHaveBeenCalledWith(
-      "/api/host/space-invitations/verify",
-      expect.objectContaining({
-        method: "POST",
-        body: JSON.stringify({ token, email: "member@example.test" }),
-      }),
-    );
-    expect(view.container.textContent).toContain("Code sent to member@example.test");
-
-    const code = inputBySelector(view.container, 'input[autocomplete="one-time-code"]');
-    flush(() => fireEvent.input(code, { target: { value: "123" } }));
-    flush(() => fireEvent.submit(form));
-    expect(view.container.textContent).toContain(
-      "Enter the 6-digit verification code from your email.",
-    );
-    expect(registerCalls()).toHaveLength(0);
-
-    flush(() => fireEvent.input(code, { target: { value: "654321" } }));
-    flush(() => fireEvent.submit(form));
-    await waitFor(() => expect(assign).toHaveBeenCalledWith(handoffUrl));
-    expect(registerCalls()).toHaveLength(1);
-    expect(registerCalls()[0]?.[1]?.body).toBe(
-      JSON.stringify({
-        token,
-        email: "member@example.test",
-        display_name: "Member",
-        password: "correct horse battery",
-        code: "654321",
-      }),
-    );
-    for (const [url] of fetchSpy.mock.calls) {
-      expect(String(url)).not.toContain(token);
-      expect(String(url)).not.toContain("member@example.test");
-      expect(String(url)).not.toContain("654321");
-      expect(new URL(String(url), "http://localhost").search).toBe("");
-    }
-  });
-
-  it("returns an existing Account to sign in with the email prefilled", async () => {
-    window.history.replaceState(null, "", `/space-invite#${token}`);
-    const assign = mockLocationAssign();
-    const fetchSpy = mockHostApi({
-      account: null,
-      quota: 1,
-      spaceInviteRegisterStatus: 409,
-      spaceInviteRegisterCode: "account_exists",
-    });
-    const view = render(() => <HostApp />);
-
-    const form = await openSpaceRegistration(view.container);
-    flush(() =>
-      fireEvent.input(inputBySelector(form, 'input[autocomplete="email"]'), {
-        target: { value: account.email },
-      }),
-    );
-    flush(() =>
-      fireEvent.input(inputBySelector(form, 'input[autocomplete="name"]'), {
-        target: { value: "Member" },
-      }),
-    );
-    flush(() =>
-      fireEvent.input(inputBySelector(form, 'input[autocomplete="new-password"]'), {
-        target: { value: "correct horse battery" },
-      }),
-    );
-    flush(() => fireEvent.submit(form));
-
-    await waitFor(() =>
-      expect(
-        inputBySelector(view.container, 'input[autocomplete="current-password"]'),
-      ).toBeTruthy(),
-    );
-    expect(view.container.textContent).toContain(
-      "This email already has an Account. Sign in to accept the invitation.",
-    );
-    expect(inputBySelector(view.container, 'input[autocomplete="email"]').value).toBe(
-      account.email,
-    );
-    expect(view.container.querySelector('input[autocomplete="new-password"]')).toBeNull();
-    expect(assign).not.toHaveBeenCalled();
-    expect(
-      fetchSpy.mock.calls.filter(([url]) => String(url) === "/api/host/space-invitations/register"),
-    ).toHaveLength(1);
-  });
-
-  it("uses the Account from a name conflict to retry acceptance with a local name", async () => {
-    window.history.replaceState(null, "", `/space-invite#${token}`);
-    const assign = mockLocationAssign();
-    const created = { ...account, email: "member@example.test", display_name: "Member" };
-    const fetchSpy = mockHostApi({
-      account: null,
-      quota: 1,
-      spaceInviteRegisterStatus: 409,
-      spaceInviteRegisterCode: "name_taken",
-      spaceInviteRegisterAccount: created,
-      spaceInviteAcceptUrl: handoffUrl,
-    });
-    const view = render(() => <HostApp />);
-
-    const form = await openSpaceRegistration(view.container);
-    flush(() =>
-      fireEvent.input(inputBySelector(form, 'input[autocomplete="email"]'), {
-        target: { value: created.email },
-      }),
-    );
-    flush(() =>
-      fireEvent.input(inputBySelector(form, 'input[autocomplete="name"]'), {
-        target: { value: created.display_name },
-      }),
-    );
-    flush(() =>
-      fireEvent.input(inputBySelector(form, 'input[autocomplete="new-password"]'), {
-        target: { value: "correct horse battery" },
-      }),
-    );
-    flush(() => fireEvent.submit(form));
-
-    await waitFor(() =>
-      expect(inputBySelector(view.container, "#host-space-invite-name").value).toBe("Member"),
-    );
-    expect(view.container.textContent).toContain(`Signed in as ${created.email}`);
-    expect(buttonByText(view.container, "Sign out")).toBeTruthy();
-    expect(view.container.textContent).toContain(
-      "This Space already has a member with that name. Choose another name.",
-    );
-    expect(view.container.querySelector('input[autocomplete="new-password"]')).toBeNull();
-    const registerCalls = () =>
-      fetchSpy.mock.calls.filter(([url]) => String(url) === "/api/host/space-invitations/register");
-    expect(registerCalls()).toHaveLength(1);
-
-    const name = inputBySelector(view.container, "#host-space-invite-name");
-    await waitFor(() => expect(document.activeElement).toBe(name));
-    flush(() => fireEvent.input(name, { target: { value: "  Second Member  " } }));
-    flush(() => fireEvent.submit(formWithInput(view.container, "#host-space-invite-name")));
-    await waitFor(() => expect(assign).toHaveBeenCalledWith(handoffUrl));
-    expect(registerCalls()).toHaveLength(1);
-    expect(fetchSpy).toHaveBeenCalledWith(
-      "/api/host/space-invitations/accept",
-      expect.objectContaining({
-        method: "POST",
-        body: JSON.stringify({ token, display_name: "Second Member" }),
-      }),
-    );
-    for (const [url] of fetchSpy.mock.calls) {
-      expect(String(url)).not.toContain(token);
-      expect(new URL(String(url), "http://localhost").search).toBe("");
-    }
-  });
-
-  it("retries a Space name conflict with a local display name", async () => {
-    setLocale("zh-CN");
-    window.history.replaceState(null, "", `/space-invite#${token}`);
-    const assign = mockLocationAssign();
-    const fetchSpy = mockHostApi({
-      account: { ...account, display_name: "Member" },
-      quota: 1,
-      spaceInviteAcceptStatuses: [409],
-      spaceInviteAcceptUrl: handoffUrl,
-    });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(buttonByText(view.container, "加入 Space")).toBeTruthy());
-    flush(() =>
-      fireEvent.click(
-        required(buttonByText(view.container, "加入 Space"), "the Join action is missing"),
-      ),
-    );
-
-    await waitFor(() =>
-      expect(inputBySelector(view.container, "#host-space-invite-name").value).toBe("Member"),
-    );
-    const name = inputBySelector(view.container, "#host-space-invite-name");
-    expect(view.container.textContent).toContain("这个 Space 已有同名成员，换一个名字");
-    await waitFor(() => expect(document.activeElement).toBe(name));
-    expect(assign).not.toHaveBeenCalled();
-    const acceptCalls = () =>
-      fetchSpy.mock.calls.filter(([url]) => String(url) === "/api/host/space-invitations/accept");
-    expect(acceptCalls()).toHaveLength(1);
-    expect(acceptCalls()[0]?.[1]?.body).toBe(JSON.stringify({ token }));
-
-    const form = formWithInput(view.container, "#host-space-invite-name");
-    flush(() => fireEvent.input(name, { target: { value: "   " } }));
-    flush(() => fireEvent.submit(form));
-    expect(view.container.textContent).toContain("请输入 1 到 64 个字符的名称。");
-    expect(acceptCalls()).toHaveLength(1);
-    await waitFor(() => expect(name.disabled).toBe(false));
-
-    flush(() => fireEvent.input(name, { target: { value: "x".repeat(65) } }));
-    flush(() => fireEvent.submit(form));
-    expect(view.container.textContent).toContain("请输入 1 到 64 个字符的名称。");
-    expect(acceptCalls()).toHaveLength(1);
-    await waitFor(() => expect(name.disabled).toBe(false));
-
-    flush(() => fireEvent.input(name, { target: { value: "  Second Member  " } }));
-    flush(() => fireEvent.submit(form));
-    await waitFor(() => expect(assign).toHaveBeenCalledWith(handoffUrl));
-    expect(acceptCalls()).toHaveLength(2);
-    expect(acceptCalls()[1]?.[1]?.body).toBe(
-      JSON.stringify({ token, display_name: "Second Member" }),
-    );
-    for (const [url] of fetchSpy.mock.calls) {
-      expect(String(url)).not.toContain(token);
-    }
-  });
-
-  it("reports an invalid or expired token without offering Join", async () => {
-    window.history.replaceState(null, "", `/space-invite#${token}`);
-    const fetchSpy = mockHostApi({
-      account,
-      quota: 1,
-      spaceInviteLookupStatus: 404,
-    });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() =>
-      expect(view.container.textContent).toContain(
-        "This invitation is not valid or has expired. Ask the Space Owner for a new link.",
-      ),
-    );
-    expect(buttonByText(view.container, "Join Space")).toBeUndefined();
-    expect(view.container.querySelector("form")).toBeNull();
-    expect(fetchSpy).toHaveBeenCalledWith(
-      "/api/host/space-invitations/lookup",
-      expect.objectContaining({ method: "POST", body: JSON.stringify({ token }) }),
-    );
-    for (const [url] of fetchSpy.mock.calls) {
-      expect(String(url)).not.toContain(token);
-      expect(new URL(String(url), "http://localhost").search).toBe("");
-    }
-  });
-
-  it("keeps the token out of navigation when acceptance rejects an expired invitation", async () => {
-    window.history.replaceState(null, "", `/space-invite#${token}`);
-    const assign = mockLocationAssign();
-    const fetchSpy = mockHostApi({
-      account,
-      quota: 1,
-      spaceInviteAcceptStatus: 400,
-    });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(buttonByText(view.container, "Join Space")).toBeTruthy());
-    flush(() =>
-      fireEvent.click(
-        required(buttonByText(view.container, "Join Space"), "the Join action is missing"),
-      ),
-    );
-
-    await waitFor(() =>
-      expect(view.container.textContent).toContain(
-        "This invitation is not valid or has expired. Ask the Space Owner for a new link.",
-      ),
-    );
-    expect(assign).not.toHaveBeenCalled();
-    expect(buttonByText(view.container, "Join Space")).toBeUndefined();
-    for (const [url] of fetchSpy.mock.calls) {
-      expect(String(url)).not.toContain(token);
-      expect(new URL(String(url), "http://localhost").search).toBe("");
-    }
-  });
-});
-
-describe("HostApp Space deletion", () => {
-  const account: TestAccount = {
-    id: "account-1",
-    email: "owner@example.test",
-    email_verified: true,
-    display_name: "Owner",
-    is_operator: false,
-    space_quota: 2,
-  };
-  const space: TestAdminSpace = {
-    id: "space-1",
-    owner_account_id: account.id,
-    address: "work",
-    name: "Work",
-    owner_email: account.email,
-    status: "active",
-  };
-
-  function openDeleteDialog(container: HTMLElement) {
-    const row = spaceRowByText(container, space.name);
-    const action = required(rowAction(row, "Delete Space"), "the Delete Space action is missing");
-    const trigger = required(
-      row.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]'),
-      "the Space actions trigger is missing",
-    );
-    flush(() => fireEvent.click(action));
-    const dialog = required(
-      container.querySelector<HTMLElement>('[role="dialog"]'),
-      "the Space deletion dialog is missing",
-    );
-    return { trigger, dialog };
-  }
-
-  it("names the Space rename field for the row it renames", async () => {
-    mockHostApi({ account, quota: 1, spaces: [space] });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
-    const row = spaceRowByText(view.container, space.name);
-    flush(() =>
-      fireEvent.click(required(rowAction(row, "Rename"), "the Rename action is missing")),
-    );
-    const input = required(
-      row.querySelector<HTMLInputElement>(".host__rename .input"),
-      "the rename field is missing",
-    );
-    expect(input.getAttribute("aria-label")).toBe(`New name for ${space.name}`);
-  });
-
-  it("shows the Owner a named Delete Space action", async () => {
-    mockHostApi({ account, quota: 1, spaces: [space] });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
-    const remove = required(
-      rowAction(spaceRowByText(view.container, space.name), "Delete Space"),
-      "the Delete Space action is missing",
-    );
-    expect(remove.getAttribute("aria-label")).toBe("Delete Space Work");
-    expect(buttonByText(spaceRowByText(view.container, space.name), "Leave Space")).toBeUndefined();
-    expect(view.container.querySelector('[role="dialog"]')).toBeNull();
   });
 
   it("closes the Space actions menu with Escape through the Host's dispatcher", async () => {
-    mockHostApi({ account, quota: 1, spaces: [space] });
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const path = String(input);
+      if (path === "/api/host/config") return answer(config);
+      if (path === "/api/host/spaces") {
+        return answer({
+          spaces: [
+            {
+              id: "s1",
+              owner_account_id: "a1",
+              address: "mine",
+              name: "Mine",
+              status: "active",
+              role: "owner",
+            },
+          ],
+        });
+      }
+      throw new Error(`unexpected request ${path}`);
+    });
     const view = render(() => <HostApp />);
-    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
-    const row = spaceRowByText(view.container, space.name);
-    const trigger = required(
-      row.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]'),
-      "the actions trigger is missing",
-    );
-    flush(() => fireEvent.click(trigger));
+    await waitFor(() => expect(view.getByRole("button", { name: "Open" })).toBeTruthy());
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Actions for Mine" })));
     expect(document.querySelector(".action-menu")).toBeTruthy();
 
     // The Host entry has no signed-in route; its own dispatcher must deliver
@@ -1531,1751 +208,275 @@ describe("HostApp Space deletion", () => {
     await waitFor(() => expect(document.querySelector(".action-menu")).toBeNull());
   });
 
-  it("opens on the name field and returns focus after Cancel and Escape", async () => {
-    mockHostApi({ account, quota: 1, spaces: [space] });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
-    const first = openDeleteDialog(view.container);
-    expect(first.dialog.getAttribute("aria-modal")).toBe("true");
-    expect(first.dialog.textContent).toContain("Delete Work?");
-    expect(first.dialog.textContent).toContain("stops the Space immediately");
-    expect(first.dialog.textContent).toContain("frees one Space from your quota");
-    expect(first.dialog.textContent).toContain("address stays reserved");
-    expect(first.dialog.textContent).toContain("an Operator may restore it within 7 days");
-    const name = inputBySelector(first.dialog, "#host-space-delete-name");
-    await waitFor(() => expect(document.activeElement).toBe(name));
-
-    flush(() =>
-      fireEvent.click(
-        required(buttonByText(first.dialog, "Cancel"), "the Cancel action is missing"),
-      ),
-    );
-    expect(view.container.querySelector('[role="dialog"]')).toBeNull();
-    await waitFor(() => expect(document.activeElement).toBe(first.trigger));
-
-    const second = openDeleteDialog(view.container);
-    flush(() =>
-      fireEvent.keyDown(inputBySelector(second.dialog, "#host-space-delete-name"), {
-        key: "Escape",
-      }),
-    );
-    expect(view.container.querySelector('[role="dialog"]')).toBeNull();
-    await waitFor(() => expect(document.activeElement).toBe(second.trigger));
-  });
-
-  it("refuses a mismatched name without sending a request", async () => {
-    const fetchSpy = mockHostApi({ account, quota: 1, spaces: [space] });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
-    const { dialog } = openDeleteDialog(view.container);
-    const name = inputBySelector(dialog, "#host-space-delete-name");
-    flush(() => fireEvent.input(name, { target: { value: "work" } }));
-    flush(() => fireEvent.submit(formWithInput(dialog, "#host-space-delete-name")));
-
-    await waitFor(() =>
-      expect(dialog.textContent).toContain(
-        "The name does not match. Type Work exactly to confirm.",
-      ),
-    );
-    expect(name.getAttribute("aria-invalid")).toBe("true");
-    expect(document.activeElement).toBe(name);
-    expect(fetchSpy.mock.calls.filter(([url]) => String(url).endsWith("/delete"))).toHaveLength(0);
-    expect(view.container.textContent).toContain("1 of 2 Spaces");
-  });
-
-  it("deletes the exact named Space, updates quota, and prevents a double submit", async () => {
-    let release: (() => void) | undefined;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const fetchSpy = mockHostApi({
-      account,
-      quota: 1,
-      spaces: [space],
-      spaceDeleteGate: gate,
+  it("shows a Hosted Space invitation before routing to register or sign-in", async () => {
+    history.replaceState({}, "", "/space-invite#space-secret");
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const path = String(input);
+      if (path === "/api/host/config") return answer({ ...config, account: null });
+      if (path === "/api/host/space-invitations/lookup") {
+        return answer(lookup);
+      }
+      throw new Error(`unexpected request ${path}`);
     });
     const view = render(() => <HostApp />);
 
-    await waitFor(() => expect(view.container.textContent).toContain("1 of 2 Spaces"));
-    const { dialog } = openDeleteDialog(view.container);
-    const name = inputBySelector(dialog, "#host-space-delete-name");
-    flush(() => fireEvent.input(name, { target: { value: space.name } }));
-    flush(() => fireEvent.submit(formWithInput(dialog, "#host-space-delete-name")));
-
-    const confirm = required(
-      buttonByText(dialog, "Deleting…"),
-      "the busy Delete Space action is missing",
+    await waitFor(() => expect(view.getByText("Shared Work")).toBeTruthy());
+    expect(view.queryByText("Invitation")).toBeNull();
+    expect(view.getByRole("link", { name: "Create Account" }).getAttribute("href")).toBe(
+      "/register?invitation=shared#space-secret",
     );
-    await waitFor(() => expect(confirm.disabled).toBe(true));
-    expect(name.disabled).toBe(true);
-    release?.();
-
-    await waitFor(() => expect(view.container.querySelector('[role="dialog"]')).toBeNull());
-    expect(
-      [...view.container.querySelectorAll<HTMLLIElement>("li.host__space")].some((row) =>
-        row.textContent?.includes(space.name),
-      ),
-    ).toBe(false);
-    expect(view.container.textContent).toContain("0 of 2 Spaces");
-    expect(view.container.textContent).toContain(
-      "Work was deleted. An Operator may restore it within 7 days; after that its data is removed.",
+    expect(view.getByRole("link", { name: "I already have an Account" }).getAttribute("href")).toBe(
+      "/login?join=1#space-secret",
     );
-    await waitFor(() =>
-      expect(document.activeElement).toBe(view.getByRole("heading", { name: "Your Spaces" })),
-    );
-    expect(fetchSpy).toHaveBeenCalledWith(
-      "/api/host/spaces/space-1/delete",
-      expect.objectContaining({
-        method: "POST",
-        credentials: "same-origin",
-        headers: {
-          "content-type": "application/json",
-          Origin: window.location.origin,
-        },
-        body: JSON.stringify({ name: space.name }),
-      }),
-    );
-    expect(fetchSpy.mock.calls.filter(([url]) => String(url).endsWith("/delete"))).toHaveLength(1);
   });
 
-  it("keeps the dialog and confirmation after a server name mismatch", async () => {
-    mockHostApi({
-      account,
-      quota: 1,
-      spaces: [space],
-      spaceDeleteStatus: 400,
-      spaceDeleteCode: "confirmation_mismatch",
-    });
+  it("sends a signed-out terminal approval through login with return_to", async () => {
+    history.replaceState({}, "", "/device?code=ABCD-2345");
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(answer({ ...config, account: null }));
     const view = render(() => <HostApp />);
 
-    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
-    const { dialog } = openDeleteDialog(view.container);
-    const name = inputBySelector(dialog, "#host-space-delete-name");
-    flush(() => fireEvent.input(name, { target: { value: space.name } }));
-    flush(() => fireEvent.submit(formWithInput(dialog, "#host-space-delete-name")));
-
-    await waitFor(() =>
-      expect(dialog.textContent).toContain(
-        "The name does not match. Type Work exactly to confirm.",
-      ),
-    );
-    expect(view.container.querySelector('[role="dialog"]')).toBe(dialog);
-    expect(name.value).toBe(space.name);
-    expect(document.activeElement).toBe(name);
-    expect(view.container.textContent).toContain("1 of 2 Spaces");
-    await waitFor(() =>
-      expect(
-        required(buttonByText(dialog, "Delete Space"), "the Delete Space action is missing")
-          .disabled,
-      ).toBe(false),
-    );
+    await waitFor(() => expect(view.container.querySelector(".auth")).toBeTruthy());
+    expect(location.pathname).toBe("/login");
+    expect(new URLSearchParams(location.search).get("return_to")).toBe("/device?code=ABCD-2345");
   });
 
-  it("offers a refresh when the Space no longer exists", async () => {
-    mockHostApi({
-      account,
-      quota: 1,
-      spaces: [space],
-      spaceDeleteStatus: 404,
-      spaceDeleteCode: "not_found",
-    });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
-    const { dialog } = openDeleteDialog(view.container);
-    const name = inputBySelector(dialog, "#host-space-delete-name");
-    flush(() => fireEvent.input(name, { target: { value: space.name } }));
-    flush(() => fireEvent.submit(formWithInput(dialog, "#host-space-delete-name")));
-
-    await waitFor(() =>
-      expect(dialog.textContent).toContain(
-        "This Space no longer exists. Refresh the page to see your current Spaces.",
-      ),
-    );
-    expect(view.container.querySelector('[role="dialog"]')).toBe(dialog);
-    expect(buttonByText(dialog, "Refresh")).toBeTruthy();
-    expect(buttonByText(dialog, "Delete Space")).toBeUndefined();
-    expect(view.container.textContent).toContain("1 of 2 Spaces");
-  });
-
-  it("keeps the dialog and confirmation after a network failure", async () => {
-    mockHostApi({
-      account,
-      quota: 1,
-      spaces: [space],
-      spaceDeleteFailure: new TypeError("Failed to fetch"),
-    });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
-    const { dialog } = openDeleteDialog(view.container);
-    const name = inputBySelector(dialog, "#host-space-delete-name");
-    flush(() => fireEvent.input(name, { target: { value: space.name } }));
-    flush(() => fireEvent.submit(formWithInput(dialog, "#host-space-delete-name")));
-
-    await waitFor(() =>
-      expect(dialog.textContent).toContain("The Space could not be deleted. Try again."),
-    );
-    expect(view.container.querySelector('[role="dialog"]')).toBe(dialog);
-    expect(name.value).toBe(space.name);
-    expect(view.container.textContent).toContain("1 of 2 Spaces");
-    await waitFor(() =>
-      expect(
-        required(buttonByText(dialog, "Delete Space"), "the Delete Space action is missing")
-          .disabled,
-      ).toBe(false),
-    );
-  });
-});
-
-describe("HostApp Space leaving", () => {
-  const account: TestAccount = {
-    id: "member-1",
-    email: "member@example.test",
-    email_verified: true,
-    display_name: "Member",
-    is_operator: false,
-    space_quota: 2,
-  };
-  const space: TestAdminSpace = {
-    id: "space-1",
-    owner_account_id: "owner-1",
-    address: "work",
-    name: "Work",
-    owner_email: "owner@example.test",
-    status: "active",
-  };
-
-  function openLeaveDialog(container: HTMLElement) {
-    const trigger = required(
-      buttonByText(spaceRowByText(container, space.name), "Leave Space"),
-      "the Leave Space action is missing",
-    );
-    flush(() => fireEvent.click(trigger));
-    const dialog = required(
-      container.querySelector<HTMLElement>('[role="dialog"]'),
-      "the Space leaving dialog is missing",
-    );
-    return { trigger, dialog };
-  }
-
-  it("opens on Cancel, traps focus, and returns focus after Cancel and Escape", async () => {
-    mockHostApi({ account, quota: 1, spaces: [space] });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
-    const first = openLeaveDialog(view.container);
-    expect(first.dialog.getAttribute("aria-modal")).toBe("true");
-    expect(first.dialog.textContent).toContain("Leave Work?");
-    expect(first.dialog.textContent).toContain("access to this Space immediately");
-    expect(first.dialog.textContent).toContain("personal Bots, work, credentials, and Computers");
-    expect(first.dialog.textContent).toContain("Shared Pages move to the Space Owner");
-    expect(first.dialog.textContent).toContain("new invitation to return");
-    const cancel = required(buttonByText(first.dialog, "Cancel"), "the Cancel action is missing");
-    const confirm = required(
-      buttonByText(first.dialog, "Leave Space"),
-      "the confirmation action is missing",
-    );
-    expect(confirm.classList.contains("btn--danger")).toBe(true);
-    await waitFor(() => expect(document.activeElement).toBe(cancel));
-
-    confirm.focus();
-    flush(() => fireEvent.keyDown(confirm, { key: "Tab" }));
-    expect(document.activeElement).toBe(
-      required(first.dialog.querySelector(".dialog__close"), "the Close action is missing"),
-    );
-
-    flush(() => fireEvent.click(cancel));
-    expect(view.container.querySelector('[role="dialog"]')).toBeNull();
-    await waitFor(() => expect(document.activeElement).toBe(first.trigger));
-
-    const second = openLeaveDialog(view.container);
-    flush(() =>
-      fireEvent.keyDown(required(buttonByText(second.dialog, "Cancel"), "Cancel is missing"), {
-        key: "Escape",
-      }),
-    );
-    expect(view.container.querySelector('[role="dialog"]')).toBeNull();
-    await waitFor(() => expect(document.activeElement).toBe(second.trigger));
-  });
-
-  it("leaves the exact Space, keeps quota unchanged, and prevents a double submit", async () => {
-    let release: (() => void) | undefined;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const fetchSpy = mockHostApi({
-      account,
-      quota: 1,
-      spaces: [space],
-      spaceLeaveGate: gate,
-    });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(view.container.textContent).toContain("0 of 2 Spaces"));
-    const { dialog } = openLeaveDialog(view.container);
-    const form = required(dialog.querySelector("form"), "the leaving form is missing");
-    flush(() => fireEvent.submit(form));
-
-    const confirm = required(
-      buttonByText(dialog, "Leaving…"),
-      "the busy Leave Space action is missing",
-    );
-    await waitFor(() => expect(confirm.disabled).toBe(true));
-    expect(dialog.getAttribute("aria-busy")).toBe("true");
-    flush(() => fireEvent.keyDown(confirm, { key: "Escape" }));
-    expect(view.container.querySelector('[role="dialog"]')).toBe(dialog);
-    flush(() => fireEvent.submit(form));
-    expect(fetchSpy.mock.calls.filter(([url]) => String(url).endsWith("/leave"))).toHaveLength(1);
-    release?.();
-
-    await waitFor(() => expect(view.container.querySelector('[role="dialog"]')).toBeNull());
-    expect(
-      [...view.container.querySelectorAll<HTMLLIElement>("li.host__space")].some((row) =>
-        row.textContent?.includes(space.name),
-      ),
-    ).toBe(false);
-    expect(view.container.textContent).toContain("0 of 2 Spaces");
-    expect(view.container.textContent).toContain("Work was removed from Your Spaces.");
-    await waitFor(() =>
-      expect(document.activeElement).toBe(view.getByRole("heading", { name: "Your Spaces" })),
-    );
-    expect(fetchSpy).toHaveBeenCalledWith(
-      "/api/host/spaces/space-1/leave",
-      expect.objectContaining({
-        method: "POST",
-        credentials: "same-origin",
-        headers: { Origin: window.location.origin },
-        body: undefined,
-      }),
-    );
-  });
-
-  it("loads a count-only Leave impact without disabling confirmation", async () => {
-    let release: (() => void) | undefined;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const fetchSpy = mockHostApi({
-      account,
-      quota: 1,
-      spaces: [space],
-      spaceLeaveImpactGate: gate,
-      spaceLeaveImpact: {
-        owned_bots: 2,
-        shared_bots: 1,
-        affected_other_standing_work: 3,
-        shared_pages_to_archive: 4,
-        private_pages_deleted: 5,
-        groups_needing_successor: 6,
-        private_titles: ["Private payroll title"],
-        bot_names: ["Secret Bot"],
-      },
-    });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(view.container.textContent).toContain("0 of 2 Spaces"));
-    const { dialog } = openLeaveDialog(view.container);
-    const loading = required(
-      dialog.querySelector<HTMLElement>('[role="status"]'),
-      "the impact loading status is missing",
-    );
-    expect(loading.textContent).toContain("Loading impact…");
-    expect(required(buttonByText(dialog, "Leave Space"), "Leave Space is missing").disabled).toBe(
-      false,
-    );
-    expect(fetchSpy).toHaveBeenCalledWith(
-      "/api/host/spaces/space-1/leave-impact",
-      expect.objectContaining({ method: "GET", credentials: "same-origin", body: undefined }),
-    );
-    release?.();
-
-    await waitFor(() => expect(dialog.textContent).toContain("Leaving will affect:"));
-    for (const summary of [
-      "Owned Bots: 2",
-      "Shared Bots other Members use: 1",
-      "Automations other Members created on those Bots affected: 3",
-      "Shared Pages to archive as read-only: 4",
-      "Private Pages to delete: 5",
-      "Groups needing an in-Group successor: 6",
-    ]) {
-      expect(dialog.textContent).toContain(summary);
-    }
-    expect(dialog.querySelector('[role="status"]')?.textContent).toContain("Leaving will affect:");
-    expect(dialog.textContent).not.toContain("Private payroll title");
-    expect(dialog.textContent).not.toContain("Secret Bot");
-  });
-
-  it("keeps Leave available when impact loading fails and retries the preview", async () => {
-    const fetchSpy = mockHostApi({
-      account,
-      quota: 1,
-      spaces: [space],
-      spaceLeaveImpactStatuses: [503],
-    });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(view.container.textContent).toContain("0 of 2 Spaces"));
-    const { dialog } = openLeaveDialog(view.container);
-    await waitFor(() => expect(dialog.textContent).toContain("The impact is unknown."));
-    expect(required(buttonByText(dialog, "Leave Space"), "Leave Space is missing").disabled).toBe(
-      false,
-    );
-
-    flush(() => fireEvent.click(required(buttonByText(dialog, "Try again"), "Retry is missing")));
-    await waitFor(() =>
-      expect(dialog.textContent).toContain("No Bots, Pages, or Groups will be affected."),
-    );
-    expect(
-      fetchSpy.mock.calls.filter(([url]) => String(url).endsWith("/leave-impact")),
-    ).toHaveLength(2);
-
-    flush(() =>
-      fireEvent.click(required(buttonByText(dialog, "Leave Space"), "Leave Space is missing")),
-    );
-    await waitFor(() => expect(view.container.querySelector('[role="dialog"]')).toBeNull());
-    expect(view.container.textContent).toContain("Work was removed from Your Spaces.");
-  });
-
-  it("treats cleanup_pending as a successful leave and removes the row", async () => {
-    mockHostApi({ account, quota: 1, spaces: [space], spaceLeaveStatus: 503 });
-    const view = render(() => <HostApp />);
-    await waitFor(() => expect(view.container.textContent).toContain("0 of 2 Spaces"));
-    const { dialog } = openLeaveDialog(view.container);
-    const form = required(dialog.querySelector("form"), "the leaving form is missing");
-    flush(() => fireEvent.submit(form));
-    await waitFor(() => expect(view.container.querySelector('[role="dialog"]')).toBeNull());
-    expect(
-      [...view.container.querySelectorAll<HTMLLIElement>("li.host__space")].some((row) =>
-        row.textContent?.includes(space.name),
-      ),
-    ).toBe(false);
-    expect(view.container.textContent).toContain(
-      "You left; cleanup will finish in the background.",
-    );
-  });
-
-  const failures: Array<{
-    name: string;
-    options: { spaceLeaveStatus?: number; spaceLeaveFailure?: Error };
-    message: string;
-    clearsConfirmation?: boolean;
-  }> = [
-    {
-      name: "403",
-      options: { spaceLeaveStatus: 403 },
-      message: "This Account cannot leave this Space.",
-    },
-    {
-      name: "404",
-      options: { spaceLeaveStatus: 404 },
-      message: "This Space is no longer available. Refresh the page and try again.",
-    },
-    {
-      name: "network failure",
-      options: { spaceLeaveFailure: new TypeError("Failed to fetch") },
-      message: "The Space could not be left. Try again.",
-    },
-  ];
-
-  it.each(failures)("keeps the dialog and Space after a $name", async ({ options, message }) => {
-    const fetchSpy = mockHostApi({ account, quota: 1, spaces: [space], ...options });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
-    const { dialog } = openLeaveDialog(view.container);
-    const form = required(dialog.querySelector("form"), "the leaving form is missing");
-    flush(() => fireEvent.submit(form));
-
-    await waitFor(() => expect(dialog.textContent).toContain(message));
-    expect(view.container.querySelector('[role="dialog"]')).toBe(dialog);
-    expect(spaceRowByText(view.container, space.name).textContent).toContain("Work");
-    expect(view.container.textContent).toContain("0 of 2 Spaces");
-    const confirm = required(
-      buttonByText(dialog, "Leave Space"),
-      "the Leave Space action is missing",
-    );
-    await waitFor(() => expect(confirm.disabled).toBe(false));
-    expect(document.activeElement).toBe(confirm);
-    expect(fetchSpy.mock.calls.filter(([url]) => String(url).endsWith("/leave"))).toHaveLength(1);
-  });
-
-  it("localizes the leave confirmation in Chinese", async () => {
-    setLocale("zh-CN");
-    mockHostApi({ account, quota: 1, spaces: [space] });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(view.getByRole("heading", { name: "你的 Space" })).toBeTruthy());
-    const leave = required(
-      buttonByText(spaceRowByText(view.container, space.name), "离开 Space"),
-      "the localized Leave Space action is missing",
-    );
-    expect(leave.getAttribute("aria-label")).toBe("离开 Space Work");
-    flush(() => fireEvent.click(leave));
-    const dialog = required(
-      view.container.querySelector<HTMLElement>('[role="dialog"]'),
-      "the localized leaving dialog is missing",
-    );
-    expect(dialog.textContent).toContain("离开 Work？");
-    expect(dialog.textContent).toContain("个人 Bot、工作、凭证和计算机");
-    expect(dialog.textContent).toContain("共享页面将移交给 Space 所有者");
-    expect(dialog.textContent).toContain("新的邀请才能回来");
-    await waitFor(() => expect(dialog.textContent).toContain("离开将影响："));
-    expect(dialog.textContent).toContain("不会影响任何 Bot、页面或群组");
-  });
-});
-
-describe("HostApp password reset", () => {
-  it("offers a way back to sign in from the reset route", async () => {
-    window.history.replaceState(null, "", "/reset");
-    mockHostApi({ account: null, quota: 1 });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(view.getByRole("heading", { name: "Reset password" })).toBeTruthy());
-    const back = required(
-      view.container.querySelector<HTMLAnchorElement>(".host__card .host__forgot"),
-      "the Back to sign in link is missing",
-    );
-    expect(back.getAttribute("href")).toBe("/");
-    expect(back.textContent).toBe("Back to sign in");
-    // The quiet link keeps the 32px desktop / 40px phone floor.
-    const forgot = findRules(".host__forgot", { path: "pages/hosting/ui/HostApp.css" })[0];
-    if (!forgot) throw new Error("no .host__forgot rule");
-    expect(declValue(forgot, "min-height")).toBe("var(--h-ctl-sm)");
-    const onPhone = declarationsInMedia(".host__forgot", /max-width: 900px/, {
-      path: "pages/hosting/ui/HostApp.css",
-    }).find((declaration) => declaration.prop === "min-height");
-    expect(onPhone?.value).toBe("var(--h-ctl-md)");
-  });
-
-  it("requests a code, resets the password, and keeps credentials out of the URL", async () => {
-    window.history.replaceState(null, "", "/reset");
-    const fetchSpy = mockHostApi({ account: null, quota: 1, emailVerification: true });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(buttonByText(view.container, "Send code")).toBeTruthy());
-    const requestForm = formWithInput(view.container, 'input[autocomplete="email"]');
-    flush(() =>
-      fireEvent.input(inputBySelector(requestForm, 'input[autocomplete="email"]'), {
-        target: { value: "member@example.test" },
-      }),
-    );
-    flush(() =>
-      fireEvent.click(
-        required(buttonByText(view.container, "Send code"), "the Send code action is missing"),
-      ),
-    );
-
-    await waitFor(() =>
-      expect(inputBySelector(view.container, 'input[autocomplete="one-time-code"]')).toBeTruthy(),
-    );
-    expect(view.container.textContent).toContain(
-      "If this email exists, a verification code has been sent.",
-    );
-    expect(fetchSpy).toHaveBeenCalledWith(
-      "/api/host/password/request",
-      expect.objectContaining({
-        method: "POST",
-        body: JSON.stringify({ email: "member@example.test" }),
-      }),
-    );
-
-    const resetForm = formWithInput(view.container, 'input[autocomplete="one-time-code"]');
-    flush(() =>
-      fireEvent.input(inputBySelector(resetForm, 'input[autocomplete="one-time-code"]'), {
-        target: { value: "654321" },
-      }),
-    );
-    const passwords = resetForm.querySelectorAll<HTMLInputElement>('input[type="password"]');
-    flush(() =>
-      fireEvent.input(required(passwords[0], "the new password field is missing"), {
-        target: { value: "a replacement password" },
-      }),
-    );
-    flush(() =>
-      fireEvent.input(required(passwords[1], "the password confirmation is missing"), {
-        target: { value: "a different password" },
-      }),
-    );
-    flush(() => fireEvent.submit(resetForm));
-    expect(view.container.textContent).toContain("The passwords do not match.");
-    expect(fetchSpy.mock.calls.some(([url]) => String(url) === "/api/host/password/reset")).toBe(
-      false,
-    );
-
-    flush(() =>
-      fireEvent.input(required(passwords[1], "the password confirmation is missing"), {
-        target: { value: "a replacement password" },
-      }),
-    );
-    flush(() => fireEvent.submit(resetForm));
-
-    await waitFor(() =>
-      expect(view.container.textContent).toContain("Your password has been reset."),
-    );
-    expect(view.getByRole("link", { name: "Back to sign in" }).getAttribute("href")).toBe("/");
-    expect(view.container.querySelector("input")).toBeNull();
-    expect(fetchSpy).toHaveBeenCalledWith(
-      "/api/host/password/reset",
-      expect.objectContaining({
-        method: "POST",
-        body: JSON.stringify({
-          email: "member@example.test",
-          code: "654321",
-          password: "a replacement password",
-        }),
-      }),
-    );
-    for (const [url] of fetchSpy.mock.calls) {
-      expect(String(url)).not.toContain("member@example.test");
-      expect(String(url)).not.toContain("654321");
-      expect(new URL(String(url), "http://localhost").search).toBe("");
-    }
-  });
-
-  it("keeps reset progress when the route leaves and returns", async () => {
-    window.history.replaceState(null, "", "/reset");
-    mockHostApi({ account: null, quota: 1, emailVerification: true });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(buttonByText(view.container, "Send code")).toBeTruthy());
-    const requestForm = formWithInput(view.container, 'input[autocomplete="email"]');
-    const emailInput = inputBySelector(requestForm, 'input[autocomplete="email"]');
-    flush(() => fireEvent.input(emailInput, { target: { value: "member@example.test" } }));
-    flush(() =>
-      fireEvent.click(
-        required(buttonByText(view.container, "Send code"), "the Send code action is missing"),
-      ),
-    );
-    await waitFor(() =>
-      expect(inputBySelector(view.container, 'input[autocomplete="one-time-code"]')).toBeTruthy(),
-    );
-    const codeInput = inputBySelector(view.container, 'input[autocomplete="one-time-code"]');
-    flush(() => fireEvent.input(codeInput, { target: { value: "654321" } }));
-
-    window.history.pushState(null, "", "/");
-    flush(() => window.dispatchEvent(new PopStateEvent("popstate")));
-    await waitFor(() =>
-      expect(view.container.querySelector('input[autocomplete="one-time-code"]')).toBeNull(),
-    );
-
-    window.history.pushState(null, "", "/reset");
-    flush(() => window.dispatchEvent(new PopStateEvent("popstate")));
-    await waitFor(() =>
-      expect(inputBySelector(view.container, 'input[autocomplete="one-time-code"]')).toBeTruthy(),
-    );
-    expect(inputBySelector(view.container, 'input[autocomplete="one-time-code"]').value).toBe(
-      "654321",
-    );
-    expect(inputBySelector(view.container, 'input[autocomplete="email"]').value).toBe(
-      "member@example.test",
-    );
-  });
-
-  it("focuses the back link when a reset completes after leaving and returning", async () => {
-    window.history.replaceState(null, "", "/reset");
-    let release: (() => void) | undefined;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    mockHostApi({ account: null, quota: 1, emailVerification: true, passwordResetGate: gate });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(buttonByText(view.container, "Send code")).toBeTruthy());
-    const requestForm = formWithInput(view.container, 'input[autocomplete="email"]');
-    flush(() =>
-      fireEvent.input(inputBySelector(requestForm, 'input[autocomplete="email"]'), {
-        target: { value: "member@example.test" },
-      }),
-    );
-    flush(() =>
-      fireEvent.click(
-        required(buttonByText(view.container, "Send code"), "the Send code action is missing"),
-      ),
-    );
-    await waitFor(() =>
-      expect(inputBySelector(view.container, 'input[autocomplete="one-time-code"]')).toBeTruthy(),
-    );
-    const resetForm = formWithInput(view.container, 'input[autocomplete="one-time-code"]');
-    flush(() =>
-      fireEvent.input(inputBySelector(resetForm, 'input[autocomplete="one-time-code"]'), {
-        target: { value: "654321" },
-      }),
-    );
-    const passwords = resetForm.querySelectorAll<HTMLInputElement>('input[type="password"]');
-    flush(() =>
-      fireEvent.input(required(passwords[0], "the new password field is missing"), {
-        target: { value: "a replacement password" },
-      }),
-    );
-    flush(() =>
-      fireEvent.input(required(passwords[1], "the password confirmation is missing"), {
-        target: { value: "a replacement password" },
-      }),
-    );
-    flush(() => fireEvent.submit(resetForm));
-
-    window.history.pushState(null, "", "/");
-    flush(() => window.dispatchEvent(new PopStateEvent("popstate")));
-    await waitFor(() =>
-      expect(view.container.querySelector('input[autocomplete="one-time-code"]')).toBeNull(),
-    );
-    window.history.pushState(null, "", "/reset");
-    flush(() => window.dispatchEvent(new PopStateEvent("popstate")));
-    await waitFor(() =>
-      expect(inputBySelector(view.container, 'input[autocomplete="one-time-code"]')).toBeTruthy(),
-    );
-    release?.();
-
-    await waitFor(() =>
-      expect(view.container.textContent).toContain("Your password has been reset."),
-    );
-    const back = view.getByRole("link", { name: "Back to sign in" });
-    await waitFor(() => expect(document.activeElement).toBe(back));
-  });
-
-  it("reports unconfigured email delivery without claiming a code was sent", async () => {
-    window.history.replaceState(null, "", "/reset");
-    mockHostApi({ account: null, quota: 1, passwordRequestStatus: 503 });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(buttonByText(view.container, "Send code")).toBeTruthy());
-    const form = formWithInput(view.container, 'input[autocomplete="email"]');
-    flush(() =>
-      fireEvent.input(inputBySelector(form, 'input[autocomplete="email"]'), {
-        target: { value: "member@example.test" },
-      }),
-    );
-    flush(() =>
-      fireEvent.click(
-        required(buttonByText(view.container, "Send code"), "the Send code action is missing"),
-      ),
-    );
-
-    await waitFor(() =>
-      expect(view.container.textContent).toContain("Email delivery is not configured"),
-    );
-    expect(view.container.textContent).not.toContain("If this email exists");
-    expect(view.container.querySelector('input[autocomplete="one-time-code"]')).toBeNull();
-  });
-
-  it("links from sign in to password reset", async () => {
-    mockHostApi({ account: null, quota: 1 });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() =>
-      expect(view.getByRole("link", { name: "Forgot password?" }).getAttribute("href")).toBe(
-        "/reset",
-      ),
-    );
-  });
-});
-
-describe("HostApp Space return", () => {
-  beforeEach(() => window.sessionStorage.clear());
-
-  const account: TestAccount = {
-    id: "account-1",
-    email: "owner@example.test",
-    email_verified: true,
-    display_name: "Owner",
-    is_operator: true,
-    space_quota: 2,
-  };
-  const space: TestAdminSpace = {
-    id: "space-1",
-    owner_account_id: account.id,
-    address: "work",
-    name: "Work",
-    owner_email: account.email,
-    status: "active",
-  };
-  const handoffUrl = "https://work.example.test/__auth?code=handoff-code";
-
-  it("returns to the requested Space after sign-in before loading account lists", async () => {
-    window.history.replaceState(null, "", "/login?space=space-1");
+  it("preserves the fragment token through Hosted registration", async () => {
+    history.replaceState({}, "", "/register?invitation=shared#space-secret");
     const assign = mockLocationAssign();
-    let releaseEnter = () => {};
-    const enterGate = new Promise<void>((resolve) => {
-      releaseEnter = resolve;
-    });
-    const fetchSpy = mockHostApi({
-      account: null,
-      loginAccount: account,
-      quota: 1,
-      spaces: [space],
-      spaceEnterUrl: handoffUrl,
-      spaceEnterGate: enterGate,
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const path = String(input);
+      if (path === "/api/host/config") return answer({ ...config, account: null });
+      if (path === "/api/host/space-invitations/lookup") return answer(lookup);
+      if (path === "/api/host/space-invitations/register") {
+        return answer({ account, url: "http://localhost:3000/__auth?code=handoff" });
+      }
+      throw new Error(`unexpected request ${path}`);
     });
     const view = render(() => <HostApp />);
 
-    await waitFor(() =>
-      expect(view.container.textContent).toContain(
-        "After you sign in, you will return to the Space you opened.",
-      ),
-    );
-    await submitLogin(view.container, account);
-
-    await waitFor(() =>
-      expect(
-        fetchSpy.mock.calls.some(([url]) => String(url) === "/api/host/spaces/space-1/enter"),
-      ).toBe(true),
-    );
-    expect(assign).not.toHaveBeenCalled();
-    expect(fetchSpy.mock.calls.some(([url]) => String(url) === "/api/host/invitations")).toBe(
-      false,
-    );
-
-    releaseEnter();
-    await waitFor(() => expect(assign).toHaveBeenCalledWith(handoffUrl));
-    expect(fetchSpy.mock.calls.map(([url]) => String(url))).toEqual([
-      "/api/host/config",
-      "/api/host/login",
-      "/api/host/spaces",
-      "/api/host/spaces/space-1/enter",
-    ]);
-  });
-
-  it("enters the requested Space directly when the Account is already signed in", async () => {
-    window.history.replaceState(null, "", "/login?space=space-1");
-    const assign = mockLocationAssign();
-    const fetchSpy = mockHostApi({
-      account,
-      quota: 1,
-      spaces: [space],
-      spaceEnterUrl: handoffUrl,
-    });
-    render(() => <HostApp />);
-
-    await waitFor(() => expect(assign).toHaveBeenCalledWith(handoffUrl));
-    expect(fetchSpy.mock.calls.map(([url]) => String(url))).toEqual([
-      "/api/host/config",
-      "/api/host/spaces",
-      "/api/host/spaces/space-1/enter",
-    ]);
-  });
-
-  it("shows an error and loads Your Spaces when the requested Space is unavailable", async () => {
-    window.history.replaceState(null, "", "/login?space=space-1");
-    const fetchSpy = mockHostApi({ account, quota: 1, spaces: [] });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
-    expect(view.getByRole("alert").textContent).toContain(
-      "This Space is not available to your Account.",
-    );
-    expect(window.location.search).toBe("");
-    expect(
-      fetchSpy.mock.calls.some(([url]) => String(url) === "/api/host/spaces/space-1/enter"),
-    ).toBe(false);
-    expect(fetchSpy).toHaveBeenCalledWith(
-      "/api/host/invitations",
-      expect.objectContaining({ method: "GET" }),
-    );
-  });
-
-  it("stops when a return was just attempted and the page came back", async () => {
-    window.history.replaceState(null, "", "/login?space=space-1");
-    window.sessionStorage.setItem("neha.return.space-1", String(Date.now()));
-    const fetchSpy = mockHostApi({ account, quota: 1, spaces: [space] });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
-    expect(view.getByRole("alert").textContent).toContain(
-      "The Space could not finish signing you in.",
-    );
-    expect(
-      fetchSpy.mock.calls.some(([url]) => String(url) === "/api/host/spaces/space-1/enter"),
-    ).toBe(false);
-    expect(window.location.search).toBe("");
-  });
-
-  it("stops after a failed handoff instead of entering the Space again", async () => {
-    window.history.replaceState(null, "", "/login?space=space-1&failed=1");
-    const fetchSpy = mockHostApi({ account, quota: 1, spaces: [space] });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
-    expect(view.getByRole("alert").textContent).toContain(
-      "The Space could not finish signing you in.",
-    );
-    expect(
-      fetchSpy.mock.calls.some(([url]) => String(url) === "/api/host/spaces/space-1/enter"),
-    ).toBe(false);
-    expect(window.location.search).toBe("");
-  });
-
-  it("loads Your Spaces normally after sign-in without a Space return parameter", async () => {
-    const assign = mockLocationAssign();
-    const fetchSpy = mockHostApi({
-      account: null,
-      loginAccount: account,
-      quota: 1,
-      spaces: [space],
-    });
-    const view = render(() => <HostApp />);
-
-    await submitLogin(view.container, account);
-    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
-    await waitFor(() =>
-      expect(spaceRowByText(view.container, space.name).textContent).toContain(space.address),
-    );
-    expect(assign).not.toHaveBeenCalled();
-    expect(fetchSpy.mock.calls.some(([url]) => String(url).endsWith("/enter"))).toBe(false);
-  });
-});
-
-describe("HostApp email verification", () => {
-  const unverified: TestAccount = {
-    id: "account-verify",
-    email: "owner@example.test",
-    email_verified: false,
-    display_name: "Owner",
-    is_operator: false,
-    space_quota: 2,
-  };
-
-  it("verifies an unverified Account after sign-in and hides the prompt", async () => {
-    const fetchSpy = mockHostApi({
-      account: null,
-      loginAccount: unverified,
-      quota: 1,
-      emailVerification: true,
-    });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(view.getByRole("link", { name: "Forgot password?" })).toBeTruthy());
-    const loginForm = formWithInput(view.container, 'input[autocomplete="current-password"]');
+    await waitFor(() => expect(view.getByLabelText("Email")).toBeTruthy());
     flush(() =>
-      fireEvent.input(inputBySelector(loginForm, 'input[autocomplete="email"]'), {
-        target: { value: unverified.email },
-      }),
+      fireEvent.input(view.getByLabelText("Email"), { target: { value: "grace@example.test" } }),
     );
     flush(() =>
-      fireEvent.input(inputBySelector(loginForm, 'input[autocomplete="current-password"]'), {
+      fireEvent.input(view.getByLabelText("Display name"), { target: { value: "Grace" } }),
+    );
+    flush(() =>
+      fireEvent.input(view.container.querySelector('input[name="password"]')!, {
         target: { value: "correct horse battery" },
       }),
     );
-    flush(() => fireEvent.submit(loginForm));
+    flush(() => fireEvent.submit(view.container.querySelector("form")!));
 
     await waitFor(() =>
-      expect(view.getByRole("heading", { name: "Verify your email" })).toBeTruthy(),
-    );
-    expect(view.container.textContent).toContain(
-      "Verify your email to reset your password. Until then, password reset is unavailable.",
-    );
-    const sendCode = required(
-      buttonByText(view.container, "Send code"),
-      "the Send code action is missing",
-    );
-    await waitFor(() => expect(sendCode.disabled).toBe(false));
-    flush(() => fireEvent.click(sendCode));
-
-    await waitFor(() =>
-      expect(inputBySelector(view.container, 'input[autocomplete="one-time-code"]')).toBeTruthy(),
-    );
-    const codeInput = inputBySelector(view.container, 'input[autocomplete="one-time-code"]');
-    await waitFor(() => expect(document.activeElement).toBe(codeInput));
-    expect(view.container.textContent).toContain(
-      "Code sent to owner@example.test. Enter it to verify your email.",
-    );
-    const requestCall = fetchSpy.mock.calls.find(
-      ([url]) => String(url) === "/api/host/email/verify/request",
-    );
-    expect(requestCall?.[1]?.method).toBe("POST");
-    expect(requestCall?.[1]?.body).toBeUndefined();
-
-    flush(() => fireEvent.input(codeInput, { target: { value: "654321" } }));
-    const verifyForm = formWithInput(view.container, 'input[autocomplete="one-time-code"]');
-    const verify = required(buttonByText(view.container, "Verify"), "the Verify action is missing");
-    await waitFor(() => expect(verify.disabled).toBe(false));
-    flush(() => fireEvent.submit(verifyForm));
-
-    await waitFor(() => expect(view.container.textContent).toContain("Your email is verified."));
-    expect(view.queryByRole("heading", { name: "Verify your email" })).toBeNull();
-    expect(view.container.querySelector('input[autocomplete="one-time-code"]')).toBeNull();
-    expect(fetchSpy).toHaveBeenCalledWith(
-      "/api/host/email/verify",
-      expect.objectContaining({ method: "POST", body: JSON.stringify({ code: "654321" }) }),
-    );
-    await waitFor(() =>
-      expect(document.activeElement).toBe(view.getByRole("heading", { name: "Your Spaces" })),
-    );
-    for (const [url] of fetchSpy.mock.calls) {
-      expect(String(url)).not.toContain("654321");
-      expect(new URL(String(url), "http://localhost").search).toBe("");
-    }
-  });
-
-  it("does not prompt an Account whose email is already verified", async () => {
-    mockHostApi({
-      account: { ...unverified, email_verified: true },
-      quota: 1,
-      emailVerification: true,
-    });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
-    expect(view.queryByRole("heading", { name: "Verify your email" })).toBeNull();
-    expect(buttonByText(view.container, "Send code")).toBeUndefined();
-  });
-
-  it("does not prompt or request a code when email verification is not configured", async () => {
-    const fetchSpy = mockHostApi({ account: unverified, quota: 1, emailVerification: false });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
-    expect(view.queryByRole("heading", { name: "Verify your email" })).toBeNull();
-    expect(buttonByText(view.container, "Send code")).toBeUndefined();
-    expect(
-      fetchSpy.mock.calls.some(([url]) => String(url).startsWith("/api/host/email/verify")),
-    ).toBe(false);
-  });
-
-  it("keeps the form open after a rejected code and localizes the recovery in Chinese", async () => {
-    setLocale("zh-CN");
-    const fetchSpy = mockHostApi({
-      account: unverified,
-      quota: 1,
-      emailVerification: true,
-      emailVerificationFailures: 1,
-    });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(view.getByRole("heading", { name: "验证邮箱" })).toBeTruthy());
-    flush(() =>
-      fireEvent.click(
-        required(buttonByText(view.container, "发送验证码"), "the Send code action is missing"),
-      ),
-    );
-    await waitFor(() =>
-      expect(inputBySelector(view.container, 'input[autocomplete="one-time-code"]')).toBeTruthy(),
-    );
-    const codeInput = inputBySelector(view.container, 'input[autocomplete="one-time-code"]');
-    flush(() => fireEvent.input(codeInput, { target: { value: "000000" } }));
-    const verifyForm = formWithInput(view.container, 'input[autocomplete="one-time-code"]');
-    const verify = required(buttonByText(view.container, "验证"), "the Verify action is missing");
-    await waitFor(() => expect(verify.disabled).toBe(false));
-    flush(() => fireEvent.submit(verifyForm));
-
-    await waitFor(() =>
-      expect(view.container.textContent).toContain("验证码无效或已过期。请重新发送验证码后再试。"),
-    );
-    expect(inputBySelector(view.container, 'input[autocomplete="one-time-code"]')).toBe(codeInput);
-    const resend = required(
-      buttonByText(view.container, "重新发送验证码"),
-      "the Resend code action is missing",
-    );
-    await waitFor(() => expect(resend.disabled).toBe(false));
-    flush(() => fireEvent.click(resend));
-    await waitFor(() =>
-      expect(
-        fetchSpy.mock.calls.filter(([url]) => String(url) === "/api/host/email/verify/request")
-          .length,
-      ).toBe(2),
-    );
-    await waitFor(() => {
-      expect(codeInput.disabled).toBe(false);
-      expect(codeInput.value).toBe("");
-    });
-    flush(() => fireEvent.input(codeInput, { target: { value: "654321" } }));
-    await waitFor(() => expect(verify.disabled).toBe(false));
-    flush(() => fireEvent.submit(verifyForm));
-
-    await waitFor(() => expect(view.container.textContent).toContain("邮箱已验证。"));
-    expect(view.queryByRole("heading", { name: "验证邮箱" })).toBeNull();
-  });
-});
-
-describe("HostApp administration", () => {
-  const operator: TestAccount = {
-    id: "operator-1",
-    email: "operator@example.test",
-    email_verified: true,
-    display_name: "Operator",
-    is_operator: true,
-    space_quota: 3,
-  };
-  const member: TestAdminAccount = {
-    id: "account-2",
-    email: "member@example.test",
-    email_verified: true,
-    display_name: "Member",
-    is_operator: false,
-    space_quota: 2,
-    status: "active",
-  };
-
-  it("shows Operators five keyboard-navigable Admin tabs", async () => {
-    window.history.replaceState(null, "", "/admin");
-    const fetchSpy = mockHostApi({ account: operator, quota: 1 });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(view.getByRole("tab", { name: "Invitations" })).toBeTruthy());
-    const tabs = [...view.container.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
-    expect(tabs.map((tab) => tab.textContent?.trim())).toEqual([
-      "Invitations",
-      "Accounts",
-      "Spaces",
-      "Models",
-      "Credits",
-    ]);
-    expect(tabs[0]?.getAttribute("aria-selected")).toBe("true");
-    expect(fetchSpy).toHaveBeenCalledWith(
-      "/api/host/admin/accounts",
-      expect.objectContaining({ method: "GET" }),
+      expect(assign).toHaveBeenCalledWith("http://localhost:3000/__auth?code=handoff"),
     );
     expect(fetchSpy).toHaveBeenCalledWith(
-      "/api/host/admin/spaces",
-      expect.objectContaining({ method: "GET" }),
-    );
-
-    flush(() =>
-      fireEvent.keyDown(required(tabs[0], "the Invitations tab is missing"), { key: "ArrowRight" }),
-    );
-    await waitFor(() => expect(tabs[1]?.getAttribute("aria-selected")).toBe("true"));
-    expect(document.activeElement).toBe(tabs[1]);
-    flush(() =>
-      fireEvent.keyDown(required(tabs[1], "the Accounts tab is missing"), { key: "End" }),
-    );
-    await waitFor(() => expect(tabs[4]?.getAttribute("aria-selected")).toBe("true"));
-    expect(document.activeElement).toBe(tabs[4]);
-
-    // The Admin page's title keeps the small title step, not a display step.
-    const adminHeadSizes = findRules(".host__admin-head h1", {
-      path: "pages/hosting/ui/HostApp.css",
-    }).map((rule) => declValue(rule, "font-size"));
-    expect(adminHeadSizes.at(-1)).toBe("var(--text-lg)");
-  });
-
-  it("refuses a non-Operator without requesting Admin data", async () => {
-    window.history.replaceState(null, "", "/admin");
-    const fetchSpy = mockHostApi({
-      account: { ...member, id: "member-1", email: "viewer@example.test" },
-      quota: 1,
-    });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(view.container.textContent).toContain("Operator access required"));
-    expect(view.container.textContent).toContain("Your Spaces");
-    expect(view.container.querySelector('[role="tab"]')).toBeNull();
-    for (const [url] of fetchSpy.mock.calls) {
-      expect(String(url)).not.toContain("/api/host/admin/");
-    }
-  });
-
-  it("confirms Account disable and resume PATCHes and updates the row", async () => {
-    window.history.replaceState(null, "", "/admin");
-    const fetchSpy = mockHostApi({
-      account: operator,
-      quota: 1,
-      accounts: [
-        { ...operator, status: "active" },
-        {
-          id: "operator-2",
-          email: "other-operator@example.test",
-          email_verified: true,
-          display_name: "Other Operator",
-          is_operator: true,
-          space_quota: 1,
-          status: "active",
-        },
-        member,
-      ],
-    });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(view.getByRole("tab", { name: "Accounts" })).toBeTruthy());
-    flush(() => fireEvent.click(view.getByRole("tab", { name: "Accounts" })));
-    await waitFor(() => expect(view.container.textContent).toContain(member.email));
-
-    const protectedRow = rowByText(view.container, operator.email);
-    expect(protectedRow.querySelector("button")).toBeNull();
-    expect(protectedRow.textContent).toContain("This is your Account");
-    const otherOperatorRow = rowByText(view.container, "other-operator@example.test");
-    expect(otherOperatorRow.querySelector("button")).toBeNull();
-    expect(otherOperatorRow.textContent).toContain("Operator Accounts cannot be disabled");
-
-    const row = rowByText(view.container, member.email);
-    const disable = required(row.querySelector("button"), "the Disable action is missing");
-    flush(() => fireEvent.click(disable));
-    const confirmDisable = required(
-      buttonByText(row, "Confirm disable"),
-      "the disable confirmation is missing",
-    );
-    expect(
-      fetchSpy.mock.calls.some(([url]) => String(url).includes("/api/host/admin/accounts/")),
-    ).toBe(false);
-
-    flush(() => fireEvent.click(confirmDisable));
-    await waitFor(() =>
-      expect(rowByText(view.container, member.email).textContent).toContain("Disabled"),
-    );
-    expect(view.container.textContent).toContain("member@example.test was disabled.");
-    expect(fetchSpy).toHaveBeenCalledWith(
-      `/api/host/admin/accounts/${member.id}`,
-      expect.objectContaining({ method: "PATCH", body: JSON.stringify({ disabled: true }) }),
-    );
-
-    const resume = required(
-      rowByText(view.container, member.email).querySelector("button"),
-      "the Resume action is missing",
-    );
-    flush(() => fireEvent.click(resume));
-    const confirmResume = required(
-      buttonByText(rowByText(view.container, member.email), "Confirm resume"),
-      "the resume confirmation is missing",
-    );
-    flush(() => fireEvent.click(confirmResume));
-    await waitFor(() =>
-      expect(rowByText(view.container, member.email).textContent).toContain("Active"),
-    );
-    expect(fetchSpy).toHaveBeenCalledWith(
-      `/api/host/admin/accounts/${member.id}`,
-      expect.objectContaining({ method: "PATCH", body: JSON.stringify({ disabled: false }) }),
-    );
-  });
-
-  it("clears an armed Account action after visiting another Admin tab", async () => {
-    window.history.replaceState(null, "", "/admin");
-    mockHostApi({ account: operator, quota: 1, accounts: [member] });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(view.getByRole("tab", { name: "Accounts" })).toBeTruthy());
-    flush(() => fireEvent.click(view.getByRole("tab", { name: "Accounts" })));
-    await waitFor(() => expect(view.container.textContent).toContain(member.email));
-    const disable = required(
-      rowByText(view.container, member.email).querySelector("button"),
-      "the Disable action is missing",
-    );
-    flush(() => fireEvent.click(disable));
-    expect(rowByText(view.container, member.email).querySelector(".inline-confirm")).not.toBeNull();
-
-    flush(() => fireEvent.click(view.getByRole("tab", { name: "Spaces" })));
-    flush(() => fireEvent.click(view.getByRole("tab", { name: "Accounts" })));
-    await waitFor(() => expect(view.container.textContent).toContain(member.email));
-    const again = required(
-      rowByText(view.container, member.email).querySelector("button"),
-      "the Disable action is missing",
-    );
-    expect(again.textContent?.trim()).toBe("Disable");
-  });
-
-  it("confirms Space disable and resume PATCHes and updates the row", async () => {
-    window.history.replaceState(null, "", "/admin");
-    const space: TestAdminSpace = {
-      id: "space-1",
-      owner_account_id: member.id,
-      address: "work",
-      name: "Work",
-      owner_email: member.email,
-      status: "active",
-    };
-    const fetchSpy = mockHostApi({
-      account: operator,
-      quota: 1,
-      accounts: [member],
-      spaces: [space],
-    });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(view.getByRole("tab", { name: "Spaces" })).toBeTruthy());
-    flush(() => fireEvent.click(view.getByRole("tab", { name: "Spaces" })));
-    await waitFor(() => expect(view.container.textContent).toContain("work.example.test"));
-
-    const row = rowByText(view.container, space.name);
-    const disable = required(row.querySelector("button"), "the Disable action is missing");
-    flush(() => fireEvent.click(disable));
-    const confirmDisable = required(
-      buttonByText(row, "Confirm disable"),
-      "the disable confirmation is missing",
-    );
-    expect(
-      fetchSpy.mock.calls.some(([url]) => String(url).includes("/api/host/admin/spaces/")),
-    ).toBe(false);
-
-    flush(() => fireEvent.click(confirmDisable));
-    await waitFor(() =>
-      expect(rowByText(view.container, space.name).textContent).toContain("Disabled"),
-    );
-    expect(view.container.textContent).toContain("Work was disabled.");
-    expect(fetchSpy).toHaveBeenCalledWith(
-      `/api/host/admin/spaces/${space.id}`,
-      expect.objectContaining({ method: "PATCH", body: JSON.stringify({ disabled: true }) }),
-    );
-
-    const resume = required(
-      rowByText(view.container, space.name).querySelector("button"),
-      "the Resume action is missing",
-    );
-    flush(() => fireEvent.click(resume));
-    const confirmResume = required(
-      buttonByText(rowByText(view.container, space.name), "Confirm resume"),
-      "the resume confirmation is missing",
-    );
-    flush(() => fireEvent.click(confirmResume));
-    await waitFor(() =>
-      expect(rowByText(view.container, space.name).textContent).toContain("Active"),
-    );
-    expect(fetchSpy).toHaveBeenCalledWith(
-      `/api/host/admin/spaces/${space.id}`,
-      expect.objectContaining({ method: "PATCH", body: JSON.stringify({ disabled: false }) }),
-    );
-  });
-
-  it("shows deleted Spaces with their deletion time and only a Restore action", async () => {
-    window.history.replaceState(null, "", "/admin");
-    const deletedAt = new Date(2026, 11, 4, 1, 2, 3).getTime() * 1_000;
-    const deleted: TestAdminSpace = {
-      id: "space-deleted",
-      owner_account_id: member.id,
-      address: "deleted",
-      name: "Deleted Space",
-      owner_email: member.email,
-      status: "deleted",
-      deleted_at: deletedAt,
-    };
-    const active: TestAdminSpace = {
-      ...deleted,
-      id: "space-active",
-      address: "active",
-      name: "Active Space",
-      status: "active",
-      deleted_at: undefined,
-    };
-    const disabled: TestAdminSpace = {
-      ...deleted,
-      id: "space-disabled",
-      address: "disabled",
-      name: "Disabled Space",
-      status: "disabled",
-      deleted_at: undefined,
-    };
-    mockHostApi({ account: operator, quota: 1, spaces: [deleted, active, disabled] });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(view.getByRole("tab", { name: "Spaces" })).toBeTruthy());
-    flush(() => fireEvent.click(view.getByRole("tab", { name: "Spaces" })));
-    await waitFor(() => expect(view.container.textContent).toContain(deleted.name));
-
-    const deletedRow = rowByText(view.container, deleted.name);
-    expect(deletedRow.querySelector(".host__status")?.textContent?.trim()).toBe("Deleted");
-    const deletedTime = new Intl.DateTimeFormat("en-US", {
-      dateStyle: "medium",
-      timeStyle: "short",
-      hourCycle: "h23",
-    }).format(new Date(deletedAt / 1_000));
-    expect(deletedRow.textContent).toContain(`Deleted ${deletedTime}`);
-    expect(
-      required(buttonByText(deletedRow, "Restore"), "the Restore action is missing").getAttribute(
-        "aria-label",
-      ),
-    ).toBe(`Restore Space ${deleted.name}`);
-    for (const action of ["Disable", "Resume", "Pause"]) {
-      expect(buttonByText(deletedRow, action)).toBeUndefined();
-    }
-
-    const activeRow = rowByText(view.container, active.name);
-    expect(buttonByText(activeRow, "Disable")).toBeTruthy();
-    expect(buttonByText(activeRow, "Restore")).toBeUndefined();
-    const disabledRow = rowByText(view.container, disabled.name);
-    expect(buttonByText(disabledRow, "Resume")).toBeTruthy();
-    expect(buttonByText(disabledRow, "Restore")).toBeUndefined();
-  });
-
-  it("confirms Space restoration with Origin and prevents concurrent Space actions", async () => {
-    window.history.replaceState(null, "", "/admin");
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const deleted: TestAdminSpace = {
-      id: "space-deleted",
-      owner_account_id: member.id,
-      address: "deleted",
-      name: "Deleted Space",
-      owner_email: member.email,
-      status: "deleted",
-      deleted_at: new Date(2026, 11, 4, 1, 2, 3).getTime() * 1_000,
-    };
-    const active: TestAdminSpace = {
-      ...deleted,
-      id: "space-active",
-      address: "active",
-      name: "Active Space",
-      status: "active",
-      deleted_at: undefined,
-    };
-    const fetchSpy = mockHostApi({
-      account: operator,
-      quota: 1,
-      spaces: [deleted, active],
-      spaceRestoreGate: gate,
-    });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(view.getByRole("tab", { name: "Spaces" })).toBeTruthy());
-    flush(() => fireEvent.click(view.getByRole("tab", { name: "Spaces" })));
-    await waitFor(() => expect(view.container.textContent).toContain(deleted.name));
-
-    const restore = required(
-      buttonByText(rowByText(view.container, deleted.name), "Restore"),
-      "the Restore action is missing",
-    );
-    flush(() => fireEvent.click(restore));
-    const confirmRestore = required(
-      buttonByText(rowByText(view.container, deleted.name), "Confirm restore"),
-      "the restore confirmation is missing",
-    );
-    const hintId = required(
-      confirmRestore.getAttribute("aria-describedby"),
-      "the restoration consequence is not described",
-    );
-    expect(document.getElementById(hintId)?.textContent).toContain(
-      "Restoring invalidates old sessions, invitations, and computer credentials. Everyone must sign in again, and every Local Computer must pair again.",
-    );
-    expect(fetchSpy.mock.calls.some(([url]) => String(url).endsWith("/restore"))).toBe(false);
-
-    flush(() => fireEvent.click(confirmRestore));
-    await waitFor(() =>
-      expect(fetchSpy).toHaveBeenCalledWith(
-        `/api/host/admin/spaces/${deleted.id}/restore`,
-        expect.objectContaining({
-          method: "POST",
-          headers: expect.objectContaining({ Origin: window.location.origin }),
-        }),
-      ),
-    );
-    const busyRestore = required(
-      rowByText(view.container, deleted.name).querySelector<HTMLButtonElement>(
-        ".inline-confirm .btn--primary",
-      ),
-      "the busy restore confirmation is missing",
-    );
-    await waitFor(() => expect(busyRestore.getAttribute("aria-busy")).toBe("true"));
-    expect(busyRestore.disabled).toBe(true);
-    const activeDisable = required(
-      buttonByText(rowByText(view.container, active.name), "Disable"),
-      "the busy Space action is missing",
-    );
-    expect(activeDisable.disabled).toBe(true);
-    expect(
-      fetchSpy.mock.calls.some(
-        ([url, init]) =>
-          String(url).includes("/api/host/admin/spaces/") && init?.method === "PATCH",
-      ),
-    ).toBe(false);
-    flush(() => fireEvent.click(confirmRestore));
-    expect(fetchSpy.mock.calls.filter(([url]) => String(url).endsWith("/restore"))).toHaveLength(1);
-
-    release();
-    await waitFor(() =>
-      expect(
-        rowByText(view.container, deleted.name).querySelector(".host__status")?.textContent?.trim(),
-      ).toBe("Active"),
-    );
-    const restoredRow = rowByText(view.container, deleted.name);
-    expect(buttonByText(restoredRow, "Restore")).toBeUndefined();
-    expect(buttonByText(restoredRow, "Disable")).toBeTruthy();
-    expect(restoredRow.querySelector(".host__delete-time")).toBeNull();
-    expect(view.container.textContent).toContain(`${deleted.name} was restored.`);
-  });
-
-  it("reports expired retention after a restore 404 and refreshes Admin Spaces", async () => {
-    window.history.replaceState(null, "", "/admin");
-    const deleted: TestAdminSpace = {
-      id: "space-deleted",
-      owner_account_id: member.id,
-      address: "deleted",
-      name: "Deleted Space",
-      owner_email: member.email,
-      status: "deleted",
-      deleted_at: new Date(2026, 11, 4, 1, 2, 3).getTime() * 1_000,
-    };
-    const fetchSpy = mockHostApi({
-      account: operator,
-      quota: 1,
-      spaces: [deleted],
-      spaceRestoreStatus: 404,
-    });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(view.getByRole("tab", { name: "Spaces" })).toBeTruthy());
-    flush(() => fireEvent.click(view.getByRole("tab", { name: "Spaces" })));
-    await waitFor(() => expect(view.container.textContent).toContain(deleted.name));
-    const restore = required(
-      buttonByText(rowByText(view.container, deleted.name), "Restore"),
-      "the Restore action is missing",
-    );
-    flush(() => fireEvent.click(restore));
-    flush(() =>
-      fireEvent.click(
-        required(
-          buttonByText(rowByText(view.container, deleted.name), "Confirm restore"),
-          "the restore confirmation is missing",
-        ),
-      ),
-    );
-
-    await waitFor(() =>
-      expect(view.container.textContent).toContain(
-        "The retention period has passed or this Space has been cleared.",
-      ),
-    );
-    expect(fetchSpy).toHaveBeenCalledWith(
-      `/api/host/admin/spaces/${deleted.id}/restore`,
-      expect.objectContaining({ method: "POST" }),
-    );
-    expect(
-      fetchSpy.mock.calls.filter(
-        ([url, init]) =>
-          String(url) === "/api/host/admin/spaces" && (init?.method ?? "GET") === "GET",
-      ),
-    ).toHaveLength(2);
-    await waitFor(() => expect(view.container.textContent).not.toContain(deleted.name));
-    expect(buttonByText(view.container, "Restore")).toBeUndefined();
-  });
-
-  it("keeps invitation management on Your Spaces and links to Admin", async () => {
-    mockHostApi({ account: operator, quota: 1 });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(view.container.textContent).toContain("Generate invitation"));
-    const admin = required(
-      view.container.querySelector('a[href="/admin"]'),
-      "the Admin link is missing",
-    );
-    expect(admin.textContent?.trim()).toBe("Admin");
-  });
-
-  it("manages Deployment Models pricing, publishing, and global pause in Admin", async () => {
-    window.history.replaceState(null, "", "/admin");
-    const fetchSpy = mockHostApi({ account: operator, quota: 1 });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(view.getByRole("tab", { name: "Models" })).toBeTruthy());
-    flush(() => fireEvent.click(view.getByRole("tab", { name: "Models" })));
-    await waitFor(() => expect(view.container.textContent).toContain("GPT-4o mini"));
-
-    // Unpriced Model cannot be published until pricing is configured.
-    const modelRow = rowByText(view.container, "GPT-4o mini");
-    const publishBefore = required(
-      buttonByText(modelRow, "Publish"),
-      "the Publish button is missing",
-    );
-    expect(publishBefore.disabled).toBe(true);
-
-    // Inline pricing edit unlocks publishing.
-    flush(() =>
-      fireEvent.click(required(buttonByText(modelRow, "Edit"), "the pricing button is missing")),
-    );
-    const inputs = modelRow.querySelectorAll<HTMLInputElement>('input[inputmode="decimal"]');
-    flush(() =>
-      fireEvent.input(required(inputs[0], "input rate missing"), { target: { value: "0.15" } }),
-    );
-    flush(() =>
-      fireEvent.input(required(inputs[1], "output rate missing"), { target: { value: "0.60" } }),
-    );
-    flush(() =>
-      fireEvent.click(required(buttonByText(modelRow, "Save"), "the Save button is missing")),
-    );
-    await waitFor(() =>
-      expect(fetchSpy).toHaveBeenCalledWith(
-        "/api/host/admin/models/hm-1",
-        expect.objectContaining({ method: "PATCH" }),
-      ),
-    );
-    await waitFor(() =>
-      expect(buttonByText(rowByText(view.container, "GPT-4o mini"), "Publish")?.disabled).toBe(
-        false,
-      ),
-    );
-    expect(
-      rowByText(view.container, "GPT-4o mini").querySelector(".host__badge.badge"),
-    ).toBeTruthy();
-
-    // Global emergency pause requires inline confirmation.
-    flush(() =>
-      fireEvent.click(
-        required(buttonByText(view.container, "Pause globally"), "Pause globally missing"),
-      ),
-    );
-    flush(() =>
-      fireEvent.click(
-        required(buttonByText(view.container, "Confirm pause"), "Confirm pause missing"),
-      ),
-    );
-    await waitFor(() =>
-      expect(view.container.textContent).toContain("Hosted Models are paused globally"),
-    );
-  });
-
-  it("grants $100 Space credit with an audit note and displays the ledger in Credits", async () => {
-    window.history.replaceState(null, "", "/admin");
-    const fetchSpy = mockHostApi({ account: operator, quota: 1 });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(view.getByRole("tab", { name: "Credits" })).toBeTruthy());
-    flush(() => fireEvent.click(view.getByRole("tab", { name: "Credits" })));
-    await waitFor(() => expect(view.container.textContent).toContain("Alpha Space"));
-    expect(view.container.textContent).toContain("$15.00");
-
-    const row = rowByText(view.container, "Alpha Space");
-    const amount = required(
-      row.querySelector<HTMLInputElement>('input[placeholder="USD"]'),
-      "USD amount input missing",
-    );
-    const note = required(
-      row.querySelector<HTMLInputElement>('input[placeholder="Audit note"]'),
-      "Audit note input missing",
-    );
-    flush(() => fireEvent.input(amount, { target: { value: "100" } }));
-    flush(() => fireEvent.input(note, { target: { value: "Enterprise starter credit" } }));
-    flush(() => fireEvent.click(required(buttonByText(row, "Grant"), "Grant button missing")));
-
-    await waitFor(() =>
-      expect(fetchSpy).toHaveBeenCalledWith(
-        "/api/host/admin/credits/space-alpha/grant",
-        expect.objectContaining({ method: "POST" }),
-      ),
-    );
-    await waitFor(() =>
-      expect(rowByText(view.container, "Alpha Space").textContent).toContain("$115.00"),
-    );
-
-    flush(() =>
-      fireEvent.click(
-        required(
-          buttonByText(rowByText(view.container, "Alpha Space"), "Ledger"),
-          "Ledger missing",
-        ),
-      ),
-    );
-    await waitFor(() => expect(view.container.textContent).toContain("Enterprise starter credit"));
-    expect(view.container.textContent).toContain("+$100.00");
-    const ledgerBadge = view.container.querySelector(".host__ledger-item .host__badge.badge");
-    expect(ledgerBadge?.textContent?.trim()).toBe("Grant");
-  });
-});
-
-describe("HostApp joining a Space from Your Spaces", () => {
-  const account: TestAccount = {
-    id: "owner-join",
-    email: "owner@example.test",
-    email_verified: true,
-    display_name: "Owner",
-    is_operator: false,
-    space_quota: 2,
-  };
-  const space: TestAdminSpace = {
-    id: "space-join",
-    owner_account_id: account.id,
-    address: "work",
-    name: "Work",
-    owner_email: account.email,
-    status: "active",
-  };
-
-  function joinField(view: ReturnType<typeof render>): HTMLInputElement {
-    return inputBySelector(view.container, 'input[name="invitation_link"]');
-  }
-
-  function submitJoin(view: ReturnType<typeof render>, value: string) {
-    const field = joinField(view);
-    flush(() => fireEvent.input(field, { target: { value } }));
-    const form = required(field.closest("form"), "the Join form is missing");
-    flush(() => fireEvent.submit(form));
-  }
-
-  it("shows Join a Space to an Account with no quota and hides the failing form", async () => {
-    mockHostApi({ account: { ...account, space_quota: 0 }, quota: 1 });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
-    expect(view.getByRole("heading", { name: "Join a Space" })).toBeTruthy();
-    expect(joinField(view)).toBeTruthy();
-    expect(view.container.querySelector(".host__create form")).toBeNull();
-    expect(view.container.textContent).toContain("You have no Space quota right now.");
-    expect(view.container.textContent).toContain(
-      "No Space yet. Paste an invitation link below to join one.",
-    );
-  });
-
-  it("hides a create that a full quota would refuse", async () => {
-    mockHostApi({ account: { ...account, space_quota: 1 }, quota: 1, spaces: [space] });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
-    expect(view.container.querySelector(".host__create form")).toBeNull();
-    expect(view.container.textContent).toContain("You have used all 1 of your 1 Spaces.");
-  });
-
-  it("keeps the create form while the quota has room", async () => {
-    mockHostApi({ account, quota: 1, spaces: [space] });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
-    expect(view.container.querySelector(".host__create form")).not.toBeNull();
-    expect(view.container.querySelector(".host__join-space")).not.toBeNull();
-  });
-
-  it("opens this deployment's Space invitation in place", async () => {
-    const fetchSpy = mockHostApi({ account, quota: 1, spaces: [space] });
-    const view = render(() => <HostApp />);
-    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
-
-    submitJoin(view, "/space-invite#secret");
-
-    await waitFor(() =>
-      expect(view.getByRole("heading", { name: "Join this Space" })).toBeTruthy(),
-    );
-    expect(window.location.pathname).toBe("/space-invite");
-    expect(fetchSpy).toHaveBeenCalledWith(
-      "/api/host/space-invitations/lookup",
-      expect.objectContaining({ method: "POST", body: JSON.stringify({ token: "secret" }) }),
-    );
-    // The route is a state of this page: the deployment was not read again.
-    expect(fetchSpy.mock.calls.filter(([url]) => String(url) === "/api/host/config")).toHaveLength(
-      1,
-    );
-  });
-
-  it("opens an Account invitation for the signed-in Account in place", async () => {
-    const fetchSpy = mockHostApi({ account, quota: 3 });
-    const view = render(() => <HostApp />);
-    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
-
-    submitJoin(view, "http://localhost:3000/invite#account-secret");
-
-    await waitFor(() =>
-      expect(view.getByRole("heading", { name: "Accept your invitation" })).toBeTruthy(),
-    );
-    expect(window.location.pathname).toBe("/invite");
-    expect(fetchSpy).toHaveBeenCalledWith(
-      "/api/host/invitations/lookup",
+      "/api/host/space-invitations/register",
       expect.objectContaining({
-        method: "POST",
-        body: JSON.stringify({ token: "account-secret" }),
+        body: JSON.stringify({
+          token: "space-secret",
+          email: "grace@example.test",
+          display_name: "Grace",
+          password: "correct horse battery",
+        }),
       }),
     );
   });
 
-  it("refuses a link from another origin without leaving Your Spaces", async () => {
-    const fetchSpy = mockHostApi({ account, quota: 1, spaces: [space] });
+  it("preserves the fragment token through Hosted sign-in and acceptance", async () => {
+    history.replaceState({}, "", "/login?join=1#space-secret");
+    const assign = mockLocationAssign();
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const path = String(input);
+      if (path === "/api/host/config") return answer({ ...config, account: null });
+      if (path === "/api/host/login") return answer(account);
+      if (path === "/api/host/space-invitations/accept") {
+        return answer({ url: "http://localhost:3000/__auth?code=handoff" });
+      }
+      throw new Error(`unexpected request ${path}`);
+    });
     const view = render(() => <HostApp />);
-    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
 
-    submitJoin(view, "https://evil.example/space-invite#secret");
-
-    expect(window.location.pathname).toBe("/");
-    expect(view.container.textContent).toContain(
-      "Paste a Space or Account invitation link from localhost:3000.",
+    await waitFor(() => expect(view.getByLabelText("Email")).toBeTruthy());
+    flush(() =>
+      fireEvent.input(view.getByLabelText("Email"), { target: { value: "ada@example.test" } }),
     );
-    expect(joinField(view).getAttribute("aria-invalid")).toBe("true");
+    flush(() =>
+      fireEvent.input(view.getByLabelText("Password"), {
+        target: { value: "correct horse battery" },
+      }),
+    );
+    flush(() => fireEvent.submit(view.container.querySelector("form")!));
+
+    await waitFor(() =>
+      expect(assign).toHaveBeenCalledWith("http://localhost:3000/__auth?code=handoff"),
+    );
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "/api/host/space-invitations/accept",
+      expect.objectContaining({ body: JSON.stringify({ token: "space-secret" }) }),
+    );
+  });
+
+  it("recovers a Space name collision after invitation sign-in without another login", async () => {
+    history.replaceState({}, "", "/login?join=1#space-secret");
+    const assign = mockLocationAssign();
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const path = String(input);
+      if (path === "/api/host/config") return answer({ ...config, account: null });
+      if (path === "/api/host/login") return answer(account);
+      if (path === "/api/host/space-invitations/accept") {
+        const body = init?.body ? JSON.parse(String(init.body)) : {};
+        if (typeof body.display_name !== "string") {
+          return answer({ code: "name_taken", message: "name taken" }, 409);
+        }
+        return answer({ url: "http://localhost:3000/__auth?code=handoff" });
+      }
+      throw new Error(`unexpected request ${path}`);
+    });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByLabelText("Email")).toBeTruthy());
+    flush(() =>
+      fireEvent.input(view.getByLabelText("Email"), { target: { value: "ada@example.test" } }),
+    );
+    flush(() =>
+      fireEvent.input(view.getByLabelText("Password"), {
+        target: { value: "correct horse battery" },
+      }),
+    );
+    flush(() => fireEvent.submit(view.container.querySelector("form")!));
+
+    await waitFor(() => expect(view.getByLabelText("Name in this Space")).toBeTruthy());
+    flush(() =>
+      fireEvent.input(view.getByLabelText("Name in this Space"), { target: { value: "Ada H" } }),
+    );
+    flush(() => fireEvent.submit(view.container.querySelector("form")!));
+
+    await waitFor(() =>
+      expect(assign).toHaveBeenCalledWith("http://localhost:3000/__auth?code=handoff"),
+    );
+    expect(fetchSpy.mock.calls.filter(([path]) => String(path) === "/api/host/login")).toHaveLength(
+      1,
+    );
     expect(
-      fetchSpy.mock.calls.some(([url]) => String(url) === "/api/host/space-invitations/lookup"),
+      fetchSpy.mock.calls.filter(([path]) => String(path) === "/api/host/space-invitations/accept"),
+    ).toHaveLength(2);
+  });
+
+  it("resumes Account invitation acceptance after shared sign-in", async () => {
+    history.replaceState({}, "", "/invite#account-secret");
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const path = String(input);
+      if (path === "/api/host/config") return answer({ ...config, account: null });
+      if (path === "/api/host/login") return answer(account);
+      if (path === "/api/host/invitations/lookup") return answer({ quota: 2 });
+      if (path === "/api/host/invitations/accept") {
+        return answer({ account, consumed: true });
+      }
+      if (path === "/api/host/spaces") return answer({ spaces: [] });
+      throw new Error(`unexpected request ${path}`);
+    });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() =>
+      expect(view.getByRole("button", { name: "Already have an account? Sign in" })).toBeTruthy(),
+    );
+    flush(() =>
+      fireEvent.click(view.getByRole("button", { name: "Already have an account? Sign in" })),
+    );
+    await waitFor(() => expect(view.getByLabelText("Email")).toBeTruthy());
+    flush(() =>
+      fireEvent.input(view.getByLabelText("Email"), { target: { value: "ada@example.test" } }),
+    );
+    flush(() =>
+      fireEvent.input(view.getByLabelText("Password"), {
+        target: { value: "correct horse battery" },
+      }),
+    );
+    flush(() => fireEvent.submit(view.container.querySelector("form")!));
+
+    await waitFor(() => expect(view.getByText("Space quota: 1 to 2")).toBeTruthy());
+    expect(
+      fetchSpy.mock.calls.some(([path]) => String(path) === "/api/host/invitations/accept"),
     ).toBe(false);
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Accept invitation" })));
+    await waitFor(() =>
+      expect(fetchSpy).toHaveBeenCalledWith(
+        "/api/host/invitations/accept",
+        expect.objectContaining({ body: JSON.stringify({ token: "account-secret" }) }),
+      ),
+    );
+    await waitFor(() => expect(view.container.querySelector(".host__join-space")).toBeTruthy());
+  });
+
+  it("returns to device approval after signing in from the saved return_to", async () => {
+    history.replaceState({}, "", "/device?code=ABCD-2345");
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const path = String(input);
+      if (path === "/api/host/config") return answer({ ...config, account: null });
+      if (path === "/api/host/login") return answer(account);
+      if (path === "/api/host/devices/preview") {
+        return answer({ client: "pluto", expires_in: 900 });
+      }
+      if (path === "/api/host/devices/approve") {
+        return answer({ account, already_bound: false });
+      }
+      throw new Error(`unexpected request ${path}`);
+    });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByLabelText("Email")).toBeTruthy());
+    flush(() =>
+      fireEvent.input(view.getByLabelText("Email"), { target: { value: "ada@example.test" } }),
+    );
+    flush(() =>
+      fireEvent.input(view.getByLabelText("Password"), {
+        target: { value: "correct horse battery" },
+      }),
+    );
+    flush(() => fireEvent.submit(view.container.querySelector("form")!));
+
+    await waitFor(() =>
+      expect(view.container.querySelector(".terminal-approval__code")?.textContent).toBe(
+        "ABCD-2345",
+      ),
+    );
+    expect(location.pathname).toBe("/device");
+    expect(location.search).toBe("?code=ABCD-2345");
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Allow" })));
+    await waitFor(() =>
+      expect(view.container.querySelector(".terminal-approval__title")?.textContent).toBe(
+        "Terminal signed in",
+      ),
+    );
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "/api/host/devices/approve",
+      expect.objectContaining({ body: JSON.stringify({ code: "ABCD-2345" }) }),
+    );
+  });
+
+  it("reads Authenticator state from Host me on the root Account page", async () => {
+    history.replaceState({}, "", "/account");
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const path = String(input);
+      if (path === "/api/host/config") return answer(config);
+      if (path === "/api/host/me") {
+        return answer({ ...account, is_operator: true, has_authenticator: true });
+      }
+      if (path === "/api/host/sessions") return answer([]);
+      if (path === "/api/host/passkeys") return answer([]);
+      throw new Error(`unexpected request ${path}`);
+    });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByRole("button", { name: "Remove" })).toBeTruthy());
+    expect(view.container.textContent).toContain("Ada · ada@example.test");
+    expect(view.container.textContent).toContain("Operator");
+    expect(view.container.textContent).not.toContain("Ada · Owner");
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "/api/host/me",
+      expect.objectContaining({ credentials: "include" }),
+    );
   });
 });

@@ -1,4 +1,5 @@
 import { createEffect, createSignal, Errored, For, onCleanup, onSettled, Show } from "solid-js";
+import { AccountSection } from "@/shared/account";
 import type {
   Account,
   AuthenticatorStart,
@@ -7,8 +8,10 @@ import type {
   CatalogStatus,
   CatalogVendor,
   Computer,
+  CreatedSpaceInvitation,
+  DepartureImpact,
+  DeploymentConfig,
   InFlightMode,
-  Invitation,
   MemberQuotaMode,
   Model,
   ModelOverrideField,
@@ -18,6 +21,8 @@ import type {
   ProviderProtocol,
   QuotaStatusResult,
   Session,
+  SpaceInvitation,
+  SpaceMember,
   SpaceQuotaGetResult,
   ThinkingLevel,
   UsagePeriod,
@@ -33,15 +38,11 @@ import type { CustomProviderInput } from "@/shared/ui/ProviderConnectForm";
 import type { SettingsSection } from "../model/settings";
 import type {
   AdminComputer,
-  CreatedInvitationAnswer,
-  DepartureImpact,
   DesktopCapability,
-  DirectoryMember,
   SessionsStatus,
   SettingsReadStatus,
 } from "../model/store";
 import ModelSection from "./ModelSection";
-import AccountSection from "./settings/AccountSection";
 import ComputersSection from "./settings/ComputersSection";
 import type { DevicePushSettingController } from "./settings/DevicePushSetting";
 import GeneralSection from "./settings/GeneralSection";
@@ -104,6 +105,7 @@ const GROUP_LABEL: Record<SettingsGroup, MessageKey> = {
 };
 
 export interface SettingsDialogState {
+  deployment: DeploymentConfig | null;
   /** From SettingsPage's Account accessor. */
   account: Account;
   /** From SettingsPage's shell Providers. */
@@ -122,17 +124,15 @@ export interface SettingsDialogState {
   hosted: boolean | null;
   /** From SettingsState.yourSpacesUrl. */
   yourSpacesUrl: string | null;
+  accountUrl: string | null;
   /** From SettingsState.users. */
   users: User[];
+  members: SpaceMember[];
   // Member count already known from the workspace roster before the People
   // section finishes its own read, so multi-member nav sections never pop in.
   knownMemberCount?: number;
-  /** From SettingsState.directoryMembers. */
-  directoryMembers: DirectoryMember[];
   /** From SettingsState.invitations. */
-  invitations: Invitation[];
-  /** From SettingsState.managePending: a removed Member's cleanup is pending. */
-  managePending: boolean;
+  invitations: SpaceInvitation[];
   /** From SettingsState.welcomeBot. */
   welcomeBot: boolean;
   /** From SettingsState.spaceSettingsLoaded. */
@@ -272,13 +272,9 @@ export interface SettingsDialogActions {
   /** From createSettings().refreshCatalog. */
   onCatalog: () => Promise<boolean>;
   /** From createSettings().createInvitation. */
-  onInvite: (label: string) => Promise<CreatedInvitationAnswer | null>;
+  onInvite: (label: string) => Promise<CreatedSpaceInvitation | null>;
   /** From createSettings().revokeInvitation. */
   onRevokeInvitation: (invitation: string) => Promise<boolean>;
-  /** From createSettings().memberRemoveImpact. */
-  onMemberRemoveImpact: (user: string) => Promise<DepartureImpact | null>;
-  /** From createSettings().removeMember. */
-  onMemberRemove: (user: string) => Promise<boolean>;
   /** From createSettings().setUserRole. */
   onSetRole: (user: string, role: "admin" | "member") => Promise<boolean>;
   /** From createSettings().transferSpace. */
@@ -306,6 +302,11 @@ export interface SettingsDialogActions {
   onAuthenticatorRemove: (code: string) => Promise<boolean>;
   /** From createSettings().resetAuthenticator. */
   onAuthenticatorReset: (user: string) => Promise<boolean>;
+  onRemoveImpact: (user: string) => Promise<DepartureImpact | null>;
+  onRemoveMember: (user: string) => Promise<"removed" | "cleanup_pending" | false>;
+  onLeaveImpact: () => Promise<DepartureImpact | null>;
+  onLeave: () => Promise<"left" | "cleanup_pending" | false>;
+  onLeaveSpace: (outcome: "left" | "cleanup_pending") => void;
   /** From createSettings().revokeSession. */
   onRevokeSession: (session: string) => Promise<boolean>;
   /** From createSettings().refreshSessions. */
@@ -394,7 +395,6 @@ export default function SettingsDialog(props: SettingsDialogProps) {
     if ((section === "space-computers" || section === "invitations") && !administers()) {
       return false;
     }
-    if (section === "invitations" && props.state.hosted === null) return false;
     if (section === "space-usage") return administers() && multiMember();
     if (section === "personal-models") {
       return (allowPersonal() && multiMember()) || hasPersonalProvider();
@@ -685,7 +685,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                   allowPersonalProviders={allowPersonal()}
                   loaded={props.state.spaceSettingsLoaded}
                   status={props.state.policiesStatus}
-                  canManage={administers() && props.state.hosted !== null}
+                  canManage={administers() && props.state.deployment !== null}
                   busy={props.state.busy}
                   onRefresh={props.actions.onRefreshPolicies}
                   onWelcomeBot={props.actions.onWelcomeBot}
@@ -756,18 +756,18 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                   state={sections.members}
                   shown={shown() === "members"}
                   account={props.state.account}
-                  hosted={props.state.hosted}
-                  users={props.state.users}
-                  directoryMembers={props.state.directoryMembers}
+                  members={props.state.members}
                   status={props.state.usersStatus}
-                  canManage={administers() && props.state.hosted !== null}
+                  canManage={administers() && props.state.deployment !== null}
                   busy={props.state.busy}
                   onSetRole={props.actions.onSetRole}
                   onTransfer={props.actions.onTransfer}
                   onAuthenticatorReset={props.actions.onAuthenticatorReset}
-                  managePending={props.state.managePending}
-                  onMemberRemoveImpact={props.actions.onMemberRemoveImpact}
-                  onMemberRemove={props.actions.onMemberRemove}
+                  onRemoveImpact={props.actions.onRemoveImpact}
+                  onRemove={props.actions.onRemoveMember}
+                  onLeaveImpact={props.actions.onLeaveImpact}
+                  onLeave={props.actions.onLeave}
+                  onLeaveSpace={props.actions.onLeaveSpace}
                   onRefresh={props.actions.onRefreshPeople}
                   onNote={showNote}
                 />
@@ -776,8 +776,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                   so no other User reads this section or its navigation row. */}
                 <InvitationsSection
                   state={sections.invitations}
-                  shown={shown() === "invitations" && administers() && props.state.hosted !== null}
-                  hosted={props.state.hosted === true}
+                  shown={shown() === "invitations" && administers()}
                   invitations={props.state.invitations}
                   status={props.state.invitationsStatus}
                   busy={props.state.busy}
@@ -791,8 +790,9 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                   state={sections.account}
                   shown={shown() === "account"}
                   account={props.state.account}
-                  hosted={props.state.hosted}
+                  deployment={props.state.deployment}
                   yourSpacesUrl={props.state.yourSpacesUrl}
+                  accountUrl={props.state.accountUrl}
                   users={props.state.users}
                   sessions={props.state.sessions}
                   sessionsStatus={props.state.sessionsStatus}

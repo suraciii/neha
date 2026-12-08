@@ -130,7 +130,7 @@ struct CatchUp<'a> {
     reader: &'a StoreReader,
     out: &'a mpsc::Sender<ServerFrame>,
     server: &'a SpaceServer,
-    session: Id,
+    session: &'a crate::identity::Session,
     limit: Option<usize>,
     account: Id,
     capabilities: &'a HashSet<String>,
@@ -148,10 +148,10 @@ enum VisibilitySource<'a> {
 pub(super) async fn send_heartbeat(
     server: &SpaceServer,
     account: Id,
-    session: Id,
+    session: &crate::identity::Session,
     out: &mpsc::Sender<ServerFrame>,
 ) -> Result<(), ()> {
-    match server.session_is_live(account, session).await {
+    match server.session_is_live_with_source(account, session).await {
         Ok(true) => {}
         Ok(false) => {
             let _ = send(
@@ -182,7 +182,7 @@ pub(super) fn spawn_forwarder(
     server: Arc<SpaceServer>,
     out: mpsc::Sender<ServerFrame>,
     request: SubscriptionRequest,
-    (account, session): (Id, Id),
+    (account, session): (Id, crate::identity::Session),
     capabilities: HashSet<String>,
 ) -> JoinHandle<()> {
     let capabilities = Arc::new(capabilities);
@@ -196,7 +196,7 @@ pub(super) fn spawn_forwarder(
         // own so a lost end cannot leave events streaming to it.
         let mut revocations = server.revocations.subscribe();
         if !server
-            .session_is_live(account, session)
+            .session_is_live_with_source(account, &session)
             .await
             .unwrap_or(false)
         {
@@ -207,7 +207,7 @@ pub(super) fn spawn_forwarder(
             reader: &reader,
             out: &out,
             server: &server,
-            session,
+            session: &session,
             limit,
             account,
             capabilities: &capabilities,
@@ -265,7 +265,7 @@ pub(super) fn spawn_forwarder(
             }
             let received = tokio::select! {
                 revoked = revocations.recv() => {
-                    if super::super::sessions::revocation_ends(&server, account, session, revoked).await {
+                    if super::super::sessions::revocation_ends(&server, account, &session, revoked).await {
                         return;
                     }
                     continue;
@@ -305,7 +305,7 @@ pub(super) fn spawn_forwarder(
                         continue;
                     }
                     if !server
-                        .session_is_live(account, session)
+                        .session_is_live_with_source(account, &session)
                         .await
                         .unwrap_or(false)
                     {
@@ -413,7 +413,7 @@ async fn record_last_seq(store: &Store) -> Result<neha::seq::Seq, StreamError> {
     })
 }
 
-type LiveSession<'a> = (&'a SpaceServer, Id, Id);
+type LiveSession<'a> = (&'a SpaceServer, Id, &'a crate::identity::Session);
 
 async fn send_checked(
     out: &mpsc::Sender<ServerFrame>,
@@ -426,7 +426,7 @@ async fn send_checked(
     }
     if let Some((server, account, session)) = live
         && !server
-            .session_is_live(account, session)
+            .session_is_live_with_source(account, session)
             .await
             .unwrap_or(false)
     {
@@ -4295,7 +4295,7 @@ mod tests {
             reader: &reader,
             out: &out,
             server: &running.server,
-            session: session.id,
+            session: &session,
             limit: Some(256),
             account: account.id,
             capabilities: &capabilities,
@@ -4379,7 +4379,7 @@ mod tests {
                 tail: true,
                 limit: Some(256),
             },
-            (account.id, session.id),
+            (account.id, session.clone()),
             HashSet::new(),
         );
         tokio::time::timeout(Duration::from_secs(5), live_reached.notified())

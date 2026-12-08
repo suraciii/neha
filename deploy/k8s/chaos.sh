@@ -276,7 +276,7 @@ if single_space == "1":
     assert gateway_env["NEHA_GATEWAY_SINGLE_SPACE_ADDRESS"] == "default"
     for name, role in (("neha-host", "host"), ("neha-space", "space")):
         container = deployments[name]["spec"]["template"]["spec"]["containers"][0]
-        assert container["args"] == ["--role", role, "--single-origin"]
+        assert container["args"] == ["--role", role]
         settings = {entry["name"]: entry.get("value", "") for entry in container["env"]}
         assert settings["NEHA_MULTI_SPACE"] == "0"
 print(f"Chaos manifests valid: mode={single_space} domain={domain} origin={origin}")

@@ -8,15 +8,15 @@ Owned by cli. The CLI is a client of the Control Plane and the Command surface t
 
 ## Credentials
 
-The CLI keeps one `HostCredential` per Deployment: its root URL, Host Session token, and Account. It keeps saved Space entries for that Deployment and one selected Space.
+The CLI keeps one versioned `HostCredential`: its root URL, Host Session token, Account, reachable Space metadata, and selected Space id.
 
-A saved Space entry holds the Space's address and credential. In `SingleOrigin`, it reuses the Host Session token; in `Subdomain`, `/__auth` exchanges the Host Session for a Space credential tied to that Session.
+A saved Space entry holds the Space's id, address, name, origin, and role. It holds no second token. The Host Session authenticates both `/api/host/*` and the selected Space in `SingleOrigin` and `Subdomain` Deployments; browser `/__auth` handoffs remain a browser concern.
 
 The CLI keeps no separate standalone-Space credential model. A Host Session authenticates Account operations at `/api/host/*` and admits every Space whose Membership is active.
 
 `neha space use` changes only the selected Space. A command-scoped `--target` or `NEHA_TARGET` overrides that selection without changing saved state.
 
-The CLI never prints or accepts a Host Session token as a command argument. It stores tokens only in its owner-only credential store and sends native-client tokens in the Authorization header.
+The CLI never prints or accepts a Host Session token as a command argument. It stores the token only in its owner-only credential store and sends it as `Authorization: Bearer <token>` to both planes. It never uses query-token authentication.
 
 ## Account and Space surfaces
 

@@ -364,6 +364,7 @@ async fn a_vault_command_fingerprint_is_keyed_with_the_space_master_key() {
         name: String::new(),
         created_at: 0,
         last_seen: 0,
+        credential_source: None,
     };
     let set = secret_set("sk-live-value");
     let unkeyed = super::super::fingerprint(&CommandCall::VaultSet(set.clone())).unwrap();
@@ -2198,6 +2199,7 @@ async fn a_foreign_caller_cannot_tell_a_recorded_vault_value_from_a_guess() {
         name: String::new(),
         created_at: 0,
         last_seen: 0,
+        credential_source: None,
     };
     let saved = super::super::vault_set(
         &context,
@@ -4246,6 +4248,7 @@ async fn reasoning_redaction_erases_current_and_historical_values_before_reads()
         name: String::new(),
         created_at: 0,
         last_seen: 0,
+        credential_source: None,
     };
     let trace = super::super::execute(
         &space.context(),
@@ -4379,6 +4382,7 @@ async fn reasoning_that_reassembles_a_vault_value_is_hidden_before_reads() {
         name: String::new(),
         created_at: 0,
         last_seen: 0,
+        credential_source: None,
     };
     let trace = super::super::execute(
         &space.context(),

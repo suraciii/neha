@@ -16,7 +16,6 @@ export interface SpaceActionDeps {
   busy: Accessor<boolean>;
   withBusy: <T>(action: () => Promise<T>) => Promise<T | undefined>;
   ownsSpace: (space: Space) => boolean;
-  managesSpace: (space: Space) => boolean;
   setSpaces: Setter<Space[]>;
   setAdminSpaces: Setter<AdminSpace[]>;
   setNotice: (message: string | null) => void;

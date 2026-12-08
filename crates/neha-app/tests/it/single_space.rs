@@ -13,6 +13,7 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 const BIN: &str = env!("CARGO_BIN_EXE_neha");
 const METRICS_TOKEN: &str = "0123456789abcdef0123456789abcdef";
+const PASSWORD: &str = "correct horse battery";
 
 #[tokio::test]
 async fn empty_home_prints_setup_and_serves_the_default_space_after_one_step_bootstrap() {
@@ -29,7 +30,7 @@ async fn empty_home_prints_setup_and_serves_the_default_space_after_one_step_boo
     std::fs::create_dir_all(&user).expect("the user configuration directory");
 
     let mut child = Command::new(BIN)
-        .args(["serve", "--single-origin", "--port", "0"])
+        .args(["serve", "--port", "0"])
         .env_clear()
         .env("NEHA_HOME", directory.path())
         .env("HOME", &user)
@@ -255,15 +256,10 @@ async fn empty_home_prints_setup_and_serves_the_default_space_after_one_step_boo
 #[tokio::test]
 async fn cluster_single_origin_requires_cluster_configuration() {
     let directory = tempfile::tempdir().expect("a temporary home");
-    let ui = directory.path().join("ui");
-    std::fs::create_dir_all(&ui).expect("the client directory");
-    std::fs::write(ui.join("index.html"), "<!doctype html><title>Neha</title>")
-        .expect("the client entry point");
     let output = Command::new(BIN)
-        .args(["serve", "--single-origin", "--port", "0"])
+        .args(["serve", "--port", "0"])
         .env_clear()
         .env("NEHA_HOME", directory.path())
-        .env("NEHA_UI_DIR", &ui)
         .env("NEHA_DEPLOYMENT_MODE", "cluster")
         .output()
         .await
@@ -273,4 +269,194 @@ async fn cluster_single_origin_requires_cluster_configuration() {
     assert!(stderr.contains("NEHA_DATABASE_URL"), "{stderr}");
     assert!(!stderr.contains("P2-2"), "{stderr}");
     assert!(!stderr.contains("not supported"), "{stderr}");
+}
+
+#[tokio::test]
+async fn an_old_flat_home_is_refused_without_changing_its_files() {
+    let directory = tempfile::tempdir().expect("a temporary home");
+    let legacy = directory.path().join("db").join("neha.sqlite3");
+    std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+    std::fs::write(&legacy, b"old record").expect("the legacy record");
+    let key = directory.path().join("secrets").join("master.key");
+    std::fs::create_dir_all(key.parent().unwrap()).unwrap();
+    std::fs::write(&key, b"old key").expect("the legacy key");
+    let blob = directory.path().join("blobs").join("file");
+    std::fs::create_dir_all(blob.parent().unwrap()).unwrap();
+    std::fs::write(&blob, b"old file").expect("the legacy File");
+    let output = Command::new(BIN)
+        .args(["serve", "--port", "0"])
+        .env_clear()
+        .env("NEHA_HOME", directory.path())
+        .output()
+        .await
+        .expect("neha serve runs");
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("old flat Space layout"), "{stderr}");
+    assert!(stderr.contains("db/neha.sqlite3"), "{stderr}");
+    assert!(stderr.contains("archive"), "{stderr}");
+    assert_eq!(std::fs::read(&legacy).unwrap(), b"old record");
+    assert_eq!(std::fs::read(&key).unwrap(), b"old key");
+    assert_eq!(std::fs::read(&blob).unwrap(), b"old file");
+    assert!(!directory.path().join("host").exists());
+    assert!(!directory.path().join("spaces").exists());
+}
+
+#[tokio::test]
+async fn a_partially_restored_old_home_without_a_database_is_refused() {
+    let directory = tempfile::tempdir().expect("a temporary home");
+    let key = directory.path().join("secrets").join("master.key");
+    std::fs::create_dir_all(key.parent().unwrap()).unwrap();
+    std::fs::write(&key, b"old key").unwrap();
+    let blob = directory.path().join("blobs").join("file");
+    std::fs::create_dir_all(blob.parent().unwrap()).unwrap();
+    std::fs::write(&blob, b"old file").unwrap();
+    let output = Command::new(BIN)
+        .args(["serve", "--port", "0"])
+        .env_clear()
+        .env("NEHA_HOME", directory.path())
+        .output()
+        .await
+        .expect("neha serve runs");
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("old flat Space layout"), "{stderr}");
+    assert!(stderr.contains("secrets/master.key"), "{stderr}");
+    assert_eq!(std::fs::read(&key).unwrap(), b"old key");
+    assert_eq!(std::fs::read(&blob).unwrap(), b"old file");
+    assert!(!directory.path().join("host").exists());
+    assert!(!directory.path().join("spaces").exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hosted_setup_join_uses_separate_email_and_display_name_flags() {
+    let directory = tempfile::tempdir().expect("a temporary home");
+    let home = directory.path().join("home");
+    let credential = directory.path().join("credential.json");
+    // A real server has a per-user configuration directory; the `stdio`
+    // credential fence fails closed when the standard locations cannot be
+    // resolved, so name them inside the temporary home.
+    let user = directory.path().join("user");
+    std::fs::create_dir_all(&user).expect("the user configuration directory");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port().to_string();
+    drop(listener);
+    let mut child = Command::new(BIN)
+        .args(["serve", "--port", &port])
+        .env_clear()
+        .env("NEHA_HOME", &home)
+        .env("HOME", &user)
+        .env("XDG_CONFIG_HOME", &user)
+        .env("NEHA_DEPLOYMENT_MODE", "standalone")
+        .env("NEHA_BIND", "127.0.0.1")
+        .env("NEHA_PUBLIC_URL", format!("http://localhost:{port}"))
+        .env("NEHA_LOG", "info")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("neha serve starts");
+    // Drain the server's log so its stderr pipe never blocks the process.
+    let server_errors = child.stderr.take().expect("the server stderr");
+    tokio::spawn(async move {
+        let mut reader = BufReader::new(server_errors).lines();
+        while reader.next_line().await.ok().flatten().is_some() {}
+    });
+    let mut lines = BufReader::new(child.stdout.take().expect("the server stdout")).lines();
+    let setup = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let line = lines
+                .next_line()
+                .await
+                .expect("a server line")
+                .expect("server output");
+            if let Some(setup) = line.strip_prefix("Setup: ") {
+                break setup.to_owned();
+            }
+        }
+    })
+    .await
+    .expect("the Setup link");
+    let setup_url = reqwest::Url::parse(&setup).unwrap();
+    let config: Value = reqwest::Client::new()
+        .get(format!(
+            "{}/api/host/config",
+            setup_url.origin().ascii_serialization()
+        ))
+        .send()
+        .await
+        .expect("the Hosted configuration")
+        .json()
+        .await
+        .expect("the Hosted configuration JSON");
+    assert_eq!(config["require_email"], json!(true));
+    assert_eq!(config["address_mode"], json!("single_origin"));
+    let join = Command::new(BIN)
+        .args([
+            "join",
+            &setup,
+            "--email",
+            "owner@example.com",
+            "--name",
+            "Hosted Owner",
+        ])
+        .env_clear()
+        .env("NEHA_HOME", &home)
+        .env("NEHA_CREDENTIAL", &credential)
+        .env("NEHA_PASSWORD", PASSWORD)
+        .output()
+        .await
+        .expect("neha join runs");
+    assert!(
+        join.status.success(),
+        "Hosted join failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&join.stdout),
+        String::from_utf8_lossy(&join.stderr)
+    );
+    let whoami = Command::new(BIN)
+        .args(["whoami"])
+        .env_clear()
+        .env("NEHA_HOME", &home)
+        .env("NEHA_CREDENTIAL", &credential)
+        .output()
+        .await
+        .expect("neha whoami runs");
+    assert!(whoami.status.success(), "{whoami:?}");
+    let stdout = String::from_utf8_lossy(&whoami.stdout);
+    assert!(stdout.contains("Account: Hosted Owner"), "{stdout}");
+    assert!(stdout.contains("owner@example.com"), "{stdout}");
+    child.kill().await.expect("the test server stops");
+}
+
+#[tokio::test]
+async fn the_retired_master_key_environment_is_not_read() {
+    let directory = tempfile::tempdir().expect("a temporary home");
+    let mut child = Command::new(BIN)
+        .args(["serve", "--port", "0"])
+        .env_clear()
+        .env("NEHA_HOME", directory.path())
+        .env("NEHA_DEPLOYMENT_MODE", "local")
+        .env("NEHA_MASTER_KEY", "not-a-key")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("neha serve starts");
+    let mut lines = BufReader::new(child.stdout.take().expect("the server stdout")).lines();
+    let setup = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let line = lines
+                .next_line()
+                .await
+                .expect("a server line")
+                .expect("server output");
+            if let Some(setup) = line.strip_prefix("Setup: ") {
+                break setup.to_owned();
+            }
+        }
+    })
+    .await
+    .expect("the unified runtime prints Setup");
+    assert!(setup.contains("/setup#"), "{setup}");
+    child.kill().await.expect("the test server stops");
 }

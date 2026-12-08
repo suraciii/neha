@@ -36,13 +36,13 @@ The Host role is exempt, never calls the Supervisor, and delegates Worker cleanu
 
 ## Users and invitations
 
-The CLI keeps one credential model. A `HostCredential` holds the root URL, Host Session token, and Account; saved Space entries hold each Space's address and credential, and one entry is selected.
+The CLI keeps one credential model. A versioned `HostCredential` holds the root URL, Host Session token, Account, reachable Space metadata, and the selected Space id. It never keeps a second standalone-Space credential.
 
-Every sign-in saves a `HostCredential`. A SingleOrigin Space reuses its Host Session token; a Subdomain Deployment saves each Space credential obtained through `/__auth`.
+Every sign-in saves a `HostCredential`. The same Host Session token authenticates Control Plane requests and commands in every Space the Account belongs to, in both SingleOrigin and Subdomain Deployments. Browser Subdomain sessions still use `/__auth`; the CLI does not.
 
 | Command group | Commands | Authority |
 | --- | --- | --- |
-| Account | `neha login [--server URL] [--email E \| --name N \| --device-code]`, `neha join <link>`, `neha logout [--all]`, `neha whoami` | Control Plane |
+| Account | `neha login [--url ROOT] [--name IDENTIFIER] [--password] [--device-code] [--code CODE]`, `neha join <link> [--email EMAIL] [--name DISPLAY_NAME]`, `neha logout [--all]`, `neha whoami` | Control Plane |
 | Account security | `neha session list\|revoke`, `neha authenticator setup\|confirm\|remove`, `neha password [reset]`, `neha email verify`, `neha device approve` | Control Plane |
 | Space Members and invitations | `neha user list\|role\|transfer\|remove`, `neha invitation create [--for LABEL]\|list\|revoke` | Selected Space, or `--target` |
 | Space lifecycle | `neha space list\|create\|use\|rename\|leave\|delete` | Selected Space or deployment directory |
@@ -59,7 +59,7 @@ Every sign-in saves a `HostCredential`. A SingleOrigin Space reuses its Host Ses
 
 The CLI provides no alias for a command in this table.
 
-`neha user list` prints each User's role and display name. Every signed-in User MAY run it.
+`neha user list` prints each User's role, display name, and Space User identifier. Every signed-in User MAY run it.
 
 `neha whoami` asks the Control Plane which Account the Host Session signs in as and asks the selected Space for its current Membership. It shows live Account and Space roles rather than roles saved at sign-in.
 
@@ -71,9 +71,9 @@ A command that names a `<user>` reads a display name first. If the argument is a
 
 `neha invitation create [--for <label>]` prints a Space invitation link once. `neha invitation list` prints each pending Space invitation and its expiry, and `neha invitation revoke <invitation>` revokes one. Only the Space Owner and Admins MAY run these commands.
 
-`neha login [--server URL]` reads `/api/host/config` and prompts for the Deployment's identifier and password. In a Local Deployment, `--name` reads the username. Hosted Deployments require `--email <email>` or an email prompt; Local Deployments use `--name <name>` or a username prompt and never require email.
+`neha login [--url ROOT]` reads `/api/host/config` and prompts for the Deployment's identifier and password. In a Local Deployment, `--name` reads the username; Hosted Deployments use an email identifier. `--password` selects the default password flow, and `--code` supplies a current Authenticator code when the prompt cannot.
 
-`neha login --device-code [--server URL]` signs in a terminal that cannot prompt for one in every Deployment. It prints the code on one line and the authentication origin's `/device?code=<code>` link on the next, each with a fixed prefix, then one sentence naming what to do and the code's limits.
+`neha login --device-code [--url ROOT]` signs in a terminal that cannot prompt for one in every Deployment. It prints the code on one line and the authentication origin's `/device?code=<code>` link on the next, each with a fixed prefix, then one sentence naming what to do and the code's limits.
 
 The command then waits. While stdout is a terminal it reports the remaining lifetime once a minute; when piped it stays silent until the outcome. On approval it says it is signing in, then prints the sign-in.
 
@@ -83,7 +83,7 @@ The terminal saves its session credential only after the approved token works fo
 
 `neha session list` prints each client signed in as the saved account: its identifier, kind, name, sign-in time, last activity, and which is the current client. `neha session revoke <session>` ends one of them.
 
-`neha logout` ends the Host Session and removes its `HostCredential` and saved Spaces. `neha logout --all` ends every Host Session of the Account and every derived Space credential.
+`neha logout` ends the Host Session and removes the unified `HostCredential`. `neha logout --all` ends every Host Session of the Account.
 
 `neha password` reads the current and new passwords without echoing them, changes the password, and keeps this client signed in while the Account's other clients are signed out. `neha password reset [--email <email>] [--server URL]` requests a reset code and sets a new password when email delivery is available.
 
@@ -104,9 +104,9 @@ The terminal saves its session credential only after the approved token works fo
 | `neha space leave <address>` | Leaves a joined Space after confirmation and an impact preview; the Space Owner cannot leave |
 | `neha space delete <address> --name <name>` | Deletes an owned Space after an exact-name check |
 
-Every password or device-code sign-in saves one `HostCredential` and its reachable Spaces. A sign-in never removes another saved Deployment or Space; sign-out ends the Host Session and removes that Deployment's entries.
+Every password or device-code sign-in saves one `HostCredential` and its reachable Spaces. A saved legacy Hosted credential decodes into this shape; a retired Local Space credential asks the User to sign in again. Sign-out ends the Host Session and removes the unified credential.
 
-`neha space list` prints every saved Space and marks the selected one. `neha space use <address or URL>` selects one without signing in again, and `--target` or `NEHA_TARGET` uses one for a single command without changing the selection.
+`neha space list` prints every reachable Space and marks the selected one. `neha space use <address or URL>` selects one without signing in again, and `--url` or the saved root origin names the Deployment rather than assuming localhost. `--target` or `NEHA_TARGET` uses one for a single command without changing the selection.
 
 When a command cannot reach the selected Space, the error names that Space and its Account and says how to list and select again.
 
@@ -687,7 +687,7 @@ At a terminal, `neha chat send` prints a waiting Question and says that a new `n
 
 Only the creator and the Bot's owner MAY pause, resume, run, or delete an Automation. No command creates or directly edits one; the User asks the Bot in a Chat or Group.
 
-`neha email verify` sends a code to the signed-in deployment Account's email and verifies it. `neha password reset --email <email> [--server <root>]` requests a password-reset code and sets a new password. It removes the saved deployment and Space credentials because every Session ends.
+`neha email verify` sends a code to the signed-in deployment Account's email and verifies it. `neha password reset --email <email> [--server <root>]` requests a password-reset code and sets a new password. It removes the unified credential because every Session ends.
 
 Before `user remove` or `space leave` confirmation, the CLI prints aggregate counts of the affected Bots, shared Bots, other Members' Automations, shared and private Pages, and Groups needing a successor. A failed preview says the impact is unknown and does not block the action. `--yes` prints the same counts without prompting.
 

@@ -2676,16 +2676,6 @@ async fn master_key_plan(
     connection: &mut SqliteConnection,
 ) -> Result<KeyPlan, MigrationError> {
     let home = Home::resolve(&source.root)?;
-    if std::env::var_os("NEHA_MASTER_KEY").is_some()
-        && source
-            .root
-            .parent()
-            .is_some_and(|parent| parent.file_name().is_some_and(|name| name == "spaces"))
-    {
-        return Err(invalid(
-            "a multi-Space migration cannot use one NEHA_MASTER_KEY for every Space",
-        ));
-    }
     let key_path = home.root().join("secrets").join("master.key");
     if path_present(&key_path)? {
         require(fs::symlink_metadata(&key_path)?.is_file(), || {
@@ -2731,13 +2721,6 @@ async fn master_key_plan(
                 description: "KEK envelope -> target KEK (resealed with the same AAD)".to_owned(),
             });
         }
-        if std::env::var_os("NEHA_MASTER_KEY").is_some() {
-            let provided = secrets::existing_master_key(&home)?
-                .ok_or_else(|| invalid("NEHA_MASTER_KEY could not be read"))?;
-            require(provided == master_key, || {
-                "NEHA_MASTER_KEY differs from the source master key".to_owned()
-            })?;
-        }
         return Ok(KeyPlan {
             transfer: KeyTransfer::File(master_key),
             description: "KEK envelope -> 0600 secrets/master.key".to_owned(),
@@ -2754,12 +2737,12 @@ async fn master_key_plan(
                     ciphertext,
                     created_at: Timestamp::now().as_microseconds(),
                 },
-                description: "file/env master key -> target KEK (sealed)".to_owned(),
+                description: "file master key -> target KEK (sealed)".to_owned(),
             });
         }
         return Ok(KeyPlan {
             transfer: KeyTransfer::File(master_key),
-            description: "file/env master key -> 0600 secrets/master.key".to_owned(),
+            description: "file master key -> 0600 secrets/master.key".to_owned(),
         });
     }
 

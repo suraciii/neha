@@ -59,10 +59,10 @@ spec:
           env:
             - name: NEHA_HOME
               value: /data
+            - name: NEHA_DEPLOYMENT_MODE
+              value: standalone
             - name: NEHA_BIND
               value: 0.0.0.0
-            - name: NEHA_MULTI_SPACE
-              value: "1"
             # Deployment File store. A Cluster deployment requires S3; leave
             # these unset to keep the local store of this single-Pod overlay.
             # Credentials come from the AWS default chain (IRSA, Pod Identity,

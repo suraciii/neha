@@ -1,8 +1,8 @@
 //! Credentials encrypted at rest.
 //!
 //! Vault values and auxiliary secrets use AES-256-GCM under one per-Space
-//! master key. Local and unenveloped Standalone deployments use
-//! `NEHA_MASTER_KEY`, or a 0600 file the Space creates on first use. A Standalone
+//! master key. Local and unenveloped Standalone deployments use a 0600 file the
+//! Space creates on first use. A Standalone
 //! or Cluster deployment can seal that per-Space key in the database under a
 //! deployment KEK. Auxiliary ciphertext lives in the database; legacy files are
 //! imported once and removed after a successful import.
@@ -85,15 +85,10 @@ impl Secrets {
     async fn load_master_key(home: &Home, store: &Store) -> Result<[u8; KEY_BYTES], SecretsError> {
         let directory = home.root().join("secrets");
         let master_key = directory.join("master.key");
-        let key = match std::env::var("NEHA_MASTER_KEY") {
-            Ok(text) => parse_master_key(&text)?,
-            Err(_) => {
-                if !master_key.exists() && store.has_encrypted_rows().await? {
-                    return Err(SecretsError::MissingMasterKey);
-                }
-                load_or_create_master_key(&master_key)?
-            }
-        };
+        if !master_key.exists() && store.has_encrypted_rows().await? {
+            return Err(SecretsError::MissingMasterKey);
+        }
+        let key = load_or_create_master_key(&master_key)?;
         Ok(key)
     }
 
@@ -440,20 +435,15 @@ async fn load_enveloped_master_key(
 }
 
 pub(crate) fn existing_master_key(home: &Home) -> Result<Option<[u8; KEY_BYTES]>, SecretsError> {
-    match std::env::var("NEHA_MASTER_KEY") {
-        Ok(text) => Ok(Some(parse_master_key(&text)?)),
-        Err(_) => {
-            let path = home.root().join("secrets").join("master.key");
-            if !path.exists() {
-                return Ok(None);
-            }
-            let bytes = fs::read(path)?;
-            bytes
-                .try_into()
-                .map(Some)
-                .map_err(|_| SecretsError::Corrupt)
-        }
+    let path = home.root().join("secrets").join("master.key");
+    if !path.exists() {
+        return Ok(None);
     }
+    let bytes = fs::read(path)?;
+    bytes
+        .try_into()
+        .map(Some)
+        .map_err(|_| SecretsError::Corrupt)
 }
 
 fn secret_aad(space_scope: &str, name: &str) -> Vec<u8> {
@@ -504,26 +494,6 @@ fn load_or_create_master_key(path: &PathBuf) -> Result<[u8; KEY_BYTES], SecretsE
     Ok(key)
 }
 
-fn parse_master_key(text: &str) -> Result<[u8; KEY_BYTES], SecretsError> {
-    if let Ok(bytes) = URL_SAFE_NO_PAD.decode(text)
-        && bytes.len() == KEY_BYTES
-    {
-        return bytes.try_into().map_err(|_| SecretsError::Corrupt);
-    }
-    let bytes = decode_hex(text).ok_or(SecretsError::KeyFormat)?;
-    bytes.try_into().map_err(|_| SecretsError::KeyFormat)
-}
-
-fn decode_hex(text: &str) -> Option<Vec<u8>> {
-    if !text.is_ascii() || text.len() != KEY_BYTES * 2 {
-        return None;
-    }
-    (0..text.len())
-        .step_by(2)
-        .map(|index| u8::from_str_radix(&text[index..index + 2], 16).ok())
-        .collect()
-}
-
 fn write_private(path: &PathBuf, bytes: &[u8]) -> Result<(), SecretsError> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
@@ -545,12 +515,6 @@ pub enum SecretsError {
     /// The secrets directory cannot be read or written.
     #[error("cannot use the secrets directory: {0}")]
     Io(#[from] std::io::Error),
-    /// The master key has the wrong form.
-    #[error("NEHA_MASTER_KEY must be 32 bytes, base64url or hex")]
-    KeyFormat,
-    /// A process-wide master key would break per-Space isolation.
-    #[error("NEHA_MASTER_KEY is single-Space only; remove it from a multi-Space deployment")]
-    SharedMasterKey,
     /// The cipher cannot use the key.
     #[error("the master key is not usable")]
     Key,

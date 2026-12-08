@@ -61,26 +61,31 @@ struct Cli {
 enum Top {
     /// Start a Space on this machine.
     Serve(#[command(flatten)] space::Serve),
-    /// Join a Space from its invitation link.
+    /// Join a Deployment from its setup, Space invitation, or Account invitation.
     Join {
         /// The invitation link printed by `neha serve`.
         link: String,
-        /// Your display name in the Space.
-        #[arg(long)]
-        name: String,
-    },
-    /// Sign in to a Space you already joined.
-    Login {
-        /// Your display name in the Space; required for password sign-in.
+        /// Your display name, or Local username; prompts when omitted.
         #[arg(long)]
         name: Option<String>,
-        /// The Space URL; defaults to the saved one.
-        #[arg(long)]
-        server: Option<String>,
-        /// The deployment Account email; signs in to a multi-Space root
-        /// instead of one Space.
+        /// Your Hosted email address; prompts when omitted.
         #[arg(long)]
         email: Option<String>,
+    },
+    /// Sign in to a Deployment's Control Plane.
+    Login {
+        /// The Local username or Hosted email; prompts when omitted.
+        #[arg(long)]
+        name: Option<String>,
+        /// The Deployment root origin; defaults to the saved one.
+        #[arg(long = "url", visible_alias = "server")]
+        url: Option<String>,
+        /// Use password sign-in (the default).
+        #[arg(long, conflicts_with = "device_code")]
+        password: bool,
+        /// A current Authenticator code for this password sign-in.
+        #[arg(long, conflicts_with = "device_code")]
+        code: Option<String>,
         /// Sign in from a terminal without a password, by approving a code on
         /// a client that is already signed in.
         ///
@@ -89,7 +94,7 @@ enum Top {
         #[arg(long)]
         device_code: bool,
     },
-    /// Manage deployment Spaces, their Members, and invitations.
+    /// List, create, select, rename, leave, or delete deployment Spaces.
     Space {
         #[command(subcommand)]
         command: spaces::SpaceCommand,
@@ -317,13 +322,16 @@ async fn run_command(cli: Cli) -> Result<()> {
     diag::init(mode_of(&cli.command))?;
     let result = match cli.command {
         Top::Serve(command) => space::run(command).await,
-        Top::Join { link, name } => account::join(&link, &name).await,
+        Top::Join { link, name, email } => {
+            account::join(&link, name.as_deref(), email.as_deref()).await
+        }
         Top::Login {
             name,
-            server,
-            email,
+            url,
+            password,
             device_code,
-        } => account::login(name, email, server, device_code).await,
+            code,
+        } => account::login(name, url, password, device_code, code).await,
         Top::Space { command } => spaces::run(command).await,
         Top::Whoami => account::whoami().await,
         Top::Diagnostics { json } => diagnostics(json).await,
@@ -1277,14 +1285,6 @@ async fn approval_card(credential: &Credential, chat: Id, approval: Id) -> Resul
         .with_context(|| format!("approval {approval} is no longer waiting"))?;
 
     ApprovalCard::from_view(&found)
-}
-
-/// The line that tells the User how to pair this PC, when a ticket is waiting.
-///
-/// A Space with no Admin yet has no ticket, so there is nothing to pair with
-/// until someone joins; the hint is printed only once a ticket exists.
-fn pairing_hint(local_ticket: Option<&std::path::Path>) -> Option<&'static str> {
-    local_ticket.map(|_| "Pair this PC: neha computer pair")
 }
 
 #[cfg(test)]

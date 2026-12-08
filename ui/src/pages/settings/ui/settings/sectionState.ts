@@ -1,6 +1,8 @@
 import { createSignal } from "solid-js";
-import type { Computer } from "@/shared/api";
-import type { CreatedInvitationAnswer } from "../../model/store";
+import { createAccountSectionState } from "@/shared/account";
+import type { Computer, CreatedSpaceInvitation, DepartureImpact } from "@/shared/api";
+
+export { createAccountSectionState } from "@/shared/account";
 
 // Section drafts and confirmations live for the whole dialog, not for one
 // mount of its pane. A phone's Back removes the pane from the DOM; reopening a
@@ -8,32 +10,6 @@ import type { CreatedInvitationAnswer } from "../../model/store";
 export interface VaultEditor {
   entry: string;
   form: "edit" | "replace";
-}
-
-export function createAccountSectionState() {
-  const [armedSignOutEverywhere, setArmedSignOutEverywhere] = createSignal(false);
-  const [armedPasskeyRemove, setArmedPasskeyRemove] = createSignal<string | null>(null);
-  const [currentPassword, setCurrentPassword] = createSignal("");
-  const [newPassword, setNewPassword] = createSignal("");
-  const [againPassword, setAgainPassword] = createSignal("");
-  const [passwordError, setPasswordError] = createSignal<string | null>(null);
-  const [passwordChanged, setPasswordChanged] = createSignal(false);
-  return {
-    armedSignOutEverywhere,
-    setArmedSignOutEverywhere,
-    armedPasskeyRemove,
-    setArmedPasskeyRemove,
-    currentPassword,
-    setCurrentPassword,
-    newPassword,
-    setNewPassword,
-    againPassword,
-    setAgainPassword,
-    passwordError,
-    setPasswordError,
-    passwordChanged,
-    setPasswordChanged,
-  };
 }
 
 export function createModelSectionState() {
@@ -91,7 +67,7 @@ export function createSpaceComputersSectionState() {
 }
 
 export function createInvitationsSectionState() {
-  const [created, setCreated] = createSignal<CreatedInvitationAnswer | null>(null);
+  const [created, setCreated] = createSignal<CreatedSpaceInvitation | null>(null);
   const [inviteLabel, setInviteLabel] = createSignal("");
   const [copied, setCopied] = createSignal(false);
   const [armedRevoke, setArmedRevoke] = createSignal<string | null>(null);
@@ -110,15 +86,24 @@ export function createInvitationsSectionState() {
 export function createMembersSectionState() {
   const [armedTransfer, setArmedTransfer] = createSignal<string | null>(null);
   const [armedAuthenticatorReset, setArmedAuthenticatorReset] = createSignal<string | null>(null);
-  const [armedMemberRemove, setArmedMemberRemove] = createSignal<string | null>(null);
+  const [armedRemove, setArmedRemove] = createSignal<string | null>(null);
+  const [removeImpact, setRemoveImpact] = createSignal<DepartureImpact | null>(null);
+  const [armedLeave, setArmedLeave] = createSignal(false);
+  const [leaveImpact, setLeaveImpact] = createSignal<DepartureImpact | null>(null);
   const [welcomeWanted, setWelcomeWanted] = createSignal<boolean | null>(null);
   return {
     armedTransfer,
     setArmedTransfer,
     armedAuthenticatorReset,
     setArmedAuthenticatorReset,
-    armedMemberRemove,
-    setArmedMemberRemove,
+    armedRemove,
+    setArmedRemove,
+    removeImpact,
+    setRemoveImpact,
+    armedLeave,
+    setArmedLeave,
+    leaveImpact,
+    setLeaveImpact,
     welcomeWanted,
     setWelcomeWanted,
   };
@@ -161,6 +146,9 @@ export function disarmSettingsConfirmations(state: ReturnType<typeof createSetti
   state.invitations.setArmedRevoke(null);
   state.members.setArmedTransfer(null);
   state.members.setArmedAuthenticatorReset(null);
-  state.members.setArmedMemberRemove(null);
+  state.members.setArmedRemove(null);
+  state.members.setRemoveImpact(null);
+  state.members.setArmedLeave(false);
+  state.members.setLeaveImpact(null);
   state.vault.setArmedRemove(null);
 }

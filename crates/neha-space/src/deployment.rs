@@ -76,9 +76,7 @@ async fn invalidate_restored_credentials_inner(
             Err(error) => return Err(StoreError::Corrupt(error.to_string())),
         }
     };
-    let key_available = kek_available
-        || std::env::var_os("NEHA_MASTER_KEY").is_some()
-        || home.root().join("secrets/master.key").is_file();
+    let key_available = kek_available || home.root().join("secrets/master.key").is_file();
     let key_missing = !key_available
         && (store.has_encrypted_rows().await? || crate::legacy::has_sealed_files(&home)?);
     if !key_available && !key_missing {

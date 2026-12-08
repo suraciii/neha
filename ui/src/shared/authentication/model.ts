@@ -1,0 +1,99 @@
+import { ApiError, type DeploymentConfig, type HostAccount } from "@/shared/api";
+import { t } from "@/shared/i18n";
+import { browserLocation } from "@/shared/lib/navigation";
+
+export type EntryMode = "login" | "setup" | "space-invite" | "register" | "reset";
+
+export function fragmentToken(): string {
+  const raw = window.location.hash.slice(1);
+  if (raw === "") return "";
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+export function clearFragment(): void {
+  if (window.location.hash === "") return;
+  window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
+}
+
+export function returnToFromLocation(): string {
+  const value = new URLSearchParams(window.location.search).get("return_to")?.trim() ?? "";
+  return safeReturnTo(value);
+}
+
+export function safeReturnTo(value: string): string {
+  if (value === "" || !value.startsWith("/") || value.startsWith("//")) return "";
+  try {
+    const url = new URL(value, window.location.origin);
+    if (url.origin !== window.location.origin) return "";
+    return `${url.pathname}${url.search}${url.hash}`;
+  } catch {
+    return "";
+  }
+}
+
+export function entryError(reason: unknown, context: EntryMode): string {
+  if (reason instanceof ApiError) {
+    if (context === "login" && reason.status === 401) return t("error.credentials");
+    if (reason.code === "challenge_expired") return t("auth.totp.timeout");
+    if (reason.code === "rate_limited") return t("error.rate");
+    if (reason.code === "account_exists") return t("auth.spaceInvite.accountExists");
+    if (reason.code === "name_taken") return t("auth.spaceInvite.nameTaken");
+    if (reason.code === "invalid_email_code") return t("auth.verification.invalid");
+    if (reason.code === "invitation_used") return t("auth.spaceInvite.used");
+    if (reason.code === "invitation_expired") return t("auth.spaceInvite.expired");
+    if (reason.code === "invitation_revoked") return t("auth.spaceInvite.revoked");
+    if (reason.status === 404 || reason.status === 410) {
+      return context === "space-invite" || context === "register"
+        ? t("auth.spaceInvite.invalid")
+        : t("error.generic");
+    }
+    if (reason.code === "invalid_argument") return t("error.invalid");
+  }
+  if (reason instanceof TypeError) return t("error.unreachable");
+  return t("error.generic");
+}
+
+export function invitationError(
+  reason: unknown,
+): "used" | "expired" | "revoked" | "invalid" | "failed" {
+  if (reason instanceof ApiError) {
+    if (reason.code === "invitation_used") return "used";
+    if (reason.code === "invitation_expired") return "expired";
+    if (reason.code === "invitation_revoked") return "revoked";
+    if (reason.status === 400 || reason.status === 404 || reason.status === 410) return "invalid";
+  }
+  return "failed";
+}
+
+export function openAnswer(url: string): void {
+  try {
+    const target = new URL(url, window.location.origin);
+    if (target.protocol !== "https:" && target.protocol !== "http:") return;
+    if (target.username !== "" || target.password !== "") return;
+    browserLocation.assign(target.href);
+  } catch {
+    // A malformed answer never becomes a navigation target.
+  }
+}
+
+export function identifierLabel(config: DeploymentConfig | null): string {
+  return config?.require_email === true
+    ? t("auth.identifier.email")
+    : t("auth.identifier.username");
+}
+
+export function accountLabel(account: HostAccount): string {
+  return account.email ?? account.username ?? account.display_name;
+}
+
+export function normalizeCode(value: string): string {
+  return value.replace(/\D/g, "").slice(0, 6);
+}
+
+export function normalizeDeviceCode(value: string): string {
+  return value.replace(/\s+/g, "").toUpperCase().slice(0, 16);
+}

@@ -46,6 +46,18 @@ pub struct Session {
     pub created_at: i64,
     /// When the client last used its session.
     pub last_seen: i64,
+    /// The delegated credential that admitted this Session, when the Space
+    /// delegates sign-in to its Control Plane.
+    pub credential_source: Option<DelegatedCredentialSource>,
+}
+
+/// Which credential admitted a delegated Space Session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DelegatedCredentialSource {
+    /// The native Control Plane Bearer Session.
+    HostSession,
+    /// A browser credential derived by the one-time Space handoff.
+    SpaceSession,
 }
 
 /// A token's account and the session it belongs to.
@@ -396,6 +408,7 @@ pub(super) async fn issue_session_in(
         name: client.name,
         created_at,
         last_seen: created_at,
+        credential_source: None,
     };
     sqlx::query(
         "INSERT INTO sessions \
@@ -460,5 +473,6 @@ fn session_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Session, IdentityEr
         name: row.try_get("name")?,
         created_at: row.try_get("session_created_at")?,
         last_seen: row.try_get("session_last_seen")?,
+        credential_source: None,
     })
 }

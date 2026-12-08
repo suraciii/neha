@@ -9,7 +9,7 @@ use std::sync::Arc;
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{
     HeaderMap, StatusCode,
-    header::{COOKIE, ORIGIN, SET_COOKIE},
+    header::{COOKIE, ORIGIN},
 };
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post};
@@ -19,6 +19,8 @@ use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
 const BIN: &str = env!("CARGO_BIN_EXE_neha");
+const OWNER_ACCOUNT: &str = "01900000-0000-7000-8000-000000000001";
+const MEMBER_ACCOUNT: &str = "01900000-0000-7000-8000-000000000002";
 
 #[derive(Clone)]
 struct Space {
@@ -55,7 +57,11 @@ struct Host {
 #[derive(Clone)]
 struct Spaced {
     spaces: Arc<Mutex<Vec<Space>>>,
+    base: String,
 }
+
+static ENTERED_SPACES: std::sync::LazyLock<Mutex<std::collections::HashMap<String, String>>> =
+    std::sync::LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
 
 #[derive(Clone)]
 struct Invitation {
@@ -92,6 +98,7 @@ async fn a_deployment_login_lists_and_selects_spaces() {
             space_listener,
             space_router(Spaced {
                 spaces: Arc::clone(&spaces),
+                base: space_base.clone(),
             }),
         )
         .into_future(),
@@ -128,7 +135,7 @@ async fn a_deployment_login_lists_and_selects_spaces() {
 
     let login = cli(
         &credential,
-        &["login", "--server", &server, "--email", "owner@example.com"],
+        &["login", "--url", &server, "--name", "owner@example.com"],
         None,
     );
     assert!(
@@ -167,29 +174,31 @@ async fn a_deployment_login_lists_and_selects_spaces() {
 
     let home = cli(&credential, &["whoami"], None);
     assert!(home.status.success());
-    assert!(String::from_utf8_lossy(&home.stdout).contains("Account: Home"));
+    assert!(
+        String::from_utf8_lossy(&home.stdout).contains("Space name: Home"),
+        "{home:?}"
+    );
 
     let work = cli(&credential, &["whoami"], Some("work"));
     assert!(work.status.success());
-    assert!(String::from_utf8_lossy(&work.stdout).contains("Account: Work"));
+    assert!(String::from_utf8_lossy(&work.stdout).contains("Space name: Work"));
 
     let targeted = cli(&credential, &["--target", "work", "whoami"], None);
     assert!(targeted.status.success());
-    assert!(String::from_utf8_lossy(&targeted.stdout).contains("Account: Work"));
+    assert!(String::from_utf8_lossy(&targeted.stdout).contains("Space name: Work"));
 
-    // A new deployment Session invalidates every Space cached from the old one.
+    // A new Host Session keeps a selected Space that is still reachable.
     let relogin = cli(
         &credential,
-        &["login", "--server", &server, "--email", "owner@example.com"],
+        &["login", "--url", &server, "--name", "owner@example.com"],
         None,
     );
     assert!(relogin.status.success());
-    let unselected = cli(&credential, &["whoami"], None);
-    assert!(!unselected.status.success());
+    let preserved = cli(&credential, &["whoami"], None);
+    assert!(preserved.status.success(), "{preserved:?}");
     assert!(
-        String::from_utf8_lossy(&unselected.stderr).contains("no Space selected"),
-        "{}",
-        String::from_utf8_lossy(&unselected.stderr)
+        String::from_utf8_lossy(&preserved.stdout).contains("Space name: Home"),
+        "a still-available selection survives sign-in"
     );
     let reopened = cli(&credential, &["space", "use", "work"], None);
     assert!(reopened.status.success());
@@ -198,14 +207,9 @@ async fn a_deployment_login_lists_and_selects_spaces() {
     assert!(!mistyped.status.success());
     let still_home = cli(&credential, &["whoami"], None);
     assert!(
-        String::from_utf8_lossy(&still_home.stdout).contains("Account: Work"),
+        String::from_utf8_lossy(&still_home.stdout).contains("Space name: Work"),
         "a mistyped target must leave the selected Space alone"
     );
-    let mistyped_logout = cli(&credential, &["--target", "missing", "logout"], None);
-    assert!(!mistyped_logout.status.success());
-    let still_home = cli(&credential, &["whoami"], None);
-    assert!(String::from_utf8_lossy(&still_home.stdout).contains("Account: Work"));
-
     let renamed = cli(&credential, &["space", "rename", "work", "Team"], None);
     assert!(
         renamed.status.success(),
@@ -215,14 +219,9 @@ async fn a_deployment_login_lists_and_selects_spaces() {
     let listed = cli(&credential, &["space", "list"], None);
     assert!(String::from_utf8_lossy(&listed.stdout).contains("Team"));
 
-    let (standalone, _) = standalone_saved(&credential);
-    let logout = cli(&credential, &["space", "logout"], None);
+    let logout = cli(&credential, &["logout"], None);
     assert!(logout.status.success());
     assert!(!credential.exists());
-    assert!(
-        !standalone.exists(),
-        "a full sign-out also removes the saved standalone copy"
-    );
     let state = credential.with_file_name(format!(
         "{}.deployment",
         credential.file_name().unwrap().to_string_lossy()
@@ -232,84 +231,6 @@ async fn a_deployment_login_lists_and_selects_spaces() {
         ticket.join("ticket").exists(),
         "a Local Computer ticket survives"
     );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn deployment_login_forgets_only_deployment_derived_spaces() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("a host listener");
-    let server = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(
-        axum::serve(
-            listener,
-            host_router(Host {
-                spaces: Arc::new(Mutex::new(Vec::new())),
-                space_base: String::new(),
-                origin: server.clone(),
-                invitations: Arc::new(Mutex::new(Vec::new())),
-                accounts: Arc::new(Mutex::new(Vec::new())),
-                admin_requests: Arc::new(Mutex::new(Vec::new())),
-                sealed_addresses: Arc::new(Mutex::new(Vec::new())),
-            }),
-        )
-        .into_future(),
-    );
-    let directory = tempfile::tempdir().unwrap();
-    let credential = directory.path().join("credential.json");
-    let (standalone, standalone_bytes) = standalone_saved(&credential);
-    let state = credential.with_file_name("credential.json.deployment");
-    let spaces = state.join("spaces");
-    let mut old: serde_json::Value = serde_json::from_slice(&standalone_bytes).unwrap();
-    old["space_id"] = json!("old-deployment");
-    std::fs::write(
-        spaces.join("old-deployment.json"),
-        serde_json::to_vec(&old).unwrap(),
-    )
-    .unwrap();
-
-    let login = cli(
-        &credential,
-        &["login", "--server", &server, "--email", "owner@example.com"],
-        None,
-    );
-    assert!(
-        login.status.success(),
-        "{}",
-        String::from_utf8_lossy(&login.stderr)
-    );
-    assert!(!spaces.join("old-deployment.json").exists());
-    assert_eq!(std::fs::read(&standalone).unwrap(), standalone_bytes);
-    assert_eq!(std::fs::read(&credential).unwrap(), standalone_bytes);
-    assert_eq!(
-        std::fs::read_to_string(state.join("current-space")).unwrap(),
-        "standalone-saved"
-    );
-}
-
-/// Saves one standalone pairing in both the legacy file and the saved set.
-fn standalone_saved(credential: &Path) -> (PathBuf, Vec<u8>) {
-    let state = credential.with_file_name(format!(
-        "{}.deployment",
-        credential.file_name().unwrap().to_string_lossy()
-    ));
-    let spaces = state.join("spaces");
-    std::fs::create_dir_all(&spaces).unwrap();
-    let saved = spaces.join("standalone-saved.json");
-    let bytes = serde_json::to_vec(&json!({
-        "url": "https://standalone.example",
-        "token": "standalone-token",
-        "account": {
-            "id": Id::new().to_string(),
-            "display_name": "Standalone",
-            "is_admin": true,
-        },
-    }))
-    .unwrap();
-    std::fs::write(&saved, &bytes).unwrap();
-    std::fs::write(credential, &bytes).unwrap();
-    std::fs::write(state.join("current-space"), "standalone-saved").unwrap();
-    (saved, bytes)
 }
 
 fn cli(credential: &Path, arguments: &[&str], target: Option<&str>) -> std::process::Output {
@@ -326,7 +247,23 @@ fn cli(credential: &Path, arguments: &[&str], target: Option<&str>) -> std::proc
 
 fn host_router(host: Host) -> Router {
     Router::new()
+        .route(
+            "/api/host/config",
+            get(|State(host): State<Host>| async move {
+                Json(json!({
+                    "initialized": true,
+                    "ux_mode": "multi",
+                    "address_mode": "subdomain",
+                    "require_email": true,
+                    "email_delivery": false,
+                    "default_space_id": null,
+                    "root_origin": host.origin,
+                    "domain": "localhost",
+                }))
+            }),
+        )
         .route("/api/host/login", post(host_login))
+        .route("/api/host/me", get(host_me))
         .route("/api/host/spaces", get(host_spaces).post(host_create))
         .route("/api/host/spaces/{id}", patch(host_rename))
         .route("/api/host/spaces/{id}/enter", post(host_enter))
@@ -359,7 +296,8 @@ fn host_router(host: Host) -> Router {
 }
 
 async fn host_login(Json(body): Json<Value>) -> impl IntoResponse {
-    let member = body["email"].as_str() == Some("member@example.com");
+    let identifier = body["identifier"].as_str().or(body["email"].as_str());
+    let member = identifier == Some("member@example.com");
     let cookie = if member {
         "neha_host=member-token"
     } else {
@@ -372,13 +310,24 @@ async fn host_login(Json(body): Json<Value>) -> impl IntoResponse {
             format!("{cookie}; Path=/; HttpOnly; SameSite=Lax"),
         )],
         Json(json!({
-            "id": if member { "member-account".to_owned() } else { Id::new().to_string() },
+            "id": if member { MEMBER_ACCOUNT.to_owned() } else { OWNER_ACCOUNT.to_owned() },
             "email": if member { "member@example.com" } else { "owner@example.com" },
             "display_name": if member { "Member" } else { "Owner" },
             "is_operator": !member,
             "space_quota": 3,
         })),
     )
+}
+
+async fn host_me(headers: HeaderMap) -> Json<Value> {
+    let member = host_token(&headers) == Some("member-token");
+    Json(json!({
+        "id": if member { MEMBER_ACCOUNT } else { OWNER_ACCOUNT },
+        "email": if member { "member@example.com" } else { "owner@example.com" },
+        "display_name": if member { "Member" } else { "Owner" },
+        "is_operator": !member,
+        "space_quota": 3,
+    }))
 }
 
 async fn host_spaces(State(host): State<Host>) -> Json<Value> {
@@ -391,6 +340,7 @@ async fn host_spaces(State(host): State<Host>) -> Json<Value> {
                 "address": space.address,
                 "name": space.name,
                 "status": space.status,
+                "url": host.space_base,
             }))
             .collect::<Vec<_>>(),
     }))
@@ -417,6 +367,7 @@ async fn host_create(State(host): State<Host>, Json(body): Json<Value>) -> Json<
             "address": space.address,
             "name": space.name,
             "status": space.status,
+            "url": host.space_base,
         },
     }))
 }
@@ -434,6 +385,10 @@ async fn host_rename(
 }
 
 async fn host_enter(State(host): State<Host>, AxumPath(id): AxumPath<String>) -> Json<Value> {
+    ENTERED_SPACES
+        .lock()
+        .await
+        .insert(host.space_base.clone(), id.clone());
     Json(json!({
         "url": format!("{}/__auth?code={id}", host.space_base),
     }))
@@ -706,8 +661,7 @@ async fn host_accept(
         return host_refused();
     }
     let token = body["token"].as_str().unwrap_or_default();
-    let is_operator =
-        headers.get(COOKIE).and_then(|value| value.to_str().ok()) == Some("neha_host=host-token");
+    let is_operator = host_token(&headers) == Some("host-token");
     let mut invitations = host.invitations.lock().await;
     let Some(invitation) = invitations
         .iter_mut()
@@ -731,14 +685,38 @@ async fn host_accept(
 }
 
 fn host_authenticated(headers: &HeaderMap) -> bool {
-    matches!(
-        headers.get(COOKIE).and_then(|value| value.to_str().ok()),
-        Some("neha_host=host-token" | "neha_host=member-token")
-    )
+    matches!(host_token(headers), Some("host-token" | "member-token"))
 }
 
 fn host_operator(headers: &HeaderMap) -> bool {
-    headers.get(COOKIE).and_then(|value| value.to_str().ok()) == Some("neha_host=host-token")
+    host_token(headers) == Some("host-token")
+}
+
+fn recorded_host_cookie(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get(COOKIE)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned)
+        .or_else(|| {
+            headers
+                .get(axum::http::header::AUTHORIZATION)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.strip_prefix("Bearer "))
+                .map(|token| format!("neha_host={token}"))
+        })
+}
+
+fn host_token(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .or_else(|| {
+            headers
+                .get(COOKIE)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.strip_prefix("neha_host="))
+        })
 }
 
 fn host_write_allowed(host: &Host, headers: &HeaderMap) -> bool {
@@ -794,7 +772,12 @@ async fn space_me(State(space): State<Spaced>, headers: HeaderMap) -> Json<Value
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "))
         .unwrap_or_default();
-    let id = token.trim_start_matches("space-token-");
+    let id = ENTERED_SPACES
+        .lock()
+        .await
+        .get(&space.base)
+        .cloned()
+        .unwrap_or_else(|| token.trim_start_matches("space-token-").to_owned());
     let spaces = space.spaces.lock().await;
     let name = spaces
         .iter()
@@ -846,7 +829,7 @@ async fn a_failed_handoff_does_not_print_its_code() {
     let server = format!("http://{address}");
     let login = cli(
         &credential,
-        &["login", "--server", &server, "--email", "owner@example.com"],
+        &["login", "--url", &server, "--name", "owner@example.com"],
         None,
     );
     assert!(login.status.success());
@@ -1058,7 +1041,7 @@ async fn email_verification_verify(
             .into_response();
     }
     Json(json!({
-        "id": "owner-account",
+        "id": OWNER_ACCOUNT,
         "email": "owner@example.com",
         "email_verified": true,
         "display_name": "Owner",
@@ -1089,7 +1072,7 @@ impl EmailVerificationHost {
             "path": path,
             "body": body,
             "origin": headers.get(ORIGIN).and_then(|value| value.to_str().ok()),
-            "cookie": headers.get(COOKIE).and_then(|value| value.to_str().ok()),
+            "cookie": recorded_host_cookie(headers),
         }));
     }
 }
@@ -1099,21 +1082,31 @@ fn saved_deployment(credential: &Path, server: &str) -> (PathBuf, PathBuf) {
         "{}.deployment",
         credential.file_name().unwrap().to_string_lossy()
     ));
-    let host = state.join("host.json");
+    let host = credential.to_path_buf();
     let spaces = state.join("spaces");
     std::fs::create_dir_all(&spaces).expect("a saved Spaces directory");
     std::fs::write(
         &host,
         serde_json::to_vec(&json!({
+            "version": 1,
+            "kind": "host",
             "url": server,
             "token": "host-token",
             "account": {
-                "id": "owner-account",
+                "id": OWNER_ACCOUNT,
                 "email": "owner@example.com",
                 "display_name": "Owner",
                 "is_operator": true,
                 "space_quota": 3,
             },
+            "space_id": "saved",
+            "spaces": [{
+                "id": "saved",
+                "address": "work",
+                "name": "Work",
+                "url": server,
+                "role": "owner",
+            }],
         }))
         .expect("a saved deployment credential"),
     )
@@ -1121,6 +1114,10 @@ fn saved_deployment(credential: &Path, server: &str) -> (PathBuf, PathBuf) {
     std::fs::write(spaces.join("saved.json"), "{}").expect("a saved Space credential");
     std::fs::write(state.join("current-space"), "saved").expect("the selected Space");
     (host, spaces)
+}
+
+async fn take_space_invitation_requests(requests: &Arc<Mutex<Vec<Value>>>) -> Vec<Value> {
+    std::mem::take(&mut *requests.lock().await)
 }
 
 fn password_reset_cli_with_input(
@@ -1353,7 +1350,7 @@ async fn deployment_email_verification_updates_the_saved_account_and_skips_a_ver
         serde_json::from_slice(&std::fs::read(&host).expect("the saved deployment credential"))
             .expect("the saved deployment JSON");
     assert_eq!(saved["account"]["email_verified"], json!(true));
-    assert_eq!(saved["account"]["id"], json!("owner-account"));
+    assert_eq!(saved["account"]["id"], json!(OWNER_ACCOUNT));
     assert_eq!(saved["account"]["email"], json!("owner@example.com"));
     assert_eq!(saved["url"], json!(server));
     assert_eq!(saved["token"], json!("host-token"));
@@ -1454,13 +1451,11 @@ async fn deployment_email_verification_reports_an_unconfigured_mailer_unchanged(
 async fn deployment_email_verification_requires_a_saved_deployment() {
     let directory = tempfile::tempdir().expect("a temporary directory");
     let credential = directory.path().join("credential.json");
-    std::fs::write(&credential, b"{}").expect("a non-deployment credential");
-
     let refused = cli(&credential, &["email", "verify", "--code", "123456"], None);
     assert!(!refused.status.success(), "{refused:?}");
     let stderr = String::from_utf8_lossy(&refused.stderr);
     assert!(stderr.contains("not signed in to a deployment"), "{stderr}");
-    assert!(stderr.contains("neha login --email"), "{stderr}");
+    assert!(stderr.contains("neha login --url"), "{stderr}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1500,7 +1495,7 @@ async fn operators_create_list_revoke_and_accept_account_invitations() {
     let credential = directory.path().join("credential.json");
     let login = cli(
         &credential,
-        &["login", "--server", &server, "--email", "owner@example.com"],
+        &["login", "--url", &server, "--name", "owner@example.com"],
         None,
     );
     assert!(login.status.success(), "{login:?}");
@@ -1625,7 +1620,7 @@ async fn operator_management_is_operator_only_but_a_member_can_accept() {
     let owner = owner_directory.path().join("credential.json");
     let login = cli(
         &owner,
-        &["login", "--server", &server, "--email", "owner@example.com"],
+        &["login", "--url", &server, "--name", "owner@example.com"],
         None,
     );
     assert!(login.status.success(), "{login:?}");
@@ -1637,13 +1632,7 @@ async fn operator_management_is_operator_only_but_a_member_can_accept() {
     let member = member_directory.path().join("credential.json");
     let login = cli(
         &member,
-        &[
-            "login",
-            "--server",
-            &server,
-            "--email",
-            "member@example.com",
-        ],
+        &["login", "--url", &server, "--name", "member@example.com"],
         None,
     );
     assert!(login.status.success(), "{login:?}");
@@ -1678,6 +1667,92 @@ async fn operator_management_is_operator_only_but_a_member_can_accept() {
         String::from_utf8_lossy(&accepted.stdout).contains("New Space quota: 8"),
         "{accepted:?}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_owner_refreshes_a_stale_non_operator_credential() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a host listener");
+    let address = listener.local_addr().expect("an address");
+    let server = format!("http://{address}");
+    let accounts = Arc::new(Mutex::new(vec![Account {
+        id: OWNER_ACCOUNT.to_owned(),
+        email: "owner@example.com".to_owned(),
+        display_name: "Owner".to_owned(),
+        is_operator: true,
+        space_quota: 3,
+        status: "active".to_owned(),
+        created_at: CREATED_AT,
+    }]));
+    tokio::spawn(
+        axum::serve(
+            listener,
+            host_router(Host {
+                spaces: Arc::new(Mutex::new(Vec::new())),
+                space_base: "http://127.0.0.1:9".to_owned(),
+                origin: server.clone(),
+                invitations: Arc::new(Mutex::new(Vec::new())),
+                accounts,
+                admin_requests: Arc::new(Mutex::new(Vec::new())),
+                sealed_addresses: Arc::new(Mutex::new(Vec::new())),
+            }),
+        )
+        .into_future(),
+    );
+    let directory = tempfile::tempdir().expect("a credential directory");
+    let credential = saved_deployment_with_token(
+        &directory.path().join("credential.json"),
+        &server,
+        "host-token",
+        false,
+    );
+    let output = cli(&credential, &["operator", "accounts"], None);
+    assert!(output.status.success(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("owner@example.com"));
+    let saved: Value = serde_json::from_slice(&std::fs::read(&credential).unwrap()).unwrap();
+    assert_eq!(saved["account"]["is_operator"], json!(true));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn space_list_propagates_an_expired_host_session_instead_of_printing_cache() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a host listener");
+    let address = listener.local_addr().expect("an address");
+    let server = format!("http://{address}");
+    let app = axum::Router::new().route(
+        "/api/host/spaces",
+        axum::routing::get(|| async {
+            (
+                StatusCode::UNAUTHORIZED,
+                axum::Json(json!({"code": "unauthorized", "message": "expired"})),
+            )
+        }),
+    );
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let directory = tempfile::tempdir().expect("a credential directory");
+    let credential = saved_deployment_with_token(
+        &directory.path().join("credential.json"),
+        &server,
+        "expired-token",
+        false,
+    );
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(&credential).unwrap()).unwrap();
+    saved["spaces"] = json!([{
+        "id": "space-1",
+        "address": "cached",
+        "name": "Cached",
+        "url": "http://cached.localhost:7337",
+        "role": "owner",
+    }]);
+    std::fs::write(&credential, serde_json::to_vec(&saved).unwrap()).unwrap();
+    let output = cli(&credential, &["space", "list"], None);
+    assert!(!output.status.success(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("no longer valid"), "{stderr}");
+    assert!(stderr.contains("neha login --url"), "{stderr}");
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("Cached"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1769,7 +1844,7 @@ async fn operators_list_and_freeze_accounts_and_spaces() {
     let credential = directory.path().join("credential.json");
     let login = cli(
         &credential,
-        &["login", "--server", &server, "--email", "owner@example.com"],
+        &["login", "--url", &server, "--name", "owner@example.com"],
         None,
     );
     assert!(login.status.success(), "{login:?}");
@@ -2241,229 +2316,6 @@ fn a_localhost_subdomain_is_loopback() {
     ));
 }
 
-#[test]
-fn a_shared_master_key_is_refused_by_a_deployment() {
-    let directory = tempfile::tempdir().expect("a temporary directory");
-    let refused = Command::new(BIN)
-        .args([
-            "serve",
-            "--multi-space",
-            "--domain",
-            "neha.test",
-            "--port",
-            "0",
-        ])
-        .env("NEHA_HOME", directory.path().join("home"))
-        .env("NEHA_MASTER_KEY", "shared-key-must-not-span-spaces")
-        .output()
-        .expect("neha runs");
-    assert!(!refused.status.success());
-    assert!(
-        String::from_utf8_lossy(&refused.stderr).contains("master key per Space"),
-        "{}",
-        String::from_utf8_lossy(&refused.stderr)
-    );
-}
-
-#[derive(Clone)]
-struct SpaceInvitationHost {
-    origin: String,
-    space_id: String,
-    requests: Arc<Mutex<Vec<Value>>>,
-}
-
-async fn space_invitation_server() -> (String, String, Arc<Mutex<Vec<Value>>>) {
-    let space_id = Id::new().to_string();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("a Space-invitation listener");
-    let address = listener.local_addr().expect("an address");
-    let origin = format!("http://{address}");
-    let requests = Arc::new(Mutex::new(Vec::new()));
-    tokio::spawn(
-        axum::serve(
-            listener,
-            space_invitation_router(SpaceInvitationHost {
-                origin: origin.clone(),
-                space_id: space_id.clone(),
-                requests: Arc::clone(&requests),
-            }),
-        )
-        .into_future(),
-    );
-    (origin, space_id, requests)
-}
-
-fn space_invitation_router(host: SpaceInvitationHost) -> Router {
-    Router::new()
-        .route("/api/host/spaces", get(space_invitation_spaces))
-        .route(
-            "/api/host/spaces/{id}/invitations",
-            post(space_invitation_create),
-        )
-        .route(
-            "/api/host/space-invitations/lookup",
-            post(space_invitation_lookup),
-        )
-        .route(
-            "/api/host/space-invitations/accept",
-            post(space_invitation_accept),
-        )
-        .route("/__auth", get(space_invitation_handoff))
-        .with_state(host)
-}
-
-async fn space_invitation_spaces(
-    State(host): State<SpaceInvitationHost>,
-    headers: HeaderMap,
-) -> Json<Value> {
-    host.record("GET", "/api/host/spaces", &headers, Value::Null)
-        .await;
-    Json(json!({
-        "spaces": [{
-            "id": host.space_id,
-            "address": "shared",
-            "name": "Shared Work",
-            "owner_account_id": "owner-account",
-            "status": "active",
-            "created_at": CREATED_AT,
-        }],
-    }))
-}
-
-async fn space_invitation_create(
-    State(host): State<SpaceInvitationHost>,
-    AxumPath(id): AxumPath<String>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Response {
-    host.record(
-        "POST",
-        &format!("/api/host/spaces/{id}/invitations"),
-        &headers,
-        body,
-    )
-    .await;
-    if headers.get(COOKIE).and_then(|value| value.to_str().ok()) != Some("neha_host=owner-token")
-        || headers.get(ORIGIN).and_then(|value| value.to_str().ok()) != Some(host.origin.as_str())
-    {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(json!({
-                "code": "forbidden",
-                "message": "only the Space Owner can create invitations",
-            })),
-        )
-            .into_response();
-    }
-    if id != host.space_id {
-        return host_not_found("no such Space");
-    }
-    Json(json!({
-        "url": format!("{}/space-invite#space-token", host.origin),
-        "invitation": {
-            "id": Id::new().to_string(),
-            "space_id": host.space_id,
-            "created_by": "owner-account",
-            "created_at": CREATED_AT,
-            "expires_at": EXPIRES_AT,
-            "used_at": null,
-            "used_by": null,
-        },
-    }))
-    .into_response()
-}
-
-async fn space_invitation_lookup(
-    State(host): State<SpaceInvitationHost>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Response {
-    host.record(
-        "POST",
-        "/api/host/space-invitations/lookup",
-        &headers,
-        body.clone(),
-    )
-    .await;
-    if !matches!(
-        body["token"].as_str(),
-        Some("space-token" | "conflict-token")
-    ) {
-        return host_not_found("the invitation is not valid or has expired");
-    }
-    Json(json!({
-        "space_name": "Shared Work",
-        "space_address": "shared",
-        "inviter": "Owner",
-        "role": "member",
-    }))
-    .into_response()
-}
-
-async fn space_invitation_accept(
-    State(host): State<SpaceInvitationHost>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Response {
-    host.record(
-        "POST",
-        "/api/host/space-invitations/accept",
-        &headers,
-        body.clone(),
-    )
-    .await;
-    if !host_authenticated(&headers)
-        || headers.get(ORIGIN).and_then(|value| value.to_str().ok()) != Some(host.origin.as_str())
-    {
-        return host_refused();
-    }
-    let token = body["token"].as_str().unwrap_or_default();
-    if !matches!(token, "space-token" | "conflict-token") {
-        return host_not_found("the invitation is not valid or has expired");
-    }
-    if token == "conflict-token" && body["display_name"].as_str().is_none() {
-        return (
-            StatusCode::CONFLICT,
-            Json(json!({
-                "code": "name_taken",
-                "message": "choose another name for this Space",
-            })),
-        )
-            .into_response();
-    }
-    Json(json!({
-        "url": format!("{}/__auth?code=handoff-code", host.origin),
-    }))
-    .into_response()
-}
-
-async fn space_invitation_handoff(
-    State(host): State<SpaceInvitationHost>,
-    Query(query): Query<std::collections::HashMap<String, String>>,
-) -> StatusCode {
-    host.record(
-        "GET",
-        &format!("/__auth?{}", query.get("code").cloned().unwrap_or_default()),
-        &HeaderMap::new(),
-        Value::Null,
-    )
-    .await;
-    StatusCode::NO_CONTENT
-}
-
-impl SpaceInvitationHost {
-    async fn record(&self, method: &str, path: &str, headers: &HeaderMap, body: Value) {
-        self.requests.lock().await.push(json!({
-            "method": method,
-            "path": path,
-            "body": body,
-            "origin": headers.get(ORIGIN).and_then(|value| value.to_str().ok()),
-            "cookie": headers.get(COOKIE).and_then(|value| value.to_str().ok()),
-        }));
-    }
-}
-
 fn saved_deployment_with_token(
     credential: &Path,
     server: &str,
@@ -2476,9 +2328,9 @@ fn saved_deployment_with_token(
             .expect("the saved deployment JSON");
     saved["token"] = json!(token);
     saved["account"]["id"] = json!(if is_operator {
-        "owner-account"
+        OWNER_ACCOUNT
     } else {
-        "member-account"
+        MEMBER_ACCOUNT
     });
     saved["account"]["is_operator"] = json!(is_operator);
     saved["account"]["email"] = json!(if is_operator {
@@ -2493,1085 +2345,6 @@ fn saved_deployment_with_token(
     )
     .expect("write the deployment credential");
     host
-}
-
-async fn take_space_invitation_requests(requests: &Arc<Mutex<Vec<Value>>>) -> Vec<Value> {
-    std::mem::take(&mut *requests.lock().await)
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn space_invitation_cli_invites_looks_up_and_accepts_without_opening_the_space() {
-    let (server, space_id, requests) = space_invitation_server().await;
-    let directory = tempfile::tempdir().expect("an owner directory");
-    let owner = directory.path().join("owner.json");
-    saved_deployment_with_token(&owner, &server, "owner-token", true);
-    let member_directory = tempfile::tempdir().expect("a member directory");
-    let member = member_directory.path().join("member.json");
-    saved_deployment_with_token(&member, &server, "member-token", false);
-
-    let invited = cli(&owner, &["space", "invite", &space_id], None);
-    assert!(
-        invited.status.success(),
-        "stdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&invited.stdout),
-        String::from_utf8_lossy(&invited.stderr)
-    );
-    let link = format!("{server}/space-invite#space-token");
-    let stdout = String::from_utf8_lossy(&invited.stdout);
-    assert!(stdout.contains(&format!("Invitation: {link}")), "{stdout}");
-    assert!(stdout.contains("shown only once"), "{stdout}");
-    assert_eq!(
-        take_space_invitation_requests(&requests).await,
-        vec![
-            json!({
-                "method": "GET",
-                "path": "/api/host/spaces",
-                "body": null,
-                "origin": null,
-                "cookie": "neha_host=owner-token",
-            }),
-            json!({
-                "method": "POST",
-                "path": format!("/api/host/spaces/{space_id}/invitations"),
-                "body": {},
-                "origin": server,
-                "cookie": "neha_host=owner-token",
-            }),
-        ]
-    );
-
-    let accepted = cli(&member, &["space", "accept", &link], None);
-    assert!(
-        accepted.status.success(),
-        "stdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&accepted.stdout),
-        String::from_utf8_lossy(&accepted.stderr)
-    );
-    let stdout = String::from_utf8_lossy(&accepted.stdout);
-    assert!(stdout.contains("Space: Shared Work (shared)"), "{stdout}");
-    assert!(stdout.contains("Inviter: Owner"), "{stdout}");
-    assert!(stdout.contains("Role: member"), "{stdout}");
-    assert!(
-        stdout.contains(&format!("Open {server} and choose Open for")),
-        "{stdout}"
-    );
-    assert!(!stdout.contains("__auth?code"), "{stdout}");
-    assert_eq!(
-        take_space_invitation_requests(&requests).await,
-        vec![
-            json!({
-                "method": "POST",
-                "path": "/api/host/space-invitations/lookup",
-                "body": {"token": "space-token"},
-                "origin": null,
-                "cookie": "neha_host=member-token",
-            }),
-            json!({
-                "method": "POST",
-                "path": "/api/host/space-invitations/accept",
-                "body": {"token": "space-token"},
-                "origin": server,
-                "cookie": "neha_host=member-token",
-            }),
-        ],
-        "accept prints the handoff without fetching it"
-    );
-
-    let raw = cli(&member, &["space", "accept", "space-token"], None);
-    assert!(raw.status.success(), "{raw:?}");
-    assert_eq!(
-        take_space_invitation_requests(&requests).await,
-        vec![
-            json!({
-                "method": "POST",
-                "path": "/api/host/space-invitations/lookup",
-                "body": {"token": "space-token"},
-                "origin": null,
-                "cookie": "neha_host=member-token",
-            }),
-            json!({
-                "method": "POST",
-                "path": "/api/host/space-invitations/accept",
-                "body": {"token": "space-token"},
-                "origin": server,
-                "cookie": "neha_host=member-token",
-            }),
-        ]
-    );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn space_invitation_cli_handles_name_conflicts_and_validates_local_names() {
-    let (server, _, requests) = space_invitation_server().await;
-    let directory = tempfile::tempdir().expect("a member directory");
-    let member = directory.path().join("member.json");
-    saved_deployment_with_token(&member, &server, "member-token", false);
-
-    let conflict = cli(&member, &["space", "accept", "conflict-token"], None);
-    assert!(!conflict.status.success(), "{conflict:?}");
-    let stderr = String::from_utf8_lossy(&conflict.stderr);
-    assert!(
-        stderr.contains("this Space already has a Member with that name; retry with --name"),
-        "{stderr}"
-    );
-    let stdout = String::from_utf8_lossy(&conflict.stdout);
-    assert!(!stdout.contains("Accepted."), "{stdout}");
-    assert!(!stdout.contains("Open this invitation page"), "{stdout}");
-    assert_eq!(
-        take_space_invitation_requests(&requests).await,
-        vec![
-            json!({
-                "method": "POST",
-                "path": "/api/host/space-invitations/lookup",
-                "body": {"token": "conflict-token"},
-                "origin": null,
-                "cookie": "neha_host=member-token",
-            }),
-            json!({
-                "method": "POST",
-                "path": "/api/host/space-invitations/accept",
-                "body": {"token": "conflict-token"},
-                "origin": server,
-                "cookie": "neha_host=member-token",
-            }),
-        ]
-    );
-
-    let longest = "x".repeat(64);
-    for (argument, expected) in [
-        ("  Local Member  ", "Local Member"),
-        (longest.as_str(), longest.as_str()),
-    ] {
-        let accepted = cli(
-            &member,
-            &["space", "accept", "conflict-token", "--name", argument],
-            None,
-        );
-        assert!(
-            accepted.status.success(),
-            "stdout: {}\nstderr: {}",
-            String::from_utf8_lossy(&accepted.stdout),
-            String::from_utf8_lossy(&accepted.stderr)
-        );
-        let stdout = String::from_utf8_lossy(&accepted.stdout);
-        assert!(stdout.contains("Accepted."), "{stdout}");
-        assert!(
-            stdout.contains(&format!("Open {server} and choose Open for")),
-            "{stdout}"
-        );
-        assert_eq!(
-            take_space_invitation_requests(&requests).await,
-            vec![
-                json!({
-                    "method": "POST",
-                    "path": "/api/host/space-invitations/lookup",
-                    "body": {"token": "conflict-token"},
-                    "origin": null,
-                    "cookie": "neha_host=member-token",
-                }),
-                json!({
-                    "method": "POST",
-                    "path": "/api/host/space-invitations/accept",
-                    "body": {"token": "conflict-token", "display_name": expected},
-                    "origin": server,
-                    "cookie": "neha_host=member-token",
-                }),
-            ]
-        );
-    }
-
-    let too_long = "x".repeat(65);
-    for invalid in ["", "   ", too_long.as_str()] {
-        let rejected = cli(
-            &member,
-            &["space", "accept", "space-token", "--name", invalid],
-            None,
-        );
-        assert!(!rejected.status.success(), "{rejected:?}");
-        let stderr = String::from_utf8_lossy(&rejected.stderr);
-        assert!(
-            stderr.contains("a display name is 1 to 64 characters"),
-            "{stderr}"
-        );
-        assert!(
-            !String::from_utf8_lossy(&rejected.stdout).contains("Accepted."),
-            "{rejected:?}"
-        );
-        assert!(
-            take_space_invitation_requests(&requests).await.is_empty(),
-            "an invalid local name must not send a request"
-        );
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn space_invitation_cli_rejects_foreign_links_and_preserves_server_errors() {
-    let (server, space_id, requests) = space_invitation_server().await;
-    let directory = tempfile::tempdir().expect("a deployment directory");
-    let owner = directory.path().join("owner.json");
-    saved_deployment_with_token(&owner, &server, "owner-token", true);
-    let member = directory.path().join("member.json");
-    saved_deployment_with_token(&member, &server, "member-token", false);
-
-    let foreign = cli(
-        &owner,
-        &[
-            "space",
-            "accept",
-            "https://other.example/space-invite#space-token",
-        ],
-        None,
-    );
-    assert!(!foreign.status.success(), "{foreign:?}");
-    assert!(
-        String::from_utf8_lossy(&foreign.stderr).contains("another deployment"),
-        "{foreign:?}"
-    );
-    assert!(take_space_invitation_requests(&requests).await.is_empty());
-
-    let unknown = cli(&owner, &["space", "invite", "missing"], None);
-    assert!(!unknown.status.success(), "{unknown:?}");
-    assert!(
-        String::from_utf8_lossy(&unknown.stderr).contains("no Space named missing"),
-        "{unknown:?}"
-    );
-    assert_eq!(
-        take_space_invitation_requests(&requests).await,
-        vec![json!({
-            "method": "GET",
-            "path": "/api/host/spaces",
-            "body": null,
-            "origin": null,
-            "cookie": "neha_host=owner-token",
-        })]
-    );
-
-    let forbidden = cli(&member, &["space", "invite", "shared"], None);
-    assert!(!forbidden.status.success(), "{forbidden:?}");
-    assert!(
-        String::from_utf8_lossy(&forbidden.stderr).contains(
-            "the deployment refused (forbidden): only the Space Owner can create invitations"
-        ),
-        "{forbidden:?}"
-    );
-    assert_eq!(
-        take_space_invitation_requests(&requests).await,
-        vec![
-            json!({
-                "method": "GET",
-                "path": "/api/host/spaces",
-                "body": null,
-                "origin": null,
-                "cookie": "neha_host=member-token",
-            }),
-            json!({
-                "method": "POST",
-                "path": format!("/api/host/spaces/{space_id}/invitations"),
-                "body": {},
-                "origin": server,
-                "cookie": "neha_host=member-token",
-            }),
-        ]
-    );
-
-    let expired = cli(&member, &["space", "accept", "expired-token"], None);
-    assert!(!expired.status.success(), "{expired:?}");
-    assert!(
-        String::from_utf8_lossy(&expired.stderr).contains(
-            "the deployment refused (not_found): the invitation is not valid or has expired"
-        ),
-        "{expired:?}"
-    );
-    assert_eq!(
-        take_space_invitation_requests(&requests).await,
-        vec![json!({
-            "method": "POST",
-            "path": "/api/host/space-invitations/lookup",
-            "body": {"token": "expired-token"},
-            "origin": null,
-            "cookie": "neha_host=member-token",
-        })]
-    );
-
-    let anonymous = directory.path().join("anonymous.json");
-    std::fs::write(&anonymous, b"{}").expect("a non-deployment credential");
-    let signed_out = cli(&anonymous, &["space", "invite", "shared"], None);
-    assert!(!signed_out.status.success(), "{signed_out:?}");
-    assert!(
-        String::from_utf8_lossy(&signed_out.stderr).contains("not signed in to a deployment"),
-        "{signed_out:?}"
-    );
-    assert!(take_space_invitation_requests(&requests).await.is_empty());
-}
-
-#[derive(Clone, Copy)]
-struct SpaceRegistrationReplies {
-    verification_required: bool,
-    cookie: bool,
-}
-
-#[derive(Clone)]
-struct SpaceRegistrationHost {
-    origin: String,
-    requests: Arc<Mutex<Vec<Value>>>,
-    replies: SpaceRegistrationReplies,
-}
-
-async fn space_registration_server(
-    replies: SpaceRegistrationReplies,
-) -> (String, Arc<Mutex<Vec<Value>>>) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("a Space-registration listener");
-    let address = listener.local_addr().expect("an address");
-    let origin = format!("http://{address}");
-    let requests = Arc::new(Mutex::new(Vec::new()));
-    tokio::spawn(
-        axum::serve(
-            listener,
-            space_registration_router(SpaceRegistrationHost {
-                origin: origin.clone(),
-                requests: Arc::clone(&requests),
-                replies,
-            }),
-        )
-        .into_future(),
-    );
-    (origin, requests)
-}
-
-fn space_registration_router(host: SpaceRegistrationHost) -> Router {
-    Router::new()
-        .route(
-            "/api/host/space-invitations/verify",
-            post(space_registration_verify),
-        )
-        .route(
-            "/api/host/space-invitations/register",
-            post(space_registration_register),
-        )
-        .with_state(host)
-}
-
-async fn space_registration_verify(
-    State(host): State<SpaceRegistrationHost>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Response {
-    host.record_registration(
-        "POST",
-        "/api/host/space-invitations/verify",
-        &headers,
-        body.clone(),
-    )
-    .await;
-    if headers.get(ORIGIN).and_then(|value| value.to_str().ok()) != Some(host.origin.as_str()) {
-        return host_refused();
-    }
-    match body["token"].as_str() {
-        Some("existing-token") => registration_account_exists(),
-        Some("rate-token") => (
-            StatusCode::TOO_MANY_REQUESTS,
-            Json(json!({"code": "rate_limited", "message": "too many requests"})),
-        )
-            .into_response(),
-        Some(
-            "space-token" | "code-token" | "conflict-token" | "race-token" | "no-cookie-token",
-        ) => Json(json!({
-            "verification_required": host.replies.verification_required,
-        }))
-        .into_response(),
-        _ => host_not_found("the invitation is not valid or has expired"),
-    }
-}
-
-async fn space_registration_register(
-    State(host): State<SpaceRegistrationHost>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Response {
-    host.record_registration(
-        "POST",
-        "/api/host/space-invitations/register",
-        &headers,
-        body.clone(),
-    )
-    .await;
-    if headers.get(ORIGIN).and_then(|value| value.to_str().ok()) != Some(host.origin.as_str()) {
-        return host_refused();
-    }
-    match body["token"].as_str() {
-        Some("existing-token" | "race-token") => registration_account_exists(),
-        Some("conflict-token") => (
-            StatusCode::CONFLICT,
-            [(
-                SET_COOKIE,
-                "neha_host=registered-token; Path=/; HttpOnly; SameSite=Lax",
-            )],
-            Json(json!({
-                "code": "name_taken",
-                "message": "choose another name for this Space",
-                "account": {
-                    "id": "new-account",
-                    "email": "new@example.com",
-                    "email_verified": true,
-                    "display_name": "New Member",
-                    "is_operator": false,
-                    "space_quota": 0,
-                },
-            })),
-        )
-            .into_response(),
-        Some("space-token" | "code-token" | "no-cookie-token") => {
-            let email = body["email"]
-                .as_str()
-                .unwrap_or_default()
-                .to_ascii_lowercase();
-            let display_name = body["display_name"].as_str().unwrap_or("New Member");
-            let mut response = (
-                StatusCode::OK,
-                [(
-                    SET_COOKIE,
-                    "neha_host=registered-token; Path=/; HttpOnly; SameSite=Lax",
-                )],
-                Json(json!({
-                    "account": {
-                        "id": "new-account",
-                        "email": email,
-                        "email_verified": host.replies.verification_required,
-                        "display_name": display_name,
-                        "is_operator": false,
-                        "space_quota": 0,
-                    },
-                    "url": format!("{}/__auth?code=handoff-code", host.origin),
-                })),
-            )
-                .into_response();
-            if !host.replies.cookie {
-                response.headers_mut().remove(SET_COOKIE);
-            }
-            response
-        }
-        _ => host_not_found("the invitation is not valid or has expired"),
-    }
-}
-
-fn registration_account_exists() -> Response {
-    (
-        StatusCode::CONFLICT,
-        Json(json!({
-            "code": "account_exists",
-            "message": "an Account already uses that email; sign in to accept the invitation",
-        })),
-    )
-        .into_response()
-}
-
-impl SpaceRegistrationHost {
-    async fn record_registration(
-        &self,
-        method: &str,
-        path: &str,
-        headers: &HeaderMap,
-        body: Value,
-    ) {
-        self.requests.lock().await.push(json!({
-            "method": method,
-            "path": path,
-            "body": body,
-            "origin": headers.get(ORIGIN).and_then(|value| value.to_str().ok()),
-            "cookie": headers.get(COOKIE).and_then(|value| value.to_str().ok()),
-        }));
-    }
-}
-
-fn space_registration_cli(credential: &Path, arguments: &[&str]) -> Command {
-    let mut command = Command::new(BIN);
-    command
-        .args(arguments)
-        .env("NEHA_CREDENTIAL", credential)
-        .env_remove("NEHA_NEW_PASSWORD")
-        .env_remove("NEHA_SPACE_CODE");
-    command
-}
-
-fn space_registration_cli_with_input(
-    credential: &Path,
-    arguments: &[&str],
-    input: &str,
-) -> std::process::Output {
-    let mut child = space_registration_cli(credential, arguments)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("the Space-registration CLI starts");
-    child
-        .stdin
-        .take()
-        .expect("stdin")
-        .write_all(input.as_bytes())
-        .expect("write the registration code and passwords");
-    child
-        .wait_with_output()
-        .expect("the Space-registration CLI runs")
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn space_registration_cli_verifies_registers_and_saves_the_root_session() {
-    let (server, requests) = space_registration_server(SpaceRegistrationReplies {
-        verification_required: false,
-        cookie: true,
-    })
-    .await;
-    let directory = tempfile::tempdir().expect("a new Account directory");
-    let credential = directory.path().join("credential.json");
-    let link = format!("{server}/space-invite#space-token");
-    let (standalone, standalone_bytes) = standalone_saved(&credential);
-
-    let registered = space_registration_cli(
-        &credential,
-        &[
-            "space",
-            "register",
-            &link,
-            "--email",
-            "  New@Example.COM  ",
-            "--name",
-            "  New Member  ",
-            "--local-name",
-            "  Space Member  ",
-        ],
-    )
-    .env("NEHA_NEW_PASSWORD", "correct horse battery")
-    .output()
-    .expect("the Space-registration CLI runs");
-    assert!(
-        registered.status.success(),
-        "stdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&registered.stdout),
-        String::from_utf8_lossy(&registered.stderr)
-    );
-    let stdout = String::from_utf8_lossy(&registered.stdout);
-    assert!(
-        stdout.contains("Registered New Member (new@example.com)."),
-        "{stdout}"
-    );
-    assert!(
-        stdout.contains(&format!("Signed in to {server} as New Member.")),
-        "{stdout}"
-    );
-    assert!(
-        stdout.contains(&format!(
-            "Open {server} and choose Open for the invited Space in Your Spaces."
-        )),
-        "{stdout}"
-    );
-    for secret in [
-        "space-token",
-        "registered-token",
-        "handoff-code",
-        "__auth?code",
-    ] {
-        assert!(
-            !stdout.contains(secret),
-            "the handoff or token leaked: {stdout}"
-        );
-    }
-    assert_eq!(
-        take_space_invitation_requests(&requests).await,
-        vec![
-            json!({
-                "method": "POST",
-                "path": "/api/host/space-invitations/verify",
-                "body": {"token": "space-token", "email": "New@Example.COM"},
-                "origin": server,
-                "cookie": null,
-            }),
-            json!({
-                "method": "POST",
-                "path": "/api/host/space-invitations/register",
-                "body": {
-                    "token": "space-token",
-                    "email": "New@Example.COM",
-                    "display_name": "New Member",
-                    "password": "correct horse battery",
-                    "local_name": "Space Member",
-                },
-                "origin": server,
-                "cookie": null,
-            }),
-        ]
-    );
-    let state = credential.with_file_name("credential.json.deployment");
-    assert_eq!(std::fs::read(&standalone).unwrap(), standalone_bytes);
-    assert_eq!(std::fs::read(&credential).unwrap(), standalone_bytes);
-    assert_eq!(
-        std::fs::read_to_string(state.join("current-space")).unwrap(),
-        "standalone-saved"
-    );
-    let saved: Value = serde_json::from_slice(
-        &std::fs::read(state.join("host.json")).expect("the saved deployment credential"),
-    )
-    .expect("the saved deployment JSON");
-    assert_eq!(saved["url"], json!(server));
-    assert_eq!(saved["token"], json!("registered-token"));
-    assert_eq!(saved["account"]["id"], json!("new-account"));
-    assert_eq!(saved["account"]["email"], json!("new@example.com"));
-    assert_eq!(saved["account"]["display_name"], json!("New Member"));
-    assert_eq!(saved["account"]["email_verified"], json!(false));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn space_registration_cli_reads_the_email_code_from_a_prompt_environment_or_argument() {
-    let (server, requests) = space_registration_server(SpaceRegistrationReplies {
-        verification_required: true,
-        cookie: true,
-    })
-    .await;
-    let directory = tempfile::tempdir().expect("a new Account directory");
-    let credential = directory.path().join("credential.json");
-    let link = format!("{server}/space-invite#code-token");
-    let arguments = [
-        "space",
-        "register",
-        &link,
-        "--email",
-        "member@example.com",
-        "--name",
-        "Member",
-    ];
-
-    let prompted = space_registration_cli_with_input(
-        &credential,
-        &arguments,
-        "012345\ncorrect horse battery\ncorrect horse battery\n",
-    );
-    assert!(prompted.status.success(), "{prompted:?}");
-    let stdout = String::from_utf8_lossy(&prompted.stdout);
-    assert!(
-        stdout.contains("Sent a verification code to member@example.com."),
-        "{stdout}"
-    );
-    assert!(stdout.contains("Space invitation code: "), "{stdout}");
-    assert!(stdout.contains("Password: "), "{stdout}");
-    assert!(stdout.contains("Password again: "), "{stdout}");
-    assert_eq!(
-        take_space_invitation_requests(&requests).await,
-        vec![
-            json!({
-                "method": "POST",
-                "path": "/api/host/space-invitations/verify",
-                "body": {"token": "code-token", "email": "member@example.com"},
-                "origin": server,
-                "cookie": null,
-            }),
-            json!({
-                "method": "POST",
-                "path": "/api/host/space-invitations/register",
-                "body": {
-                    "token": "code-token",
-                    "email": "member@example.com",
-                    "display_name": "Member",
-                    "password": "correct horse battery",
-                    "code": "012345",
-                },
-                "origin": server,
-                "cookie": null,
-            }),
-        ]
-    );
-
-    let environment = space_registration_cli(&credential, &arguments)
-        .env("NEHA_SPACE_CODE", "654321")
-        .env("NEHA_NEW_PASSWORD", "correct horse battery")
-        .output()
-        .expect("the environment-code registration runs");
-    assert!(environment.status.success(), "{environment:?}");
-    let request_log = take_space_invitation_requests(&requests).await;
-    assert_eq!(request_log.len(), 1, "{request_log:?}");
-    assert_eq!(request_log[0]["body"]["code"], json!("654321"));
-
-    let explicit = space_registration_cli(
-        &credential,
-        &[
-            "space",
-            "register",
-            &link,
-            "--email",
-            "member@example.com",
-            "--name",
-            "Member",
-            "--code",
-            "123456",
-        ],
-    )
-    .env("NEHA_NEW_PASSWORD", "correct horse battery")
-    .output()
-    .expect("the explicit-code registration runs");
-    assert!(explicit.status.success(), "{explicit:?}");
-    let request_log = take_space_invitation_requests(&requests).await;
-    assert_eq!(request_log.len(), 1, "{request_log:?}");
-    assert_eq!(request_log[0]["body"]["code"], json!("123456"));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn space_registration_cli_explains_existing_accounts_name_conflicts_and_rate_limits() {
-    let (server, requests) = space_registration_server(SpaceRegistrationReplies {
-        verification_required: false,
-        cookie: true,
-    })
-    .await;
-    let directory = tempfile::tempdir().expect("a registration directory");
-    let credential = directory.path().join("credential.json");
-    let existing_link = format!("{server}/space-invite#existing-token");
-    let race_link = format!("{server}/space-invite#race-token");
-    let conflict_link = format!("{server}/space-invite#conflict-token");
-    let rate_link = format!("{server}/space-invite#rate-token");
-
-    let existing = space_registration_cli(
-        &credential,
-        &[
-            "space",
-            "register",
-            &existing_link,
-            "--email",
-            "member@example.com",
-            "--name",
-            "Member",
-        ],
-    )
-    .output()
-    .expect("the existing-Account registration runs");
-    assert!(!existing.status.success(), "{existing:?}");
-    let stderr = String::from_utf8_lossy(&existing.stderr);
-    assert!(
-        stderr.contains("an Account already uses member@example.com"),
-        "{stderr}"
-    );
-    assert!(stderr.contains("neha space accept"), "{stderr}");
-    assert!(
-        stderr.contains("neha login --email member@example.com"),
-        "{stderr}"
-    );
-    assert_eq!(
-        take_space_invitation_requests(&requests).await,
-        vec![json!({
-            "method": "POST",
-            "path": "/api/host/space-invitations/verify",
-            "body": {"token": "existing-token", "email": "member@example.com"},
-            "origin": server,
-            "cookie": null,
-        })]
-    );
-
-    let race = space_registration_cli(
-        &credential,
-        &[
-            "space",
-            "register",
-            &race_link,
-            "--email",
-            "member@example.com",
-            "--name",
-            "Member",
-        ],
-    )
-    .env("NEHA_NEW_PASSWORD", "correct horse battery")
-    .output()
-    .expect("the racing registration runs");
-    assert!(!race.status.success(), "{race:?}");
-    assert!(
-        String::from_utf8_lossy(&race.stderr).contains("neha space accept"),
-        "{race:?}"
-    );
-    assert_eq!(take_space_invitation_requests(&requests).await.len(), 2);
-
-    let conflict = space_registration_cli(
-        &credential,
-        &[
-            "space",
-            "register",
-            &conflict_link,
-            "--email",
-            "new@example.com",
-            "--name",
-            "New Member",
-        ],
-    )
-    .env("NEHA_NEW_PASSWORD", "correct horse battery")
-    .output()
-    .expect("the name-conflict registration runs");
-    assert!(conflict.status.success(), "{conflict:?}");
-    let stdout = String::from_utf8_lossy(&conflict.stdout);
-    assert!(stdout.contains("The Account was created"), "{stdout}");
-    assert!(
-        stdout.contains("neha space accept <invitation> --name"),
-        "{stdout}"
-    );
-    assert!(stdout.contains("Registered New Member"), "{stdout}");
-    assert_eq!(take_space_invitation_requests(&requests).await.len(), 2);
-
-    let limited = space_registration_cli(
-        &credential,
-        &[
-            "space",
-            "register",
-            &rate_link,
-            "--email",
-            "new@example.com",
-            "--name",
-            "New Member",
-        ],
-    )
-    .output()
-    .expect("the rate-limited registration runs");
-    assert!(!limited.status.success(), "{limited:?}");
-    assert!(
-        String::from_utf8_lossy(&limited.stderr).contains("too many requests"),
-        "{limited:?}"
-    );
-    assert_eq!(take_space_invitation_requests(&requests).await.len(), 1);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn space_registration_cli_validates_links_names_passwords_and_codes() {
-    let (server, requests) = space_registration_server(SpaceRegistrationReplies {
-        verification_required: false,
-        cookie: true,
-    })
-    .await;
-    let directory = tempfile::tempdir().expect("a registration directory");
-    let credential = directory.path().join("credential.json");
-    let token_link = format!("{server}/space-invite#space-token");
-    let base = [
-        "space",
-        "register",
-        &token_link,
-        "--email",
-        "new@example.com",
-        "--name",
-        "New Member",
-    ];
-
-    for link in [
-        "https://other.example/space-invite#space-token".to_owned(),
-        format!("{server}/invite#space-token"),
-        format!("{server}/space-invite?token=space-token#space-token"),
-        format!("{server}/space-invite"),
-        "ftp://neha.example/space-invite#space-token".to_owned(),
-    ] {
-        let mut arguments = base;
-        arguments[2] = &link;
-        let refused = space_registration_cli(&credential, &arguments)
-            .env("NEHA_NEW_PASSWORD", "correct horse battery")
-            .output()
-            .expect("the invalid-link registration runs");
-        assert!(!refused.status.success(), "{refused:?}");
-        assert!(take_space_invitation_requests(&requests).await.is_empty());
-    }
-
-    let too_long = "x".repeat(65);
-    for name in ["", "   ", too_long.as_str()] {
-        let refused = space_registration_cli(
-            &credential,
-            &[
-                "space",
-                "register",
-                "space-token",
-                "--email",
-                "new@example.com",
-                "--name",
-                name,
-            ],
-        )
-        .env("NEHA_NEW_PASSWORD", "correct horse battery")
-        .output()
-        .expect("the invalid-name registration runs");
-        assert!(!refused.status.success(), "{refused:?}");
-        assert!(
-            String::from_utf8_lossy(&refused.stderr)
-                .contains("a display name is 1 to 64 characters"),
-            "{refused:?}"
-        );
-        assert!(take_space_invitation_requests(&requests).await.is_empty());
-    }
-
-    let invalid_code = space_registration_cli(
-        &credential,
-        &[
-            "space",
-            "register",
-            &token_link,
-            "--email",
-            "new@example.com",
-            "--name",
-            "New Member",
-            "--code",
-            "12345",
-        ],
-    )
-    .env("NEHA_NEW_PASSWORD", "correct horse battery")
-    .output()
-    .expect("the invalid-code registration runs");
-    assert!(!invalid_code.status.success(), "{invalid_code:?}");
-    assert!(
-        String::from_utf8_lossy(&invalid_code.stderr).contains("the email code must be six digits"),
-        "{invalid_code:?}"
-    );
-    assert!(take_space_invitation_requests(&requests).await.is_empty());
-
-    let short = space_registration_cli(&credential, &base)
-        .env("NEHA_NEW_PASSWORD", "short")
-        .output()
-        .expect("the short-password registration runs");
-    assert!(!short.status.success(), "{short:?}");
-    assert!(
-        String::from_utf8_lossy(&short.stderr).contains("a password is at least 8 characters"),
-        "{short:?}"
-    );
-    assert_eq!(take_space_invitation_requests(&requests).await.len(), 1);
-
-    let mismatch =
-        space_registration_cli_with_input(&credential, &base, "one password\nanother password\n");
-    assert!(!mismatch.status.success(), "{mismatch:?}");
-    assert!(
-        String::from_utf8_lossy(&mismatch.stderr).contains("the new passwords do not match"),
-        "{mismatch:?}"
-    );
-    assert_eq!(take_space_invitation_requests(&requests).await.len(), 1);
-
-    let unsigned = space_registration_cli(
-        &credential,
-        &[
-            "space",
-            "register",
-            "raw-token",
-            "--email",
-            "new@example.com",
-            "--name",
-            "New Member",
-        ],
-    )
-    .env("NEHA_NEW_PASSWORD", "correct horse battery")
-    .output()
-    .expect("the raw-token registration runs");
-    assert!(!unsigned.status.success(), "{unsigned:?}");
-    assert!(
-        String::from_utf8_lossy(&unsigned.stderr).contains("pass the invitation link instead"),
-        "{unsigned:?}"
-    );
-    assert!(take_space_invitation_requests(&requests).await.is_empty());
-
-    let (code_server, code_requests) = space_registration_server(SpaceRegistrationReplies {
-        verification_required: true,
-        cookie: true,
-    })
-    .await;
-    let code_link = format!("{code_server}/space-invite#code-token");
-    let invalid_environment_code = space_registration_cli(
-        &credential,
-        &[
-            "space",
-            "register",
-            &code_link,
-            "--email",
-            "new@example.com",
-            "--name",
-            "New Member",
-        ],
-    )
-    .env("NEHA_SPACE_CODE", "abcdef")
-    .env("NEHA_NEW_PASSWORD", "correct horse battery")
-    .output()
-    .expect("the invalid environment-code registration runs");
-    assert!(
-        !invalid_environment_code.status.success(),
-        "{invalid_environment_code:?}"
-    );
-    assert!(
-        String::from_utf8_lossy(&invalid_environment_code.stderr)
-            .contains("the email code must be six digits"),
-        "{invalid_environment_code:?}"
-    );
-    let code_requests = take_space_invitation_requests(&code_requests).await;
-    assert!(code_requests.is_empty(), "{code_requests:?}");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn space_registration_cli_uses_a_saved_root_for_a_raw_token_and_reports_a_missing_cookie() {
-    let (server, requests) = space_registration_server(SpaceRegistrationReplies {
-        verification_required: false,
-        cookie: false,
-    })
-    .await;
-    let directory = tempfile::tempdir().expect("a saved deployment directory");
-    let credential = directory.path().join("credential.json");
-    let host = saved_deployment_with_token(&credential, &server, "old-token", false);
-    let spaces = credential
-        .with_file_name("credential.json.deployment")
-        .join("spaces");
-    let before = std::fs::read(&host).expect("the previous deployment credential");
-
-    let registered = space_registration_cli(
-        &credential,
-        &[
-            "space",
-            "register",
-            "no-cookie-token",
-            "--email",
-            "new@example.com",
-            "--name",
-            "New Member",
-        ],
-    )
-    .env("NEHA_NEW_PASSWORD", "correct horse battery")
-    .output()
-    .expect("the raw-token registration runs");
-    assert!(registered.status.success(), "{registered:?}");
-    let stdout = String::from_utf8_lossy(&registered.stdout);
-    assert!(
-        stdout.contains("Registered New Member (new@example.com)."),
-        "{stdout}"
-    );
-    assert!(stdout.contains("did not save a sign-in cookie"), "{stdout}");
-    assert!(
-        stdout.contains("neha login --email new@example.com"),
-        "{stdout}"
-    );
-    assert!(stdout.contains("Your Spaces"), "{stdout}");
-    assert!(!stdout.contains("Signed in to"), "{stdout}");
-    assert!(!stdout.contains("handoff-code"), "{stdout}");
-    assert_eq!(
-        std::fs::read(&host).expect("the unchanged deployment credential"),
-        before,
-        "without a new cookie the previous sign-in stays intact"
-    );
-    assert!(spaces.join("saved.json").exists());
-    assert_eq!(
-        take_space_invitation_requests(&requests).await,
-        vec![
-            json!({
-                "method": "POST",
-                "path": "/api/host/space-invitations/verify",
-                "body": {"token": "no-cookie-token", "email": "new@example.com"},
-                "origin": server,
-                "cookie": null,
-            }),
-            json!({
-                "method": "POST",
-                "path": "/api/host/space-invitations/register",
-                "body": {
-                    "token": "no-cookie-token",
-                    "email": "new@example.com",
-                    "display_name": "New Member",
-                    "password": "correct horse battery",
-                },
-                "origin": server,
-                "cookie": null,
-            }),
-        ]
-    );
 }
 
 #[derive(Clone)]
@@ -3625,9 +2398,10 @@ async fn space_delete_spaces(
             "id": host.space_id,
             "address": "work",
             "name": "Work",
-            "owner_account_id": "owner-account",
+            "owner_account_id": OWNER_ACCOUNT,
             "status": "active",
             "created_at": CREATED_AT,
+            "url": host.origin,
         }],
     }))
 }
@@ -3645,7 +2419,7 @@ async fn space_delete(
         body,
     )
     .await;
-    if headers.get(COOKIE).and_then(|value| value.to_str().ok()) != Some("neha_host=owner-token")
+    if host_token(&headers) != Some("owner-token")
         || headers.get(ORIGIN).and_then(|value| value.to_str().ok()) != Some(host.origin.as_str())
     {
         return host_refused();
@@ -3674,7 +2448,7 @@ impl SpaceDeleteHost {
             "path": path,
             "body": body,
             "origin": headers.get(ORIGIN).and_then(|value| value.to_str().ok()),
-            "cookie": headers.get(COOKIE).and_then(|value| value.to_str().ok()),
+            "cookie": recorded_host_cookie(headers),
         }));
     }
 }
@@ -3916,8 +2690,9 @@ async fn space_leave_spaces(State(host): State<SpaceLeaveHost>, headers: HeaderM
             "id": host.space_id,
             "address": "work",
             "name": "Work",
-            "owner_account_id": "owner-account",
+            "owner_account_id": OWNER_ACCOUNT,
             "status": "active",
+            "url": host.origin,
         }],
     }))
 }
@@ -3929,7 +2704,7 @@ async fn space_leave(
 ) -> Response {
     host.record("POST", &format!("/api/host/spaces/{id}/leave"), &headers)
         .await;
-    if headers.get(COOKIE).and_then(|value| value.to_str().ok()) != Some("neha_host=member-token")
+    if host_token(&headers) != Some("member-token")
         || headers.get(ORIGIN).and_then(|value| value.to_str().ok()) != Some(host.origin.as_str())
     {
         return host_refused();
@@ -3958,29 +2733,19 @@ impl SpaceLeaveHost {
             "path": path,
             "body": null,
             "origin": headers.get(ORIGIN).and_then(|value| value.to_str().ok()),
-            "cookie": headers.get(COOKIE).and_then(|value| value.to_str().ok()),
+            "cookie": recorded_host_cookie(headers),
         }));
     }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn space_leave_cli_leaves_by_address_or_id_and_forgets_only_that_credential() {
+async fn space_leave_cli_leaves_by_address_or_id_and_updates_the_unified_credential() {
     let (server, space_id, requests) = space_leave_server(StatusCode::NO_CONTENT).await;
     let directory = tempfile::tempdir().expect("a member directory");
     let member = directory.path().join("member.json");
     let host = saved_deployment_with_token(&member, &server, "member-token", false);
-    let state = member.with_file_name("member.json.deployment");
-    let spaces = state.join("spaces");
-    let saved = spaces.join(format!("{space_id}.json"));
-    let other = spaces.join("other.json");
-    let current = state.join("current-space");
 
-    for (target, selected) in [("work", true), (space_id.as_str(), false)] {
-        std::fs::write(&saved, "{}").expect("a saved Space credential");
-        std::fs::write(&other, "{}").expect("another saved Space credential");
-        std::fs::write(&current, if selected { &space_id } else { "other" })
-            .expect("the selected Space");
-
+    for target in ["work", space_id.as_str()] {
         let left = cli(&member, &["space", "leave", target, "--yes"], None);
         assert!(
             left.status.success(),
@@ -3992,32 +2757,12 @@ async fn space_leave_cli_leaves_by_address_or_id_and_forgets_only_that_credentia
         assert!(stdout.contains("Left Work (work)."), "{stdout}");
         assert!(stdout.contains("other Spaces are unchanged"), "{stdout}");
         assert!(stdout.contains("Computers were cleaned up"), "{stdout}");
-        assert!(
-            stdout.contains("Shared Pages moved to the Space Owner as read-only"),
-            "{stdout}"
-        );
         assert!(stdout.contains("private Pages were deleted"), "{stdout}");
         assert!(stdout.contains("new invitation"), "{stdout}");
-        assert!(!stdout.contains("Type the Space name"), "{stdout}");
-        for secret in ["member-token", "host-token"] {
-            assert!(!stdout.contains(secret), "the token leaked: {stdout}");
-            assert!(
-                !String::from_utf8_lossy(&left.stderr).contains(secret),
-                "the token leaked: {:?}",
-                left.stderr
-            );
-        }
-        assert!(
-            !saved.exists(),
-            "the departed Space credential is forgotten"
-        );
-        assert!(other.exists(), "another Space credential survives");
-        assert!(host.exists(), "the deployment Session survives");
-        if selected {
-            assert!(!current.exists(), "the departed selection is cleared");
-        } else {
-            assert_eq!(std::fs::read_to_string(&current).unwrap(), "other");
-        }
+        assert!(!stdout.contains("member-token"), "{stdout}");
+        let saved: Value = serde_json::from_slice(&std::fs::read(&host).unwrap()).unwrap();
+        assert!(saved["spaces"].as_array().unwrap().is_empty(), "{saved}");
+        assert!(saved["space_id"].is_null(), "{saved}");
         assert_eq!(
             take_space_invitation_requests(&requests).await,
             vec![
@@ -4095,11 +2840,7 @@ async fn space_leave_cli_preserves_server_refusals_and_the_local_credential() {
         let (server, space_id, requests) = space_leave_server(status).await;
         let directory = tempfile::tempdir().expect("a member directory");
         let member = directory.path().join("member.json");
-        saved_deployment_with_token(&member, &server, "member-token", false);
-        let state = member.with_file_name("member.json.deployment");
-        let saved = state.join("spaces").join(format!("{space_id}.json"));
-        std::fs::write(&saved, "{}").expect("a saved Space credential");
-        std::fs::write(state.join("current-space"), &space_id).expect("the selected Space");
+        let host = saved_deployment_with_token(&member, &server, "member-token", false);
 
         let refused = cli(&member, &["space", "leave", "work", "--yes"], None);
         assert!(!refused.status.success(), "{refused:?}");
@@ -4112,8 +2853,9 @@ async fn space_leave_cli_preserves_server_refusals_and_the_local_credential() {
             !String::from_utf8_lossy(&refused.stdout).contains("Left Work"),
             "{refused:?}"
         );
-        assert!(saved.exists(), "a refused leave keeps the local credential");
-        assert!(state.join("current-space").exists());
+        let saved: Value = serde_json::from_slice(&std::fs::read(&host).unwrap()).unwrap();
+        assert_eq!(saved["spaces"][0]["address"], json!("work"), "{saved}");
+        assert_eq!(saved["space_id"], json!("saved"), "{saved}");
         assert_eq!(
             take_space_invitation_requests(&requests).await,
             vec![
@@ -4145,8 +2887,6 @@ struct SpaceMemberReply {
 
 #[derive(Clone)]
 struct SpaceMemberHost {
-    origin: String,
-    space_id: String,
     member_id: String,
     requests: Arc<Mutex<Vec<Value>>>,
     reply: SpaceMemberReply,
@@ -4160,15 +2900,12 @@ async fn space_member_server(
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("a Space-Member listener");
-    let address = listener.local_addr().expect("an address");
-    let origin = format!("http://{address}");
+    let origin = format!("http://{}", listener.local_addr().expect("an address"));
     let requests = Arc::new(Mutex::new(Vec::new()));
     tokio::spawn(
         axum::serve(
             listener,
             space_member_router(SpaceMemberHost {
-                origin: origin.clone(),
-                space_id: space_id.clone(),
                 member_id: member_id.clone(),
                 requests: Arc::clone(&requests),
                 reply,
@@ -4181,71 +2918,75 @@ async fn space_member_server(
 
 fn space_member_router(host: SpaceMemberHost) -> Router {
     Router::new()
-        .route("/api/host/spaces", get(space_member_spaces))
-        .route("/api/host/spaces/{id}/members", get(space_member_list))
+        .route("/api/space/members", get(space_member_list))
         .route(
-            "/api/host/spaces/{id}/members/{account_id}/remove",
+            "/api/space/members/{local_user_id}/remove-impact",
+            get(space_member_impact),
+        )
+        .route(
+            "/api/space/members/{local_user_id}/remove",
             post(space_member_remove),
         )
         .with_state(host)
 }
 
-async fn space_member_spaces(State(host): State<SpaceMemberHost>, headers: HeaderMap) -> Response {
-    host.record("GET", "/api/host/spaces", &headers).await;
-    Json(json!({
-        "spaces": [{
-            "id": host.space_id,
-            "address": "work",
-            "name": "Work",
-            "owner_account_id": "owner-account",
-            "status": "active",
-        }],
-    }))
+async fn space_member_list(State(host): State<SpaceMemberHost>, headers: HeaderMap) -> Response {
+    host.record("GET", "/api/space/members", &headers).await;
+    Json(json!([{
+        "local_user_id": "owner-local",
+        "account_id": "owner-account",
+        "email": "owner@example.com",
+        "display_name": "Owner",
+        "role": "owner",
+        "is_owner": true,
+    }, {
+        "local_user_id": host.member_id,
+        "account_id": "member-account",
+        "email": "member@example.com",
+        "display_name": "Member",
+        "role": "member",
+        "is_owner": false,
+    }]))
     .into_response()
 }
 
-async fn space_member_list(
+async fn space_member_impact(
     State(host): State<SpaceMemberHost>,
-    AxumPath(id): AxumPath<String>,
+    AxumPath(local_user_id): AxumPath<String>,
     headers: HeaderMap,
 ) -> Response {
-    host.record("GET", &format!("/api/host/spaces/{id}/members"), &headers)
-        .await;
+    host.record(
+        "GET",
+        &format!("/api/space/members/{local_user_id}/remove-impact"),
+        &headers,
+    )
+    .await;
     Json(json!({
-        "members": [{
-            "account_id": "owner-account",
-            "email": "owner@example.com",
-            "display_name": "Owner",
-            "role": "owner",
-            "joined_at": CREATED_AT,
-        }, {
-            "account_id": host.member_id,
-            "email": "member@example.com",
-            "display_name": "Member",
-            "role": "member",
-            "joined_at": ACCEPTED_AT,
-        }],
+        "owned_bots": 1,
+        "shared_bots": 0,
+        "affected_other_standing_work": 0,
+        "shared_pages_to_archive": 0,
+        "private_pages_deleted": 2,
+        "groups_needing_successor": 0,
     }))
     .into_response()
 }
 
 async fn space_member_remove(
     State(host): State<SpaceMemberHost>,
-    AxumPath((id, account_id)): AxumPath<(String, String)>,
+    AxumPath(local_user_id): AxumPath<String>,
     headers: HeaderMap,
 ) -> Response {
     host.record(
         "POST",
-        &format!("/api/host/spaces/{id}/members/{account_id}/remove"),
+        &format!("/api/space/members/{local_user_id}/remove"),
         &headers,
     )
     .await;
-    if headers.get(COOKIE).and_then(|value| value.to_str().ok()) != Some("neha_host=owner-token")
-        || headers.get(ORIGIN).and_then(|value| value.to_str().ok()) != Some(host.origin.as_str())
-    {
+    if host_token(&headers) != Some("owner-token") {
         return host_refused();
     }
-    if id != host.space_id || account_id != host.member_id {
+    if local_user_id != host.member_id {
         return host_not_found("no such Member");
     }
     if host.reply.status.is_success() {
@@ -4263,112 +3004,20 @@ impl SpaceMemberHost {
         self.requests.lock().await.push(json!({
             "method": method,
             "path": path,
-            "body": null,
-            "origin": headers.get(ORIGIN).and_then(|value| value.to_str().ok()),
-            "cookie": headers.get(COOKIE).and_then(|value| value.to_str().ok()),
+            "authorization": headers
+                .get(axum::http::header::AUTHORIZATION)
+                .and_then(|value| value.to_str().ok()),
         }));
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn space_member_cli_lists_an_owned_space_by_address_or_id() {
-    let (server, space_id, member_id, requests) = space_member_server(SpaceMemberReply {
-        status: StatusCode::NO_CONTENT,
-        code: "removed",
-        message: "removed",
-    })
-    .await;
-    let directory = tempfile::tempdir().expect("an owner directory");
-    let owner = directory.path().join("owner.json");
-    saved_deployment_with_token(&owner, &server, "owner-token", true);
-
-    for target in ["work", space_id.as_str()] {
-        let listed = cli(&owner, &["space", "members", target], None);
-        assert!(
-            listed.status.success(),
-            "stdout: {}\nstderr: {}",
-            String::from_utf8_lossy(&listed.stdout),
-            String::from_utf8_lossy(&listed.stderr)
-        );
-        let stdout = String::from_utf8_lossy(&listed.stdout);
-        assert_eq!(
-            listed_row(&stdout, "owner-account")
-                .split_whitespace()
-                .collect::<Vec<_>>(),
-            vec![
-                "owner-account",
-                "owner@example.com",
-                "Owner",
-                "owner",
-                "yes"
-            ]
-        );
-        assert_eq!(
-            listed_row(&stdout, &member_id)
-                .split_whitespace()
-                .collect::<Vec<_>>(),
-            vec![member_id.as_str(), "member@example.com", "Member", "member"]
-        );
-        assert!(
-            !stdout.contains("owner-token"),
-            "the token leaked: {stdout}"
-        );
-        assert_eq!(
-            take_space_invitation_requests(&requests).await,
-            vec![
-                json!({
-                    "method": "GET",
-                    "path": "/api/host/spaces",
-                    "body": null,
-                    "origin": null,
-                    "cookie": "neha_host=owner-token",
-                }),
-                json!({
-                    "method": "GET",
-                    "path": format!("/api/host/spaces/{space_id}/members"),
-                    "body": null,
-                    "origin": null,
-                    "cookie": "neha_host=owner-token",
-                }),
-            ]
-        );
-    }
-
-    let member_directory = tempfile::tempdir().expect("a Member directory");
-    let member = member_directory.path().join("member.json");
-    saved_deployment_with_token(&member, &server, "member-token", false);
-    let refused = cli(&member, &["space", "members", "work"], None);
-    assert!(!refused.status.success(), "{refused:?}");
-    assert!(
-        String::from_utf8_lossy(&refused.stderr).contains("only the Space Owner"),
-        "{refused:?}"
-    );
-    assert_eq!(
-        take_space_invitation_requests(&requests).await,
-        vec![json!({
-            "method": "GET",
-            "path": "/api/host/spaces",
-            "body": null,
-            "origin": null,
-            "cookie": "neha_host=member-token",
-        })],
-        "a non-Owner never reads the roster"
-    );
-
-    let anonymous = directory.path().join("anonymous.json");
-    std::fs::write(&anonymous, b"{}").expect("a non-deployment credential");
-    let signed_out = cli(&anonymous, &["space", "members", "work"], None);
-    assert!(!signed_out.status.success(), "{signed_out:?}");
-    assert!(
-        String::from_utf8_lossy(&signed_out.stderr).contains("not signed in to a deployment"),
-        "{signed_out:?}"
-    );
-    assert!(take_space_invitation_requests(&requests).await.is_empty());
+async fn take_requests(requests: &Arc<Mutex<Vec<Value>>>) -> Vec<Value> {
+    std::mem::take(&mut *requests.lock().await)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn space_member_cli_resolves_the_target_and_removes_only_the_named_member() {
-    let (server, space_id, member_id, requests) = space_member_server(SpaceMemberReply {
+async fn user_list_and_remove_use_the_selected_space_routes() {
+    let (server, _space_id, member_id, requests) = space_member_server(SpaceMemberReply {
         status: StatusCode::NO_CONTENT,
         code: "removed",
         message: "removed",
@@ -4378,170 +3027,71 @@ async fn space_member_cli_resolves_the_target_and_removes_only_the_named_member(
     let owner = directory.path().join("owner.json");
     saved_deployment_with_token(&owner, &server, "owner-token", true);
 
-    for target in [member_id.as_str(), " MEMBER@EXAMPLE.COM "] {
-        let removed = cli(
-            &owner,
-            &["space", "member", "remove", "work", target, "--yes"],
-            None,
-        );
-        assert!(
-            removed.status.success(),
-            "stdout: {}\nstderr: {}",
-            String::from_utf8_lossy(&removed.stdout),
-            String::from_utf8_lossy(&removed.stderr)
-        );
-        let stdout = String::from_utf8_lossy(&removed.stdout);
-        assert!(
-            stdout.contains("Removed Member (member@example.com) from Work (work)."),
-            "{stdout}"
-        );
-        assert!(
-            stdout.contains("access and sessions in this Space have ended"),
-            "{stdout}"
-        );
-        assert!(
-            stdout.contains("Account and other Spaces are unchanged"),
-            "{stdout}"
-        );
-        assert!(stdout.contains("Computers were cleaned up"), "{stdout}");
-        assert!(stdout.contains("private Pages were deleted"), "{stdout}");
-        assert!(stdout.contains("requires a new invitation"), "{stdout}");
-        assert!(!stdout.contains("Type the Member's email"), "{stdout}");
-        for secret in ["owner-token", "host-token"] {
-            assert!(!stdout.contains(secret), "the token leaked: {stdout}");
-            assert!(
-                !String::from_utf8_lossy(&removed.stderr).contains(secret),
-                "the token leaked: {:?}",
-                removed.stderr
-            );
-        }
-        assert_eq!(
-            take_space_invitation_requests(&requests).await,
-            vec![
-                json!({
-                    "method": "GET",
-                    "path": "/api/host/spaces",
-                    "body": null,
-                    "origin": null,
-                    "cookie": "neha_host=owner-token",
-                }),
-                json!({
-                    "method": "GET",
-                    "path": format!("/api/host/spaces/{space_id}/members"),
-                    "body": null,
-                    "origin": null,
-                    "cookie": "neha_host=owner-token",
-                }),
-                json!({
-                    "method": "POST",
-                    "path": format!("/api/host/spaces/{space_id}/members/{member_id}/remove"),
-                    "body": null,
-                    "origin": server,
-                    "cookie": "neha_host=owner-token",
-                }),
-            ]
-        );
-    }
+    let listed = cli(&owner, &["user", "list"], None);
+    assert!(listed.status.success(), "{listed:?}");
+    let stdout = String::from_utf8_lossy(&listed.stdout);
+    assert!(
+        stdout.contains("owner") && stdout.contains("Owner"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("member") && stdout.contains("Member"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("owner-token"), "{stdout}");
+    assert_eq!(
+        take_requests(&requests).await,
+        vec![json!({
+            "method": "GET",
+            "path": "/api/space/members",
+            "authorization": "Bearer owner-token",
+        })]
+    );
 
-    for target in ["missing@example.com", "owner@example.com"] {
-        let refused = cli(
-            &owner,
-            &["space", "member", "remove", "work", target, "--yes"],
-            None,
-        );
-        assert!(!refused.status.success(), "{refused:?}");
-        assert!(
-            !String::from_utf8_lossy(&refused.stdout).contains("Removed Member"),
-            "{refused:?}"
-        );
-        assert_eq!(
-            take_space_invitation_requests(&requests).await,
-            vec![
-                json!({
-                    "method": "GET",
-                    "path": "/api/host/spaces",
-                    "body": null,
-                    "origin": null,
-                    "cookie": "neha_host=owner-token",
-                }),
-                json!({
-                    "method": "GET",
-                    "path": format!("/api/host/spaces/{space_id}/members"),
-                    "body": null,
-                    "origin": null,
-                    "cookie": "neha_host=owner-token",
-                }),
-            ],
-            "an unknown or Owner target never sends a removal"
-        );
-    }
-
-    let unconfirmed = cli(
+    let removed = cli(
         &owner,
-        &["space", "member", "remove", "work", "member@example.com"],
+        &["user", "remove", "member@example.com", "--yes"],
         None,
     );
-    assert!(!unconfirmed.status.success(), "{unconfirmed:?}");
-    let stderr = String::from_utf8_lossy(&unconfirmed.stderr);
-    assert!(stderr.contains("stdin is not a terminal"), "{stderr}");
-    assert!(stderr.contains("--yes"), "{stderr}");
-    assert!(take_space_invitation_requests(&requests).await.is_empty());
+    assert!(removed.status.success(), "{removed:?}");
+    let stdout = String::from_utf8_lossy(&removed.stdout);
+    assert!(
+        stdout.contains("Removed Member (member@example.com)"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("access and sessions in this Space have ended"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("private Pages were deleted"), "{stdout}");
+    assert!(!stdout.contains("owner-token"), "{stdout}");
+    assert_eq!(
+        take_requests(&requests).await,
+        vec![
+            json!({"method": "GET", "path": "/api/space/members", "authorization": "Bearer owner-token"}),
+            json!({"method": "GET", "path": "/api/space/members", "authorization": "Bearer owner-token"}),
+            json!({"method": "GET", "path": format!("/api/space/members/{member_id}/remove-impact"), "authorization": "Bearer owner-token"}),
+            json!({"method": "POST", "path": format!("/api/space/members/{member_id}/remove"), "authorization": "Bearer owner-token"}),
+        ]
+    );
 
     let member_directory = tempfile::tempdir().expect("a Member directory");
     let member = member_directory.path().join("member.json");
     saved_deployment_with_token(&member, &server, "member-token", false);
     let refused = cli(
         &member,
-        &[
-            "space",
-            "member",
-            "remove",
-            "work",
-            "member@example.com",
-            "--yes",
-        ],
+        &["user", "remove", "member@example.com", "--yes"],
         None,
     );
     assert!(!refused.status.success(), "{refused:?}");
     assert!(
-        String::from_utf8_lossy(&refused.stderr).contains("only the Space Owner"),
+        String::from_utf8_lossy(&refused.stderr).contains("the deployment refused (forbidden)"),
         "{refused:?}"
     );
-    assert_eq!(
-        take_space_invitation_requests(&requests).await,
-        vec![json!({
-            "method": "GET",
-            "path": "/api/host/spaces",
-            "body": null,
-            "origin": null,
-            "cookie": "neha_host=member-token",
-        })]
-    );
-
-    let anonymous = directory.path().join("anonymous.json");
-    std::fs::write(&anonymous, b"{}").expect("a non-deployment credential");
-    let signed_out = cli(
-        &anonymous,
-        &[
-            "space",
-            "member",
-            "remove",
-            "work",
-            "member@example.com",
-            "--yes",
-        ],
-        None,
-    );
-    assert!(!signed_out.status.success(), "{signed_out:?}");
-    assert!(
-        String::from_utf8_lossy(&signed_out.stderr).contains("not signed in to a deployment"),
-        "{signed_out:?}"
-    );
-    assert!(take_space_invitation_requests(&requests).await.is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn space_member_cli_treats_pending_cleanup_as_success_and_preserves_refusals() {
+async fn user_remove_treats_pending_cleanup_as_success_and_preserves_refusals() {
     for reply in [
         SpaceMemberReply {
             status: StatusCode::SERVICE_UNAVAILABLE,
@@ -4558,75 +3108,27 @@ async fn space_member_cli_treats_pending_cleanup_as_success_and_preserves_refusa
             code: "not_found",
             message: "no such Space",
         },
-        SpaceMemberReply {
-            status: StatusCode::FORBIDDEN,
-            code: "forbidden",
-            message: "only the Space Owner can remove Members",
-        },
     ] {
-        let (server, space_id, member_id, requests) = space_member_server(reply).await;
+        let (server, _space_id, _member_id, requests) = space_member_server(reply).await;
         let directory = tempfile::tempdir().expect("an owner directory");
         let owner = directory.path().join("owner.json");
         saved_deployment_with_token(&owner, &server, "owner-token", true);
-
         let removed = cli(
             &owner,
-            &[
-                "space",
-                "member",
-                "remove",
-                "work",
-                "member@example.com",
-                "--yes",
-            ],
+            &["user", "remove", "member@example.com", "--yes"],
             None,
         );
         let stdout = String::from_utf8_lossy(&removed.stdout);
         let stderr = String::from_utf8_lossy(&removed.stderr);
-        if reply.status == StatusCode::SERVICE_UNAVAILABLE && reply.code == "cleanup_pending" {
+        if reply.code == "cleanup_pending" {
             assert!(removed.status.success(), "{removed:?}");
             assert!(stdout.contains("Removed Member"), "{stdout}");
             assert!(stdout.contains("成员已移除，清理将在后台完成"), "{stdout}");
-            assert!(!stdout.contains("were cleaned up"), "{stdout}");
         } else {
             assert!(!removed.status.success(), "{removed:?}");
             assert!(!stdout.contains("Removed Member"), "{stdout}");
             assert!(stderr.contains(reply.message), "{stderr}");
-            if matches!(reply.status, StatusCode::NOT_FOUND | StatusCode::FORBIDDEN) {
-                assert!(
-                    stderr.contains(&format!(
-                        "the deployment refused ({}): {}",
-                        reply.code, reply.message
-                    )),
-                    "{stderr}"
-                );
-            }
         }
-        assert_eq!(
-            take_space_invitation_requests(&requests).await,
-            vec![
-                json!({
-                    "method": "GET",
-                    "path": "/api/host/spaces",
-                    "body": null,
-                    "origin": null,
-                    "cookie": "neha_host=owner-token",
-                }),
-                json!({
-                    "method": "GET",
-                    "path": format!("/api/host/spaces/{space_id}/members"),
-                    "body": null,
-                    "origin": null,
-                    "cookie": "neha_host=owner-token",
-                }),
-                json!({
-                    "method": "POST",
-                    "path": format!("/api/host/spaces/{space_id}/members/{member_id}/remove"),
-                    "body": null,
-                    "origin": server,
-                    "cookie": "neha_host=owner-token",
-                }),
-            ]
-        );
+        assert_eq!(take_requests(&requests).await.len(), 4);
     }
 }

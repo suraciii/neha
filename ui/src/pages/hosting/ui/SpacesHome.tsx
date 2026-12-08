@@ -6,7 +6,7 @@ import { createSignal, For, Show } from "solid-js";
 import { t } from "@/shared/i18n";
 import { readInvitationLink } from "@/shared/lib/domain";
 import ActionMenu, { type ActionMenuItem } from "@/shared/ui/ActionMenu";
-import type { Account, CreatedSpaceInvitation, Space } from "../model/hostTypes";
+import type { Account, Space } from "../model/hostTypes";
 
 export interface SpacesHomeState {
   /** From HostApp's Account accessor. */
@@ -52,8 +52,6 @@ export interface SpacesHomeActions {
   setEmailVerificationError: (message: string | null) => void;
   /** From HostApp's ownsSpace predicate. */
   ownsSpace: (space: Space) => boolean;
-  /** From HostApp's managesSpace predicate. */
-  managesSpace: (space: Space) => boolean;
   /** From HostApp's create handler. */
   create: (event: SubmitEvent) => void;
   /** From HostApp's rename handler. */

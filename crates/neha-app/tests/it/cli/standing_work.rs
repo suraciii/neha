@@ -187,8 +187,7 @@ async fn standing_work_list_pause_resume_and_delete_follow_the_bot() {
 #[tokio::test(flavor = "multi_thread")]
 async fn standing_work_show_reports_firing_outcomes_and_watcher_checks() {
     let (bot, script) = question_bot().await;
-    let workspace = bot
-        .home
+    let workspace = deployed_space_home(&bot.home, &bot.credential)
         .join("workspaces")
         .join(&bot.computer)
         .join(&bot.bot);

@@ -29,8 +29,12 @@ function target(origin) {
 }
 
 /** One request to a Space, without following its redirects. */
-function send(origin, { method = "GET", path = "/", headers = {}, body = null, timeout = 8_000 } = {}) {
+function sendWithBody(origin, { method = "GET", path = "/", headers = {}, body = null, timeout = 8_000, signal = null, collect = true } = {}) {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new Error("aborted"));
+      return;
+    }
     const { transport, options } = target(origin);
     const request = transport.request(
       {
@@ -44,14 +48,55 @@ function send(origin, { method = "GET", path = "/", headers = {}, body = null, t
         },
       },
       (response) => {
-        response.resume();
-        resolve({ status: response.statusCode ?? 0 });
+        if (!collect) {
+          response.resume();
+          response.on("end", () => {
+            signal?.removeEventListener("abort", onAbort);
+            resolve({ status: response.statusCode ?? 0, body: "" });
+          });
+          response.on("error", (error) => {
+            signal?.removeEventListener("abort", onAbort);
+            reject(error);
+          });
+          return;
+        }
+        let responseBody = "";
+        response.setEncoding("utf8");
+        response.on("data", (chunk) => {
+          responseBody += chunk;
+          if (responseBody.length > 64 * 1024) {
+            request.destroy(new Error("the Space answer is too large"));
+          }
+        });
+        response.on("error", (error) => {
+          signal?.removeEventListener("abort", onAbort);
+          reject(error);
+        });
+        response.on("end", () => {
+          signal?.removeEventListener("abort", onAbort);
+          resolve({ status: response.statusCode ?? 0, body: responseBody });
+        });
       },
     );
+    const onAbort = () => request.destroy(new Error("aborted"));
+    signal?.addEventListener("abort", onAbort, { once: true });
     request.setTimeout(timeout, () => request.destroy(new Error("the Space did not answer")));
-    request.on("error", reject);
+    request.on("error", (error) => {
+      signal?.removeEventListener("abort", onAbort);
+      reject(error);
+    });
     request.end(body ?? undefined);
   });
+}
+
+/** One request to a Space, including its bounded text answer. */
+function request(origin, options) {
+  return sendWithBody(origin, options);
+}
+
+/** The status one Space answers with, without following its redirects. */
+function send(origin, options) {
+  return sendWithBody(origin, { ...options, collect: false }).then(({ status }) => ({ status }));
 }
 
 /** The status one Space answers with, without following its redirects. */
@@ -59,4 +104,4 @@ function probe(origin, timeout = 8_000) {
   return send(origin, { timeout });
 }
 
-module.exports = { probe, send, target };
+module.exports = { probe, request, send, target };

@@ -12,8 +12,10 @@ deployment resolves one File store and gives each Space the prefix
 `<prefix>/spaces/<space-id>/` inside it; [Storage](storage.md#store-a-whole-deployment)
 covers the variables and the precedence.
 
-Each Space also has its own master key. A deployment refuses the shared
-`NEHA_MASTER_KEY`: a key must never unlock two Spaces.
+Each Space also has its own master key. `NEHA_MASTER_KEY` is not read: a key
+must never unlock two Spaces. Without a KEK, each Space keeps its own
+`secrets/master.key`; a Standalone or Cluster Deployment can seal that key under
+its deployment KEK.
 
 A Hosted Computer runs in a worker container owned by its Space. The Supervisor
 checks the `space_id` and mounts only that Space's Workspace; a worker never
@@ -29,7 +31,8 @@ single-Space deployment keeps its existing network behavior.
 
 ## Turn it on
 
-A Hosted deployment is multi-Space when it is started in multi-Space mode. A
+The default is the unified single-Space runtime on one origin. Multi-Space is
+the explicit opt-in; it keeps subdomain isolation and the `/__auth` handoff. A
 single-Space Cluster is the same Control Plane and Space runtime with one
 default Space at the root origin; it does not use the Your Spaces view.
 
@@ -71,9 +74,8 @@ in at the root. One-step email setup creates the Operator and default Space;
 the next page is the Space itself. `/api/host/config` reports
 `address_mode: "single_origin"` and its `default_space_id`.
 
-The overlay names the remaining transitional `--single-origin` flag (or
-`NEHA_SINGLE_ORIGIN=1`) and must not set `NEHA_MULTI_SPACE=1`. The default
-`neha serve` path and the multi-Space subdomain behavior are unchanged. See
+The overlay starts the Host and Space roles without a mode flag and must not set
+`NEHA_MULTI_SPACE=1`; SingleOrigin is the default `neha serve` path. See
 [Cluster operations](cluster.md#single-space-cluster) for the rollout,
 verification, and root WebSocket chaos commands.
 
@@ -137,10 +139,10 @@ one-time handoff in the root view, where the shell can follow it.
 
 ## Use it from the CLI
 
-The CLI signs in once and keeps one credential per Space:
+The CLI signs in once to the Control Plane and keeps one unified Host credential:
 
 ```bash
-neha login --server https://neha.example.com --email you@example.com
+neha login --url https://neha.example.com --name you@example.com
 neha space list
 neha space create "Home" --address home
 neha space use home
@@ -151,11 +153,12 @@ Space and makes it the one later commands use; `neha --target <address>` or
 `NEHA_TARGET=<address>` uses another saved Space for one command.
 
 `neha space rename <address> <name>` changes the name; the address stays.
-`neha space invite <address> --list` prints Space invitation metadata and state,
-and `neha space invite <address> --revoke <id>` revokes an unused invitation.
-`neha space logout` ends the deployment session and forgets every saved Space.
-`neha logout` on a selected Space also ends the deployment session, so every
-Space it opened loses access.
+`neha invitation create [--for <label>]`, `neha invitation list`, and
+`neha invitation revoke <id>` manage the selected Space's invitations through
+`/api/space/*`. `neha user list|role|transfer|remove` manages its Members.
+`neha logout [--all]` ends the Host Session and removes the unified credential;
+every Space it admitted loses access. The retired `neha space invite`, `members`,
+`member`, `accept`, `register`, and `logout` commands are not offered.
 
 ## Data layout
 
@@ -181,7 +184,8 @@ record, secrets, workspaces, and any local File bytes when the deployment uses
 the local store.
 
 A deployment migrates `host.db` in place to the current schema (version 12); an
-older binary refuses the newer database by design.
+older binary refuses the newer database by design. The old flat single-Space
+home is not migrated: archive it and start with an empty root.
 Back up `host/` and every `spaces/<space-id>/` together. Each Space home is the
 same home a single-Space deployment has.
 
@@ -281,18 +285,18 @@ Account invitation does not make its holder an Operator.
 
 ## Space invitations
 
-A Space Owner or Admin may invite another Account to a Space. They choose
-**Invite** on the Space in Your Spaces, or runs
-`neha space invite <address>`. The deployment prints a one-time link at
+A Space Owner or Admin may invite another Account to a Space from the Space's
+Settings → Invitations, or runs `neha invitation create` for the selected Space.
+The deployment prints a one-time link at
 `/space-invite#<token>`; it lasts seven days and is shown once.
 
-**Invitations** on the same Space row lists each invitation's identifier,
-creator, creation and expiry times, and whether it is pending, used, expired,
-or revoked. The list never shows the token. The Owner can revoke a pending
-invitation after a confirmation; the link stops working immediately. The CLI
-reads the same metadata with `--list` and revokes with `--revoke <id>`. An
-expired but unused invitation can also be marked revoked; a used or already
-revoked invitation is refused.
+The Space's Settings → Invitations lists each invitation's identifier, label,
+creation and expiry times, and whether it is pending, used, expired, or revoked.
+The list never shows the token. An Admin can revoke a pending invitation; the
+link stops working immediately. The CLI reads the same metadata with
+`neha invitation list` and revokes with `neha invitation revoke <id>`. An expired
+but unused invitation can also be marked revoked; a used or already revoked
+invitation is refused.
 
 The deployment serves this page at its root rather than at the Space subdomain:
 the subdomain redirects a browser without a Space session to the root, so the
@@ -316,9 +320,12 @@ the deployment root.
 
 The link admits one Account, existing or new. A new Account starts with no
 Space quota; the deployment's Space limit still applies to every Member.
-`neha space accept` joins an existing Account and `neha space register <link>
---email <email> --name <name> [--local-name <name>] [--code <code>]` creates
-one.
+`neha join <link>` handles the invitation without asking which kind it is: a
+new Hosted Account supplies email, display name, password, and an email code
+when delivery is configured; an existing Account signs in and accepts it. The
+CLI saves the Host Session and selects the invited Space.
+For a scripted Hosted setup or invitation, pass the two identities separately:
+`neha join '<link>' --email owner@example.com --name 'Hosted Owner'`.
 
 ## Backing up and restoring a deployment
 
@@ -393,8 +400,8 @@ just to clean up a departing Member; its cleanup waits for restore or deletion.
 ## Removing a Member
 
 The Space Owner or an Admin sees every active Member in **Members**. An Admin
-removes a Member; the Owner removes a Member or an Admin,
-or run `neha space member remove <address> <email>`. Removal ends that
+removes a Member; the Owner removes a Member or Admin, or runs
+`neha user remove <name-or-id> [--yes]` for the selected Space. Removal ends that
 person's access and sessions in this Space at once and cleans up their
 personal Space resources the same way leaving does. It does not affect their
 Account or their other Spaces. The Owner cannot be removed. A removed Member

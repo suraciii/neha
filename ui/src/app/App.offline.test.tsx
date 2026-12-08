@@ -15,6 +15,16 @@ describe("an unreachable Space", () => {
   useView();
 
   it("keeps the shell and offers a retry instead of the sign-in form", async () => {
+    vi.spyOn(api, "deploymentConfig").mockResolvedValue({
+      initialized: true,
+      ux_mode: "single",
+      address_mode: "single_origin",
+      require_email: false,
+      email_delivery: false,
+      passkey_enabled: false,
+      default_space_id: "s1",
+      root_origin: location.origin,
+    });
     vi.spyOn(api, "me")
       .mockRejectedValueOnce(new TypeError("Failed to fetch"))
       .mockResolvedValue(space.account as Account);

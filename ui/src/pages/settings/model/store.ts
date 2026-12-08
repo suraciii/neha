@@ -4,10 +4,12 @@
 import type {
   CatalogStatus,
   CatalogVendor,
+  DeploymentConfig,
   InFlightMode,
-  Invitation,
   QuotaStatusResult,
   Session,
+  SpaceInvitation,
+  SpaceMember,
   SpaceQuotaGetResult,
   UsagePeriod,
   UsageSummaryResult,
@@ -42,53 +44,14 @@ export interface AdminComputer {
 export type SettingsReadStatus = "idle" | "loading" | "ready" | "error";
 export type SessionsStatus = SettingsReadStatus;
 
-/** One Member as a Hosted Space's Settings directory answers. */
-export interface DirectoryMember {
-  /** The User id this Space's Record and commands use. */
-  local_user_id: string;
-  display_name: string;
-  email: string | null;
-  username: string | null;
-  role: "owner" | "admin" | "member";
-  is_owner: boolean;
-  /** Whether the Account is a Deployment Operator, who may reset an Authenticator. */
-  is_operator: boolean;
-  has_authenticator: boolean;
-}
-
-/** What removing one Member takes with them. */
-export interface DepartureImpact {
-  owned_bots: number;
-  shared_bots: number;
-  affected_other_standing_work: number;
-  shared_pages_to_archive: number;
-  private_pages_deleted: number;
-  groups_needing_successor: number;
-}
-
-/**
- * The one-time answer a Settings invitation create gives. A Local Space
- * answers a secret its client turns into a link; a Hosted Space answers the
- * root-origin link itself.
- */
-// A pending invitation as the client shows it. A Hosted Space's directory also
-// lists revoked/used/expired rows with their state; a Local Space keeps only
-// pending ones, so the field stays absent there.
-export type SpaceInvitation = Invitation & {
-  status?: "pending" | "used" | "expired" | "revoked";
-};
-
-export interface CreatedInvitationAnswer {
-  invitation: Invitation;
-  secret?: string;
-  url?: string | null;
-}
-
 export interface SettingsState {
+  // The Control Plane's capabilities are the only source for deployment mode.
+  deployment: DeploymentConfig | null;
   // Whether this Space belongs to a hosted deployment, and the root where the
   // Account manages its Spaces. Null means the deployment read has not landed.
   hosted: boolean | null;
   yourSpacesUrl: string | null;
+  accountUrl: string | null;
   // The Settings surface: every vendor the catalog knows, the cache state, and
   // the Vault entries the signed-in User holds.
   vendors: CatalogVendor[];
@@ -96,11 +59,8 @@ export interface SettingsState {
   vault: VaultEntry[];
   // The People section: every User who signed in, and the invitations that still
   // admit a User. A Member reads the Users and no invitations.
+  members: SpaceMember[];
   users: User[];
-  // A Hosted Space's directory Members carry the sign-in identity, Operator
-  // flag, and Authenticator state its Record's User list cannot. A Local Space
-  // leaves this empty and reads `users`.
-  directoryMembers: DirectoryMember[];
   invitations: SpaceInvitation[];
   // Whether a User receives the initial Bot. Every User reads it; only the
   // Space Owner or an Admin changes it.
@@ -145,19 +105,19 @@ export interface SettingsState {
   managing: boolean;
   // What the last failed management command said.
   manageError: unknown | null;
-  // A removal whose Space cleanup the directory is finishing in the background.
-  managePending: boolean;
 }
 
 export function emptySettingsState(): SettingsState {
   return {
+    deployment: null,
     hosted: null,
     yourSpacesUrl: null,
+    accountUrl: null,
     vendors: [],
     catalog: null,
     vault: [],
+    members: [],
     users: [],
-    directoryMembers: [],
     invitations: [],
     welcomeBot: true,
     standingWorkPaused: false,
@@ -194,6 +154,5 @@ export function emptySettingsState(): SettingsState {
     sessionsStatus: "idle",
     managing: false,
     manageError: null,
-    managePending: false,
   };
 }

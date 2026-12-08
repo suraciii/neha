@@ -426,6 +426,7 @@ pub(super) async fn issue_session_in(
         name: client.name,
         created_at,
         last_seen: created_at,
+        credential_source: None,
     };
     space_query(
         space_id,
@@ -476,5 +477,6 @@ fn session_from_row(row: &sqlx::postgres::PgRow) -> Result<Session, IdentityErro
         name: row.try_get("name")?,
         created_at: row.try_get("session_created_at")?,
         last_seen: row.try_get("session_last_seen")?,
+        credential_source: None,
     })
 }

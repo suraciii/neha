@@ -34,6 +34,7 @@ type View = ReturnType<typeof renderApp>;
 // The shared fake predates Hosted deployment fields. This wrapper changes only
 // the Settings read so the real App still exercises every other command path.
 function hostSpace(yourSpacesUrl: string | null = "https://neha.test") {
+  space.hosted = true;
   const original = FakeCommands.prototype.command;
   const implementation = async function (
     this: FakeCommands,
@@ -142,7 +143,7 @@ function changePassword(view: View, current: string, next: string, again = next)
 describe("Settings Account", () => {
   useView();
 
-  it("keeps a Hosted Account free of Local-only controls and links to Your Spaces", async () => {
+  it("links a Hosted Account to root security without rendering local forms", async () => {
     hostSpace();
     const passkeys = vi.spyOn(api, "passkeys");
     const view = renderApp();
@@ -150,21 +151,23 @@ describe("Settings Account", () => {
 
     await waitFor(() => expect(panelText(view, "Account")).toContain("Your Spaces"));
     expect(panelText(view, "Account")).toContain("Ada · Owner");
-    expect(button(view, "Sign out this client")).toBeTruthy();
-    expect(button(view, "Sign out everywhere")).toBeTruthy();
+    expect(view.queryByRole("button", { name: "Sign out this client" })).toBeNull();
+    expect(view.queryByRole("button", { name: "Sign out everywhere" })).toBeNull();
+    expect(view.getByRole("link", { name: "Manage Account" }).getAttribute("href")).toBe(
+      "https://neha.test/account",
+    );
     expect(view.getByRole("link", { name: "Open Your Spaces" }).getAttribute("href")).toBe(
-      "https://neha.test",
+      "https://neha.test/your-spaces",
     );
     for (const absent of [
-      "Passkeys",
-      "Authenticator",
-      "Sessions",
-      "Terminal sign-in",
-      "Change password",
+      "Add a passkey",
+      "Add an Authenticator",
+      "IP addresses aren't recorded.",
+      "Run this command",
+      "Current password",
     ]) {
       expect(panelText(view, "Account")).not.toContain(absent);
     }
-    expect(space.asked).not.toContain("invitation_list");
     expect(space.asked).not.toContain("session_list");
     expect(passkeys).not.toHaveBeenCalled();
   });
@@ -188,22 +191,6 @@ describe("Settings Account", () => {
     expect(hostedRoot).toHaveBeenCalledOnce();
     press(view, "Open Your Spaces");
     await waitFor(() => expect(openYourSpaces).toHaveBeenCalledOnce());
-  });
-
-  it("signs a Hosted client out everywhere through delegated logout", async () => {
-    serveFiles();
-    hostSpace();
-    const view = renderApp();
-    await openSettingsSection(view, "Account");
-    await waitFor(() => expect(panelText(view, "Account")).toContain("Your Spaces"));
-    await waitFor(() => expect(button(view, "Sign out everywhere").disabled).toBe(false));
-
-    press(view, "Sign out everywhere");
-    await waitFor(() => expect(button(view, "Sign out everywhere?")).toBeTruthy());
-    press(view, "Sign out everywhere?");
-    await waitFor(() => expect(view.container.querySelector(".auth")).toBeTruthy());
-    expect(space.loggedOut).toBe("all");
-    expect(space.asked).not.toContain("session_list");
   });
 
   it("lists the sessions signed in as the reader and marks the current one", async () => {

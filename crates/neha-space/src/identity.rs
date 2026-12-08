@@ -44,7 +44,8 @@ pub use sqlite::pairing::{
     PAIRING_TTL_SECS, PairingAttempts, PairingClaim, PairingRequest, PairingStart, PairingState,
 };
 pub use sqlite::sessions::{
-    Authenticated, SESSION_AGE_TTL_SECS, SESSION_IDLE_TTL_SECS, Session, SessionClient,
+    Authenticated, DelegatedCredentialSource, SESSION_AGE_TTL_SECS, SESSION_IDLE_TTL_SECS, Session,
+    SessionClient,
 };
 
 /// One claimed local ticket and the User it admits.

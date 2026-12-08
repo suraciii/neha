@@ -330,6 +330,7 @@ export interface SpaceSettings {
   // The hosting directory's name for this Space. A Local Space and an older
   // Space answer no name, and the client falls back to the host.
   space_name?: string | null;
+  space_id?: string | null;
   welcome_bot: boolean;
   standing_work_paused: boolean;
   allow_personal_providers?: boolean;

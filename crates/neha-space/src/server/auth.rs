@@ -8,6 +8,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use crate::identity::DelegatedCredentialSource;
 use neha::id::Id;
 
 /// A future returned by a delegated-auth call.
@@ -32,6 +33,8 @@ pub struct DelegatedIdentity {
     pub created_at: i64,
     /// When the Control Plane Session last acted, in Unix microseconds.
     pub last_seen: i64,
+    /// Whether this request presented the Host Session or a derived Space Session.
+    pub credential_source: DelegatedCredentialSource,
 }
 
 /// A handoff exchanged for the host session token it names.
@@ -84,6 +87,7 @@ pub trait DelegatedAuth: Send + Sync {
         space_id: &'a str,
         subject: &'a str,
         host_session_id: Id,
+        source: DelegatedCredentialSource,
     ) -> BoxFuture<'a, Result<bool, String>>;
 
     /// Returns whether a delegated Account still belongs to this Space,

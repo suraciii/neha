@@ -655,15 +655,6 @@ impl SpaceServer {
         // touched: a second server that replayed a stale projection would undo
         // changes the first one appends, and it must not clear the running
         // Space's scratch or rename its database while it is refused.
-        if !policy.security.allow_process_master_key
-            && std::env::var_os("NEHA_MASTER_KEY").is_some()
-        {
-            return Err(ServerError::Config(crate::config::ConfigError::Invalid(
-                "a deployment that hosts more than one Space keeps one master key per Space and \
-                 refuses the shared NEHA_MASTER_KEY"
-                    .to_owned(),
-            )));
-        }
         let home_lock = Arc::new(HomeLock::acquire(&home)?);
         let worker_backed = worker_config.is_some();
         let workers_disabled = crate::workers::workers_disabled_from_env();
@@ -2720,6 +2711,7 @@ mod projected_store_tests {
             name: String::new(),
             created_at: 0,
             last_seen: 0,
+            credential_source: None,
         };
         let Json(report) = diagnostics(State(server.clone()), Authed { account, session })
             .await

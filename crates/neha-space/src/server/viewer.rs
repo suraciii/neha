@@ -67,7 +67,6 @@ pub(super) async fn screen(
     // that account may take control through it, and the watch ends when that
     // sign-in ends, wherever the removal came from.
     let account_id = account.id;
-    let login = session.id;
     // Count the accepted watch before axum spawns its upgrade task, so a stop
     // waits for it even when the runtime has not polled it yet.
     let live_socket = Arc::new(AcceptedSocket::enter(Arc::clone(&server)));
@@ -137,7 +136,7 @@ pub(super) async fn screen(
                     .screens
                     .open_scoped(computer, bot, account_id, is_local);
                 drop(_assignment);
-                serve_viewer(server, bot, viewer, socket, login, is_local).await;
+                serve_viewer(server, bot, viewer, socket, session.clone(), is_local).await;
                 // The stop waits for this handler to end before it returns.
                 drop(live_socket);
             }
@@ -155,7 +154,7 @@ async fn serve_viewer(
     bot: Id,
     viewer: crate::screens::Viewer,
     socket: WebSocket,
-    login: Id,
+    credential: crate::identity::Session,
     is_local: bool,
 ) {
     let (mut sink, mut stream) = socket.split();
@@ -175,7 +174,7 @@ async fn serve_viewer(
     // Subscribing first means a sign-in that ended before this point is
     // still caught, by the record rather than by the broadcast.
     if !server
-        .session_is_live(account, login)
+        .session_is_live_with_source(account, &credential)
         .await
         .unwrap_or(false)
     {
@@ -191,7 +190,7 @@ async fn serve_viewer(
         SCREEN_ATTACH_LIMIT,
         &mut cancelled,
         account,
-        login,
+        &credential,
         &mut revocations,
     )
     .await
@@ -293,6 +292,7 @@ async fn serve_viewer(
         server: Arc::clone(&server),
         link: Arc::clone(&link),
         session: session.clone(),
+        login: credential,
         computer,
         bot,
         sink,
@@ -313,13 +313,13 @@ async fn serve_viewer(
     loop {
         tokio::select! {
             _ = liveness.tick() => {
-                if watch.refuse_if_ended(account, login).await {
+                if watch.refuse_if_ended(account).await {
                     break;
                 }
             }
             revoked = revocations.recv() => {
                 let removed =
-                    super::sessions::revocation_ends(&server, account, login, revoked).await;
+                    super::sessions::revocation_ends(&server, account, &watch.login, revoked).await;
                 if removed {
                     watch
                         .refuse("this session was removed", Some("unauthorized"))
@@ -354,7 +354,7 @@ async fn serve_viewer(
                     // A Session can reach its absolute end between heartbeats.
                     // Check without extending it before any frame can change
                     // control or reach the Computer.
-                    if watch.refuse_if_ended(account, login).await {
+                    if watch.refuse_if_ended(account).await {
                         break;
                     }
                     if is_local && !link.supports_local_control() {
@@ -384,7 +384,7 @@ async fn serve_viewer(
                 Some(Ok(_)) => {}
             },
             () = &mut flush, if watch.flushing => {
-                match watch.on_flush(account, login).await {
+                match watch.on_flush(account).await {
                     FlushOutcome::Continue => {}
                     FlushOutcome::RetryAt(due) => flush.as_mut().reset(due),
                     FlushOutcome::Ended => break,
@@ -537,6 +537,8 @@ struct ViewerSession {
     server: Arc<SpaceServer>,
     link: Arc<crate::computer_link::ComputerLink>,
     session: String,
+    /// The sign-in that opened this watch, including its credential source.
+    login: crate::identity::Session,
     computer: Id,
     bot: Id,
     sink: futures_util::stream::SplitSink<WebSocket, Message>,
@@ -689,9 +691,9 @@ impl ViewerSession {
     }
 
     /// Sends the position the timer was waiting for, or waits out the rest.
-    async fn on_flush(&mut self, account: Id, login: Id) -> FlushOutcome {
+    async fn on_flush(&mut self, account: Id) -> FlushOutcome {
         self.flushing = false;
-        if !viewer_session_alive(&self.server, account, login).await {
+        if !viewer_session_alive(&self.server, account, &self.login).await {
             self.refuse("this session was removed", Some("unauthorized"))
                 .await;
             return FlushOutcome::Ended;
@@ -751,8 +753,8 @@ impl ViewerSession {
     }
 
     /// Refuses on the viewer's stream when its Session ended, and says so.
-    async fn refuse_if_ended(&mut self, account: Id, login: Id) -> bool {
-        if viewer_session_alive(&self.server, account, login).await {
+    async fn refuse_if_ended(&mut self, account: Id) -> bool {
+        if viewer_session_alive(&self.server, account, &self.login).await {
             return false;
         }
         self.refuse("this session was removed", Some("unauthorized"))
@@ -778,8 +780,15 @@ impl ViewerSession {
 }
 
 /// Reads whether the Session still exists without extending it.
-async fn viewer_session_alive(server: &SpaceServer, account: Id, login: Id) -> bool {
-    server.session_exists(account, login).await.unwrap_or(false)
+async fn viewer_session_alive(
+    server: &SpaceServer,
+    account: Id,
+    login: &crate::identity::Session,
+) -> bool {
+    server
+        .session_exists_with_source(account, login)
+        .await
+        .unwrap_or(false)
 }
 
 /// Waits for a Computer's channel, so a watch can wake a sleeping worker.
@@ -789,7 +798,7 @@ async fn wait_for_link(
     limit: std::time::Duration,
     cancelled: &mut tokio::sync::watch::Receiver<bool>,
     account: Id,
-    login: Id,
+    login: &crate::identity::Session,
     revocations: &mut broadcast::Receiver<Id>,
 ) -> LinkWait {
     let started = std::time::Instant::now();

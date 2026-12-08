@@ -84,7 +84,8 @@ const chatView = [
 ].join("\n");
 const approval = "pages/chat/ui/ApprovalCard.css";
 const activity = "pages/chat/ui/ActivityCard.css";
-const auth = read("src", "pages", "auth", "ui", "AuthView.tsx");
+const authShell = read("src", "shared", "authentication", "AuthShell.tsx");
+const auth = authShell + read("src", "shared", "authentication", "LoginView.tsx");
 const panel = read("src", "pages", "chat", "ui", "BotPanel.tsx");
 const screenPanel = read("src", "pages", "chat", "ui", "ScreenPanel.tsx");
 const takeover = read("src", "pages", "chat", "ui", "TakeoverCard.tsx");
@@ -460,12 +461,12 @@ describe("the phone sign-in page", () => {
     expect(declaration(page, "display")).toBe("flex");
     expect(declaration(page, "flex-direction")).toBe("column");
     expect(declaration(page, "align-items")).toBe("center");
-    const bar = media("pages/auth/ui/AuthView.css", PHONE, ".auth");
+    const bar = media("shared/authentication/auth.css", PHONE, ".auth");
     expect(declaration(bar, "justify-content")).toBe("flex-start");
     expect(declaration(bar, "gap")).toBe("0");
     expect(declaration(bar, "padding")).toBe("0");
 
-    const head = media("pages/auth/ui/AuthView.css", PHONE, ".auth__head");
+    const head = media("shared/authentication/auth.css", PHONE, ".auth__head");
     expect(declaration(head, "flex")).toBe("none");
     // The bar keeps the device's top inset: the controls never sit under a
     // status bar or notch.
@@ -479,7 +480,7 @@ describe("the phone sign-in page", () => {
     expect(declaration(rule("shared/styles/primitives.css", ".auth__head"), "border-bottom")).toBe(
       "1px solid var(--line-soft)",
     );
-    const main = media("pages/auth/ui/AuthView.css", PHONE, ".auth__main");
+    const main = media("shared/authentication/auth.css", PHONE, ".auth__main");
     expect(declaration(main, "flex")).toBe("1");
     expect(declaration(main, "justify-content")).toBe("center");
     expect(declaration(main, "padding")).toContain("var(--safe-right)");
@@ -527,7 +528,7 @@ describe("the phone sign-in page", () => {
     // guarantee — nothing can rise above the bar or cover the form's action,
     // whatever height the card takes.
     expect(declaration(rule(styles, ".auth__decor"), "display")).toBe("none");
-    const decor = media("pages/auth/ui/AuthView.css", PHONE, ".auth__decor");
+    const decor = media("shared/authentication/auth.css", PHONE, ".auth__decor");
     expect(declaration(decor, "display")).toBe("block");
     expect(declaration(decor, "position")).toBe("relative");
     expect(declaration(decor, "flex")).toBe("none");
@@ -535,11 +536,11 @@ describe("the phone sign-in page", () => {
     expect(declaration(decor, "pointer-events")).toBe("none");
     expect(declaration(decor, "height")).toBe("76px");
     expect(
-      declaration(media("pages/auth/ui/AuthView.css", PHONE, ".auth__decor--bottom"), "height"),
+      declaration(media("shared/authentication/auth.css", PHONE, ".auth__decor--bottom"), "height"),
     ).toBe("74px");
     expect(
       declaration(
-        media("pages/auth/ui/AuthView.css", PHONE, ".auth__decor .auth__shape"),
+        media("shared/authentication/auth.css", PHONE, ".auth__decor .auth__shape"),
         "position",
       ),
     ).toBe("absolute");
@@ -563,7 +564,7 @@ describe("the phone sign-in page", () => {
       const indices = band === "top" ? [1, 2, 3] : [4, 5, 6];
       for (const index of indices) {
         const shapeRule = media(
-          "pages/auth/ui/AuthView.css",
+          "shared/authentication/auth.css",
           PHONE,
           `.auth__decor--${band} .auth__shape--${index}`,
         );
@@ -632,7 +633,7 @@ describe("the phone sign-in page", () => {
 
     // The component draws the head first and the shapes as two hidden bands
     // inside the content column, holding no control.
-    const authBody = auth.slice(auth.indexOf("return ("), auth.indexOf("function messageFor"));
+    const authBody = authShell.slice(authShell.indexOf("return ("));
     expect(authBody.match(/class="auth__decor auth__decor--top" aria-hidden="true"/g)).toHaveLength(
       1,
     );
@@ -829,7 +830,7 @@ describe("the phone Page viewer", () => {
     const allowed = new Set([
       "shared/styles/tokens.css",
       "pages/chat/ui/ChatView.css",
-      "pages/device/ui/TerminalApprovalPage.css",
+      "shared/terminal/terminal.css",
     ]);
     const occurrences = readAllSheets().flatMap(({ path, css: sheet }) =>
       [...sheet.matchAll(/env\(safe-area-inset/g)].map(() => path),

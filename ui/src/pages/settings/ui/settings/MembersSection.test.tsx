@@ -1,52 +1,39 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Account, User } from "@/shared/api";
+import type { Account, DepartureImpact, SpaceMember } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
-import type { DepartureImpact, DirectoryMember } from "../../model/store";
 import MembersSection from "./MembersSection";
 import { createMembersSectionState } from "./sectionState";
 
-const owner: Account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" };
-const admin: Account = { id: "u3", display_name: "Linus", is_admin: true, role: "admin" };
-const grace: User = {
-  id: "u2",
-  display_name: "Grace",
-  role: "member",
-  authenticator: true,
-};
-const hostedGrace: DirectoryMember = {
-  local_user_id: "u2",
-  display_name: "Grace",
-  email: "grace@example.test",
-  username: null,
-  role: "member",
-  is_owner: false,
-  is_operator: false,
-  has_authenticator: true,
-};
-const hostedOwner: DirectoryMember = {
+const account: Account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" };
+const owner: SpaceMember = {
   local_user_id: "u1",
+  account_id: "a1",
+  email: null,
+  username: "ada",
   display_name: "Ada",
-  email: "ada@example.test",
-  username: null,
   role: "owner",
+  joined_at: 0,
   is_owner: true,
   is_operator: true,
-  has_authenticator: true,
-};
-const hostedAdmin: DirectoryMember = {
-  local_user_id: "u3",
-  display_name: "Linus",
-  email: "linus@example.test",
-  username: null,
-  role: "admin",
-  is_owner: false,
-  is_operator: false,
   has_authenticator: false,
 };
+const member: SpaceMember = {
+  local_user_id: "u2",
+  account_id: "a2",
+  email: null,
+  username: "grace",
+  display_name: "Grace",
+  role: "member",
+  joined_at: 0,
+  is_owner: false,
+  is_operator: false,
+  has_authenticator: true,
+};
 const impact: DepartureImpact = {
-  owned_bots: 2,
-  shared_bots: 1,
+  owned_bots: 1,
+  shared_bots: 0,
   affected_other_standing_work: 0,
   shared_pages_to_archive: 0,
   private_pages_deleted: 0,
@@ -65,143 +52,78 @@ function renderSection(overrides: Partial<Parameters<typeof MembersSection>[0]> 
     <MembersSection
       shown
       state={createMembersSectionState()}
-      account={owner}
-      users={[]}
-      directoryMembers={[]}
-      managePending={false}
+      account={account}
+      members={[owner, member]}
       status="ready"
-      hosted={false}
       canManage
       busy={false}
       onRefresh={async () => {}}
       onSetRole={async () => true}
       onTransfer={async () => true}
       onAuthenticatorReset={async () => true}
-      onMemberRemoveImpact={async () => null}
-      onMemberRemove={async () => true}
+      onRemoveImpact={async () => impact}
+      onRemove={async () => "removed"}
+      onLeaveImpact={async () => impact}
+      onLeave={async () => "left"}
+      onLeaveSpace={() => {}}
       onNote={() => {}}
       {...overrides}
     />
   ));
 }
 
-function textAfter(container: HTMLElement, first: Element, selector: string): boolean {
-  const nodes = Array.from(container.querySelectorAll(selector));
-  return nodes.some(
-    (node) => first.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING,
-  );
-}
+describe("MembersSection", () => {
+  it("previews removal before sending the remove request", async () => {
+    const onRemoveImpact = vi.fn(async () => impact);
+    const onRemove = vi.fn(async () => "removed" as const);
+    const view = renderSection({ onRemoveImpact, onRemove });
 
-describe("MembersSection roles and Authenticator", () => {
-  it("shows every Member's Authenticator state, resets another Admin's, and keeps Transfer at the foot", () => {
-    const view = renderSection({ users: [grace, { ...grace, id: "u4", display_name: "Ken" }] });
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Remove from Space Grace" })));
+    await waitFor(() => expect(view.getByRole("button", { name: "Confirm remove" })).toBeTruthy());
+    expect(onRemoveImpact).toHaveBeenCalledWith("u2");
+    expect(onRemove).not.toHaveBeenCalled();
+    expect(view.getByText(/Cleanup: 1 owned Bots/)).toBeTruthy();
 
-    expect(view.container.textContent).toContain("Authenticator · On");
-    expect(view.getAllByRole("button", { name: "Make Admin" })).toHaveLength(2);
-    expect(view.getAllByRole("button", { name: "Reset Authenticator" })).toHaveLength(2);
-    expect(view.queryByRole("button", { name: "Remove" })).toBeNull();
-    // The transfer control follows the member list, not each row.
-    expect(view.queryAllByRole("button", { name: "Transfer Space" })).toHaveLength(1);
-    const list = view.container.querySelector(".rows");
-    if (!list) throw new Error("no member rows");
-    expect(textAfter(view.container, list, ".panel__foot button, .panel__foot select")).toBe(true);
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Confirm remove" })));
+    await waitFor(() => expect(onRemove).toHaveBeenCalledWith("u2"));
   });
 
-  it("lets a Hosted Owner remove a Member after the directory names the impact", async () => {
-    const onMemberRemoveImpact = vi.fn(async () => impact);
-    const onMemberRemove = vi.fn(async () => true);
-    const view = renderSection({
-      hosted: true,
-      users: [grace],
-      directoryMembers: [hostedOwner, hostedGrace],
-      onMemberRemoveImpact,
-      onMemberRemove,
-    });
-
-    const remove = view.getByRole("button", { name: "Remove Grace" });
-    fireEvent.click(remove);
-    await waitFor(() => expect(onMemberRemoveImpact).toHaveBeenCalledWith("u2"));
-    await waitFor(() => expect(view.getByText("Owned Bots: 2")).toBeTruthy());
-    expect(onMemberRemove).not.toHaveBeenCalled();
-
-    fireEvent.click(view.getByRole("button", { name: "Confirm remove" }));
-    await waitFor(() => expect(onMemberRemove).toHaveBeenCalledWith("u2"));
-  });
-
-  it("announces a removal whose Space cleanup continues in the background", async () => {
-    const onNote = vi.fn();
-    const onMemberRemove = vi.fn(async () => true);
-    const view = renderSection({
-      hosted: true,
-      users: [grace],
-      directoryMembers: [hostedOwner, hostedGrace],
-      managePending: true,
-      onMemberRemove,
-      onNote,
-    });
-
-    fireEvent.click(view.getByRole("button", { name: "Remove Grace" }));
-    await waitFor(() =>
-      expect(view.container.textContent).toContain("This ends their access at once."),
-    );
-    fireEvent.click(view.getByRole("button", { name: "Confirm remove" }));
-    await waitFor(() => expect(onMemberRemove).toHaveBeenCalledWith("u2"));
-    await waitFor(() => expect(onNote).toHaveBeenCalledWith("settings.members.remove.pending"));
-  });
-
-  it("shows reset only to an Operator, for another Account with an Authenticator", () => {
-    const operator = renderSection({
-      hosted: true,
-      directoryMembers: [hostedOwner, hostedGrace],
-    });
-    expect(operator.getByRole("button", { name: "Reset Authenticator" })).toBeTruthy();
-    expect(operator.container.textContent).toContain("Authenticator · On");
+  it("shows Reset Authenticator only to an Operator and never for self", () => {
+    const operatorView = renderSection();
+    expect(operatorView.getAllByRole("button", { name: "Reset Authenticator" })).toHaveLength(1);
     cleanup();
 
-    const plainOwner = renderSection({
-      hosted: true,
-      directoryMembers: [
-        { ...hostedOwner, is_operator: false },
-        { ...hostedGrace, has_authenticator: true },
-      ],
-    });
-    expect(plainOwner.queryByRole("button", { name: "Reset Authenticator" })).toBeNull();
-  });
-
-  it("lets a Hosted Admin remove only a Member", () => {
-    const view = renderSection({
-      account: admin,
-      hosted: true,
-      canManage: true,
-      directoryMembers: [hostedOwner, hostedAdmin, hostedGrace],
-    });
-
-    expect(view.getByRole("button", { name: "Remove Grace" })).toBeTruthy();
-    expect(view.queryByRole("button", { name: "Remove Linus" })).toBeNull();
-    expect(view.queryByRole("button", { name: "Make Member" })).toBeNull();
-    expect(view.queryByRole("button", { name: "Transfer Space" })).toBeNull();
-  });
-});
-
-describe("MembersSection read states", () => {
-  it("distinguishes loading from ready-empty", () => {
-    const loading = renderSection({ status: "loading" });
-    expect(loading.getByText("Loading…")).toBeTruthy();
-    expect(loading.queryByText("No members yet.")).toBeNull();
+    const adminView = renderSection({ members: [{ ...owner, is_operator: false }, member] });
+    expect(adminView.queryByRole("button", { name: "Reset Authenticator" })).toBeNull();
     cleanup();
 
-    const ready = renderSection({ status: "ready" });
-    expect(ready.getByText("No members yet.")).toBeTruthy();
-    expect(ready.queryByText("Loading…")).toBeNull();
+    const selfView = renderSection({ members: [{ ...owner, has_authenticator: true }, member] });
+    expect(selfView.getAllByRole("button", { name: "Reset Authenticator" })).toHaveLength(1);
   });
 
-  it("keeps known members on a failed read and offers Retry", async () => {
-    const onRefresh = vi.fn(async () => {});
-    const view = renderSection({ users: [grace], status: "error", onRefresh });
+  it("keeps role changes on the Owner and hides Invitations-only actions for a Member", () => {
+    const view = renderSection({
+      account: { ...account, role: "member", is_admin: false },
+      canManage: false,
+    });
+    expect(view.queryByRole("button", { name: "Make Admin" })).toBeNull();
+    expect(view.queryByRole("button", { name: "Remove from Space Grace" })).toBeNull();
+    expect(view.getByRole("button", { name: "Leave Space" })).toBeTruthy();
+  });
 
-    expect(view.getAllByText("Grace").length).toBeGreaterThan(0);
-    expect(view.getByText("This could not be read.")).toBeTruthy();
-    fireEvent.click(view.getByRole("button", { name: "Try again" }));
-    await waitFor(() => expect(onRefresh).toHaveBeenCalledOnce());
+  it("carries a cleanup-pending leave to the destination instead of expiring the session", async () => {
+    const onLeaveSpace = vi.fn();
+    const view = renderSection({
+      account: { ...account, role: "member", is_admin: false },
+      canManage: false,
+      onLeave: async () => "cleanup_pending",
+      onLeaveSpace,
+    });
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Leave Space" })));
+    await waitFor(() => expect(view.getByRole("button", { name: "Confirm leave" })).toBeTruthy());
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Confirm leave" })));
+
+    await waitFor(() => expect(onLeaveSpace).toHaveBeenCalledWith("cleanup_pending"));
   });
 });

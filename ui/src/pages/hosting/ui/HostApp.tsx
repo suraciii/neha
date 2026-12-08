@@ -1,8 +1,18 @@
 import { createEffect, createSignal, onSettled, Show } from "solid-js";
+import type { HostAccount } from "@/shared/api";
+import {
+  fragmentToken,
+  LoginView,
+  ResetView,
+  returnToFromLocation,
+  SetupView,
+  SpaceInviteView,
+} from "@/shared/authentication";
 import { t } from "@/shared/i18n";
 import { browserLocation } from "@/shared/lib/navigation";
 import { closeShortcutLayer } from "@/shared/lib/shortcuts";
 import { watchSystemTheme } from "@/shared/lib/theme";
+import { TerminalApprovalPage } from "@/shared/terminal";
 import Brand from "@/shared/ui/Brand";
 import LocaleSwitch from "@/shared/ui/LocaleSwitch";
 import { createAdminActions } from "../model/adminActions";
@@ -10,10 +20,15 @@ import { createAdminBillingActions } from "../model/adminBillingActions";
 import { createEmailVerification } from "../model/emailVerification";
 import { call, HostError } from "../model/hostApi";
 import {
+  deviceCodeFromLocation,
   enterInvitationRoute,
   inviteTokenFromLocation,
+  isAccountLocation,
   isAdminLocation,
+  isDeviceLocation,
   isJoinLocation,
+  isLoginLocation,
+  isRegisterLocation,
   isResetLocation,
   isSpaceInviteLocation,
   spaceInviteTokenFromLocation,
@@ -25,17 +40,12 @@ import type { Account, Config, Invitation, Space } from "../model/hostTypes";
 import { createJoinFlow, type JoinRefs } from "../model/joinFlow";
 import { createOperatorInvitations, type OperatorRefs } from "../model/operatorInvitations";
 import { createSpaceActions, type SpaceActionRefs } from "../model/spaceActions";
-import { createSpaceInviteFlow, type SpaceInviteRefs } from "../model/spaceInviteFlow";
 import AdminView from "./AdminView";
+import HostAccountPage from "./HostAccountPage";
 import JoinView from "./JoinView";
-import LoginView from "./LoginView";
 import OperatorInvitationControls from "./OperatorInvitationControls";
-import ResetView from "./ResetView";
-import SetupView from "./SetupView";
 import { SpaceDeleteDialog, SpaceLeaveDialog } from "./SpaceDialogs";
-import SpaceInviteView from "./SpaceInviteView";
 import SpacesHome from "./SpacesHome";
-import "./HostApp.css";
 
 type InvitationStatus = "pending" | "used" | "expired";
 
@@ -56,36 +66,31 @@ export default function HostApp() {
   const operatorRefs: OperatorRefs = {};
   const [admin, setAdmin] = createSignal(isAdminLocation());
   const [resetting, setResetting] = createSignal(isResetLocation());
+  const [device, setDevice] = createSignal(isDeviceLocation());
+  const [accountPage, setAccountPage] = createSignal(isAccountLocation());
   const [returnSpaceId, setReturnSpaceId] = createSignal(spaceReturnFromLocation());
   const [returnFailed, setReturnFailed] = createSignal(spaceReturnFailedFromLocation());
-
-  const [token, setToken] = createSignal("");
-  const [sendingCode, setSendingCode] = createSignal<"invite" | "space" | null>(null);
-  const [resetEmail, setResetEmail] = createSignal("");
-  const [resetCode, setResetCode] = createSignal("");
-  const [resetNewPassword, setResetNewPassword] = createSignal("");
-  const [resetConfirmPassword, setResetConfirmPassword] = createSignal("");
-  const [resetCodeSent, setResetCodeSent] = createSignal(false);
-  const [resetDone, setResetDone] = createSignal(false);
-  const [resetSending, setResetSending] = createSignal(false);
-  const resetRefs: {
-    code?: HTMLInputElement;
-    confirm?: HTMLInputElement;
-    back?: HTMLAnchorElement;
-  } = {};
+  const [loginReturnTo, setLoginReturnTo] = createSignal(returnToFromLocation());
   const [joining, setJoining] = createSignal(isJoinLocation());
   const [inviteToken, setInviteToken] = createSignal(inviteTokenFromLocation());
-  const [spaceJoining, setSpaceJoining] = createSignal(isSpaceInviteLocation());
+  const [loginJoin, setLoginJoin] = createSignal(
+    isLoginLocation() && new URLSearchParams(window.location.search).get("join") === "1",
+  );
+  const [registering, setRegistering] = createSignal(isRegisterLocation());
+  const [spaceJoining, setSpaceJoining] = createSignal(
+    isSpaceInviteLocation() || isRegisterLocation(),
+  );
   const [spaceInviteToken, setSpaceInviteToken] = createSignal(spaceInviteTokenFromLocation());
-
+  const [sendingCode, setSendingCode] = createSignal<"invite" | "space" | null>(null);
   const [emailCode, setEmailCode] = createSignal("");
   const [emailCodeSent, setEmailCodeSent] = createSignal(false);
   const [emailCodeBusy, setEmailCodeBusy] = createSignal<"request" | "verify" | null>(null);
   const [emailVerificationError, setEmailVerificationError] = createSignal<string | null>(null);
-
   const account = () => config()?.account ?? null;
-
   const joinRefs: JoinRefs = {};
+  const spaceActionRefs: SpaceActionRefs = {};
+  let emailCodeInput: HTMLInputElement | undefined;
+
   const {
     email,
     setEmail,
@@ -105,6 +110,7 @@ export default function HostApp() {
     updateInviteEmail,
     sendInviteCode,
     acceptInvitation,
+    resumeAfterLogin,
     redeemInvitation,
   } = createJoinFlow({
     busy,
@@ -124,45 +130,7 @@ export default function HostApp() {
     loadAccountData,
     refs: joinRefs,
   });
-  const spaceInviteRefs: SpaceInviteRefs = {};
 
-  const {
-    spaceInviteLookup,
-    spaceInviteLookupBusy,
-    spaceInviteLookupError,
-    setSpaceInviteLookupAttempt,
-    spaceInviteNeedsName,
-    spaceInviteName,
-    setSpaceInviteName,
-    spaceInviteNameError,
-    setSpaceInviteNameError,
-    spaceInviteMode,
-    spaceRegisterCode,
-    setSpaceRegisterCode,
-    spaceRegisterCodeSent,
-    switchSpaceInviteMode,
-    updateSpaceRegisterEmail,
-    acceptSpaceInvitation,
-    sendSpaceRegisterCode,
-    registerSpaceInvitation,
-  } = createSpaceInviteFlow({
-    busy,
-    withBusy,
-    spaceJoining,
-    spaceToken: spaceInviteToken,
-    account,
-    config,
-    setConfig,
-    email,
-    setEmail,
-    displayName,
-    password,
-    setPassword,
-    setError,
-    setNotice,
-    setSendingCode,
-    refs: spaceInviteRefs,
-  });
   const {
     adminAccounts,
     setAdminAccounts,
@@ -201,16 +169,11 @@ export default function HostApp() {
     if (tab === "models") void adminBilling.loadAdminModels();
     if (tab === "credits") void adminBilling.loadAdminCredits();
   }
+
   const ownedSpaceCount = () =>
     spaces().filter((space) => space.owner_account_id === account()?.id).length;
-
-  function ownsSpace(space: Space): boolean {
-    return space.role === "owner" || space.owner_account_id === account()?.id;
-  }
-
-  function managesSpace(space: Space): boolean {
-    return space.role === "admin" || ownsSpace(space);
-  }
+  const ownsSpace = (space: Space) =>
+    space.role === "owner" || space.owner_account_id === account()?.id;
 
   const {
     invitations,
@@ -235,7 +198,6 @@ export default function HostApp() {
     invitationStatus,
     refs: operatorRefs,
   });
-  const spaceActionRefs: SpaceActionRefs = {};
 
   const {
     spaceName,
@@ -262,7 +224,6 @@ export default function HostApp() {
     busy,
     withBusy,
     ownsSpace,
-    managesSpace,
     setSpaces,
     setAdminSpaces,
     setNotice,
@@ -291,8 +252,6 @@ export default function HostApp() {
       },
     },
   });
-  const { requestEmailCode, verifyEmail } = emailVerification;
-  let emailCodeInput: HTMLInputElement | undefined;
 
   function resetEmailVerification() {
     setEmailCode("");
@@ -301,14 +260,40 @@ export default function HostApp() {
     setEmailVerificationError(null);
   }
 
+  function syncRoute() {
+    setJoining(isJoinLocation());
+    setInviteToken(inviteTokenFromLocation());
+    setLoginJoin(
+      isLoginLocation() && new URLSearchParams(window.location.search).get("join") === "1",
+    );
+    setRegistering(isRegisterLocation());
+    setSpaceJoining(isSpaceInviteLocation() || isRegisterLocation());
+    setSpaceInviteToken(spaceInviteTokenFromLocation());
+    setAdmin(isAdminLocation());
+    setResetting(isResetLocation());
+    setDevice(isDeviceLocation());
+    setAccountPage(isAccountLocation());
+    setReturnSpaceId(spaceReturnFromLocation());
+    setReturnFailed(spaceReturnFailedFromLocation());
+    setLoginReturnTo(returnToFromLocation());
+  }
+
   async function load() {
     setLoading(true);
     setError(null);
     try {
       const value = await call<Config>("GET", "/api/host/config");
       setConfig(value);
+      if (new URLSearchParams(window.location.search).get("notice") === "leave_pending") {
+        setNotice(t("host.notice.leave_pending"));
+      }
       resetEmailVerification();
-      if (value.account && !spaceJoining()) {
+      if (value.account && loginReturnTo() !== "") {
+        window.history.replaceState(null, "", loginReturnTo());
+        syncRoute();
+        if (device() || accountPage()) return;
+      }
+      if (value.account && !spaceJoining() && !resetting() && !device() && !accountPage()) {
         await enterReturnSpace(value.account);
       } else {
         setSpaces([]);
@@ -335,9 +320,7 @@ export default function HostApp() {
     if (availableSpaces !== undefined) setSpaces(availableSpaces);
     const requests = availableSpaces === undefined ? [loadSpaces()] : [];
     if (value.is_operator) requests.push(loadInvitations());
-    if (admin() && value.is_operator) {
-      requests.push(loadAdminAccounts(), loadAdminSpaces());
-    }
+    if (admin() && value.is_operator) requests.push(loadAdminAccounts(), loadAdminSpaces());
     await Promise.all(requests);
   }
 
@@ -359,14 +342,12 @@ export default function HostApp() {
       await loadAccountData(value);
       return;
     }
-
     if (tookReturnAttempt(spaceId)) {
       clearSpaceReturn();
       setError(t("host.login.return_failed"));
       await loadAccountData(value);
       return;
     }
-
     setReturning(true);
     setError(null);
     try {
@@ -382,14 +363,12 @@ export default function HostApp() {
         await loadAccountData(value);
         return;
       }
-
       if (!target) {
         setError(t("host.login.return_unavailable"));
         clearSpaceReturn();
         await loadAccountData(value, availableSpaces);
         return;
       }
-
       try {
         const answer = await call<{ url: string }>(
           "POST",
@@ -406,88 +385,50 @@ export default function HostApp() {
     }
   }
 
-  onSettled(() => {
-    // The Host page draws the same theme as the client: while System is chosen
-    // it follows the device instead of holding the preference it opened with.
-    const stopTheme = watchSystemTheme();
-    const syncInvite = () => {
-      setJoining(isJoinLocation());
-      setInviteToken(inviteTokenFromLocation());
-      setSpaceJoining(isSpaceInviteLocation());
-      setSpaceInviteToken(spaceInviteTokenFromLocation());
-      setAdmin(isAdminLocation());
-      setResetting(isResetLocation());
-    };
-    window.addEventListener("hashchange", syncInvite);
-    window.addEventListener("popstate", syncInvite);
-    void load();
-    return () => {
-      stopTheme();
-      window.removeEventListener("hashchange", syncInvite);
-      window.removeEventListener("popstate", syncInvite);
-    };
-  });
-
-  async function withBusy<T>(action: () => Promise<T>): Promise<T | undefined> {
-    if (busy()) return undefined;
-    setBusy(true);
-    setError(null);
-    setNotice(null);
-    try {
-      return await action();
-    } catch (reason) {
-      setError(
-        reason instanceof HostError && reason.code === "freeze_incomplete"
-          ? t("host.admin.accounts.freeze_incomplete")
-          : reason instanceof HostError && reason.status === 503
-            ? t("host.reset.email_unconfigured")
-            : reason instanceof Error
-              ? reason.message
-              : t("host.error.generic"),
-      );
-      if (reason instanceof HostError && reason.code === "freeze_incomplete") {
-        void loadAdminAccounts().catch(() => undefined);
-      }
-    } finally {
-      setBusy(false);
+  async function afterLogin(value: Account) {
+    setConfig((current) => (current ? { ...current, account: value } : current));
+    resetEmailVerification();
+    if (loginReturnTo() !== "") {
+      window.history.replaceState(null, "", loginReturnTo());
+      syncRoute();
+      if (device() || accountPage()) return;
     }
+    if (returnSpaceId() !== "") {
+      await enterReturnSpace(value);
+      return;
+    }
+    window.history.replaceState(null, "", "/your-spaces");
+    syncRoute();
+    await loadAccountData(value);
   }
 
-  function setup(event: SubmitEvent) {
-    event.preventDefault();
-    void withBusy(async () => {
-      const account = await call<Account>("POST", "/api/host/setup", {
-        token: token().trim(),
-        email: email().trim(),
-        display_name: displayName().trim(),
-        password: password(),
-      });
-      setConfig({ ...(config() as Config), initialized: true, account });
-      resetEmailVerification();
-      setPassword("");
-      await loadAccountData(account);
-    });
+  async function afterSetup(value: HostAccount) {
+    setConfig((current) => (current ? { ...current, initialized: true, account: value } : current));
+    window.history.replaceState(null, "", "/your-spaces");
+    syncRoute();
+    await loadAccountData(value);
   }
 
+  // The invitation join form signs an existing Account in; the shared
+  // LoginView owns the credential step everywhere else.
   function login(event: SubmitEvent) {
     event.preventDefault();
     void withBusy(async () => {
-      const account = await call<Account>("POST", "/api/host/login", {
+      const value = await call<Account>("POST", "/api/host/login", {
         email: email().trim(),
         password: password(),
       });
-      setConfig({ ...(config() as Config), account });
-      resetEmailVerification();
+      setConfig((current) => (current ? { ...current, account: value } : current));
       setPassword("");
       if (spaceJoining()) return;
-      await enterReturnSpace(account);
+      await enterReturnSpace(value);
     });
   }
 
   function logout() {
     void withBusy(async () => {
       await call("POST", "/api/host/logout", {});
-      setConfig({ ...(config() as Config), account: null });
+      setConfig((current) => (current ? { ...current, account: null } : current));
       resetEmailVerification();
       setSpaces([]);
       setInvitations([]);
@@ -502,13 +443,76 @@ export default function HostApp() {
     });
   }
 
-  // The Host home's Join field reads a link with the same rule the Space menu
-  // uses. An accepted link opens its invitation page in place: the route is a
-  // state of this page, so the Account already signed in keeps its session.
+  function signedOut() {
+    setConfig((current) => (current ? { ...current, account: null } : current));
+    setSpaces([]);
+    setSessionsCleared();
+    window.history.replaceState(null, "", "/login");
+    syncRoute();
+  }
+
+  function setSessionsCleared() {
+    setInvitations([]);
+    setGenerated(null);
+    setAdminAccounts([]);
+    setAdminSpaces([]);
+  }
+
   function joinInvitation(url: string) {
     setError(null);
     setNotice(null);
     enterInvitationRoute(url);
+  }
+
+  onSettled(() => {
+    // The Host page draws the same theme as the client: while System is chosen
+    // it follows the device instead of holding the preference it opened with.
+    const stopTheme = watchSystemTheme();
+    syncRoute();
+    window.addEventListener("hashchange", syncRoute);
+    window.addEventListener("popstate", syncRoute);
+    void load();
+    return () => {
+      stopTheme();
+      window.removeEventListener("hashchange", syncRoute);
+      window.removeEventListener("popstate", syncRoute);
+    };
+  });
+
+  createEffect(
+    () => device() && !loading() && account() === null,
+    (shouldRedirect) => {
+      if (!shouldRedirect) return;
+      const code = deviceCodeFromLocation();
+      const target = `/device${code === null ? "" : `?code=${encodeURIComponent(code)}`}`;
+      setLoginReturnTo(target);
+      window.history.replaceState(null, "", `/login?return_to=${encodeURIComponent(target)}`);
+    },
+  );
+
+  async function withBusy<T>(action: () => Promise<T>): Promise<T | undefined> {
+    if (busy()) return undefined;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      return await action();
+    } catch (reason) {
+      setError(
+        reason instanceof HostError && reason.code === "freeze_incomplete"
+          ? t("host.admin.accounts.freeze_incomplete")
+          : reason instanceof HostError && reason.status === 503
+            ? t("host.error.generic")
+            : reason instanceof Error
+              ? reason.message
+              : t("host.error.generic"),
+      );
+      if (reason instanceof HostError && reason.code === "freeze_incomplete") {
+        void loadAdminAccounts().catch(() => undefined);
+      }
+    } finally {
+      setBusy(false);
+    }
   }
 
   const invitationControls = (showListHeading: boolean) => (
@@ -573,7 +577,6 @@ export default function HostApp() {
       return emailVerificationError();
     },
   };
-
   const spacesHomeActions = {
     setSpaceName,
     setSpaceAddress,
@@ -582,12 +585,11 @@ export default function HostApp() {
     setEmailCode,
     setEmailVerificationError,
     ownsSpace,
-    managesSpace,
     create,
     rename,
     submitRename,
-    requestEmailCode,
-    verifyEmail,
+    requestEmailCode: emailVerification.requestEmailCode,
+    verifyEmail: emailVerification.verifyEmail,
     requestDeleteSpace,
     requestLeaveSpace,
     open,
@@ -618,236 +620,243 @@ export default function HostApp() {
         </a>
         <div class="host__bar-actions">
           <Show when={account()}>
-            <span class="host__who">{account()?.display_name}</span>
-            <button class="btn btn--quiet" type="button" onClick={logout} disabled={busy()}>
-              {t("host.logout")}
-            </button>
+            {(known) => (
+              <>
+                <span class="host__who">{known().display_name}</span>
+                <a class="btn btn--quiet" href="/account">
+                  {t("settings.section.account")}
+                </a>
+                <button class="btn btn--quiet" type="button" onClick={logout} disabled={busy()}>
+                  {t("host.logout")}
+                </button>
+              </>
+            )}
           </Show>
           <LocaleSwitch />
         </div>
       </header>
-
       <main
         class={`host__main${admin() ? " host__main--admin" : ""}${
           !account() ? " host__main--entry" : ""
         }`}
       >
         <Show
-          when={!loading() && !returning()}
+          when={!loading() && !returning() && config()}
           fallback={<p class="host__muted">{t(admin() ? "host.admin.loading" : "host.loading")}</p>}
         >
-          <Show when={error()}>
-            <div class="host__error" role="alert">
-              <span>{error()}</span>
-              <Show when={admin() && account()?.is_operator}>
-                <button
-                  class="btn btn--quiet"
-                  type="button"
-                  onClick={() => void load()}
-                  disabled={busy()}
-                >
-                  {t("host.admin.retry")}
-                </button>
+          {(known) => (
+            <>
+              <Show when={error()}>
+                <div class="host__error" role="alert">
+                  <span>{error()}</span>
+                  <Show when={admin() && account()?.is_operator}>
+                    <button
+                      class="btn btn--quiet"
+                      type="button"
+                      onClick={() => void load()}
+                      disabled={busy()}
+                    >
+                      {t("host.admin.retry")}
+                    </button>
+                  </Show>
+                </div>
               </Show>
-            </div>
-          </Show>
+              <Show when={notice()}>
+                {(message) => (
+                  <p class="host__notice" role="status">
+                    {message()}
+                  </p>
+                )}
+              </Show>
 
-          <Show when={notice()}>
-            <p class="host__notice" role="status">
-              {notice()}
-            </p>
-          </Show>
+              <Show when={joining() && inviteLogin() && !resetting()}>
+                <LoginView config={known()} clearFragmentOnSubmit onAuthed={resumeAfterLogin} />
+              </Show>
 
-          <Show when={joining() && !resetting()}>
-            <JoinView
-              inviteToken={inviteToken()}
-              inviteLogin={inviteLogin()}
-              login={login}
-              setEmail={setEmail}
-              account={account()}
-              config={config()}
-              busy={busy()}
-              email={email()}
-              displayName={displayName()}
-              password={password()}
-              inviteCode={inviteCode()}
-              inviteCodeSent={inviteCodeSent()}
-              inviteQuota={inviteQuota()}
-              inviteQuotaTarget={inviteQuotaTarget()}
-              inviteQuotaEnough={inviteQuotaEnough()}
-              inviteQuotaFailed={inviteQuotaFailed()}
-              sendingCode={sendingCode()}
-              setDisplayName={setDisplayName}
-              setPassword={setPassword}
-              setInviteCode={setInviteCode}
-              setCodeInput={(element: HTMLInputElement) => {
-                joinRefs.code = element;
-              }}
-              updateInviteEmail={updateInviteEmail}
-              sendInviteCode={sendInviteCode}
-              acceptInvitation={acceptInvitation}
-              redeemInvitation={redeemInvitation}
-              switchInviteMode={switchInviteMode}
-            />
-          </Show>
-          <Show when={spaceJoining() && !resetting()}>
-            <SpaceInviteView
-              spaceInviteToken={spaceInviteToken()}
-              spaceInviteLookup={spaceInviteLookup()}
-              spaceInviteLookupBusy={spaceInviteLookupBusy()}
-              spaceInviteLookupError={spaceInviteLookupError()}
-              spaceInviteNeedsName={spaceInviteNeedsName()}
-              spaceInviteName={spaceInviteName()}
-              spaceInviteNameError={spaceInviteNameError()}
-              spaceInviteMode={spaceInviteMode()}
-              spaceRegisterCode={spaceRegisterCode()}
-              spaceRegisterCodeSent={spaceRegisterCodeSent()}
-              account={account()}
-              config={config()}
-              busy={busy()}
-              email={email()}
-              displayName={displayName()}
-              password={password()}
-              sendingCode={sendingCode()}
-              setSpaceRegisterCode={setSpaceRegisterCode}
-              setDisplayName={setDisplayName}
-              setPassword={setPassword}
-              setSpaceInviteName={setSpaceInviteName}
-              setSpaceInviteNameError={setSpaceInviteNameError}
-              setSpaceInviteLookupAttempt={setSpaceInviteLookupAttempt}
-              setError={setError}
-              setEmail={setEmail}
-              setEmailInput={(element: HTMLInputElement) => {
-                spaceInviteRefs.email = element;
-              }}
-              setRegisterCodeInput={(element: HTMLInputElement) => {
-                spaceInviteRefs.registerCode = element;
-              }}
-              setRegisterPasswordInput={(element: HTMLInputElement) => {
-                spaceInviteRefs.registerPassword = element;
-              }}
-              setNameInput={(element: HTMLInputElement) => {
-                spaceInviteRefs.name = element;
-              }}
-              switchSpaceInviteMode={switchSpaceInviteMode}
-              updateSpaceRegisterEmail={updateSpaceRegisterEmail}
-              sendSpaceRegisterCode={sendSpaceRegisterCode}
-              registerSpaceInvitation={registerSpaceInvitation}
-              acceptSpaceInvitation={acceptSpaceInvitation}
-              login={login}
-            />
-          </Show>
-          <Show when={resetting()}>
-            <ResetView
-              email={resetEmail()}
-              setEmail={setResetEmail}
-              code={resetCode()}
-              setCode={setResetCode}
-              newPassword={resetNewPassword()}
-              setNewPassword={setResetNewPassword}
-              confirmPassword={resetConfirmPassword()}
-              setConfirmPassword={setResetConfirmPassword}
-              codeSent={resetCodeSent()}
-              setCodeSent={setResetCodeSent}
-              done={resetDone()}
-              setDone={setResetDone}
-              refs={resetRefs}
-              sending={resetSending()}
-              setSending={setResetSending}
-              busy={busy}
-              withBusy={withBusy}
-              setError={setError}
-              setNotice={setNotice}
-            />
-          </Show>
-          <Show
-            when={
-              !joining() && !spaceJoining() && !resetting() && config() && !config()?.initialized
-            }
-          >
-            <SetupView
-              token={token}
-              setToken={setToken}
-              email={email}
-              setEmail={setEmail}
-              displayName={displayName}
-              setDisplayName={setDisplayName}
-              password={password}
-              setPassword={setPassword}
-              busy={busy}
-              onSubmit={setup}
-            />
-          </Show>
+              <Show when={joining() && !inviteLogin() && !resetting()}>
+                <JoinView
+                  inviteToken={inviteToken()}
+                  inviteLogin={inviteLogin()}
+                  login={login}
+                  setEmail={setEmail}
+                  account={account()}
+                  config={known()}
+                  busy={busy()}
+                  email={email()}
+                  displayName={displayName()}
+                  password={password()}
+                  inviteCode={inviteCode()}
+                  inviteCodeSent={inviteCodeSent()}
+                  inviteQuota={inviteQuota()}
+                  inviteQuotaTarget={inviteQuotaTarget()}
+                  inviteQuotaEnough={inviteQuotaEnough()}
+                  inviteQuotaFailed={inviteQuotaFailed()}
+                  sendingCode={sendingCode()}
+                  setDisplayName={setDisplayName}
+                  setPassword={setPassword}
+                  setInviteCode={setInviteCode}
+                  setCodeInput={(element) => {
+                    joinRefs.code = element;
+                  }}
+                  updateInviteEmail={updateInviteEmail}
+                  sendInviteCode={sendInviteCode}
+                  acceptInvitation={acceptInvitation}
+                  redeemInvitation={redeemInvitation}
+                  switchInviteMode={switchInviteMode}
+                />
+              </Show>
 
-          <Show
-            when={
-              !joining() && !spaceJoining() && !resetting() && config()?.initialized && !account()
-            }
-          >
-            <LoginView
-              email={email}
-              setEmail={setEmail}
-              password={password}
-              setPassword={setPassword}
-              busy={busy}
-              returnSpaceId={returnSpaceId}
-              returnFailed={returnFailed}
-              admin={admin}
-              onSubmit={login}
-            />
-          </Show>
+              <Show when={spaceJoining() && !resetting()}>
+                <SpaceInviteView
+                  config={known()}
+                  token={spaceInviteToken()}
+                  register={registering()}
+                />
+              </Show>
 
-          <Show when={!joining() && !spaceJoining() && !resetting() && account() && !admin()}>
-            <SpacesHome
-              state={spacesHomeState}
-              actions={spacesHomeActions}
-              refs={{
-                setSpacesHeading: (element: HTMLHeadingElement) => {
-                  spaceActionRefs.spacesHeading = element;
-                },
-                setEmailCodeInput: (element: HTMLInputElement) => {
-                  emailCodeInput = element;
-                },
-              }}
-              invitationControls={() => invitationControls(true)}
-              domain={config()?.domain ?? ""}
-              origin={config()?.origin ?? window.location.origin}
-            />
-          </Show>
-          <Show when={!joining() && !spaceJoining() && !resetting() && admin() && account()}>
-            <Show
-              when={account()?.is_operator}
-              fallback={
-                <section class="host__card">
-                  <h1>{t("host.admin.forbidden.title")}</h1>
-                  <p class="host__muted">{t("host.admin.forbidden.hint")}</p>
-                  <a class="btn btn--quiet" href="/">
-                    {t("host.admin.back")}
-                  </a>
-                </section>
-              }
-            >
-              <AdminView
-                adminTab={adminTab()}
-                onTab={handleSelectAdminTab}
-                adminAccounts={adminAccounts()}
-                adminSpaces={adminSpaces()}
-                busy={busy()}
-                domain={config()?.domain}
-                accountId={account()?.id}
-                armedAccount={armedAccount()}
-                armedSpace={armedSpace()}
-                onCancelAccount={() => setArmedAccount(null)}
-                onCancelSpace={() => setArmedSpace(null)}
-                protectedAccount={protectedAccount}
-                toggleAccount={toggleAccount}
-                toggleSpace={toggleSpace}
-                restoreSpace={restoreSpace}
-                invitationControls={invitationControls}
-                billing={adminBilling}
-              />
-            </Show>
-          </Show>
+              <Show when={resetting()}>
+                <ResetView config={known()} />
+              </Show>
+
+              <Show when={device()}>
+                <Show
+                  when={account()}
+                  fallback={
+                    <LoginView
+                      config={known()}
+                      returnTo={
+                        loginReturnTo() ||
+                        `/device${deviceCodeFromLocation() === null ? "" : `?code=${encodeURIComponent(deviceCodeFromLocation() ?? "")}`}`
+                      }
+                      onAuthed={afterLogin}
+                    />
+                  }
+                >
+                  {(value) => (
+                    <TerminalApprovalPage
+                      account={value()}
+                      code={deviceCodeFromLocation()}
+                      onLeave={() => {
+                        window.history.replaceState(null, "", "/your-spaces");
+                        syncRoute();
+                      }}
+                      onOpenSessions={() => {
+                        window.history.replaceState(null, "", "/account");
+                        syncRoute();
+                      }}
+                    />
+                  )}
+                </Show>
+              </Show>
+
+              <Show
+                when={
+                  !joining() && !spaceJoining() && !resetting() && !device() && !known().initialized
+                }
+              >
+                <SetupView config={known()} token={fragmentToken()} onAuthed={afterSetup} />
+              </Show>
+
+              <Show
+                when={
+                  !joining() &&
+                  !spaceJoining() &&
+                  !resetting() &&
+                  !device() &&
+                  known().initialized &&
+                  !account()
+                }
+              >
+                <LoginView
+                  config={known()}
+                  returnTo={loginReturnTo()}
+                  invitationToken={loginJoin() ? spaceInviteToken() : undefined}
+                  onAuthed={afterLogin}
+                />
+              </Show>
+
+              <Show when={accountPage() && account()}>
+                <HostAccountPage
+                  account={account() as HostAccount}
+                  config={known()}
+                  onSignedOut={signedOut}
+                />
+              </Show>
+
+              <Show
+                when={
+                  !joining() &&
+                  !spaceJoining() &&
+                  !resetting() &&
+                  !device() &&
+                  !accountPage() &&
+                  account() &&
+                  !admin()
+                }
+              >
+                <SpacesHome
+                  state={spacesHomeState}
+                  actions={spacesHomeActions}
+                  refs={{
+                    setSpacesHeading: (element) => {
+                      spaceActionRefs.spacesHeading = element;
+                    },
+                    setEmailCodeInput: (element) => {
+                      emailCodeInput = element;
+                    },
+                  }}
+                  invitationControls={() => invitationControls(true)}
+                  domain={known().domain ?? ""}
+                  origin={known().origin ?? known().root_origin}
+                />
+              </Show>
+
+              <Show
+                when={
+                  !joining() &&
+                  !spaceJoining() &&
+                  !resetting() &&
+                  !device() &&
+                  !accountPage() &&
+                  admin() &&
+                  account()
+                }
+              >
+                <Show
+                  when={account()?.is_operator}
+                  fallback={
+                    <section class="host__card">
+                      <h1>{t("host.admin.forbidden.title")}</h1>
+                      <p class="host__muted">{t("host.admin.forbidden.hint")}</p>
+                      <a class="btn btn--quiet" href="/">
+                        {t("host.admin.back")}
+                      </a>
+                    </section>
+                  }
+                >
+                  <AdminView
+                    adminTab={adminTab()}
+                    onTab={handleSelectAdminTab}
+                    adminAccounts={adminAccounts()}
+                    adminSpaces={adminSpaces()}
+                    busy={busy()}
+                    domain={known().domain}
+                    accountId={account()?.id}
+                    armedAccount={armedAccount()}
+                    armedSpace={armedSpace()}
+                    onCancelAccount={() => setArmedAccount(null)}
+                    onCancelSpace={() => setArmedSpace(null)}
+                    protectedAccount={protectedAccount}
+                    toggleAccount={toggleAccount}
+                    toggleSpace={toggleSpace}
+                    restoreSpace={restoreSpace}
+                    invitationControls={invitationControls}
+                    billing={adminBilling}
+                  />
+                </Show>
+              </Show>
+            </>
+          )}
         </Show>
       </main>
       <Show when={deletingSpace()}>

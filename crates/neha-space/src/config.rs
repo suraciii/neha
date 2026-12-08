@@ -147,10 +147,6 @@ pub struct SecurityPolicy {
     /// loopback address. A multi-Space deployment reaches public addresses
     /// only and follows no redirect.
     pub allow_private_endpoints: bool,
-    /// Whether `NEHA_MASTER_KEY` may supply the master key. A deployment that
-    /// hosts more than one Space refuses a process-wide key that would unlock
-    /// every Space.
-    pub allow_process_master_key: bool,
 }
 
 impl Default for SecurityPolicy {
@@ -159,7 +155,6 @@ impl Default for SecurityPolicy {
             require_email: false,
             allow_stdio_mcp: true,
             allow_private_endpoints: true,
-            allow_process_master_key: true,
         }
     }
 }
@@ -221,7 +216,6 @@ impl DeploymentPolicy {
                     require_email: true,
                     allow_stdio_mcp: false,
                     allow_private_endpoints: false,
-                    allow_process_master_key: false,
                 },
                 max_spaces,
             });
@@ -237,7 +231,6 @@ impl DeploymentPolicy {
                     && !containerized
                     && (deployment == DeploymentMode::Local || !worker_backed),
                 allow_private_endpoints: true,
-                allow_process_master_key: true,
             },
             max_spaces: Some(1),
         })

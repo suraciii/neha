@@ -1939,6 +1939,10 @@ async fn spaces(
         let mut value = json!(space);
         if let Some(object) = value.as_object_mut() {
             object.insert("role".to_owned(), json!(role));
+            object.insert(
+                "url".to_owned(),
+                json!(hosting.space_origin(&space.address)),
+            );
         }
         views.push(value);
     }

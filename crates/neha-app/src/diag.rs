@@ -1,4 +1,4 @@
-//! Process diagnostics: structured logs, panic capture, startup reports, and
+//! Process diagnostics: structured logs, panic capture, and
 //! the one place that installs them.
 //!
 //! The binary calls [`init`] once, after parsing the command line and before a
@@ -7,15 +7,11 @@
 //!
 //! `eng/diagnostics.md` states the event catalog and the field allowlist. This
 //! module implements the process-wide rules: `NEHA_LOG`, `NEHA_LOG_FORMAT`,
-//! `NEHA_ENV`, the JSON line shape, and the private startup report.
+//! `NEHA_ENV` and the JSON line shape.
 
 use std::cell::Cell;
-use std::fs;
-use std::io::Write as _;
 use std::panic;
-use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, anyhow, bail};
 use opentelemetry::trace::TracerProvider as _;
@@ -163,191 +159,6 @@ pub fn init(mode: Mode) -> Result<()> {
 /// shutdown point when a file or network sink joins the design.
 pub fn shutdown() {
     tracing::debug!(target: "neha::diag", event = "diag.shutdown", "diagnostics stopping");
-}
-
-/// Writes the private report a failed start leaves behind.
-///
-/// The file lives under `<home>/logs`, is readable only by the user, and
-/// carries the build, the phase, and a message scrubbed by
-/// [`neha_space::diagnostics::scrub_error`]. A write failure is returned to the
-/// caller, which prints the report instead of claiming a saved path.
-pub fn write_startup_failure(
-    home: &Path,
-    phase: &str,
-    error_kind: &str,
-    message: &str,
-) -> std::io::Result<PathBuf> {
-    let directory = home.join("logs");
-    fs::create_dir_all(&directory)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))?;
-    }
-
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_millis());
-    let path = directory.join(format!("startup-{stamp}-{}.log", std::process::id()));
-    let report = serde_json::to_vec_pretty(&json!({
-        "created_unix_ms": stamp,
-        "version": env!("CARGO_PKG_VERSION"),
-        "schema_version": neha_space::SCHEMA_VERSION,
-        "protocol_version": neha::surface::PROTOCOL_VERSION,
-        "phase": phase,
-        "error_kind": error_kind,
-        "error": message,
-        "warning": "raw diagnostics can contain configuration or credential values; review before sharing",
-    }))
-    .map_err(std::io::Error::other)?;
-
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(0o600);
-    }
-    let mut file = options.open(&path)?;
-    file.write_all(&report)?;
-    file.write_all(b"\n")?;
-    file.sync_all()?;
-
-    Ok(path)
-}
-
-/// Converts a start error into a phase, a kind, and a typed summary.
-///
-/// A startup event and the private report carry the summary, never the
-/// original display text: a configuration error can quote the offending value,
-/// and a record or remote error can carry a path or a response. The caller
-/// keeps the original error for its own exit message.
-#[must_use]
-pub fn startup_failure(error: &neha_space::ServerError) -> (&'static str, &'static str, String) {
-    use neha_space::ServerError;
-
-    match error {
-        ServerError::Config(neha_space::ConfigError::Read { .. }) => (
-            "config",
-            "config",
-            "the configuration file cannot be read".to_owned(),
-        ),
-        ServerError::Config(neha_space::ConfigError::Parse { line, column, .. }) => (
-            "config",
-            "config",
-            format!("the configuration file is not valid TOML at line {line}, column {column}"),
-        ),
-        ServerError::Config(neha_space::ConfigError::Invalid(_)) => (
-            "config",
-            "config",
-            "the configuration names an unsupported value".to_owned(),
-        ),
-        ServerError::PublicUrl(_) => (
-            "config",
-            "public_url",
-            "the configured public origin is invalid".to_owned(),
-        ),
-        ServerError::Worker(_) => (
-            "worker",
-            "worker_runtime",
-            "the worker runtime cannot be built".to_owned(),
-        ),
-        ServerError::HomeLock(neha_space::HomeLockError::Busy) => (
-            "home",
-            "home_lock",
-            "another Space is already running in this home".to_owned(),
-        ),
-        ServerError::HomeLock(neha_space::HomeLockError::Io(_)) => (
-            "home",
-            "home_lock",
-            "the Space home cannot be locked".to_owned(),
-        ),
-        ServerError::Home(error) => {
-            let (_, message) = home_failure(error);
-            ("home", "home", message)
-        }
-        ServerError::Store(_) => ("store", "store", "the record cannot be opened".to_owned()),
-        #[cfg(feature = "postgres")]
-        ServerError::Postgres(_) => (
-            "store",
-            "database",
-            "PostgreSQL cannot be opened".to_owned(),
-        ),
-        ServerError::Expiry(_) => (
-            "store",
-            "expiry",
-            "expired requests cannot be recorded".to_owned(),
-        ),
-        ServerError::Standing(_) => (
-            "store",
-            "standing_work",
-            "Standing Work cannot be scanned".to_owned(),
-        ),
-        ServerError::Identity(_) => (
-            "identity",
-            "identity",
-            "the identity data cannot be opened".to_owned(),
-        ),
-        ServerError::Secrets(_) => (
-            "secrets",
-            "secrets",
-            "the sealed secrets cannot be read".to_owned(),
-        ),
-        ServerError::Blobs(_) | ServerError::FileStore { .. } => {
-            ("blobs", "blobs", "the File store cannot be used".to_owned())
-        }
-        ServerError::Io(_) => ("bind", "io", "the listener cannot be bound".to_owned()),
-        ServerError::Ticket(_) => (
-            "ticket",
-            "ticket",
-            "the local pairing ticket cannot be written".to_owned(),
-        ),
-        ServerError::Ui(_) => (
-            "ui",
-            "ui",
-            "the browser client has no index.html".to_owned(),
-        ),
-        ServerError::UiOverlapsHome(_) | ServerError::UiOverlapsConfiguration(_) => (
-            "ui",
-            "ui",
-            "the browser client directory overlaps a private directory".to_owned(),
-        ),
-        ServerError::Model(_) => (
-            "workers",
-            "model",
-            "the model client cannot be built".to_owned(),
-        ),
-        ServerError::IdentityOutOfStep(_) => (
-            "identity",
-            "identity",
-            "the identity data is out of step".to_owned(),
-        ),
-        ServerError::TrustedProxies(_) => (
-            "config",
-            "trusted_proxies",
-            "the trusted proxy list is invalid".to_owned(),
-        ),
-        ServerError::UnencryptedListener(_) => (
-            "bind",
-            "public_url",
-            "a listener beyond this machine needs a TLS proxy".to_owned(),
-        ),
-    }
-}
-
-/// The typed summary for a home that cannot be opened.
-#[must_use]
-pub fn home_failure(error: &neha_space::HomeError) -> (&'static str, String) {
-    use neha_space::HomeError;
-
-    match error {
-        HomeError::MissingEnv => ("home", "NEHA_HOME is not set".to_owned()),
-        HomeError::Io(_) => ("home", "the Space home cannot be opened".to_owned()),
-        HomeError::Layout(_) => (
-            "home",
-            "the Space home layout is unsafe; check that `db`, `state`, and `secrets` are real directories and `master.key` is a regular file".to_owned(),
-        ),
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

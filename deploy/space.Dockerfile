@@ -26,6 +26,7 @@ COPY --from=ui-build /src/ui/dist /app/ui
 USER 10001:10001
 ENV NEHA_HOME=/data \
     HOME=/data/home \
+    NEHA_DEPLOYMENT_MODE=standalone \
     NEHA_BIND=0.0.0.0 \
     NEHA_CONTAINERIZED=1 \
     NEHA_UI_DIR=/app/ui

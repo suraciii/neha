@@ -1116,6 +1116,7 @@ fn test_session() -> neha_space::identity::Session {
         name: "test".to_owned(),
         created_at: 0,
         last_seen: 0,
+        credential_source: None,
     }
 }
 

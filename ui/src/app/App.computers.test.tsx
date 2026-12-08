@@ -1025,7 +1025,6 @@ describe("App computer management", () => {
       expect(element(view, ".terminal-approval__code").textContent).toBe("ABCD-2345"),
     );
     await waitFor(() => {
-      expect(space.asked).toContain("space_settings");
       expect(space.asked).toContain("device_preview");
     });
     // The link lands on the approval page, not on the workspace or a dialog.

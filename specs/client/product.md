@@ -199,7 +199,7 @@ Removing a Space stops that Space's Local Computer and forgets only that
 Space's local pairing. An update install stops every Local Computer before it
 restarts.
 
-On macOS and Windows a Local Space starts no Hosted Computer. The launcher says that **Local Computer** is what lets the Space's Bots run commands and use files.
+On macOS and Windows a Local Space starts no Hosted Computer. The launcher says that Local Computer is what lets the Space's Bots run commands and use files.
 
 ### macOS window and menu bar
 

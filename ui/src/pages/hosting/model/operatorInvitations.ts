@@ -2,7 +2,7 @@
 
 import { createSignal } from "solid-js";
 import { t } from "@/shared/i18n";
-import { call, HostError } from "./hostApi";
+import { call } from "./hostApi";
 import type { CreatedInvitation, Invitation } from "./hostTypes";
 
 export interface OperatorRefs {

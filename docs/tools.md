@@ -22,7 +22,7 @@ The loop offers these tools to the Model. When the Model asks for a tool, the Sp
 A Hosted Computer keeps its Workspace root in the Space's home, and the Bot starts in its own directory inside it:
 
 ```text
-$NEHA_HOME/workspaces/<computer-id>/<bot-id>
+$NEHA_HOME/spaces/<space_id>/workspaces/<computer-id>/<bot-id>
 ```
 
 On a Hosted Computer, the sandbox mounts the Computer's Workspace root at `/workspace` and starts the shell in the Bot's directory inside it; [Computers](computer.md#the-hosted-computer) covers the sandbox and the Workspace root it lives in.

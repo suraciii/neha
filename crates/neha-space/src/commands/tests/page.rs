@@ -182,6 +182,7 @@ async fn a_bot_page_save_writes_versions_and_one_card() {
         name: String::new(),
         created_at: 0,
         last_seen: 0,
+        credential_source: None,
     };
     let listed = super::super::execute(
         &space.context(),

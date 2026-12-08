@@ -16,6 +16,8 @@ const {
   normalizedRoot,
   probeUrl,
   isSpaceCookie,
+  isHostCookie,
+  isRootEntryPath,
   mergeCatalog,
   readModel,
   rememberedRemoteUrl,
@@ -71,6 +73,17 @@ test("clears a Space cookie but never the deployment root cookie", () => {
   for (const name of ["neha_host", "__Host-neha_host", "other"]) {
     assert.equal(isSpaceCookie(name), false, name);
   }
+});
+
+test("recognizes the SingleOrigin Host cookie and deployment-root entries", () => {
+  assert.equal(isHostCookie("neha_host"), true);
+  assert.equal(isHostCookie("__Host-neha_host"), true);
+  assert.equal(isHostCookie("neha_space_abc"), false);
+  for (const path of ["/space-invite", "/invite", "/setup", "/login", "/reset", "/device"]) {
+    assert.equal(isRootEntryPath(path), true, path);
+  }
+  assert.equal(isRootEntryPath("/chat"), false);
+  assert.equal(isRootEntryPath("/space-invite/"), false);
 });
 
 test("derives the deployment root from a local or hosted Space origin", () => {

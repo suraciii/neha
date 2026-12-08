@@ -1103,14 +1103,18 @@ async fn a_bot_moves_to_another_local_computer() {
     drop(server);
     let (server, new_url, _) = serve_on(&home, port);
     assert_eq!(
-        new_url, url,
-        "the Space restarts on the address its Computers saved"
+        super::space_port(&new_url),
+        super::space_port(&url),
+        "the Space restarts on the port its Computers saved"
     );
     std::fs::remove_file(&credential).unwrap();
+    // The loopback listener redirects the sign-in to the canonical Local
+    // origin; sign in there so the POST never meets that redirect.
+    let restart_url = super::canonical_local_origin(&home, &new_url);
     run(
         &home,
         &credential,
-        &["login", "--name", "Ada", "--server", &new_url],
+        &["login", "--name", "Ada", "--server", &restart_url],
     );
     wait_for_computer_online(&home, &credential, &b.computer);
     let shown = run(&home, &credential, &["bot", "show", &bot]);
@@ -1833,7 +1837,10 @@ fn one_daemon_serves_two_paired_spaces() {
     // The daemon's structured refusal event proves it handled the 401 rather
     // than exiting before the state below could be checked.
     let refused = daemon.expect_error_event("computer.connect.failed", "credential");
-    assert_eq!(refused["space_key"], url_a);
+    // A Local Space's stable key drops its changing port so a restart keeps
+    // the pairing; the event still names the full URL the daemon connected to.
+    let stable_key = url_a.rsplit_once(':').map(|(origin, _)| origin).unwrap();
+    assert_eq!(refused["space_key"], stable_key);
     assert_eq!(refused["space_url"], url_a);
     assert_eq!(refused["computer_id"].as_str(), Some(computer_a.as_str()));
     assert!(

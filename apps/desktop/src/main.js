@@ -27,9 +27,10 @@ const readline = require("node:readline");
 const { pathToFileURL } = require("node:url");
 
 const selection = require("./selection");
-const { probe, send } = require("./probe");
+const { probe, request: sendSpaceRequest, send } = require("./probe");
 const { parseSpaceTitle } = require("./title");
-const { parseStartupLine } = require("./startup");
+const { parseStartupLine, startupUrl } = require("./startup");
+const { archiveLegacyHome, hasLegacyLayout } = require("./data-layout");
 const {
   applyPairing,
   findPairing,
@@ -345,8 +346,49 @@ function archiveLegacyAutoAdmin() {
     fs.renameSync(source, target);
     log(`archived the old ${name} folder at ${target}`);
   }
-  fs.rmSync(legacyAccountFile(), { force: true });
-  log("removed the old automatic account; the next local Space starts with a normal sign-in");
+  const archivedAccount = `${legacyAccountFile()}.alpha-${stamp}`;
+  fs.renameSync(legacyAccountFile(), archivedAccount);
+  log(`archived the old automatic account at ${archivedAccount}`);
+}
+
+/** Archives pre-unification flat Space data before the bundled server starts. */
+function archiveLegacySpaceHome() {
+  const source = spaceHome();
+  if (!hasLegacyLayout(source)) return;
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  for (const name of ["computer", "workspace"]) {
+    const old = path.join(userDataDir(), name);
+    if (!fs.existsSync(old)) continue;
+    let archived = path.join(userDataDir(), `${name}.alpha-${stamp}`);
+    for (let suffix = 1; fs.existsSync(archived); suffix += 1) {
+      archived = path.join(userDataDir(), `${name}.alpha-${stamp}-${suffix}`);
+    }
+    fs.renameSync(old, archived);
+    log(`archived the old ${name} data at ${archived}; the Local Computer will pair with the fresh deployment`);
+  }
+  const target = archiveLegacyHome(source, stamp);
+  if (target) {
+    log(`archived the old flat Space data at ${target}; the next local Space starts with the unified layout`);
+  }
+}
+
+/** Archive failures must not trap the user before the remote chooser opens. */
+function archiveLegacyData() {
+  for (const archive of [archiveLegacySpaceHome, archiveLegacyAutoAdmin]) {
+    try {
+      archive();
+    } catch (error) {
+      const location = spaceHome();
+      const message = `The old local data at ${location} could not be archived: ${error.message}. Neha will continue, but the Local Computer may need to be paired again.`;
+      log(message);
+      void dialog.showMessageBox(mainWindow, {
+        type: "warning",
+        title: "Old local data was not archived",
+        message,
+        buttons: ["Continue"],
+      }).catch(() => {});
+    }
+  }
 }
 
 // ------------------------------------------------------------------- protocol ---
@@ -691,6 +733,7 @@ function startSpace(useLocalComputer) {
 
     let listening;
     let invite;
+    let setup;
     let browser;
     let settled = false;
     const child = spawn(binary, ["serve", "--port", "0", "--ui", ui], {
@@ -705,7 +748,7 @@ function startSpace(useLocalComputer) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve({ child, listening, invite, browser });
+      resolve({ child, listening, invite, setup, browser });
     };
     const fail = (error) => {
       if (settled) return;
@@ -726,6 +769,7 @@ function startSpace(useLocalComputer) {
         setTimeout(finish, READY_GRACE_MS);
       }
       if (parsed.invite) invite = parsed.invite;
+      if (parsed.setup) setup = parsed.setup;
       if (parsed.browser) browser = parsed.browser;
     });
     child.stderr.on("data", (chunk) => {
@@ -810,7 +854,7 @@ async function ensureLocalSpace(useLocalComputer) {
   log(`the browser origin is ${origin}`);
   localOrigin = origin;
   localListening = started.listening;
-  localUrl = started.invite ? (started.browser || started.invite) : `${origin}/`;
+  localUrl = startupUrl(started, origin);
   if (useLocalComputer) watchForLocalLogin(origin);
   markLocalServiceStarted();
   return localUrl;
@@ -1288,7 +1332,7 @@ async function clearSpaceCookies(origin, onlyName = null) {
   try {
     const cookies = await session.defaultSession.cookies.get({ url: origin });
     for (const cookie of cookies) {
-      if (!selection.isSpaceCookie(cookie.name)) continue;
+      if (onlyName === null && !selection.isSpaceCookie(cookie.name)) continue;
       if (onlyName !== null && cookie.name !== onlyName) continue;
       await session.defaultSession.cookies.remove(origin, cookie.name);
     }
@@ -1585,9 +1629,11 @@ function restartControllerDaemon(controller) {
 }
 
 function sessionCookieName(origin) {
-  const match = /^neha-([^.]+)\.localhost$/.exec(new URL(origin).hostname);
-  if (!match) throw new Error(`${origin} is not a local Space origin`);
-  return `neha_session_${match[1]}`;
+  const url = new URL(origin);
+  if (url.protocol !== "http:" || !/^neha-[^.]+\.localhost$/.test(url.hostname)) {
+    throw new Error(`${origin} is not a local Space origin`);
+  }
+  return "neha_host";
 }
 
 function wait(ms, signal) {
@@ -1639,29 +1685,31 @@ function watchForLocalLogin(origin) {
   })();
 }
 
-async function requestTicket(spaceUrl, cookie, signal) {
-  // The session cookie is scoped to the Space's browser host, while this
-  // trusted main-process request goes to loopback. Send its token the way the
-  // CLI does, so the ticket endpoint authenticates without a browser Host.
-  const response = await fetch(`${spaceUrl}/api/computer/ticket`, {
+async function requestTicket(origin, cookie, signal) {
+  // The unified Local Host cookie is scoped to the browser host, while this
+  // trusted main-process request connects to loopback while preserving that
+  // Host. Send its token the way the CLI does, so no redirect can strip it.
+  const response = await sendSpaceRequest(origin, {
     method: "POST",
+    path: "/api/computer/ticket",
     headers: { authorization: `Bearer ${cookie.value}` },
+    body: "",
     signal,
   });
-  if (!response.ok) {
+  if (response.status < 200 || response.status >= 300) {
     throw new Error(`the Space did not issue a Local Computer ticket (${response.status})`);
   }
-  const body = await response.json();
+  const body = JSON.parse(response.body);
   if (typeof body?.ticket !== "string" || body.ticket.length === 0) {
     throw new Error("the Space returned no Local Computer ticket");
   }
   return body.ticket;
 }
 
-async function writeTicketFile(origin, spaceUrl, ticket) {
+async function writeTicketFile(origin, ticket) {
   const file = ticketFileFor(origin) || path.join(computerHome(), "local-computer.ticket");
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify({ ticket, url: spaceUrl }), { mode: 0o600 });
+  fs.writeFileSync(file, JSON.stringify({ ticket, url: origin }), { mode: 0o600 });
   try { fs.chmodSync(file, 0o600); } catch {}
   return file;
 }
@@ -2355,8 +2403,36 @@ async function openLocalSpace(useLocalComputer) {
 }
 
 async function addRemoteSpace(input) {
-  const location = selection.normalizeRemoteUrl(input);
-  const key = selection.originKey(location);
+  const normalized = selection.normalizeRemoteUrl(input);
+  let location;
+  try {
+    location = new URL(normalized);
+  } catch {
+    throw new Error("the Space address is not valid");
+  }
+  const key = selection.originKey(normalized);
+  // A Subdomain deployment's invitation, setup, login, and device pages live
+  // at the deployment root; only a root view can finish their `/__auth`
+  // handoff. A SingleOrigin deployment keeps them inside its one Space.
+  if (selection.isRootEntryPath(location.pathname)) {
+    try {
+      const info = await sendSpaceRequest(key, {
+        method: "GET",
+        path: "/api/host/config",
+        headers: { accept: "application/json" },
+        timeout: 5_000,
+      });
+      if (info.status >= 200 && info.status < 300) {
+        const config = JSON.parse(info.body);
+        if (config?.address_mode === "subdomain") {
+          await openRoot(key, location.href);
+          return;
+        }
+      }
+    } catch (error) {
+      log("the deployment root could not be read:", error.message);
+    }
+  }
   // Do not follow a redirect here: the Space may redirect to its browser host
   // (`*.localhost`), which Node cannot resolve on Windows. Chromium resolves it
   // when the window loads the address.
@@ -2364,7 +2440,7 @@ async function addRemoteSpace(input) {
   if (!(response.status >= 200 && response.status < 400)) {
     throw new Error(`the Space did not answer (${response.status})`);
   }
-  writeModel(selection.withRemote(model, location));
+  writeModel(selection.withRemote(model, normalized));
   await showSpace(key);
 }
 
@@ -2408,6 +2484,7 @@ async function removeSpace(key) {
     origin,
   );
   let cookieName = null;
+  let hostCookieName = null;
   try {
     const cookies = ambiguous
       ? []
@@ -2431,11 +2508,43 @@ async function removeSpace(key) {
       if (!(response.status >= 200 && response.status < 300)) {
         throw new Error(`the Space refused the sign-out (${response.status})`);
       }
+    } else if (!ambiguous) {
+      // A SingleOrigin deployment has no separate Space credential: the Host
+      // Session is the only cookie, and the Host logs it out at the root.
+      const hosts = cookies.filter((item) => selection.isHostCookie(item.name) && item.value);
+      if (hosts.length === 1) {
+        const cookie = `${hosts[0].name}=${hosts[0].value}`;
+        const info = await sendSpaceRequest(origin, {
+          method: "GET",
+          path: "/api/host/config",
+          headers: { accept: "application/json" },
+          timeout: 5_000,
+        });
+        if (info.status >= 200 && info.status < 300) {
+          const config = JSON.parse(info.body);
+          if (config?.address_mode === "single_origin") {
+            // Remember the verified cookie before the request: a failed or
+            // timed-out logout must still clear it from the browser.
+            hostCookieName = hosts[0].name;
+            const response = await sendSpaceRequest(origin, {
+              method: "POST",
+              path: "/api/host/logout",
+              headers: { accept: "application/json", cookie, "content-type": "application/json" },
+              body: "{}",
+              timeout: 5_000,
+            });
+            if (!(response.status >= 200 && response.status < 300)) {
+              throw new Error(`the deployment refused the sign-out (${response.status})`);
+            }
+          }
+        }
+      }
     }
   } catch (error) {
     log("the Space did not confirm the sign-out:", error.message);
   }
   if (cookieName !== null) await clearSpaceCookies(origin, cookieName);
+  if (hostCookieName !== null) await clearSpaceCookies(origin, hostCookieName);
   if (entry) {
     const wasActive = activeKey === entry.key;
     spaces.delete(entry.key);
@@ -3198,7 +3307,7 @@ if (!app.requestSingleInstanceLock()) {
     model = readModel();
     installTray();
     createWindow();
-    archiveLegacyAutoAdmin();
+    archiveLegacyData();
     registerIpc();
     // The first pairing read happens while a Space opens; a cold binary
     // would otherwise stall the menu that asks for it.
