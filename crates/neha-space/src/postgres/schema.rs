@@ -162,7 +162,7 @@ const V37_SCHEMA: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS proj_tasks_group_state_changed ON proj_tasks(space_id, group_id, state, changed_seq DESC)",
     "CREATE INDEX IF NOT EXISTS proj_tasks_active_run ON proj_tasks(space_id, active_run_id)",
     "CREATE INDEX IF NOT EXISTS proj_tasks_owner_changed ON proj_tasks(space_id, owner_id, changed_seq DESC)",
-    "CREATE TABLE IF NOT EXISTS proj_standing_firings (space_id UUID NOT NULL, work_id TEXT NOT NULL, scheduled_at BIGINT NOT NULL, fired_at BIGINT NOT NULL, outcome_json TEXT NOT NULL, run_id TEXT, run_status TEXT, run_error TEXT, PRIMARY KEY(space_id, work_id, scheduled_at))",
+    "CREATE TABLE IF NOT EXISTS proj_standing_firings (space_id UUID NOT NULL, work_id TEXT NOT NULL, scheduled_at BIGINT NOT NULL, fired_at BIGINT NOT NULL, seq BIGINT, outcome_json TEXT NOT NULL, run_id TEXT, run_status TEXT, run_error TEXT, PRIMARY KEY(space_id, work_id, scheduled_at))",
     "CREATE INDEX IF NOT EXISTS proj_standing_firings_run ON proj_standing_firings(space_id, run_id)",
     "CREATE INDEX IF NOT EXISTS proj_standing_firings_work_fired ON proj_standing_firings(space_id, work_id, fired_at DESC)",
     "CREATE TABLE IF NOT EXISTS proj_group_bot_activity (space_id UUID NOT NULL, group_id TEXT NOT NULL, bot_id TEXT NOT NULL, last_message_id TEXT NOT NULL, last_seq BIGINT NOT NULL, PRIMARY KEY(space_id, group_id, bot_id))",
@@ -507,6 +507,25 @@ pub(super) async fn ensure_v38_schema(connection: &mut PgConnection) -> Result<(
             .await?;
     }
     ensure_v38_columns(connection).await?;
+    ensure_v38_standing_history_column(connection).await?;
+    Ok(())
+}
+
+/// Adds Standing Work history order without advancing either schema baseline.
+async fn ensure_v38_standing_history_column(
+    connection: &mut PgConnection,
+) -> Result<(), SchemaError> {
+    let present: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM information_schema.tables \
+         WHERE table_schema = current_schema() AND table_name = 'proj_standing_firings')",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if present {
+        sqlx::query("ALTER TABLE proj_standing_firings ADD COLUMN IF NOT EXISTS seq BIGINT")
+            .execute(&mut *connection)
+            .await?;
+    }
     Ok(())
 }
 
@@ -920,6 +939,16 @@ pub(crate) async fn v38_tables_present(connection: &mut PgConnection) -> Result<
         if !exists {
             return Ok(false);
         }
+    }
+    let standing_history_seq: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM information_schema.columns \
+         WHERE table_schema = current_schema() AND table_name = 'proj_standing_firings' \
+         AND column_name = 'seq')",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if !standing_history_seq {
+        return Ok(false);
     }
     Ok(true)
 }
@@ -1742,6 +1771,95 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(version, SCHEMA_VERSION);
+        transaction.commit().await.unwrap();
+        drop(connection);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn postgres_standing_firing_seq_is_fresh_expanded_legacy_guarded_and_idempotent() {
+        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+            return;
+        };
+        use sqlx::Connection as _;
+
+        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+        let mut connection = admin.acquire().await.unwrap();
+        let mut transaction = connection.begin().await.unwrap();
+        async fn shape(
+            connection: &mut sqlx::postgres::PgConnection,
+        ) -> (String, String, Option<String>) {
+            sqlx::query_as::<_, (String, String, Option<String>)>(
+                "SELECT data_type, is_nullable, column_default FROM information_schema.columns \
+                 WHERE table_schema = current_schema() AND table_name = 'proj_standing_firings' \
+                 AND column_name = 'seq'",
+            )
+            .fetch_one(&mut *connection)
+            .await
+            .unwrap()
+        }
+        assert_eq!(
+            shape(&mut transaction).await,
+            ("bigint".to_owned(), "YES".to_owned(), None)
+        );
+        let space = neha::id::Id::new();
+        sqlx::query(
+            "INSERT INTO proj_standing_firings \
+             (space_id, work_id, scheduled_at, fired_at, outcome_json) \
+             VALUES ($1, 'work', 1, 0, '{\"kind\":\"skipped\",\"reason\":\"paused\"}')",
+        )
+        .bind(*space.as_uuid())
+        .execute(&mut *transaction)
+        .await
+        .unwrap();
+        let before: (i64, i64) =
+            sqlx::query_as("SELECT version, min_reader_version FROM neha_schema")
+                .fetch_one(&mut *transaction)
+                .await
+                .unwrap();
+        sqlx::query("ALTER TABLE proj_standing_firings DROP COLUMN seq")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        assert!(!super::v38_tables_present(&mut transaction).await.unwrap());
+
+        super::ensure_v38_schema(&mut transaction).await.unwrap();
+        super::ensure_v38_schema(&mut transaction).await.unwrap();
+
+        assert_eq!(
+            shape(&mut transaction).await,
+            ("bigint".to_owned(), "YES".to_owned(), None)
+        );
+        let legacy_seq: Option<i64> = sqlx::query_scalar(
+            "SELECT seq FROM proj_standing_firings WHERE space_id = $1 AND work_id = 'work'",
+        )
+        .bind(*space.as_uuid())
+        .fetch_one(&mut *transaction)
+        .await
+        .unwrap();
+        assert_eq!(legacy_seq, None);
+        let after: (i64, i64) =
+            sqlx::query_as("SELECT version, min_reader_version FROM neha_schema")
+                .fetch_one(&mut *transaction)
+                .await
+                .unwrap();
+        assert_eq!(after, before);
+        assert_eq!(after.0, SCHEMA_VERSION);
+
+        sqlx::query("DROP TABLE proj_standing_firings")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        super::ensure_v38_schema(&mut transaction).await.unwrap();
+        let present: bool =
+            sqlx::query_scalar("SELECT to_regclass('proj_standing_firings') IS NOT NULL")
+                .fetch_one(&mut *transaction)
+                .await
+                .unwrap();
+        assert!(!present, "a legacy partial schema stays partial");
         transaction.commit().await.unwrap();
         drop(connection);
         pool.close().await;

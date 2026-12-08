@@ -542,7 +542,7 @@ pub async fn execute(
             standing_run(context, account, command_id, fingerprint, work).await
         }
         CommandCall::StandingWorkHistory { work, limit } => {
-            standing_history(context, account.id, work, limit)
+            standing_history(context, account.id, work, limit).await
         }
         CommandCall::ProviderAdd(arguments) => {
             if !account.is_admin {

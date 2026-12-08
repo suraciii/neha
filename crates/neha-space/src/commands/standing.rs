@@ -10,7 +10,7 @@ use crate::standing::StandingOps;
 use crate::state::State;
 
 use super::runs::RunLog;
-use super::{CommandContext, Outcome, json_error, read, replay_owned};
+use super::{CommandContext, Outcome, json_error, read, replay_owned, store_error};
 
 fn ops<'a>(context: &'a CommandContext<'a>) -> StandingOps<'a> {
     StandingOps {
@@ -157,15 +157,31 @@ pub(super) async fn run_now(
 
 /// Returns recent firings. Source Conversation readers see names, timing, and
 /// outcomes; Run status, errors, and outputs remain creator/Bot-owner only.
-pub(super) fn history(
+/// Projected record order is authoritative once every row has its firing
+/// sequence; legacy rows fall back to Hot history.
+pub(super) async fn history(
     context: &CommandContext<'_>,
     account: Id,
     work: Id,
     limit: Option<usize>,
 ) -> Result<Outcome, ApiError> {
+    {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        readable(&state, account, work)?;
+    }
+    let limit = limit.unwrap_or(20).clamp(1, 20);
+    let projected = context
+        .store
+        .reader()
+        .standing_history(work, limit)
+        .await
+        .map_err(store_error)?;
     read(context.state, |state| {
         readable(state, account, work)?;
-        let mut history = state.standing_history(work, limit.unwrap_or(20).clamp(1, 20));
+        let mut history = projected.unwrap_or_else(|| state.standing_history(work, limit));
         let view = state.standing_work.get(&work).expect("readable above");
         if account != view.creator
             && state
