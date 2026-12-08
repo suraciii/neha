@@ -755,9 +755,11 @@ Migration MUST tighten an existing `secrets/master.key` to owner-only permission
 
 The command MUST skip transitional `space_snapshots` and ephemeral `space_leases`; replay rebuilds the projection and runtime startup creates ownership state. Except for the FTS names below, it MUST reject an unknown source table instead of skipping it.
 
-The command MUST accept a Space source at schema 37 or 38. A schema 37 source MUST have empty `space_entities` and schema 37 projection tables when those tables exist, and the target tables MUST stay empty.
+The command MUST accept a Space source at schema 37 or 38. A schema 36 or older source MUST be refused.
 
-A schema 38 source MUST copy `space_entities`, the 13 core projection tables, and `proj_file_scopes` when present. A schema 38 source that predates `proj_file_scopes` MAY omit it; the target MUST rebuild both File projection tables from the copied events.
+A schema 37 source's `space_entities` and projection rows MUST NOT be copied; the target MUST rebuild the entity cache and every projection table by replaying the source events.
+
+A schema 38 source MUST copy `space_entities`, the 13 core projection tables, and `proj_file_scopes` when present. A schema 38 source that predates `proj_file_scopes` MAY omit it; the target MUST rebuild every projection table from the copied events.
 
 The command MUST verify sorted SHA-256 checksums for `space_entities` and every projection table before commit, including `proj_file_scopes`. A rebuilt projection MUST be checked against the source's replayed projection.
 

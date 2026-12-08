@@ -335,6 +335,50 @@ async fn the_file_scope_projection_is_fresh_expanded_and_marker_resetting() {
             .await
             .unwrap();
     assert_eq!(marker.as_deref(), Some("1"));
+
+    // A version 2 marker belongs to an older writer that may still be serving.
+    // Creating the table must leave that triple intact so its append gate
+    // keeps accepting writes; the new writer rebuilds on its own.
+    sqlx::query(
+        "INSERT INTO meta (key, value) VALUES \
+         ('projection_seq', '1'), ('hot_state_manifest_version', '2'), \
+         ('max_authority_kind_version', '36') \
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    sqlx::query("DROP TABLE proj_file_scopes")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    migrate(&mut connection).await.unwrap();
+    assert!(table_exists(&mut connection, "proj_file_scopes").await);
+    let markers: Vec<(String, String)> = sqlx::query_as(
+        "SELECT key, value FROM meta WHERE key IN \
+         ('projection_seq', 'hot_state_manifest_version', 'max_authority_kind_version') \
+         ORDER BY key",
+    )
+    .fetch_all(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(
+        markers,
+        [
+            ("hot_state_manifest_version".to_owned(), "2".to_owned()),
+            ("max_authority_kind_version".to_owned(), "36".to_owned()),
+            ("projection_seq".to_owned(), "1".to_owned()),
+        ]
+    );
+    let one = neha::seq::Seq::from_i64(1).unwrap();
+    assert!(
+        crate::projection::validate_legacy_append_marker(Some("1"), one).is_ok(),
+        "the older writer's append gate must still pass"
+    );
+    assert!(
+        crate::projection::validate_append_marker(Some("1"), Some("2"), one).is_err(),
+        "the new writer must rebuild instead of re-signing"
+    );
 }
 
 #[tokio::test]

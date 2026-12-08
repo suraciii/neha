@@ -43,6 +43,8 @@ pub(crate) struct ProjectionMetadata {
     pub(crate) projection_seq: Option<String>,
     pub(crate) manifest_version: Option<String>,
     pub(crate) max_authority_kind_version: Option<String>,
+    /// Whether this database has the schema 38 File-scope projection table.
+    pub(crate) file_scopes_present: bool,
     pub(crate) entities: Option<Vec<StoredEntityRow>>,
     pub(crate) has_projection_rows: Option<bool>,
 }
@@ -57,6 +59,14 @@ pub(crate) enum ProjectionTrust {
 
 impl ProjectionMetadata {
     pub(crate) fn trust(&self) -> ProjectionTrust {
+        if !self.file_scopes_present {
+            // A marker cannot certify a projection table that is not there. A
+            // read-only source (the offline migrator) sees that state before
+            // any schema repair; it must rebuild rather than trust the cache.
+            return ProjectionTrust::Rebuild(
+                "the schema 38 File-scope projection table is missing".to_owned(),
+            );
+        }
         let fresh_candidate = self.last_seq == Seq::ZERO
             && self.projection_seq.is_none()
             && self.manifest_version.is_none()
@@ -88,11 +98,11 @@ impl ProjectionMetadata {
     /// Space straight to rebuild without decoding every entity or probing all
     /// fourteen projection tables.
     pub(crate) fn needs_cache_validation(&self) -> bool {
-        self.is_fresh_candidate() || self.marker_failure().is_none()
+        self.file_scopes_present && (self.is_fresh_candidate() || self.marker_failure().is_none())
     }
 
     pub(crate) fn needs_projection_presence(&self) -> bool {
-        self.is_fresh_candidate()
+        self.file_scopes_present && self.is_fresh_candidate()
     }
 
     fn is_fresh_candidate(&self) -> bool {
@@ -169,6 +179,27 @@ pub(crate) fn validate_append_marker(
                     "hot_state_manifest_version is missing or older than this writer; restart to rebuild projections"
                         .to_owned(),
                 );
+            }
+            Ok(())
+        }
+    }
+}
+
+/// The append gate the previous writer implements: only `projection_seq` must
+/// match the cursor. Tests use it to prove that a schema expansion leaves an
+/// older writer able to append.
+#[cfg(test)]
+pub(crate) fn validate_legacy_append_marker(
+    marker: Option<&str>,
+    expected_seq: Seq,
+) -> Result<(), String> {
+    match marker {
+        None if expected_seq == Seq::ZERO => Ok(()),
+        None => Err("projection_seq is missing".to_owned()),
+        Some(marker) => {
+            let seq = parse_seq(marker).ok_or_else(|| "projection_seq is corrupt".to_owned())?;
+            if seq != expected_seq {
+                return Err("projection_seq does not match the cursor".to_owned());
             }
             Ok(())
         }
@@ -303,6 +334,7 @@ mod tests {
                 projection_seq: marker.map(str::to_owned),
                 manifest_version: Some(HOT_STATE_MANIFEST_VERSION.to_owned()),
                 max_authority_kind_version: Some(MAX_AUTHORITY_KIND_VERSION.to_string()),
+                file_scopes_present: true,
                 entities: None,
                 has_projection_rows: None,
             };

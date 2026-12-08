@@ -190,7 +190,7 @@ Schema 37 adds `space_entities` and 13 core projection tables: `proj_messages`, 
 
 Schema 38 adds the auxiliary `run_reasoning` and `run_metadata` tables, and the `proj_file_scopes` projection. `proj_file_scopes` keys a row by `(chat_id, file_id)`, so one File ID in two Conversations keeps two rows. `proj_files` keeps its single row per File ID for the download path.
 
-The projection trust marker MUST certify every projection table. A database whose marker predates `proj_file_scopes` MUST rebuild both File tables from seq0 before certifying it.
+The projection trust marker MUST certify every projection table. A database whose marker predates `proj_file_scopes` MUST replay its record from seq0 and rebuild the entity cache and every projection table before certifying the new manifest.
 
 `space_entities` stores versioned internal entity DTOs. Each projection table stores one read-model row shape. The projection tables MUST NOT become a second authority for the Event record.
 

@@ -186,11 +186,18 @@ async fn read_marker(
     let Some(last_seq) = Seq::from_i64(row.try_get("last_seq")?) else {
         return Ok(None);
     };
+    let file_scopes_present: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM information_schema.tables \
+         WHERE table_schema = current_schema() AND table_name = 'proj_file_scopes')",
+    )
+    .fetch_one(&mut *transaction)
+    .await?;
     Ok(Some(ProjectionMetadata {
         last_seq,
         projection_seq: row.try_get("projection_seq")?,
         manifest_version: row.try_get("manifest_version")?,
         max_authority_kind_version: row.try_get("max_authority_kind_version")?,
+        file_scopes_present,
         entities: None,
         has_projection_rows: None,
     }))

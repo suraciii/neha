@@ -1052,6 +1052,40 @@ async fn a_version_thirty_seven_source_requires_empty_v38_tables() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_version_thirty_six_source_is_refused_before_any_target_write() {
+    let Some(target) = PgTarget::new().await else {
+        eprintln!("skipping migrate-db: NEHA_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let seed = seed_space(&directory.path().join("home"), Id::new()).await;
+    let database = seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE);
+    let mut source = open_sqlite(&database).await;
+    sqlx::query("PRAGMA user_version = 36")
+        .execute(&mut source)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE meta SET value = '36' WHERE key = 'min_reader_version'")
+        .execute(&mut source)
+        .await
+        .unwrap();
+    source.close().await.unwrap();
+
+    let refused = migrate(&target, &seed.root, false, false, &[]);
+    assert!(!refused.status.success());
+    assert!(
+        stderr(&refused).contains("is not the supported baseline 37 or 38"),
+        "{}",
+        stderr(&refused)
+    );
+    assert!(
+        !target.initialized().await,
+        "a refused source initialized the target"
+    );
+    target.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_expanded_v37_target_keeps_matching_minimum_reader_versions() {
     let Some(target) = PgTarget::new().await else {
         eprintln!("skipping migrate-db: NEHA_TEST_DATABASE_URL is not set");
@@ -1179,7 +1213,7 @@ async fn unsupported_target_matrices_are_refused_before_any_rows_migrate() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_version_thirty_seven_source_copies_v37_rows_and_skips_fts() {
+async fn a_version_thirty_seven_source_rebuilds_instead_of_copying_planted_rows() {
     let Some(target) = PgTarget::new().await else {
         eprintln!("skipping migrate-db: NEHA_TEST_DATABASE_URL is not set");
         return;
@@ -1196,12 +1230,11 @@ async fn a_version_thirty_seven_source_copies_v37_rows_and_skips_fts() {
         .execute(&mut source)
         .await
         .unwrap();
-    let mut tampered_id = Id::new();
-    for index in 0..1_001 {
+    // A schema 37 source may carry a stale cache. The target must replay the
+    // events and ignore every planted cache row, even when the marker looks
+    // trustworthy.
+    for _ in 0..1_001 {
         let entity_id = Id::new();
-        if index == 1 {
-            tampered_id = entity_id;
-        }
         sqlx::query(
             "INSERT INTO space_entities (kind, entity_id, dto_version, data_json, updated_seq) \
              VALUES ('user', ?, 1, ?, 1)",
@@ -1233,7 +1266,7 @@ async fn a_version_thirty_seven_source_copies_v37_rows_and_skips_fts() {
          (message_id, chat_id, thread_id, run_id, author, acting_id, text, text_folded, \
           file_id, card_json, at, seq, reply_to_id, handoff_json, runs_json, mentions_json, \
           all_bots, compacted, compacted_summary) \
-         VALUES ('message-1', 'chat-1', NULL, NULL, '{}', NULL, 'Hello', 'hello', \
+         VALUES ('planted-message', 'chat-1', NULL, NULL, '{}', NULL, 'Hello', 'hello', \
           NULL, NULL, 1, 1, NULL, NULL, '[]', '[]', 0, 0, NULL)",
     )
     .execute(&mut source)
@@ -1242,7 +1275,7 @@ async fn a_version_thirty_seven_source_copies_v37_rows_and_skips_fts() {
     sqlx::query(
         "INSERT INTO proj_files \
          (file_id, chat_id, name, name_folded, media_type, sha256, size, author, acting_id, at, seq) \
-         VALUES ('file-1', 'chat-1', 'Hello.txt', 'hello.txt', 'text/plain', ?, 5, '{}', NULL, 1, 1)",
+         VALUES ('planted-file', 'chat-1', 'Hello.txt', 'hello.txt', 'text/plain', ?, 5, '{}', NULL, 1, 1)",
     )
     .bind("0".repeat(64))
     .execute(&mut source)
@@ -1251,7 +1284,7 @@ async fn a_version_thirty_seven_source_copies_v37_rows_and_skips_fts() {
     sqlx::query(
         "INSERT INTO proj_file_scopes \
          (chat_id, file_id, name, name_folded, media_type, sha256, size, author, acting_id, at, seq) \
-         VALUES ('chat-1', 'file-1', 'Hello.txt', 'hello.txt', 'text/plain', ?, 5, '{}', NULL, 1, 1)",
+         VALUES ('chat-1', 'planted-file', 'Hello.txt', 'hello.txt', 'text/plain', ?, 5, '{}', NULL, 1, 1)",
     )
     .bind("0".repeat(64))
     .execute(&mut source)
@@ -1259,20 +1292,27 @@ async fn a_version_thirty_seven_source_copies_v37_rows_and_skips_fts() {
     .unwrap();
     sqlx::query(
         "INSERT INTO proj_messages_fts (message_id, chat_id, text_folded) \
-         VALUES ('message-1', 'chat-1', 'hello')",
+         VALUES ('planted-message', 'chat-1', 'hello')",
     )
     .execute(&mut source)
     .await
     .unwrap();
+    let planted: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM space_entities")
+        .fetch_one(&mut source)
+        .await
+        .unwrap();
+    assert_eq!(planted, 1_002, "the stale cache must be planted");
     source.close().await.unwrap();
 
     let migrated = migrate(&target, &seed.root, false, false, &[]);
     assert_success(&migrated);
     let report = stdout(&migrated);
-    assert!(report.contains("space_entities: 1002 -> 1002"), "{report}");
-    assert!(report.contains("proj_messages: 1 -> 1"), "{report}");
-    assert!(report.contains("proj_files: 1 -> 1"), "{report}");
-    assert!(report.contains("proj_file_scopes: 1 -> 1"), "{report}");
+    // A rebuilt table reports zero copied source rows; its target count comes
+    // from the replay oracle.
+    assert!(report.contains("space_entities: 0 -> 2"), "{report}");
+    assert!(report.contains("proj_messages: 0 -> 0"), "{report}");
+    assert!(report.contains("proj_files: 0 -> 0"), "{report}");
+    assert!(report.contains("proj_file_scopes: 0 -> 0"), "{report}");
     assert!(report.matches("checksum:").count() >= 3, "{report}");
     assert!(report.contains("run_reasoning: 0 -> 0"), "{report}");
     assert!(report.contains("run_metadata: 0 -> 0"), "{report}");
@@ -1282,24 +1322,28 @@ async fn a_version_thirty_seven_source_copies_v37_rows_and_skips_fts() {
             .fetch_one(&target.admin)
             .await
             .unwrap();
-    assert_eq!(entities, 1_002);
-    let message: String = sqlx::query_scalar(
-        "SELECT text FROM proj_messages WHERE space_id = $1 AND message_id = 'message-1'",
+    assert_eq!(
+        entities, 2,
+        "the target replays settings and the joined User"
+    );
+    let planted_messages: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM proj_messages WHERE space_id = $1 AND message_id = 'planted-message'",
     )
     .bind(*seed.space.as_uuid())
     .fetch_one(&target.admin)
     .await
     .unwrap();
-    assert_eq!(message, "Hello");
-    let scoped: (String, String) = sqlx::query_as(
-        "SELECT chat_id, name FROM proj_file_scopes \
-         WHERE space_id = $1 AND chat_id = 'chat-1' AND file_id = 'file-1'",
-    )
-    .bind(*seed.space.as_uuid())
-    .fetch_one(&target.admin)
-    .await
-    .unwrap();
-    assert_eq!(scoped, ("chat-1".to_owned(), "Hello.txt".to_owned()));
+    assert_eq!(planted_messages, 0, "a v37 cache row must not be copied");
+    for table in ["proj_files", "proj_file_scopes"] {
+        let planted: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT COUNT(*) FROM {table} WHERE space_id = $1"
+        )))
+        .bind(*seed.space.as_uuid())
+        .fetch_one(&target.admin)
+        .await
+        .unwrap();
+        assert_eq!(planted, 0, "a v37 {table} row must not be copied");
+    }
     let pg_fts: bool = sqlx::query_scalar("SELECT to_regclass('proj_messages_fts') IS NULL")
         .fetch_one(&target.admin)
         .await
@@ -1307,12 +1351,21 @@ async fn a_version_thirty_seven_source_copies_v37_rows_and_skips_fts() {
     assert!(pg_fts, "migrate-db must not copy the SQLite FTS table");
     assert_success(&migrate(&target, &seed.root, true, false, &[]));
 
+    // Rebuilt rows are verified against the source replay oracle, not copied.
+    let (rebuilt_id, rebuilt_json): (String, String) = sqlx::query_as(
+        "SELECT entity_id, data_json FROM space_entities \
+         WHERE space_id = $1 AND kind = 'user'",
+    )
+    .bind(*seed.space.as_uuid())
+    .fetch_one(&target.admin)
+    .await
+    .unwrap();
     sqlx::query(
         "UPDATE space_entities SET data_json = '{\"tampered\":true}' \
          WHERE space_id = $1 AND entity_id = $2",
     )
     .bind(*seed.space.as_uuid())
-    .bind(tampered_id.to_string())
+    .bind(&rebuilt_id)
     .execute(&target.admin)
     .await
     .unwrap();
@@ -1325,26 +1378,8 @@ async fn a_version_thirty_seven_source_copies_v37_rows_and_skips_fts() {
     );
     sqlx::query("UPDATE space_entities SET data_json = $3 WHERE space_id = $1 AND entity_id = $2")
         .bind(*seed.space.as_uuid())
-        .bind(tampered_id.to_string())
-        .bind(json!({"entity":"user","id":tampered_id}).to_string())
-        .execute(&target.admin)
-        .await
-        .unwrap();
-
-    sqlx::query("UPDATE proj_messages SET text = 'Tampered' WHERE space_id = $1")
-        .bind(*seed.space.as_uuid())
-        .execute(&target.admin)
-        .await
-        .unwrap();
-    let refused = migrate(&target, &seed.root, true, false, &[]);
-    assert!(!refused.status.success());
-    assert!(
-        stderr(&refused).contains("proj_messages checksum differs"),
-        "{}",
-        stderr(&refused)
-    );
-    sqlx::query("UPDATE proj_messages SET text = 'Hello' WHERE space_id = $1")
-        .bind(*seed.space.as_uuid())
+        .bind(&rebuilt_id)
+        .bind(&rebuilt_json)
         .execute(&target.admin)
         .await
         .unwrap();
@@ -1653,6 +1688,92 @@ async fn an_old_v38_source_without_file_scopes_rebuilds_both_file_tables() {
     .unwrap();
     assert_eq!(manifest, "3");
     assert_success(&migrate(&target, &seed.root, true, false, &[]));
+    target.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_empty_v38_source_without_file_scopes_reads_dry_runs_and_migrates() {
+    let Some(target) = PgTarget::new().await else {
+        eprintln!("skipping migrate-db: NEHA_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("home");
+    let home = Home::open(&root).unwrap();
+    let space = Id::new();
+    let store = Arc::new(
+        Store::open_with_space(&home, Some(&space.to_string()))
+            .await
+            .unwrap(),
+    );
+    Arc::try_unwrap(store)
+        .ok()
+        .expect("the empty fixture is no longer shared")
+        .close()
+        .await
+        .unwrap();
+    let mut checkpoint = open_sqlite(&home.db_path()).await;
+    sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+        .execute(&mut checkpoint)
+        .await
+        .unwrap();
+    // A schema 38 database from a build before the File-scope table has no
+    // table and no trust marker at seq0.
+    sqlx::query("DROP TABLE proj_file_scopes")
+        .execute(&mut checkpoint)
+        .await
+        .unwrap();
+    let markers: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM meta WHERE key IN \
+         ('projection_seq', 'hot_state_manifest_version', 'max_authority_kind_version')",
+    )
+    .fetch_one(&mut checkpoint)
+    .await
+    .unwrap();
+    assert_eq!(markers, 0, "a seq0 fixture has no trust marker");
+    checkpoint.close().await.unwrap();
+
+    // Source-only dry run must read the legacy metadata without a table error.
+    let dry = migrate(&target, &root, true, false, &[]);
+    assert_success(&dry);
+    let report = stdout(&dry);
+    assert!(report.contains("proj_file_scopes: 0 -> -"), "{report}");
+    assert!(
+        !report.contains("no such table"),
+        "dry run read a missing table: {report}"
+    );
+
+    // A real migration rebuilds the target from the empty record and signs
+    // the current manifest.
+    let migrated = migrate(&target, &root, false, false, &[]);
+    assert_success(&migrated);
+    let report = stdout(&migrated);
+    assert!(report.contains("space_entities: 0 -> 1"), "{report}");
+    assert!(report.contains("proj_files: 0 -> 0"), "{report}");
+    assert!(report.contains("proj_file_scopes: 0 -> 0"), "{report}");
+    let scoped: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM proj_file_scopes WHERE space_id = $1")
+            .bind(*space.as_uuid())
+            .fetch_one(&target.admin)
+            .await
+            .unwrap();
+    assert_eq!(scoped, 0);
+    let marker: String =
+        sqlx::query_scalar("SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'")
+            .bind(*space.as_uuid())
+            .fetch_one(&target.admin)
+            .await
+            .unwrap();
+    assert_eq!(marker, "0");
+    let manifest: String = sqlx::query_scalar(
+        "SELECT value FROM meta WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
+    )
+    .bind(*space.as_uuid())
+    .fetch_one(&target.admin)
+    .await
+    .unwrap();
+    assert_eq!(manifest, "3");
+    assert_success(&migrate(&target, &root, true, false, &[]));
     target.cleanup().await;
 }
 

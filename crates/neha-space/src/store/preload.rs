@@ -37,6 +37,12 @@ use super::StoreError;
 /// finite cap. Chunking at the same size keeps both backends on the same rows.
 pub(crate) const PRELOAD_CHUNK: usize = 500;
 
+/// The largest exact `(chat, file)` pair set one point-read statement binds.
+///
+/// A pair costs two binds; staying under 800 variables keeps SQLite's 999
+/// variable cap while PostgreSQL accepts the same statements.
+pub(crate) const PRELOAD_PAIR_CHUNK: usize = 400;
+
 /// Why a projection snapshot could not serve a preload.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum PreloadError {
@@ -69,6 +75,10 @@ pub(crate) struct PreloadRequest {
     /// The base State's last applied sequence.
     pub(crate) expected_seq: Seq,
     /// The File identifiers the batch's events name.
+    ///
+    /// Point reads are expressed by [`Self::read_set`]; a File ID alone cannot
+    /// prove which Conversation's row the batch may read, so the reader never
+    /// fetches rows by ID alone.
     pub(crate) file_ids: BTreeSet<Id>,
     /// The Conversations whose complete File scope the batch's cascades touch.
     pub(crate) file_scopes: BTreeSet<Id>,
@@ -151,11 +161,23 @@ impl PreloadRequest {
     }
 }
 
+/// The exact point reads one preload fetches, in deterministic bind order.
+pub(crate) fn requested_pairs(request: &PreloadRequest) -> Vec<(Id, Id)> {
+    let mut pairs = request.read_set.files().collect::<Vec<_>>();
+    pairs.sort_unstable();
+    pairs
+}
+
 /// One projection snapshot's preloaded Files and the cursor they describe.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PreloadBatch {
     /// The projection cursor the rows were read at.
     pub(crate) watermark: Seq,
+    /// Whether the reader observed a different cursor than the request named.
+    /// A stale batch carries no usable rows and every plan must reject it,
+    /// even when the requested sequence has since caught up to the observed
+    /// one: the snapshot describes a different record position.
+    pub(crate) stale: bool,
     /// The projected Files, keyed by ID and Conversation.
     pub(crate) files: HistoryCollection<FileView>,
     /// The Conversations whose whole File scope is resident.
@@ -184,6 +206,7 @@ impl PreloadBatch {
         }
         Self {
             watermark,
+            stale: false,
             files: HistoryCollection::preloaded(
                 files.into_values(),
                 complete_file_scopes.iter().copied(),
@@ -213,6 +236,7 @@ impl PreloadBatch {
     pub(crate) fn stale(watermark: Seq, read_set: ReadSet) -> Self {
         Self {
             watermark,
+            stale: true,
             files: HistoryCollection::preloaded(
                 std::iter::empty::<FileView>(),
                 std::iter::empty::<Id>(),
@@ -509,5 +533,14 @@ mod tests {
             projection_snapshot(None, Some(HOT_STATE_MANIFEST_VERSION)).unwrap_err(),
             PreloadError::MissingCursor
         ));
+    }
+
+    #[test]
+    fn a_stale_snapshot_is_marked_and_carries_no_rows() {
+        let batch = PreloadBatch::stale(seq(6), ReadSet::default());
+        assert!(batch.stale);
+        assert_eq!(batch.watermark, seq(6));
+        assert!(batch.files.is_empty());
+        assert!(batch.complete_file_scopes.is_empty());
     }
 }

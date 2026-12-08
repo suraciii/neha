@@ -38,7 +38,8 @@ use crate::state::wakeup::event_affects_wakeup;
 use crate::state::{MessageView, State, WakeupState};
 
 use super::preload::{
-    PRELOAD_CHUNK, PreloadBatch, PreloadError, PreloadRequest, projection_snapshot,
+    PRELOAD_CHUNK, PRELOAD_PAIR_CHUNK, PreloadBatch, PreloadError, PreloadRequest,
+    projection_snapshot, requested_pairs,
 };
 use super::read::{
     ACTIVE_RUN_STATUSES, ActionImageRow, FILE_COLUMNS, FileSearch, FileSearchMatch, HistoryRequest,
@@ -1041,11 +1042,22 @@ impl PostgresStore {
                 _ => unreachable!("marker query returned an unknown key"),
             }
         }
+        // Probe the catalog before reading a projection table so a database
+        // that predates the schema 38 File-scope table reports untrusted
+        // metadata rather than a SQL error.
+        let tables: Vec<String> = sqlx::query_scalar(
+            "SELECT table_name FROM information_schema.tables \
+             WHERE table_schema = current_schema()",
+        )
+        .fetch_all(&mut *transaction)
+        .await?;
+        let file_scopes_present = tables.iter().any(|table| table == "proj_file_scopes");
         let mut metadata = ProjectionMetadata {
             last_seq,
             projection_seq,
             manifest_version,
             max_authority_kind_version,
+            file_scopes_present,
             entities: None,
             has_projection_rows: None,
         };
@@ -1076,6 +1088,9 @@ impl PostgresStore {
         if metadata.needs_projection_presence() {
             let mut has_projection_rows = false;
             for table in crate::projection::ProjectionTable::ALL {
+                if !tables.iter().any(|known| known == table.name()) {
+                    continue;
+                }
                 let exists: bool = space_raw_query_scalar(
                     self.space_id,
                     &format!(
@@ -2779,27 +2794,27 @@ async fn read_preload(
     }
 
     let mut files: HashMap<(Id, Id), _> = HashMap::new();
-    let mut ids = request.file_ids.clone();
-    ids.extend(request.read_set.files().map(|(file, _)| file));
-    let ids = ids.into_iter().collect::<Vec<_>>();
-    for chunk in ids.chunks(PRELOAD_CHUNK) {
+    let pairs = requested_pairs(&request);
+    for chunk in pairs.chunks(PRELOAD_PAIR_CHUNK) {
+        let values = chunk
+            .iter()
+            .enumerate()
+            .map(|(index, _)| format!("(${}, ${})", 2 + index * 2, 3 + index * 2))
+            .collect::<Vec<_>>()
+            .join(", ");
         let rows = space_raw_query_as::<FileRow>(
             space_id,
             &format!(
                 "SELECT {FILE_COLUMNS} FROM proj_file_scopes \
-                 WHERE space_id = $1 AND file_id = ANY($2)"
+                 WHERE space_id = $1 AND (chat_id, file_id) IN ({values})"
             ),
         )
-        .bind(*space_id.as_uuid())
-        .bind(
-            chunk
-                .iter()
-                .map(|file| file.to_string())
-                .collect::<Vec<_>>(),
-        )
-        .fetch_all(&mut *transaction)
-        .await?;
-        for row in rows {
+        .bind(*space_id.as_uuid());
+        let mut query = rows;
+        for (file, chat) in chunk {
+            query = query.bind(chat.to_string()).bind(file.to_string());
+        }
+        for row in query.fetch_all(&mut *transaction).await? {
             let file = row.into_view()?;
             files.insert((file.id, file.chat), file);
         }
@@ -6870,12 +6885,50 @@ mod preload_tests {
             insert_file(&pool, space, id, chat, index as i64 + 1).await;
             ids.push(id);
         }
+        let pairs = ids.iter().map(|id| (*id, chat)).collect::<Vec<_>>();
         let reader = PostgresReader {
             pool: (*pool).clone(),
             space_id: space,
         };
-        let batch = reader.preload(request(9, ids, [], &[])).await.unwrap();
+        let batch = reader
+            .preload(request(9, [], [chat], &pairs))
+            .await
+            .unwrap();
         assert_eq!(batch.files.len(), count);
+        assert_eq!(batch.complete_file_scopes, [chat].into_iter().collect());
         assert_eq!(count, 1_001);
+    }
+
+    #[tokio::test]
+    async fn preload_point_reads_only_the_requested_conversation() {
+        let Some(url) = skip() else { return };
+        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let space = Id::new();
+        insert_markers(
+            &pool,
+            space,
+            Some("5"),
+            Some(crate::projection::HOT_STATE_MANIFEST_VERSION),
+        )
+        .await;
+        let (chat_a, unrelated_chat) = (Id::new(), Id::new());
+        let file = Id::new();
+        insert_file(&pool, space, file, chat_a, 1).await;
+        insert_file(&pool, space, file, unrelated_chat, 2).await;
+
+        let reader = PostgresReader {
+            pool: (*pool).clone(),
+            space_id: space,
+        };
+        let batch = reader
+            .preload(request(5, [], [], &[(file, chat_a)]))
+            .await
+            .unwrap();
+        assert_eq!(batch.files.len(), 1);
+        assert!(batch.files.get(chat_a, file).is_some());
+        assert!(batch.files.get(unrelated_chat, file).is_none());
+        assert!(batch.complete_file_scopes.is_empty());
+        assert!(batch.read_set.allows_file(file, chat_a));
+        assert!(!batch.read_set.allows_file(file, unrelated_chat));
     }
 }

@@ -885,9 +885,11 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
 /// Creates the schema 38 File-scope projection on an already expanded database.
 ///
 /// A database created before this table existed keeps a projection marker that
-/// cannot certify the missing rows. Creating the table also drops that marker
-/// in the same transaction, so the next open rebuilds both File tables from
-/// seq0 instead of trusting a marker over an incomplete projection.
+/// cannot certify the missing rows. Creating the table also drops a marker that
+/// already signed the new manifest, so the next open replays from seq0 instead
+/// of trusting a marker over an incomplete projection. A version 2 marker is
+/// left alone: it is already untrusted and forcing a rebuild would only stop a
+/// still-running older writer for no benefit.
 async fn ensure_v38_file_scopes(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
     let present: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM sqlite_master \
@@ -904,10 +906,12 @@ async fn ensure_v38_file_scopes(connection: &mut SqliteConnection) -> Result<(),
             .await?;
     }
     // A brand-new or legacy-restored database has no marker to drop; an
-    // expanded schema 38 database does and must rebuild.
+    // expanded schema 38 database whose marker already claims the new manifest
+    // must rebuild.
     sqlx::query(
         "DELETE FROM meta WHERE key IN \
-         ('projection_seq', 'hot_state_manifest_version', 'max_authority_kind_version')",
+         ('projection_seq', 'hot_state_manifest_version', 'max_authority_kind_version') \
+         AND EXISTS (SELECT 1 FROM meta WHERE key = 'hot_state_manifest_version' AND value = '3')",
     )
     .execute(&mut *connection)
     .await?;

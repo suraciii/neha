@@ -135,7 +135,11 @@ impl CommitPlan {
 
         let (read_set, preloaded_files) = match preload {
             Some(batch) => {
-                if batch.watermark != expected_seq {
+                // A stale snapshot is refused on every base. Comparing only the
+                // observed watermark would let a request built at seq 5 be
+                // accepted once the base reached 6: the snapshot has no rows
+                // for the record position the batch now reads.
+                if batch.stale || batch.watermark != expected_seq {
                     return Err(CommitPlanError::StalePreload {
                         expected: expected_seq,
                         preloaded: batch.watermark,
@@ -534,6 +538,33 @@ mod tests {
         assert!(matches!(error, CommitPlanError::Entity { .. }));
         assert_eq!(direct.mcps.len(), 2);
         assert_eq!(base, State::default());
+    }
+
+    #[test]
+    fn a_stale_snapshot_cannot_be_reused_after_the_base_catches_up() {
+        let base = State::default();
+        let wakeup = WakeupState::from_state(&base).unwrap();
+        let user = Id::new();
+        // The reader observed cursor 6 while the request expected 5.
+        let batch = PreloadBatch::stale(at(6), ReadSet::default());
+        // The base has since reached the observed cursor. The snapshot still
+        // describes a different record position and must stay refused.
+        let error = CommitPlan::build_with_preload(
+            &base,
+            at(6),
+            vec![joined(user, 7)],
+            &wakeup,
+            Timestamp::UNIX_EPOCH,
+            Some(batch),
+        )
+        .unwrap_err();
+        assert_eq!(
+            error,
+            CommitPlanError::StalePreload {
+                expected: at(6),
+                preloaded: at(6),
+            }
+        );
     }
 
     #[test]

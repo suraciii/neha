@@ -924,8 +924,17 @@ async fn sqlite_manifest_two_rebuilds_both_file_projections() {
     close_sqlite(record, projected).await;
     let pool = sqlite_pool(&directory).await;
     // A version 2 writer signed this cursor before the File-scope table
-    // existed, so neither File projection can be trusted.
+    // existed, so neither File projection can be trusted. Corrupt both tables
+    // so only a real seq0 replay can restore them.
     sqlx::query("UPDATE meta SET value = '2' WHERE key = 'hot_state_manifest_version'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM proj_files")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE proj_file_scopes SET name = 'corrupt', sha256 = 'corrupt'")
         .execute(&pool)
         .await
         .unwrap();
@@ -947,11 +956,15 @@ async fn sqlite_manifest_two_rebuilds_both_file_projections() {
         marker(&pool, "hot_state_manifest_version").await.as_deref(),
         Some("3")
     );
-    let scoped: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM proj_file_scopes")
+    let scoped: (String, String) = sqlx::query_as("SELECT name, sha256 FROM proj_file_scopes")
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(scoped, 1, "the rebuild must recreate the File scope");
+    assert_eq!(
+        scoped.0, "report.csv",
+        "the rebuild must replay the File scope"
+    );
+    assert_eq!(scoped.1, "a".repeat(64));
     let download: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM proj_files")
         .fetch_one(&pool)
         .await
@@ -1015,6 +1028,43 @@ async fn sqlite_missing_file_scope_table_rebuilds_both_file_projections() {
     assert_eq!(download, 1);
     pool.close().await;
     close_sqlite(record, projected).await;
+}
+
+#[tokio::test]
+async fn sqlite_empty_v38_without_file_scopes_reads_untrusted_metadata() {
+    let (directory, _home, record, projected) = sqlite_fixture().await;
+    close_sqlite(record, projected).await;
+    let pool = sqlite_pool(&directory).await;
+    sqlx::query("DROP TABLE proj_file_scopes")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let mut connection = pool.acquire().await.unwrap();
+    let metadata = crate::store::sqlite::SqliteStore::read_projection_metadata(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(metadata.last_seq, Seq::ZERO);
+    assert!(!metadata.file_scopes_present);
+    assert!(matches!(
+        metadata.trust(),
+        crate::projection::ProjectionTrust::Rebuild(_)
+    ));
+    drop(connection);
+
+    // The probe must not skip the authority proof: a cursor that disagrees
+    // with the physical events still fails as corrupt metadata.
+    sqlx::query("UPDATE meta SET value = '1' WHERE key = 'last_seq'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut connection = pool.acquire().await.unwrap();
+    let error = crate::store::sqlite::SqliteStore::read_projection_metadata(&mut connection)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("events shape"), "{error}");
+    drop(connection);
+    pool.close().await;
 }
 
 #[tokio::test]
@@ -1236,7 +1286,6 @@ async fn postgres_manifest_one_upgrade_rebuilds_subagent_projection_and_answers(
     .execute(&*pool)
     .await
     .unwrap();
-
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
     let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
     let manifest: String = crate::postgres::space_raw_query_scalar(
@@ -1324,6 +1373,18 @@ async fn postgres_manifest_two_rebuilds_both_file_projections() {
     .execute(&*pool)
     .await
     .unwrap();
+    // Corrupt both File projections so only a real seq0 replay can restore
+    // them; a marker-only repair would leave the corrupt rows in place.
+    for table in ["proj_files", "proj_file_scopes"] {
+        crate::postgres::space_raw_query(
+            space,
+            &format!("UPDATE {table} SET name = 'corrupt', sha256 = 'corrupt' WHERE space_id = $1"),
+        )
+        .bind(*space.as_uuid())
+        .execute(&*pool)
+        .await
+        .unwrap();
+    }
 
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
     let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
@@ -1346,14 +1407,15 @@ async fn postgres_manifest_two_rebuilds_both_file_projections() {
     .unwrap();
     assert_eq!(manifest, "3");
     for table in ["proj_files", "proj_file_scopes"] {
-        let count: i64 = crate::postgres::space_raw_query_scalar(
+        let restored: String = crate::postgres::space_raw_query_scalar(
             space,
-            &format!("SELECT COUNT(*) FROM {table}"),
+            &format!("SELECT name FROM {table} WHERE space_id = $1"),
         )
+        .bind(*space.as_uuid())
         .fetch_one(&*pool)
         .await
         .unwrap();
-        assert_eq!(count, 1, "{table} was not rebuilt");
+        assert_eq!(restored, "report.csv", "{table} was not replayed");
     }
     drop(projected);
     Arc::try_unwrap(record)

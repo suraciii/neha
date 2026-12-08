@@ -228,24 +228,6 @@ async fn migrate_locked(
         None
     };
     require_authenticator_target(&source, existing_target)?;
-    let target_versions = if !dry_run {
-        // Validate an existing target before initialize can fill a missing
-        // minimum reader version. A fresh target is initialized and then put
-        // through the same matrix before preflight or any row migration.
-        postgres::initialize(&owner).await?;
-        postgres::verify_runtime_role(&runtime).await?;
-        let versions = verify_target_versions(&mut owner_connection).await?;
-        require_authenticator_target(&source, Some(versions))?;
-        if existing_target.is_some_and(|existing| existing != versions) {
-            return Err(invalid(
-                "unsupported PostgreSQL target schema: initialize changed the target version matrix"
-                    .to_owned(),
-            ));
-        }
-        Some(versions)
-    } else {
-        None
-    };
     let source_ids = source
         .spaces
         .iter()
@@ -273,6 +255,26 @@ async fn migrate_locked(
         postgres::verify_runtime_role(&runtime).await?;
     }
     preflight.commit().await?;
+
+    let target_versions = if !dry_run {
+        // Owner schema setup may create the File-scope table and reset a
+        // stale marker, so it runs only after the preflight proved that no
+        // target Space is serving. A fresh target is initialized and then put
+        // through the same version matrix before any row migration.
+        postgres::initialize(&owner).await?;
+        postgres::verify_runtime_role(&runtime).await?;
+        let versions = verify_target_versions(&mut owner_connection).await?;
+        require_authenticator_target(&source, Some(versions))?;
+        if existing_target.is_some_and(|existing| existing != versions) {
+            return Err(invalid(
+                "unsupported PostgreSQL target schema: initialize changed the target version matrix"
+                    .to_owned(),
+            ));
+        }
+        Some(versions)
+    } else {
+        None
+    };
 
     let mut report = String::new();
     writeln!(report, "Neha database migration").ok();
@@ -900,10 +902,13 @@ impl SourceSpace {
                     "cannot read source projection trust metadata: {error}"
                 ))
             })?;
-        // A source that predates the File-scope table has no rows to copy, so
-        // the target rebuilds both File projections from its events.
-        let rebuild_projections =
-            matches!(metadata.trust(), ProjectionTrust::Rebuild(_)) || !file_scopes_present;
+        // A schema 37 source predates the cache contract the target serves, so
+        // the target always replays its events instead of copying cache rows.
+        // A schema 38 source rebuilds when its marker is untrusted or when it
+        // predates the File-scope table.
+        let rebuild_projections = schema_version < SCHEMA_VERSION
+            || matches!(metadata.trust(), ProjectionTrust::Rebuild(_))
+            || !file_scopes_present;
         Ok(Self {
             root: root.to_path_buf(),
             id,
