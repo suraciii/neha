@@ -135,13 +135,15 @@ An update preserves matching components' Vault credentials, Bot bindings, and Ap
 
 A `streamable-http` server runs elsewhere; the Space calls it over HTTPS, or over HTTP on loopback.
 
-A `stdio` server runs on the Space's machine in a sandbox that mounts the system read-only and the server's data directory read-write. On Linux that sandbox is bubblewrap. Only a Local Space or a non-containerized Standalone Space MAY install or run a `stdio` MCP server.
+A `stdio` server runs on the Space's machine in a sandbox. On Linux the bubblewrap sandbox mounts the system read-only and the server's data directory read-write. Only a Local Space or a non-containerized Standalone Space MAY install or run one.
 
 Multi-Space and Cluster deployments MUST refuse both installation and launch. A containerized Standalone deployment MUST refuse both.
 
-On macOS a `Local Space` runs a `stdio` server under Seatbelt (`sandbox-exec`) with a profile built for that server. The profile leaves the host account's ordinary file access alone, but denies every private root outright: the Space's own home and, in a Hosted Deployment, the deployment root (`NEHA_HOME`) that holds the Control Plane's host key and databases.
+On macOS a `Local Space` runs a `stdio` server under Seatbelt (`sandbox-exec`) with a profile built for that server. The profile runs with the host account's ordinary permissions, then denies every private root outright: the Space's own home, a Hosted Deployment's root (`NEHA_HOME`), and the Neha configuration directory.
 
-The extracted package (`PLUGIN_ROOT`) is read-only, and only the server's data directory (`PLUGIN_DATA`) is writable under those roots. The Space's `PATH`, `HOME`, and canonical `TMPDIR` win over a package's values.
+The configuration directory holds the Local ticket and the CLI's `computer.json`, so a `stdio` server cannot use it to pair as the Owner or read another Space's credential. Unlike Linux's bubblewrap, the macOS profile does not make the whole system read-only: the package can still use the host account's files outside those private roots, which keeps `npx`/`uvx` caches working.
+
+The extracted package (`PLUGIN_ROOT`) is read-only, and the only writable places under those roots are the server's data directory (`PLUGIN_DATA`) and the launch's private temporary directory (`TMPDIR`). The Space's `PATH`, `HOME`, and canonical `TMPDIR` win over a package's values.
 
 It denies `process-info*` and `signal` against processes outside the sandbox, so a server cannot read the Space's process environment or credentials through another process. A data directory nested inside the Space's home gets metadata-only rules for each ancestor. The server's `NEHA_MCP_TOKEN` reaches it only through its environment.
 

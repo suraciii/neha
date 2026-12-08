@@ -261,8 +261,6 @@ fn build_command(spec: &StdioSpec, temp_dir: &Path) -> Result<Command, StdioErro
 
 /// The resolved boundary one launch runs under.
 struct Fenced {
-    /// The Space home, canonical.
-    space_home: PathBuf,
     /// The extracted package, canonical.
     plugin_root: PathBuf,
     /// The package's data directory, canonical and link-free below its root.
@@ -289,9 +287,9 @@ fn fence(spec: &StdioSpec) -> Result<Fenced, StdioError> {
     let lexical_roots = effective_private_roots(spec);
     let mut private_roots = Vec::new();
     for root in &lexical_roots {
-        let canonical = canonical_directory(root, MOUNT_UNREADABLE)?;
-        if !private_roots.contains(&canonical) {
-            private_roots.push(canonical);
+        let resolved = crate::local::resolve_private_root(root);
+        if resolved.is_absolute() && !private_roots.contains(&resolved) {
+            private_roots.push(resolved);
         }
     }
     let space_home = canonical_directory(&spec.space_home, MOUNT_UNREADABLE)?;
@@ -341,7 +339,6 @@ fn fence(spec: &StdioSpec) -> Result<Fenced, StdioError> {
     }
 
     Ok(Fenced {
-        space_home,
         plugin_root,
         plugin_data,
         private_roots,
@@ -670,7 +667,6 @@ fn sandbox_probe() -> bool {
         return false;
     }
     let fenced = Fenced {
-        space_home: space_home.clone(),
         plugin_root: plugin_root.clone(),
         plugin_data: plugin_data.clone(),
         private_roots: vec![space_home.clone()],

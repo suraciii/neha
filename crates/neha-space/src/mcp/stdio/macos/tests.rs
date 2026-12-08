@@ -16,6 +16,8 @@ use super::{
     Fenced, Process, ancestors_between, build_command, mentions_refusal, sandbox_available,
     sandbox_smoke, sandbox_unavailable_reason, seatbelt,
 };
+use crate::home::Home;
+use crate::local::LocalPluginRoot;
 use crate::mcp::stdio::StdioSpec;
 
 /// The time a launch test waits for a server it started to report a pid.
@@ -263,6 +265,71 @@ async fn the_deployment_control_plane_stays_unreadable() {
         !String::from_utf8_lossy(&output.stdout).contains("control plane host key"),
         "no byte of the host key reaches the server"
     );
+}
+
+/// The Neha configuration directory holds the Local ticket a server could
+/// exchange for an Owner Computer and the CLI's `computer.json`. It usually
+/// lives outside the Space home, so the profile must deny it too.
+#[tokio::test]
+async fn the_configuration_directory_stays_unreadable() {
+    if skip_without_sandbox() {
+        return;
+    }
+    let fixture = fixture(true);
+    let configuration = TempDir::new().unwrap();
+    let ticket_folder = configuration.path().join("spaces").join("space-key");
+    std::fs::create_dir_all(&ticket_folder).unwrap();
+    let ticket = ticket_folder.join("local-computer.ticket");
+    std::fs::write(&ticket, b"owner pairing ticket").unwrap();
+
+    // The ticket directory is the deterministic test seam for the directory
+    // production resolves from `XDG_CONFIG_HOME`/`HOME`.
+    let home = Home::open_with_ticket_directory(
+        fixture.space_home.clone(),
+        configuration.path().to_path_buf(),
+    )
+    .unwrap();
+    let root = LocalPluginRoot::from_home(&home);
+    let configuration = std::fs::canonicalize(configuration.path()).unwrap();
+    assert!(
+        root.private_roots().contains(&configuration),
+        "the configuration directory is a private root: {:?}",
+        root.private_roots()
+    );
+
+    let mut read_spec = spec(
+        &fixture,
+        "/bin/cat",
+        vec![ticket.to_string_lossy().into_owned()],
+        &fixture.plugin_data,
+    );
+    read_spec.private_roots = root.private_roots().to_vec();
+    let output = run(&read_spec, &fixture.temporary).await;
+    assert!(
+        !output.status.success(),
+        "the sandbox refuses to read the Local ticket"
+    );
+    assert!(
+        !String::from_utf8_lossy(&output.stdout).contains("owner pairing ticket"),
+        "no byte of the ticket reaches the server"
+    );
+
+    // Positive control: the added deny does not touch the package's own data.
+    let target = fixture.plugin_data.join("writable");
+    let mut write_spec = spec(
+        &fixture,
+        "/usr/bin/touch",
+        vec![target.to_string_lossy().into_owned()],
+        &fixture.plugin_data,
+    );
+    write_spec.private_roots = root.private_roots().to_vec();
+    let written = run(&write_spec, &fixture.temporary).await;
+    assert!(
+        written.status.success(),
+        "the Space's data directory stays writable: {}",
+        String::from_utf8_lossy(&written.stderr)
+    );
+    assert!(target.is_file());
 }
 
 #[tokio::test]
@@ -631,11 +698,15 @@ fn the_profile_denies_every_private_root_before_it_allows_the_data_directory() {
     let space_home = deployment.join("spaces").join("space-id");
     let plugin_data = space_home.join("plugin-data").join("tool");
     let plugin_root = Path::new("/tmp/extracted");
+    let configuration = Path::new("/Users/alice/.config/neha");
     let fenced = Fenced {
-        space_home: space_home.clone(),
         plugin_root: plugin_root.to_path_buf(),
         plugin_data: plugin_data.clone(),
-        private_roots: vec![space_home, deployment.to_path_buf()],
+        private_roots: vec![
+            space_home,
+            configuration.to_path_buf(),
+            deployment.to_path_buf(),
+        ],
         ancestors: ancestors_between(deployment, &plugin_data),
     };
     let policy = seatbelt(&fenced, Path::new("/tmp"));
@@ -648,6 +719,10 @@ fn the_profile_denies_every_private_root_before_it_allows_the_data_directory() {
         .profile
         .find("(deny file-read* file-write* (subpath (param \"PRIVATE_0\")))")
         .expect("the Space home is denied");
+    let configuration_deny = policy
+        .profile
+        .find("(deny file-read* file-write* (subpath (param \"PRIVATE_1\")))")
+        .expect("the Neha configuration directory is denied");
     let data_allow = policy
         .profile
         .find("(allow file-read* file-write* (subpath (param \"PLUGIN_DATA\")))")
@@ -657,6 +732,7 @@ fn the_profile_denies_every_private_root_before_it_allows_the_data_directory() {
         .find("(deny file-write* (subpath (param \"PLUGIN_ROOT\")))")
         .expect("the package is read-only");
     assert!(home_deny < data_allow);
+    assert!(configuration_deny < data_allow);
     assert!(deployment_deny < data_allow);
     assert!(data_allow < package_deny);
     assert!(
@@ -683,6 +759,7 @@ fn the_profile_denies_every_private_root_before_it_allows_the_data_directory() {
         vec![
             "PRIVATE_0",
             "PRIVATE_1",
+            "PRIVATE_2",
             "ANCESTOR_0",
             "ANCESTOR_1",
             "ANCESTOR_2",
@@ -692,12 +769,17 @@ fn the_profile_denies_every_private_root_before_it_allows_the_data_directory() {
         ]
     );
     assert_eq!(
-        policy.parameters[2].1,
+        policy.parameters[1].1,
+        Path::new("/Users/alice/.config/neha"),
+        "the configuration directory has its own deny rule"
+    );
+    assert_eq!(
+        policy.parameters[3].1,
         Path::new("/deployment"),
         "the metadata rules start at the outermost private root"
     );
     assert_eq!(
-        policy.parameters[4].1,
+        policy.parameters[5].1,
         Path::new("/deployment/spaces/space-id"),
         "the Space home itself is traversable"
     );

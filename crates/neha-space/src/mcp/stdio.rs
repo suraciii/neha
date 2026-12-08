@@ -570,8 +570,12 @@ fn is_executable(path: &Path) -> bool {
 ///
 /// A client is one use: [`StdioClient::open`] performs the handshake, and
 /// [`StdioClient::tools`], [`StdioClient::call`], and
-/// [`StdioClient::read_resource`] work only after it. The child and every
-/// process it started are killed when the client drops.
+/// [`StdioClient::read_resource`] work only after it. A drop kills the child
+/// and every descendant the platform's sandbox can reach: Linux's bubblewrap
+/// namespace and Windows's Job Object take the whole tree, while macOS reaches
+/// the process group and the sampled tree, so a descendant that leaves the
+/// group and is reparented before a scan can survive (the macOS module states
+/// that limit).
 pub struct StdioClient {
     /// The server process and the platform resources that own its lifetime.
     process: platform::Process,
@@ -599,8 +603,9 @@ impl StdioClient {
     /// Starts one server under this platform's sandbox.
     ///
     /// The command is not spoken to until [`StdioClient::open`] runs. A client
-    /// dropped without a shutdown kills the child and every process the
-    /// sandbox started.
+    /// dropped without a shutdown kills the child and the descendants the
+    /// platform's sandbox can reach; the `StdioClient` documentation states
+    /// the macOS limit.
     ///
     /// # Errors
     ///
