@@ -1225,7 +1225,95 @@ class StartupTests(unittest.TestCase):
             self.assertEqual(supervisor.main(), 2)
         server.assert_not_called()
 
+    def test_a_bind_mode_startup_does_not_probe_the_docker_api(self) -> None:
+        # A bind mount has worked since Docker API 1.43; a daemon that old
+        # must start, so the compatibility mode performs no version probe and
+        # rejects nothing at startup.
+        with tempfile.TemporaryDirectory() as root:
+            server = mock.Mock()
+            server.serve_forever.side_effect = KeyboardInterrupt
+            with (
+                mock.patch.object(supervisor, "HOST_DATA_DIR", PurePosixPath(root)),
+                mock.patch.object(supervisor, "WORKSPACES_VOLUME", ""),
+                mock.patch.object(supervisor, "SPACES_VOLUME", ""),
+                mock.patch.object(supervisor, "docker_version") as version,
+                mock.patch.object(
+                    supervisor, "ThreadingHTTPServer", return_value=server
+                ),
+            ):
+                self.assertEqual(supervisor.main(), 0)
+            version.assert_not_called()
+
+    def test_a_bind_mode_startup_accepts_old_docker_apis(self) -> None:
+        for api_version in ("1.43", "1.44"):
+            with self.subTest(api_version=api_version):
+                with tempfile.TemporaryDirectory() as root:
+                    server = mock.Mock()
+                    server.serve_forever.side_effect = KeyboardInterrupt
+                    with (
+                        mock.patch.object(
+                            supervisor, "HOST_DATA_DIR", PurePosixPath(root)
+                        ),
+                        mock.patch.object(supervisor, "WORKSPACES_VOLUME", ""),
+                        mock.patch.object(supervisor, "SPACES_VOLUME", ""),
+                        mock.patch.object(
+                            supervisor,
+                            "docker_version",
+                            return_value={"ApiVersion": api_version},
+                        ) as version,
+                        mock.patch.object(
+                            supervisor, "ThreadingHTTPServer", return_value=server
+                        ),
+                    ):
+                        self.assertEqual(supervisor.main(), 0)
+                    version.assert_not_called()
+
+    def test_each_mount_mode_selects_its_docker_api_version(self) -> None:
+        response = mock.Mock(status=200)
+        response.read.return_value = b"{}"
+        connection = mock.Mock()
+        connection.getresponse.return_value = response
+        with (
+            mock.patch.object(supervisor, "UnixHTTPConnection", return_value=connection),
+            mock.patch.object(supervisor, "WORKSPACES_VOLUME", ""),
+            mock.patch.object(supervisor, "SPACES_VOLUME", ""),
+        ):
+            supervisor.docker("GET", "/version")
+            self.assertEqual(
+                connection.request.call_args.args[1], "/v1.43/version"
+            )
+        with (
+            mock.patch.object(supervisor, "UnixHTTPConnection", return_value=connection),
+            mock.patch.object(supervisor, "WORKSPACES_VOLUME", "neha-workspaces"),
+            mock.patch.object(supervisor, "SPACES_VOLUME", "neha-spaces"),
+        ):
+            supervisor.docker("GET", "/version")
+            self.assertEqual(
+                connection.request.call_args.args[1], "/v1.45/version"
+            )
+
     def test_a_volume_mode_startup_refuses_an_old_docker_api(self) -> None:
+        for api_version in ("1.43", "1.44"):
+            with self.subTest(api_version=api_version):
+                server = mock.Mock()
+                with (
+                    mock.patch.object(
+                        supervisor, "WORKSPACES_VOLUME", "neha-workspaces"
+                    ),
+                    mock.patch.object(supervisor, "SPACES_VOLUME", "neha-spaces"),
+                    mock.patch.object(
+                        supervisor,
+                        "docker_version",
+                        return_value={"ApiVersion": api_version},
+                    ),
+                    mock.patch.object(
+                        supervisor, "ThreadingHTTPServer", return_value=server
+                    ),
+                ):
+                    self.assertEqual(supervisor.main(), 2)
+                server.assert_not_called()
+
+    def test_a_volume_mode_startup_refuses_an_unreadable_docker_version(self) -> None:
         server = mock.Mock()
         with (
             mock.patch.object(supervisor, "WORKSPACES_VOLUME", "neha-workspaces"),
@@ -1233,13 +1321,27 @@ class StartupTests(unittest.TestCase):
             mock.patch.object(
                 supervisor,
                 "docker_version",
-                return_value={"ApiVersion": "1.44"},
+                side_effect=supervisor.DockerError("the socket is unavailable"),
             ),
             mock.patch.object(
                 supervisor, "ThreadingHTTPServer", return_value=server
             ),
         ):
             self.assertEqual(supervisor.main(), 2)
+        server.assert_not_called()
+
+    def test_a_volume_mode_startup_requires_two_distinct_volumes(self) -> None:
+        server = mock.Mock()
+        with (
+            mock.patch.object(supervisor, "WORKSPACES_VOLUME", "neha-workspaces"),
+            mock.patch.object(supervisor, "SPACES_VOLUME", "neha-workspaces"),
+            mock.patch.object(supervisor, "docker_version") as version,
+            mock.patch.object(
+                supervisor, "ThreadingHTTPServer", return_value=server
+            ),
+        ):
+            self.assertEqual(supervisor.main(), 2)
+        version.assert_not_called()
         server.assert_not_called()
 
     def test_a_volume_mode_startup_accepts_docker_api_1_45(self) -> None:
@@ -1273,6 +1375,56 @@ class StartupTests(unittest.TestCase):
                 self.assertEqual(
                     supervisor.api_version_at_least(api_version), accepted
                 )
+
+
+class IdentifierAndSubpathTests(unittest.TestCase):
+    computer = "01a22192-5fb4-705f-b0c8-9cf53048763a"
+    space = "01a22190-0000-7000-8000-000000000000"
+
+    def test_a_volume_subpath_refuses_the_root_and_escape_segments(self) -> None:
+        for relative in ("", ".", "a/../b", "../b", "a/./b"):
+            with self.subTest(relative=relative):
+                with self.assertRaises(ValueError):
+                    supervisor.volume_subpath(
+                        PurePosixPath(relative), None, self.computer
+                    )
+        self.assertEqual(
+            supervisor.volume_subpath(
+                PurePosixPath(self.computer), None, self.computer
+            ),
+            self.computer,
+        )
+        self.assertEqual(
+            supervisor.volume_subpath(
+                PurePosixPath(self.space, "workspaces", self.computer),
+                self.space,
+                self.computer,
+            ),
+            f"{self.space}/workspaces/{self.computer}",
+        )
+        for relative, space_id in (
+            (PurePosixPath(self.computer), self.space),
+            (PurePosixPath(self.space, "workspaces", self.computer), None),
+            (PurePosixPath(self.space, "workspaces"), self.space),
+        ):
+            with self.subTest(relative=str(relative), space_id=space_id):
+                with self.assertRaises(ValueError):
+                    supervisor.volume_subpath(relative, space_id, self.computer)
+
+    def test_an_identifier_ending_in_a_newline_is_refused(self) -> None:
+        for workspace in (
+            f"workspaces/{self.computer}\n",
+            f"spaces/{self.space}\n/workspaces/{self.computer}",
+        ):
+            with self.subTest(workspace=workspace):
+                with self.assertRaises(ValueError):
+                    supervisor.workspace_location(workspace)
+        with self.assertRaises(ValueError):
+            supervisor.container_config(
+                self.computer + "\n",
+                f"workspaces/{self.computer}\n",
+                "token",
+            )
 
 
 if __name__ == "__main__":

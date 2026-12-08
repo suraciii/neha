@@ -24,10 +24,12 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 DOCKER_SOCKET = "/var/run/docker.sock"
-# Named volumes reach a Worker through `VolumeOptions.Subpath`, which Docker
-# added in API version 1.45 (Engine 26.0). The minimum below is checked at
-# startup whenever a volume mode is configured.
-API_VERSION = "v1.45"
+# A host bind mount has worked since API version 1.43. Named volumes reach a
+# Worker through `VolumeOptions.Subpath`, which Docker added in API version
+# 1.45 (Engine 26.0); volume mode selects that version, probes `/version` at
+# startup, and refuses an older daemon.
+API_VERSION = "v1.43"
+VOLUME_API_VERSION = "v1.45"
 MINIMUM_API_VERSION = (1, 45)
 TOKEN = os.environ.get("NEHA_SUPERVISOR_TOKEN", "")
 WORKER_IMAGE = os.environ.get("NEHA_WORKER_IMAGE", "neha-worker:dev")
@@ -170,12 +172,13 @@ def _docker(
     *,
     versioned: bool = True,
 ) -> Any:
+    version = api_version() if versioned else None
     body = None if payload is None else json.dumps(payload).encode()
     connection = UnixHTTPConnection()
     try:
         connection.request(
             method,
-            f"/{API_VERSION}{path}" if versioned else path,
+            f"/{version}{path}" if version else path,
             body=body,
             headers={"Content-Type": "application/json"} if body else {},
         )
@@ -192,6 +195,16 @@ def _docker(
             return raw.decode(errors="replace")
     finally:
         connection.close()
+
+
+def api_version() -> str:
+    """The Docker API version for the configured Workspace mount mode.
+
+    Bind mounts keep the compatibility baseline; only a named-volume mount
+    needs `VolumeOptions.Subpath`, so only that mode requires API 1.45 and the
+    startup probe.
+    """
+    return VOLUME_API_VERSION if (WORKSPACES_VOLUME or SPACES_VOLUME) else API_VERSION
 
 
 def docker(method: str, path: str, payload: dict[str, Any] | None = None) -> Any:
@@ -263,13 +276,13 @@ def workspace_location(
     if not isinstance(workspace, str) or not workspace:
         raise ValueError("workspace is required")
     if space_id is not None:
-        if not isinstance(space_id, str) or not UUID.match(space_id):
+        if not isinstance(space_id, str) or not UUID.fullmatch(space_id):
             raise ValueError("space is not an identifier")
         prefix = f"spaces/{space_id}/workspaces/"
         if not workspace.startswith(prefix):
             raise ValueError("workspace does not belong to the Space")
         computer = workspace[len(prefix):]
-        if not UUID.match(computer):
+        if not UUID.fullmatch(computer):
             raise ValueError("workspace is not a Computer Workspace")
         if expected_computer is not None and computer != expected_computer:
             raise ValueError("workspace does not belong to the Computer")
@@ -280,7 +293,7 @@ def workspace_location(
         if not workspace.startswith(prefix):
             raise ValueError("workspace is not a Computer Workspace")
         computer = workspace[len(prefix):]
-        if not UUID.match(computer):
+        if not UUID.fullmatch(computer):
             raise ValueError("workspace is not a Computer Workspace")
         if expected_computer is not None and computer != expected_computer:
             raise ValueError("workspace does not belong to the Computer")
@@ -422,26 +435,41 @@ def workspace_volume_mount(
         source = WORKSPACES_VOLUME
     if not VOLUME_NAME.fullmatch(source):
         raise ValueError("a Workspace volume name is not a Docker volume name")
-    parts = relative.parts
     computer = expected_computer or path.name
-    if (
-        not parts
-        or any(part in ("", ".", "..") for part in parts)
-        or path.name != computer
-        or (space_id is not None and parts != (space_id, "workspaces", path.name))
-        or (space_id is None and parts != (path.name,))
-    ):
-        raise ValueError("workspace is not a mountable volume subpath")
+    subpath = volume_subpath(relative, space_id, computer)
     return {
         "Mounts": [
             {
                 "Type": "volume",
                 "Source": source,
                 "Target": "/workspace",
-                "VolumeOptions": {"Subpath": "/".join(parts)},
+                "VolumeOptions": {"Subpath": subpath},
             }
         ]
     }
+
+
+def volume_subpath(
+    relative: PurePosixPath,
+    space_id: str | None,
+    computer: str,
+) -> str:
+    """Validates the one subpath a named volume may mount for a Computer.
+
+    The empty path (the volume root), any `.` or `..` segment, and any shape
+    other than `<computer>` or `<space>/workspaces/<computer>` are refused, so
+    a Worker can never receive the shared volume root.
+    """
+    parts = relative.parts
+    if (
+        not parts
+        or any(part in ("", ".", "..") for part in parts)
+        or parts[-1] != computer
+        or (space_id is not None and parts != (space_id, "workspaces", computer))
+        or (space_id is None and parts != (computer,))
+    ):
+        raise ValueError("workspace is not a mountable volume subpath")
+    return "/".join(parts)
 
 
 def workspace_mount(
@@ -892,7 +920,7 @@ class Handler(BaseHTTPRequestHandler):
     def query_space(self) -> str | None:
         query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
         value = query.get("space_id", [None])[0]
-        if value is not None and not UUID.match(value):
+        if value is not None and not UUID.fullmatch(value):
             raise ValueError("space is not an identifier")
         return value
 
@@ -907,7 +935,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if len(parts) == 4 and parts[:2] == ["v1", "workers"] and parts[3] == "reset":
                 computer = parts[2]
-                if not UUID.match(computer):
+                if not UUID.fullmatch(computer):
                     raise ValueError("computer is not an identifier")
                 space_id = self.query_space()
                 state, generation = reset_snapshot(computer, space_id)
@@ -931,12 +959,12 @@ class Handler(BaseHTTPRequestHandler):
                 public_host = request.get("public_host")
                 image = request.get("image")
                 token = request.get("token")
-                if not isinstance(computer, str) or not UUID.match(computer):
+                if not isinstance(computer, str) or not UUID.fullmatch(computer):
                     raise ValueError("computer is not an identifier")
                 if not isinstance(workspace, str):
                     raise ValueError("workspace is required")
                 if space_id is not None and (
-                    not isinstance(space_id, str) or not UUID.match(space_id)
+                    not isinstance(space_id, str) or not UUID.fullmatch(space_id)
                 ):
                     raise ValueError("space is not an identifier")
                 if public_host is not None and not isinstance(public_host, str):
@@ -952,7 +980,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if len(parts) == 4 and parts[:2] == ["v1", "workers"]:
                 computer, action_name = parts[2], parts[3]
-                if not UUID.match(computer):
+                if not UUID.fullmatch(computer):
                     raise ValueError("computer is not an identifier")
                 if action_name not in ("start", "stop", "reset"):
                     self.reply(404)
@@ -1005,7 +1033,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if len(parts) == 3 and parts[:2] == ["v1", "workers"]:
                 computer = parts[2]
-                if not UUID.match(computer):
+                if not UUID.fullmatch(computer):
                     raise ValueError("computer is not an identifier")
                 if not delete_worker(computer, self.query_space()):
                     self.reply(404)
@@ -1037,6 +1065,15 @@ def main() -> int:
                     file=sys.stderr,
                 )
                 return 2
+        if WORKSPACES_VOLUME and WORKSPACES_VOLUME == SPACES_VOLUME:
+            # Flat Computer roots and hosted Space roots would share one
+            # namespace; keep each tree on its own volume.
+            print(
+                "supervisor: NEHA_WORKSPACES_VOLUME and NEHA_SPACES_VOLUME "
+                "must be different volumes",
+                file=sys.stderr,
+            )
+            return 2
         # Docker 26.0 added `VolumeOptions.Subpath`; an older daemon would
         # ignore the field and mount the whole shared volume. Refuse to start
         # rather than expose one Computer's files to another.

@@ -126,6 +126,8 @@ Both commands run in `deploy/`; the second one reads `compose.yml` for the image
 docker compose -f compose.yml -f compose.macos.yml config
 ```
 
+From the repository root the same pair is `docker compose -f deploy/compose.yml -f deploy/compose.macos.yml ...`. `compose.macos.yml` alone is never a valid stack: it omits the base services and the `init` image, so it fails `config` and `up`.
+
 The Space prints its Space invitation link when it has no User yet:
 
 ```text
@@ -174,7 +176,18 @@ The env values above are defaults. An Admin can override the per-User and per-Sp
 
 A containerized Hosted Space accepts no `stdio` MCP servers. The Space container has no supported local-process sandbox, and a process started beside the Space would not be the Worker that runs the Bot. Configure every MCP server as `streamable-http`.
 
-An MCP endpoint must still be HTTPS, or HTTP on the Space container's own loopback. The standard pattern runs the MCP server in its own container on the private `internal` network and lets Caddy terminate an internal-TLS HTTPS origin in front of it. Keep the local override and Caddyfile outside version control (`deploy/*.mcp.yml` and `deploy/ca-bundle.pem` are local deployment files) so an upgrade of `deploy/` does not overwrite them.
+An MCP endpoint must still be HTTPS, or HTTP on the Space container's own loopback. The standard pattern runs the MCP server in its own container behind a **dedicated TLS proxy with no published ports**, and attaches that proxy only to private Docker networks. Do not add the MCP site to the public Caddy from `compose.yml`: that Caddy publishes ports 80 and 443 on every host interface, and `tls internal` chooses a signing CA — it authenticates no client and does not hide a listener. A site added there is reachable from the internet even though its certificate is private.
+
+This pattern uses two private networks:
+
+| Network | Connects | Purpose |
+| --- | --- | --- |
+| `mcp-edge` | Space and TLS proxy | The Space resolves the MCP hostname and reaches only the proxy |
+| `mcp-internal` | TLS proxy and MCP server | The proxy reaches the MCP server; the Space and Workers cannot |
+
+The proxy publishes no `ports`, so nothing on the host or the internet listens for it. Keep the local override and its Caddyfile outside version control (`deploy/compose.mcp.yml`, `deploy/Caddyfile.mcp`, and `deploy/ca-bundle.pem` are local deployment files) so an upgrade of `deploy/` does not overwrite them.
+
+> **Deployment scope.** This private-network pattern works in a **Standalone** deployment, which permits private endpoints. A **multi-Space** deployment sets `allow_private_endpoints = false`: its DNS resolver and destination check reject a private Docker alias such as `mcp.neha.local`, so its MCP servers must be reached at a public HTTPS origin. Only the Space's own public entry belongs on the public Caddy.
 
 Layer an override file after the stack file (and after `compose.macos.yml` on macOS):
 
@@ -185,40 +198,103 @@ services:
     image: example/mcp-files:1.2
     restart: unless-stopped
     networks:
-      - internal
+      - mcp-internal
 
-  # The Space resolves the MCP site through this network alias. Clients do not
-  # need it: they reach the Space at NEHA_DOMAIN.
-  caddy:
+  mcp-proxy:
+    image: caddy:2.10-alpine
+    restart: unless-stopped
+    # No `ports`: nothing outside the private networks can reach this proxy.
+    volumes:
+      - ./Caddyfile.mcp:/etc/caddy/Caddyfile:ro
+      - mcp_proxy_data:/data
+      - mcp_proxy_config:/config
     networks:
-      internal:
+      mcp-edge:
         aliases:
           - mcp.neha.local
+      mcp-internal:
 
   space:
     environment:
-      # The Space trusts Caddy's local root CA through this bundle. The volume
-      # below merges with the macOS named-volume override.
+      # The Space trusts the MCP proxy's local root CA through this bundle.
       SSL_CERT_FILE: /etc/neha/ca-bundle.pem
     volumes:
       - ./ca-bundle.pem:/etc/neha/ca-bundle.pem:ro
+    networks:
+      - mcp-edge
+
+networks:
+  mcp-edge:
+    name: neha-mcp-edge
+    internal: true
+  mcp-internal:
+    name: neha-mcp-internal
+    internal: true
+
+volumes:
+  mcp_proxy_data:
+  mcp_proxy_config:
 ```
 
-Add the MCP site to the Caddyfile (or point `NEHA_CADDYFILE` at a file that contains both sites):
+The commands below run from `deploy/` and show the macOS file set; on Linux omit `-f compose.macos.yml`.
+
+The proxy's own Caddyfile contains only the MCP site:
 
 ```caddyfile
-{$NEHA_DOMAIN:localhost} {
-	encode zstd gzip
-	reverse_proxy space:7337
-}
-
+# deploy/Caddyfile.mcp
 mcp.neha.local {
 	tls internal
 	reverse_proxy mcp-files:8080
 }
 ```
 
-For a private or LAN deployment, give the Space itself an internal certificate too, and use that same host in `NEHA_DOMAIN`:
+`internal: true` leaves both networks without a default route. The TLS proxy has no published port, so only the Space on `mcp-edge` reaches its 443 listener, and only the proxy reaches the MCP server on `mcp-internal`. Workers are on neither network. If the MCP server itself needs the internet, add `workers` (or another outbound network) to `mcp-files`; it still has no public ingress.
+
+The proxy's root CA is created on its first run inside the `mcp_proxy_data` volume. Start it first, export the root, and build a bundle that keeps the Space image's public roots and adds the proxy's:
+
+```bash
+docker compose -f compose.yml -f compose.macos.yml -f compose.mcp.yml up -d mcp-proxy
+docker compose -f compose.yml -f compose.macos.yml -f compose.mcp.yml \
+  cp mcp-proxy:/data/caddy/pki/authorities/local/root.crt ./mcp-proxy-root.crt
+
+# SSL_CERT_FILE replaces the platform store, so keep the image's public roots.
+# Regenerate this bundle after upgrading the Space image.
+docker run --rm --entrypoint cat neha-space:dev \
+  /etc/ssl/certs/ca-certificates.crt > ./ca-bundle.pem
+cat ./mcp-proxy-root.crt >> ./ca-bundle.pem
+
+docker compose -f compose.yml -f compose.macos.yml -f compose.mcp.yml up -d
+```
+
+Verify that the Space's network reaches the proxy, the CA is trusted, and the proxy reaches the MCP server. A 4xx HTTP answer is fine; a TLS error is not. The Space image has no HTTP client, so use a throwaway one on `mcp-edge`:
+
+```bash
+docker run --rm --network neha-mcp-edge \
+  -v "$PWD/ca-bundle.pem:/etc/neha/ca-bundle.pem:ro" \
+  curlimages/curl -s -o /dev/null --cacert /etc/neha/ca-bundle.pem \
+  https://mcp.neha.local/
+```
+
+Verify that the proxy has **no external ingress**. Its port bindings must be empty, and only Caddy's 80 and 443 may be published on the host:
+
+```bash
+docker inspect -f '{{json .HostConfig.PortBindings}}' \
+  "$(docker compose -f compose.yml -f compose.macos.yml -f compose.mcp.yml ps -q mcp-proxy)"
+# null or {} — no host port maps to the MCP proxy
+
+docker compose -f compose.yml -f compose.macos.yml -f compose.mcp.yml \
+  ps --format 'table {{.Service}}\t{{.Ports}}'
+# caddy      ... 0.0.0.0:80->80/tcp, 0.0.0.0:443->443/tcp ...
+# mcp-proxy  ... 443/tcp          (no host mapping)
+```
+
+From another machine, a request for the MCP hostname must not answer as the MCP server: nothing publishes the proxy, and the public Caddy has no MCP site in this pattern. For example, `curl --max-time 3 https://mcp.neha.local/` fails or reaches Caddy's default answer instead of the MCP server.
+
+In the Space, configure the MCP server's address as the exact streamable-http URL, such as `https://mcp.neha.local/mcp`. Never disable certificate verification (`NODE_TLS_REJECT_UNAUTHORIZED=0`, `curl -k`, or a Caddy site without TLS) to make a private deployment work: trust the deployment's CA on the machines that use it instead. If you remove the `mcp_proxy_data` volume, the proxy creates a new root; export and trust it again.
+
+### A private or LAN Space entry
+
+The MCP proxy above is separate from the Space's own public entry. If that entry itself uses Caddy's internal CA for a private or LAN name, give the Space site `tls internal` on the **public** Caddy and use the same host in `NEHA_DOMAIN`:
 
 ```caddyfile
 neha.local {
@@ -228,35 +304,12 @@ neha.local {
 }
 ```
 
-`tls internal` makes Caddy sign with its own root CA. The root is created on the first run inside the `caddy_data` volume. After adding the site to the Caddyfile, start Caddy first, export the root, and build a CA bundle that keeps the Space image's public roots and adds Caddy's:
+That Caddy's root CA is created inside the `caddy_data` volume. Export it and trust it on every client that opens the Space over `https://neha.local`:
 
 ```bash
-# Start Caddy first so the root CA exists.
-docker compose -f compose.yml -f compose.macos.yml -f compose.mcp.yml up -d caddy
-docker compose -f compose.yml -f compose.macos.yml -f compose.mcp.yml \
-  cp caddy:/data/caddy/pki/authorities/local/root.crt ./caddy-root.crt
+docker compose -f compose.yml cp \
+  caddy:/data/caddy/pki/authorities/local/root.crt ./caddy-root.crt
 
-# SSL_CERT_FILE replaces the platform store, so keep the image's public roots.
-# Regenerate this bundle after upgrading the Space image.
-docker run --rm --entrypoint cat neha-space:dev \
-  /etc/ssl/certs/ca-certificates.crt > ./ca-bundle.pem
-cat ./caddy-root.crt >> ./ca-bundle.pem
-
-docker compose -f compose.yml -f compose.macos.yml -f compose.mcp.yml up -d
-```
-
-Check the Caddy site, the network alias, and the CA before configuring the plugin (a 4xx HTTP answer is fine; a TLS error is not). The Space image has no HTTP client, so use a throwaway one on the same network:
-
-```bash
-docker run --rm --network neha-internal \
-  -v "$PWD/ca-bundle.pem:/etc/neha/ca-bundle.pem:ro" \
-  curlimages/curl -s -o /dev/null --cacert /etc/neha/ca-bundle.pem \
-  https://mcp.neha.local/
-```
-
-Trust the same root CA on every client that opens the Space over `https://neha.local`:
-
-```bash
 # macOS
 sudo security add-trusted-cert -d -r trustRoot \
   -k /Library/Keychains/System.keychain ./caddy-root.crt
@@ -270,9 +323,7 @@ sudo cp ./caddy-root.crt /etc/pki/ca-trust/source/anchors/neha-caddy-local.crt
 sudo update-ca-trust
 ```
 
-In the Space, configure the MCP server's address as the exact streamable-http URL, such as `https://mcp.neha.local/mcp`. Never disable certificate verification (`NODE_TLS_REJECT_UNAUTHORIZED=0`, `curl -k`, or a Caddy site without TLS) to make a private deployment work: trust the deployment's CA on the machines that use it instead. If you remove the `caddy_data` volume, Caddy creates a new root; export and trust it again.
-
-If the database host or another service also lives on the `internal` network, give each one its own Caddy site and its own network alias. `internal` has no route to the internet, so the MCP container still needs the `workers` network (or `NEHA_WORKER_EGRESS=auto`) only if it must reach the internet itself.
+The Space's public entry is intentionally published on ports 80 and 443; clients trust its CA through the OS store. The MCP proxy's CA is separate and is trusted only inside the Space container. In a multi-Space deployment the Space must not use a private MCP alias at all; see the deployment-scope note above.
 
 ## Run a Local Computer beside the containers
 
@@ -290,6 +341,8 @@ neha computer pair --space https://neha.local --pairing-code
 
 `--pairing-code` forces the Pairing code flow for a loopback or local name. A containerized Space sees the request arrive through Caddy and the Docker bridge, never from the host's loopback address, so the Local ticket flow answers `403`.
 
+> `--pairing-code` and the `--space` selector on `neha computer run` arrive with the multi-Space Local Computer CLI (PR-A). A release without them can still pair a public HTTPS origin through the normal Pairing code flow, but it cannot force that flow for a loopback or local name.
+
 Approve the code in the browser: sign in to the Space as the Owner, open **Settings → Personal → Personal Computers**, and add the computer with the code the CLI prints. A Local Computer belongs to the User who paired it; other members, including Admins, cannot list, wake, or schedule it.
 
 Start the channel in the foreground, or under your process supervisor:
@@ -298,7 +351,7 @@ Start the channel in the foreground, or under your process supervisor:
 neha computer run
 ```
 
-Without `--space`, `neha computer run` serves every saved pairing. With `--space <url>`, it serves only that one. In the Space, choose a Bot's Computer when the Bot needs this machine's files, GPU, screen, or Mac applications; keep untrusted work on Worker-backed Hosted Computers. Moving a Bot between the Local Computer and a Hosted Computer keeps its record and its files.
+Without `--space`, `neha computer run` serves every saved pairing; with `--space <url>` it serves only that one. In the Space, choose a Bot's Computer when the Bot needs this machine's files, GPU, screen, or Mac applications; keep untrusted work on Worker-backed Hosted Computers. Moving a Bot keeps its record and its Computer choice changes, but its working files do not migrate: the old Computer keeps them, and the new one gives the Bot a fresh directory in its own Workspace ([Computer design](../specs/computer/design.md#moving-a-bot)).
 
 Three practical notes:
 
@@ -333,20 +386,38 @@ data/
   spaces/<space-id>/workspaces/<computer-id>/   a multi-Space deployment's Bot files
 ```
 
-Stop the stack before copying the directory, or copy it while it is stopped; SQLite must not be copied while it is being written:
+Workers are not Compose services, so `docker compose stop` does **not** stop them. Stop the Space and Supervisor first (so the lifecycle manager cannot wake or create a Worker), then stop every Worker, and only then copy the data; SQLite must not be copied while it is being written:
 
 ```bash
 docker compose stop space supervisor
+docker ps -aq --filter label=neha.worker=1 | xargs -r docker stop
 sudo tar -C data -czf /safe/neha-data.tgz .
 docker compose start supervisor space
 ```
 
-Restore by stopping the stack, replacing the contents of `data`, restoring ownership to UID 10001, and starting it again. Use `neha deployment backup` and `neha deployment restore` for a deployment-wide backup; they verify every digest and end old credentials. A manual directory copy keeps the sealed Worker tokens, so an existing worker container keeps its token. The deployment restore clears those tokens, so delete the old worker containers and let the Supervisor recreate them.
+The Worker filter covers every Worker on this Docker host. If one host serves more than one deployment, filter by the `neha.space_id` labels of the Spaces this deployment owns instead.
 
-On macOS the same data lives in the named volumes. Stop the stack with both files, then archive each volume from a throwaway container:
+Restore into an empty data directory, never over the existing one: unpacking over it would mix in files created after the snapshot and stale SQLite sidecars. Stop the stack and every Worker, move the current directory aside, unpack into a fresh directory, restore ownership to UID 10001, and start again:
+
+```bash
+docker compose stop space supervisor
+docker ps -aq --filter label=neha.worker=1 | xargs -r docker rm -f
+mv data data.before-restore
+mkdir -p data/workspaces data/spaces
+sudo tar -C data -xzf /safe/neha-data.tgz
+sudo chown -R 10001:10001 data
+docker compose up -d
+```
+
+Keep `data.before-restore` until the restored Space answers `healthz`, then remove it. A Worker is recreated on its next wake; deleting the old Worker containers makes that replacement immediate and drops their old sealed tokens.
+
+Use `neha deployment backup` and `neha deployment restore` for a deployment-wide backup; they verify every digest and end old credentials. A manual directory copy keeps the sealed Worker tokens, so an existing Worker container keeps its token. The deployment restore clears those tokens, so delete the old Worker containers and let the Supervisor recreate them.
+
+On macOS the same data lives in the named volumes. Stop the stack and every Worker, then archive each volume from a throwaway container:
 
 ```bash
 docker compose -f compose.yml -f compose.macos.yml stop space supervisor
+docker ps -aq --filter label=neha.worker=1 | xargs -r docker stop
 for volume in neha-space-data neha-workspaces neha-spaces; do
   docker run --rm -v "$volume":/src -v "$PWD":/backup alpine \
     tar -C /src -czf "/backup/$volume.tgz" .
@@ -354,10 +425,16 @@ done
 docker compose -f compose.yml -f compose.macos.yml start supervisor space
 ```
 
-Restore by stopping the stack, unpacking each archive into its volume, and starting it again. The `init` service runs before the Space and repairs the root ownership:
+Restore into **empty new volumes**, not over the old ones. Stop and remove the stack and every Worker, remove the three old volumes after confirming the archives, recreate them empty, unpack each archive, and start the stack again. `init` repairs the root ownership before the Space starts:
 
 ```bash
 docker compose -f compose.yml -f compose.macos.yml stop space supervisor
+docker ps -aq --filter label=neha.worker=1 | xargs -r docker rm -f
+docker compose -f compose.yml -f compose.macos.yml down
+docker volume rm neha-space-data neha-workspaces neha-spaces
+docker volume create neha-space-data
+docker volume create neha-workspaces
+docker volume create neha-spaces
 docker run --rm -v neha-space-data:/dst -v "$PWD":/backup alpine \
   tar -C /dst -xzf /backup/neha-space-data.tgz
 docker run --rm -v neha-workspaces:/dst -v "$PWD":/backup alpine \
@@ -366,6 +443,8 @@ docker run --rm -v neha-spaces:/dst -v "$PWD":/backup alpine \
   tar -C /dst -xzf /backup/neha-spaces.tgz
 docker compose -f compose.yml -f compose.macos.yml up -d
 ```
+
+Do not `docker volume rm` before the archives exist elsewhere; that deletes the only copy of the Space record, Vault values, and Workspaces.
 
 Back up the Caddy volumes too if you want to keep certificates across a rebuild:
 
@@ -392,7 +471,7 @@ cd deploy
 docker compose build space supervisor
 ```
 
-On macOS, add `-f compose.macos.yml` to every `docker compose` command in this section and keep the same set of files for `up`, `down`, and `logs`.
+On macOS, run every `docker compose` command in this section as the full pair `docker compose -f compose.yml -f compose.macos.yml ...`. `compose.macos.yml` alone is not a stack: it has no `init` image and omits the base services, so a command that names only that file fails during `config` and `up`.
 
 ### A stack created before the fixed proxy address
 
@@ -438,7 +517,7 @@ Back up the data directory before an upgrade. The schema migration runs when the
 | A worker starts and immediately exits | `docker compose logs <worker container>`; check the Space URL and the public `Host` value the Supervisor injected. |
 | macOS SQLite lock or `attempt to write a readonly database` errors | The bind-mounted `deploy/data` was used instead of the named volumes. Start with both `-f compose.yml -f compose.macos.yml` and confirm the merged `config` shows a volume for `/data`. |
 | An MCP server URL is refused or TLS fails | The URL must be `https://` and the Space must trust the CA in `SSL_CERT_FILE`; check the bundle contains the public roots and Caddy's root, and that Caddy's internal network alias resolves. |
-| `neha computer pair` answers 403 on a local name | Use `--pairing-code`: the containerized Space cannot accept the Local ticket flow through Caddy. |
+| `neha computer pair` answers 403 on a local name | Use `--pairing-code` (from the PR-A CLI release): the containerized Space cannot accept the Local ticket flow through Caddy. |
 | A Bot cannot install a system package | The worker root filesystem is read-only. The Workspace is writable; the operating system is not. |
 | A Bot needs internet but `restricted` is set | Use `auto`, and accept that `auto` has the bridge's LAN and metadata reach. |
 
