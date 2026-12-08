@@ -72,47 +72,32 @@ DOCS_SCRIPTS = {
 RUST_ROOT_FILES = {
     "Cargo.lock",
     "deny.toml",
-    "rust-toolchain.toml",
 }
 
-# Paths under crates/ that affect PostgreSQL multi-process failover,
-# schema expand/contract rollout, or the Cluster Gateway.
+# Paths under crates/ that govern PostgreSQL multi-process failover,
+# schema expand/contract rollout, hosting lifecycle, or the Cluster Gateway.
+# Ordinary Rust edits still run Tests (including PostgreSQL) on pull requests
+# and Cluster chaos on every main push and merge-queue group.
 CHAOS_CRATE_PREFIXES = (
     "crates/neha-gateway/",
     "crates/neha-app/tests/chaos/",
-    "crates/neha-space/src/commit/",
     "crates/neha-space/src/deployment/",
-    "crates/neha-space/src/entities/",
     "crates/neha-space/src/hosting/",
     "crates/neha-space/src/postgres/",
-    "crates/neha-space/src/projection/",
     "crates/neha-space/src/schema/",
     "crates/neha-space/src/space_backend/",
-    "crates/neha-space/src/standing/",
-    "crates/neha-space/src/store/",
 )
 
 CHAOS_CRATE_FILES = {
-    "crates/neha-app/Cargo.toml",
     "crates/neha-app/src/cli/deployment.rs",
     "crates/neha-app/src/cli/migrate_db.rs",
     "crates/neha-app/src/cli/migrate_schema.rs",
     "crates/neha-app/src/host.rs",
-    "crates/neha-app/src/main.rs",
-    "crates/neha-space/Cargo.toml",
-    "crates/neha-space/src/auth_state.rs",
-    "crates/neha-space/src/commit.rs",
     "crates/neha-space/src/deployment.rs",
     "crates/neha-space/src/ownership.rs",
     "crates/neha-space/src/schema.rs",
-    "crates/neha-space/src/server/delegated.rs",
-    "crates/neha-space/src/server/directory.rs",
-    "crates/neha-space/src/server/guard.rs",
-    "crates/neha-space/src/server/proxy.rs",
     "crates/neha-space/src/server/startup.rs",
     "crates/neha-space/src/space_backend.rs",
-    "crates/neha-space/src/standing.rs",
-    "crates/neha-space/src/store.rs",
     "crates/neha-space/src/workers.rs",
 }
 
@@ -173,15 +158,19 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
 
         if path == "Cargo.toml":
             domains["rust"] = True
-            domains["chaos"] = True
             domains["platform"] = True
             domains["desktop"] = True
             domains["android"] = True
             continue
 
-        if path in RUST_ROOT_FILES or path.startswith((".cargo/", ".config/")):
+        if path == "rust-toolchain.toml":
             domains["rust"] = True
             domains["chaos"] = True
+            domains["platform"] = True
+            continue
+
+        if path in RUST_ROOT_FILES or path.startswith((".cargo/", ".config/")):
+            domains["rust"] = True
             domains["platform"] = True
             continue
 
