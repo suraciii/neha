@@ -1,6 +1,9 @@
 use super::super::*;
 use super::test_support::*;
 
+/// The `engines.neha` range a fixture declares when it must support this build.
+const CURRENT_ENGINES: &str = concat!(">=", env!("CARGO_PKG_VERSION"));
+
 #[tokio::test]
 async fn members_list_installed_packages() {
     let space = TestSpace::open().await;
@@ -498,7 +501,7 @@ fn page_source(space: &mut TestSpace, engines: &str) -> (std::path::PathBuf, Plu
 #[tokio::test]
 async fn the_admin_previews_a_package_without_installing_it() {
     let mut space = TestSpace::open().await;
-    let (package, config) = page_source(&mut space, "^0.1.0");
+    let (package, config) = page_source(&mut space, CURRENT_ENGINES);
     space.config.plugins = config;
     let context = space.context();
     let admin = account(true);
@@ -515,7 +518,7 @@ async fn the_admin_previews_a_package_without_installing_it() {
     assert_eq!(view["homepage"], json!("https://example.com/reports"));
     assert_eq!(view["source"], json!(package.display().to_string()));
     assert_eq!(view["commit"], json!(null));
-    assert_eq!(view["engines"], json!("^0.1.0"));
+    assert_eq!(view["engines"], json!(CURRENT_ENGINES));
     assert_eq!(view["compatible"], json!(true));
     assert_eq!(view["plugin"], json!(null));
     assert_eq!(view["enabled"], json!(null));
@@ -576,7 +579,7 @@ async fn the_install_refuses_a_package_this_neha_version_is_outside() {
 #[tokio::test]
 async fn the_package_page_states_the_installed_package_and_what_it_brought() {
     let mut space = TestSpace::open().await;
-    let (package, config) = page_source(&mut space, "^0.1.0");
+    let (package, config) = page_source(&mut space, CURRENT_ENGINES);
     space.config.plugins = config;
     let context = space.context();
     let admin = account(true);
@@ -607,7 +610,7 @@ async fn the_package_page_states_the_installed_package_and_what_it_brought() {
     assert_eq!(view["homepage"], json!("https://example.com/reports"));
     assert_eq!(view["digest"], installed.result["digest"]);
     assert_eq!(view["source"], json!(package.display().to_string()));
-    assert_eq!(view["engines"], json!("^0.1.0"));
+    assert_eq!(view["engines"], json!(CURRENT_ENGINES));
     assert_eq!(view["compatible"], json!(true));
     assert!(
         view["icon"]
@@ -650,7 +653,7 @@ async fn the_package_page_states_the_installed_package_and_what_it_brought() {
 #[tokio::test]
 async fn the_package_page_answers_not_found_when_the_pinned_copy_is_gone() {
     let mut space = TestSpace::open().await;
-    let (package, config) = page_source(&mut space, "^0.1.0");
+    let (package, config) = page_source(&mut space, CURRENT_ENGINES);
     space.config.plugins = config;
     let context = space.context();
     let admin = account(true);
@@ -684,7 +687,7 @@ async fn the_package_page_answers_not_found_when_the_pinned_copy_is_gone() {
 #[tokio::test]
 async fn the_package_page_rejects_an_archive_that_changed_under_its_digest() {
     let mut space = TestSpace::open().await;
-    let (package, config) = page_source(&mut space, "^0.1.0");
+    let (package, config) = page_source(&mut space, CURRENT_ENGINES);
     space.config.plugins = config;
     let context = space.context();
     let admin = account(true);
@@ -729,7 +732,7 @@ async fn the_package_page_rejects_an_archive_that_changed_under_its_digest() {
 #[tokio::test]
 async fn the_package_page_preserves_an_unavailable_file_store_error() {
     let mut space = TestSpace::open().await;
-    let (package, config) = page_source(&mut space, "^0.1.0");
+    let (package, config) = page_source(&mut space, CURRENT_ENGINES);
     space.config.plugins = config;
     let context = space.context();
     let admin = account(true);
@@ -765,7 +768,7 @@ async fn the_package_page_preserves_an_unavailable_file_store_error() {
 #[tokio::test]
 async fn a_start_imports_a_legacy_package_but_a_later_missing_object_stays_missing() {
     let mut space = TestSpace::open().await;
-    let (package, config) = page_source(&mut space, "^0.1.0");
+    let (package, config) = page_source(&mut space, CURRENT_ENGINES);
     space.config.plugins = config;
     let context = space.context();
     let admin = account(true);
@@ -812,7 +815,7 @@ async fn a_start_imports_a_legacy_package_but_a_later_missing_object_stays_missi
 #[tokio::test]
 async fn a_start_without_legacy_packages_reads_no_archive_bodies() {
     let mut space = TestSpace::open().await;
-    let (package, config) = page_source(&mut space, "^0.1.0");
+    let (package, config) = page_source(&mut space, CURRENT_ENGINES);
     space.config.plugins = config;
     let context = space.context();
     let admin = account(true);
@@ -839,7 +842,7 @@ async fn a_start_without_legacy_packages_reads_no_archive_bodies() {
 #[tokio::test]
 async fn a_start_checks_an_existing_legacy_candidate_by_metadata_only() {
     let mut space = TestSpace::open().await;
-    let (package, config) = page_source(&mut space, "^0.1.0");
+    let (package, config) = page_source(&mut space, CURRENT_ENGINES);
     space.config.plugins = config;
     let context = space.context();
     let admin = account(true);
@@ -868,7 +871,7 @@ async fn a_start_checks_an_existing_legacy_candidate_by_metadata_only() {
 #[tokio::test]
 async fn the_preview_states_what_the_install_would_skip() {
     let mut space = TestSpace::open().await;
-    let (package, config) = page_source(&mut space, "^0.1.0");
+    let (package, config) = page_source(&mut space, CURRENT_ENGINES);
     space.config.plugins = config;
     let context = space.context();
     let admin = account(true);
@@ -937,7 +940,7 @@ async fn the_preview_states_what_the_install_would_skip() {
 #[tokio::test]
 async fn the_install_refuses_a_source_that_changed_after_it_was_read() {
     let mut space = TestSpace::open().await;
-    let (package, config) = page_source(&mut space, "^0.1.0");
+    let (package, config) = page_source(&mut space, CURRENT_ENGINES);
     space.config.plugins = config;
     let context = space.context();
     let admin = account(true);
@@ -982,7 +985,7 @@ async fn the_install_refuses_a_source_that_changed_after_it_was_read() {
 #[tokio::test]
 async fn a_page_does_not_link_a_homepage_that_is_too_long() {
     let mut space = TestSpace::open().await;
-    let (package, config) = page_source(&mut space, "^0.1.0");
+    let (package, config) = page_source(&mut space, CURRENT_ENGINES);
     space.config.plugins = config;
     let context = space.context();
     let admin = account(true);
@@ -1105,7 +1108,7 @@ fn a_page_drops_images_that_would_outgrow_its_frame() {
 #[tokio::test]
 async fn a_member_cannot_preview_a_source_but_can_read_an_installed_package() {
     let mut space = TestSpace::open().await;
-    let (package, config) = page_source(&mut space, "^0.1.0");
+    let (package, config) = page_source(&mut space, CURRENT_ENGINES);
     space.config.plugins = config;
     let context = space.context();
     let admin = account(true);

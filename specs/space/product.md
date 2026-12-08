@@ -45,7 +45,7 @@ In a Cluster deployment, losing a Space node drops live connections for that nod
 
 The deployment mode changes where a Hosted Computer runs, not what a User sees: the Record, Bots, Chats, Files, and Computer channel keep the same contract.
 
-A Hosted Computer in a containerized Hosted Space MAY be offline between runs while its Worker is asleep; a Message waits for it to wake, as it waits for an offline Local Computer.
+A worker-backed Hosted Computer MAY be offline between runs while its Worker is asleep; a Message waits for it to wake, as it waits for an offline Local Computer.
 
 A client shows one Space at a time. The desktop app saves several Spaces on this computer and shows the one the User chooses. A multi-Space Deployment also offers Your Spaces; [Client](../client/product.md#the-desktop-entry) covers that choice.
 

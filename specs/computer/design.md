@@ -53,9 +53,9 @@ The view also names whether the machine fences a Bot's run, and it names nothing
 
 ## The machine
 
-A Local Computer runs on a machine its owner controls. A Hosted Computer runs in a process-local sandbox (Local or non-containerized Standalone), in a Worker in a Docker container on the Space's host (Standalone), or in a Kubernetes Worker Pod managed by a `kube-rs` Supervisor (Cluster).
+A Local Computer runs on a machine its owner controls. A Hosted Computer runs either in a Worker managed by a Supervisor (container, Kubernetes Pod, or microVM) or in a process-local sandbox on a host-native Space.
 
-A worker-backed Hosted Computer connects out over the same channel, mounts only the Computer's Workspace root, and listens on no network port. The container or Pod runtime is its isolation boundary, so it starts no nested sandbox.
+A worker-backed Hosted Computer connects out over the same channel, mounts only the Computer's Workspace root, and listens on no network port. The Worker's isolated runtime is its isolation boundary, so it starts no nested sandbox.
 
 A provider-backed Hosted Computer would run as a machine a provider starts, with four operations: start and stop a machine, show its screen, run a process on it, and read and write its files. That form is not specified yet.
 
@@ -63,13 +63,13 @@ The record names a Computer's kind. A provider-backed Computer would also name i
 
 ## The workspace
 
-A Computer keeps one Workspace. A Hosted Computer keeps it in deployment-managed storage, whether its actions run in the Space process, in a Docker container, or in a Kubernetes Pod, and a restart of the Space keeps it. A Local Computer keeps it on the machine, and the Space keeps no copy.
+A Computer keeps one Workspace. A Hosted Computer keeps it in deployment-managed storage, whether its actions run in the Space process or in a Worker, and a restart of the Space keeps it. A Local Computer keeps it on the machine, and the Space keeps no copy.
 
 A Workspace holds one directory for each Bot assigned to the Computer. A Bot's actions start in its own directory. The Space or Worker creates the directory when the Bot first works there.
 
 A Local Computer keeps its Workspace under one root, and the machine's owner can choose another root for it. A Local pairing MAY record no Workspace root; the root its Computer process serves is the one its runs use.
 
-In Local and Standalone deployments, a Hosted Computer's Workspace root derives from the Space home and the Computer id. In a Cluster deployment, each Hosted Computer owns a dedicated ReadWriteOnce PVC mounted at `/workspace`.
+For a process-local Hosted Computer, the Workspace root derives from the Space home and the Computer id. For a worker-backed Hosted Computer, the Supervisor provisions and mounts the Workspace at `/workspace` (a dedicated volume or directory on a single host, or a ReadWriteOnce PVC in Cluster).
 
 In worker-backed deployments, the Space MUST NOT directly touch Worker disks to create, reset, or delete a Workspace. Those operations MUST flow through the Supervisor protocol so Space Pods never mount Worker storage.
 
@@ -95,7 +95,7 @@ A Computer is the unit of isolation.
 
 Bots assigned to one Computer share its files and logins. On a Local Computer they also share its processes. The Space does not isolate their files from each other.
 
-A process-local Hosted Computer gives each run's shell its own process namespace. In a worker-backed Hosted Computer the container runtime is the boundary, so every shell shares the container's process namespace.
+A process-local Hosted Computer gives each run's shell its own process namespace. In a worker-backed Hosted Computer the Worker's isolated runtime is the boundary, so every shell shares that runtime's process namespace.
 
 On a Local Computer with granted folders, a Bot's write range is its own directory inside the Computer's Workspace and the granted folders, and it reads with the machine user's rights. The file tools check every write path. On Linux, the shell runs in an operating-system sandbox that mounts the machine read-only except those write roots.
 
@@ -131,7 +131,7 @@ It assigns the child to a kill-on-close Job and publishes cancellation before re
 
 On a Hosted Computer in the Space process, a Bot's shell runs in a sandbox that starts from an empty root. The sandbox mounts the Space machine's system directories read-only, and the Bot's directory at `/workspace` is the one place where files persist.
 
-On a Hosted Computer in a Worker, the shell runs in that container or Pod. The Worker starts no nested sandbox; the container or Pod runtime is the fence.
+On a Hosted Computer in a Worker, the shell runs in that Worker's isolated runtime. The Worker starts no nested sandbox; the isolated runtime is the fence.
 
 In a Cluster deployment, core services run in `neha-system` and Workers run in a separate `neha-workers` namespace. The Kubernetes Supervisor holds a namespace-scoped `Role` restricted to `configmaps`, `pods`, `persistentvolumeclaims`, `secrets`, and `jobs` in `neha-workers`.
 
@@ -143,11 +143,11 @@ The Computer's Workspace is the only persistent writable mount, and each Bot sta
 
 A process-local sandbox has its own process list, `/dev`, `/proc`, a fresh `/tmp`, and `/dev/shm`, and it ends with the Space process. A Worker has its own `/tmp` tmpfs and ends with the Worker process. Neither mounts the Space's Record, Vault, File store, or another Computer's Workspace.
 
-The process-local sandbox shares the machine's network, so the Bot's shell reaches the Space's loopback for `neha file get` and `neha chat send --file`. A Worker reaches the Space over the deployment's private network and presents the Space's public origin authority.
+The process-local sandbox shares the machine's network, so the Bot's shell reaches the Space's loopback for `neha file get` and `neha chat send --file`. A Worker reaches the Space over the deployment's private network or local bridge and presents the Space's authority.
 
 The file tools stay in the Workspace, and the other writable place is the Worker's own `/tmp` tmpfs. The Worker listens on no port.
 
-A machine that cannot start its sandbox does not serve as a process-local Computer. A Worker uses its container runtime as the sandbox.
+A machine that cannot start its sandbox does not serve as a process-local Computer. A Worker uses its isolated runtime as the sandbox.
 
 The Windows daemon probes its restricted token and write fence before serving; a failed write fence refuses service. `NEHA_ALLOW_UNSANDBOXED_COMPUTERS` remains a compatibility switch for older Windows binaries that truthfully report `sandbox: false`.
 

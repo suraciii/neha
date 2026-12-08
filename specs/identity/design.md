@@ -181,9 +181,9 @@ A device that receives a link from a signed-in User trusts the certificate the l
 
 A pairing code admits one caller to one Space, works once, and expires. A pairing code is typed, so a User gets only a limited number of tries at it. The Space keeps only its hash, and a paired machine keeps the token that admits it.
 
-A Local Computer started on the Space's own machine uses no code. The User who pairs the machine confirms the pairing there.
+A Local Computer sharing direct loopback and host configuration with a host-native Space uses no code. The User who pairs the machine confirms the pairing there.
 
-A Local Computer started on another machine uses a pairing code. The machine shows the code, and a signed-in User enters it in an app or browser. The code admits that User and one Space.
+A Local Computer joining a Space over its origin, including a containerized Space on the same machine, uses a pairing code. The machine shows the code, and a signed-in User enters it in an app or browser. The code admits that User and one Space.
 
 A pairing code is eight letters shown as `XXXX-XXXX`, and it expires after fifteen minutes. The machine polls the Space for its answer; an approved code records the Computer, and an expired or replaced code answers no poll.
 

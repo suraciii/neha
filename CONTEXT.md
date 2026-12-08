@@ -103,12 +103,12 @@ A Space in a Hosted Deployment on a server or cluster. Its Accounts use email, w
 _Avoid_: remote Space, cloud Space, hosted server
 
 **Worker**:
-The process that runs one Hosted Computer's operations in a containerized Hosted Space, one container each. It connects out to the Space and listens on no network port.
-_Avoid_: sandbox, pod, container Computer, worker container (as the Worker), Hosted Computer worker
+The isolated process that runs one worker-backed Hosted Computer's operations inside a container, Pod, or microVM. It connects out to the Space and listens on no network port.
+_Avoid_: sandbox, pod, container Computer, worker container (as the Worker), Hosted Computer worker, VM Computer
 
 **Supervisor**:
-The internal control process that creates, starts, and stops the Workers of a containerized Hosted Space. It publishes no port.
-_Avoid_: agent, orchestrator, daemon, manager (as the Supervisor)
+The internal control process that creates, starts, stops, resets, and removes a Space's Workers. It publishes no public port.
+_Avoid_: agent, orchestrator, daemon, manager (as the Supervisor), Worker Provider
 
 **Record**:
 The history of Events the Space keeps. A File's bytes, a Vault's values, and a Computer's Workspace live outside it.
@@ -155,11 +155,11 @@ A one-time link a Space Owner or Admin makes to admit one Account—existing or 
 _Avoid_: invitation (unqualified), member invite, join link, invite, invite link, referral
 
 **Local ticket**:
-The short-lived, one-use ticket that binds one User, one Space, and one Space start, so a Local Computer on the Space's own machine pairs without a code. The Space offers it only on that machine, to a signed-in User's direct loopback request or as a file for the Space Owner, keeps only its digest, and the Computer belongs to the User the ticket names.
+The short-lived, one-use ticket that binds one User, one host-native Space, and one Space start, so a Local Computer sharing direct loopback and host configuration pairs without a code. The Space offers it only to a signed-in User's direct loopback request or as a file for the Space Owner, keeps only its digest, and grants ownership to the named User.
 _Avoid_: pairing ticket (as the term)
 
 **Pairing code**:
-The code a Local Computer on another machine prints to join one Space: eight letters, entered by a signed-in User in an app or a browser, who approves the machine and owns the Computer it becomes. It admits that one machine once, with a limited number of tries, and expires after fifteen minutes.
+The eight-letter code a Local Computer prints to join a Space reached over its origin, whether on another machine or in a containerized deployment on the same machine. A signed-in User enters it in an app or browser to approve the machine and own the Computer. It admits one machine once, limits tries, and expires after fifteen minutes.
 _Avoid_: device code (as the term)
 
 **Authenticator**:
@@ -183,11 +183,11 @@ Where a Bot's computer operations run, Hosted or Local. A Bot's Record remains i
 _Avoid_: host, sandbox (as the umbrella), VM, device
 
 **Local Computer**:
-A shared Computer provided by a machine a User controls. It runs Neha's Computer process and connects out to a Space; the machine may be the one running the Space or another machine the User controls.
+A shared Computer provided by a machine a User controls. It runs Neha's Computer process and connects out to a Space; the machine may be the one running the Space or another machine the User controls. One machine may serve several Spaces, holding a separate Local Computer in each.
 _Avoid_: real Computer, user Computer, local machine
 
 **Hosted Computer**:
-A Computer provided by the Space's deployment, kept apart from the Record and from other Computers by a fence. A User owns the Hosted Computers they create or receive; a newly created one is exclusive by default and may be made shared. On a containerized or Cluster deployment it runs in a Worker with a Screen, start/stop lifecycle, and per-User and per-Space quotas; otherwise it runs in the Space process without a Screen.
+A Computer provided by the Space's deployment, kept apart from the Record and from other Computers by a fence. A User owns the Hosted Computers they create or receive; a new one is exclusive by default and may be made shared. When the deployment supplies a Supervisor, it runs in a Worker with a Screen, start/stop lifecycle, and quotas; otherwise, where the host offers an in-process sandbox, it runs in the Space process without a Screen.
 _Avoid_: desktop (as a Computer), managed Computer, sandbox Computer, cloud Computer, virtual machine, remote desktop
 
 **Default Computer**:

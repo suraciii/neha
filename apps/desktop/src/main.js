@@ -1222,9 +1222,18 @@ function stopLocalComputer(force = false) {
   }
   // Keep the live status until that child closes. A failed termination leaves
   // the daemon visible and the Stop action available for a retry.
-  const stopped = stopComputerDaemon(localComputer, { force, log });
+  const child = localComputer;
+  const stopped = stopComputerDaemon(child, { force, log });
   if (mainWindow) installMenu();
-  return Promise.all([stopped, pairingClosed]).then(() => undefined);
+  return Promise.all([stopped, pairingClosed]).then(() => {
+    // A child that exited before its "close" event still held this handle.
+    // Clear it here so hasLocalServices() and quiesce() observe one state.
+    if (localComputer === child) {
+      localComputer = undefined;
+      computerStatus = "Offline";
+      installMenu();
+    }
+  });
 }
 
 function stopLocalComputerFromMenu() {
@@ -1455,7 +1464,16 @@ function runLocalComputer(origin) {
       installMenu();
     }
   });
-  child.once("error", (error) => log("the Local Computer failed:", error.message));
+  child.once("error", (error) => {
+    log("the Local Computer failed:", error.message);
+    // A failed spawn sends only "error", with no pid and no "close". Leaving
+    // the handle set makes hasLocalServices() true forever and quiesce() spin.
+    if (localComputer === child) {
+      localComputer = undefined;
+      computerStatus = "Offline";
+      installMenu();
+    }
+  });
   child.once("close", (code, signal) => {
     if (localComputer === child) {
       localComputer = undefined;
@@ -1705,7 +1723,7 @@ function desktopUpdateAvailableMenu() {
         click: () => void installUpdateFromMenu(),
       },
       { label: "Release Notes", click: () => void openReleaseNotesFromMenu() },
-      { label: "Later", click: () => desktopUpdater.dismiss() },
+      { label: "Not now", click: () => desktopUpdater.dismiss() },
     ],
   }];
 }
@@ -2173,11 +2191,19 @@ function cleanup() {
   return task;
 }
 
+/** The most cleanup rounds one quiesce waits before it reports failure. */
+const QUIESCE_MAX_ROUNDS = 100;
+
 /** Wait until the current local services are stopped and cleanup is complete. */
 async function quiesce() {
-  do {
+  for (let round = 0; round < QUIESCE_MAX_ROUNDS; round += 1) {
     await cleanup();
-  } while (!cleanupDone && hasLocalServices());
+    if (cleanupDone && !hasLocalServices()) return;
+    // A child that never emits "close" would otherwise leave this loop in the
+    // microtask queue and starve the "close" event and the installer timeout.
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  throw new Error("local services did not stop; quit Neha and try again");
 }
 
 if (!app.requestSingleInstanceLock()) {
@@ -2214,9 +2240,21 @@ if (!app.requestSingleInstanceLock()) {
     void (async () => {
       try {
         await quiesce();
-      } finally {
-        app.quit();
+      } catch (error) {
+        // Never quit over a service that is still running, and never leave the
+        // refusal as an unhandled rejection. Keep the app usable for a retry.
+        log("Neha could not stop its local services:", error?.message || String(error));
+        quitting = false;
+        userQuitting = false;
+        installMenu();
+        desktopUpdater?.start();
+        dialog.showErrorBox(
+          "Neha did not quit",
+          "Neha could not stop the Local Space or Local Computer. Quit again to retry, or stop them from the menu.",
+        );
+        return;
       }
+      app.quit();
     })();
   });
   app.on("will-quit", () => {
@@ -2253,6 +2291,7 @@ if (!app.requestSingleInstanceLock()) {
         remoteSession: computerStatus === "Being watched remotely" || computerStatus === "Controlled remotely",
       }),
       log,
+      logger: desktopLog.scope("updater"),
       openExternal: (url) => shell.openExternal(url),
     });
     desktopUpdater.subscribe(() => {

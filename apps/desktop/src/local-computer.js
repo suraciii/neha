@@ -101,9 +101,20 @@ function localComputerStatus(line) {
 
 /** Close the owned daemon's stdin so it releases held input and joins viewers.
  * A repeat click or a stalled shutdown kills only this daemon's tree. */
-function stopComputerDaemon(child, { force = false, graceMs = 8000, log = console.error } = {}) {
+function stopComputerDaemon(child, { force = false, graceMs = 8000, closeMs = 500, log = console.error } = {}) {
   const live = () => child?.pid && child.exitCode === null && child.signalCode === null;
-  if (!live()) return;
+  if (!live()) {
+    // A daemon that exited but has not emitted "close" still holds its handle.
+    // Wait briefly so the caller can clear it instead of spinning.
+    if (!child?.pid) return;
+    return new Promise(resolve => {
+      const timeout = setTimeout(resolve, closeMs);
+      child.once("close", () => {
+        clearTimeout(timeout);
+        resolve();
+      });
+    });
+  }
   const pid = child.pid;
   const terminate = () => {
     if (!live()) return;
