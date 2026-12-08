@@ -177,10 +177,35 @@ export function findFlatRules(
   return found;
 }
 
-export function findRules(selector: string | RegExp, opts: FindRuleOptions = {}): postcss.Rule[] {
-  const seen = new Set<postcss.Rule>();
-  for (const entry of findFlatRules(selector, opts)) seen.add(entry.rule);
-  return [...seen];
+// Materializes one flat context as a stand-alone rule: the resolved selector,
+// only this context's declarations, and cloned media/layer ancestors so
+// `mediaQueries`/`layerOf` keep answering for the caller. Two contexts of one
+// source rule are two results, which is what a media-scoped assertion needs.
+function materialize(entry: FlatRule): postcss.Rule {
+  const rule = postcss.rule({ selector: entry.selectors.join(",\n") });
+  // Keep the source location: callers compare two rules' order in one sheet.
+  rule.source = entry.rule.source;
+  for (const declaration of entry.declarations) rule.append(declaration.clone());
+  let node: postcss.Container = rule;
+  for (const media of entry.media) {
+    const atRule = postcss.atRule({ name: "media", params: media });
+    atRule.append(node);
+    node = atRule;
+  }
+  if (entry.layer) {
+    const atRule = postcss.atRule({ name: "layer", params: entry.layer });
+    atRule.append(node);
+    node = atRule;
+  }
+  return rule;
+}
+
+export function findRules(
+  selector: string | RegExp,
+  opts: FindRuleOptions = {},
+  sheets?: Sheet[],
+): postcss.Rule[] {
+  return findFlatRules(selector, opts, sheets).map(materialize);
 }
 
 export function mediaQueries(rule: postcss.Rule): string[] {

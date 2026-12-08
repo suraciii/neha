@@ -5,7 +5,8 @@ import { runInNewContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 
 const SHELL = "neha-shell-v7";
-const SHELL_HTML = '<!doctype html><div id="root"></div><script src="/assets/app.js"></script>';
+const SHELL_HTML =
+  '<!doctype html><meta name="neha-client" content="space"><div id="root"></div><script src="/assets/app.js"></script>';
 const LAST_GOOD = "<!doctype html><p>last good shell</p>";
 
 type Handler = (event: {
@@ -412,7 +413,7 @@ describe("the installed shell worker", () => {
     const worker = fakeWorker(
       async () =>
         new Response(
-          '<!doctype html><div id="root"></div><link href="/assets/app.css" rel="stylesheet">',
+          '<!doctype html><meta name="neha-client" content="space"><div id="root"></div><link href="/assets/app.css" rel="stylesheet">',
           { status: 200, headers: { "content-type": "text/html" } },
         ),
     );

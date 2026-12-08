@@ -21,6 +21,9 @@ const SERVER_PAGES = [
   "/admin//",
   "/admin?test=1",
   "/device",
+  "/login",
+  "/setup",
+  "/space-invite",
   "/spaces.html",
   "/desktop.html",
   "/reset",
@@ -163,6 +166,37 @@ describe("the installed shell worker's Control-Plane entries", () => {
       const cached = await worker.cacheFor(SHELL).match("/");
       if (!cached) throw new Error("the shell cache lost its entry");
       expect(await cached.text()).toBe(CACHED_SHELL);
+    }
+  });
+
+  it("never publishes a Host page as the Space shell", async () => {
+    // The Host entry shares the origin and also has #root and an entry script;
+    // only the Space build marker lets a response replace the cached shell.
+    const hostPage =
+      '<!doctype html><html class="host-page"><div id="root"></div><script src="/assets/host.js"></script></html>';
+    const assets = new Response("console.log(1)", {
+      status: 200,
+      headers: { "content-type": "text/javascript" },
+    });
+    for (const seeded of [true, false]) {
+      const worker = fakeWorker(async (input) =>
+        String(input).startsWith("/assets/") ? assets.clone() : page(hostPage),
+      );
+      if (seeded) await seed(worker);
+
+      const response = await navigate(worker, seeded ? "/invite" : "/");
+      const cached = await worker.cacheFor(SHELL).match("/");
+      if (seeded) {
+        // The cached Space shell answers, and the Host body must not replace it.
+        expect(await response.text()).toBe(CACHED_SHELL);
+        if (!cached) throw new Error("the shell cache lost its entry");
+        expect(await cached.text()).toBe(CACHED_SHELL);
+      } else {
+        // With no shell yet, the server's page is the answer, but it is never
+        // published as the Space shell.
+        expect(await response.text()).toContain("host-page");
+        expect(cached).toBeUndefined();
+      }
     }
   });
 

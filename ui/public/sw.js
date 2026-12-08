@@ -53,8 +53,12 @@ async function isShell(response) {
   const type = response.headers.get("content-type") || "";
   if (!type.toLowerCase().includes("text/html")) return false;
   const html = await response.clone().text();
+  // The Host pages carry #root and an entry script too, so the Space's own
+  // build marker is what says this response may replace the `/` shell.
   return (
-    html.includes('id="root"') && /<script[^>]+src="[^"]*\/assets\/[^"]+\.(?:js|mjs)"/i.test(html)
+    html.includes('name="neha-client" content="space"') &&
+    html.includes('id="root"') &&
+    /<script[^>]+src="[^"]*\/assets\/[^"]+\.(?:js|mjs)"/i.test(html)
   );
 }
 
@@ -196,7 +200,10 @@ const SERVER_PAGES = new Set([
   "/desktop.html",
   "/device",
   "/host.html",
+  "/login",
   "/reset",
+  "/setup",
+  "/space-invite",
   "/spaces.html",
 ]);
 
