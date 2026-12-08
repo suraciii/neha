@@ -627,7 +627,16 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
   onSettled(() => {
     back?.focus();
     const remove = openShortcutLayer({ id: "run-details", close: props.onClose });
-    return () => remove();
+    // `.main` is the reader's parent; its other children are the covered Chat
+    // and panels. The Roster is outside `.main` and stays reachable.
+    const covered = root?.parentElement
+      ? [...root.parentElement.children].filter((element) => element !== root)
+      : [];
+    for (const element of covered) element.setAttribute("inert", "");
+    return () => {
+      remove();
+      for (const element of covered) element.removeAttribute("inert");
+    };
   });
   // A phone sheet is modal; the desktop reader covers only `.main`, so the
   // Roster beside it keeps the keyboard.

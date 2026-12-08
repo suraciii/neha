@@ -422,22 +422,21 @@ export default function ChatHeader(props: ChatHeaderProps) {
   const available = () => props.chat?.bot_usable !== false;
   // The Space's projection of the Chat's Run state. A failed Run keeps its own
   // terminal pill, so it never reads as work in progress here.
-  // Attention is a jump, so it appears only when the stream holds the card the
-  // reader can answer; a takeover or another member's Question waits without
-  // inventing a button. A failed Run outranks any pending card.
+  // Waiting is a state of its own: a pending Card, Question, Credential, or a
+  // takeover. A failed Run outranks it. The label is always shown; it is a
+  // button only when the stream holds the card it would jump to.
   const pending = () =>
     status.waitingForAnswer() ||
     status.waiting().length > 0 ||
     status.questionWaiting() ||
     status.credentialWaiting() ||
     status.takeover() !== null;
-  const actionableWait = () => !status.failed() && pending() && props.canJumpToWait();
   const projection = (): ChatStatus =>
-    actionableWait() ? "waiting" : status.failed() ? "failed" : props.busy ? "working" : "idle";
+    status.failed() ? "failed" : pending() ? "waiting" : props.busy ? "working" : "idle";
   const state = () =>
     botStateOf({
       status: projection(),
-      waiting: actionableWait(),
+      waiting: status.failed() ? false : pending(),
     });
   const hosted = () => computerOffersScreen(props.computer);
   const localWatch = () =>
@@ -649,17 +648,28 @@ export default function ChatHeader(props: ChatHeaderProps) {
         )}
       </Show>
       <Show when={available() && state().tone === "attention"}>
-        <button
-          class="chat__attention"
-          type="button"
-          aria-label={status.attention().long}
-          title={status.attention().long}
-          onClick={props.onJumpToWait}
+        <Show
+          when={props.canJumpToWait()}
+          fallback={
+            <span class="chat__attention" role="status" aria-label={status.attention().long}>
+              <Icon name="alert" size="sm" />
+              <span class="chat__attention-long">{status.attention().long}</span>
+              <span class="chat__attention-short">{status.attention().short}</span>
+            </span>
+          }
         >
-          <Icon name="alert" size="sm" />
-          <span class="chat__attention-long">{status.attention().long}</span>
-          <span class="chat__attention-short">{status.attention().short}</span>
-        </button>
+          <button
+            class="chat__attention"
+            type="button"
+            aria-label={status.attention().long}
+            title={status.attention().long}
+            onClick={props.onJumpToWait}
+          >
+            <Icon name="alert" size="sm" />
+            <span class="chat__attention-long">{status.attention().long}</span>
+            <span class="chat__attention-short">{status.attention().short}</span>
+          </button>
+        </Show>
       </Show>
       <Show when={available() && props.bot && (hosted() || localWatch())}>
         <button

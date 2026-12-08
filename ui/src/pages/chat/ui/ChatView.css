@@ -2115,15 +2115,9 @@
      three 44px circles were the loudest thing above the stream. The picture
      steps down with them, and the title keeps the same type. */
     .chat__head {
+      flex-wrap: wrap;
       gap: 4px;
       padding: 6px var(--chat-gutter) 4px;
-    }
-
-    /* The Screen lives on the Computer panel's clickable preview, and a
-       running pill would repeat the Stop control: the busiest 320px line keeps
-       Back, the named identity floor, Subagent, Attention, and Stop. */
-    .chat__screen {
-      display: none;
     }
 
     .chat__head .chat__state:not(.chat__state--failed) {

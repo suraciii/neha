@@ -230,9 +230,11 @@ describe("the phone screen", () => {
     expect(declaration(wide, "border")).toBe("0");
     expect(declaration(wide, "background")).toBe("transparent");
     expect(declaration(rule(chat, ".chat__screen-long"), "display")).toBe("none");
-    // The phone drops the chip from the header; the Computer panel's clickable
-    // preview is the Screen's entry there, which keeps the 320px line fitting.
-    expect(declaration(media(chat, SMALL, ".chat__screen"), "display")).toBe("none");
+    // At the phone band the Busy 320px line wraps instead of dropping the
+    // Screen control: the chip keeps its 40px glyph.
+    expect(declaration(media(chat, SMALL, ".chat__head"), "flex-wrap")).toBe("wrap");
+    expect(declaration(media(chat, SMALL, ".chat__screen", true), "width")).toBe("40px");
+    expect(declaration(media(chat, SMALL, ".chat__screen-long", true), "display")).toBe("none");
     expect(chatView).toContain("chat__screen");
     expect(chatView).toContain("chat__screen-long");
   });

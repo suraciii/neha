@@ -336,9 +336,11 @@ describe("ChatHeader state precedence", () => {
     expect(element(waiting.container, ".chat__attention")).toBeTruthy();
   });
 
-  it("does not invent Attention when no card is answerable", () => {
+  it("shows a noninteractive waiting label when no card is answerable", () => {
     const view = header({ status: "waiting", canJump: false });
-    expect(view.container.querySelector(".chat__attention")).toBeNull();
+    const attention = element(view.container, ".chat__attention");
+    expect(attention.tagName).not.toBe("BUTTON");
+    expect(attention.getAttribute("role")).toBe("status");
   });
 
   it("keeps a failed Run ahead of a pending card", () => {

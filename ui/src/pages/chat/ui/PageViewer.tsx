@@ -108,7 +108,16 @@ export default function PageViewer(props: PageViewerProps) {
   onSettled(() => {
     back()?.focus();
     const remove = openShortcutLayer({ id: "page-viewer", close: closeTop });
-    return () => remove();
+    // The viewer covers its parent's other content: that content is inert
+    // while the reader is open, while the Roster outside the parent is not.
+    const covered = root?.parentElement
+      ? [...root.parentElement.children].filter((element) => element !== root)
+      : [];
+    for (const element of covered) element.setAttribute("inert", "");
+    return () => {
+      remove();
+      for (const element of covered) element.removeAttribute("inert");
+    };
   });
   // Only a phone viewer is modal; on a wide screen the Roster beside `.main`
   // must stay keyboard-reachable.
@@ -316,7 +325,7 @@ export default function PageViewer(props: PageViewerProps) {
       class="page-viewer"
       ref={root}
       role="dialog"
-      aria-modal="true"
+      aria-modal={modal() ? "true" : undefined}
       aria-label={title()}
       data-page-viewer={props.page}
     >

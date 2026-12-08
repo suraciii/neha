@@ -31,7 +31,7 @@ interface TakeoverCardProps {
 // without them. The Card stays until the Space answers.
 export default function TakeoverCard(props: TakeoverCardProps) {
   return (
-    <article class="msg msg--bot approval takeover" aria-live="polite">
+    <article class="msg msg--bot approval takeover" tabindex="-1" aria-live="polite">
       <BotAvatar
         name={props.botName}
         shape={props.botPicture?.shape}

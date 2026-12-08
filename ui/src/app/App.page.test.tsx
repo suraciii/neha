@@ -151,6 +151,10 @@ describe("the Page viewer", () => {
     expect(element(view, ".roster")).toBeTruthy();
     expect(element(view, ".page-viewer__head").classList.contains("page__head")).toBe(true);
     expect(element(view, ".page-viewer__head")).toBeTruthy();
+    // Everything the viewer covers in its own surface is inert; the Roster
+    // outside that surface keeps the keyboard.
+    expect(element(view, ".page-viewer").parentElement?.querySelector("[inert]")).toBeTruthy();
+    expect(element(view, ".roster").hasAttribute("inert")).toBe(false);
   });
 
   it("fills the Chat with the current version in a sandboxed frame", async () => {

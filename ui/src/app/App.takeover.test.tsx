@@ -272,9 +272,11 @@ describe("the takeover Card", () => {
     await waitFor(() => expect(element(view, ".composer__pending")).toBeTruthy());
 
     expect(card(view)).toBeNull();
-    // No Card means no jump target: the header does not offer a dead button,
-    // and the composer states the pause.
-    expect(view.container.querySelector(".chat__attention")).toBeNull();
+    // No Card means no jump target: the header states the wait in a
+    // noninteractive label, and the composer states the pause.
+    const attention = element(view, ".chat__attention");
+    expect(attention.tagName).not.toBe("BUTTON");
+    expect(attention.textContent).toContain("You have the screen");
     // The composer stays live, and says the Bot is paused while the User has
     // the screen.
     expect(element(view, ".composer__pending").textContent).toContain(
@@ -303,8 +305,11 @@ describe("the takeover Card", () => {
 
     record("neha.run.waiting", { run: "r1", reason: "control" });
     await waitFor(() => expect(element(view, ".composer__pending")).toBeTruthy());
-    // A control wait has no Card to jump to, so there is no Attention button.
-    expect(view.container.querySelector(".chat__attention")).toBeNull();
+    // A control wait has no Card to jump to, so Attention is a label, not a
+    // button.
+    const attention = element(view, ".chat__attention");
+    expect(attention.tagName).not.toBe("BUTTON");
+    expect(attention.textContent).toContain("You have the screen");
 
     record("neha.action.started", { run: "r1", step: 1, action: "act1", tool: "shell" });
     await waitFor(() => expect(view.container.querySelector(".composer__pending")).toBeNull());
@@ -399,7 +404,7 @@ describe("the takeover Card", () => {
 
     record("neha.run.waiting", { run: "r1", reason: "control" });
     await waitFor(() => expect(element(view, ".composer__pending")).toBeTruthy());
-    expect(view.container.querySelector(".chat__attention")).toBeNull();
+    expect(element(view, ".chat__attention").tagName).not.toBe("BUTTON");
 
     record(
       "neha.computer.control",

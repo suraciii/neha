@@ -262,7 +262,7 @@ export function createMessageTimeline(
     queueMicrotask(() => {
       const card =
         wanted === "\0takeover"
-          ? document.querySelector<HTMLElement>(".takeover")
+          ? (stream?.querySelector<HTMLElement>(".takeover") ?? null)
           : (findAttribute("data-approval", wanted) ??
             findAttribute("data-request", wanted) ??
             findAttribute("data-question", wanted));

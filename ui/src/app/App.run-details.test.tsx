@@ -289,6 +289,9 @@ describe("App Run details", () => {
     expect(element(view, ".main").contains(element(view, ".run-details"))).toBe(true);
     expect(element(view, ".roster")).toBeTruthy();
     expect(element(view, ".chat__run-entry")).toBeTruthy();
+    // The covered Chat is inert; the Roster beside the reader is not.
+    expect(element(view, ".main").querySelector("[inert]")).toBeTruthy();
+    expect(element(view, ".roster").hasAttribute("inert")).toBe(false);
   });
 
   it("dismisses the old reader when the Roster opens another Chat", async () => {
