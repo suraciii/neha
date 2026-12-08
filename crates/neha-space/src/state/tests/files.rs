@@ -1,7 +1,9 @@
 //! File and message attachment tests.
 
 use super::*;
-use crate::state::StateAccess;
+use crate::commit::CommitPlan;
+use crate::projection::ProjectionMutation;
+use crate::state::{StateAccess, WakeupState};
 
 #[test]
 fn a_file_belongs_to_an_existing_chat() {
@@ -253,40 +255,80 @@ fn a_card_only_message_is_no_model_turn() {
 }
 
 #[test]
-fn a_file_id_is_unique_in_direct_and_overlay_state() {
+fn duplicate_file_added_is_last_wins_and_projects_once() {
     let owner = Id::new();
     let user = Author::User(owner);
+    let (chat, file) = (Id::new(), Id::new());
+    let mut base = State::default();
+    bot_chat(&mut base, owner, Id::new(), chat, Id::new());
+    let first = event(EventKind::FileAdded, user, file_added(file, chat), 4);
+    let duplicate = event(EventKind::FileAdded, user, file_added(file, chat), 5);
+
+    let mut direct = base.clone();
+    direct.apply(&first).unwrap();
+    direct.apply(&duplicate).unwrap();
+    assert_eq!(direct.files.len(), 1);
+    assert_eq!(
+        direct.files.get(&file).unwrap().seq,
+        Seq::from_i64(5).unwrap()
+    );
+
+    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    apply_event(&mut overlay, &first).unwrap();
+    apply_event(&mut overlay, &duplicate).unwrap();
+    assert_eq!(overlay.materialize().files, direct.files);
+    assert_eq!(overlay.clone().into_delta().files.changes.len(), 1);
+
+    let wakeup = WakeupState::from_state(&base).unwrap();
+    let plan = CommitPlan::build(
+        &base,
+        Seq::from_i64(3).unwrap(),
+        vec![first, duplicate],
+        &wakeup,
+        Timestamp::UNIX_EPOCH,
+    )
+    .unwrap();
+    assert_eq!(
+        plan.projection_mutations()
+            .iter()
+            .filter(|mutation| matches!(mutation, ProjectionMutation::FileUpsert(_)))
+            .count(),
+        1
+    );
+    let mut applied = base.clone();
+    let mut applied_wakeup = wakeup;
+    plan.apply(Seq::from_i64(3).unwrap(), &mut applied, &mut applied_wakeup)
+        .unwrap();
+    assert_eq!(applied.files, direct.files);
+}
+
+#[test]
+fn a_legacy_state_snapshot_with_a_duplicate_file_id_loads_the_last_value() {
+    let owner = Id::new();
     let (chat, file) = (Id::new(), Id::new());
     let mut state = State::default();
     bot_chat(&mut state, owner, Id::new(), chat, Id::new());
     state
         .apply(&event(
             EventKind::FileAdded,
-            user,
+            Author::User(owner),
             file_added(file, chat),
             4,
         ))
         .unwrap();
 
-    let duplicate = event(EventKind::FileAdded, user, file_added(file, chat), 5);
-    assert!(state.apply(&duplicate).is_err());
-    assert_eq!(state.files.len(), 1);
+    let mut snapshot = serde_json::to_value(&state).unwrap();
+    let files = snapshot["files"].as_array_mut().unwrap();
+    let mut last = files[0].clone();
+    last["name"] = serde_json::json!("last.csv");
+    last["seq"] = serde_json::json!(Seq::from_i64(5).unwrap());
+    files.push(last);
 
-    let mut overlay = OverlayState::new(&state, ReadSet::all());
-    assert!(apply_event(&mut overlay, &duplicate).is_err());
-    assert!(overlay.clone().into_delta().files.is_empty());
-
-    let mut empty = State::default();
-    bot_chat(&mut empty, owner, Id::new(), chat, Id::new());
-    let mut overlay = OverlayState::new(&empty, ReadSet::all());
-    apply_event(
-        &mut overlay,
-        &event(EventKind::FileAdded, user, file_added(file, chat), 4),
-    )
-    .unwrap();
-    assert!(apply_event(&mut overlay, &duplicate).is_err());
-    assert_eq!(overlay.clone().into_delta().files.changes.len(), 1);
-    assert_eq!(overlay.materialize().files.len(), 1);
+    let decoded: State = serde_json::from_value(snapshot).unwrap();
+    assert_eq!(decoded.files.len(), 1);
+    let restored = decoded.files.get(&file).unwrap();
+    assert_eq!(restored.name, "last.csv");
+    assert_eq!(restored.seq, Seq::from_i64(5).unwrap());
 }
 
 #[test]

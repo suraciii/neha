@@ -675,7 +675,7 @@ macro_rules! define_state_access {
             )*
             $(
                 fn $histget(&self, key: &$histkey) -> Lookup<&$histvalue, $histkind>;
-                fn $histpush(&mut self, value: $histvalue) -> Result<(), super::history::HistoryError>;
+                fn $histpush(&mut self, value: $histvalue);
                 fn $histremove_scopes(&mut self, scopes: &HashSet<Id>) -> Result<(), super::history::HistoryError>;
             )*
             $(
@@ -779,7 +779,7 @@ macro_rules! define_state_access {
             )*
             $(
                 fn $histget(&self, key: &$histkey) -> Lookup<&$histvalue, $histkind> { self.$histfield.get(key).map_or(Lookup::Absent, Lookup::Loaded) }
-                fn $histpush(&mut self, value: $histvalue) -> Result<(), super::history::HistoryError> { self.$histfield.push(value) }
+                fn $histpush(&mut self, value: $histvalue) { self.$histfield.push(value) }
                 fn $histremove_scopes(&mut self, scopes: &HashSet<Id>) -> Result<(), super::history::HistoryError> { self.$histfield.remove_scopes(scopes).map(|_| ()) }
             )*
             $(
@@ -1081,7 +1081,7 @@ macro_rules! define_state_access {
             )*
             $(
                 fn $histget(&self, key: &$histkey) -> Lookup<&$histvalue, $histkind> { self.$histfield.get(key, &self.read_set) }
-                fn $histpush(&mut self, value: $histvalue) -> Result<(), super::history::HistoryError> { self.$histfield.push(value) }
+                fn $histpush(&mut self, value: $histvalue) { self.$histfield.push(value) }
                 fn $histremove_scopes(&mut self, scopes: &HashSet<Id>) -> Result<(), super::history::HistoryError> { self.$histfield.remove_scopes(scopes) }
             )*
             $(

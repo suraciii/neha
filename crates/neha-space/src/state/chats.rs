@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     ChatStatus, ChatView, CompactionView, FileView, Lookup, MessageView, RunStatus, State,
-    StateAccess, ThreadReplyView, ThreadSummary, ThreadView, optional, present, required,
+    StateAccess, ThreadReplyView, ThreadSummary, ThreadView, optional, required,
     speaks_to_the_model,
 };
 
@@ -118,23 +118,18 @@ where
     if state.chat(&data.chat).is_none() && state.group(&data.chat).is_none() {
         return Err("a File must belong to an existing Conversation".to_owned());
     }
-    if present(state.file(&data.file))? {
-        return Err("a File is created once".to_owned());
-    }
-    state
-        .push_file(FileView {
-            id: data.file,
-            chat: data.chat,
-            name: data.name,
-            media_type: data.media_type,
-            size: data.size,
-            sha256: data.sha256,
-            author: event.author,
-            acting: event.acting,
-            at: event.at,
-            seq: event.seq,
-        })
-        .map_err(|error| error.to_string())?;
+    state.push_file(FileView {
+        id: data.file,
+        chat: data.chat,
+        name: data.name,
+        media_type: data.media_type,
+        size: data.size,
+        sha256: data.sha256,
+        author: event.author,
+        acting: event.acting,
+        at: event.at,
+        seq: event.seq,
+    });
     Ok(())
 }
 

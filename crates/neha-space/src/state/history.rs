@@ -48,9 +48,6 @@ impl HistoryEntity for FileView {
 /// A history invariant or partial-collection refusal.
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub(crate) enum HistoryError {
-    /// An entity with this identifier is already present.
-    #[error("duplicate history id {0}")]
-    DuplicateId(Id),
     /// The operation needs every entity, but the collection is partial.
     #[error("history collection is incomplete")]
     Incomplete,
@@ -62,7 +59,7 @@ pub(crate) enum HistoryError {
 /// The final after-image or tombstone for one touched history identifier.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum HistoryChange<T> {
-    /// Insert a new entity or update one without changing its cursor position.
+    /// Insert a new entity or replace one at the entity's current cursor.
     Upsert(T),
     /// Replace an entity removed earlier in the same batch, at its new cursor.
     Recreate(T),
@@ -117,8 +114,8 @@ struct HistoryEntry<T> {
 /// Entities keyed by ID, cursor order, and Conversation scope.
 ///
 /// Point reads need no completeness promise. Iteration and whole-collection
-/// mutation do; partial callers use [`HistoryCollection::try_iter`] or scope
-/// cascades whose scopes were explicitly preloaded.
+/// mutation do; partial callers use `try_iter` or scope cascades whose scopes
+/// were explicitly preloaded.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HistoryCollection<T> {
     by_id: HashMap<Id, HistoryEntry<T>>,
@@ -144,12 +141,12 @@ impl<T> Default for HistoryCollection<T> {
 #[allow(private_bounds)]
 impl<T: HistoryEntity> HistoryCollection<T> {
     /// Rebuilds a complete collection from its legacy array representation.
-    pub(crate) fn from_complete(values: impl IntoIterator<Item = T>) -> Result<Self, HistoryError> {
+    pub(crate) fn from_complete(values: impl IntoIterator<Item = T>) -> Self {
         let mut collection = Self::default();
         for value in values {
-            collection.push(value)?;
+            collection.push(value);
         }
-        Ok(collection)
+        collection
     }
 
     /// Builds a partial collection and records the scopes known to be complete.
@@ -157,11 +154,11 @@ impl<T: HistoryEntity> HistoryCollection<T> {
     pub(crate) fn preloaded(
         values: impl IntoIterator<Item = T>,
         complete_scopes: impl IntoIterator<Item = Id>,
-    ) -> Result<Self, HistoryError> {
-        let mut collection = Self::from_complete(values)?;
+    ) -> Self {
+        let mut collection = Self::from_complete(values);
         collection.complete = false;
         collection.complete_scopes = complete_scopes.into_iter().collect();
-        Ok(collection)
+        collection
     }
 
     /// Returns the number of retained entities.
@@ -181,8 +178,8 @@ impl<T: HistoryEntity> HistoryCollection<T> {
 
     /// Iterates a complete collection in cursor order.
     ///
-    /// Partial preloads must use [`HistoryCollection::try_iter`] so omission is
-    /// reported rather than silently returning an incomplete history.
+    /// Partial preloads must use `try_iter` so omission is reported rather
+    /// than silently returning an incomplete history.
     pub fn iter(&self) -> HistoryIter<'_, T> {
         self.try_iter()
             .expect("cannot iterate an incomplete history collection")
@@ -199,14 +196,12 @@ impl<T: HistoryEntity> HistoryCollection<T> {
         })
     }
 
-    /// Inserts a new entity, rejecting an existing identifier.
-    pub(crate) fn push(&mut self, value: T) -> Result<(), HistoryError> {
+    /// Inserts an entity, or replaces the existing value for its identifier.
+    /// The last write wins and all three indexes follow the replacement.
+    pub(crate) fn push(&mut self, value: T) {
         let id = value.history_id();
-        if self.by_id.contains_key(&id) {
-            return Err(HistoryError::DuplicateId(id));
-        }
+        self.remove_value(&id);
         self.insert_value(value);
-        Ok(())
     }
 
     /// Removes one entity by identifier.
@@ -257,8 +252,8 @@ impl<T: HistoryEntity> HistoryCollection<T> {
         Ok(removed)
     }
 
-    /// Applies a coalesced delta. Updates keep their old position; a recreate
-    /// uses the new entity's cursor and therefore moves to its ordered place.
+    /// Applies a coalesced delta. Every after-image uses its entity's current
+    /// cursor and scope, so replacing an ID also moves all affected indexes.
     pub(crate) fn apply(&mut self, delta: &HistoryDelta<T>) {
         if delta.is_empty() {
             return;
@@ -268,20 +263,7 @@ impl<T: HistoryEntity> HistoryCollection<T> {
                 HistoryChange::Delete => {
                     self.remove_value(id);
                 }
-                HistoryChange::Upsert(value) => {
-                    if self.by_id.contains_key(id) {
-                        let old_scope = self.by_id[id].value.history_scope();
-                        let new_scope = value.history_scope();
-                        if old_scope != new_scope {
-                            self.remove_scope_id(&old_scope, id);
-                            self.by_scope.entry(new_scope).or_default().insert(*id);
-                        }
-                        self.by_id.get_mut(id).expect("checked history id").value = value.clone();
-                    } else {
-                        self.insert_value(value.clone());
-                    }
-                }
-                HistoryChange::Recreate(value) => {
+                HistoryChange::Upsert(value) | HistoryChange::Recreate(value) => {
                     self.remove_value(id);
                     self.insert_value(value.clone());
                 }
@@ -425,7 +407,7 @@ impl<'de, T: HistoryEntity + Deserialize<'de>> Deserialize<'de> for HistoryColle
     where
         D: Deserializer<'de>,
     {
-        Self::from_complete(Vec::<T>::deserialize(deserializer)?).map_err(serde::de::Error::custom)
+        Ok(Self::from_complete(Vec::<T>::deserialize(deserializer)?))
     }
 }
 
@@ -459,24 +441,15 @@ impl<'a, T: HistoryEntity, H: EntityKind<Key = Id>> HistoryOverlay<'a, T, H> {
         }
     }
 
-    pub(crate) fn push(&mut self, value: T) -> Result<(), HistoryError> {
+    pub(crate) fn push(&mut self, value: T) {
         let id = value.history_id();
-        let present = match self.changes.get(&id) {
-            Some(HistoryChange::Upsert(_) | HistoryChange::Recreate(_)) => true,
-            Some(HistoryChange::Delete) | None => self.base.get(&id).is_some(),
-        };
-        if present {
-            return Err(HistoryError::DuplicateId(id));
-        }
-        let change = if matches!(self.changes.get(&id), Some(HistoryChange::Delete))
-            && self.base.get(&id).is_some()
-        {
-            HistoryChange::Recreate(value)
-        } else {
-            HistoryChange::Upsert(value)
+        let change = match self.changes.get(&id) {
+            Some(HistoryChange::Delete | HistoryChange::Recreate(_)) => {
+                HistoryChange::Recreate(value)
+            }
+            Some(HistoryChange::Upsert(_)) | None => HistoryChange::Upsert(value),
         };
         self.changes.insert(id, change);
-        Ok(())
     }
 
     /// Removes only the indexed identifiers in the named scopes. Every scope is
@@ -563,7 +536,42 @@ mod tests {
     }
 
     #[test]
-    fn updates_keep_order_while_delete_recreate_moves_to_the_new_cursor() {
+    fn upsert_uses_the_new_cursor_and_scope_indexes() {
+        let old_scope = Id::new();
+        let new_scope = Id::new();
+        let first = Id::new();
+        let second = Id::new();
+        let mut files = HistoryCollection::from_complete([
+            file(first, old_scope, 1, "first"),
+            file(second, new_scope, 2, "second"),
+        ]);
+        let updated = file(first, new_scope, 3, "updated");
+        let mut delta = HistoryDelta::default();
+        delta
+            .changes
+            .insert(first, HistoryChange::Upsert(updated.clone()));
+        files.apply(&delta);
+        assert_eq!(ids(&files), vec![second, first]);
+        assert_eq!(files.get(&first), Some(&updated));
+        assert!(
+            files
+                .remove_scopes(&HashSet::from([old_scope]))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(files.get(&first).is_some());
+        assert_eq!(
+            files
+                .remove_scopes(&HashSet::from([new_scope]))
+                .unwrap()
+                .len(),
+            2
+        );
+        assert!(files.is_empty());
+    }
+
+    #[test]
+    fn delete_recreate_and_duplicate_push_are_last_wins() {
         let chat = Id::new();
         let first = Id::new();
         let second = Id::new();
@@ -572,19 +580,9 @@ mod tests {
             file(first, chat, 1, "first"),
             file(second, chat, 2, "second"),
             file(third, chat, 3, "third"),
-        ])
-        .unwrap();
+        ]);
 
-        let updated_first = file(first, chat, 1, "updated");
         let mut delta = HistoryDelta::default();
-        delta
-            .changes
-            .insert(first, HistoryChange::Upsert(updated_first.clone()));
-        files.apply(&delta);
-        assert_eq!(ids(&files), vec![first, second, third]);
-        assert_eq!(files.get(&first), Some(&updated_first));
-
-        delta.changes.clear();
         delta.changes.insert(second, HistoryChange::Delete);
         files.apply(&delta);
         assert_eq!(ids(&files), vec![first, third]);
@@ -598,20 +596,33 @@ mod tests {
         assert_eq!(ids(&files), vec![first, third, second]);
         assert_eq!(files.get(&second), Some(&recreated));
 
-        assert_eq!(
-            files.push(file(first, chat, 1, "duplicate")),
-            Err(HistoryError::DuplicateId(first))
-        );
-        assert_eq!(files.remove(&first), Some(updated_first));
-        assert_eq!(files.len(), 2);
+        let last = file(first, chat, 5, "last");
+        files.push(last.clone());
+        assert_eq!(ids(&files), vec![third, second, first]);
+        assert_eq!(files.get(&first), Some(&last));
+        assert_eq!(files.len(), 3);
     }
 
     #[test]
-    fn serde_is_a_plain_array_and_rebuilds_indexes_without_accepting_duplicates() {
+    fn equal_cursors_use_the_id_tie_break() {
+        let chat = Id::new();
+        let first = Id::new();
+        let second = Id::new();
+        let mut expected = vec![first, second];
+        expected.sort_unstable();
+        let files = HistoryCollection::from_complete([
+            file(second, chat, 1, "second"),
+            file(first, chat, 1, "first"),
+        ]);
+        assert_eq!(ids(&files), expected);
+    }
+
+    #[test]
+    fn serde_is_a_plain_array_and_legacy_duplicates_are_last_wins() {
         let chat = Id::new();
         let first = file(Id::new(), chat, 1, "first");
         let second = file(Id::new(), chat, 2, "second");
-        let files = HistoryCollection::from_complete([first.clone(), second.clone()]).unwrap();
+        let files = HistoryCollection::from_complete([first.clone(), second.clone()]);
         let encoded = serde_cbor_2::to_vec(&files).unwrap();
         let legacy = serde_cbor_2::to_vec(&vec![first.clone(), second.clone()]).unwrap();
         assert_eq!(encoded, legacy);
@@ -620,13 +631,15 @@ mod tests {
         assert_eq!(decoded, files);
         assert_eq!(decoded.get(&first.id), Some(&first));
 
-        let duplicate = serde_cbor_2::to_vec(&vec![first.clone(), first.clone()]).unwrap();
-        let error = serde_cbor_2::from_slice::<HistoryCollection<FileView>>(&duplicate)
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("duplicate history id"), "{error}");
+        let last = file(first.id, chat, 3, "last");
+        let duplicate =
+            serde_cbor_2::to_vec(&vec![first.clone(), last.clone(), second.clone()]).unwrap();
+        let decoded: HistoryCollection<FileView> = serde_cbor_2::from_slice(&duplicate).unwrap();
+        assert_eq!(decoded.len(), 2);
+        assert_eq!(decoded.get(&first.id), Some(&last));
+        assert_eq!(ids(&decoded), vec![second.id, first.id]);
 
-        let mut partial = HistoryCollection::preloaded([first], HashSet::new()).unwrap();
+        let mut partial = HistoryCollection::preloaded([first], HashSet::new());
         assert_eq!(partial.try_iter().err(), Some(HistoryError::Incomplete));
         assert_eq!(partial.retain(|_| true), Err(HistoryError::Incomplete));
         assert!(serde_cbor_2::to_vec(&partial).is_err());

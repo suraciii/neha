@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use super::overlay::apply_both_ok;
 use super::*;
 use crate::commit::CommitPlan;
-use crate::state::history::{HistoryCollection, HistoryError};
+use crate::state::history::{HistoryChange, HistoryCollection, HistoryError};
 use crate::state::overlay::{Change, GroupChange, probes};
 use crate::state::{FileView, StateAccess, StateCollections, WakeupState};
 
@@ -1317,8 +1317,7 @@ fn file_added_delta_skips_untouched_messages_orders_and_history_iteration() {
         view.id = Id::from_deterministic(20, &[&(index as u64).to_be_bytes()]);
         view.seq = seq(5 + index);
         view
-    }))
-    .unwrap();
+    }));
 
     let added = Id::new();
     let mut overlay = OverlayState::new(&base, ReadSet::all());
@@ -1368,8 +1367,7 @@ fn file_scope_cascade_visits_only_the_removed_conversations_ids() {
                 scope,
                 index + 1,
             )
-        }))
-        .unwrap(),
+        })),
         ..State::default()
     };
 
@@ -1398,8 +1396,7 @@ fn file_scope_cascade_visits_only_the_removed_conversations_ids() {
                 history_file(Id::new(), incomplete, 2),
             ],
             [complete],
-        )
-        .unwrap(),
+        ),
         ..State::default()
     };
     let mut overlay = OverlayState::new(&partial, ReadSet::all());
@@ -1493,4 +1490,236 @@ fn full_file_replay_and_patch_have_the_same_canonical_checksum() {
     }
     assert!(patched.files.is_empty());
     assert_eq!(canonical_checksum(&replayed), canonical_checksum(&patched));
+}
+
+#[test]
+fn bot_deletion_then_file_added_with_the_same_id_recreates_in_overlay_and_direct_state() {
+    let owner = Id::new();
+    let user = Author::User(owner);
+    let mut base = State::default();
+    a_user(&mut base, owner, 1);
+    let bot = a_bot(&mut base, owner, 2);
+    let survivor_bot = a_bot(&mut base, owner, 4);
+    let computer = base.bots[&bot].computer;
+    let old_chat = Id::new();
+    let survivor_chat = Id::new();
+    let new_chat = Id::new();
+    for (seq, chat, chat_bot) in [(6, old_chat, bot), (7, survivor_chat, survivor_bot)] {
+        base.apply(&event(
+            EventKind::ChatCreated,
+            user,
+            chat_created(chat, owner, chat_bot),
+            seq,
+        ))
+        .unwrap();
+    }
+    let file = Id::new();
+    let survivor = Id::new();
+    base.apply(&event(
+        EventKind::FileAdded,
+        user,
+        file_added(file, old_chat),
+        8,
+    ))
+    .unwrap();
+    base.apply(&event(
+        EventKind::FileAdded,
+        user,
+        file_added(survivor, survivor_chat),
+        9,
+    ))
+    .unwrap();
+
+    let mut direct = base.clone();
+    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    apply_both_ok(
+        &mut direct,
+        &mut overlay,
+        &event(
+            EventKind::BotDeleted,
+            user,
+            serde_json::json!({"bot": bot, "deleted_by": owner, "groups": []}),
+            10,
+        ),
+    );
+    apply_both_ok(
+        &mut direct,
+        &mut overlay,
+        &event(
+            EventKind::BotCreated,
+            user,
+            serde_json::json!({
+                "bot": bot,
+                "owner": owner,
+                "name": "Scout",
+                "computer": computer,
+                "chat": new_chat,
+            }),
+            11,
+        ),
+    );
+    apply_both_ok(
+        &mut direct,
+        &mut overlay,
+        &event(
+            EventKind::ChatCreated,
+            user,
+            chat_created(new_chat, owner, bot),
+            12,
+        ),
+    );
+    apply_both_ok(
+        &mut direct,
+        &mut overlay,
+        &event(EventKind::FileAdded, user, file_added(file, new_chat), 13),
+    );
+
+    assert_eq!(
+        direct.files.iter().map(|file| file.id).collect::<Vec<_>>(),
+        vec![survivor, file]
+    );
+    let recreated = direct.files.get(&file).unwrap();
+    assert_eq!((recreated.chat, recreated.seq), (new_chat, seq(13)));
+    assert!(direct.files_of(old_chat, None).is_empty());
+    assert_eq!(direct.files_of(new_chat, None).len(), 1);
+    let delta = overlay.clone().into_delta();
+    assert_eq!(delta.files.changes.len(), 1);
+    assert!(matches!(
+        delta.files.changes.get(&file),
+        Some(HistoryChange::Recreate(value))
+            if value.chat == new_chat && value.seq == seq(13)
+    ));
+
+    let mut scoped = direct.clone();
+    assert!(
+        scoped
+            .files
+            .remove_scopes(&HashSet::from([old_chat]))
+            .unwrap()
+            .is_empty()
+    );
+    assert!(scoped.files.get(&file).is_some());
+    assert_eq!(
+        scoped
+            .files
+            .remove_scopes(&HashSet::from([new_chat]))
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(scoped.files.get(&file).is_none());
+}
+
+#[test]
+fn user_removal_then_file_added_with_the_same_id_recreates_in_overlay_and_direct_state() {
+    let owner = Id::new();
+    let member = Id::new();
+    let owner_user = Author::User(owner);
+    let mut base = State::default();
+    base.apply(&event(
+        EventKind::UserJoined,
+        owner_user,
+        serde_json::json!({"display_name": "Owner", "is_admin": true}),
+        1,
+    ))
+    .unwrap();
+    a_user(&mut base, member, 2);
+    let bot = a_bot(&mut base, owner, 3);
+    base.apply(&event(
+        EventKind::BotAccessChanged,
+        owner_user,
+        serde_json::json!({"bot": bot, "access": {"kind": "everyone"}}),
+        5,
+    ))
+    .unwrap();
+    let member_chat = Id::new();
+    let owner_chat = Id::new();
+    base.apply(&event(
+        EventKind::ChatCreated,
+        Author::User(member),
+        chat_created(member_chat, member, bot),
+        6,
+    ))
+    .unwrap();
+    let file = Id::new();
+    let survivor = Id::new();
+    base.apply(&event(
+        EventKind::FileAdded,
+        Author::User(member),
+        file_added(file, member_chat),
+        7,
+    ))
+    .unwrap();
+    base.apply(&event(
+        EventKind::ChatCreated,
+        owner_user,
+        chat_created(owner_chat, owner, bot),
+        8,
+    ))
+    .unwrap();
+    base.apply(&event(
+        EventKind::FileAdded,
+        owner_user,
+        file_added(survivor, owner_chat),
+        9,
+    ))
+    .unwrap();
+
+    let mut direct = base.clone();
+    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    apply_both_ok(
+        &mut direct,
+        &mut overlay,
+        &event(
+            EventKind::UserRemoved,
+            Author::User(member),
+            serde_json::json!({"user": member, "owner": owner}),
+            10,
+        ),
+    );
+    apply_both_ok(
+        &mut direct,
+        &mut overlay,
+        &event(
+            EventKind::FileAdded,
+            owner_user,
+            file_added(file, owner_chat),
+            11,
+        ),
+    );
+
+    assert_eq!(
+        direct.files.iter().map(|file| file.id).collect::<Vec<_>>(),
+        vec![survivor, file]
+    );
+    let recreated = direct.files.get(&file).unwrap();
+    assert_eq!((recreated.chat, recreated.seq), (owner_chat, seq(11)));
+    assert!(direct.files_of(member_chat, None).is_empty());
+    assert_eq!(direct.files_of(owner_chat, None).len(), 2);
+    let delta = overlay.clone().into_delta();
+    assert_eq!(delta.files.changes.len(), 1);
+    assert!(matches!(
+        delta.files.changes.get(&file),
+        Some(HistoryChange::Recreate(value))
+            if value.chat == owner_chat && value.seq == seq(11)
+    ));
+
+    let mut scoped = direct.clone();
+    assert!(
+        scoped
+            .files
+            .remove_scopes(&HashSet::from([member_chat]))
+            .unwrap()
+            .is_empty()
+    );
+    assert!(scoped.files.get(&file).is_some());
+    assert_eq!(
+        scoped
+            .files
+            .remove_scopes(&HashSet::from([owner_chat]))
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(scoped.files.get(&file).is_none());
 }
