@@ -112,6 +112,8 @@ A caller that names the `model_metadata` capability reads a Model's resolved met
 
 A metadata reader that also names `model_metadata_fields` reads `metadata_unavailable` and the per-field `field_sources`; a reader that names only `model_metadata` keeps the earlier metadata shape.
 
+A caller that names `model_pricing` reads `pricing` on Model entries and `owner` on Personal Providers; a caller without it omits those fields from Provider Event payloads.
+
 Turning full access on needs the consent version the Space states. An older caller that sends none is refused, and nothing is recorded.
 
 A request that names a working directory carries its write authorization, so a client written before the marker existed is refused and told to upgrade. The CLI sends the marker with `--cwd`; the browser composer names no directory.
@@ -192,7 +194,9 @@ Storage is one seam: above it, no directory name and no bucket name appears.
 
 Schema 37 adds `space_entities` and 13 core projection tables: `proj_messages`, `proj_threads`, `proj_files`, `proj_runs`, `proj_run_actions`, `proj_approvals`, `proj_questions`, `proj_pages`, `proj_page_versions`, `proj_compactions`, `proj_tasks`, `proj_standing_firings`, and `proj_group_bot_activity`. Its expand phase also adds the Subagent Run columns to `proj_runs` idempotently for an existing version-37 database; the physical schema version stays 37.
 
-Schema 38 adds the auxiliary `run_reasoning` and `run_metadata` tables, and the `proj_file_scopes` projection. `proj_file_scopes` keys a row by `(chat_id, file_id)`, so one File ID in two Conversations keeps two rows. `proj_files` keeps its single row per File ID for the download path.
+Schema 38 adds the auxiliary `run_reasoning` and `run_metadata` tables, the `proj_file_scopes` projection, and the additive billing tables `usage_records`, `space_quota_policy`, and `space_member_quotas`. `proj_file_scopes` keys a row by `(chat_id, file_id)`, so one File ID in two Conversations keeps two rows. `proj_files` keeps its single row per File ID for the download path.
+
+The Control Plane database holds additive Deployment billing tables: `host_deployment_config`, `host_providers`, `host_models`, `host_space_credits`, `host_account_initial_credits`, `host_space_credit_grants`, and `host_deployment_usage`.
 
 The projection trust marker MUST certify every projection table. A database whose marker predates `proj_file_scopes` MUST replay its record from seq0 and rebuild the entity cache and every projection table before certifying the new manifest.
 
@@ -480,7 +484,7 @@ A quiet Watcher check posts nothing and takes no steer: a Message in its Convers
 
 ## Event visibility
 
-Realtime Events and snapshots go only to the User whose account is the Event's author or Acting User. Space-level Events (`neha.user.joined`, `neha.user.updated`, `neha.user.transferred`, `neha.provider.added`, `neha.provider.models_updated`) go to every account, because each one's data is already readable through the user list, `provider list`, or `model list`.
+Realtime Events and snapshots go only to the User whose account is the Event's author or Acting User. Space-level Events (`neha.user.joined`, `neha.user.updated`, `neha.user.transferred`, `neha.provider.added`, `neha.provider.models_updated`) go to every account, except Personal Provider Events (`owner` set), which go only to that owner.
 
 Group Messages, Files, and Approval projections go to Users with effective Group `Read`. Group Grant Events also reach the User they affect, so that client can read full history or clear the Group.
 

@@ -99,7 +99,9 @@ The owner also sets the Bot as their Primary Bot there; [Primary Bot](#primary-b
 
 The Computer tab shows what the Bot can reach on its Computer: the granted folders and full access. The Rules & memory tab shows the Ask and Allow rules and the Memory entries. [Computer](../computer/product.md#what-a-bot-can-do) owns folders and full access, [asking before an action](#asking-before-an-action) owns Approval rules, and [memory](#memory) owns Memory entries.
 
-The owner chooses the Bot's Model and thinking level, and clears each back to the Space's default. A clear and a choice for the same field in one change are refused, so the result never depends on their order. [Model](../model/product.md) covers connecting Providers and choosing a Model.
+The owner chooses the Bot's Model and thinking level, and clears each back to the Space's default. Only a private Bot (`owner_only` and in no Group) MAY choose a Personal Model.
+
+A clear and a choice for the same field in one change are refused, so the result never depends on their order. [Model](../model/product.md) covers connecting Providers and choosing a Model.
 
 A change to the Bot's Model or its thinking level is checked against the Model the Bot would use: the Space refuses a combination the Model cannot serve and names the reset that fixes it.
 
@@ -444,7 +446,7 @@ For a Watcher, `Run now` performs one check. No change records `checked`; a chan
 | Outcome | What the Record holds |
 | --- | --- |
 | `started` | One Unattended Run and its Run id; a Watcher change says that the check found the change |
-| `skipped` | No Run, and one reason: the previous Run is active, the Automation is paused, the miss exceeds 24 hours, the creator's Account is disabled, the creator can no longer use the Bot, or the Space concurrency or hourly Firing limit is reached |
+| `skipped` | No Run, and one reason: the previous Run is active, the Automation is paused, the miss exceeds 24 hours, the creator's Account is disabled, the creator can no longer use the Bot, the Space concurrency or hourly Firing limit is reached, or the creator or Space exceeded its Model quota |
 | `checked` | A Watcher baseline or matching fingerprint, with no Bot work, Message, Working or unread state, Notification, Model use, or failure |
 
 A `started` Firing keeps its Run's later result, including `failed`, in the history.

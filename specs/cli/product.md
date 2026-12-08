@@ -122,9 +122,9 @@ A CLI session's name is the machine name and the terminal or process name the CL
 NEHA_PROVIDER_KEY=... neha provider connect openai
 ```
 
-`neha provider connect <vendor> [--base-url <url>] [--protocol <protocol>] [--thinking <level>]` overrides the preset. The Models inherit the vendor's catalog metadata.
+`neha provider connect <vendor> [--personal] [--base-url <url>] [--protocol <protocol>] [--thinking <level>]` overrides the preset. `--personal` adds a Personal Provider for the signed-in User when allowed by Space policy. The Models inherit the vendor's catalog metadata and pricing.
 
-`neha provider add` connects a custom endpoint and its Models. The key comes from `NEHA_PROVIDER_KEY` or the terminal prompt, never from the command line.
+`neha provider add [--personal]` connects a custom endpoint and its Models. The key comes from `NEHA_PROVIDER_KEY` or the terminal prompt, never from the command line.
 
 ```bash
 NEHA_PROVIDER_KEY=... neha provider add --base-url https://api.example.com/v1 \
@@ -217,12 +217,17 @@ Every Model command that accepts `<name-or-id>` uses the same exact-name resolut
 | `--tools` or `--no-tools` | `tools` |
 | `--level <LEVEL[=API]>` | One entry in a replacement thinking mapping; repeatable |
 | `--no-thinking` | `ThinkingOverride::Disabled` |
+| `--input-price <usd>` | Input rate in USD per 1M tokens |
+| `--output-price <usd>` | Output rate in USD per 1M tokens |
+| `--cache-read-price <usd>` | Optional cache read rate in USD per 1M tokens |
+| `--cache-write-price <usd>` | Optional cache write rate in USD per 1M tokens |
+| `--free` | Explicit `$0` free pricing (`input = 0`, `output = 0`) |
 
-The command requires at least one field. It accepts catalog Models and keeps every unstated field inherited. `--level` and `--no-thinking` conflict.
+The command requires at least one field. It accepts catalog Models and keeps every unstated field inherited. `--level` and `--no-thinking` conflict, and `--free` conflicts with explicit price flags.
 
-`neha model reset <name-or-id> [--field <field>]...` clears only the named overrides. The fields are `context_limit`, `max_output`, `reads_images`, `tools`, and `thinking`. With no fields, it clears every override.
+`neha model reset <name-or-id> [--field <field>]...` clears only the named overrides. The fields are `context_limit`, `max_output`, `reads_images`, `tools`, `thinking`, and `pricing`. With no fields, it clears every override.
 
-Only an Admin changes a Model. The default Model cannot be changed to `tools = false`. An invalid thinking mapping is refused without changing the Model or any Bot selection.
+An Admin changes Space Models, and a User changes their own Personal Models. The default Model cannot be changed to `tools = false`. An invalid thinking mapping is refused without changing the Model or any Bot selection.
 
 `neha model thinking set <name-or-id> --level <LEVEL[=API]>...` replaces the complete thinking mapping: a level the command does not name is removed.
 
@@ -771,6 +776,18 @@ The command MUST report source and target row counts for every migrated table, e
 
 `--dry-run` MUST NOT write database rows or key files. It MUST hold the same source Home locks as a migration. A non-empty target MUST be refused unless `--resume` replaces the Host tables and the same source Spaces in their transactions.
 
+## Usage and quotas
+
+`neha usage me [--period today|7d|month|30d|all] [--json]` prints the signed-in User's cost, cache savings, token counts, Run count, monthly Space quota status, and Model and Bot breakdowns.
+
+`neha usage space [--period today|7d|month|30d|all] [--json]` prints Space-provided spend, Deployment credit status, unpriced Space Model warnings, and Member and Model breakdowns. Only an Admin MAY run it.
+
+`neha quota show [--json]` prints the Space's monthly Member quota policy and usage for Admins, or the caller's own monthly quota status for Members.
+
+`neha quota default set --limit <usd>` and `neha quota default clear` configure the Space's default monthly Member limit. Only the Space Owner MAY run them.
+
+`neha quota member set <user> --limit <usd>|--unlimited|--default` configures one User's monthly override. The Space Owner MAY set any User; an Admin MAY set Members only.
+
 ## Operator invitations
 
 On a multi-Space Deployment, `neha operator invite [--quota N]` makes an Account invitation with a Space quota. `neha operator invitations` lists the deployment's Account invitations.
@@ -782,6 +799,12 @@ On a multi-Space Deployment, `neha operator invite [--quota N]` makes an Account
 `neha operator account reset-authenticator <account>` removes another Account's Authenticator without a code. Only an Operator MAY run it, and an Operator cannot reset their own Authenticator.
 
 `neha operator space restore <id-or-address>` restores a Space deleted within the seven-day retention and ends its old credentials. `neha operator address release <address>` releases a sealed address; a retained Space still holds it until purge. Only an Operator MAY run these.
+
+`neha operator provider connect|add|list|remove` and `neha operator model list|publish|unpublish|price|default` manage Deployment hosted Providers and authoritative Model prices.
+
+`neha operator credit list|show|grant|revoke|suspend|resume|default-initial|pause|unpause` manages per-Space dollar credit balances, audit notes, one-time Account initial credit, and the global hosted-Model pause switch.
+
+`neha operator usage [--space <space>] [--period today|7d|month|30d|all] [--json]` prints Deployment hosted spend and total committed remaining exposure. Only an Operator MAY run these commands.
 
 ## Gaps
 
