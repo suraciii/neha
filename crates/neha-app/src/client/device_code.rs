@@ -9,7 +9,7 @@ use neha::id::Id;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
-use super::{SPACE_UNREACHABLE, SignedIn, accepted, text_field};
+use super::{SPACE_UNREACHABLE, SignedIn, accepted_pairing, text_field};
 
 /// One approval code's deadline and retry schedule.
 ///
@@ -178,7 +178,7 @@ pub async fn start_pairing(
         .send()
         .await
         .context(SPACE_UNREACHABLE)?;
-    let body: Value = accepted(response)
+    let body: Value = accepted_pairing(response)
         .await?
         .json()
         .await
@@ -211,7 +211,7 @@ pub async fn poll_pairing(space_url: &str, device: &str, poll_secret: &str) -> R
     if response.status() == reqwest::StatusCode::NOT_FOUND {
         return Ok(PairingPoll::Gone);
     }
-    let body: Value = accepted(response)
+    let body: Value = accepted_pairing(response)
         .await?
         .json()
         .await
@@ -221,7 +221,7 @@ pub async fn poll_pairing(space_url: &str, device: &str, poll_secret: &str) -> R
         Some("approved") => Ok(PairingPoll::Approved {
             computer: pairing_computer(&text_field(&body, "computer")?)?,
         }),
-        other => bail!("the Space answered a pairing poll with {other:?}"),
+        Some(_) | None => bail!("the Space answered a pairing poll in an unknown state"),
     }
 }
 
@@ -245,7 +245,7 @@ pub async fn start_device_login(
         .send()
         .await
         .context(SPACE_UNREACHABLE)?;
-    let body: Value = accepted(response)
+    let body: Value = accepted_pairing(response)
         .await?
         .json()
         .await
@@ -279,7 +279,7 @@ pub async fn poll_device_login(
     if response.status() == reqwest::StatusCode::NOT_FOUND {
         return Ok(DeviceLoginPoll::Gone);
     }
-    let body: Value = accepted(response)
+    let body: Value = accepted_pairing(response)
         .await?
         .json()
         .await
@@ -291,7 +291,7 @@ pub async fn poll_device_login(
             account: serde_json::from_value(body["account"].clone())
                 .context("the approved account does not fit")?,
         }),
-        other => bail!("the Space answered a device-login poll with {other:?}"),
+        Some(_) | None => bail!("the Space answered a device-login poll in an unknown state"),
     }
 }
 

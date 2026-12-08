@@ -179,23 +179,21 @@ impl Pairings {
     /// Space twice.
     fn upgraded(mut spaces: Vec<Config>) -> Result<Self> {
         for space in &mut spaces {
-            let expected = space_key_for(&space.space_url).with_context(|| {
-                format!(
-                    "the saved computer configuration has an unusable Space URL: {}",
-                    space.space_url
-                )
-            })?;
+            let expected = space_key_for(&space.space_url).context(
+                "the saved computer configuration has an unusable Space URL; \
+                 run `neha computer pair` again",
+            )?;
             if space.space_key.trim().is_empty() {
                 // A version 1 record predates keys; deriving one must not move
                 // the record or its Workspace.
                 space.space_key = expected;
             } else if space.space_key != expected {
+                // Do not echo the stored URL or key: a pairing error is
+                // printed, and both values are part of the machine's private
+                // configuration.
                 bail!(
-                    "the saved computer configuration pairs {} with space key {}; expected {}; \
-                     run `neha computer pair` again",
-                    space.space_url,
-                    space.space_key,
-                    expected
+                    "the saved computer configuration has a Space key that does not match its \
+                     URL; run `neha computer pair` again"
                 );
             }
         }
@@ -514,14 +512,14 @@ pub async fn pair(
         )?;
         client::request_ticket(&space_url, &credential.token)
             .await
-            .with_context(|| format!("cannot ask the Space at {space_url} for a pairing ticket"))?
+            .context("cannot ask the Space for a pairing ticket")?
     } else {
         ticket
     };
 
     let paired = client::pair_with_ticket(&space_url, &ticket)
         .await
-        .with_context(|| format!("this Computer could not pair with the Space at {space_url}"))?;
+        .context("this Computer could not pair with the Space")?;
     let config = Config {
         space_key,
         space_url,
@@ -591,7 +589,7 @@ async fn pair_with_code(
     let poll_secret = client::random_secret();
     let started = client::start_pairing(&space_url, &machine, workspace_text, &token, &poll_secret)
         .await
-        .with_context(|| format!("cannot start pairing with the Space at {space_url}"))?;
+        .context("cannot start pairing with the Space")?;
     println!(
         "To pair this Computer, sign in to {space_url} and enter code {} (expires in {} minutes).",
         display_pairing_code(&started.code),
@@ -601,7 +599,7 @@ async fn pair_with_code(
 
     let computer = wait_for_remote_approval(&space_url, &started, &poll_secret)
         .await
-        .with_context(|| format!("cannot poll the pairing at {space_url}"))?;
+        .context("cannot poll the pairing")?;
     let config = Config {
         space_key,
         space_url: space_url.clone(),
@@ -659,7 +657,7 @@ pub(super) async fn wait_for_remote_approval(
         let Some(timeout) = budget.request_timeout() else {
             bail!(
                 "the pairing code expired before a User approved it; run \
-                 `neha computer pair --space {space_url}` again"
+                 `neha computer pair` again"
             );
         };
         let outcome = tokio::time::timeout(
@@ -672,13 +670,12 @@ pub(super) async fn wait_for_remote_approval(
             Ok(Ok(client::PairingPoll::Approved { computer })) => return Ok(computer),
             Ok(Ok(client::PairingPoll::Gone)) => bail!(
                 "the pairing code expired or was replaced before a User approved it; run \
-                 `neha computer pair --space {space_url}` again"
+                 `neha computer pair` again"
             ),
-            Ok(Err(error)) => {
-                eprintln!(
-                    "warning: a pairing poll failed; retrying: {}",
-                    scrub_error(&format!("{error:#}"))
-                );
+            Ok(Err(_)) => {
+                // The poll body comes from the Space and can reflect the
+                // token; retry with a local status only.
+                eprintln!("warning: a pairing poll failed; retrying");
                 budget.retry_delay()
             }
             Err(_) => {
@@ -1978,9 +1975,12 @@ mod pairings_tests {
 
         let error = format!("{:#}", Pairings::load_from(&path).unwrap_err());
         assert!(
-            error.contains("space key https://wrong.example.com")
-                && error.contains("expected https://neha.example.com"),
+            error.contains("Space key that does not match its URL"),
             "{error}"
+        );
+        assert!(
+            !error.contains("wrong.example.com") && !error.contains("neha.example.com"),
+            "the error must not reflect the stored URL or key: {error}"
         );
 
         // A Local Space's key deliberately omits the port, so a URL whose
@@ -2091,7 +2091,7 @@ mod pairings_tests {
             .unwrap()
             .flatten()
             .map(|entry| entry.file_name().to_string_lossy().into_owned())
-            .filter(|name| name.starts_with("computer.tmp-"))
+            .filter(|name| name.starts_with(".computer.json."))
             .collect();
         assert!(leftovers.is_empty(), "{leftovers:?}");
     }

@@ -1319,6 +1319,16 @@ struct ComputerDaemon {
 impl ComputerDaemon {
     /// Starts a machine-side command for one machine.
     fn spawn(machine: &MachineEnv, credential: &Path, arguments: &[&str]) -> Self {
+        Self::spawn_with_env(machine, credential, arguments, &[])
+    }
+
+    /// Starts a machine-side command with extra environment variables.
+    fn spawn_with_env(
+        machine: &MachineEnv,
+        credential: &Path,
+        arguments: &[&str],
+        environment: &[(&str, &str)],
+    ) -> Self {
         let mut command = Command::new(BIN);
         command
             .args(arguments)
@@ -1326,6 +1336,9 @@ impl ComputerDaemon {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         machine.apply(&mut command);
+        for (name, value) in environment {
+            command.env(name, value);
+        }
         let mut child = command.spawn().expect("neha computer starts");
         let lines = line_reader(child.stdout.take().unwrap());
         let errors = error_reader(child.stderr.take().unwrap());
@@ -1348,17 +1361,19 @@ impl ComputerDaemon {
         self.output = output;
     }
 
-    /// Reads this daemon's stderr until one line contains `needle`.
+    /// Reads this daemon's stderr until its structured event says `event` for
+    /// `reason`, and returns that event record.
     ///
-    /// The daemon reports a refused channel on stderr; waiting for it proves
-    /// the refusal was handled instead of inferring it from a later state.
-    fn expect_error_line(&mut self, needle: &str) {
+    /// The daemon reports a refused channel as a JSON diagnostic line;
+    /// matching its fields proves the refusal was handled without depending on
+    /// human-readable wording.
+    fn expect_error_event(&mut self, event: &str, reason: &str) -> serde_json::Value {
         let deadline = Instant::now() + Duration::from_secs(15);
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             assert!(
                 !remaining.is_zero(),
-                "the daemon did not report `{needle}`; stderr:\n{}",
+                "the daemon did not report event {event:?} reason {reason:?}; stderr:\n{}",
                 self.error_output
             );
             match self
@@ -1366,16 +1381,21 @@ impl ComputerDaemon {
                 .recv_timeout(remaining.min(Duration::from_millis(500)))
             {
                 Ok(line) => {
+                    let record = serde_json::from_str::<serde_json::Value>(&line).ok();
                     self.error_output.push_str(&line);
                     self.error_output.push('\n');
-                    if line.contains(needle) {
-                        return;
+                    if let Some(record) = record
+                        && record["target"] == "neha::computer"
+                        && record["event"] == event
+                        && record["reason"] == reason
+                    {
+                        return record;
                     }
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     panic!(
-                        "the daemon's stderr closed before it reported `{needle}`; stderr:\n{}",
+                        "the daemon's stderr closed before event {event:?}; stderr:\n{}",
                         self.error_output
                     );
                 }

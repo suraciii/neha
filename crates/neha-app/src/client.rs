@@ -513,47 +513,33 @@ fn space_unreachable(credential: &Credential) -> String {
 /// The directory is made 0700 and the file 0600, and the file moves into place
 /// whole, so a reader never sees a partly written or world-readable secret.
 pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("cannot create {}", parent.display()))?;
-        restrict(parent, 0o700)?;
-    }
-    let temporary = path.with_extension(format!("tmp-{}", std::process::id()));
-    let result = write_private_temporary(&temporary, bytes)
-        .and_then(|()| {
-            fs::rename(&temporary, path)
-                .with_context(|| format!("cannot move the file to {}", path.display()))
-        })
-        .and_then(|()| restrict(path, 0o600))
-        .and_then(|()| sync_parent_directory(path));
-    if result.is_err() {
-        // A failed write must not leave its temporary behind for the next
-        // attempt to trip over; the final name was never replaced.
-        let _ = fs::remove_file(&temporary);
-    }
+    use std::io::Write as _;
 
-    result
-}
-
-/// Writes one private temporary file and makes its bytes durable.
-fn write_private_temporary(temporary: &Path, bytes: &[u8]) -> Result<()> {
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(0o600);
-    }
-    let mut file = options
-        .open(temporary)
-        .with_context(|| format!("cannot write {}", temporary.display()))?;
-    {
-        use std::io::Write as _;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-    }
-
-    Ok(())
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent).with_context(|| format!("cannot create {}", parent.display()))?;
+    restrict(parent, 0o700)?;
+    let name = path.file_name().map_or_else(
+        || "neha".to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    // A unique name in the destination directory keeps this write from
+    // colliding with (or deleting) a file another owner left there. The
+    // named temporary file removes only itself when the write fails.
+    let mut temporary = tempfile::Builder::new()
+        .prefix(&format!(".{name}."))
+        .tempfile_in(parent)
+        .with_context(|| format!("cannot create a temporary file beside {}", path.display()))?;
+    temporary.write_all(bytes)?;
+    temporary.as_file().sync_all()?;
+    temporary
+        .persist(path)
+        .map_err(|error| error.error)
+        .with_context(|| format!("cannot move the file to {}", path.display()))?;
+    restrict(path, 0o600)?;
+    sync_parent_directory(path)
 }
 
 /// Makes a rename durable by syncing the directory that holds the file.
@@ -901,6 +887,27 @@ async fn accepted(response: reqwest::Response) -> Result<reqwest::Response> {
     bail!("the Space refused ({code}): {message}");
 }
 
+/// Accepts a pairing answer without reflecting the Space's own text.
+///
+/// A pairing request carries the machine's token and poll secret, and the CLI
+/// prints errors. The Space's body can reflect either value, so only this
+/// build's status words reach the terminal.
+pub(super) async fn accepted_pairing(response: reqwest::Response) -> Result<reqwest::Response> {
+    let status = response.status();
+    if status.is_success() {
+        return Ok(response);
+    }
+    let outcome = match status {
+        reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN => {
+            "the Space refused the pairing"
+        }
+        reqwest::StatusCode::NOT_FOUND => "the Space does not know this pairing",
+        _ if status.is_server_error() => "the Space failed the pairing request",
+        _ => "the Space refused the pairing",
+    };
+    bail!("{outcome} (HTTP {})", status.as_u16());
+}
+
 /// The pairing a Space gives a Local Computer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PairedComputer {
@@ -945,18 +952,20 @@ pub async fn diagnostics(credential: &Credential) -> Result<Value> {
 }
 
 pub async fn request_ticket(space_url: &str, token: &str) -> Result<String> {
-    let body: Value = accepted_session(
-        local_pairing_client()?
-            .post(ticket_url(space_url))
-            .bearer_auth(token)
-            .send()
-            .await
-            .context(SPACE_UNREACHABLE)?,
-    )
-    .await?
-    .json()
-    .await
-    .context("the Space did not answer with JSON")?;
+    let response = local_pairing_client()?
+        .post(ticket_url(space_url))
+        .bearer_auth(token)
+        .send()
+        .await
+        .context(SPACE_UNREACHABLE)?;
+    if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+        bail!("{SESSION_ENDED}");
+    }
+    let body: Value = accepted_pairing(response)
+        .await?
+        .json()
+        .await
+        .context("the Space did not answer with JSON")?;
 
     text_field(&body, "ticket")
 }
@@ -970,7 +979,7 @@ pub(crate) fn random_secret() -> String {
 
 /// Exchanges one local ticket for this machine's Computer and credential.
 pub async fn pair_with_ticket(space_url: &str, ticket: &str) -> Result<PairedComputer> {
-    let body: Value = accepted(
+    let body: Value = accepted_pairing(
         local_pairing_client()?
             .post(pair_url(space_url))
             .json(&pair_body(ticket))
@@ -1654,7 +1663,7 @@ pub mod test_support {
 
 #[cfg(test)]
 mod tests {
-    use super::{BotSession, space_url_key};
+    use super::{BotSession, space_url_key, write_private};
 
     #[test]
     fn a_saved_space_key_is_a_stable_readable_origin_slug() {
@@ -1732,5 +1741,29 @@ mod tests {
             .unwrap();
 
         assert!(request.headers().get(reqwest::header::HOST).is_none());
+    }
+
+    #[test]
+    fn a_private_write_does_not_delete_a_file_it_did_not_create() {
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory.path().join("credential.json");
+        // An older release's predictable temporary name and a stale process
+        // could leave this file here; this write did not create it.
+        let foreign = directory
+            .path()
+            .join(format!("credential.tmp-{}", std::process::id()));
+        std::fs::write(&foreign, b"another owner").unwrap();
+
+        write_private(&target, b"new secret").unwrap();
+
+        assert_eq!(std::fs::read(&foreign).unwrap(), b"another owner");
+        assert_eq!(std::fs::read(&target).unwrap(), b"new secret");
+        let leftovers: Vec<String> = std::fs::read_dir(directory.path())
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with(".credential.json."))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
     }
 }

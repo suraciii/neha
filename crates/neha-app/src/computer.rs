@@ -22,7 +22,7 @@ use channel::{refused_by_proxy, refused_credential};
 pub use pairing::pair;
 use pairing::{
     Config, Pairings, config_directory, denied_paths, hidden_roots, normalized_worker_url,
-    refuse_older_pairing, refuse_workspaces, same_origin, space_key_for,
+    refuse_older_pairing, refuse_workspaces, same_origin,
 };
 pub(crate) use pairing::{
     cli_session_name, credential_path, display_pairing_code, is_loopback_space_url,
@@ -84,11 +84,16 @@ pub async fn run(space: Option<String>, workspace: Option<PathBuf>) -> Result<()
     migrate_legacy_credential()?;
     let pairing_directory = config_directory()?;
     let pairings = Pairings::load()?;
-    let expected = desktop_space_url()?;
-    let mut configs = selected_pairings(&pairings, space.as_deref(), expected.as_deref())?;
+    let mut configs = selected_pairings(&pairings, space.as_deref())?;
+    // The desktop shell starts this daemon for the Space it shows. Its
+    // environment names that origin as an assertion, not as a selector: the
+    // selected pairing must be exactly that origin, and a machine paired with
+    // several Spaces needs `--space`.
+    if let Some(expected) = desktop_space_url()? {
+        assert_desktop_origin(&configs, &pairings, &expected)?;
+    }
     // The refusal below is about the saved table, not about how many Spaces
-    // this run narrowed itself to: one `--workspace` must never be written
-    // over several pairings just because an environment variable selected one.
+    // this run serves.
     apply_workspace(
         &mut configs,
         space.is_some(),
@@ -128,9 +133,11 @@ pub async fn run(space: Option<String>, workspace: Option<PathBuf>) -> Result<()
     // A machine that cannot fence a command never serves as a Computer.
     fence(&hidden)?;
     // The machine's one physical screen has one controller, whichever Space
-    // asks. All channels share this gate; their Workspaces and credentials
-    // stay separate.
-    let machine_controls: screen::MachineControls = Default::default();
+    // asks. All channels share this gate, and its file lock also excludes a
+    // second `run --space` process; Workspaces and credentials stay separate.
+    let machine_controls: screen::MachineControls = Arc::new(Mutex::new(
+        screen::MachineControl::with_lock_file(pairing_directory.join("machine-control.lock")),
+    ));
     let (stop_tx, _) = tokio::sync::watch::channel(false);
     let mut shutdown = signals::Stop::install().context("cannot listen for a stop signal")?;
     let mut tasks = tokio::task::JoinSet::new();
@@ -353,12 +360,8 @@ fn desktop_space_url() -> Result<Option<String>> {
 }
 
 /// Returns the pairings one `computer run` invocation serves.
-fn selected_pairings(
-    pairings: &Pairings,
-    requested: Option<&str>,
-    expected: Option<&str>,
-) -> Result<Vec<Config>> {
-    let mut selected = match requested {
+fn selected_pairings(pairings: &Pairings, requested: Option<&str>) -> Result<Vec<Config>> {
+    let selected = match requested {
         Some(space) => vec![pairings.find(space)?.with_context(|| {
             format!("no Local Computer pairing matches {space}; run `neha computer pair --space {space}`")
         })?],
@@ -367,17 +370,32 @@ fn selected_pairings(
     if selected.is_empty() {
         bail!("not paired: this machine has no saved Local Computer; run `neha computer pair`");
     }
-    if let Some(expected) = expected {
-        let key = space_key_for(expected)?;
-        selected.retain(|config| {
-            config.space_key == key || same_origin(&config.space_url, expected).unwrap_or(false)
-        });
-    }
-    if selected.is_empty() {
-        bail!("the Local Computer pairing belongs to another Space");
-    }
 
     Ok(selected)
+}
+
+/// Asserts that the desktop shell's origin names the one pairing this run
+/// serves.
+///
+/// `NEHA_DESKTOP_SPACE_URL` is not a selector: it says which origin the shell
+/// is showing so a daemon started by hand or for another Space cannot report
+/// online under the wrong window. A changed origin, a missing pairing, or
+/// several saved Spaces without `--space` is refused.
+fn assert_desktop_origin(selected: &[Config], pairings: &Pairings, expected: &str) -> Result<()> {
+    let matches =
+        selected.len() == 1 && same_origin(&selected[0].space_url, expected).unwrap_or(false);
+    if !matches {
+        let paired = match pairings.spaces().len() {
+            1 => "1 Space".to_owned(),
+            count => format!("{count} Spaces"),
+        };
+        bail!(
+            "the Local Computer pairing belongs to another Space; this machine is paired with \
+             {paired}; pass --space <space_key>, or let the desktop pass --space"
+        );
+    }
+
+    Ok(())
 }
 
 /// Applies one `--workspace` override to the selected Space.

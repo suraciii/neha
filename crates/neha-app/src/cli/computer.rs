@@ -40,12 +40,18 @@ pub(super) enum ComputerCommand {
     /// Capture a frame on each request from the Local viewer.
     #[command(hide = true)]
     CaptureScreen,
-    /// Start this machine's daemon with its saved pairing.
+    /// Start this machine's daemon with its saved pairings.
+    ///
+    /// Without --space every paired Space is served. NEHA_DESKTOP_SPACE_URL,
+    /// when set by the desktop, only asserts the origin of the one Space being
+    /// served; it never selects a Space.
     Run {
-        /// The Space URL or stable key; defaults to every paired Space.
+        /// The Space URL or stable key; defaults to every paired Space. The
+        /// desktop passes the Space it shows.
         #[arg(long)]
         space: Option<String>,
-        /// The Workspace root that holds one folder per Bot.
+        /// The Workspace root that holds one folder per Bot; with several
+        /// Spaces, pass --space to choose which one gets it.
         #[arg(long)]
         workspace: Option<std::path::PathBuf>,
     },

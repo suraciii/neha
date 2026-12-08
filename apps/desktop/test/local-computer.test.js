@@ -83,6 +83,80 @@ test("a hand-made local hostname keeps its port in the version 2 table", (t) => 
   assert.equal(localComputerId(file, "http://neha-dev.localhost:7001"), null);
 });
 
+test("skips a version 2 entry whose key and URL disagree", (t) => {
+  const file = fixture(t, {
+    version: 2,
+    spaces: [
+      {
+        space_key: "https://a.example.com",
+        space_url: "https://b.example.com",
+        computer: "p-other",
+        token: "never expose this",
+        workspace: "/work/other",
+      },
+    ],
+  });
+
+  assert.equal(localComputerId(file, "https://a.example.com"), null);
+  assert.equal(localComputerId(file, "https://b.example.com"), null);
+});
+
+test("skips a version 2 entry whose URL is not a pure origin", (t) => {
+  for (const space_url of [
+    "https://a.example.com/path",
+    "https://a.example.com?query",
+    "https://a.example.com#fragment",
+    "https://user:secret@a.example.com",
+  ]) {
+    const file = fixture(t, {
+      version: 2,
+      spaces: [
+        {
+          space_key: "https://a.example.com",
+          space_url,
+          computer: "p-other",
+          token: "never expose this",
+          workspace: "/work/other",
+        },
+      ],
+    });
+    assert.equal(localComputerId(file, "https://a.example.com"), null, space_url);
+  }
+  // A trailing slash is the origin form and still matches.
+  const file = fixture(t, {
+    version: 2,
+    spaces: [
+      {
+        space_key: "https://a.example.com",
+        space_url: "https://a.example.com/",
+        computer: "p-other",
+        token: "never expose this",
+        workspace: "/work/other",
+      },
+    ],
+  });
+  assert.equal(localComputerId(file, "https://a.example.com"), "p-other");
+});
+
+test("matches a version 2 local Space across port and letter case", (t) => {
+  const file = fixture(t, {
+    version: 2,
+    spaces: [
+      {
+        space_key: "http://neha-0123456789abcdef.localhost",
+        space_url: "HTTP://NEHA-0123456789ABCDEF.LOCALHOST:7337",
+        computer: "p-local",
+        token: "never expose this",
+        workspace: "/work/local",
+      },
+    ],
+  });
+
+  assert.equal(localComputerId(file, "http://neha-0123456789abcdef.localhost:7444"), "p-local");
+  assert.equal(localComputerId(file, "http://neha-0123456789abcdef.localhost:7444/"), "p-local");
+  assert.equal(localComputerId(file, "http://neha-0123456789abcdef.localhost/path"), null);
+});
+
 test("returns null for a missing or unreadable pairing", (t) => {
   assert.equal(localComputerId(path.join(os.tmpdir(), "missing-computer.json"), "http://127.0.0.1:7337"), null);
   const file = fixture(t, "not json");

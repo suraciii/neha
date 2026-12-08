@@ -1,11 +1,13 @@
 const fs = require("node:fs");
 const { spawnSync } = require("node:child_process");
 
-/** The stable key of a Space URL.
+/** The stable key of a Space URL, or null when the value is not a pure origin.
  *
  * Version 2 stores a Local Space's key without the random port its browser
  * hostname carries, so a restart still finds the same pairing. Every other
- * Space keeps its origin. The rule matches the CLI's `space_key`.
+ * Space keeps its origin. The rule matches the CLI's `space_key`: a record
+ * with userinfo, a path beyond `/`, a query, or a fragment is not a pairing
+ * identity and is refused by the Rust reader too.
  */
 function spaceKey(value) {
   if (typeof value !== "string" || value === "") return null;
@@ -15,18 +17,33 @@ function spaceKey(value) {
   } catch {
     return null;
   }
+  if (url.username !== "" || url.password !== "") return null;
+  if (url.pathname !== "/" || url.search !== "" || url.hash !== "") return null;
   if (url.protocol === "http:" && /^neha-[0-9a-f]{16}\.localhost$/.test(url.hostname)) {
     return `http://${url.hostname}`;
   }
   return url.origin;
 }
 
-/** The Computer id one pairing entry records for this Space, if any. */
+/** The Computer id one version 2 entry records for this key, if it is valid.
+ *
+ * The entry's URL must be a pure origin and the key derived from it must equal
+ * the stored `space_key`; an inconsistent or malformed record is skipped, as
+ * the CLI refuses to load it.
+ */
 function entryComputer(entry, expected) {
   if (typeof entry?.computer !== "string" || entry.computer.trim() === "") return null;
-  if (typeof entry.space_url === "string" && spaceKey(entry.space_url) === expected) return entry.computer;
-  if (typeof entry.space_key === "string" && spaceKey(entry.space_key) === expected) return entry.computer;
-  return null;
+  if (typeof entry.space_key !== "string") return null;
+  const key = spaceKey(entry.space_url);
+  if (key === null || key !== entry.space_key) return null;
+  return key === expected ? entry.computer : null;
+}
+
+/** The version 1 record's Computer id when its URL names this Space. */
+function versionOneComputer(config, expected) {
+  if (typeof config?.computer !== "string" || config.computer.trim() === "") return null;
+  if (typeof config.space_url !== "string") return null;
+  return spaceKey(config.space_url) === expected ? config.computer : null;
 }
 
 /** The paired Computer id, only when its pairing belongs to this Local Space.
@@ -46,7 +63,7 @@ function localComputerId(configFile, spaceUrl) {
       }
       return null;
     }
-    return entryComputer(config, expected);
+    return versionOneComputer(config, expected);
   } catch {
     return null;
   }
