@@ -240,6 +240,28 @@ pub(super) async fn stdio_spec(
     acting: Id,
     server: &McpServerView,
 ) -> Result<crate::stdio::StdioSpec, String> {
+    let credential = selected_mcp_credential(secrets, server.server, acting)
+        .await
+        .map_err(str::to_owned)?;
+    stdio_spec_with_credential(state, local_plugins, blobs, allow_stdio, credential, server).await
+}
+
+/// Resolves one stdio server's launch with the credential the caller already
+/// selected.
+///
+/// A relayed request reads the caller's credential once and uses that same one
+/// for the discovery, the launch, and the redaction of the answer: a Vault
+/// write between those steps cannot make the server receive one token while
+/// the response is scrubbed with another.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn stdio_spec_with_credential(
+    state: crate::state::StateRef<'_>,
+    local_plugins: Option<&LocalPluginRoot>,
+    blobs: &Blobs,
+    allow_stdio: bool,
+    credential: Option<String>,
+    server: &McpServerView,
+) -> Result<crate::stdio::StdioSpec, String> {
     let local_plugins = local_plugins.ok_or_else(|| crate::hosting::STDIO_REFUSAL.to_owned())?;
     let (locations, plugin_root, guard) =
         installed_stdio_package(state, blobs, allow_stdio, server).await?;
@@ -274,9 +296,6 @@ pub(super) async fn stdio_spec(
     // one component at a time, when it starts the server. The package root is
     // extracted for this launch and must already be there.
     let cwd = recorded_working_directory(&recorded, &plugin_root, &plugin_data)?;
-    let credential = selected_mcp_credential(secrets, server.server, acting)
-        .await
-        .map_err(str::to_owned)?;
 
     Ok(crate::stdio::StdioSpec {
         command,

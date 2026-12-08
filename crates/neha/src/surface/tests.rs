@@ -1,11 +1,11 @@
 use super::{
     BotComputer, BotCreate, BotPicture, BotPictureColour, BotPictureShape, BotUpdate,
-    COMPACTION_CAPABILITY, ClientFrame, CommandCall, MEMORY_CAPABILITY, McpAdd, McpSignInStart,
-    MessageSend, ModelSpec, PACKAGE_REPORT_CAPABILITY, PLAN_CAPABILITY, PROTOCOL_VERSION,
-    ProviderAdd, ProviderConnect, ProviderProtocol, SCREEN_CAPABILITY, STANDING_WORK_CAPABILITY,
-    ServerFrame, Thinking, ThinkingApi, ThinkingLevel, ThinkingLevelInput, ThinkingOption,
-    VAULT_CAPABILITY, VAULT_UPDATE_CAPABILITY, VaultSecret, VaultSet, VaultUpdate,
-    event_capability,
+    COMPACTION_CAPABILITY, ClientFrame, CommandCall, MEMORY_CAPABILITY, McpAdd, McpAppCall,
+    McpAppResource, McpSignInStart, MessageSend, ModelSpec, PACKAGE_REPORT_CAPABILITY,
+    PLAN_CAPABILITY, PROTOCOL_VERSION, ProviderAdd, ProviderConnect, ProviderProtocol,
+    SCREEN_CAPABILITY, STANDING_WORK_CAPABILITY, ServerFrame, Thinking, ThinkingApi, ThinkingLevel,
+    ThinkingLevelInput, ThinkingOption, VAULT_CAPABILITY, VAULT_UPDATE_CAPABILITY, VaultSecret,
+    VaultSet, VaultUpdate, event_capability,
 };
 use crate::error::ErrorCode;
 use crate::id::Id;
@@ -1160,6 +1160,51 @@ fn mcp_sign_in_commands_round_trip() {
             path: None,
             iss: None,
         }
+    );
+}
+
+#[test]
+fn mcp_app_commands_round_trip() {
+    let message = Id::new();
+    let call = CommandCall::McpAppCall(McpAppCall {
+        message,
+        tool: "search".to_owned(),
+        arguments: serde_json::json!({"query": "hi"}),
+        confirmed: false,
+    });
+    let text = serde_json::to_string(&call).unwrap();
+    assert!(text.contains("\"name\":\"mcp_app_call\""), "{text}");
+    assert!(
+        !text.contains("confirmed"),
+        "an unconfirmed call omits the flag: {text}"
+    );
+    assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), call);
+
+    // A confirmation is the one field a retry adds, and it survives the wire
+    // both ways.
+    let confirmed = CommandCall::McpAppCall(McpAppCall {
+        message,
+        tool: "wipe".to_owned(),
+        arguments: serde_json::json!({"scope": "all"}),
+        confirmed: true,
+    });
+    let text = serde_json::to_string(&confirmed).unwrap();
+    assert!(text.contains("\"confirmed\":true"), "{text}");
+    assert_eq!(
+        serde_json::from_str::<CommandCall>(&text).unwrap(),
+        confirmed
+    );
+
+    let resource = CommandCall::McpAppResource(McpAppResource {
+        message,
+        uri: "ui://docs/app".to_owned(),
+    });
+    let text = serde_json::to_string(&resource).unwrap();
+    assert!(text.contains("\"name\":\"mcp_app_resource\""), "{text}");
+    assert!(text.contains("\"uri\":\"ui://docs/app\""), "{text}");
+    assert_eq!(
+        serde_json::from_str::<CommandCall>(&text).unwrap(),
+        resource
     );
 }
 

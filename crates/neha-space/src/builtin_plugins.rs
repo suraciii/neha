@@ -52,7 +52,7 @@ fn package(
     }
 }
 
-static PACKAGES: LazyLock<[BuiltinPackage; 4]> = LazyLock::new(|| {
+static PACKAGES: LazyLock<[BuiltinPackage; 5]> = LazyLock::new(|| {
     [
         package(
             "linear",
@@ -139,6 +139,28 @@ static PACKAGES: LazyLock<[BuiltinPackage; 4]> = LazyLock::new(|| {
                 (
                     "assets/icon.svg",
                     include_bytes!("../data/plugins/context7/assets/icon.svg"),
+                ),
+            ],
+        ),
+        package(
+            "excalidraw",
+            "1.0.0",
+            "Draw diagrams and whiteboards from your conversations.",
+            "design",
+            &["excalidraw", "diagram", "whiteboard", "canvas"],
+            include_bytes!("../data/plugins/excalidraw/assets/icon.svg"),
+            &[
+                (
+                    "plugin.json",
+                    include_bytes!("../data/plugins/excalidraw/plugin.json"),
+                ),
+                (
+                    "mcp.json",
+                    include_bytes!("../data/plugins/excalidraw/mcp.json"),
+                ),
+                (
+                    "assets/icon.svg",
+                    include_bytes!("../data/plugins/excalidraw/assets/icon.svg"),
                 ),
             ],
         ),
@@ -270,7 +292,7 @@ mod tests {
         }
         assert_eq!(
             names,
-            BTreeSet::from(["context7", "linear", "notion", "sentry"])
+            BTreeSet::from(["context7", "excalidraw", "linear", "notion", "sentry"])
         );
         assert_eq!(find("github"), None);
         assert_eq!(find("figma"), None);

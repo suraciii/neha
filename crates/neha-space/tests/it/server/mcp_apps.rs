@@ -99,6 +99,34 @@ async fn the_card_sandbox_proxy_serves_the_fixed_relay_page() {
         page.contains(r#"Content-Security-Policy"#),
         "the app's policy meta is built by the page: {page}"
     );
+    // The clipboard grant is the host's decision, carried by the mount
+    // message, and it is set before the app's document is assigned so the
+    // frame never loads without the grant the Card declared.
+    assert!(
+        page.contains("data.clipboardWrite === true"),
+        "the mount reads the host's clipboard decision: {page}"
+    );
+    let grant = page
+        .find(r#"frame.setAttribute("allow", "clipboard-write")"#)
+        .expect("the mount grants the clipboard to the frame");
+    let document = page
+        .find("frame.srcdoc =")
+        .expect("the mount assigns the app's document");
+    assert!(
+        grant < document,
+        "the clipboard grant precedes the app's document"
+    );
+    // The app's own document may hold the keyboard. The relay reports Escape
+    // to the host so a fullscreen Card can still return, without cancelling
+    // the app's own handling of the key.
+    assert!(
+        page.contains("__nehaEscape"),
+        "the app relay reports Escape: {page}"
+    );
+    assert!(
+        page.contains(r#"post({ neha: "sandbox-escape" })"#),
+        "the proxy forwards the app's Escape: {page}"
+    );
 
     running.shutdown().await;
 }
@@ -236,6 +264,7 @@ async fn an_mcp_app_tool_records_its_card_and_html() {
                     "uri": "ui://docs/search",
                     "mimeType": "text/html;profile=mcp-app",
                     "text": html,
+                    "_meta": {"ui": {"permissions": {"clipboardWrite": {}}}},
                 }],
             }),
             json!({
@@ -299,6 +328,16 @@ async fn an_mcp_app_tool_records_its_card_and_html() {
         })
     );
     assert_eq!(card["csp"], json!(neha_space::mcp::DEFAULT_APP_CSP));
+    // The Card names the server the Space recorded and the permission the
+    // resource declared, so a client can relay the app's calls and grant
+    // only what the Space accepted.
+    let server = events
+        .iter()
+        .find(|event| event.kind == EventKind::McpServerAdded)
+        .map(|event| event.data["server"].clone())
+        .expect("the run connected one server");
+    assert_eq!(card["server"], server);
+    assert_eq!(card["permissions"], json!(["clipboard-write"]));
     assert_eq!(
         carded[0].data["text"],
         json!(""),
@@ -1625,6 +1664,87 @@ async fn an_mcp_resource_block_reaches_the_model_with_its_metadata() {
             "the block's metadata reaches the Model: {body}"
         );
     }
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    server_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_app_relays_a_tool_call_and_a_resource_read_over_the_command_surface() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let resource = json!({
+        "contents": [{
+            "uri": "ui://docs/search",
+            "mimeType": "text/html;profile=mcp-app",
+            "text": "<html>the app</html>",
+        }],
+    });
+    // The run records the Card this command surface relays for; its answer
+    // spells the credential, so the relay must redact it on the way back.
+    let (_chat, _run, events, _log, _recorded, server_task, provider_task) = mcp_app_run_with(
+        &running,
+        &mut socket,
+        json!({"ui": {"resourceUri": "ui://docs/search"}}),
+        resource,
+        json!({
+            "content": [{"type": "text", "text": "the answer is token-1"}],
+            "structuredContent": {"kept": "kept"},
+        }),
+        "token-1",
+    )
+    .await;
+    let message = events
+        .iter()
+        .find_map(|event| {
+            (event.kind == EventKind::MessageAdded && event.data.get("card").is_some())
+                .then(|| id_of(&event.data["message"]))
+        })
+        .expect("the run staged one app Card");
+
+    // The command names only the Message: the server and credential come
+    // from the record and the caller's Vault.
+    let called = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::McpAppCall(neha::surface::McpAppCall {
+            message,
+            tool: "search".to_owned(),
+            arguments: json!({"query": "again"}),
+            confirmed: false,
+        }),
+    )
+    .await;
+    assert_eq!(called["status"], json!("ok"), "{called}");
+    assert_eq!(
+        called["result"]["content"][0]["text"],
+        json!("the answer is [redacted]"),
+        "{called}"
+    );
+    assert_eq!(called["result"]["structuredContent"]["kept"], json!("kept"));
+
+    // A resource read relays the app's document, and its text is scrubbed
+    // like every other answer.
+    let read = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::McpAppResource(neha::surface::McpAppResource {
+            message,
+            uri: "ui://docs/search".to_owned(),
+        }),
+    )
+    .await;
+    assert_eq!(read["status"], json!("ok"), "{read}");
+    assert_eq!(
+        read["result"]["contents"][0],
+        json!({
+            "uri": "ui://docs/search",
+            "mimeType": neha_space::mcp::APP_MIME_TYPE,
+            "text": "<html>the app</html>",
+        })
+    );
 
     socket.close(None).await.unwrap();
     provider_task.abort();

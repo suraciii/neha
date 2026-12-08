@@ -497,6 +497,9 @@ impl RedactingRuntime<'_> {
         if !is_app {
             return Some("the MCP server's app is not an MCP App".to_owned());
         }
+        // The permissions are read before the HTML takes the resource's bytes:
+        // the Card keeps the ones the server declared and this build knows.
+        let permissions = resource.permissions();
         // The policy is composed from the credential the call uses, so a
         // declared origin that names it never enters the record. A stdio call
         // may have no credential at all.
@@ -523,7 +526,15 @@ impl RedactingRuntime<'_> {
         }
         // The policy, the File name, and every field of the Card are strings
         // the record keeps: the run's scrubber reaches all of them.
-        let card = scrubbed_app_card(arguments, &answer.raw, credential, &csp, scrubbed);
+        let card = scrubbed_app_card(
+            arguments,
+            &answer.raw,
+            credential,
+            &csp,
+            scrubbed,
+            declared.server,
+            &permissions,
+        );
         if card.validate().is_err() {
             return Some("the MCP server's app does not fit a Card".to_owned());
         }
@@ -581,7 +592,10 @@ impl RedactingRuntime<'_> {
                     scrubbed_credential_text("", credential, scrubbed),
                     card,
                 )
-                .into_draft(),
+                .into_draft()
+                // The Card names the server it came from, which an older
+                // reader refuses as a newer version instead of corruption.
+                .at_version(2),
             ],
         );
         None

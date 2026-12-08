@@ -31,7 +31,7 @@ mod prompt;
 mod recorder;
 mod recovery;
 mod runtime;
-pub(crate) use runtime::{ScreenOffer, discover_server_tools};
+pub(crate) use runtime::{McpDiscoveryFailure, ScreenOffer, discover_server_tools};
 
 pub(crate) use lifecycle::start_run;
 pub use lifecycle::{

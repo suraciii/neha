@@ -1,13 +1,21 @@
 import { createEffect, createSignal, onCleanup, onSettled, Show } from "solid-js";
-import type { Card, FileSummary, SendOutcome } from "@/shared/api";
+import type {
+  Card,
+  Commands,
+  FileSummary,
+  McpAppCallResult,
+  McpAppResourceResult,
+  SendOutcome,
+} from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
+import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import type { ResolvedTheme } from "@/shared/lib/theme";
-import { resolvedTheme } from "@/shared/lib/theme";
 import {
-  CARD_HOST_CAPABILITIES,
   CARD_HOST_INFO,
   CARD_PROTOCOL_VERSION,
+  cardAllowsClipboardWrite,
   cardCsp,
+  cardHostCapabilities,
   cardLink,
   cardMessageText,
   cardSandboxUrl,
@@ -23,8 +31,16 @@ interface AppCardProps {
   card: Card;
   // The File that holds the Card's HTML, as the Chat lists it.
   file: FileSummary | null;
+  // The Message that carries the Card. An app's call names it, so the Space
+  // reads the server from the Card's own record instead of trusting the app.
+  message: string;
+  // The command transport an app's calls are relayed through.
+  commands: Commands;
   // Puts the text a Card asks for in the Chat, through the Chat's own send.
   onSend: (text: string) => Promise<SendOutcome>;
+  // Opens the Plugins page, where the Card's server signs in. A Chat that
+  // offers no route still shows the hint, without the control.
+  onOpenPlugins?: () => void;
   // The Chat retired this Card's row: the row is hidden but stays attached, and
   // the host asks the app to tear its resource down. The app's answer (or the
   // bounded wait) closes the row, and only then may `onClosed` take it away.
@@ -62,6 +78,12 @@ interface ProxyMessage {
 interface ProxyNavigation {
   neha: "sandbox-navigation";
 }
+// The reader pressed Escape while the app's own document held the keyboard.
+// The relay reports the key without cancelling the app's handling of it, so a
+// fullscreen Card can return to the Chat.
+interface ProxyEscape {
+  neha: "sandbox-escape";
+}
 
 // The document the host hands the proxy once it is ready: the Card's exact
 // bytes, unparsed, and the policy the proxy prepends as a meta tag. The proxy's
@@ -71,6 +93,9 @@ interface ProxyMount {
   neha: "mount";
   html: string;
   csp: string;
+  // The app's resource declared that it may write the clipboard, so the proxy
+  // mirrors the permission onto the frame it mounts.
+  clipboardWrite?: boolean;
 }
 
 // One host→Card JSON-RPC message, relayed by the proxy into the Card's frame.
@@ -79,17 +104,46 @@ interface ProxyPost {
   payload: unknown;
 }
 
+// The two ways a Card may sit in the Chat: in the Message's own flow, or over
+// the whole viewport until the reader leaves.
+type CardDisplayMode = "inline" | "fullscreen";
+
+const CARD_DISPLAY_MODES: readonly CardDisplayMode[] = ["inline", "fullscreen"];
+
 // The host context a Card reads, per the MCP Apps schema.
 interface CardHostContext {
   theme: ResolvedTheme;
   locale: string;
+  displayMode: CardDisplayMode;
+  availableDisplayModes: readonly CardDisplayMode[];
   containerDimensions: { width: number; height: number };
+}
+
+// A tool call the server marks destructive, held until the reader confirms it.
+// The request's id waits with it, so the app's answer names the request it made.
+interface PendingCall {
+  id: unknown;
+  // The name the App asked to call, kept for execution.
+  tool: string;
+  // What the confirmation row shows: the server's scrubbed label.
+  label: string;
+  arguments: Record<string, unknown>;
+  description: string;
 }
 
 // How long the host keeps a retired Card's row attached while it waits for the
 // app's answer to the teardown request. A document that never answers must not
 // hold its row forever, so the wait is bounded; the answer closes it sooner.
 const TEARDOWN_ACK_MS = 500;
+
+// How long an app's relayed call or resource read may take. The Space's own
+// wait is 90 seconds; one that outlives it is answered with a fixed error.
+const MCP_APP_TIMEOUT_MS = 90_000;
+
+// What a failed relay tells the app: that it failed, never what the Space's
+// error carried.
+const CALL_FAILED = "the tool call did not go through";
+const RESOURCE_FAILED = "the resource could not be read";
 
 // The host's teardown requests, numbered so an answer names the one Card it is
 // for.
@@ -124,7 +178,7 @@ function objectOf(value: unknown): Record<string, unknown> | null {
 
 // The proxy's protocol message a window message is, when it is one. A window
 // message that is not the proxy's protocol is not part of the relay.
-type ProxyNotice = ProxyReady | ProxyMessage | ProxyNavigation;
+type ProxyNotice = ProxyReady | ProxyMessage | ProxyNavigation | ProxyEscape;
 
 function proxyNoticeOf(value: unknown): ProxyNotice | null {
   const notice = objectOf(value);
@@ -133,6 +187,7 @@ function proxyNoticeOf(value: unknown): ProxyNotice | null {
     case "sandbox-ready":
     case "sandbox-message":
     case "sandbox-navigation":
+    case "sandbox-escape":
       return notice as unknown as ProxyNotice;
     default:
       return null;
@@ -145,6 +200,10 @@ function proxyNoticeOf(value: unknown): ProxyNotice | null {
 export default function AppCard(props: AppCardProps) {
   let container: HTMLDivElement | undefined;
   let frame: HTMLIFrameElement | undefined;
+  // The observer that reports the room the Card's frame really has. It is
+  // installed once the container exists, and it also watches the frame, whose
+  // height changes when a confirmation or sign-in row is added above it.
+  let resizeObserver: ResizeObserver | undefined;
   // The Card's HTML exactly as the Space served it, and the policy it runs
   // under. The host never parses or rewrites the document: the proxy prepends
   // the policy meta itself.
@@ -153,6 +212,14 @@ export default function AppCard(props: AppCardProps) {
   const [height, setHeight] = createSignal(INITIAL_CARD_HEIGHT);
   // The proxy answered ready, so it may be handed the Card's document.
   const [proxyReady, setProxyReady] = createSignal(false);
+  // The Card's place: in the Message's flow, or over the viewport. Only the
+  // wrapper's class and the frame's style change; the element stays attached.
+  const [displayMode, setDisplayMode] = createSignal<CardDisplayMode>("inline");
+  // A destructive tool the reader must confirm before the Space runs it.
+  const [pendingCall, setPendingCall] = createSignal<PendingCall | null>(null);
+  const [confirming, setConfirming] = createSignal(false);
+  // The Card's server needs the reader to connect an account before a call.
+  const [authRequired, setAuthRequired] = createSignal(false);
 
   // The view answered initialize and may now receive the tool's data. Only the
   // view's own `ui/notifications/initialized` starts that: the notification is
@@ -164,9 +231,12 @@ export default function AppCard(props: AppCardProps) {
   // The Card's inner document navigated: the relay is dead for good, and no
   // further app data may reach that frame.
   let revoked = false;
-  // The theme and the language the Card last heard, so a change is told once.
+  // The host context the Card last heard, so a change is told once: its theme,
+  // its language, the mode it occupies, and the room it has.
   let toldLocale: string | null = null;
   let toldTheme: ResolvedTheme | null = null;
+  let toldDisplayMode: CardDisplayMode | null = null;
+  let toldDimensions: string | null = null;
   // The teardown request the host sent for this Card's document, if it sent
   // one: the request id an answer must name, and the row-removal wait. The
   // request goes at most once, whether the Chat retired the row (`closing`) or
@@ -181,6 +251,10 @@ export default function AppCard(props: AppCardProps) {
   // this Chat's view frozen while it closes — and that must not read the bytes
   // again or reset the app.
   let shownDocument: string | null = null;
+  // The document generation a relayed answer belongs to. A reply that arrives
+  // after the app navigated away or a new document mounted must not answer for
+  // the document that is no longer there.
+  let documentGeneration = 0;
 
   // Sends one control message to the proxy frame. The proxy is sandboxed, so
   // its origin is opaque; the source window is the identity the host checks on
@@ -213,7 +287,12 @@ export default function AppCard(props: AppCardProps) {
     ({ card, ready }) => {
       if (!card || !ready || mounted || revoked) return;
       mounted = true;
-      tellProxy({ neha: "mount", html: card.html, csp: card.csp });
+      tellProxy({
+        neha: "mount",
+        html: card.html,
+        csp: card.csp,
+        ...(cardAllowsClipboardWrite(props.card) ? { clipboardWrite: true } : {}),
+      });
     },
   );
 
@@ -229,16 +308,28 @@ export default function AppCard(props: AppCardProps) {
       const document = JSON.stringify([id, size, csp]);
       if (document === shownDocument) return;
       shownDocument = document;
-      // A new document starts a new frame, a new relay, and a new handshake.
+      documentGeneration += 1;
+      // The frame a previous document mounted is leaving; it need not keep
+      // reporting a size to the observer.
+      if (frame) resizeObserver?.unobserve(frame);
+      // A new document starts a new frame, a new relay, and a new handshake. A
+      // fullscreen Card returns to its Message rather than covering the new one,
+      // and a confirmation or sign-in hint belongs to the document that asked.
       setSource(null);
       setFailed(false);
       setProxyReady(false);
+      setDisplayMode("inline");
+      setPendingCall(null);
+      setConfirming(false);
+      setAuthRequired(false);
       mounted = false;
       revoked = false;
       answered = false;
       ready = false;
       toldLocale = null;
       toldTheme = null;
+      toldDisplayMode = null;
+      toldDimensions = null;
       if (id === null) {
         setFailed(true);
         return;
@@ -267,46 +358,77 @@ export default function AppCard(props: AppCardProps) {
     return Math.max(0, Math.round(width));
   }
 
+  // The height the frame really occupies. In fullscreen the inline request no
+  // longer decides it, so the app is told the room it has instead.
+  function frameHeight(): number {
+    const rect = frame?.getBoundingClientRect().height ?? 0;
+    return Math.max(0, Math.round(rect));
+  }
+
   // What a Card reads about its host: the client's current theme, the reader's
-  // language, and the size the frame occupies.
+  // language, the mode it occupies, and the size the frame really has.
   function hostContext(): CardHostContext {
+    const mode = displayMode();
     return {
       theme: cardTheme(),
       locale: cardLocale(),
-      containerDimensions: { width: containerWidth(), height: height() },
+      displayMode: mode,
+      availableDisplayModes: [...CARD_DISPLAY_MODES],
+      // An inline Card occupies the height it asked for; a fullscreen one fills
+      // the viewport below its bar, whatever the inline request was.
+      containerDimensions: {
+        width: containerWidth(),
+        height: mode === "fullscreen" ? frameHeight() : height(),
+      },
     };
   }
 
-  // Tells the Card the reader's theme and language when either changes while
-  // the Card is open, so an open app does not stay in the previous one.
-  function tellHostContext(language = cardLocale(), theme = resolvedTheme()) {
-    if (!ready || (language === toldLocale && theme === toldTheme)) return;
-    toldLocale = language;
-    toldTheme = theme;
-    post({
-      method: "ui/notifications/host-context-changed",
-      params: { theme, locale: language },
-    });
+  // Posts one host context the Card has not heard yet: the theme, the language,
+  // the mode it occupies, and the room it has all travel together, and a
+  // context it already heard is not told again.
+  function publishHostContext(context: CardHostContext) {
+    if (!ready) return;
+    const dimensions = `${context.containerDimensions.width}x${context.containerDimensions.height}`;
+    if (
+      context.locale === toldLocale &&
+      context.theme === toldTheme &&
+      context.displayMode === toldDisplayMode &&
+      dimensions === toldDimensions
+    ) {
+      return;
+    }
+    toldLocale = context.locale;
+    toldTheme = context.theme;
+    toldDisplayMode = context.displayMode;
+    toldDimensions = dimensions;
+    post({ method: "ui/notifications/host-context-changed", params: context });
   }
-  // The effect tracks both; it waits for the handshake through `ready`.
+
+  // Every signal the context carries is read in the compute phase, so a change
+  // to the theme, the language, the mode, or the frame's height sends the whole
+  // context at the next flush. The ResizeObserver covers the one thing that is
+  // layout rather than a signal: the container's own size.
   createEffect(
-    () => ({ language: cardLocale(), theme: resolvedTheme() }),
-    ({ language, theme }) => tellHostContext(language, theme),
+    () => hostContext(),
+    (context) => publishHostContext(context),
   );
 
-  // Answers the Card's initialize request. The Host offers the Card no tools
-  // and no resources of its own, so it advertises neither. The tool's call and
-  // its answer wait for the view's own initialized notification.
+  // Answers the Card's initialize request. A Card that names the server that
+  // made it is offered that server's tools and resources; a historical Card
+  // that names none is offered neither. The tool's call and its answer wait for
+  // the view's own initialized notification.
   function initialize(id: unknown) {
     const context = hostContext();
     answered = true;
     ready = false;
     toldLocale = context.locale;
     toldTheme = context.theme;
+    toldDisplayMode = context.displayMode;
+    toldDimensions = `${context.containerDimensions.width}x${context.containerDimensions.height}`;
     answer(id, {
       protocolVersion: CARD_PROTOCOL_VERSION,
       hostInfo: { ...CARD_HOST_INFO },
-      hostCapabilities: { ...CARD_HOST_CAPABILITIES },
+      hostCapabilities: cardHostCapabilities(props.card),
       hostContext: context,
     });
   }
@@ -326,7 +448,137 @@ export default function AppCard(props: AppCardProps) {
     });
     // The reader may have changed the theme or the language while the handshake
     // ran.
-    tellHostContext();
+    publishHostContext(hostContext());
+  }
+
+  // The reader left fullscreen: the Card returns to its Message, and the app is
+  // told the room it has there. The frame element never moves, so the app's
+  // document and state survive the switch.
+  function exitFullscreen() {
+    if (displayMode() !== "fullscreen") return;
+    // The context effect sends the new mode and room once the flush lays the
+    // frame out at its inline height again.
+    setDisplayMode("inline");
+  }
+
+  // Escape leaves fullscreen while fullscreen is the surface that covers the
+  // Chat. The registration lives exactly as long as the mode does.
+  createEffect(
+    () => displayMode() === "fullscreen",
+    (fullscreen) => {
+      if (!fullscreen) return;
+      return openShortcutLayer({ id: "app-card", close: exitFullscreen });
+    },
+  );
+
+  // Relays one `tools/call` to the Space. The app never names the server or a
+  // credential: the Message names both, and the Space reads them from the
+  // Card's record and the reader's own Vault.
+  async function callTool(
+    id: unknown,
+    tool: string,
+    args: Record<string, unknown>,
+    confirmed: boolean,
+  ) {
+    const generation = documentGeneration;
+    let result: McpAppCallResult;
+    try {
+      result = await props.commands.command<McpAppCallResult>(
+        "mcp_app_call",
+        {
+          message: props.message,
+          tool,
+          arguments: args,
+          ...(confirmed ? { confirmed: true } : {}),
+        },
+        MCP_APP_TIMEOUT_MS,
+      );
+    } catch {
+      if (generation !== documentGeneration) return;
+      refuse(id, -32603, CALL_FAILED);
+      return;
+    }
+    if (generation !== documentGeneration || revoked) return;
+    if (result?.status === "ok") {
+      setAuthRequired(false);
+      answer(id, result.result);
+      return;
+    }
+    if (result?.status === "confirmation_required") {
+      // A destructive tool waits for the reader. Only one call is held at a
+      // time: replacing it would leave the first request unanswered.
+      if (!confirmed && pendingCall() === null) {
+        setAuthRequired(false);
+        setPendingCall({
+          id,
+          tool,
+          label: result.tool || tool,
+          arguments: args,
+          description: result.description,
+        });
+        return;
+      }
+      refuse(id, -32603, CALL_FAILED);
+      return;
+    }
+    if (result?.status === "auth_required") {
+      setAuthRequired(true);
+      refuse(id, -32603, "connect your account to continue");
+      return;
+    }
+    refuse(id, -32603, CALL_FAILED);
+  }
+
+  // Runs the call the reader confirmed, and answers the request it held.
+  async function confirmCall() {
+    const pending = pendingCall();
+    if (!pending || confirming()) return;
+    setConfirming(true);
+    try {
+      await callTool(pending.id, pending.tool, pending.arguments, true);
+    } finally {
+      setConfirming(false);
+      setPendingCall(null);
+    }
+  }
+
+  // Declines the held call: the app learns the reader said no, and the Card
+  // stays in place.
+  function cancelCall() {
+    const pending = pendingCall();
+    if (!pending) return;
+    setPendingCall(null);
+    refuse(pending.id, -32603, "the user did not confirm the tool call");
+  }
+
+  // Relays one `resources/read` to the Space. The app names a `ui://` resource
+  // of its own server; the Space checks the URI and returns the text it read.
+  async function readResource(id: unknown, uri: string) {
+    const generation = documentGeneration;
+    let result: McpAppResourceResult;
+    try {
+      result = await props.commands.command<McpAppResourceResult>(
+        "mcp_app_resource",
+        { message: props.message, uri },
+        MCP_APP_TIMEOUT_MS,
+      );
+    } catch {
+      if (generation !== documentGeneration) return;
+      refuse(id, -32603, RESOURCE_FAILED);
+      return;
+    }
+    if (result?.status === "ok") {
+      if (generation !== documentGeneration || revoked) return;
+      answer(id, result.result);
+      return;
+    }
+    if (generation !== documentGeneration || revoked) return;
+    if (result?.status === "auth_required") {
+      setAuthRequired(true);
+      refuse(id, -32603, "connect your account to continue");
+      return;
+    }
+    refuse(id, -32603, RESOURCE_FAILED);
   }
 
   function dispatch(message: CardMessage) {
@@ -348,10 +600,58 @@ export default function AppCard(props: AppCardProps) {
         if (typeof next === "number" && Number.isFinite(next)) setHeight(clampCardHeight(next));
         return;
       }
-      case "tools/call":
-        // The host advertises no server tools, so a Card cannot call one.
-        if (asked) refuse(id, -32601, "the host offers no tools");
+      case "tools/call": {
+        if (!asked) return;
+        // Only a Card that names its server has a tool to call: a historical
+        // Card was offered no server capabilities, so it has nothing to relay.
+        if (!props.card.server) {
+          refuse(id, -32601, "the host offers no tools");
+          return;
+        }
+        const name = params.name;
+        const args = params.arguments;
+        if (typeof name !== "string" || name.trim() === "") {
+          refuse(id, -32602, "the card named no tool");
+          return;
+        }
+        if (
+          args !== undefined &&
+          args !== null &&
+          (typeof args !== "object" || Array.isArray(args))
+        ) {
+          refuse(id, -32602, "the card's tool arguments must be an object");
+          return;
+        }
+        void callTool(id, name, (args ?? {}) as Record<string, unknown>, false);
         return;
+      }
+      case "resources/read": {
+        if (!asked) return;
+        if (!props.card.server) {
+          refuse(id, -32601, "the host offers no resources");
+          return;
+        }
+        const uri = params.uri;
+        if (typeof uri !== "string" || uri === "") {
+          refuse(id, -32602, "the card named no resource");
+          return;
+        }
+        void readResource(id, uri);
+        return;
+      }
+      case "ui/request-display-mode": {
+        if (!asked) return;
+        const mode = params.mode;
+        if (mode !== "inline" && mode !== "fullscreen") {
+          refuse(id, -32602, "the host offers inline or fullscreen");
+          return;
+        }
+        // The app hears the mode the host took, then the same change reaches it
+        // as host context like any other.
+        setDisplayMode(mode);
+        answer(id, { mode });
+        return;
+      }
       case "ui/open-link": {
         if (!asked) return;
         const link = cardLink(params.url);
@@ -413,8 +713,14 @@ export default function AppCard(props: AppCardProps) {
   function revoke() {
     if (revoked) return;
     revoked = true;
+    documentGeneration += 1;
     setProxyReady(false);
     setFailed(true);
+    // A document that left what the host mounted cannot fill the viewport: the
+    // failure line takes the Message's place like any other.
+    setDisplayMode("inline");
+    setPendingCall(null);
+    setAuthRequired(false);
   }
 
   // Lets the retired row leave: the app answered the teardown request, or the
@@ -508,6 +814,12 @@ export default function AppCard(props: AppCardProps) {
         if (!mounted) return;
         revoke();
         return;
+      case "sandbox-escape":
+        // The app's own document held the keyboard. Escape still returns the
+        // Card from fullscreen; the app keeps whatever it did with the key.
+        if (!mounted || revoked) return;
+        exitFullscreen();
+        return;
     }
   }
 
@@ -516,6 +828,33 @@ export default function AppCard(props: AppCardProps) {
     window.addEventListener("message", listener);
     return () => window.removeEventListener("message", listener);
   });
+
+  // The room a Card has changes with the window, the Message's layout, or the
+  // mode it occupies. A ready app hears the new dimensions; an app still
+  // handshaking learns them from its initialize answer.
+  onSettled(() => {
+    if (typeof ResizeObserver === "undefined" || !container) return;
+    const observer = new ResizeObserver(() => publishHostContext(hostContext()));
+    observer.observe(container);
+    resizeObserver = observer;
+    if (frame) observer.observe(frame);
+    return () => {
+      resizeObserver = undefined;
+      observer.disconnect();
+    };
+  });
+
+  // A confirmation or sign-in row takes room above the frame without changing
+  // the wrapper's own box. The fullscreen frame's measured height decides the
+  // app's containerDimensions, so the app must hear the new room.
+  createEffect(
+    () => ({ pending: pendingCall(), auth: authRequired() }),
+    () => {
+      if (!ready) return;
+      const scheduled = requestAnimationFrame(() => publishHostContext(hostContext()));
+      return () => cancelAnimationFrame(scheduled);
+    },
+  );
 
   // The frame is leaving with its page before the Chat retired the row (the
   // reader left the Chat, or the record replaced the Message). Its document
@@ -543,7 +882,66 @@ export default function AppCard(props: AppCardProps) {
   });
 
   return (
-    <div class="app-card" ref={container}>
+    <div
+      class={`app-card${displayMode() === "fullscreen" ? " app-card--fullscreen" : ""}`}
+      ref={container}
+    >
+      <Show when={displayMode() === "fullscreen"}>
+        <div class="app-card__bar">
+          <button class="btn btn--quiet app-card__exit" type="button" onClick={exitFullscreen}>
+            {t("chat.card.fullscreen.exit")}
+          </button>
+        </div>
+      </Show>
+      <Show when={!failed()}>
+        <Show when={pendingCall()}>
+          {(pending) => (
+            <fieldset class="app-card__confirm">
+              <legend class="app-card__confirm-hint">
+                <span class="app-card__confirm-tool">{pending().label}</span>
+                {" · "}
+                {t("chat.card.confirm.hint")}
+              </legend>
+              <Show when={pending().description !== ""}>
+                <p class="app-card__confirm-description">{pending().description}</p>
+              </Show>
+              <div class="app-card__confirm-actions">
+                <button
+                  class="btn btn--quiet"
+                  type="button"
+                  disabled={confirming()}
+                  onClick={cancelCall}
+                >
+                  {t("chat.card.confirm.cancel")}
+                </button>
+                <button
+                  class="btn btn--primary"
+                  type="button"
+                  aria-busy={confirming() ? "true" : undefined}
+                  disabled={confirming()}
+                  onClick={() => void confirmCall()}
+                >
+                  {t("chat.card.confirm.confirm")}
+                </button>
+              </div>
+            </fieldset>
+          )}
+        </Show>
+        <Show when={authRequired()}>
+          <p class="app-card__auth" role="status">
+            <span>{t("chat.card.authRequired")}</span>
+            <Show when={props.onOpenPlugins !== undefined}>
+              <button
+                class="app-card__auth-action"
+                type="button"
+                onClick={() => props.onOpenPlugins?.()}
+              >
+                {t("chat.card.authConnect")}
+              </button>
+            </Show>
+          </p>
+        </Show>
+      </Show>
       <Show
         when={!failed()}
         fallback={
@@ -562,7 +960,12 @@ export default function AppCard(props: AppCardProps) {
         >
           {(_source) => (
             <iframe
-              ref={frame}
+              ref={(node) => {
+                frame = node;
+                // The frame changes height when a confirmation row appears
+                // above it; its box is the room the app really has.
+                resizeObserver?.observe(node);
+              }}
               class="app-card__frame"
               title={t("chat.card.title")}
               sandbox="allow-scripts"
@@ -571,7 +974,13 @@ export default function AppCard(props: AppCardProps) {
               // hold the app frame's own navigation to the frame rule the Card
               // declared (or to none at all).
               src={cardSandboxUrl(cardCsp(props.card.csp))}
-              style={{ height: `${height()}px` }}
+              // The clipboard is the app's permission, mirrored on both the
+              // outer frame and the proxy's inner one; without it neither
+              // attribute is set.
+              allow={cardAllowsClipboardWrite(props.card) ? "clipboard-write" : undefined}
+              // Inline keeps the height the app asked for; fullscreen lets the
+              // wrapper's flex layout own the height.
+              style={displayMode() === "fullscreen" ? undefined : { height: `${height()}px` }}
             />
           )}
         </Show>

@@ -569,6 +569,10 @@ impl EventKind {
     pub const fn supported_version(self) -> u16 {
         match self {
             Self::SkillAdded => 2,
+            // An app Card gained the server it came from and its sandbox
+            // permissions. A reader that predates them refuses the event as a
+            // newer version instead of reporting its payload corrupt.
+            Self::MessageAdded => 2,
             _ => KIND_VERSION,
         }
     }
@@ -598,6 +602,18 @@ impl EventKind {
         {
             return Err(EventDataError::Data(
                 "a skill with references or assets requires version 2".to_owned(),
+            ));
+        }
+        if self == Self::MessageAdded
+            && version == 1
+            && data
+                .as_object()
+                .and_then(|message| message.get("card"))
+                .and_then(serde_json::Value::as_object)
+                .is_some_and(|card| card.contains_key("server") || card.contains_key("permissions"))
+        {
+            return Err(EventDataError::Data(
+                "an app Card that names its server or permissions requires version 2".to_owned(),
             ));
         }
         Ok(())
@@ -2022,6 +2038,12 @@ pub const MAX_CARD_VALUE_BYTES: usize = 64 * 1024;
 /// The largest Content Security Policy a Card carries.
 pub const MAX_CARD_CSP_BYTES: usize = 2 * 1024;
 
+/// The most permissions one `app` Card carries.
+pub const MAX_CARD_PERMISSIONS: usize = 8;
+
+/// The permission an app Card may carry to write the clipboard.
+pub const APP_CARD_PERMISSION_CLIPBOARD_WRITE: &str = "clipboard-write";
+
 /// A Card a Message shows after its text.
 ///
 /// A Card's kind picks the fields it takes: an `app` Card names the File that
@@ -2048,6 +2070,18 @@ pub struct CardData {
     /// The Content Security Policy a client applies to an `app` Card.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub csp: Option<String>,
+    /// The MCP server that made the `app` Card, when the Space recorded one.
+    ///
+    /// A Card without it is a historical Card: the client shows it but cannot
+    /// relay the app's calls to a server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<Id>,
+    /// The sandbox permissions the server's resource declared for an `app`.
+    ///
+    /// Only permissions this build knows are recorded; a reader that does not
+    /// know one ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<Vec<String>>,
     /// The Question a `question` Card asks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub question: Option<Id>,
@@ -2067,6 +2101,47 @@ impl CardData {
             return Err(EventDataError::Data(
                 "an app Card must carry the File that holds its HTML".to_owned(),
             ));
+        }
+        // Only an app Card names the server that made it or the sandbox
+        // permissions it declared. An unknown kind stays opaque bounded data,
+        // but it takes no app-only field either: a future kind that needs one
+        // can bump the record's version with it.
+        if self.kind != APP_CARD_KIND && (self.server.is_some() || self.permissions.is_some()) {
+            return Err(EventDataError::Data(
+                "only an app Card names its MCP server or permissions".to_owned(),
+            ));
+        }
+        if let Some(permissions) = &self.permissions {
+            if permissions.len() > MAX_CARD_PERMISSIONS {
+                return Err(EventDataError::Data(format!(
+                    "a Card carries at most {MAX_CARD_PERMISSIONS} permissions"
+                )));
+            }
+            let mut seen = std::collections::HashSet::with_capacity(permissions.len());
+            for permission in permissions {
+                if permission.is_empty()
+                    || permission.len() > 64
+                    || !permission
+                        .bytes()
+                        .all(|byte| byte.is_ascii_graphic() || byte == b' ')
+                {
+                    return Err(EventDataError::Data(
+                        "a Card's permission is at most 64 bytes of printable ASCII".to_owned(),
+                    ));
+                }
+                if !seen.insert(permission) {
+                    return Err(EventDataError::Data(
+                        "a Card's permissions do not repeat".to_owned(),
+                    ));
+                }
+                if self.kind == APP_CARD_KIND
+                    && permission.as_str() != APP_CARD_PERMISSION_CLIPBOARD_WRITE
+                {
+                    return Err(EventDataError::Data(
+                        "an app Card carries only a permission this Space supports".to_owned(),
+                    ));
+                }
+            }
         }
         if self.kind == PAGE_CARD_KIND {
             if self.file.is_some() || self.result.is_some() || self.csp.is_some() {

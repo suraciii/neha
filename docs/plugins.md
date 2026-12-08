@@ -11,7 +11,7 @@ and removing it leaves the record's history as it was.
 
 Neha embeds a read-only official index with the identifier `builtin://official`.
 It needs no configuration and is enabled by default. Its initial entries are
-Context7, Linear, Notion, and Sentry.
+Context7, Excalidraw, Linear, Notion, and Sentry.
 
 Each entry is an official first-party remote Streamable HTTP MCP server.
 Built-in entries use the same validation, digest, preview, and installation path

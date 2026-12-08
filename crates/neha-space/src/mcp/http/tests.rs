@@ -988,8 +988,20 @@ async fn a_tool_declaration_names_the_app_that_renders_it() {
     let names: Vec<&str> = tools.iter().map(|tool| tool.name.as_str()).collect();
     assert_eq!(
         names,
-        vec!["chart", "flat", "both", "elsewhere"],
-        "a tool only an app sees is not offered to the model"
+        vec!["chart", "flat", "hidden", "both", "elsewhere"],
+        "the transport reads every tool and keeps who may see it"
+    );
+    assert!(
+        tools[0].model_visible && tools[0].app_visible,
+        "a declaration without visibility names both readers"
+    );
+    assert!(
+        !tools[2].model_visible && tools[2].app_visible,
+        "a tool only an app sees is read with that visibility"
+    );
+    assert!(
+        tools[3].model_visible && tools[3].app_visible,
+        "a tool that names both readers keeps both"
     );
     assert_eq!(tools[0].ui_resource.as_deref(), Some("ui://charts/bar"));
     assert_eq!(
@@ -997,9 +1009,14 @@ async fn a_tool_declaration_names_the_app_that_renders_it() {
         Some("ui://charts/flat"),
         "the deprecated flat key still names the app"
     );
-    assert_eq!(tools[2].ui_resource, None);
     assert_eq!(
-        tools[3].ui_resource, None,
+        tools[2].ui_resource.as_deref(),
+        Some("ui://charts/hidden"),
+        "an app-only tool still names the app that renders it"
+    );
+    assert_eq!(tools[3].ui_resource, None);
+    assert_eq!(
+        tools[4].ui_resource, None,
         "a resource of another scheme is no app this host renders"
     );
     task.abort();

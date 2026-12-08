@@ -539,6 +539,8 @@ mod tests {
             input: Some(json!({"page": Id::new(), "version": 1})),
             result: None,
             csp: None,
+            server: None,
+            permissions: None,
             question: None,
             task: None,
         };
@@ -586,6 +588,8 @@ mod tests {
             input: Some(json!({"tool": "chart"})),
             result: Some(json!({"ok": true})),
             csp: Some("default-src 'none'".to_owned()),
+            server: None,
+            permissions: None,
             question: None,
             task: None,
         };

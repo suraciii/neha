@@ -74,6 +74,7 @@ type MessageTimelineProps = Pick<
   | "onSend"
   | "onEdit"
   | "onOpenRun"
+  | "onOpenPlugins"
 > & {
   identity: ChatIdentity;
   status: ChatStatusView;
@@ -474,7 +475,10 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                               <AppCard
                                 card={card()}
                                 file={cardFile(props.files, card().file)}
+                                message={message.id}
+                                commands={props.commands}
                                 onSend={(text) => props.onSend(text, null)}
+                                onOpenPlugins={props.onOpenPlugins}
                                 closing={hidden()}
                                 onClosed={() => timeline.removeRow(row)}
                               />

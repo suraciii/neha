@@ -155,3 +155,16 @@ with the Space, under the server's content-security policy (or a restrictive
 default when it declares none), and relays the app's messages into the Chat
 and its links through the browser. The app cannot reach the Space's session
 or a credential, and the Model still receives the tool's text result.
+
+An app talks only to the server that made its card. It calls that server's
+app-visible tools with `tools/call` and reads that server's `ui://` resources
+with `resources/read`. The Space relays both with the reader's credential or
+the Space's, never with the credential of the Account that sent the message.
+The card asks for confirmation before the Space calls a tool that declares
+`destructiveHint`. A server that needs authentication shows a quiet connect
+hint in the card, with a control that opens Plugins. The Space refuses a
+resource outside `ui://`.
+
+The card starts inline in the Chat. The reader may expand it to fullscreen
+and return, with a quiet exit control or Escape, without losing the app's
+state.

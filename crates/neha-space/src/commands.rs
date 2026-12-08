@@ -79,6 +79,7 @@ mod bots;
 mod chats;
 mod computers;
 mod mcp;
+mod mcp_app;
 mod mcp_tools;
 pub(crate) mod member_leave;
 mod memory;
@@ -86,9 +87,13 @@ mod notifications;
 mod oauth_sign_in;
 pub mod plane;
 pub(crate) mod space_management;
+pub use plane::CommandPlane;
+// The tests drive the delegated check and the unkeyed fingerprint on their
+// own, so the module keeps both reachable without exporting them to callers.
+#[cfg(test)]
+pub(crate) use admission::command_is_read_only;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use admission::fingerprint;
-pub use plane::CommandPlane;
 mod page;
 mod plugins;
 mod preferences;
@@ -1063,6 +1068,12 @@ pub async fn execute(
         }
         CommandCall::McpList => mcp_list(context, account).await,
         CommandCall::McpTools { server } => mcp_tools(context, account, server).await,
+        CommandCall::McpAppCall(arguments) => {
+            mcp_app::mcp_app_call(context, account, arguments).await
+        }
+        CommandCall::McpAppResource(arguments) => {
+            mcp_app::mcp_app_resource(context, account, arguments).await
+        }
         CommandCall::McpRemove { server } => {
             mcp_remove(context, account, command_id, fingerprint, server).await
         }
@@ -1718,6 +1729,8 @@ pub(crate) async fn bot_page_save(
             ),
             result: None,
             csp: None,
+            server: None,
+            permissions: None,
             question: None,
             task: None,
         };

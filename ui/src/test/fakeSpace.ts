@@ -1492,6 +1492,18 @@ export const space = {
   // The slower capability reads. A test names exact answers when the default
   // connected tools or generated script contents are not what it exercises.
   mcpTools: {} as Record<string, McpTool[]>,
+  // What `mcp_app_call` and `mcp_app_resource` answer, and the calls the client
+  // relayed. An app never sends a credential: the Space reads it from the
+  // reader's own Vault, so these arguments are all the client said.
+  mcpAppCallReply: null as unknown,
+  mcpAppResourceReply: null as unknown,
+  mcpAppCalls: [] as {
+    message: string;
+    tool: string;
+    arguments: unknown;
+    confirmed?: boolean;
+  }[],
+  mcpAppResources: [] as { message: string; uri: string }[],
   skillDetails: {} as Record<string, SkillDetail>,
   // The packages the Space's indexes offer, like plugin_browse answers. A test
   // replaces the view to choose the categories, indexes, and entries a page
@@ -1907,6 +1919,10 @@ export const space = {
     space.packages = [installedPackage];
     space.skills = [spaceSkill];
     space.mcpTools = {};
+    space.mcpAppCallReply = null;
+    space.mcpAppResourceReply = null;
+    space.mcpAppCalls = [];
+    space.mcpAppResources = [];
     space.skillDetails = {};
     space.browse = defaultBrowse();
     space.indexPreviews = {};
@@ -3814,6 +3830,37 @@ export class FakeCommands {
           server: known.server,
           connected: true,
           tools: tools.map((tool) => ({ ...tool })),
+        } as T;
+      }
+      case "mcp_app_call": {
+        const asked = args as {
+          message: string;
+          tool: string;
+          arguments?: unknown;
+          confirmed?: boolean;
+        };
+        const call = {
+          message: asked.message,
+          tool: asked.tool,
+          arguments: asked.arguments ?? {},
+          ...(asked.confirmed ? { confirmed: true } : {}),
+        };
+        space.mcpAppCalls.push(call);
+        if (space.mcpAppCallReply !== null) return space.mcpAppCallReply as T;
+        return {
+          status: "ok",
+          result: { content: [{ type: "text", text: `${asked.tool} ran` }] },
+        } as T;
+      }
+      case "mcp_app_resource": {
+        const asked = args as { message: string; uri: string };
+        space.mcpAppResources.push({ message: asked.message, uri: asked.uri });
+        if (space.mcpAppResourceReply !== null) return space.mcpAppResourceReply as T;
+        return {
+          status: "ok",
+          result: {
+            contents: [{ uri: asked.uri, mimeType: "text/html", text: "<p>app</p>" }],
+          },
         } as T;
       }
       case "mcp_add": {

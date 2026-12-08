@@ -502,6 +502,25 @@ export interface McpSignInState {
   reason: string | null;
 }
 
+// What `mcp_app_call` answers. A successful call carries the MCP server's
+// CallToolResult as it came; a tool the server marks destructive asks the
+// reader first, and a server that needs a sign-in says so instead of running
+// the call. A failure is the command's own error, never a status.
+export type McpAppCallResult =
+  | { status: "ok"; result: unknown }
+  | { status: "confirmation_required"; tool: string; description: string }
+  | { status: "auth_required"; server: string };
+
+// What `mcp_app_resource` answers: one `ui://` resource's text contents, after
+// the Space read them and scrubbed any credential they carried, or the
+// sign-in a protected server needs first.
+export type McpAppResourceResult =
+  | {
+      status: "ok";
+      result: { contents: Array<{ uri: string; mimeType?: string; text: string }> };
+    }
+  | { status: "auth_required"; server: string };
+
 // A Bot, a Message, and the Card a tool's result carries: the generated shapes
 // already hold the fields the library and Card work added.
 //

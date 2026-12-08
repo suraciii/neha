@@ -664,6 +664,20 @@ result?: unknown,
  */
 csp?: string | null, 
 /**
+ * The MCP server that made the `app` Card, when the Space recorded one.
+ *
+ * A Card without it is a historical Card: the client shows it but cannot
+ * relay the app's calls to a server.
+ */
+server?: string | null, 
+/**
+ * The sandbox permissions the server's resource declared for an `app`.
+ *
+ * Only permissions this build knows are recorded; a reader that does not
+ * know one ignores it.
+ */
+permissions?: Array<string> | null, 
+/**
  * The Question a `question` Card asks.
  */
 question?: string | null, 

@@ -58,7 +58,7 @@ pub(super) async fn admit(
 
 /// Returns whether a command only reads state. New commands fail closed until
 /// they are classified here.
-fn command_is_read_only(command: &CommandCall) -> bool {
+pub(crate) fn command_is_read_only(command: &CommandCall) -> bool {
     matches!(
         command,
         CommandCall::NotificationList
@@ -101,6 +101,10 @@ fn command_is_read_only(command: &CommandCall) -> bool {
             | CommandCall::QuestionList { .. }
             | CommandCall::RuleList { .. }
             | CommandCall::McpList
+            // A resource read writes nothing here or on the server: it relays
+            // one `ui://` document. A tool call stays unclassified, because a
+            // server's tool may change data.
+            | CommandCall::McpAppResource(_)
             | CommandCall::McpSignInStatus { .. }
             | CommandCall::SkillList { .. }
             | CommandCall::PluginDetail { .. }

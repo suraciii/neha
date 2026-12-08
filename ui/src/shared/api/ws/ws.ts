@@ -198,6 +198,8 @@ const ARGUMENT_COMMAND_NAMES = [
   "mcp_add",
   "mcp_remove",
   "mcp_tools",
+  "mcp_app_call",
+  "mcp_app_resource",
   "mcp_connect",
   "mcp_sign_in_start",
   "mcp_sign_in_status",

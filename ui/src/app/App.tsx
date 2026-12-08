@@ -1320,6 +1320,7 @@ export default function App() {
                               onOpenBoards={() => selectView("boards")}
                               onOpenTask={(task) => void openTask(task)}
                               onOpenRun={runDetails.open}
+                              onOpenPlugins={() => openPluginsTab("added")}
                             />
                             <Show when={runDetailsEnabled() && runDetails.run()} keyed>
                               {(run) => (
