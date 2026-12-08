@@ -219,7 +219,7 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
         {announcement()}
       </p>
       <header class="terminal-approval__head">
-        <Brand />
+        <Brand href="/" />
         <LocaleSwitch />
       </header>
       <div class="terminal-approval__body">

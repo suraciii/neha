@@ -1,6 +1,7 @@
 // The structural invariants the design system promises, checked against the
 // CSS AST rather than a browser: one token table behind every var(), one
-// elevation choice per rule, the type floor, and one set of primitive heights.
+// elevation choice per selector, the type floor, one set of primitive heights,
+// and one declared layer for every top-level rule.
 import type { Declaration } from "postcss";
 import { describe, expect, it } from "vitest";
 
@@ -18,6 +19,19 @@ const flat: FlatRule[] = sheets.flatMap((sheet) => flatten(sheet));
 
 const VAR_READ = /var\(\s*(--[\w-]+)\s*([,)])/g;
 
+// Only the two base token blocks declare a value the whole client may read.
+const GLOBAL_SCOPES = new Set([":root", ':root[data-theme="dark"]']);
+
+// Properties set outside the token table by the runtime or by a parent
+// surface: the viewport observer writes --viewport-height on the document
+// element; ChatView sets --chat-gutter on .chat for GroupBoard's descendants;
+// the avatar's cut-out ring is shared between Roster and ChatView contexts.
+const SHARED_CUSTOM_PROPS = new Set(["--chat-gutter", "--dot-cutout", "--viewport-height"]);
+
+// The one order reset.css declares; a top-level block may only open one of
+// these tiers.
+const DECLARED_LAYERS = new Set(["reset", "tokens", "primitives", "shell", "pages", "overrides"]);
+
 function allDeclarations(): Declaration[] {
   const declarations: Declaration[] = [];
   for (const sheet of sheets) {
@@ -28,7 +42,7 @@ function allDeclarations(): Declaration[] {
   return declarations;
 }
 
-function resolved(property: string, value: string, tokens: Record<string, string>): string {
+function resolved(value: string, tokens: Record<string, string>): string {
   const seen = new Set<string>();
   let current = value.trim();
   while (current.startsWith("var(") && !seen.has(current)) {
@@ -40,63 +54,219 @@ function resolved(property: string, value: string, tokens: Record<string, string
   return current;
 }
 
-function sizeBelowFloor(value: string, tokens: Record<string, string>): string | null {
-  const actual = resolved("font-size", value, tokens);
-  const px = actual.match(/^(\d+(?:\.\d+)?)px$/);
+function belowTypeFloor(actual: string): string | null {
+  const px = actual.match(/^(\d*\.?\d+)px$/);
   if (px && Number(px[1]) < 13) return actual;
+  const rem = actual.match(/^(\d*\.?\d+)rem$/);
+  if (rem && Number(rem[1]) < 0.8125) return actual;
+  const pt = actual.match(/^(\d*\.?\d+)pt$/);
+  if (pt && Number(pt[1]) < 9.75) return actual;
   const em = actual.match(/^(\d*\.?\d+)em$/);
   if (em && Number(em[1]) < 0.93) return actual;
-  const pct = actual.match(/^(\d+(?:\.\d+)?)%$/);
+  const pct = actual.match(/^(\d*\.?\d+)%$/);
   if (pct && Number(pct[1]) < 93) return actual;
   return null;
 }
 
+function sizeBelowFloor(value: string, tokens: Record<string, string>): string | null {
+  return belowTypeFloor(resolved(value, tokens));
+}
+
+// `font:` carries its size in the shorthand: before the optional `/` line
+// height, and usually after a weight or style keyword. A size token resolves
+// through the token table when the size itself is a var().
+function fontShorthandBelowFloor(value: string, tokens: Record<string, string>): string | null {
+  const expanded = value.replace(
+    /var\(\s*(--[\w-]+)\s*\)/g,
+    (match, name: string) => tokens[name] ?? match,
+  );
+  const beforeLineHeight = expanded.split("/")[0] ?? "";
+  const found = [...beforeLineHeight.matchAll(/(\d*\.?\d+)(px|rem|pt|em|%)/g)].at(-1);
+  if (!found) return null;
+  return belowTypeFloor(`${found[1]}${found[2]}`);
+}
+
+// The final compound of a selector is the element the rule styles; its class
+// list is what "a badge selector" means. Pseudo-class arguments are stripped
+// so `.foo:not(.foo__badge)` is not mistaken for a private badge.
+function targetClasses(selector: string): string[] {
+  const parts = selector
+    .trim()
+    .replace(/\s*[>+~]\s*/g, " ")
+    .split(/\s+/);
+  const compound = (parts.at(-1) ?? "").replace(/\([^()]*\)/g, "");
+  return [...compound.matchAll(/\.([\w-]+)/g)]
+    .map((match) => match[1] ?? "")
+    .filter((name): name is string => name.length > 0);
+}
+
+function targetsClass(selector: string, name: string): boolean {
+  return targetClasses(selector).includes(name);
+}
+
+const BADGE_TOKEN = /(?:^|[-_])(?:badge|status|state|tag|pill)$/i;
+
+// The private badge classes Step 1 unified. They stay listed by name so a
+// component that cannot rename them today still cannot re-invent their size.
+const PRIVATE_BADGE_NAMES = new Set([
+  "host__badge",
+  "standing-work__status",
+  "standing-work__outcome",
+  "task-card__state",
+  "task-card__tag",
+  "task-list__tag",
+  "screen__state",
+  "roster__badge",
+]);
+
+// The chat header's control family is not a badge: the audit keeps these
+// controls on the 28px pill bar (`--h-pill-bar`) and raises them to the 40px
+// control step (`--h-ctl-md`) on a phone. They may declare their control
+// geometry; anything else matching the badge family may not.
+const CONTROL_SELECTORS = new Set([
+  // The chat header's status and action pills (28px -> 40px on a phone).
+  "chat__attention",
+  "chat__state",
+  "chat__stop",
+  "chat__screen",
+  // The composer's field shell: a container around the input, not a label.
+  "composer__pill",
+]);
+
+function badgeTargets(selector: string): string[] {
+  return targetClasses(selector).filter(
+    (name) =>
+      (BADGE_TOKEN.test(name) || PRIVATE_BADGE_NAMES.has(name)) && !CONTROL_SELECTORS.has(name),
+  );
+}
+
+// Visually hidden copy and pure state dots are not badge shapes: the audit's
+// anti-clone rule is about a surface drawing its own pill around a label.
+function hasVisuallyHiddenShape(declarations: Declaration[]): boolean {
+  const value = (property: string): string | undefined =>
+    declarations.find((declaration) => declaration.prop === property)?.value;
+  const clipped = (value("clip") ?? "").replace(/\s+/g, "").startsWith("rect(0,0,0,0)");
+  const clippedPath = (value("clip-path") ?? "").includes("inset(50%)");
+  const onePixel =
+    value("position") === "absolute" && value("width") === "1px" && value("height") === "1px";
+  return clipped || clippedPath || onePixel;
+}
+
+function isDotShape(declarations: Declaration[]): boolean {
+  const width = declarations.find((declaration) => declaration.prop === "width")?.value;
+  const height = declarations.find((declaration) => declaration.prop === "height")?.value;
+  if (width === undefined || height === undefined) return false;
+  const small = (value: string): boolean => {
+    const px = value.match(/^(\d*\.?\d+)px$/);
+    return px !== null && Number(px[1]) < 13;
+  };
+  return small(width) && small(height);
+}
+
 describe("the stylesheet invariants", () => {
-  it("declares every custom property a rule reads without a fallback", () => {
-    const declarations = allDeclarations();
-    const defined = new Set(
-      declarations.filter((node) => node.prop.startsWith("--")).map((node) => node.prop),
-    );
-    const missing: string[] = [];
-    for (const declaration of declarations) {
-      for (const match of declaration.value.matchAll(VAR_READ)) {
-        const name = match[1] ?? "";
-        if (match[2] === ")" && !defined.has(name)) {
-          missing.push(`${declaration.source?.input.file ?? "?"}: ${declaration.parent} = ${name}`);
+  it("reads a custom property from the global table or the same file", () => {
+    // A token is global only when it lives in a :root block; a component's
+    // private property is readable only where it is declared, so a typo cannot
+    // silently pick up another file's value.
+    const global = new Set<string>();
+    const local = new Map<string, Set<string>>();
+    for (const sheet of sheets) {
+      const names = new Set<string>();
+      sheet.root.walkRules((rule) => {
+        const props: string[] = [];
+        for (const node of rule.nodes ?? []) {
+          if (node.type === "decl" && node.prop.startsWith("--")) props.push(node.prop);
         }
-      }
+        if (rule.selectors.every((selector) => GLOBAL_SCOPES.has(selector.trim()))) {
+          for (const prop of props) global.add(prop);
+        } else {
+          for (const prop of props) names.add(prop);
+        }
+      });
+      local.set(sheet.path, names);
     }
-    expect(missing).toEqual([]);
+    const findings: string[] = [];
+    for (const sheet of sheets) {
+      const own = local.get(sheet.path) ?? new Set<string>();
+      sheet.root.walkDecls((declaration) => {
+        for (const match of declaration.value.matchAll(VAR_READ)) {
+          const name = match[1] ?? "";
+          if (global.has(name) || own.has(name) || SHARED_CUSTOM_PROPS.has(name)) continue;
+          const elsewhere = [...local.entries()]
+            .filter(([path, names]) => path !== sheet.path && names.has(name))
+            .map(([path]) => path);
+          if (elsewhere.length > 0) {
+            findings.push(
+              `${sheet.path}: ${declaration.prop} reads ${name} declared only in ${elsewhere.join(", ")}`,
+            );
+          } else if (match[2] === ")") {
+            findings.push(
+              `${sheet.path}: ${declaration.prop} reads ${name} without a declaration or fallback`,
+            );
+          }
+        }
+      });
+    }
+    expect(findings).toEqual([]);
   });
 
-  it("uses a border or a shadow on a rule, never both", () => {
-    const findings: string[] = [];
+  it("uses a border or a shadow on a selector, never both", () => {
+    const isBorder = (declaration: Declaration): boolean =>
+      declaration.prop.startsWith("border") &&
+      !declaration.prop.includes("radius") &&
+      !["0", "none", "transparent"].includes(declaration.value.trim());
+    const isShadow = (declaration: Declaration): boolean =>
+      declaration.prop === "box-shadow" && declaration.value !== "none";
+    // Two rules split across a base block and a media block still land on one
+    // element, so the choice is aggregated per selector within a file.
+    const bySelector = new Map<string, FlatRule[]>();
     for (const entry of flat) {
-      const exempt = entry.selectors.every(
-        (selector) => /:focus-visible/.test(selector) || selector.includes(".bav__dot"),
+      const key = `${entry.path}\u0000${entry.selectors.join(", ")}`;
+      const known = bySelector.get(key);
+      if (known) known.push(entry);
+      else bySelector.set(key, [entry]);
+    }
+    const findings: string[] = [];
+    for (const entries of bySelector.values()) {
+      const first = entries[0];
+      if (!first) continue;
+      const exempt = entries.every((entry) =>
+        entry.selectors.every(
+          (selector) => /:focus-visible/.test(selector) || selector.includes(".bav__dot"),
+        ),
       );
       if (exempt) continue;
-      const border = entry.declarations.some(
-        (declaration) =>
-          declaration.prop.startsWith("border") &&
-          !declaration.prop.includes("radius") &&
-          !["0", "none", "transparent"].includes(declaration.value.trim()),
-      );
-      const shadow = entry.declarations.some(
-        (declaration) => declaration.prop === "box-shadow" && declaration.value !== "none",
-      );
-      if (border && shadow) findings.push(`${entry.path} :: ${entry.selectors.join(", ")}`);
+      const border = entries.some((entry) => entry.declarations.some(isBorder));
+      const shadow = entries.some((entry) => entry.declarations.some(isShadow));
+      if (border && shadow) findings.push(`${first.path} :: ${first.selectors.join(", ")}`);
+    }
+    // The portaled surface draws a shadow only; a border would add a second
+    // edge on top of the shadow the primitive already owns.
+    for (const entry of flat) {
+      if (!entry.selectors.some((selector) => targetsClass(selector, "popover"))) continue;
+      for (const declaration of entry.declarations) {
+        if (isBorder(declaration)) {
+          findings.push(`${entry.path} :: ${entry.selectors.join(", ")} adds ${declaration.prop}`);
+        }
+      }
     }
     expect(findings).toEqual([]);
   });
 
   it("keeps every functional font size at the 13px floor", () => {
+    // The floor is one length, whichever unit spells it: 13px, 0.8125rem,
+    // 9.75pt, or the size slot of a `font:` shorthand.
     const tokens = customProps(":root");
     const findings: string[] = [];
     for (const declaration of allDeclarations()) {
-      if (declaration.prop !== "font-size") continue;
-      const below = sizeBelowFloor(declaration.value, tokens);
-      if (below) findings.push(`${declaration.source?.input.file ?? "?"} :: ${below}`);
+      const file = declaration.source?.input.file ?? "?";
+      if (declaration.prop === "font-size") {
+        const below = sizeBelowFloor(declaration.value, tokens);
+        if (below) findings.push(`${file} :: font-size ${below}`);
+      } else if (declaration.prop === "font") {
+        const below = fontShorthandBelowFloor(declaration.value, tokens);
+        if (below) findings.push(`${file} :: font ${declaration.value} (${below})`);
+      }
     }
     expect(findings).toEqual([]);
   });
@@ -112,18 +282,31 @@ describe("the stylesheet invariants", () => {
     expect(tokens["--h-head-chat"]).toBe("52px");
     expect(tokens["--h-head-page"]).toBe("56px");
 
-    // A private badge or status pill may not invent its own size: that is how
-    // thirteen chip shapes grew back after the last pass.
-    const privatePill =
-      /\.(?:host__badge|standing-work__status|standing-work__outcome|task-card__state|task-card__tag|task-list__tag|screen__state|roster__badge)\b/;
+    // A private badge or status pill may not invent its own size or clone the
+    // primitive's shell: that is how thirteen chip shapes grew back after the
+    // last pass. Only primitives.css owns the shell; controls that are not
+    // badges (the chat header's pills, the composer's field) are listed above.
     const findings: string[] = [];
     for (const entry of flat) {
+      if (entry.path === "shared/styles/primitives.css") continue;
       const selector = entry.selectors.join(", ");
-      if (!privatePill.test(selector)) continue;
+      if (!entry.selectors.some((one) => badgeTargets(one).length > 0)) continue;
+      if (hasVisuallyHiddenShape(entry.declarations)) continue;
+      if (isDotShape(entry.declarations)) continue;
       for (const declaration of entry.declarations) {
         if (/^(?:min-)?height$/.test(declaration.prop)) {
           findings.push(`${entry.path} :: ${selector} ${declaration.prop}`);
         }
+      }
+      const padding = entry.declarations.find(
+        (declaration) => declaration.prop.startsWith("padding") && declaration.value.trim() !== "0",
+      );
+      const pillRadius = entry.declarations.find(
+        (declaration) =>
+          declaration.prop === "border-radius" && resolved(declaration.value, tokens) === "999px",
+      );
+      if (padding && pillRadius) {
+        findings.push(`${entry.path} :: ${selector} clones the badge shell`);
       }
     }
     expect(findings).toEqual([]);
@@ -151,5 +334,54 @@ describe("the stylesheet invariants", () => {
     const links = findRules(/^a\.btn$/, { path: "shared/styles/reset.css" });
     expect(links.length).toBeGreaterThan(0);
     expect(links.some((rule) => declValue(rule, "text-decoration") === "none")).toBe(true);
+  });
+
+  it("puts every top-level rule inside a declared layer", () => {
+    // The layer order is the architecture: a top-level @media/@container rule
+    // escapes it and wins or loses by source order instead of by tier.
+    const findings: string[] = [];
+    for (const sheet of sheets) {
+      for (const node of sheet.root.nodes ?? []) {
+        if (node.type === "comment") continue;
+        if (node.type === "atrule" && (node.name === "charset" || node.name === "import")) {
+          continue;
+        }
+        if (node.type === "atrule" && node.name === "layer") {
+          // A bare statement (`@layer a, b;`) declares the order; a block opens
+          // one tier. Both name only the tiers reset/tokens/... define.
+          for (const name of node.params.split(",").map((part) => part.trim())) {
+            if (name.length > 0 && !DECLARED_LAYERS.has(name)) {
+              findings.push(`${sheet.path}: @layer ${name}`);
+            }
+          }
+          continue;
+        }
+        const where =
+          node.type === "rule"
+            ? `rule ${node.selector}`
+            : node.type === "atrule"
+              ? `@${node.name} ${node.params}`
+              : `top-level ${node.type}`;
+        findings.push(`${sheet.path}: ${where}`);
+      }
+    }
+    expect(findings).toEqual([]);
+  });
+
+  it("stacks through the four z tokens, never a bare tier number", () => {
+    // 0/1/2 are local paint order; anything at or above the sticky tier has to
+    // name the tier it belongs to, or two overlays collide by source order.
+    const findings: string[] = [];
+    for (const sheet of sheets) {
+      sheet.root.walkDecls("z-index", (declaration) => {
+        const value = declaration.value.trim();
+        if (value.startsWith("var(")) return;
+        const number = Number(value);
+        if (Number.isInteger(number) && number >= 10) {
+          findings.push(`${sheet.path}: z-index ${value}`);
+        }
+      });
+    }
+    expect(findings).toEqual([]);
   });
 });

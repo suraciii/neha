@@ -21,7 +21,7 @@
   .screen.screen--expanded {
     position: fixed;
     inset: 0;
-    z-index: 30;
+    z-index: var(--z-overlay);
     height: var(--viewport-height, 100%);
     margin: 0;
     border: 0;

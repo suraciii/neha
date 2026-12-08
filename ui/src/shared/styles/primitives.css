@@ -178,6 +178,8 @@
     display: inline-flex;
     align-items: center;
     gap: 5px;
+    width: fit-content;
+    max-width: 100%;
     height: var(--h-badge);
     padding: 0 8px;
     border: 1px solid var(--line);
@@ -559,11 +561,6 @@
     max-height: min(100%, 640px);
   }
 
-  .dialog.page-viewer__confirm {
-    width: min(100%, 420px);
-    height: auto;
-  }
-
   /* ---------------------------------------------------------- management --- */
 
   /* The Bot page and the Settings surface: one header, then the panels that hold
@@ -612,10 +609,10 @@
 
   .page__back {
     display: grid;
-    width: 32px;
-    height: 32px;
+    width: var(--h-ctl-sm);
+    height: var(--h-ctl-sm);
     place-items: center;
-    border-radius: 8px;
+    border-radius: var(--r-sm);
     color: var(--ink-3);
     transition: transform 140ms var(--ease-soft);
   }
@@ -1240,7 +1237,7 @@
     position: fixed;
     inset: 0;
     height: var(--viewport-height, 100%);
-    z-index: 40;
+    z-index: var(--z-dialog);
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr);
@@ -1450,10 +1447,14 @@
     .btn {
       min-height: 40px;
     }
-    .page__back {
-      display: grid;
-      width: 40px;
-      height: 40px;
+    .page__back,
+    .dialog__close {
+      width: 44px;
+      height: 44px;
+      border: 1px solid var(--line);
+      border-radius: 50%;
+      background: var(--raised);
+      color: var(--ink);
     }
     .page__head {
       gap: 10px;
@@ -1522,14 +1523,6 @@
       text-overflow: ellipsis;
       white-space: nowrap;
     }
-    .dialog__close {
-      width: 44px;
-      height: 44px;
-      border: 1px solid var(--line);
-      border-radius: 50%;
-      background: var(--raised);
-      color: var(--ink);
-    }
     .detail-row {
       grid-template-columns: minmax(0, 1fr);
       gap: var(--sp-2);
@@ -1586,11 +1579,6 @@
   }
 
   @media (max-width: 900px) {
-    .page__back {
-      width: 44px;
-      height: 44px;
-    }
-
     .row__edit,
     .row__remove {
       width: 40px;

@@ -6,6 +6,16 @@
     flex-direction: column;
   }
 
+  .group-board__name {
+    min-width: 0;
+    margin: 0;
+    overflow: hidden;
+    font-size: var(--text-md);
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   .group-board__body {
     flex: 1;
     min-height: 0;

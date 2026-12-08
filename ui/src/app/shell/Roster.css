@@ -343,7 +343,7 @@
 
   .roster__row-menu-panel {
     position: fixed;
-    z-index: 30;
+    z-index: var(--z-overlay);
     width: min(240px, calc(100vw - var(--sp-8)));
     max-height: calc(100vh - 16px);
     overflow-y: auto;
@@ -563,7 +563,7 @@
     position: absolute;
     top: calc(100% + var(--sp-1));
     inset-inline-start: 0;
-    z-index: 30;
+    z-index: var(--z-overlay);
     width: min(224px, calc(100vw - var(--sp-8)));
     padding: 6px;
     border-radius: var(--r-sm);
@@ -620,11 +620,6 @@
     margin: 5px 10px;
     background: var(--line-soft);
     border: 0;
-  }
-
-  .roster__form-actions {
-    display: flex;
-    gap: var(--sp-2);
   }
 
   .roster__form-error {
@@ -805,7 +800,6 @@
   .create-bot__roll {
     display: flex;
     justify-content: center;
-    margin-top: -2px;
   }
 
   .create-bot__colours {
@@ -857,14 +851,18 @@
     padding: var(--sp-1) var(--sp-4) var(--sp-4);
   }
 
+  /* The New Bot form is one stacked column: every row keeps the same 16px
+     breath, so the roll control never presses against the field it follows
+     or the colour palette it precedes. */
+  .roster-create .dialog__body {
+    display: grid;
+    gap: var(--sp-4);
+  }
+
   .roster-create__foot {
     flex: none;
     padding: var(--sp-3) var(--sp-4) calc(var(--sp-3) + var(--safe-bottom));
     border-top: 1px solid var(--line-soft);
-  }
-
-  .roster-create__foot .roster__form-actions {
-    justify-content: flex-end;
   }
 
   @media (max-width: 900px) {

@@ -122,6 +122,21 @@ describe("the shared primitives", () => {
     expect(declaration(badge, "padding")).toBe("0 8px");
     expect(declaration(badge, "border-radius")).toBe("var(--r-pill)");
     expect(declaration(badge, "font-size")).toBe("var(--text-sm)");
+    // A Badge in a vertical flex or grid container keeps its own width instead
+    // of stretching to the column.
+    expect(declaration(badge, "width")).toBe("fit-content");
+    expect(declaration(badge, "max-width")).toBe("100%");
+  });
+
+  it("sizes the page Back and dialog Close from the one 32px control step", () => {
+    // The desktop square the two heads share; the phone's floating 44px circle
+    // lives in the single narrow-viewport band and is pinned by mobileStyle.
+    for (const selector of [".page__back", ".dialog__close"]) {
+      const control = rule(styles, selector);
+      expect(declaration(control, "width"), `${selector} width`).toBe("var(--h-ctl-sm)");
+      expect(declaration(control, "height"), `${selector} height`).toBe("var(--h-ctl-sm)");
+      expect(declaration(control, "border-radius"), `${selector} corner`).toBe("var(--r-sm)");
+    }
   });
 
   it("sizes every status pill from the Badge primitive, never privately", () => {

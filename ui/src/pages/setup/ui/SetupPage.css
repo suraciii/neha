@@ -102,8 +102,17 @@
       width: 100%;
     }
 
+    /* The head row keeps the page's full width so the help note lands in the
+       right margin; its title and every section below it share one centred
+       720px reading column. */
+    .setup__head h1 {
+      width: min(100%, 720px);
+      margin-inline: auto;
+    }
+
     .setup > :not(.setup__head) {
       width: min(100%, 720px);
+      margin-inline: auto;
     }
   }
 
@@ -111,6 +120,12 @@
     .setup {
       width: calc(100% - 28px);
       padding-top: 28px;
+    }
+
+    /* The help control is a primary touch target on a phone. */
+    .setup__help-inline summary {
+      width: var(--h-ctl-md);
+      height: var(--h-ctl-md);
     }
   }
 }

@@ -709,13 +709,6 @@
     transform: translateX(1px);
   }
 
-  .chat__dot {
-    width: 2px;
-    height: 2px;
-    border-radius: 50%;
-    background: var(--ink-4);
-  }
-
   /* The header's marks and controls stay compact: the reference's header is one
    quiet line, not a bar of filled pills. */
 
@@ -1586,7 +1579,7 @@
 
   .mention {
     position: absolute;
-    z-index: 20;
+    z-index: var(--z-overlay);
     bottom: calc(100% + 8px);
     inset-inline: 0;
     max-height: min(320px, 50vh);
@@ -1691,6 +1684,7 @@
     }
 
     .chat__group-view-button {
+      flex: 1 1 0;
       height: 40px;
       min-height: 40px;
     }
@@ -2270,12 +2264,6 @@
       flex-basis: 100%;
       justify-content: center;
       margin-top: 2px;
-    }
-
-    /* The switch fills its row instead of leaving an empty track at either
-     end of the three labels. */
-    .chat__group-view-button {
-      flex: 1 1 0;
     }
 
     /* A phone's header has room for the picture and the name, then glyph

@@ -101,8 +101,8 @@
   .settings__back {
     display: grid;
     place-items: center;
-    width: 36px;
-    height: 36px;
+    width: var(--h-ctl-sm);
+    height: var(--h-ctl-sm);
     flex: none;
     border-radius: var(--r-sm);
     color: var(--ink-3);
@@ -240,6 +240,19 @@
     margin-top: var(--sp-2);
     padding-top: var(--sp-5);
     border-top: 1px solid var(--line);
+  }
+
+  /* The transfer footer pairs one select with its action: on a wide pane the
+   action's bottom edge meets the select's, and a phone stacks them. */
+
+  .settings-members__transfer {
+    align-items: flex-end;
+  }
+
+  /* A member's removal impact takes a line of its own under the row. */
+
+  .settings-members__impact {
+    flex-basis: 100%;
   }
 
   .settings-preferences__group + .settings-preferences__group {
@@ -820,7 +833,10 @@
       padding-inline: var(--sp-3);
     }
     .settings__pane {
-      padding: 0 var(--sp-4) var(--sp-8);
+      padding: var(--sp-3) var(--sp-4) var(--sp-8);
+    }
+    .settings-members__transfer {
+      align-items: stretch;
     }
     /* A row's words take their own line before its action: side by side, a long
      Computer line and its button crowd each other on a phone. */

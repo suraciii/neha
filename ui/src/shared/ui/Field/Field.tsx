@@ -100,11 +100,10 @@ export function Textarea(props: TextareaProps) {
       readonly={props.readonly}
       aria-label={props.ariaLabel}
       aria-describedby={props.ariaDescribedBy}
+      value={props.value ?? ""}
       onInput={props.onInput}
       onKeyDown={props.onKeyDown}
-    >
-      {props.value}
-    </textarea>
+    />
   );
 }
 

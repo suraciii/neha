@@ -404,18 +404,19 @@
       max-width: 86%;
     }
   }
-}
 
-/* A narrow Chat column or Thread side panel turns a card's row of answers into
-   a column of full-width buttons, so a wrapped choice keeps its own line. */
-@container (max-width: 440px) {
-  .approval__actions,
-  .question__options {
-    flex-direction: column;
-    align-items: stretch;
-  }
-  .approval__actions .btn,
-  .question__option {
-    width: 100%;
+  /* A narrow Chat column or Thread side panel turns a card's row of answers
+     into a column of full-width buttons, so a wrapped choice keeps its own
+     line. */
+  @container (max-width: 440px) {
+    .approval__actions,
+    .question__options {
+      flex-direction: column;
+      align-items: stretch;
+    }
+    .approval__actions .btn,
+    .question__option {
+      width: 100%;
+    }
   }
 }
