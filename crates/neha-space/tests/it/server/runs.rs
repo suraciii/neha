@@ -1789,6 +1789,7 @@ async fn a_queued_run_uses_the_default_it_sees_at_start() {
             thinking: None,
             vendor: None,
             discover: false,
+            personal: false,
         }),
     )
     .await;
@@ -1963,6 +1964,7 @@ async fn a_started_run_keeps_its_provider_snapshot_after_a_removal() {
             thinking: None,
             vendor: None,
             discover: false,
+            personal: false,
         }),
     )
     .await;

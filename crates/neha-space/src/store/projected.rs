@@ -353,6 +353,86 @@ impl ProjectedStore {
     pub(crate) async fn prepare_passivation(&self) -> Result<(), StoreError> {
         self.checkpoint().await
     }
+
+    /// Reads immutable usage ledger rows filtered by Acting User, time bound, and scope.
+    pub(crate) async fn usage_records(
+        &self,
+        acting_user: Option<neha::id::Id>,
+        since_micros: Option<i64>,
+        exclude_personal: bool,
+    ) -> Result<Vec<crate::billing::UsageRecordRow>, StoreError> {
+        self.inner
+            .record
+            .usage_records(acting_user, since_micros, exclude_personal)
+            .await
+    }
+
+    /// Sums one Member's Space-provided (Space + Deployment) spend in `month_key`.
+    pub(crate) async fn member_month_space_spend(
+        &self,
+        user: neha::id::Id,
+        month_key: &str,
+    ) -> Result<u64, StoreError> {
+        self.inner
+            .record
+            .member_month_space_spend(user, month_key)
+            .await
+    }
+
+    /// Sums every Member's Space-provided spend in `month_key`.
+    pub(crate) async fn all_members_month_space_spend(
+        &self,
+        month_key: &str,
+    ) -> Result<std::collections::HashMap<neha::id::Id, u64>, StoreError> {
+        self.inner
+            .record
+            .all_members_month_space_spend(month_key)
+            .await
+    }
+
+    /// Sums recorded ledger cost and scope for each requested Run id.
+    pub(crate) async fn run_costs(
+        &self,
+        runs: &[neha::id::Id],
+    ) -> Result<std::collections::HashMap<neha::id::Id, crate::billing::RunCostTotals>, StoreError>
+    {
+        self.inner.record.run_costs(runs).await
+    }
+
+    /// Reads the Space's monthly Member quota policy and optional Deployment default.
+    pub(crate) async fn quota_policy(
+        &self,
+    ) -> Result<crate::billing::StoredQuotaPolicy, StoreError> {
+        self.inner.record.quota_policy().await
+    }
+
+    /// Saves the Space's monthly Member quota policy and optional Deployment default.
+    pub(crate) async fn set_quota_policy(
+        &self,
+        policy: &crate::billing::StoredQuotaPolicy,
+    ) -> Result<(), StoreError> {
+        self.inner.record.set_quota_policy(policy).await
+    }
+
+    /// Lists all per-Member monthly quota overrides.
+    pub(crate) async fn member_quotas(
+        &self,
+    ) -> Result<Vec<crate::billing::StoredMemberQuota>, StoreError> {
+        self.inner.record.member_quotas().await
+    }
+
+    /// Upserts one Member's monthly quota override.
+    pub(crate) async fn set_member_quota(
+        &self,
+        quota: &crate::billing::StoredMemberQuota,
+    ) -> Result<(), StoreError> {
+        self.inner.record.set_member_quota(quota).await
+    }
+
+    /// Removes one Member's override so they inherit the Space default.
+    pub(crate) async fn delete_member_quota(&self, user: neha::id::Id) -> Result<(), StoreError> {
+        self.inner.record.delete_member_quota(user).await
+    }
 }
 
 impl ProjectedStoreInner {

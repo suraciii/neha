@@ -518,6 +518,257 @@ pub async fn release_sealed_address(credential: &HostCredential, address: &str) 
     Ok(())
 }
 
+/// Lists Deployment hosted Providers and billing configuration (Operator only).
+pub async fn admin_providers(credential: &HostCredential) -> Result<Value> {
+    let response = client()
+        .get(format!("{}/api/host/admin/providers", credential.url))
+        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")
+}
+
+/// Connects a new Deployment hosted Provider (Operator only).
+pub async fn admin_add_provider(credential: &HostCredential, body: &Value) -> Result<Value> {
+    let origin = origin(&credential.url)?;
+    let response = client()
+        .post(format!("{}/api/host/admin/providers", credential.url))
+        .header(ORIGIN, origin)
+        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .json(body)
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")
+}
+
+/// Removes one Deployment hosted Provider (Operator only).
+pub async fn admin_delete_provider(credential: &HostCredential, id: &str) -> Result<()> {
+    let origin = origin(&credential.url)?;
+    let response = client()
+        .delete(format!("{}/api/host/admin/providers/{id}", credential.url))
+        .header(ORIGIN, origin)
+        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response).await?;
+    Ok(())
+}
+
+/// Lists all Deployment hosted Models (Operator only).
+pub async fn admin_models(credential: &HostCredential) -> Result<Value> {
+    let response = client()
+        .get(format!("{}/api/host/admin/models", credential.url))
+        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")
+}
+
+/// Updates pricing, publish status, or default flag of one Deployment Model (Operator only).
+pub async fn admin_update_model(
+    credential: &HostCredential,
+    id: &str,
+    patch: &Value,
+) -> Result<Value> {
+    let origin = origin(&credential.url)?;
+    let response = client()
+        .patch(format!("{}/api/host/admin/models/{id}", credential.url))
+        .header(ORIGIN, origin)
+        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .json(patch)
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")
+}
+
+/// Updates global Deployment billing policy (Operator only).
+pub async fn admin_update_billing_config(
+    credential: &HostCredential,
+    patch: &Value,
+) -> Result<Value> {
+    let origin = origin(&credential.url)?;
+    let response = client()
+        .patch(format!("{}/api/host/admin/billing/config", credential.url))
+        .header(ORIGIN, origin)
+        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .json(patch)
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")
+}
+
+/// Lists all Space credit balances and exposure totals (Operator only).
+pub async fn admin_credits(credential: &HostCredential) -> Result<Value> {
+    let response = client()
+        .get(format!("{}/api/host/admin/credits", credential.url))
+        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")
+}
+
+/// Returns one Space's credit balance and grant ledger (Operator only).
+pub async fn admin_credit_detail(credential: &HostCredential, space_id: &str) -> Result<Value> {
+    let response = client()
+        .get(format!(
+            "{}/api/host/admin/credits/{space_id}",
+            credential.url
+        ))
+        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")
+}
+
+/// Grants Deployment credit to one Space (Operator only).
+pub async fn admin_grant_credit(
+    credential: &HostCredential,
+    space_id: &str,
+    amount_usd: &str,
+    note: Option<&str>,
+) -> Result<Value> {
+    let origin = origin(&credential.url)?;
+    let response = client()
+        .post(format!(
+            "{}/api/host/admin/credits/{space_id}/grant",
+            credential.url
+        ))
+        .header(ORIGIN, origin)
+        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .json(&serde_json::json!({"amount_usd": amount_usd, "note": note}))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")
+}
+
+/// Revokes remaining Deployment credit from one Space (Operator only).
+pub async fn admin_revoke_credit(
+    credential: &HostCredential,
+    space_id: &str,
+    amount_usd: &str,
+    note: Option<&str>,
+) -> Result<Value> {
+    let origin = origin(&credential.url)?;
+    let response = client()
+        .post(format!(
+            "{}/api/host/admin/credits/{space_id}/revoke",
+            credential.url
+        ))
+        .header(ORIGIN, origin)
+        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .json(&serde_json::json!({"amount_usd": amount_usd, "note": note}))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")
+}
+
+/// Suspends or resumes one Space's Deployment hosted Model access (Operator only).
+pub async fn admin_set_credit_suspended(
+    credential: &HostCredential,
+    space_id: &str,
+    suspended: bool,
+) -> Result<Value> {
+    let origin = origin(&credential.url)?;
+    let response = client()
+        .patch(format!(
+            "{}/api/host/admin/credits/{space_id}",
+            credential.url
+        ))
+        .header(ORIGIN, origin)
+        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .json(&serde_json::json!({"suspended": suspended}))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")
+}
+
+/// Reads Deployment hosted Model usage analytics (Operator only).
+pub async fn admin_usage(
+    credential: &HostCredential,
+    period: &str,
+    space_id: Option<&str>,
+) -> Result<Value> {
+    let mut url = format!("{}/api/host/admin/usage?period={period}", credential.url);
+    if let Some(space_id) = space_id {
+        url.push_str("&space_id=");
+        url.push_str(space_id);
+    }
+    let response = client()
+        .get(url)
+        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")
+}
+
 /// Creates an Account invitation and returns its one-time link.
 pub async fn invite(credential: &HostCredential, quota: u32) -> Result<(String, HostInvitation)> {
     let origin = origin(&credential.url)?;

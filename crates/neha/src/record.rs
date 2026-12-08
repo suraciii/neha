@@ -1117,6 +1117,38 @@ impl EventDraft {
         self.kind.validate_author(self.author, self.acting)?;
         self.kind.decode(&self.data)?;
         match self.kind {
+            EventKind::ProviderAdded => {
+                let data: ProviderAdded = decode(&self.data)?;
+                if let Some(owner) = data.owner
+                    && (self.author != Author::User(owner) || data.default_model.is_some())
+                {
+                    return Err(EventDataError::Author);
+                }
+            }
+            EventKind::ProviderModelsUpdated => {
+                let data: ProviderModelsUpdated = decode(&self.data)?;
+                if let Some(owner) = data.owner
+                    && (self.author != Author::User(owner) || data.default_model.is_some())
+                {
+                    return Err(EventDataError::Author);
+                }
+            }
+            EventKind::ProviderKeyReplaced => {
+                let data: ProviderKeyReplaced = decode(&self.data)?;
+                if let Some(owner) = data.owner
+                    && self.author != Author::User(owner)
+                {
+                    return Err(EventDataError::Author);
+                }
+            }
+            EventKind::ProviderRemoved => {
+                let data: ProviderRemoved = decode(&self.data)?;
+                if let Some(owner) = data.owner
+                    && self.author != Author::User(owner)
+                {
+                    return Err(EventDataError::Author);
+                }
+            }
             EventKind::NotificationMuted => {
                 let data: NotificationMuted = decode(&self.data)?;
                 if self.author != Author::User(data.user) {
@@ -1267,6 +1299,12 @@ pub struct SpaceUpdated {
     /// Whether all Standing Work is paused by the Space's administrator.
     #[serde(default)]
     pub standing_work_paused: bool,
+    /// Whether Members may connect Personal Providers in this Space.
+    ///
+    /// Absent in records written before Personal Providers existed, which
+    /// defaults to enabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_personal_providers: Option<bool>,
 }
 
 /// The data of `neha.space.quotas_updated`.
@@ -1287,6 +1325,11 @@ pub struct SpaceQuotasUpdated {
 pub struct ProviderAdded {
     /// The Provider identifier.
     pub provider: Id,
+    /// The User who owns this Provider when it is a Personal Provider.
+    ///
+    /// Absent means a Space Provider administered for every Member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<Id>,
     /// The catalog vendor this Provider came from.
     #[serde(default)]
     pub vendor: Option<String>,
@@ -1364,6 +1407,9 @@ pub struct ModelData {
     /// Where each field came from, when the record knows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub field_sources: Option<crate::surface::ModelFieldSources>,
+    /// The resolved per-million-token pricing in micro-USD, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pricing: Option<crate::usage::ModelPricing>,
 }
 
 /// Models recorded before tools were a capability could call them.
@@ -1382,6 +1428,9 @@ const fn model_tools_default() -> bool {
 pub struct ProviderModelsUpdated {
     /// The Provider.
     pub provider: Id,
+    /// The User who owns this Provider when it is a Personal Provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<Id>,
     /// The Models it now offers.
     pub models: Vec<ModelData>,
     /// The Model the Space uses by default now.
@@ -1396,6 +1445,9 @@ pub struct ProviderModelsUpdated {
 pub struct ProviderKeyReplaced {
     /// The Provider whose key was replaced.
     pub provider: Id,
+    /// The User who owns this Provider when it is a Personal Provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<Id>,
 }
 
 /// The data of `neha.provider.removed`.
@@ -1405,6 +1457,9 @@ pub struct ProviderKeyReplaced {
 pub struct ProviderRemoved {
     /// The Provider that was removed.
     pub provider: Id,
+    /// The User who owns this Provider when it is a Personal Provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<Id>,
 }
 
 /// The largest instructions text a Bot may hold, in UTF-8 bytes.

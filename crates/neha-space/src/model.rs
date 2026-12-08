@@ -169,6 +169,8 @@ pub struct ChatReply {
     pub tool_calls: Vec<ChatToolCall>,
     /// The usage the Provider reported.
     pub usage: Usage,
+    /// Exact call cost natively reported by a compatible Provider/gateway, in micro-USD.
+    pub reported_cost_micro_usd: Option<u64>,
     /// Provider-native state the next step may need.
     pub continuation: Option<neha_loop::Continuation>,
 }

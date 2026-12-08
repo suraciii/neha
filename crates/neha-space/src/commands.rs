@@ -74,6 +74,7 @@ use neha_computer::LocalRuntime;
 mod accounts;
 mod admission;
 mod approvals;
+mod billing;
 mod board;
 mod bots;
 mod chats;
@@ -98,6 +99,7 @@ mod plugins;
 mod preferences;
 mod provider_metadata;
 mod providers;
+pub(crate) use providers::{effective_space_default_model_id, load_deployment_catalog};
 mod questions;
 mod runs;
 mod search;
@@ -549,35 +551,18 @@ pub async fn execute(
             standing_history(context, account.id, work, limit).await
         }
         CommandCall::ProviderAdd(arguments) => {
-            if !account.is_admin {
-                return Err(ApiError::forbidden("only the Admin connects a Provider"));
-            }
             provider_add(context, account, command_id, fingerprint, arguments).await
         }
         CommandCall::ProviderConnect(arguments) => {
-            if !account.is_admin {
-                return Err(ApiError::forbidden("only the Admin connects a Provider"));
-            }
             provider_connect(context, account, command_id, fingerprint, arguments).await
         }
         CommandCall::ProviderRefresh { provider } => {
-            if !account.is_admin {
-                return Err(ApiError::forbidden("only the Admin refreshes a Provider"));
-            }
             provider_refresh(context, account, command_id, fingerprint, provider).await
         }
         CommandCall::ProviderUpdate(arguments) => {
-            if !account.is_admin {
-                return Err(ApiError::forbidden(
-                    "only the Admin replaces a Provider's key",
-                ));
-            }
             provider_update(context, account, command_id, fingerprint, arguments).await
         }
         CommandCall::ProviderRemove { provider } => {
-            if !account.is_admin {
-                return Err(ApiError::forbidden("only the Admin removes a Provider"));
-            }
             provider_remove(context, account, command_id, fingerprint, provider).await
         }
         CommandCall::CatalogList => catalog_list(context).await,
@@ -591,8 +576,8 @@ pub async fn execute(
             }
             catalog_refresh(context, account, command_id, fingerprint).await
         }
-        CommandCall::ProviderList => provider_list(context),
-        CommandCall::ModelList => model_list(context),
+        CommandCall::ProviderList => provider_list(context, account).await,
+        CommandCall::ModelList => model_list(context, account).await,
         CommandCall::ModelDefault { model } => {
             if !account.is_admin {
                 return Err(ApiError::forbidden("only the Admin sets the default Model"));
@@ -600,27 +585,21 @@ pub async fn execute(
             model_default(context, account, command_id, fingerprint, model).await
         }
         CommandCall::ModelThinkingSet { model, levels } => {
-            if !account.is_admin {
-                return Err(ApiError::forbidden(
-                    "only the Admin changes a Model's thinking levels",
-                ));
-            }
             model_thinking_set(context, account, command_id, fingerprint, model, levels).await
         }
         CommandCall::ModelSet(set) => {
-            if !account.is_admin {
-                return Err(ApiError::forbidden("only the Admin changes a Model"));
-            }
             model_set(context, account, command_id, fingerprint, set).await
         }
         CommandCall::ModelReset { model, fields } => {
-            if !account.is_admin {
-                return Err(ApiError::forbidden("only the Admin resets a Model"));
-            }
             model_reset(context, account, command_id, fingerprint, model, fields).await
         }
         CommandCall::ProviderPreview(preview) => {
-            if !account.is_admin {
+            let allow_personal = context
+                .state
+                .read()
+                .map_err(|_| ApiError::internal("state lock"))?
+                .allow_personal_providers();
+            if !account.is_admin && !allow_personal {
                 return Err(ApiError::forbidden("only the Admin previews a Provider"));
             }
             provider_preview(context, preview).await
@@ -1289,6 +1268,7 @@ pub async fn execute(
         CommandCall::SpaceUpdate {
             welcome_bot,
             standing_work_paused,
+            allow_personal_providers,
         } => {
             space_update(
                 context,
@@ -1297,6 +1277,7 @@ pub async fn execute(
                 fingerprint,
                 welcome_bot,
                 standing_work_paused,
+                allow_personal_providers,
             )
             .await
         }
@@ -1369,6 +1350,19 @@ pub async fn execute(
                 new,
             )
             .await
+        }
+        CommandCall::UsageSummary(arguments) => {
+            billing::usage_summary(context, account, arguments).await
+        }
+        CommandCall::QuotaStatus => billing::quota_status(context, account).await,
+        CommandCall::SpaceQuotaGet => billing::space_quota_get(context, account).await,
+        CommandCall::SpaceQuotaDefaultSet(arguments) => {
+            billing::space_quota_default_set(context, account, command_id, fingerprint, arguments)
+                .await
+        }
+        CommandCall::SpaceQuotaMemberSet(arguments) => {
+            billing::space_quota_member_set(context, account, command_id, fingerprint, arguments)
+                .await
         }
     }
 }
@@ -1956,26 +1950,11 @@ async fn pause_after_screen_check(bot: Id) {
         release.notified().await;
     }
 }
-/// Checks that a Model exists and its Provider is connected.
-fn check_model_capability(state: &State, model: Id, missing: &str) -> Result<(), ApiError> {
-    let view = state
-        .models
-        .get(&model)
-        .ok_or_else(|| ApiError::invalid_argument(missing))?;
-    if !state.providers.contains_key(&view.provider) {
-        return Err(ApiError::invalid_argument("the Model has no Provider"));
-    }
-    if !view.tools {
-        return Err(ApiError::invalid_argument(
-            "the Model cannot call tools, so a Bot cannot use it",
-        ));
-    }
-
-    Ok(())
-}
-
 /// Checks that a Model accepts a thinking level.
-fn check_thinking_capability(model: &ModelView, level: ThinkingLevel) -> Result<(), ApiError> {
+pub(crate) fn check_thinking_capability(
+    model: &ModelView,
+    level: ThinkingLevel,
+) -> Result<(), ApiError> {
     if !model.thinks {
         return Err(ApiError::invalid_argument(
             "the Bot asks for thinking but its Model cannot think",
@@ -2030,56 +2009,6 @@ pub(crate) fn message_bot(
         .get(&chat_view.bot)
         .cloned()
         .ok_or_else(|| ApiError::internal("the Chat has no Bot"))
-}
-
-pub(crate) fn preflight_bot(
-    state: &State,
-    bot: BotView,
-) -> Result<(BotView, ModelView, ProviderView, Option<ThinkingLevel>), ApiError> {
-    let chose_a_model = bot.model.is_some();
-    let model = match bot.model {
-        Some(selected) => state.models.get(&selected).cloned().ok_or_else(|| {
-            let message = match bot.model_name.as_deref() {
-                Some(name) => format!(
-                    "the Bot's Model \"{name}\" is no longer available; choose another Model"
-                ),
-                None => "the Bot's Model is no longer available; choose another Model".to_owned(),
-            };
-            ApiError::invalid_argument(message)
-        })?,
-        None => state.default_model().cloned().ok_or_else(|| {
-            ApiError::invalid_argument(
-                "the Space has no default Model; ask an Admin to connect a Provider",
-            )
-        })?,
-    };
-    let provider = state
-        .providers
-        .get(&model.provider)
-        .cloned()
-        .ok_or_else(|| {
-            let message = if chose_a_model {
-                "the Bot's Model has no Provider; choose another Model"
-            } else {
-                "the Space's default Model has no Provider; ask an Admin to connect a Provider"
-            };
-            ApiError::invalid_argument(message)
-        })?;
-    if !model.tools {
-        return Err(ApiError::invalid_argument(
-            "the Bot's Model cannot call tools",
-        ));
-    }
-    let thinking = match bot.thinking {
-        Some(level) => {
-            check_thinking_capability(&model, level)?;
-            Some(level)
-        }
-        None if model.thinks => selected_default_thinking(&model, state.default_thinking),
-        None => None,
-    };
-
-    Ok((bot, model, provider, thinking))
 }
 
 fn provider_protocol(provider: &ProviderView) -> Result<ProviderProtocol, ApiError> {

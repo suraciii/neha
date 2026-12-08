@@ -191,6 +191,7 @@ async fn delegated_space_settings_include_hosting_and_keep_general_updates() {
         CommandCall::SpaceUpdate {
             welcome_bot: false,
             standing_work_paused: true,
+            allow_personal_providers: None,
         },
     )
     .await

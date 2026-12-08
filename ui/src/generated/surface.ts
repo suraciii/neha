@@ -2,7 +2,7 @@
 import type { ErrorCode } from "./error";
 import type { Role } from "./identity";
 import type { ActionStatus, Author, BotAccess, ComputerSharing, Event, GroupBotSubscription, GroupMemberRef, GroupPrincipal, GroupRole, InFlightMode, McpScope, MemoryKind, MemoryScope, NotificationScope, PageAccess, QuestionDecision, RuleEffect, RunOrigin, RunStatus, SkillLibrary, StandingWorkUpdate, VaultBots, VaultKind } from "./record";
-import type { Usage } from "./usage";
+import type { ModelPricing, ProviderScope, SpaceQuotaDefaultSet, SpaceQuotaMemberSet, Usage, UsageSummaryRequest } from "./usage";
 
 /**
  * One action's full input and result.
@@ -351,7 +351,7 @@ model: string,
 /**
  * The fields to clear; empty clears every field.
  */
-fields?: Array<ModelOverrideField>, } } | { "name": "provider_preview", "args": ProviderPreview } | { "name": "computer_add", "args": { 
+fields?: Array<ModelOverrideField>, } } | { "name": "provider_preview", "args": ProviderPreview } | { "name": "usage_summary", "args": UsageSummaryRequest } | { "name": "quota_status" } | { "name": "space_quota_get" } | { "name": "space_quota_default_set", "args": SpaceQuotaDefaultSet } | { "name": "space_quota_member_set", "args": SpaceQuotaMemberSet } | { "name": "computer_add", "args": { 
 /**
  * The pairing code the machine showed.
  */
@@ -1017,7 +1017,11 @@ welcome_bot: boolean,
 /**
  * Whether all Standing Work is paused; absent preserves false for old clients.
  */
-standing_work_paused: boolean, } } | { "name": "space_quotas_update", "args": { 
+standing_work_paused: boolean, 
+/**
+ * Whether Members may configure Personal Providers; absent keeps current value.
+ */
+allow_personal_providers?: boolean | null, } } | { "name": "space_quotas_update", "args": { 
 /**
  * How many Desktops one User may hold.
  */
@@ -1406,12 +1410,16 @@ tools: string,
 /**
  * See `context_limit`.
  */
-thinking: string, };
+thinking: string, 
+/**
+ * `custom`, `catalog`, or `unpriced`, when recorded.
+ */
+pricing?: string, };
 
 /**
  * The fields one Model reset may clear.
  */
-export type ModelOverrideField = "context_limit" | "max_output" | "reads_images" | "tools" | "thinking";
+export type ModelOverrideField = "context_limit" | "max_output" | "reads_images" | "tools" | "thinking" | "pricing";
 
 /**
  * One Model's sparse override of the values it otherwise inherits.
@@ -1440,7 +1448,11 @@ tools?: boolean | null,
 /**
  * The Model's thinking levels, when the Admin states them.
  */
-thinking?: ThinkingOverride | null, };
+thinking?: ThinkingOverride | null, 
+/**
+ * The Model's per-million-token pricing override in micro-USD.
+ */
+pricing?: ModelPricing | null, };
 
 /**
  * The parameters of `model_set`.
@@ -1847,7 +1859,11 @@ discover?: boolean,
  * Only meaningful with `discover`; a name the endpoint does not offer is
  * refused rather than silently dropped.
  */
-selected_models?: Array<string>, };
+selected_models?: Array<string>, 
+/**
+ * Connect this Provider as a Personal Provider owned by the caller.
+ */
+personal?: boolean, };
 
 /**
  * The parameters of `provider_connect`.
@@ -1872,7 +1888,11 @@ protocol?: ProviderProtocol | null,
 /**
  * The Space's default thinking level.
  */
-thinking?: ThinkingLevel | null, };
+thinking?: ThinkingLevel | null, 
+/**
+ * Connect this Provider as a Personal Provider owned by the caller.
+ */
+personal?: boolean, };
 
 /**
  * How a Provider learns its Model list.
@@ -2074,6 +2094,18 @@ has_details: boolean,
  * The tokens it used.
  */
 total_tokens: number, 
+/**
+ * Recorded cost in micro-USD for this Run, when tracked in the usage ledger.
+ */
+cost_micro_usd?: number, 
+/**
+ * Number of unpriced Model calls in this Run, when nonzero.
+ */
+unpriced_calls?: number, 
+/**
+ * Which Provider scope served this Run, when recorded.
+ */
+provider_scope?: ProviderScope, 
 /**
  * Why it failed, when it failed.
  */

@@ -113,6 +113,8 @@ pub(in crate::commands) async fn run_list(
     resolved.truncate(limit);
     let next_cursor =
         (has_more && !resolved.is_empty()).then(|| cursor(resolved[resolved.len() - 1].run()));
+    let run_ids: Vec<Id> = resolved.iter().map(|run| run.run().id).collect();
+    let run_costs = context.store.run_costs(&run_ids).await.unwrap_or_default();
     let result = RunListResult {
         runs: resolved
             .into_iter()
@@ -121,7 +123,14 @@ pub(in crate::commands) async fn run_list(
                     ResolvedRun::Hot(run) => metadata.get(&run.id),
                     ResolvedRun::Projected(_) => run.metadata(),
                 };
-                run_list_item(run.run(), metadata, run.action_count(), run.has_reasoning())
+                let costs = run_costs.get(&run.run().id).copied();
+                run_list_item(
+                    run.run(),
+                    metadata,
+                    costs,
+                    run.action_count(),
+                    run.has_reasoning(),
+                )
             })
             .collect(),
         next_cursor,
@@ -163,8 +172,18 @@ pub(in crate::commands) async fn run_trace(
         .run_metadata(&active_ids)
         .await
         .map_err(store_error)?;
+    let mut cost_ids: Vec<Id> = children.iter().map(|child| child.run().id).collect();
+    cost_ids.push(root.run().id);
+    let run_costs = context.store.run_costs(&cost_ids).await.unwrap_or_default();
     let plan = read_state(context.state, |state| {
-        trace_plan(state, &root, &children, &active_metadata, arguments)
+        trace_plan(
+            state,
+            &root,
+            &children,
+            &active_metadata,
+            &run_costs,
+            arguments,
+        )
     })?;
     let summaries = context
         .store
@@ -528,6 +547,7 @@ fn cursor(run: &RunView) -> Seq {
 fn run_list_item(
     run: &RunView,
     metadata: Option<&StoredRunMetadata>,
+    costs: Option<crate::billing::RunCostTotals>,
     actions: u32,
     stored_reasoning: bool,
 ) -> RunListItem {
@@ -562,6 +582,9 @@ fn run_list_item(
         has_reasoning,
         has_details: actions > 0 || has_reasoning,
         total_tokens: usage.budgeted(),
+        cost_micro_usd: costs.map(|c| c.cost_micro_usd),
+        unpriced_calls: costs.map(|c| c.unpriced_calls).filter(|n| *n > 0),
+        provider_scope: costs.and_then(|c| c.provider_scope),
         error: run.error.as_deref().map(|error| clipped(error, 200)),
     }
 }
@@ -584,6 +607,7 @@ fn trace_plan(
     root: &ResolvedRun,
     children: &[ResolvedRun],
     active_metadata: &HashMap<Id, StoredRunMetadata>,
+    run_costs: &HashMap<Id, crate::billing::RunCostTotals>,
     arguments: RunTrace,
 ) -> Result<TracePlan, ApiError> {
     let limit = page_limit(arguments.limit, MAX_TRACE_PAGE)?;
@@ -599,16 +623,19 @@ fn trace_plan(
         .collect::<Vec<_>>();
     let (start, end) = page_bounds(&all_steps, limit, arguments.step_cursor, Some(direction));
     let page_steps = all_steps[start..end].to_vec();
+    let root_costs = run_costs.get(&run.id).copied();
     let header = match root {
         ResolvedRun::Hot(run) => run_list_item(
             run,
             active_metadata.get(&run.id),
+            root_costs,
             root.action_count(),
             root.has_reasoning(),
         ),
         ResolvedRun::Projected(_) => run_list_item(
             root.run(),
             root.metadata(),
+            root_costs,
             root.action_count(),
             root.has_reasoning(),
         ),
@@ -629,9 +656,11 @@ fn trace_plan(
                 ResolvedRun::Hot(run) => active_metadata.get(&run.id),
                 ResolvedRun::Projected(_) => child.metadata(),
             };
+            let costs = run_costs.get(&child.run().id).copied();
             run_list_item(
                 child.run(),
                 metadata,
+                costs,
                 child.action_count(),
                 child.has_reasoning(),
             )

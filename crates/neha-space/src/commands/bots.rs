@@ -18,19 +18,104 @@ use serde_json::{Value, json};
 
 use crate::computer_link::AccessCapabilities;
 use crate::identity::Account;
-use crate::server::ApiError;
-use crate::state::{BotUsage, BotView, State, primary_bot_offer_command};
+use crate::server::{ApiError, DeploymentModelCatalog};
+use crate::state::{BotUsage, BotView, ModelView, State, primary_bot_offer_command};
 use crate::store::Store;
 
 use super::computers::{
     bots_on, discard_hosted_workspace, ensure_space_computer, fresh_hosted, hosted_workspace,
     local_computer, viewed_computer, viewed_computer_for,
 };
+use super::providers::{effective_space_default_model_id, load_deployment_catalog};
 use super::{
-    CommandContext, Outcome, append, append_confirming, check_model_capability,
-    check_thinking_capability, checked_grant, existing, existing_outcome, json_error,
-    normalized_grants_for, read, recorded_outcome, replay_owned, stop_end_events, store_error,
+    CommandContext, Outcome, append, append_confirming, check_thinking_capability, checked_grant,
+    existing, existing_outcome, json_error, normalized_grants_for, read, recorded_outcome,
+    replay_owned, stop_end_events, store_error,
 };
+
+fn bot_in_any_group(state: &State, bot: Id) -> bool {
+    state.groups.values().any(|group| {
+        group
+            .members
+            .iter()
+            .any(|member| member.member == neha::record::GroupMemberRef::Bot { id: bot })
+    })
+}
+
+fn bot_uses_personal_model(state: &State, bot: &BotView) -> bool {
+    let Some(model_id) = bot.model else {
+        return false;
+    };
+    let Some(model) = state.models.get(&model_id) else {
+        return false;
+    };
+    state
+        .providers
+        .get(&model.provider)
+        .is_some_and(|provider| provider.owner.is_some())
+}
+
+fn resolve_selectable_model(
+    state: &State,
+    deployment: Option<&DeploymentModelCatalog>,
+    account: Id,
+    bot_is_private: bool,
+    selected: Id,
+    missing_message: &str,
+) -> Result<ModelView, ApiError> {
+    if let Some(model) = state.models.get(&selected) {
+        let provider = state
+            .providers
+            .get(&model.provider)
+            .ok_or_else(|| ApiError::invalid_argument("the Model has no Provider"))?;
+        if let Some(owner) = provider.owner {
+            if owner != account {
+                return Err(ApiError::invalid_argument(missing_message));
+            }
+            if !state.allow_personal_providers() {
+                return Err(ApiError::forbidden(
+                    "Personal Providers are disabled in this Space",
+                ));
+            }
+            if !bot_is_private {
+                return Err(ApiError::invalid_argument(
+                    "a Personal Model can only be used on a private Bot; remove it from Groups and set access to private first",
+                ));
+            }
+        }
+        if !model.tools {
+            return Err(ApiError::invalid_argument(
+                "the Model cannot call tools, so a Bot cannot use it",
+            ));
+        }
+        return Ok(model.clone());
+    }
+    if let Some(model) = deployment.and_then(|catalog| {
+        catalog
+            .models
+            .iter()
+            .find(|model| model.id == selected)
+            .cloned()
+    }) {
+        if !model.tools {
+            return Err(ApiError::invalid_argument(
+                "the Model cannot call tools, so a Bot cannot use it",
+            ));
+        }
+        return Ok(model);
+    }
+    Err(ApiError::invalid_argument(missing_message))
+}
+
+fn lookup_model_view<'a>(
+    state: &'a State,
+    deployment: Option<&'a DeploymentModelCatalog>,
+    model_id: Id,
+) -> Option<&'a ModelView> {
+    state.models.get(&model_id).or_else(|| {
+        deployment.and_then(|catalog| catalog.models.iter().find(|model| model.id == model_id))
+    })
+}
 
 /// Returns a recorded Bot create's outcome, but only to the account that
 /// created the Bot.
@@ -196,30 +281,35 @@ pub(super) async fn bot_create(
     {
         return Ok(outcome);
     }
+    let deployment = load_deployment_catalog(context.auth_mode).await;
+    let policy = context.store.quota_policy().await.unwrap_or_default();
     let created_model_name = {
         let state = context
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        if let Some(selected) = arguments.model {
-            check_model_capability(&state, selected, "the selected Model does not exist")?;
+        let selected_view = if let Some(selected) = arguments.model {
+            Some(resolve_selectable_model(
+                &state,
+                deployment.as_ref(),
+                account.id,
+                true,
+                selected,
+                "the selected Model does not exist",
+            )?)
+        } else {
+            None
+        };
+        if let Some(level) = arguments.thinking {
+            let effective_view = selected_view.as_ref().or_else(|| {
+                effective_space_default_model_id(&state, &policy, deployment.as_ref())
+                    .and_then(|id| lookup_model_view(&state, deployment.as_ref(), id))
+            });
+            if let Some(view) = effective_view {
+                check_thinking_capability(view, level)?;
+            }
         }
-        if let Some(level) = arguments.thinking
-            && let Some(selected) = arguments.model.or_else(|| {
-                state
-                    .models
-                    .values()
-                    .find(|model| model.is_default)
-                    .map(|model| model.id)
-            })
-            && let Some(view) = state.models.get(&selected)
-        {
-            check_thinking_capability(view, level)?;
-        }
-        arguments
-            .model
-            .and_then(|selected| state.models.get(&selected))
-            .map(|view| view.name.clone())
+        selected_view.map(|view| view.name)
     };
 
     let bot = Id::new();
@@ -397,7 +487,7 @@ pub async fn ensure_primary_bot(
     // a connection that races another cannot make a second Space Computer or Bot.
     let _decisions = context.approvals.lock().await;
     let _assignment = context.computer_assignments.lock().await;
-    {
+    let has_local_default = {
         let state = context
             .state
             .read()
@@ -413,12 +503,35 @@ pub async fn ensure_primary_bot(
         if !state.welcome_bot() {
             return Ok(None);
         }
-        if state.default_model().is_none() {
-            return Ok(None);
-        }
         // A User who already has a Primary Bot, or who was offered one before
         // and deleted it, is not offered another.
         if state.primary_bot(account.id).is_some() || state.primary_bot_initialized(account.id) {
+            return Ok(None);
+        }
+        state.default_model().is_some()
+    };
+    if !has_local_default {
+        let deployment_ready =
+            if let Some((space_id, delegated)) = context.auth_mode.delegated_models() {
+                let credit = delegated.space_credit(space_id).await.ok().flatten();
+                let funded = credit.is_some_and(|credit| {
+                    !credit.global_paused && !credit.suspended && credit.remaining_micro_usd > 0
+                });
+                if funded {
+                    let deployment = load_deployment_catalog(context.auth_mode).await;
+                    let policy = context.store.quota_policy().await.unwrap_or_default();
+                    let state = context
+                        .state
+                        .read()
+                        .map_err(|_| ApiError::internal("state lock"))?;
+                    effective_space_default_model_id(&state, &policy, deployment.as_ref()).is_some()
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+        if !deployment_ready {
             return Ok(None);
         }
     }
@@ -1055,6 +1168,11 @@ pub(super) async fn bot_sharing(
             .ok_or_else(|| ApiError::not_found("no such Bot"))?
             .clone();
         let access = checked_bot_access(&state, bot.owner, arguments.access)?;
+        if access != BotAccess::OwnerOnly && bot_uses_personal_model(&state, &bot) {
+            return Err(ApiError::invalid_argument(
+                "this Bot uses a Personal Model and cannot be shared; switch it to a Space or Deployment Model first",
+            ));
+        }
         let changed = bot.access != access;
         let mut result = viewed_bot(
             &state,
@@ -1173,12 +1291,23 @@ pub(super) async fn bot_update(
         .bot_usage(update.bot, context.expiry.clock().now())
         .await
         .map_err(store_error)?;
+    let deployment = load_deployment_catalog(context.auth_mode).await;
+    let policy = context.store.quota_policy().await.unwrap_or_default();
     let plan = {
         let state = context
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        plan_update(context, &state, account.id, &update, &checked, usage)?
+        plan_update(
+            context,
+            &state,
+            deployment.as_ref(),
+            &policy,
+            account.id,
+            &update,
+            &checked,
+            usage,
+        )?
     };
     let drafts = plan.drafts(update.bot, account.id);
     if drafts.is_empty() {
@@ -1447,9 +1576,12 @@ impl BotPlan {
 /// The caller holds the Bot's admit lock and the State lock, so the Computer
 /// read here is the one the Bot will finally be on; capability, path style,
 /// normalization, and the write all use that one declaration.
+#[allow(clippy::too_many_arguments)]
 fn plan_update(
     context: &CommandContext<'_>,
     state: &State,
+    deployment: Option<&DeploymentModelCatalog>,
+    policy: &crate::billing::StoredQuotaPolicy,
     account: Id,
     update: &BotUpdate,
     checked: &CheckedUpdate,
@@ -1576,10 +1708,18 @@ fn plan_update(
         bot.model_name = None;
         data["reset_model"] = json!(true);
     }
+    let bot_is_private = bot.access == BotAccess::OwnerOnly && !bot_in_any_group(state, bot.id);
     let mut model = bot.model;
     if let Some(selected) = update.model {
-        check_model_capability(state, selected, "the selected Model does not exist")?;
-        bot.model_name = state.models.get(&selected).map(|view| view.name.clone());
+        let view = resolve_selectable_model(
+            state,
+            deployment,
+            account,
+            bot_is_private,
+            selected,
+            "the selected Model does not exist",
+        )?;
+        bot.model_name = Some(view.name);
         bot.model = Some(selected);
         model = Some(selected);
         data["model"] = json!(selected);
@@ -1589,7 +1729,7 @@ fn plan_update(
         data["reset_thinking"] = json!(true);
     } else if let Some(level) = update.thinking {
         if let Some(selected) = model
-            && let Some(view) = state.models.get(&selected)
+            && let Some(view) = lookup_model_view(state, deployment, selected)
         {
             check_thinking_capability(view, level)?;
         }
@@ -1598,7 +1738,7 @@ fn plan_update(
     } else if update.model.is_some()
         && let Some(level) = bot.thinking
         && let Some(selected) = model
-        && let Some(view) = state.models.get(&selected)
+        && let Some(view) = lookup_model_view(state, deployment, selected)
     {
         // Selecting another Model keeps the Bot's own level only when the
         // new Model accepts it.
@@ -1635,18 +1775,19 @@ fn plan_update(
     // final Model is checked as a run would use it, then the level the Bot
     // keeps is checked against that Model.
     if checked.shape.selection {
-        let effective = bot.model.or_else(|| {
-            state
-                .models
-                .values()
-                .find(|model| model.is_default)
-                .map(|model| model.id)
-        });
+        let effective = bot
+            .model
+            .or_else(|| effective_space_default_model_id(state, policy, deployment));
         if let Some(selected) = effective {
-            check_model_capability(state, selected, "the Bot's Model does not exist")?;
-            if let Some(level) = bot.thinking
-                && let Some(view) = state.models.get(&selected)
-            {
+            let view = resolve_selectable_model(
+                state,
+                deployment,
+                account,
+                bot_is_private,
+                selected,
+                "the Bot's Model does not exist",
+            )?;
+            if let Some(level) = bot.thinking {
                 if !view.thinks {
                     return Err(ApiError::invalid_argument(
                         "the Model the Bot would use cannot think, but the Bot keeps its thinking level; reset the thinking level too (--reset-thinking)",
@@ -1678,12 +1819,13 @@ pub(super) async fn bot_list(
     account: &Account,
 ) -> Result<Outcome, ApiError> {
     let now = context.expiry.clock().now();
-    let usages = context
+    let mut usages = context
         .store
         .reader()
         .bot_usages(now)
         .await
         .map_err(store_error)?;
+    crate::billing::fill_bot_usage_costs(context.store, account.id, None, now, &mut usages).await;
     read(context.state, |state| {
         let primary = state.primary_bot(account.id);
         let bots: Vec<Value> = state
@@ -1711,12 +1853,15 @@ pub(super) async fn bot_show(
     bot: Id,
 ) -> Result<Outcome, ApiError> {
     let now = context.expiry.clock().now();
-    let usage = context
+    let mut usage = context
         .store
         .reader()
         .bot_usage(bot, now)
         .await
         .map_err(store_error)?;
+    let mut map = std::collections::HashMap::from([(bot, usage)]);
+    crate::billing::fill_bot_usage_costs(context.store, account.id, Some(bot), now, &mut map).await;
+    usage = map.remove(&bot).unwrap_or_default();
     read(context.state, |state| {
         let bot = state
             .can_use_bot(bot, account.id)

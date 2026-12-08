@@ -15,6 +15,7 @@ use neha::surface::{
     ModelSet, ModelSource, ModelSpec, ProviderAdd, ProviderConnect, ProviderDiscoveryMode,
     ProviderPreview, ProviderProtocol, Thinking, ThinkingLevel, ThinkingOverride,
 };
+use neha::usage::{ModelPricing, ProviderScope};
 use serde_json::{Value, json};
 
 use crate::identity::Account;
@@ -23,7 +24,10 @@ use crate::model::{DiscoveredModel, DiscoveryError, discover_models};
 use crate::server::ApiError;
 use crate::state::{ModelView, ProviderView, legacy_thinking_levels};
 
-use super::providers::{catalog_error, checked_thinking, with_primary_bot_offer};
+use super::providers::{
+    catalog_error, check_provider_replay_access, checked_thinking, require_provider_write_access,
+    with_primary_bot_offer,
+};
 use super::{
     CommandContext, Outcome, alternate_provider_add_fingerprint, append, existing,
     existing_compatible, existing_outcome, json_error, provider_protocol, recorded_outcome,
@@ -48,6 +52,7 @@ struct ResolvedModel {
     release_date: Option<String>,
     metadata_unavailable: bool,
     field_sources: ModelFieldSources,
+    pricing: Option<ModelPricing>,
     source: ModelSource,
     overrides: ModelOverrides,
 }
@@ -79,6 +84,7 @@ struct ProviderWrite {
     plan: ProviderPlan,
     api_key: String,
     thinking: Option<ThinkingLevel>,
+    owner: Option<Id>,
 }
 
 /// The fields a custom Provider connection declares.
@@ -102,6 +108,7 @@ pub(super) async fn provider_add(
     fingerprint: String,
     arguments: ProviderAdd,
 ) -> Result<Outcome, ApiError> {
+    let owner = check_connect_authority(context, account, arguments.personal)?;
     validate_add(&arguments)?;
     let alternate = alternate_provider_add_fingerprint(&arguments)?;
     if let Some(record) = existing_compatible(
@@ -112,6 +119,7 @@ pub(super) async fn provider_add(
     )
     .await?
     {
+        check_provider_replay_owner(&record, account, owner)?;
         return existing_outcome(context.store, command_id, record).await;
     }
     let outcome = {
@@ -124,6 +132,7 @@ pub(super) async fn provider_add(
         )
         .await?
         {
+            check_provider_replay_owner(&record, account, owner)?;
             return existing_outcome(context.store, command_id, record).await;
         }
         let provider = Id::new();
@@ -163,12 +172,21 @@ pub(super) async fn provider_add(
                 provider,
                 plan,
                 api_key: arguments.api_key,
-                thinking: arguments.thinking,
+                thinking: if owner.is_some() {
+                    None
+                } else {
+                    arguments.thinking
+                },
+                owner,
             },
         )
         .await?
     };
-    with_primary_bot_offer(context, account, outcome).await
+    if owner.is_some() {
+        Ok(outcome)
+    } else {
+        with_primary_bot_offer(context, account, outcome).await
+    }
 }
 
 pub(super) async fn provider_connect(
@@ -178,12 +196,20 @@ pub(super) async fn provider_connect(
     fingerprint: String,
     arguments: ProviderConnect,
 ) -> Result<Outcome, ApiError> {
+    let owner = check_connect_authority(context, account, arguments.personal)?;
+    if arguments.personal && arguments.thinking.is_some() {
+        return Err(ApiError::invalid_argument(
+            "a Personal Provider cannot change the Space's default thinking level",
+        ));
+    }
     if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+        check_provider_replay_owner(&record, account, owner)?;
         return existing_outcome(context.store, command_id, record).await;
     }
     let outcome = {
         let _provider_write = context.provider_writes.lock().await;
         if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+            check_provider_replay_owner(&record, account, owner)?;
             return existing_outcome(context.store, command_id, record).await;
         }
         let provider = Id::new();
@@ -204,15 +230,78 @@ pub(super) async fn provider_connect(
                 provider,
                 plan,
                 api_key: arguments.api_key,
-                thinking: arguments.thinking,
+                thinking: if owner.is_some() {
+                    None
+                } else {
+                    arguments.thinking
+                },
+                owner,
             },
         )
         .await?
     };
-    with_primary_bot_offer(context, account, outcome).await
+    if owner.is_some() {
+        Ok(outcome)
+    } else {
+        with_primary_bot_offer(context, account, outcome).await
+    }
+}
+
+fn check_connect_authority(
+    context: &CommandContext<'_>,
+    account: &Account,
+    personal: bool,
+) -> Result<Option<Id>, ApiError> {
+    if personal {
+        let allowed = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?
+            .allow_personal_providers();
+        if !allowed {
+            return Err(ApiError::forbidden(
+                "Personal Providers are disabled in this Space",
+            ));
+        }
+        Ok(Some(account.id))
+    } else {
+        if !account.is_admin {
+            return Err(ApiError::forbidden("only the Admin connects a Provider"));
+        }
+        Ok(None)
+    }
+}
+
+fn check_provider_replay_owner(
+    record: &crate::store::CommandRecord,
+    account: &Account,
+    requested_owner: Option<Id>,
+) -> Result<(), ApiError> {
+    let recorded_owner = record
+        .result
+        .as_ref()
+        .and_then(|result| result.get("owner"))
+        .and_then(Value::as_str)
+        .and_then(|owner| owner.parse::<Id>().ok());
+    if recorded_owner.is_some() && recorded_owner != Some(account.id) {
+        return Err(ApiError::forbidden(
+            "a recorded command belongs to another User",
+        ));
+    }
+    if requested_owner.is_some() && recorded_owner != requested_owner {
+        return Err(ApiError::forbidden(
+            "a recorded command belongs to another User",
+        ));
+    }
+    Ok(())
 }
 
 fn validate_add(arguments: &ProviderAdd) -> Result<(), ApiError> {
+    if arguments.personal && (arguments.default_model.is_some() || arguments.thinking.is_some()) {
+        return Err(ApiError::invalid_argument(
+            "a Personal Provider cannot set the Space's default Model or thinking level",
+        ));
+    }
     let named = !arguments.models.is_empty() || !arguments.declarations.is_empty();
     if arguments.discover && named {
         return Err(ApiError::invalid_argument(
@@ -345,12 +434,24 @@ fn resolve_model(
                 .map(|_| "discovered")
         });
     let catalog_capabilities = catalog.map(|_| "catalog");
+    let pricing = overrides
+        .pricing
+        .clone()
+        .or_else(|| catalog.and_then(|(_, model)| model.pricing.clone()));
+    let pricing_source = if overrides.pricing.is_some() {
+        Some("custom".to_owned())
+    } else if catalog.is_some_and(|(_, model)| model.pricing.is_some()) {
+        Some("catalog".to_owned())
+    } else {
+        Some("unpriced".to_owned())
+    };
     let field_sources = ModelFieldSources {
         context_limit: field(overrides.context_limit.is_some(), context_source),
         max_output: field(overrides.max_output.is_some(), output_source),
         reads_images: field(overrides.reads_images.is_some(), catalog_capabilities),
         tools: field(overrides.tools.is_some(), catalog_capabilities),
         thinking: field(overrides.thinking.is_some(), catalog_capabilities),
+        pricing: pricing_source,
     };
 
     Ok(ResolvedModel {
@@ -365,6 +466,7 @@ fn resolve_model(
         release_date,
         metadata_unavailable: context_fallback || output_fallback || capability_fallback,
         field_sources,
+        pricing,
         source,
         overrides: overrides.clone(),
     })
@@ -621,6 +723,7 @@ fn legacy_overrides(model: &ModelSpec, protocol: ProviderProtocol) -> ModelOverr
         reads_images: Some(model.reads_images),
         tools: Some(model.tools),
         thinking,
+        pricing: None,
     }
 }
 
@@ -675,42 +778,48 @@ async fn record_provider(
         plan,
         api_key,
         thinking,
+        owner,
     } = write;
+    let scope = if owner.is_some() {
+        ProviderScope::Personal
+    } else {
+        ProviderScope::Space
+    };
     let entries: Vec<(ModelView, Value)> = plan
         .models
         .iter()
         .map(|model| {
-            let view = resolved_view(Id::new(), provider, model, false);
+            let view = resolved_view(Id::new(), provider, model, false, scope);
             (view.clone(), recorded_model_view(&view))
         })
         .collect();
-    let default_index = plan
-        .default_model
-        .as_ref()
-        .and_then(|name| plan.models.iter().position(|model| &model.name == name))
-        .unwrap_or(0);
-    let default_view = entries
-        .get(default_index)
-        .map(|(view, _)| view.clone())
-        .ok_or_else(|| ApiError::invalid_argument("the default Model is not declared"))?;
-    let default_model = entries
-        .get(default_index)
-        .map(|(view, _)| json!(view.id))
-        .ok_or_else(|| ApiError::invalid_argument("the default Model is not declared"))?;
-    let mut models = Vec::with_capacity(entries.len());
-    for (mut view, data) in entries {
-        view.is_default = view.id == default_view.id;
-        models.push(data);
-    }
+    let (default_model, default_model_name, thinking) = if owner.is_some() {
+        (Value::Null, None, None)
+    } else {
+        let default_index = plan
+            .default_model
+            .as_ref()
+            .and_then(|name| plan.models.iter().position(|model| &model.name == name))
+            .unwrap_or(0);
+        let default_view = entries
+            .get(default_index)
+            .map(|(view, _)| view.clone())
+            .ok_or_else(|| ApiError::invalid_argument("the default Model is not declared"))?;
+        if !default_view.tools {
+            return Err(ApiError::invalid_argument(
+                "the Model cannot call tools, so a Bot cannot use it",
+            ));
+        }
+        (
+            json!(default_view.id),
+            plan.default_model.clone(),
+            thinking.or(Some(ThinkingLevel::Medium)),
+        )
+    };
+    let models: Vec<Value> = entries.into_iter().map(|(_, data)| data).collect();
     let _decisions = context.approvals.lock().await;
-    if !default_view.tools {
-        return Err(ApiError::invalid_argument(
-            "the Model cannot call tools, so a Bot cannot use it",
-        ));
-    }
     let protocol = serde_json::to_value(plan.protocol).map_err(json_error)?;
-    let thinking = thinking.or(Some(ThinkingLevel::Medium));
-    let data = json!({
+    let mut data = json!({
         "provider": provider,
         "protocol": protocol,
         "base_url": plan.base_url,
@@ -721,14 +830,21 @@ async fn record_provider(
         "metadata_vendor": plan.metadata_vendor,
         "discovery_mode": (!plan.legacy_compat).then_some(plan.discovery_mode),
     });
+    if let Some(owner) = owner {
+        data["owner"] = json!(owner);
+    }
     ensure_event_fits(&data)?;
-    let result = json!({
+    let mut result = json!({
         "provider": provider,
         "protocol": plan.protocol,
         "base_url": plan.base_url,
         "models": models,
-        "default_model": plan.default_model,
+        "default_model": default_model_name,
+        "scope": scope,
     });
+    if let Some(owner) = owner {
+        result["owner"] = json!(owner);
+    }
     context
         .secrets
         .store_provider_key(provider, &api_key)
@@ -758,6 +874,19 @@ async fn record_provider(
         return recorded_outcome(context.store, command_id).await;
     }
 
+    // If a Space Provider just set an explicit Space default Model, clear any
+    // previous Space Deployment default override so the new Space default wins.
+    if owner.is_none()
+        && !default_model.is_null()
+        && let Ok(mut policy) = context.store.quota_policy().await
+        && policy.default_deployment_model.is_some()
+    {
+        policy.default_deployment_model = None;
+        policy.updated_at = context.expiry.clock().now().as_microseconds();
+        policy.updated_by = Some(account.id);
+        let _ = context.store.set_quota_policy(&policy).await;
+    }
+
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
         result,
@@ -766,7 +895,13 @@ async fn record_provider(
     })
 }
 
-fn resolved_view(id: Id, provider: Id, model: &ResolvedModel, is_default: bool) -> ModelView {
+fn resolved_view(
+    id: Id,
+    provider: Id,
+    model: &ResolvedModel,
+    is_default: bool,
+    scope: ProviderScope,
+) -> ModelView {
     ModelView {
         id,
         provider,
@@ -785,6 +920,8 @@ fn resolved_view(id: Id, provider: Id, model: &ResolvedModel, is_default: bool) 
         release_date: model.release_date.clone(),
         metadata_unavailable: Some(model.metadata_unavailable),
         field_sources: Some(model.field_sources.clone()),
+        pricing: model.pricing.clone(),
+        scope,
         is_default,
     }
 }
@@ -825,6 +962,9 @@ pub(super) fn recorded_model_view(view: &ModelView) -> Value {
     if let Some(field_sources) = &view.field_sources {
         value["field_sources"] = json!(field_sources);
     }
+    if let Some(pricing) = &view.pricing {
+        value["pricing"] = json!(pricing);
+    }
     value
 }
 
@@ -837,10 +977,12 @@ pub(super) async fn provider_refresh(
     provider: Id,
 ) -> Result<Outcome, ApiError> {
     if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+        check_provider_replay_access(&record, account)?;
         return existing_outcome(context.store, command_id, record).await;
     }
     let _provider_write = context.provider_writes.lock().await;
     if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+        check_provider_replay_access(&record, account)?;
         return existing_outcome(context.store, command_id, record).await;
     }
     let (view, old_models) = {
@@ -853,6 +995,7 @@ pub(super) async fn provider_refresh(
             .get(&provider)
             .cloned()
             .ok_or_else(|| ApiError::not_found("no such Provider"))?;
+        require_provider_write_access(&view, account, "refreshes a Provider")?;
         let old: Vec<ModelView> = state
             .models
             .values()
@@ -968,8 +1111,8 @@ pub(super) async fn provider_refresh(
     }
     // A Provider that did not hold the Space's default must not take it away
     // from the Provider that does. Only a Provider that was the default keeps
-    // (or replaces) its mark.
-    let default_name = if default_before.is_some() {
+    // (or replaces) its mark. Personal Providers never hold a Space default.
+    let default_name = if view.owner.is_none() && default_before.is_some() {
         Some(
             default_before
                 .filter(|name| models.iter().any(|model| &model.name == name))
@@ -981,6 +1124,7 @@ pub(super) async fn provider_refresh(
     } else {
         None
     };
+    let scope = view.scope;
     let entries: Vec<(ModelView, Value)> = models
         .iter()
         .map(|model| {
@@ -992,6 +1136,7 @@ pub(super) async fn provider_refresh(
                 provider,
                 model,
                 default_name.as_deref() == Some(model.name.as_str()),
+                scope,
             );
             (view.clone(), recorded_model_view(&view))
         })
@@ -1023,6 +1168,7 @@ pub(super) async fn provider_refresh(
         command_id,
         fingerprint,
         provider,
+        view.owner,
         models,
         default_id,
     )
@@ -1085,6 +1231,7 @@ fn resolved_from_view(old: &ModelView) -> ResolvedModel {
             .field_sources
             .clone()
             .unwrap_or_else(|| legacy_field_sources(old)),
+        pricing: old.pricing.clone(),
         source: old.source.clone().unwrap_or(ModelSource::Legacy),
         overrides: old.overrides.clone().unwrap_or_default(),
     }
@@ -1099,12 +1246,20 @@ fn legacy_field_sources(model: &ModelView) -> ModelFieldSources {
             "legacy".to_owned()
         }
     };
+    let pricing_source = if overrides.is_some_and(|o| o.pricing.is_some()) {
+        Some("custom".to_owned())
+    } else if model.pricing.is_some() {
+        Some("legacy".to_owned())
+    } else {
+        Some("unpriced".to_owned())
+    };
     ModelFieldSources {
         context_limit: field(overrides.is_some_and(|o| o.context_limit.is_some())),
         max_output: field(overrides.is_some_and(|o| o.max_output.is_some())),
         reads_images: field(overrides.is_some_and(|o| o.reads_images.is_some())),
         tools: field(overrides.is_some_and(|o| o.tools.is_some())),
         thinking: field(overrides.is_some_and(|o| o.thinking.is_some())),
+        pricing: pricing_source,
     }
 }
 
@@ -1152,6 +1307,13 @@ fn legacy_edit_field_sources(
         overrides.thinking.is_some(),
         old.is_some_and(|old| old.thinking.is_some()),
     );
+    if overrides.pricing.is_some() {
+        sources.pricing = Some("custom".to_owned());
+    } else if old.is_some_and(|old| old.pricing.is_some())
+        && sources.pricing.as_deref() == Some("custom")
+    {
+        sources.pricing = Some("unpriced".to_owned());
+    }
     sources
 }
 
@@ -1174,6 +1336,7 @@ fn merge_overrides(base: &ModelOverrides, patch: &ModelOverrides) -> ModelOverri
         reads_images: patch.reads_images.or(base.reads_images),
         tools: patch.tools.or(base.tools),
         thinking: patch.thinking.clone().or_else(|| base.thinking.clone()),
+        pricing: patch.pricing.clone().or_else(|| base.pricing.clone()),
     }
 }
 
@@ -1189,6 +1352,7 @@ fn clear_overrides(base: &ModelOverrides, fields: &[ModelOverrideField]) -> Mode
             ModelOverrideField::ReadsImages => next.reads_images = None,
             ModelOverrideField::Tools => next.tools = None,
             ModelOverrideField::Thinking => next.thinking = None,
+            ModelOverrideField::Pricing => next.pricing = None,
         }
     }
     next
@@ -1254,6 +1418,17 @@ fn reset_legacy_fields(
                 }
                 .to_owned();
             }
+            ModelOverrideField::Pricing => {
+                resolved.pricing = entry.and_then(|(_, model)| model.pricing.clone());
+                resolved.field_sources.pricing = Some(
+                    if resolved.pricing.is_some() {
+                        "catalog"
+                    } else {
+                        "unpriced"
+                    }
+                    .to_owned(),
+                );
+            }
         }
     }
 }
@@ -1309,11 +1484,13 @@ async fn edit_model(
     edit: Edit,
 ) -> Result<Outcome, ApiError> {
     if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+        check_provider_replay_access(&record, account)?;
         return existing_outcome(context.store, command_id, record).await;
     }
     let _provider_write = context.provider_writes.lock().await;
     let _decisions = context.approvals.lock().await;
     if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+        check_provider_replay_access(&record, account)?;
         return existing_outcome(context.store, command_id, record).await;
     }
     let (selected, provider_view) = {
@@ -1332,6 +1509,14 @@ async fn edit_model(
             .get(&provider_id)
             .cloned()
             .ok_or_else(|| ApiError::invalid_argument("the Model has no Provider"))?;
+        let action = match &edit {
+            Edit::Set(_) => "changes a Model",
+            Edit::Reset(_) => "resets a Model",
+        };
+        if provider_view.owner.is_some() && provider_view.owner != Some(account.id) {
+            return Err(ApiError::not_found("no such Model"));
+        }
+        require_provider_write_access(&provider_view, account, action)?;
         (selected, provider_view)
     };
     let provider_id = selected.provider;
@@ -1409,12 +1594,22 @@ async fn edit_model(
                 protocol,
             );
         }
-        let edited = resolved_view(selected.id, provider_id, &resolved, selected.is_default);
-        let default_id = state
-            .models
-            .values()
-            .find(|view| view.is_default)
-            .map(|view| view.id);
+        let edited = resolved_view(
+            selected.id,
+            provider_id,
+            &resolved,
+            selected.is_default,
+            provider_view.scope,
+        );
+        let default_id = if provider_view.owner.is_some() {
+            None
+        } else {
+            state
+                .models
+                .values()
+                .find(|view| view.is_default)
+                .map(|view| view.id)
+        };
         let mut provider_models: Vec<&ModelView> = state
             .models
             .values()
@@ -1446,6 +1641,7 @@ async fn edit_model(
         command_id,
         fingerprint,
         provider,
+        provider_view.owner,
         models,
         default_model.map(|id| json!(id)),
     )
@@ -1497,6 +1693,9 @@ fn resolve_edit(
             resolved.tools = overrides.tools.unwrap_or(selected.tools);
             if overrides.thinking.is_none() {
                 resolved.thinking = selected.thinking.clone();
+            }
+            if overrides.pricing.is_none() {
+                resolved.pricing = selected.pricing.clone();
             }
             resolved.source = ModelSource::Legacy;
             resolved.display_name = selected.display_name.clone();
@@ -1567,6 +1766,7 @@ pub(super) async fn model_thinking_set(
     levels: Option<Vec<neha::surface::ThinkingLevelInput>>,
 ) -> Result<Outcome, ApiError> {
     if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+        check_provider_replay_access(&record, account)?;
         return existing_outcome(context.store, command_id, record).await;
     }
     let (protocol, catalog_backed, had_mapping) = {
@@ -1582,6 +1782,10 @@ pub(super) async fn model_thinking_set(
             .providers
             .get(&selected.provider)
             .ok_or_else(|| ApiError::invalid_argument("the Model has no Provider"))?;
+        if provider.owner.is_some() && provider.owner != Some(account.id) {
+            return Err(ApiError::not_found("no such Model"));
+        }
+        require_provider_write_access(provider, account, "changes a Model's thinking levels")?;
         let catalog_backed = matches!(selected.source, Some(ModelSource::Catalog { .. }));
         (
             provider_protocol(provider)?,
@@ -1753,29 +1957,40 @@ fn preview_model(model: &ResolvedModel) -> Value {
     if let Some(release_date) = &model.release_date {
         value["release_date"] = json!(release_date);
     }
+    if let Some(pricing) = &model.pricing {
+        value["pricing"] = json!(pricing);
+    }
     value
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn append_models_updated(
     context: &CommandContext<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
     provider: Id,
+    owner: Option<Id>,
     models: Vec<Value>,
     default_model: Option<Value>,
 ) -> Result<Outcome, ApiError> {
-    let data = json!({
+    let mut data = json!({
         "provider": provider,
         "models": models,
         "default_model": default_model,
     });
+    if let Some(owner) = owner {
+        data["owner"] = json!(owner);
+    }
     ensure_event_fits(&data)?;
-    let result = json!({
+    let mut result = json!({
         "provider": provider,
         "models": models,
         "default_model": default_model,
     });
+    if let Some(owner) = owner {
+        result["owner"] = json!(owner);
+    }
     let _commit = context.provider_commit.lock().await;
     let appended = append(
         context.store,

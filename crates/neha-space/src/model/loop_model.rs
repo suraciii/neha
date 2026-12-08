@@ -3,8 +3,14 @@
 //! This module translates the loop's provider-neutral vocabulary to the shared
 //! Model vocabulary and owns no protocol or retry rules.
 
+use std::sync::Arc;
+
+use neha::usage::ProviderScope;
+
+use crate::billing::{DEPLOYMENT_MODEL_UNAVAILABLE_MESSAGE, UsageMeter};
+
 use super::{
-    ChatImage, ChatMessage, ChatRequest, ChatRole, ChatTool, ChatToolCall, ModelClient,
+    ChatImage, ChatMessage, ChatRequest, ChatRole, ChatTool, ChatToolCall, ModelClient, ModelError,
     ProviderProtocol, Thinking,
 };
 
@@ -26,6 +32,7 @@ pub struct SpaceModel<'a> {
     /// replayed tool pictures alike.
     reads_images: bool,
     budget: Option<&'a (dyn Fn() -> Result<(), String> + Send + Sync + 'a)>,
+    meter: Option<Arc<dyn UsageMeter>>,
 }
 
 impl<'a> SpaceModel<'a> {
@@ -53,6 +60,7 @@ impl<'a> SpaceModel<'a> {
             // resolved Model capability explicitly.
             reads_images: true,
             budget: None,
+            meter: None,
         }
     }
 
@@ -71,6 +79,39 @@ impl<'a> SpaceModel<'a> {
     ) -> Self {
         self.budget = Some(guard);
         self
+    }
+
+    /// Attaches an authoritative UsageMeter for per-step quota checks and billing.
+    #[must_use]
+    pub fn with_usage_meter(mut self, meter: Arc<dyn UsageMeter>) -> Self {
+        self.meter = Some(meter);
+        self
+    }
+}
+
+/// Allowlist of typed `ModelError` variants that are safe to surface verbatim
+/// to Space Users when a Deployment hosted Model fails. Every other variant
+/// (upstream auth, billing, rate limit, provider body, transport, stream) is
+/// replaced with `DEPLOYMENT_MODEL_UNAVAILABLE_MESSAGE` so raw Operator keys,
+/// org IDs, or billing balances can never leak.
+fn is_safe_deployment_model_error(error: &ModelError) -> bool {
+    match error {
+        ModelError::ContextTooLarge
+        | ModelError::Truncated { .. }
+        | ModelError::Filtered { .. }
+        | ModelError::BudgetExceeded(_)
+        | ModelError::Thinking(_) => true,
+        ModelError::Retried { source, .. } => is_safe_deployment_model_error(source),
+        ModelError::Unauthorized
+        | ModelError::RateLimited { .. }
+        | ModelError::Server { .. }
+        | ModelError::Transport
+        | ModelError::StreamEnded { .. }
+        | ModelError::ProviderStream { .. }
+        | ModelError::Empty
+        | ModelError::Protocol
+        | ModelError::Provider(_)
+        | ModelError::Request(_) => false,
     }
 }
 
@@ -153,18 +194,68 @@ impl neha_loop::Model for SpaceModel<'_> {
                 continuation: request.continuation,
                 allow_empty: request.allow_empty,
             };
-            let reply = if let Some(guard) = self.budget {
+            if let Some(meter) = &self.meter
+                && let Err(detail) = meter.check_allowed().await
+            {
+                return Err(neha_loop::ModelFailure {
+                    code: neha::error::ErrorCode::Quota,
+                    detail,
+                    usage: neha::usage::Usage::default(),
+                    context_too_large: false,
+                    budget_exceeded: true,
+                });
+            }
+            let outcome = if let Some(guard) = self.budget {
                 self.client.chat_with_guard(request, guard).await
             } else {
                 self.client.chat(request).await
-            }
-            .map_err(|error| neha_loop::ModelFailure {
-                code: error.code(),
-                detail: error.to_string(),
-                usage: error.usage().unwrap_or_default(),
-                context_too_large: error.context_too_large(),
-                budget_exceeded: error.is_budget_exceeded(),
-            })?;
+            };
+            let reply = match outcome {
+                Ok(reply) => {
+                    if let Some(meter) = &self.meter {
+                        meter
+                            .record_call(reply.usage, reply.reported_cost_micro_usd)
+                            .await;
+                    }
+                    reply
+                }
+                Err(error) => {
+                    let failure_usage = error.usage().unwrap_or_default();
+                    if let Some(meter) = &self.meter
+                        && !failure_usage.is_empty()
+                    {
+                        meter.record_call(failure_usage, None).await;
+                    }
+                    let raw_detail = error.to_string();
+                    let is_deployment = self
+                        .meter
+                        .as_ref()
+                        .is_some_and(|meter| meter.scope() == ProviderScope::Deployment);
+                    let (code, detail) = if is_deployment && !is_safe_deployment_model_error(&error)
+                    {
+                        tracing::warn!(
+                            target: "neha::billing",
+                            event = "billing.deployment_upstream_error",
+                            upstream_code = error.code().as_str(),
+                            upstream_detail = %raw_detail,
+                            "sanitized upstream Deployment hosted Model error"
+                        );
+                        (
+                            neha::error::ErrorCode::Unavailable,
+                            DEPLOYMENT_MODEL_UNAVAILABLE_MESSAGE.to_owned(),
+                        )
+                    } else {
+                        (error.code(), raw_detail)
+                    };
+                    return Err(neha_loop::ModelFailure {
+                        code,
+                        detail,
+                        usage: failure_usage,
+                        context_too_large: error.context_too_large(),
+                        budget_exceeded: error.is_budget_exceeded(),
+                    });
+                }
+            };
 
             Ok(neha_loop::ModelReply {
                 content: if reply.text.is_empty() {
@@ -324,5 +415,38 @@ mod tests {
         assert_eq!(reasoning.text.as_deref(), Some("thinking"));
         assert!(!reasoning.redacted);
         task.abort();
+    }
+
+    #[test]
+    fn deployment_scope_sanitizes_typed_upstream_errors_by_allowlist() {
+        use super::is_safe_deployment_model_error;
+        use crate::model::ModelError;
+
+        assert!(is_safe_deployment_model_error(&ModelError::ContextTooLarge));
+        assert!(is_safe_deployment_model_error(&ModelError::BudgetExceeded(
+            "run step budget".to_owned()
+        )));
+        assert!(is_safe_deployment_model_error(&ModelError::Thinking(
+            "unsupported thinking".to_owned()
+        )));
+
+        assert!(!is_safe_deployment_model_error(&ModelError::Unauthorized));
+        assert!(!is_safe_deployment_model_error(&ModelError::Provider(
+            "Insufficient Balance".to_owned()
+        )));
+        assert!(!is_safe_deployment_model_error(&ModelError::Request(
+            "invalid x-api-key: sk-secret".to_owned()
+        )));
+        assert!(!is_safe_deployment_model_error(&ModelError::RateLimited {
+            retry_after: None
+        }));
+        assert!(!is_safe_deployment_model_error(&ModelError::Transport));
+        assert!(!is_safe_deployment_model_error(
+            &ModelError::ProviderStream {
+                message: "org-123 suspended".to_owned(),
+                retryable: false,
+                usage: neha::usage::Usage::default(),
+            }
+        ));
     }
 }

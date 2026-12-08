@@ -2116,6 +2116,7 @@ async fn a_pending_legacy_import_rejects_mutations_before_append() {
             metadata_vendor: None,
             discover: false,
             selected_models: Vec::new(),
+            personal: false,
         }),
     )
     .await

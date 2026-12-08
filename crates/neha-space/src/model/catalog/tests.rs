@@ -819,7 +819,7 @@ async fn a_refresh_writes_the_cache_and_reports_the_change() {
     assert!(cache_path.is_file());
     let envelope: serde_json::Value =
         serde_json::from_slice(&std::fs::read(cache_path).unwrap()).unwrap();
-    assert_eq!(envelope["version"], json!(2));
+    assert_eq!(envelope["version"], json!(3));
     assert_eq!(envelope["source"], json!(server.url));
     assert_eq!(envelope["etag"], json!("v1"));
 
@@ -921,13 +921,15 @@ async fn an_unusable_cache_falls_back_to_the_seed() {
     assert!(catalog.provider_count() > 300);
     assert!(store.status().await.unwrap().builtin);
 
-    let mut envelope: serde_json::Value = serde_json::from_slice(&valid).unwrap();
-    envelope["version"] = json!(3);
-    std::fs::write(&cache_path, serde_json::to_vec(&envelope).unwrap()).unwrap();
-    let store = open(&home, &config);
-    let catalog = store.catalog().await.unwrap();
-    assert!(catalog.provider_count() > 300);
-    assert!(store.status().await.unwrap().builtin);
+    for unsupported_version in [2, 4] {
+        let mut envelope: serde_json::Value = serde_json::from_slice(&valid).unwrap();
+        envelope["version"] = json!(unsupported_version);
+        std::fs::write(&cache_path, serde_json::to_vec(&envelope).unwrap()).unwrap();
+        let store = open(&home, &config);
+        let catalog = store.catalog().await.unwrap();
+        assert!(catalog.provider_count() > 300);
+        assert!(store.status().await.unwrap().builtin);
+    }
 
     std::fs::write(&cache_path, &valid).unwrap();
     let store = open(&home, &config);

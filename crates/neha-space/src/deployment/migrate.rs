@@ -66,7 +66,7 @@ const SPACE_SOURCE_TABLES: [&str; 19] = [
 const SPACE_TARGET_ONLY_TABLES: [&str; 3] = ["tokens", "space_cursors", "space_next_wakeups"];
 const SPACE_SKIPPED_TABLES: [&str; 2] = ["space_snapshots", "space_leases"];
 
-const HOST_TABLE_MAP: [(&str, &str); 14] = [
+const HOST_TABLE_MAP: [(&str, &str); 21] = [
     ("accounts", "host_accounts"),
     ("sessions", "host_sessions"),
     ("spaces", "host_spaces"),
@@ -81,6 +81,16 @@ const HOST_TABLE_MAP: [(&str, &str); 14] = [
     ("passkeys", "host_passkeys"),
     ("authenticators", "host_authenticators"),
     ("device_logins", "host_device_logins"),
+    ("host_deployment_config", "host_deployment_config"),
+    ("host_providers", "host_providers"),
+    ("host_models", "host_models"),
+    ("host_space_credits", "host_space_credits"),
+    (
+        "host_account_initial_credits",
+        "host_account_initial_credits",
+    ),
+    ("host_space_credit_grants", "host_space_credit_grants"),
+    ("host_deployment_usage", "host_deployment_usage"),
 ];
 
 const COPY_BATCH_ROWS: usize = 500;
@@ -1147,6 +1157,9 @@ fn primary_key(table: &str) -> &'static [&'static str] {
         "proj_file_scopes" => &["chat_id", "file_id"],
         "run_reasoning" => &["run", "step"],
         "run_metadata" => &["run"],
+        "usage_records" => &["id"],
+        "space_quota_policy" => &["policy_key"],
+        "space_member_quotas" => &["user_id"],
         other => panic!("no primary key for {other}"),
     }
 }

@@ -1055,6 +1055,7 @@ async fn event_payloads_follow_the_readers_capabilities() {
             thinking: Some(ThinkingLevel::Off),
             vendor: None,
             discover: false,
+            personal: false,
         }),
     )
     .await;
@@ -1533,6 +1534,7 @@ async fn provider_metadata_follows_the_readers_capability() {
             base_url: None,
             protocol: None,
             thinking: None,
+            personal: false,
         }),
     )
     .await;

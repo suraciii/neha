@@ -9,6 +9,7 @@ mod accounts;
 mod approval_records;
 mod approvals;
 mod auxiliary;
+mod billing;
 mod bots;
 mod command_replay;
 mod compaction;
@@ -906,6 +907,7 @@ fn provider_add(base_url: String) -> CommandCall {
 
         vendor: None,
         discover: false,
+        personal: false,
     })
 }
 
@@ -932,6 +934,7 @@ fn provider_add_images(base_url: String) -> CommandCall {
         thinking: None,
         vendor: None,
         discover: false,
+        personal: false,
     })
 }
 
@@ -960,6 +963,7 @@ fn provider_add_reading_and_text(base_url: String) -> CommandCall {
         thinking: None,
         vendor: None,
         discover: false,
+        personal: false,
     })
 }
 
@@ -987,6 +991,7 @@ fn provider_add_two(base_url: String) -> CommandCall {
         thinking: None,
         vendor: None,
         discover: false,
+        personal: false,
     })
 }
 
@@ -1020,6 +1025,7 @@ fn provider_add_on(
 
         vendor: None,
         discover: false,
+        personal: false,
     })
 }
 
@@ -1981,6 +1987,7 @@ fn provider_add_limits(base_url: String, context_limit: u32, max_output: u32) ->
         thinking: None,
         vendor: None,
         discover: false,
+        personal: false,
     })
 }
 
@@ -1997,6 +2004,7 @@ fn provider_add_models(base_url: String, models: Vec<ModelSpec>) -> CommandCall 
         thinking: None,
         vendor: None,
         discover: false,
+        personal: false,
     })
 }
 
@@ -2226,6 +2234,7 @@ fn mapped_provider_add(
         thinking: None,
         vendor: None,
         discover: false,
+        personal: false,
     })
 }
 

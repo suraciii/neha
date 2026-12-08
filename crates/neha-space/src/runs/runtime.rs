@@ -7,6 +7,7 @@
 //! never depends on command handlers.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use futures_util::future::BoxFuture;
@@ -135,6 +136,7 @@ pub(crate) struct RunExecution<'a, R> {
     pub(crate) runtime: R,
     pub(crate) planner: &'a dyn RunRecoveryPlanner,
     pub(crate) provider_protocol: fn(&ProviderView) -> Result<ProviderProtocol, ApiError>,
+    pub(crate) meter: Option<Arc<crate::billing::RunUsageMeter>>,
 }
 
 /// What a finished entry point left for the pump.
@@ -1559,6 +1561,7 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
         runtime,
         planner,
         provider_protocol,
+        meter,
     } = execution;
     let mut start_step = None;
     'recovery: {
@@ -1730,7 +1733,7 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
         None if log.is_closed() => Err("the Space is closed".to_owned()),
         None => Ok(()),
     };
-    let space_model = SpaceModel::new(
+    let mut space_model = SpaceModel::new(
         model,
         &pending.provider.base_url,
         &pending.api_key,
@@ -1741,6 +1744,14 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
     )
     .with_reads_images(pending.model.reads_images)
     .with_budget_guard(&budget);
+    let mut compactor = Compactor::new(model, &pending, provider_protocol(&pending.provider)?)
+        .with_budget_guard(&budget);
+    if let Some(meter) = meter {
+        let compaction_meter: Arc<dyn crate::billing::UsageMeter> = meter.for_compaction();
+        let step_meter: Arc<dyn crate::billing::UsageMeter> = meter;
+        space_model = space_model.with_usage_meter(step_meter);
+        compactor = compactor.with_usage_meter(compaction_meter);
+    }
     let mut recorder = RunRecorder {
         log: log.clone(),
         model_name: pending.model.name.clone(),
@@ -1751,8 +1762,7 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
         identities: HashMap::new(),
         pending_takeover: None,
         recorded_takeover_wait: false,
-        compactor: Compactor::new(model, &pending, provider_protocol(&pending.provider)?)
-            .with_budget_guard(&budget),
+        compactor,
     };
     let (tools, skills) = (offered.tools, offered.skills);
     // A run that resumes after a User held its screen observes the screen

@@ -48,6 +48,7 @@ impl EntityMaterializer {
             default_thinking: state.default_thinking,
             welcome_bot_setting: state.welcome_bot_setting,
             standing_work_paused: state.standing_work_paused,
+            allow_personal_providers_setting: state.allow_personal_providers_setting,
             desktop_quotas: state.desktop_quotas,
             user_order: state.user_order.clone(),
             computer_order: state.computer_order.clone(),
@@ -199,6 +200,9 @@ fn collect_settings(
     if let Some(touch) = &delta.standing_work_paused.value {
         seq = Some(seq.map_or(touch.seq, |current: Seq| current.max(touch.seq)));
     }
+    if let Some(touch) = &delta.allow_personal_providers_setting.value {
+        seq = Some(seq.map_or(touch.seq, |current: Seq| current.max(touch.seq)));
+    }
     if let Some(touch) = &delta.desktop_quotas.value {
         seq = Some(seq.map_or(touch.seq, |current: Seq| current.max(touch.seq)));
     }
@@ -216,6 +220,9 @@ fn collect_settings(
             default_thinking: delta.default_thinking.get(&state.default_thinking),
             welcome_bot_setting: delta.welcome_bot_setting.get(&state.welcome_bot_setting),
             standing_work_paused: delta.standing_work_paused.get(&state.standing_work_paused),
+            allow_personal_providers_setting: delta
+                .allow_personal_providers_setting
+                .get(&state.allow_personal_providers_setting),
             desktop_quotas: delta.desktop_quotas.get(&state.desktop_quotas),
             user_order: apply_order(&delta.user_order, &state.user_order),
             computer_order: apply_order(&delta.computer_order, &state.computer_order),

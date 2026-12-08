@@ -36,6 +36,7 @@ mod space;
 mod spaces;
 mod standing_work;
 mod subagents;
+mod usage;
 mod vault;
 
 // Command modules keep using the CLI module's existing `super::` imports.
@@ -178,6 +179,16 @@ enum Top {
     Model {
         #[command(subcommand)]
         command: providers::ModelCommand,
+    },
+    /// Inspect personal or Space Model usage and estimated costs.
+    Usage {
+        #[command(subcommand)]
+        command: usage::UsageCommand,
+    },
+    /// Inspect and manage monthly Space Member spending quotas.
+    Quota {
+        #[command(subcommand)]
+        command: usage::QuotaCommand,
     },
     /// Create or list Bots.
     Bot {
@@ -334,6 +345,8 @@ async fn run_command(cli: Cli) -> Result<()> {
         Top::Provider { command } => providers::provider(command).await,
         Top::Catalog { command } => providers::catalog(command).await,
         Top::Model { command } => providers::model(command).await,
+        Top::Usage { command } => usage::usage(command).await,
+        Top::Quota { command } => usage::quota(command).await,
         Top::Bot { command } => bot::run(command).await,
         Top::Computer { command } => computer::run(command).await,
         Top::Chat { command } => chats::chat(command).await,

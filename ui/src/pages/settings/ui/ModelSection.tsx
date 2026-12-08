@@ -11,9 +11,11 @@ import type {
   Model,
   ModelOverrideField,
   ModelOverrides,
+  ModelPricing,
   Provider,
   ProviderPreviewResult,
   ProviderProtocol,
+  SpaceCreditSummary,
   ThinkingLevel,
 } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
@@ -26,6 +28,13 @@ import {
   modelFieldSource,
   sourceOf,
 } from "@/shared/lib/domain";
+import {
+  formatMicroUsd,
+  formatModelRate,
+  microUsdToInput,
+  parseUsdInputToMicroUsd,
+  pricingIsFree,
+} from "@/shared/lib/usage";
 import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
@@ -55,6 +64,7 @@ const MODEL_FIELDS: { field: ModelOverrideField; label: MessageKey }[] = [
   { field: "reads_images", label: "model.field.reads_images" },
   { field: "tools", label: "model.field.tools" },
   { field: "thinking", label: "model.field.thinking" },
+  { field: "pricing", label: "model.field.pricing" },
 ];
 
 function sourceLabel(source: FieldSource): string {
@@ -118,6 +128,7 @@ export interface ModelSectionProps {
   catalog: CatalogStatus | null;
   catalogLoadStatus: SettingsReadStatus;
   providersStatus: SettingsReadStatus;
+  deploymentCredit?: SpaceCreditSummary | null;
   admin: boolean;
   busy: boolean;
   onCatalog: () => Promise<boolean>;
@@ -198,14 +209,31 @@ export default function ModelSection(props: ModelSectionProps) {
     },
   );
 
-  const defaultModel = createMemo(() => props.models.find((model) => model.is_default));
+  const deploymentProviders = createMemo(() =>
+    props.providers.filter((provider) => provider.scope === "deployment"),
+  );
+  const spaceProviders = createMemo(() =>
+    props.providers.filter(
+      (provider) => provider.scope !== "deployment" && provider.scope !== "personal",
+    ),
+  );
+  const spaceAndDeploymentProviders = createMemo(() =>
+    props.providers.filter((provider) => provider.scope !== "personal"),
+  );
+  const spaceAndDeploymentModels = createMemo(() =>
+    props.models.filter((model) => model.scope !== "personal"),
+  );
+
+  const defaultModel = createMemo(() =>
+    spaceAndDeploymentModels().find((model) => model.is_default),
+  );
 
   const modelsOf = (provider: string) =>
     props.models.filter((model) => model.provider === provider);
 
   const filteredGroups = createMemo(() => {
     const needle = query().trim().toLowerCase();
-    return props.providers.flatMap((provider) => {
+    return spaceAndDeploymentProviders().flatMap((provider) => {
       const name = providerName(provider, props.vendors);
       const models = modelsOf(provider.id).filter(
         (model) =>
@@ -450,9 +478,60 @@ export default function ModelSection(props: ModelSectionProps) {
           {t("common.loading")}
         </p>
       </Show>
-      <Show when={props.providers.length > 0}>
+      <Show when={deploymentProviders().length > 0}>
+        <div class="usage-block">
+          <h3 class="usage-block__title">{t("settings.models.deployment.title")}</h3>
+          <p class="field__hint">{t("settings.models.deployment.hint")}</p>
+          <Show when={props.deploymentCredit}>
+            {(credit) => (
+              <p class="panel__note">
+                {t("settings.models.deployment.credit", {
+                  remaining: formatMicroUsd(credit().remaining_micro_usd),
+                  spent: formatMicroUsd(credit().spent_micro_usd),
+                  granted: formatMicroUsd(credit().granted_micro_usd),
+                })}
+                {credit().global_paused ? ` · ${t("settings.models.deployment.paused")}` : ""}
+                {!credit().global_paused && credit().suspended
+                  ? ` · ${t("settings.models.deployment.suspended")}`
+                  : ""}
+              </p>
+            )}
+          </Show>
+          <div class="rows">
+            <For each={deploymentProviders()}>
+              {(provider) => (
+                <div class="provider-open">
+                  <div class="provider-line">
+                    <span class="provider-line__name">{providerName(provider, props.vendors)}</span>
+                    <span class="badge">{t("settings.usage.scope.deployment")}</span>
+                  </div>
+                  <div class="provider-group">
+                    <For each={modelsOf(provider.id)}>
+                      {(model) => (
+                        <div class="model-line">
+                          <div class="model-line__text">
+                            <span class="model-line__name">{model.display_name ?? model.name}</span>
+                            <Show when={model.is_default}>
+                              <span class="badge badge--default">{t("model.default")}</span>
+                            </Show>
+                            <Show when={formatModelRate(model.pricing)}>
+                              {(rate) => <span class="badge mono">{rate()} / 1M</span>}
+                            </Show>
+                          </div>
+                        </div>
+                      )}
+                    </For>
+                  </div>
+                </div>
+              )}
+            </For>
+          </div>
+        </div>
+      </Show>
+
+      <Show when={spaceProviders().length > 0}>
         <div class="rows">
-          <For each={props.providers}>
+          <For each={spaceProviders()}>
             {(provider) => (
               <Show
                 when={open() === provider.id}
@@ -597,7 +676,13 @@ export default function ModelSection(props: ModelSectionProps) {
         </div>
       </Show>
 
-      <Show when={props.providersStatus === "ready" && props.providers.length === 0}>
+      <Show
+        when={
+          props.providersStatus === "ready" &&
+          spaceProviders().length === 0 &&
+          deploymentProviders().length === 0
+        }
+      >
         <div class="side-empty">
           <p class="side-empty__title">{t("settings.providers.empty.title")}</p>
           <p class="side-empty__text">{t("settings.providers.empty.text")}</p>
@@ -678,7 +763,7 @@ export default function ModelSection(props: ModelSectionProps) {
 // One Model inside its Provider. Every Model can show its resolved metadata;
 // an Admin can override any field, including a catalog Model's, without
 // expanding the row writing anything.
-function ModelLine(props: {
+export function ModelLine(props: {
   model: Model;
   vendors: CatalogVendor[];
   admin: boolean;
@@ -697,6 +782,12 @@ function ModelLine(props: {
   const [boolDraft, setBoolDraft] = createSignal(false);
   const [thinkingMode, setThinkingMode] = createSignal<"disabled" | "mapping">("mapping");
   const [rows, setRows] = createSignal<Record<string, ThinkingRow> | null>(null);
+  const [priceFree, setPriceFree] = createSignal(false);
+  const [priceInput, setPriceInput] = createSignal("");
+  const [priceOutput, setPriceOutput] = createSignal("");
+  const [priceCacheRead, setPriceCacheRead] = createSignal("");
+  const [priceCacheWrite, setPriceCacheWrite] = createSignal("");
+  const [showCachePrices, setShowCachePrices] = createSignal(false);
   const [saved, setSaved] = createSignal(false);
 
   const row = (level: ThinkingLevel): ThinkingRow => rows()?.[level] ?? { offered: false, api: "" };
@@ -704,11 +795,18 @@ function ModelLine(props: {
   const overridden = (field: ModelOverrideField) =>
     model().overrides?.[field] !== null && model().overrides?.[field] !== undefined;
   const canReset = (field: ModelOverrideField) =>
-    overridden(field) || sourceOf(model(), props.vendor).kind === "legacy";
+    overridden(field) || (field !== "pricing" && sourceOf(model(), props.vendor).kind === "legacy");
   function thinkingValue(): string {
     const thinking = model().thinking;
     if (thinking === null) return t("level.off");
     return thinking.levels.map((option) => t(`level.${option.level}`)).join(" · ");
+  }
+
+  function pricingValue(): string {
+    const pricing = model().pricing;
+    if (!pricing) return t("settings.models.pricing.unpriced");
+    if (pricingIsFree(pricing)) return t("settings.models.pricing.free");
+    return `${formatModelRate(pricing)} / 1M`;
   }
 
   function value(field: ModelOverrideField): string {
@@ -717,6 +815,7 @@ function ModelLine(props: {
     if (field === "reads_images")
       return t(model().reads_images ? "model.metadata.yes" : "model.metadata.no");
     if (field === "tools") return t(model().tools ? "model.metadata.yes" : "model.metadata.no");
+    if (field === "pricing") return pricingValue();
     return thinkingValue();
   }
 
@@ -741,6 +840,36 @@ function ModelLine(props: {
       setThinkingMode(override?.mode === "disabled" ? "disabled" : "mapping");
       setRows(thinking === null ? emptyThinkingRows() : thinkingRows(thinking));
     }
+    if (field === "pricing") {
+      const p = model().pricing;
+      setPriceFree(pricingIsFree(p));
+      setPriceInput(p ? microUsdToInput(p.input) : "");
+      setPriceOutput(p ? microUsdToInput(p.output) : "");
+      setPriceCacheRead(p?.cache_read != null ? microUsdToInput(p.cache_read) : "");
+      setPriceCacheWrite(p?.cache_write != null ? microUsdToInput(p.cache_write) : "");
+      setShowCachePrices(p?.cache_read != null || p?.cache_write != null);
+    }
+  }
+
+  function buildPricingDraft(): ModelPricing | null {
+    if (priceFree()) {
+      return { input: 0, output: 0, cache_read: 0, cache_write: 0 };
+    }
+    const input = parseUsdInputToMicroUsd(priceInput());
+    const output = parseUsdInputToMicroUsd(priceOutput());
+    if (input === null || output === null) return null;
+    const cacheReadRaw = priceCacheRead().trim();
+    const cacheWriteRaw = priceCacheWrite().trim();
+    const cacheRead = cacheReadRaw === "" ? null : parseUsdInputToMicroUsd(cacheReadRaw);
+    const cacheWrite = cacheWriteRaw === "" ? null : parseUsdInputToMicroUsd(cacheWriteRaw);
+    if (cacheReadRaw !== "" && cacheRead === null) return null;
+    if (cacheWriteRaw !== "" && cacheWrite === null) return null;
+    return {
+      input,
+      output,
+      ...(cacheRead !== null ? { cache_read: cacheRead } : {}),
+      ...(cacheWrite !== null ? { cache_write: cacheWrite } : {}),
+    };
   }
 
   function saveDisabled(): boolean {
@@ -749,6 +878,9 @@ function ModelLine(props: {
     if (editing() === "context_limit" || editing() === "max_output") {
       const parsed = Number(numberDraft());
       return !Number.isInteger(parsed) || parsed <= 0;
+    }
+    if (editing() === "pricing") {
+      return buildPricingDraft() === null;
     }
     if (editing() !== "thinking" || thinkingMode() !== "mapping") return false;
     if (!canSaveMapping()) return true;
@@ -771,6 +903,10 @@ function ModelLine(props: {
       overrides = { [field]: Number(numberDraft()) };
     } else if (field === "reads_images" || field === "tools") {
       overrides = { [field]: boolDraft() };
+    } else if (field === "pricing") {
+      const pricing = buildPricingDraft();
+      if (!pricing) return;
+      overrides = { pricing };
     } else if (thinkingMode() === "disabled") {
       overrides = { thinking: { mode: "disabled" } };
     } else {
@@ -883,99 +1019,207 @@ function ModelLine(props: {
                           }
                           fallback={
                             <Show
-                              when={definition.field === "thinking"}
+                              when={definition.field === "pricing"}
                               fallback={
+                                <Show
+                                  when={definition.field === "thinking"}
+                                  fallback={
+                                    <label class="check">
+                                      <input
+                                        type="checkbox"
+                                        name={`override_${definition.field}`}
+                                        checked={boolDraft()}
+                                        disabled={
+                                          props.busy ||
+                                          (definition.field === "tools" && model().is_default)
+                                        }
+                                        onChange={(event) =>
+                                          setBoolDraft(event.currentTarget.checked)
+                                        }
+                                      />
+                                      <span>
+                                        {t(
+                                          boolDraft() ? "model.metadata.yes" : "model.metadata.no",
+                                        )}
+                                      </span>
+                                    </label>
+                                  }
+                                >
+                                  <label class="field">
+                                    <span class="field__label">{t("model.thinking.override")}</span>
+                                    <select
+                                      class="input"
+                                      name="override_thinking"
+                                      value={thinkingMode()}
+                                      disabled={props.busy}
+                                      onChange={(event) =>
+                                        setThinkingMode(
+                                          event.currentTarget.value as "disabled" | "mapping",
+                                        )
+                                      }
+                                    >
+                                      <option value="disabled">
+                                        {t("model.thinking.disabled")}
+                                      </option>
+                                      <option value="mapping">{t("model.thinking.mapping")}</option>
+                                    </select>
+                                  </label>
+                                  <Show when={thinkingMode() === "disabled"}>
+                                    <p class="field__hint">{t("model.thinking.disabledHint")}</p>
+                                  </Show>
+                                  <Show when={thinkingMode() === "mapping"}>
+                                    <p class="field__hint">{t("model.thinking.mappingHint")}</p>
+                                    <div class="model-thinking__rows">
+                                      <For each={LEVELS}>
+                                        {(level) => (
+                                          <div class="model-thinking__row">
+                                            <label class="check">
+                                              <input
+                                                type="checkbox"
+                                                name={`thinking_offered_${level}`}
+                                                checked={row(level).offered}
+                                                disabled={props.busy}
+                                                onChange={(event) =>
+                                                  setRows({
+                                                    ...(rows() ?? emptyThinkingRows()),
+                                                    [level]: {
+                                                      ...row(level),
+                                                      offered: event.currentTarget.checked,
+                                                    },
+                                                  })
+                                                }
+                                              />
+                                              <span>{t(`level.${level}`)}</span>
+                                            </label>
+                                            <input
+                                              class="input mono"
+                                              name={`thinking_api_${level}`}
+                                              value={
+                                                level === "off"
+                                                  ? t("settings.models.thinking.off")
+                                                  : row(level).api
+                                              }
+                                              placeholder={t("settings.models.thinking.value")}
+                                              aria-label={t("settings.models.thinking.valueFor", {
+                                                level: t(`level.${level}`),
+                                              })}
+                                              disabled={
+                                                props.busy || level === "off" || !row(level).offered
+                                              }
+                                              onInput={(event) =>
+                                                setRows({
+                                                  ...(rows() ?? emptyThinkingRows()),
+                                                  [level]: {
+                                                    ...row(level),
+                                                    api: event.currentTarget.value,
+                                                  },
+                                                })
+                                              }
+                                            />
+                                          </div>
+                                        )}
+                                      </For>
+                                    </div>
+                                  </Show>
+                                </Show>
+                              }
+                            >
+                              <div class="model-pricing-editor">
                                 <label class="check">
                                   <input
                                     type="checkbox"
-                                    name={`override_${definition.field}`}
-                                    checked={boolDraft()}
-                                    disabled={
-                                      props.busy ||
-                                      (definition.field === "tools" && model().is_default)
-                                    }
-                                    onChange={(event) => setBoolDraft(event.currentTarget.checked)}
+                                    name="override_pricing_free"
+                                    checked={priceFree()}
+                                    disabled={props.busy}
+                                    onChange={(event) => setPriceFree(event.currentTarget.checked)}
                                   />
-                                  <span>
-                                    {t(boolDraft() ? "model.metadata.yes" : "model.metadata.no")}
-                                  </span>
+                                  <span>{t("settings.models.pricing.free")}</span>
                                 </label>
-                              }
-                            >
-                              <label class="field">
-                                <span class="field__label">{t("model.thinking.override")}</span>
-                                <select
-                                  class="input"
-                                  name="override_thinking"
-                                  value={thinkingMode()}
-                                  disabled={props.busy}
-                                  onChange={(event) =>
-                                    setThinkingMode(
-                                      event.currentTarget.value as "disabled" | "mapping",
-                                    )
-                                  }
-                                >
-                                  <option value="disabled">{t("model.thinking.disabled")}</option>
-                                  <option value="mapping">{t("model.thinking.mapping")}</option>
-                                </select>
-                              </label>
-                              <Show when={thinkingMode() === "disabled"}>
-                                <p class="field__hint">{t("model.thinking.disabledHint")}</p>
-                              </Show>
-                              <Show when={thinkingMode() === "mapping"}>
-                                <p class="field__hint">{t("model.thinking.mappingHint")}</p>
-                                <div class="model-thinking__rows">
-                                  <For each={LEVELS}>
-                                    {(level) => (
-                                      <div class="model-thinking__row">
-                                        <label class="check">
-                                          <input
-                                            type="checkbox"
-                                            name={`thinking_offered_${level}`}
-                                            checked={row(level).offered}
-                                            disabled={props.busy}
-                                            onChange={(event) =>
-                                              setRows({
-                                                ...(rows() ?? emptyThinkingRows()),
-                                                [level]: {
-                                                  ...row(level),
-                                                  offered: event.currentTarget.checked,
-                                                },
-                                              })
-                                            }
-                                          />
-                                          <span>{t(`level.${level}`)}</span>
-                                        </label>
+                                <Show when={!priceFree()}>
+                                  <div class="model-pricing-editor__grid">
+                                    <label class="field">
+                                      <span class="field__label">
+                                        {t("settings.models.pricing.input")}
+                                      </span>
+                                      <input
+                                        class="input mono"
+                                        name="override_pricing_input"
+                                        type="text"
+                                        inputmode="decimal"
+                                        placeholder="0.00"
+                                        value={priceInput()}
+                                        disabled={props.busy}
+                                        onInput={(event) =>
+                                          setPriceInput(event.currentTarget.value)
+                                        }
+                                      />
+                                    </label>
+                                    <label class="field">
+                                      <span class="field__label">
+                                        {t("settings.models.pricing.output")}
+                                      </span>
+                                      <input
+                                        class="input mono"
+                                        name="override_pricing_output"
+                                        type="text"
+                                        inputmode="decimal"
+                                        placeholder="0.00"
+                                        value={priceOutput()}
+                                        disabled={props.busy}
+                                        onInput={(event) =>
+                                          setPriceOutput(event.currentTarget.value)
+                                        }
+                                      />
+                                    </label>
+                                  </div>
+                                  <button
+                                    class="row-action"
+                                    type="button"
+                                    aria-expanded={showCachePrices() ? "true" : "false"}
+                                    onClick={() => setShowCachePrices(!showCachePrices())}
+                                  >
+                                    {t("settings.models.pricing.advanced")}
+                                  </button>
+                                  <Show when={showCachePrices()}>
+                                    <div class="model-pricing-editor__grid">
+                                      <label class="field">
+                                        <span class="field__label">
+                                          {t("settings.models.pricing.cacheRead")}
+                                        </span>
                                         <input
                                           class="input mono"
-                                          name={`thinking_api_${level}`}
-                                          value={
-                                            level === "off"
-                                              ? t("settings.models.thinking.off")
-                                              : row(level).api
-                                          }
-                                          placeholder={t("settings.models.thinking.value")}
-                                          aria-label={t("settings.models.thinking.valueFor", {
-                                            level: t(`level.${level}`),
-                                          })}
-                                          disabled={
-                                            props.busy || level === "off" || !row(level).offered
-                                          }
+                                          name="override_pricing_cache_read"
+                                          type="text"
+                                          inputmode="decimal"
+                                          placeholder="0.00"
+                                          value={priceCacheRead()}
+                                          disabled={props.busy}
                                           onInput={(event) =>
-                                            setRows({
-                                              ...(rows() ?? emptyThinkingRows()),
-                                              [level]: {
-                                                ...row(level),
-                                                api: event.currentTarget.value,
-                                              },
-                                            })
+                                            setPriceCacheRead(event.currentTarget.value)
                                           }
                                         />
-                                      </div>
-                                    )}
-                                  </For>
-                                </div>
-                              </Show>
+                                      </label>
+                                      <label class="field">
+                                        <span class="field__label">
+                                          {t("settings.models.pricing.cacheWrite")}
+                                        </span>
+                                        <input
+                                          class="input mono"
+                                          name="override_pricing_cache_write"
+                                          type="text"
+                                          inputmode="decimal"
+                                          placeholder="0.00"
+                                          value={priceCacheWrite()}
+                                          disabled={props.busy}
+                                          onInput={(event) =>
+                                            setPriceCacheWrite(event.currentTarget.value)
+                                          }
+                                        />
+                                      </label>
+                                    </div>
+                                  </Show>
+                                </Show>
+                              </div>
                             </Show>
                           }
                         >

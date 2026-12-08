@@ -57,7 +57,18 @@ impl Rollout {
             .execute(&admin)
             .await?;
         }
-        for table in ["host_device_logins", "host_authenticators", "host_passkeys"] {
+        for table in [
+            "host_device_logins",
+            "host_authenticators",
+            "host_passkeys",
+            "host_deployment_config",
+            "host_providers",
+            "host_models",
+            "host_space_credits",
+            "host_account_initial_credits",
+            "host_space_credit_grants",
+            "host_deployment_usage",
+        ] {
             sqlx::query(sqlx::AssertSqlSafe(format!(
                 "DROP TABLE IF EXISTS {table} CASCADE"
             )))

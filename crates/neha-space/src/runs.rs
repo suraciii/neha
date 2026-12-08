@@ -37,7 +37,9 @@ pub(crate) use lifecycle::start_run;
 pub use lifecycle::{
     ContinuePlan, PendingRun, RecoveryPlan, fail_denied_run, fail_queued_run, resume_pending,
 };
-pub(crate) use lifecycle::{fail_resume, fail_run, fail_run_locked, known_usage, run_is_active};
+pub(crate) use lifecycle::{
+    fail_resume, fail_run, fail_run_locked, known_usage, resume_pending_with_billing, run_is_active,
+};
 #[cfg(test)]
 pub(crate) use lifecycle::{pinned_access, resumed_access};
 #[cfg(test)]
@@ -1559,7 +1561,17 @@ async fn work(
                     // the recorded start therefore see one state, while a slow
                     // Provider read holds only provider_writes.
                     let commit = deps.provider_commit.lock().await;
-                    let pending = match resume_pending(&deps.state, &deps.secrets, &run).await {
+                    let record = deps.store.record();
+                    let pending = match resume_pending_with_billing(
+                        Some(record.as_ref()),
+                        &deps.state,
+                        &deps.secrets,
+                        &deps.plane.auth_mode,
+                        deps.expiry.clock().now(),
+                        &run,
+                    )
+                    .await
+                    {
                         Ok(pending) => pending,
                         Err(error) => {
                             drop(commit);

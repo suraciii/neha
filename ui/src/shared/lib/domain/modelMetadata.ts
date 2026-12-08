@@ -48,7 +48,15 @@ export function modelFieldSource(
 ): FieldSource {
   const recorded = model.field_sources?.[field];
   if (recorded === "legacy") return "custom";
-  if (recorded) return recorded as FieldSource;
+  if (
+    recorded === "catalog" ||
+    recorded === "discovered" ||
+    recorded === "fallback" ||
+    recorded === "custom"
+  ) {
+    return recorded;
+  }
+  if (field === "pricing") return model.overrides?.pricing ? "custom" : "fallback";
   return fieldSource(sourceOf(model, vendor), model.overrides, field);
 }
 

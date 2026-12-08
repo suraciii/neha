@@ -235,21 +235,43 @@ pub async fn resume_pending(
     secrets: &Secrets,
     run: &RunView,
 ) -> Result<PendingRun, ApiError> {
-    let (bot, model, provider, thinking, chat) = {
+    resume_pending_with_billing(
+        None,
+        state,
+        secrets,
+        &crate::server::AuthMode::Local,
+        neha::time::Timestamp::now(),
+        run,
+    )
+    .await
+}
+
+/// Rebuilds a queued or resumed Run with full Personal/Space/Deployment Model
+/// resolution and pre-flight quota enforcement.
+pub(crate) async fn resume_pending_with_billing(
+    store: Option<&crate::store::Store>,
+    state: crate::state::StateRef<'_>,
+    secrets: &Secrets,
+    auth_mode: &crate::server::AuthMode,
+    now: neha::time::Timestamp,
+    run: &RunView,
+) -> Result<PendingRun, ApiError> {
+    let (bot, chat, is_group, allow_personal, default_thinking) = {
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+        let allow_personal = state.allow_personal_providers();
+        let default_thinking = state.default_thinking;
         if let Some(chat) = state.chats.get(&run.chat) {
             let bot = state
                 .bots
                 .get(&chat.bot)
                 .cloned()
                 .ok_or_else(|| ApiError::internal("the Chat has no Bot"))?;
-            let (bot, model, provider, thinking) = crate::commands::preflight_bot(&state, bot)?;
             (
                 bot,
-                model,
-                provider,
-                thinking,
                 crate::state::ConversationView::Chat(chat.clone()),
+                false,
+                allow_personal,
+                default_thinking,
             )
         } else {
             if !state.can_act_in_conversation(run.chat, run.bot, run.acting) {
@@ -260,7 +282,6 @@ pub async fn resume_pending(
                 .get(&run.bot)
                 .cloned()
                 .ok_or_else(|| ApiError::not_found("no such Bot"))?;
-            let (bot, model, provider, thinking) = crate::commands::preflight_bot(&state, bot)?;
             let group = state
                 .groups
                 .get(&run.chat)
@@ -268,16 +289,49 @@ pub async fn resume_pending(
                 .ok_or_else(|| ApiError::not_found("no such Group"))?;
             (
                 bot,
-                model,
-                provider,
-                thinking,
                 crate::state::ConversationView::Group(group),
+                true,
+                allow_personal,
+                default_thinking,
             )
         }
     };
-    let api_key = secrets.provider_key(provider.id).await.map_err(|_| {
-        ApiError::invalid_argument("the Provider key is missing; connect the Provider again")
-    })?;
+
+    let (model, provider, api_key, thinking) = resolve_run_model(
+        store,
+        state,
+        secrets,
+        auth_mode,
+        &bot,
+        run.acting,
+        is_group,
+        allow_personal,
+        default_thinking,
+    )
+    .await?;
+
+    // Quiet Watcher shell checks make no Model call; non-quiet Runs must pass
+    // Member monthly quota and Space Deployment credit checks before starting.
+    if !run.quiet
+        && let Some(store) = store
+    {
+        let (space_id, delegated) = match auth_mode.delegated_models() {
+            Some((space_id, delegated)) => (Some(space_id), Some(delegated)),
+            None => (None, None),
+        };
+        if let Err(refusal) = crate::billing::check_quota_allowed(
+            store,
+            delegated,
+            space_id,
+            provider.scope,
+            run.acting,
+            now,
+        )
+        .await
+        {
+            return Err(ApiError::invalid_argument(refusal.message()));
+        }
+    }
 
     let computer = run.computer.unwrap_or(bot.computer);
     let access = resumed_access(run, &bot)?;
@@ -313,6 +367,161 @@ pub async fn resume_pending(
         thinking,
         recovery: None,
     })
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn resolve_run_model(
+    store: Option<&crate::store::Store>,
+    state: crate::state::StateRef<'_>,
+    secrets: &Secrets,
+    auth_mode: &crate::server::AuthMode,
+    bot: &BotView,
+    acting: Id,
+    is_group: bool,
+    allow_personal: bool,
+    default_thinking: Option<ThinkingLevel>,
+) -> Result<(ModelView, ProviderView, String, Option<ThinkingLevel>), ApiError> {
+    let local_lookup = |selected: Id| -> Result<Option<(ModelView, ProviderView)>, ApiError> {
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+        let Some(model) = state.models.get(&selected).cloned() else {
+            return Ok(None);
+        };
+        let provider = state
+            .providers
+            .get(&model.provider)
+            .cloned()
+            .ok_or_else(|| {
+                ApiError::invalid_argument("the Bot's Model has no Provider; choose another Model")
+            })?;
+        Ok(Some((model, provider)))
+    };
+
+    let (model, provider, api_key) = if let Some(selected) = bot.model {
+        if let Some((model, provider)) = local_lookup(selected)? {
+            if let Some(owner) = provider.owner {
+                if !allow_personal {
+                    return Err(ApiError::invalid_argument(
+                        "Personal Providers are disabled in this Space; switch this Bot to a Space or Deployment Model",
+                    ));
+                }
+                if owner != bot.owner || bot.owner != acting {
+                    return Err(ApiError::invalid_argument(
+                        "this Bot uses a Personal Model that is only usable by its owner",
+                    ));
+                }
+                if bot.access != neha::record::BotAccess::OwnerOnly || is_group {
+                    return Err(ApiError::invalid_argument(
+                        "a Personal Model can only run on a private Bot outside Groups; switch this Bot to a Space or Deployment Model",
+                    ));
+                }
+            }
+            let api_key = secrets.provider_key(provider.id).await.map_err(|_| {
+                ApiError::invalid_argument(
+                    "the Provider key is missing; connect the Provider again",
+                )
+            })?;
+            (model, provider, api_key)
+        } else if let Some((space_id, delegated)) = auth_mode.delegated_models() {
+            let runtime = delegated
+                .resolve_runtime(space_id, selected)
+                .await
+                .map_err(|_| {
+                    ApiError::unavailable(
+                        "the Deployment's hosted Model service is temporarily unavailable; try again later",
+                    )
+                })?
+                .ok_or_else(|| missing_bot_model_error(bot))?;
+            (runtime.model, runtime.provider, runtime.api_key)
+        } else {
+            return Err(missing_bot_model_error(bot));
+        }
+    } else {
+        // Inherit the Space's effective default Model:
+        // 1. Explicit Space Deployment default (if configured & still published)
+        // 2. Space Provider default Model
+        // 3. Operator's recommended Deployment default Model
+        let policy = match store {
+            Some(store) => store.quota_policy().await.unwrap_or_default(),
+            None => crate::billing::StoredQuotaPolicy::default(),
+        };
+        let mut resolved_dep = None;
+        if let Some(dep_default) = policy.default_deployment_model
+            && let Some((space_id, delegated)) = auth_mode.delegated_models()
+            && let Ok(Some(runtime)) = delegated.resolve_runtime(space_id, dep_default).await
+        {
+            resolved_dep = Some((runtime.model, runtime.provider, runtime.api_key));
+        }
+        if let Some(dep) = resolved_dep {
+            dep
+        } else {
+            let space_default = {
+                let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+                state.default_model().cloned().map(|model| {
+                    let provider = state.providers.get(&model.provider).cloned();
+                    (model, provider)
+                })
+            };
+            if let Some((model, provider)) = space_default {
+                let provider = provider.ok_or_else(|| {
+                    ApiError::invalid_argument(
+                        "the Space's default Model has no Provider; ask an Admin to connect a Provider",
+                    )
+                })?;
+                let api_key = secrets.provider_key(provider.id).await.map_err(|_| {
+                    ApiError::invalid_argument(
+                        "the Provider key is missing; connect the Provider again",
+                    )
+                })?;
+                (model, provider, api_key)
+            } else if let Some((space_id, delegated)) = auth_mode.delegated_models() {
+                let catalog = delegated.catalog(space_id).await.ok();
+                let dep_id = catalog
+                    .filter(|c| c.funded || c.ever_funded)
+                    .and_then(|c| c.default_model_id);
+                let runtime = match dep_id {
+                    Some(id) => delegated.resolve_runtime(space_id, id).await.ok().flatten(),
+                    None => None,
+                }
+                .ok_or_else(|| {
+                    ApiError::invalid_argument(
+                        "the Space has no default Model; ask an Admin to connect a Provider",
+                    )
+                })?;
+                (runtime.model, runtime.provider, runtime.api_key)
+            } else {
+                return Err(ApiError::invalid_argument(
+                    "the Space has no default Model; ask an Admin to connect a Provider",
+                ));
+            }
+        }
+    };
+
+    if !model.tools {
+        return Err(ApiError::invalid_argument(
+            "the Bot's Model cannot call tools",
+        ));
+    }
+    let thinking = match bot.thinking {
+        Some(level) => {
+            crate::commands::check_thinking_capability(&model, level)?;
+            Some(level)
+        }
+        None if model.thinks => {
+            crate::commands::selected_default_thinking(&model, default_thinking)
+        }
+        None => None,
+    };
+    Ok((model, provider, api_key, thinking))
+}
+
+fn missing_bot_model_error(bot: &BotView) -> ApiError {
+    let message = match bot.model_name.as_deref() {
+        Some(name) => {
+            format!("the Bot's Model \"{name}\" is no longer available; choose another Model")
+        }
+        None => "the Bot's Model is no longer available; choose another Model".to_owned(),
+    };
+    ApiError::invalid_argument(message)
 }
 
 /// Records a queued run that cannot start as failed, confirming its command.
@@ -714,6 +923,8 @@ mod tests {
                 release_date: None,
                 metadata_unavailable: None,
                 field_sources: None,
+                pricing: None,
+                scope: neha::usage::ProviderScope::Space,
                 is_default: true,
             },
             provider: ProviderView {
@@ -723,6 +934,8 @@ mod tests {
                 vendor: None,
                 metadata_vendor: None,
                 discovery_mode: None,
+                owner: None,
+                scope: neha::usage::ProviderScope::Space,
             },
             api_key: String::new(),
             thinking: None,

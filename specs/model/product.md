@@ -6,13 +6,31 @@ Owned by model. [Space](../space/product.md) holds the Providers; [Bot](../bot/p
 
 ## Laws
 
-1. A Space has at least one Provider before any Bot can work.
+1. A Space MUST have at least one usable Space Provider or funded Deployment Model before a Bot following the Space default can work.
 2. A Bot uses exactly one Model at a time.
 3. A Model's capabilities are known before a Bot is given work.
+4. A Personal Provider's Models MUST be used only by private Bots when the Acting User is the Provider's owner.
+5. A Deployment Provider's API key MUST remain on the Control Plane and MUST NOT enter any Space database or backup.
+
+## Provider scopes
+
+Every Provider belongs to one of three scopes:
+
+| Scope | Owner | Who pays | Permitted users | Quota enforcement |
+| --- | --- | --- | --- | --- |
+| Personal | One User in a Space | That User | That User alone, on private Bots | None; never consumes Space or Deployment limits |
+| Space | Space Owner or Admin | The Space | Every Member of the Space | Space monthly Member quota |
+| Deployment | Operator on the Control Plane | The Operator | Spaces with positive Deployment credit | Space Deployment credit balance and Space monthly Member quota |
+
+A Space Admin MAY disable Personal Providers for the Space in Space Settings. When disabled, Users MUST NOT add Personal Providers, and existing Personal Models fail preflight until re-enabled.
+
+A Personal Provider belongs to one Space and is deleted when its owner leaves or is removed from that Space. Its historical usage ledger entries stay intact.
+
+Only a private Bot (`owner_only` access and not a member of any Group) MAY choose a Personal Model. Sharing a Bot or adding it to a Group while it uses a Personal Model MUST be refused until its owner selects a Space or Deployment Model.
 
 ## Providers
 
-An Admin connects a Provider to the Space in one of three modes.
+An Admin connects a Space Provider, a User connects a Personal Provider when allowed, and an Operator connects a Deployment Provider on the Control Plane, each in one of three modes.
 
 | Mode | What an Admin gives | What Neha does |
 | --- | --- | --- |
@@ -70,6 +88,7 @@ Neha resolves each field independently in this order: explicit Model override, e
 | `thinking` | Reasoning options and Provider protocol | Not disclosed | None | Yes |
 | `status` | Catalog status | Not disclosed | None | No |
 | `release_date` | Catalog release date | Not disclosed | None | No |
+| `pricing` | Catalog `cost` rates (micro-USD per 1M tokens) | Not disclosed | Unpriced (`None`) | Yes |
 
 A field's source is the exact Catalog entry (`Catalog`), endpoint discovery (`Discovered`), the conservative default (`Fallback`), or an old custom record (`Legacy`), in the order above. `name` is always the Provider API's Model identifier; `display_name` is only a label.
 
@@ -123,9 +142,23 @@ A Model record without source metadata from a custom Provider is a Legacy Model.
 
 An older client's complete `ModelSpec` becomes explicit overrides, including values supplied by deserialization defaults. Its connection therefore keeps its previous capabilities.
 
+### Pricing
+
+Model pricing resolves independently in this order: explicit pricing override, exact Catalog `cost` entry, then unpriced (`None`).
+
+An explicit `$0` free price (`input = 0`, `output = 0`) is distinct from unpriced (`None`). Unpriced calls record tokens normally, record zero cost, and carry pricing status `unpriced`.
+
+For Personal and Space Models, a Provider response that natively reports exact call cost overrides rate-table estimation with status `reported`. For Deployment Models, the Operator's published Model pricing is always authoritative.
+
+An Operator MUST NOT publish an unpriced Deployment Model for Space consumption. Explicit `$0` free Deployment Models are permitted.
+
 ## Choosing
 
 The Space has a default Model and thinking level. Every Bot uses them unless its owner chooses a Model and a thinking level for that Bot.
+
+A Space default Model MUST come from a Space Provider or a published Deployment Model. A Personal Model MUST NOT be set as the Space default.
+
+When a Space has no explicit Space default Model, positive Deployment credit, and an Operator-configured Deployment default Model, the Space automatically uses that Deployment default Model.
 
 An Admin changes the default Model in [Settings](../client/product.md#settings) or with [`neha model default`](../cli/product.md#providers). Each Provider's default Model is the Space's default Model, and a Provider that does not offer it marks no default.
 
@@ -165,4 +198,3 @@ When a Bot's Model or its Provider is gone, the next Run fails before a Model ca
 ## Gaps
 
 - Signing in with a subscription plan instead of an API key is not yet specified.
-- Cost by Model is not yet specified.

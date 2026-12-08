@@ -6,6 +6,7 @@ import { watchSystemTheme } from "@/shared/lib/theme";
 import Brand from "@/shared/ui/Brand";
 import LocaleSwitch from "@/shared/ui/LocaleSwitch";
 import { createAdminActions } from "../model/adminActions";
+import { createAdminBillingActions } from "../model/adminBillingActions";
 import { createEmailVerification } from "../model/emailVerification";
 import { call, HostError } from "../model/hostApi";
 import {
@@ -187,6 +188,19 @@ export default function HostApp() {
     setNotice,
     setError,
   });
+  const adminBilling = createAdminBillingActions({
+    busy,
+    withBusy,
+    setNotice,
+    setError,
+  });
+
+  function handleSelectAdminTab(tab: Parameters<typeof selectAdminTab>[0]) {
+    selectAdminTab(tab);
+    adminBilling.disarmBilling();
+    if (tab === "models") void adminBilling.loadAdminModels();
+    if (tab === "credits") void adminBilling.loadAdminCredits();
+  }
   const ownedSpaceCount = () =>
     spaces().filter((space) => space.owner_account_id === account()?.id).length;
 
@@ -482,6 +496,7 @@ export default function HostApp() {
       setArmedRevoke(null);
       setAdminAccounts([]);
       setAdminSpaces([]);
+      adminBilling.resetAdminBilling();
       setArmedAccount(null);
       setArmedSpace(null);
     });
@@ -814,7 +829,7 @@ export default function HostApp() {
             >
               <AdminView
                 adminTab={adminTab()}
-                onTab={selectAdminTab}
+                onTab={handleSelectAdminTab}
                 adminAccounts={adminAccounts()}
                 adminSpaces={adminSpaces()}
                 busy={busy()}
@@ -829,6 +844,7 @@ export default function HostApp() {
                 toggleSpace={toggleSpace}
                 restoreSpace={restoreSpace}
                 invitationControls={invitationControls}
+                billing={adminBilling}
               />
             </Show>
           </Show>

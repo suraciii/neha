@@ -2306,4 +2306,32 @@
       max-width: 86%;
     }
   }
+
+  .chat__quota-banner {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    border-color: var(--line);
+    background: var(--raised);
+    color: var(--ink-2);
+  }
+
+  .chat__quota-text {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .chat__quota-dismiss {
+    flex: none;
+    min-height: 28px;
+    padding: 0 var(--sp-2);
+    border-radius: var(--r-sm);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+  }
+
+  .chat__quota-dismiss:hover {
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
 }

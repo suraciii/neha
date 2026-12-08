@@ -3,7 +3,16 @@
 // the focus it gives back, and the session's sign-out paths.
 import type { Accessor, StoreSetter } from "solid-js";
 import { onSettled, Show } from "solid-js";
-import type { Account, Bot, Commands, Computer, InFlightMode, Model, Provider } from "@/shared/api";
+import type {
+  Account,
+  Bot,
+  Commands,
+  Computer,
+  InFlightMode,
+  Model,
+  Provider,
+  User,
+} from "@/shared/api";
 import { messageFor } from "@/shared/lib/errors";
 import { createSettings, type SettingsSection } from "../model/settings";
 import type { SettingsState } from "../model/store";
@@ -16,9 +25,9 @@ export interface SettingsPageProps {
   setState: StoreSetter<SettingsState>;
   account: Accessor<Account>;
   setAccount: (account: Account) => void;
-  // The shell's values the dialog lists: the Chat store's Computers and Bots,
-  // and the shell's Providers and Models.
-  chat: { computers: Computer[]; bots: Bot[] };
+  // The shell's values the dialog lists: the Chat store's Computers, Bots, and
+  // Users, and the shell's Providers and Models.
+  chat: { computers: Computer[]; bots: Bot[]; users?: User[] };
   shell: { providers: Provider[]; models: Model[] };
   setComputers: (computers: Computer[]) => void;
   readComputers: () => Promise<Computer[] | null>;
@@ -128,6 +137,12 @@ export default function SettingsPage(props: SettingsPageProps) {
     onTransfer: settings.transferSpace,
     onWelcomeBot: settings.setWelcomeBot,
     onStandingWorkPaused: settings.setStandingWorkPaused,
+    onAllowPersonalProviders: settings.setAllowPersonalProviders,
+    onRefreshMyUsage: settings.refreshMyUsage,
+    onRefreshSpaceUsage: settings.refreshSpaceUsage,
+    onRefreshSpaceQuota: settings.refreshSpaceQuota,
+    onSetSpaceQuotaDefault: settings.setSpaceQuotaDefault,
+    onSetSpaceQuotaMember: settings.setSpaceQuotaMember,
     onAuthenticatorStart: settings.startAuthenticator,
     onAuthenticatorConfirm: settings.confirmAuthenticator,
     onAuthenticatorRemove: settings.removeAuthenticator,
@@ -189,6 +204,9 @@ export default function SettingsPage(props: SettingsPageProps) {
           get directoryMembers() {
             return props.state.directoryMembers;
           },
+          get knownMemberCount() {
+            return props.chat.users?.length;
+          },
           get invitations() {
             return props.state.invitations;
           },
@@ -200,6 +218,36 @@ export default function SettingsPage(props: SettingsPageProps) {
           },
           get standingWorkPaused() {
             return props.state.standingWorkPaused;
+          },
+          get allowPersonalProviders() {
+            return props.state.allowPersonalProviders;
+          },
+          get usagePeriod() {
+            return props.state.usagePeriod;
+          },
+          get myUsage() {
+            return props.state.myUsage;
+          },
+          get myUsageStatus() {
+            return props.state.myUsageStatus;
+          },
+          get spaceUsagePeriod() {
+            return props.state.spaceUsagePeriod;
+          },
+          get spaceUsage() {
+            return props.state.spaceUsage;
+          },
+          get spaceUsageStatus() {
+            return props.state.spaceUsageStatus;
+          },
+          get spaceQuota() {
+            return props.state.spaceQuota;
+          },
+          get spaceQuotaStatus() {
+            return props.state.spaceQuotaStatus;
+          },
+          get quotaStatus() {
+            return props.state.quotaStatus;
           },
           get spaceSettingsLoaded() {
             return props.state.spaceSettingsLoaded;

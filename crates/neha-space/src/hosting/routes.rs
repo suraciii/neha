@@ -4,7 +4,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use axum::Router;
-use axum::extract::{ConnectInfo, FromRequestParts, OriginalUri, Path as AxumPath, State};
+use axum::extract::{ConnectInfo, FromRequestParts, OriginalUri, Path as AxumPath, Query, State};
 use axum::http::header::{CONTENT_TYPE, ORIGIN, SET_COOKIE};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
@@ -148,6 +148,38 @@ pub(super) fn router(hosting: Arc<Hosting>) -> Router {
             post(release_address),
         )
         .route("/api/host/admin/invitations", get(list_invitations))
+        .route("/api/host/admin/catalog", get(admin_billing_catalog))
+        .route(
+            "/api/host/admin/providers",
+            get(admin_list_deployment_providers).post(admin_add_deployment_provider),
+        )
+        .route(
+            "/api/host/admin/providers/{id}",
+            delete(admin_delete_deployment_provider),
+        )
+        .route("/api/host/admin/models", get(admin_list_deployment_models))
+        .route(
+            "/api/host/admin/models/{id}",
+            patch(admin_update_deployment_model),
+        )
+        .route(
+            "/api/host/admin/billing/config",
+            patch(admin_update_billing_config),
+        )
+        .route("/api/host/admin/credits", get(admin_list_space_credits))
+        .route(
+            "/api/host/admin/credits/{id}",
+            get(admin_space_credit_detail).patch(admin_set_space_credit_suspended),
+        )
+        .route(
+            "/api/host/admin/credits/{id}/grant",
+            post(admin_grant_space_credit),
+        )
+        .route(
+            "/api/host/admin/credits/{id}/revoke",
+            post(admin_revoke_space_credit),
+        )
+        .route("/api/host/admin/usage", get(admin_deployment_usage))
         .route("/api", any(api_not_found))
         .route("/api/", any(api_not_found))
         .route("/api/{*rest}", any(api_not_found));
@@ -386,6 +418,9 @@ impl From<HostingError> for HostApiError {
             }
             HostingError::Host(super::HostError::Invalid(message))
             | HostingError::Message(message) => Self::invalid(message),
+            HostingError::Host(super::HostError::InsufficientCredit) => {
+                Self::invalid("cannot revoke more than the Space's remaining credit")
+            }
             HostingError::RateLimited => Self::rate_limited("too many requests"),
             HostingError::SchemaUpgradeRequired => Self {
                 status: StatusCode::CONFLICT,
@@ -1576,6 +1611,239 @@ async fn release_address(
         .release_sealed_address(&authed.account, &request.address)
         .await?;
     Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+#[derive(Deserialize)]
+struct CreditAdjustRequest {
+    #[serde(default)]
+    amount_micro_usd: Option<u64>,
+    #[serde(default)]
+    amount_usd: Option<String>,
+    #[serde(default)]
+    note: Option<String>,
+}
+
+impl CreditAdjustRequest {
+    fn resolve_micro_usd(&self) -> Result<u64, HostApiError> {
+        if let Some(micro) = self.amount_micro_usd {
+            return Ok(micro);
+        }
+        if let Some(usd) = self.amount_usd.as_deref() {
+            return neha::usage::parse_usd_to_micro_usd(usd)
+                .map_err(|error| HostApiError::invalid(error.to_string()));
+        }
+        Err(HostApiError::invalid(
+            "provide amount_micro_usd or amount_usd",
+        ))
+    }
+}
+
+#[derive(Deserialize)]
+struct SetCreditSuspendedRequest {
+    suspended: bool,
+}
+
+#[derive(Deserialize)]
+struct AdminUsageQuery {
+    #[serde(default)]
+    period: Option<String>,
+    #[serde(default)]
+    space_id: Option<String>,
+}
+
+async fn admin_billing_catalog(
+    State(hosting): State<Arc<Hosting>>,
+    authed: HostAuthed,
+) -> Result<Json<Value>, HostApiError> {
+    let vendors = hosting.admin_list_catalog_vendors(&authed.account).await?;
+    Ok(Json(json!({"vendors": vendors})))
+}
+
+async fn admin_list_deployment_providers(
+    State(hosting): State<Arc<Hosting>>,
+    authed: HostAuthed,
+) -> Result<Json<Value>, HostApiError> {
+    let (config, providers) = hosting
+        .admin_list_deployment_providers(&authed.account)
+        .await?;
+    Ok(Json(json!({"config": config, "providers": providers})))
+}
+
+async fn admin_add_deployment_provider(
+    State(hosting): State<Arc<Hosting>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    Json(request): Json<super::AdminAddProviderRequest>,
+) -> Result<Json<Value>, HostApiError> {
+    require_admin_origin(&headers, &hosting)?;
+    let (provider, models) = hosting
+        .admin_add_deployment_provider(&authed.account, request)
+        .await?;
+    Ok(Json(json!({"provider": provider, "models": models})))
+}
+
+async fn admin_delete_deployment_provider(
+    State(hosting): State<Arc<Hosting>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Response, HostApiError> {
+    require_admin_origin(&headers, &hosting)?;
+    let id: Id = id
+        .parse()
+        .map_err(|_| HostApiError::not_found("no such Deployment Provider"))?;
+    let removed = hosting
+        .admin_delete_deployment_provider(&authed.account, id)
+        .await?;
+    if !removed {
+        return Err(HostApiError::not_found("no such Deployment Provider"));
+    }
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+async fn admin_list_deployment_models(
+    State(hosting): State<Arc<Hosting>>,
+    authed: HostAuthed,
+) -> Result<Json<Value>, HostApiError> {
+    let (config, models) = hosting
+        .admin_list_deployment_models(&authed.account)
+        .await?;
+    Ok(Json(json!({"config": config, "models": models})))
+}
+
+async fn admin_update_deployment_model(
+    State(hosting): State<Arc<Hosting>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    AxumPath(id): AxumPath<String>,
+    Json(patch): Json<super::AdminUpdateModelRequest>,
+) -> Result<Json<Value>, HostApiError> {
+    require_admin_origin(&headers, &hosting)?;
+    let id: Id = id
+        .parse()
+        .map_err(|_| HostApiError::not_found("no such Deployment Model"))?;
+    let model = hosting
+        .admin_update_deployment_model(&authed.account, id, patch)
+        .await?;
+    Ok(Json(json!({"model": model})))
+}
+
+async fn admin_update_billing_config(
+    State(hosting): State<Arc<Hosting>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    Json(patch): Json<super::AdminBillingConfigPatch>,
+) -> Result<Json<Value>, HostApiError> {
+    require_admin_origin(&headers, &hosting)?;
+    let config = hosting
+        .admin_update_billing_config(&authed.account, patch)
+        .await?;
+    Ok(Json(json!({"config": config})))
+}
+
+async fn admin_list_space_credits(
+    State(hosting): State<Arc<Hosting>>,
+    authed: HostAuthed,
+) -> Result<Json<Value>, HostApiError> {
+    let overview = hosting.admin_list_space_credits(&authed.account).await?;
+    Ok(Json(json!(overview)))
+}
+
+async fn admin_space_credit_detail(
+    State(hosting): State<Arc<Hosting>>,
+    authed: HostAuthed,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, HostApiError> {
+    let id: Id = id
+        .parse()
+        .map_err(|_| HostApiError::not_found("no such Space"))?;
+    let detail = hosting
+        .admin_space_credit_detail(&authed.account, id)
+        .await?;
+    Ok(Json(json!(detail)))
+}
+
+async fn admin_grant_space_credit(
+    State(hosting): State<Arc<Hosting>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    AxumPath(id): AxumPath<String>,
+    Json(request): Json<CreditAdjustRequest>,
+) -> Result<Json<Value>, HostApiError> {
+    require_admin_origin(&headers, &hosting)?;
+    let id: Id = id
+        .parse()
+        .map_err(|_| HostApiError::not_found("no such Space"))?;
+    let amount = request.resolve_micro_usd()?;
+    let credit = hosting
+        .admin_grant_space_credit(&authed.account, id, amount, request.note.as_deref())
+        .await?;
+    Ok(Json(json!({"credit": credit})))
+}
+
+async fn admin_revoke_space_credit(
+    State(hosting): State<Arc<Hosting>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    AxumPath(id): AxumPath<String>,
+    Json(request): Json<CreditAdjustRequest>,
+) -> Result<Json<Value>, HostApiError> {
+    require_admin_origin(&headers, &hosting)?;
+    let id: Id = id
+        .parse()
+        .map_err(|_| HostApiError::not_found("no such Space"))?;
+    let amount = request.resolve_micro_usd()?;
+    let credit = hosting
+        .admin_revoke_space_credit(&authed.account, id, amount, request.note.as_deref())
+        .await?;
+    Ok(Json(json!({"credit": credit})))
+}
+
+async fn admin_set_space_credit_suspended(
+    State(hosting): State<Arc<Hosting>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    AxumPath(id): AxumPath<String>,
+    Json(request): Json<SetCreditSuspendedRequest>,
+) -> Result<Json<Value>, HostApiError> {
+    require_admin_origin(&headers, &hosting)?;
+    let id: Id = id
+        .parse()
+        .map_err(|_| HostApiError::not_found("no such Space"))?;
+    let credit = hosting
+        .admin_set_space_credit_suspended(&authed.account, id, request.suspended)
+        .await?;
+    Ok(Json(json!({"credit": credit})))
+}
+
+async fn admin_deployment_usage(
+    State(hosting): State<Arc<Hosting>>,
+    authed: HostAuthed,
+    Query(query): Query<AdminUsageQuery>,
+) -> Result<Json<Value>, HostApiError> {
+    let period = match query.period.as_deref() {
+        None | Some("") | Some("month") => neha::surface::UsagePeriod::Month,
+        Some("today") => neha::surface::UsagePeriod::Today,
+        Some("7d") | Some("days_7") | Some("last_7d") => neha::surface::UsagePeriod::Days7,
+        Some("30d") | Some("days_30") | Some("last_30d") => neha::surface::UsagePeriod::Days30,
+        Some("all") => neha::surface::UsagePeriod::All,
+        Some(other) => {
+            return Err(HostApiError::invalid(format!(
+                "unknown usage period {other:?}; use today, 7d, month, 30d, or all"
+            )));
+        }
+    };
+    let space_filter = match query.space_id.as_deref().filter(|s| !s.is_empty()) {
+        Some(raw) => Some(
+            raw.parse::<Id>()
+                .map_err(|_| HostApiError::invalid("invalid space_id"))?,
+        ),
+        None => None,
+    };
+    let summary = hosting
+        .admin_deployment_usage(&authed.account, period, space_filter)
+        .await?;
+    Ok(Json(json!(summary)))
 }
 
 async fn list_invitations(

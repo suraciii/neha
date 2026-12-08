@@ -691,6 +691,159 @@
     color: var(--ink-3);
   }
 
+  /* Deployment hosted Models & Space Credits admin panels. */
+
+  .host__billing-status {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--sp-3);
+  }
+
+  .host__billing-form {
+    display: grid;
+    gap: var(--sp-3);
+  }
+
+  .host__billing-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--sp-3);
+  }
+
+  .host__billing-grid-full {
+    grid-column: 1 / -1;
+  }
+
+  .host__billing-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: var(--sp-2);
+  }
+
+  .host__billing-model {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .host__billing-badges {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-1);
+  }
+
+  .host__billing-price-view {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+  }
+
+  .host__billing-price-form {
+    display: grid;
+    gap: var(--sp-2);
+  }
+
+  .host__billing-price-inputs {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--sp-2);
+  }
+
+  .host__billing-row-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: var(--sp-2);
+  }
+
+  .host__kpis {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--sp-3);
+  }
+
+  .host__kpi {
+    display: grid;
+    gap: var(--sp-1);
+    padding: var(--sp-4);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--raised);
+  }
+
+  .host__kpi-label {
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+  }
+
+  .host__kpi-value {
+    color: var(--ink);
+    font-size: var(--text-title);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .host__initial-credit {
+    gap: var(--sp-2);
+  }
+
+  .host__initial-credit-row {
+    display: flex;
+    align-items: flex-end;
+    flex-wrap: wrap;
+    gap: var(--sp-3);
+  }
+
+  .host__initial-credit-row .field {
+    flex: 1 1 220px;
+    min-width: 0;
+  }
+
+  .host__credit-actions {
+    display: grid;
+    gap: var(--sp-2);
+    justify-items: end;
+  }
+
+  .host__credit-inputs {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: var(--sp-2);
+  }
+
+  .host__credit-amount {
+    width: 96px;
+  }
+
+  .host__credit-note {
+    width: 150px;
+  }
+
+  .host__ledger-row td {
+    background: var(--sunken);
+    text-align: left;
+  }
+
+  .host__ledger-list {
+    display: grid;
+    gap: var(--sp-2);
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+
+  .host__ledger-item {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-3);
+    font-size: var(--text-sm);
+  }
+
   @media (max-width: 560px) {
     .host__bar {
       gap: var(--sp-2);
@@ -865,6 +1018,26 @@
 
     .host__protected {
       max-width: none;
+    }
+
+    .host__billing-grid,
+    .host__billing-price-inputs,
+    .host__kpis {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .host__credit-actions {
+      justify-items: stretch;
+    }
+
+    .host__credit-inputs,
+    .host__billing-row-actions {
+      justify-content: flex-start;
+    }
+
+    .host__credit-amount,
+    .host__credit-note {
+      width: 100%;
     }
   }
 

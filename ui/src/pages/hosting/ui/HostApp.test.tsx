@@ -125,6 +125,85 @@ function mockHostApi(options: {
   let account = options.account ?? null;
   let accounts = options.accounts ?? [];
   let spaces = options.spaces ?? [];
+  let billingConfig = {
+    managed_models_paused: false,
+    default_initial_credit_micro_usd: 5_000_000,
+    default_model_id: null as string | null,
+    updated_at: 1_700_000_000_000_000,
+  };
+  const billingProviders = [
+    {
+      id: "hp-1",
+      name: "OpenAI Hosted",
+      protocol: "chat_completions",
+      base_url: "https://api.openai.com/v1",
+      vendor: "openai",
+      enabled: true,
+      created_at: 1_700_000_000_000_000,
+      updated_at: 1_700_000_000_000_000,
+      model_count: 1,
+      published_count: 0,
+    },
+  ];
+  let billingModels: {
+    id: string;
+    provider_id: string;
+    provider_name: string;
+    name: string;
+    display_name: string | null;
+    context_limit: number;
+    max_output: number;
+    reads_images: boolean;
+    tools: boolean;
+    pricing: { input: number; output: number } | null;
+    published: boolean;
+    is_default: boolean;
+    created_at: number;
+    updated_at: number;
+  }[] = [
+    {
+      id: "hm-1",
+      provider_id: "hp-1",
+      provider_name: "OpenAI Hosted",
+      name: "gpt-4o-mini",
+      display_name: "GPT-4o mini",
+      context_limit: 128_000,
+      max_output: 16_384,
+      reads_images: true,
+      tools: true,
+      pricing: null,
+      published: false,
+      is_default: false,
+      created_at: 1_700_000_000_000_000,
+      updated_at: 1_700_000_000_000_000,
+    },
+  ];
+  let billingCredits = [
+    {
+      space_id: "space-alpha",
+      space_name: "Alpha Space",
+      space_address: "alpha",
+      space_status: "active",
+      owner_email: "alpha@example.test",
+      granted_micro_usd: 20_000_000,
+      spent_micro_usd: 5_000_000,
+      remaining_micro_usd: 15_000_000,
+      suspended: false,
+      updated_at: 1_700_000_000_000_000,
+    },
+  ];
+  const billingGrants: Record<
+    string,
+    {
+      id: string;
+      space_id: string;
+      kind: string;
+      amount_micro_usd: number;
+      note: string | null;
+      created_by: string | null;
+      created_at: number;
+    }[]
+  > = {};
   let emailVerificationFailures = options.emailVerificationFailures ?? 0;
   const spaceInviteAcceptStatuses = [...(options.spaceInviteAcceptStatuses ?? [])];
   const spaceLeaveImpactStatuses = [...(options.spaceLeaveImpactStatuses ?? [])];
@@ -360,6 +439,119 @@ function mockHostApi(options: {
       const updated = { ...current, status: body.disabled ? "disabled" : "active" };
       spaces = spaces.map((entry) => (entry.id === id ? updated : entry));
       return answer(updated);
+    }
+    if (path === "/api/host/admin/catalog" && method === "GET") {
+      return answer({
+        vendors: [
+          {
+            id: "openai",
+            name: "OpenAI",
+            protocol: "chat_completions",
+            base_url: "https://api.openai.com/v1",
+            model_count: 2,
+            priced_model_count: 2,
+          },
+        ],
+      });
+    }
+    if (path === "/api/host/admin/providers" && method === "GET") {
+      return answer({ config: billingConfig, providers: billingProviders });
+    }
+    if (path === "/api/host/admin/models" && method === "GET") {
+      return answer({ config: billingConfig, models: billingModels });
+    }
+    if (path.startsWith("/api/host/admin/models/") && method === "PATCH") {
+      const id = decodeURIComponent(path.slice("/api/host/admin/models/".length));
+      const body = JSON.parse(String(init?.body)) as {
+        pricing?: { input: number; output: number };
+        published?: boolean;
+        is_default?: boolean;
+      };
+      billingModels = billingModels.map((entry) =>
+        entry.id === id
+          ? {
+              ...entry,
+              ...(body.pricing !== undefined ? { pricing: body.pricing } : {}),
+              ...(body.published !== undefined ? { published: body.published } : {}),
+              ...(body.is_default !== undefined ? { is_default: body.is_default } : {}),
+            }
+          : body.is_default
+            ? { ...entry, is_default: false }
+            : entry,
+      );
+      const updated = billingModels.find((entry) => entry.id === id);
+      return answer({ model: updated });
+    }
+    if (path === "/api/host/admin/billing/config" && method === "PATCH") {
+      const body = JSON.parse(String(init?.body)) as {
+        managed_models_paused?: boolean;
+        default_initial_credit_micro_usd?: number;
+      };
+      billingConfig = {
+        ...billingConfig,
+        ...(body.managed_models_paused !== undefined
+          ? { managed_models_paused: body.managed_models_paused }
+          : {}),
+        ...(body.default_initial_credit_micro_usd !== undefined
+          ? { default_initial_credit_micro_usd: body.default_initial_credit_micro_usd }
+          : {}),
+      };
+      return answer({ config: billingConfig });
+    }
+    if (path === "/api/host/admin/credits" && method === "GET") {
+      const totalGranted = billingCredits.reduce((acc, row) => acc + row.granted_micro_usd, 0);
+      const totalSpent = billingCredits.reduce((acc, row) => acc + row.spent_micro_usd, 0);
+      const activeExposure = billingCredits
+        .filter((row) => row.space_status !== "deleted")
+        .reduce((acc, row) => acc + row.remaining_micro_usd, 0);
+      const deletedFrozen = billingCredits
+        .filter((row) => row.space_status === "deleted")
+        .reduce((acc, row) => acc + row.remaining_micro_usd, 0);
+      return answer({
+        config: billingConfig,
+        total_granted_micro_usd: totalGranted,
+        total_spent_micro_usd: totalSpent,
+        active_remaining_exposure_micro_usd: activeExposure,
+        deleted_frozen_remaining_micro_usd: deletedFrozen,
+        spaces: billingCredits,
+      });
+    }
+    if (
+      path.startsWith("/api/host/admin/credits/") &&
+      path.endsWith("/grant") &&
+      method === "POST"
+    ) {
+      const id = decodeURIComponent(
+        path.slice("/api/host/admin/credits/".length, -"/grant".length),
+      );
+      const body = JSON.parse(String(init?.body)) as { amount_micro_usd: number; note?: string };
+      billingCredits = billingCredits.map((row) =>
+        row.space_id === id
+          ? {
+              ...row,
+              granted_micro_usd: row.granted_micro_usd + body.amount_micro_usd,
+              remaining_micro_usd: row.remaining_micro_usd + body.amount_micro_usd,
+            }
+          : row,
+      );
+      billingGrants[id] = [
+        {
+          id: `g-${Date.now()}`,
+          space_id: id,
+          kind: "grant",
+          amount_micro_usd: body.amount_micro_usd,
+          note: body.note ?? null,
+          created_by: account?.id ?? null,
+          created_at: Date.now() * 1_000,
+        },
+        ...(billingGrants[id] ?? []),
+      ];
+      return answer({ credit: billingCredits.find((row) => row.space_id === id) });
+    }
+    if (path.startsWith("/api/host/admin/credits/") && method === "GET") {
+      const id = decodeURIComponent(path.slice("/api/host/admin/credits/".length));
+      const row = billingCredits.find((entry) => entry.space_id === id);
+      return answer({ space: row, grants: billingGrants[id] ?? [] });
     }
     throw new Error(`Unexpected request: ${path}`);
   });
@@ -2416,7 +2608,7 @@ describe("HostApp administration", () => {
     status: "active",
   };
 
-  it("shows Operators three keyboard-navigable Admin tabs", async () => {
+  it("shows Operators five keyboard-navigable Admin tabs", async () => {
     window.history.replaceState(null, "", "/admin");
     const fetchSpy = mockHostApi({ account: operator, quota: 1 });
     const view = render(() => <HostApp />);
@@ -2427,6 +2619,8 @@ describe("HostApp administration", () => {
       "Invitations",
       "Accounts",
       "Spaces",
+      "Models",
+      "Credits",
     ]);
     expect(tabs[0]?.getAttribute("aria-selected")).toBe("true");
     expect(fetchSpy).toHaveBeenCalledWith(
@@ -2446,8 +2640,8 @@ describe("HostApp administration", () => {
     flush(() =>
       fireEvent.keyDown(required(tabs[1], "the Accounts tab is missing"), { key: "End" }),
     );
-    await waitFor(() => expect(tabs[2]?.getAttribute("aria-selected")).toBe("true"));
-    expect(document.activeElement).toBe(tabs[2]);
+    await waitFor(() => expect(tabs[4]?.getAttribute("aria-selected")).toBe("true"));
+    expect(document.activeElement).toBe(tabs[4]);
 
     // The Admin page's title keeps the small title step, not a display step.
     const adminHeadSizes = findRules(".host__admin-head h1", {
@@ -2854,6 +3048,110 @@ describe("HostApp administration", () => {
       "the Admin link is missing",
     );
     expect(admin.textContent?.trim()).toBe("Admin");
+  });
+
+  it("manages Deployment Models pricing, publishing, and global pause in Admin", async () => {
+    window.history.replaceState(null, "", "/admin");
+    const fetchSpy = mockHostApi({ account: operator, quota: 1 });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByRole("tab", { name: "Models" })).toBeTruthy());
+    flush(() => fireEvent.click(view.getByRole("tab", { name: "Models" })));
+    await waitFor(() => expect(view.container.textContent).toContain("GPT-4o mini"));
+
+    // Unpriced Model cannot be published until pricing is configured.
+    const modelRow = rowByText(view.container, "GPT-4o mini");
+    const publishBefore = required(
+      buttonByText(modelRow, "Publish"),
+      "the Publish button is missing",
+    );
+    expect(publishBefore.disabled).toBe(true);
+
+    // Inline pricing edit unlocks publishing.
+    flush(() =>
+      fireEvent.click(required(buttonByText(modelRow, "Edit"), "the pricing button is missing")),
+    );
+    const inputs = modelRow.querySelectorAll<HTMLInputElement>('input[inputmode="decimal"]');
+    flush(() =>
+      fireEvent.input(required(inputs[0], "input rate missing"), { target: { value: "0.15" } }),
+    );
+    flush(() =>
+      fireEvent.input(required(inputs[1], "output rate missing"), { target: { value: "0.60" } }),
+    );
+    flush(() =>
+      fireEvent.click(required(buttonByText(modelRow, "Save"), "the Save button is missing")),
+    );
+    await waitFor(() =>
+      expect(fetchSpy).toHaveBeenCalledWith(
+        "/api/host/admin/models/hm-1",
+        expect.objectContaining({ method: "PATCH" }),
+      ),
+    );
+    await waitFor(() =>
+      expect(buttonByText(rowByText(view.container, "GPT-4o mini"), "Publish")?.disabled).toBe(
+        false,
+      ),
+    );
+
+    // Global emergency pause requires inline confirmation.
+    flush(() =>
+      fireEvent.click(
+        required(buttonByText(view.container, "Pause globally"), "Pause globally missing"),
+      ),
+    );
+    flush(() =>
+      fireEvent.click(
+        required(buttonByText(view.container, "Confirm pause"), "Confirm pause missing"),
+      ),
+    );
+    await waitFor(() =>
+      expect(view.container.textContent).toContain("Hosted Models are paused globally"),
+    );
+  });
+
+  it("grants $100 Space credit with an audit note and displays the ledger in Credits", async () => {
+    window.history.replaceState(null, "", "/admin");
+    const fetchSpy = mockHostApi({ account: operator, quota: 1 });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByRole("tab", { name: "Credits" })).toBeTruthy());
+    flush(() => fireEvent.click(view.getByRole("tab", { name: "Credits" })));
+    await waitFor(() => expect(view.container.textContent).toContain("Alpha Space"));
+    expect(view.container.textContent).toContain("$15.00");
+
+    const row = rowByText(view.container, "Alpha Space");
+    const amount = required(
+      row.querySelector<HTMLInputElement>('input[placeholder="USD"]'),
+      "USD amount input missing",
+    );
+    const note = required(
+      row.querySelector<HTMLInputElement>('input[placeholder="Audit note"]'),
+      "Audit note input missing",
+    );
+    flush(() => fireEvent.input(amount, { target: { value: "100" } }));
+    flush(() => fireEvent.input(note, { target: { value: "Enterprise starter credit" } }));
+    flush(() => fireEvent.click(required(buttonByText(row, "Grant"), "Grant button missing")));
+
+    await waitFor(() =>
+      expect(fetchSpy).toHaveBeenCalledWith(
+        "/api/host/admin/credits/space-alpha/grant",
+        expect.objectContaining({ method: "POST" }),
+      ),
+    );
+    await waitFor(() =>
+      expect(rowByText(view.container, "Alpha Space").textContent).toContain("$115.00"),
+    );
+
+    flush(() =>
+      fireEvent.click(
+        required(
+          buttonByText(rowByText(view.container, "Alpha Space"), "Ledger"),
+          "Ledger missing",
+        ),
+      ),
+    );
+    await waitFor(() => expect(view.container.textContent).toContain("Enterprise starter credit"));
+    expect(view.container.textContent).toContain("+$100.00");
   });
 });
 

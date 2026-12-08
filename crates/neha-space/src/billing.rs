@@ -1,0 +1,1347 @@
+//! Immutable Model usage billing, Space Member monthly quotas, and
+//! Deployment hosted credit enforcement.
+//!
+//! All cost calculation, quota evaluation, and usage aggregation rules live
+//! here so the Space runtime, command handlers, and CLI read one authoritative
+//! implementation.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
+
+use neha::id::Id;
+use neha::record::RunOrigin;
+use neha::role::Role;
+use neha::surface::{
+    BotUsageRow, DailyUsagePoint, MemberQuotaMode, MemberQuotaStatus, MemberUsageRow,
+    ModelUsageRow, OriginUsageRow, SpaceCreditSummary, UnpricedModelHint, UsagePeriod,
+    UsageQueryScope, UsageSummaryResult,
+};
+use neha::time::Timestamp;
+use neha::usage::{
+    ModelPricing, PricingStatus, ProviderScope, Usage, UsageCallKind, format_micro_usd,
+};
+
+use crate::server::DelegatedModels;
+use crate::state::State;
+use crate::store::Store;
+
+/// Boxed `Send` future used by the async usage meter seam.
+pub type BoxMeterFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// One persisted row of the immutable Space `usage_records` ledger.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UsageRecordRow {
+    /// Row identifier.
+    pub id: Id,
+    /// Deterministic idempotency key (`{run}:{step}:{kind}:{seq}`).
+    pub idempotency_key: String,
+    /// UTC timestamp in microseconds since the Unix epoch.
+    pub created_at: i64,
+    /// UTC calendar month key (`YYYY-MM`).
+    pub month_key: String,
+    /// UTC calendar day key (`YYYY-MM-DD`).
+    pub day_key: String,
+    /// Acting User attributed for this Model call.
+    pub acting_user_id: Id,
+    /// Bot that made the call, if any.
+    pub bot_id: Option<Id>,
+    /// Snapshot of the Bot's name at call time.
+    pub bot_name: Option<String>,
+    /// Run identifier, if any.
+    pub run_id: Option<Id>,
+    /// Call kind (`chat`, `group`, `automation`, `board_task`, `subagent`, `compaction`).
+    pub call_kind: UsageCallKind,
+    /// Provider ownership scope (`personal`, `space`, `deployment`).
+    pub provider_scope: ProviderScope,
+    /// Provider identifier.
+    pub provider_id: Id,
+    /// Snapshot of the Provider's label at call time.
+    pub provider_name: String,
+    /// Snapshot of the Model's API name at call time.
+    pub model_name: String,
+    /// Normalized token usage.
+    pub usage: Usage,
+    /// Authoritative or estimated cost in integer micro-USD.
+    pub cost_micro_usd: u64,
+    /// Estimated prompt cache savings in integer micro-USD.
+    pub cache_savings_micro_usd: u64,
+    /// How `cost_micro_usd` was determined.
+    pub pricing_status: PricingStatus,
+    /// Whether a Deployment call's Control Plane debit has been confirmed.
+    pub deployment_synced: bool,
+}
+
+/// Stored Space-level monthly quota policy and optional Deployment default Model.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StoredQuotaPolicy {
+    /// Default monthly Member limit on Space-provided Models (`None` = unlimited).
+    pub default_monthly_limit_micro_usd: Option<u64>,
+    /// Explicit Deployment hosted Model chosen as the Space default, if any.
+    pub default_deployment_model: Option<Id>,
+    /// Last update timestamp in microseconds.
+    pub updated_at: i64,
+    /// Account that last updated the policy.
+    pub updated_by: Option<Id>,
+}
+
+/// Stored per-Member monthly quota override.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredMemberQuota {
+    /// Target Space Member.
+    pub user_id: Id,
+    /// Override mode (`unlimited` or `custom`).
+    pub mode: MemberQuotaMode,
+    /// Explicit monthly cap when `mode == MemberQuotaMode::Custom`.
+    pub monthly_limit_micro_usd: Option<u64>,
+    /// Last update timestamp in microseconds.
+    pub updated_at: i64,
+    /// Account that last updated the override.
+    pub updated_by: Id,
+}
+
+/// Aggregated ledger cost summary for one Run.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RunCostTotals {
+    /// Sum of recorded call costs in micro-USD.
+    pub cost_micro_usd: u64,
+    /// Sum of recorded cache savings in micro-USD.
+    pub cache_savings_micro_usd: u64,
+    /// Number of unpriced calls in the Run.
+    pub unpriced_calls: u64,
+    /// Provider scope of the Run's calls, when recorded.
+    pub provider_scope: Option<ProviderScope>,
+}
+
+/// Generic user-facing message for upstream Deployment Model failures.
+pub const DEPLOYMENT_MODEL_UNAVAILABLE_MESSAGE: &str = "the Deployment's hosted Model service is temporarily unavailable; ask your Deployment Operator to check upstream status";
+
+/// Tracks Spaces whose Deployment usage debits were deferred so each Space
+/// reconciles its own unsynced rows independently on its next Deployment call.
+static UNSYNCED_DEPLOYMENT_SPACES: LazyLock<Mutex<HashSet<Id>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
+fn mark_space_unsynced(space_id: Id) {
+    let mut set = UNSYNCED_DEPLOYMENT_SPACES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    set.insert(space_id);
+}
+
+fn has_space_unsynced(space_id: Id) -> bool {
+    let set = UNSYNCED_DEPLOYMENT_SPACES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    set.contains(&space_id)
+}
+
+fn clear_space_unsynced(space_id: Id) {
+    let mut set = UNSYNCED_DEPLOYMENT_SPACES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    set.remove(&space_id);
+}
+
+/// Why a quota check refused a Model call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum QuotaRefusal {
+    /// The Member reached their monthly Space-provided spending limit.
+    MemberLimitExceeded {
+        /// Spent so far in the active UTC month.
+        spent_micro_usd: u64,
+        /// Effective monthly cap.
+        limit_micro_usd: u64,
+        /// Next UTC monthly reset timestamp.
+        resets_at: Timestamp,
+    },
+    /// The Space's Deployment hosted credit balance is exhausted.
+    SpaceCreditExhausted {
+        /// Total granted credit.
+        granted_micro_usd: u64,
+        /// Total spent credit.
+        spent_micro_usd: u64,
+    },
+    /// The Operator suspended this Space's Deployment hosted access.
+    SpaceCreditSuspended,
+    /// The Operator globally paused Deployment hosted Models.
+    DeploymentPaused,
+    /// The Space store could not be read to verify quotas (fail-closed).
+    StoreUnavailable,
+}
+
+impl QuotaRefusal {
+    /// User-facing actionable error message naming which limit triggered.
+    #[must_use]
+    pub fn message(&self) -> String {
+        match self {
+            Self::MemberLimitExceeded {
+                spent_micro_usd,
+                limit_micro_usd,
+                resets_at,
+            } => format!(
+                "your monthly Space Model spending limit is reached ({} / {}, resets {}); ask a Space Admin to adjust your limit or switch a private Bot to a Personal Model",
+                format_micro_usd(*spent_micro_usd),
+                format_micro_usd(*limit_micro_usd),
+                resets_at.date(),
+            ),
+            Self::SpaceCreditExhausted {
+                granted_micro_usd,
+                spent_micro_usd,
+            } => format!(
+                "this Space's Deployment hosted Model credit is exhausted ({} / {}); ask your Deployment Operator for more credit or switch to a Space or Personal Model",
+                format_micro_usd(*spent_micro_usd),
+                format_micro_usd(*granted_micro_usd),
+            ),
+            Self::SpaceCreditSuspended => {
+                "this Space's Deployment hosted Model access is suspended by the Operator; switch to a Space or Personal Model or contact your Operator".to_owned()
+            }
+            Self::DeploymentPaused => {
+                "Deployment hosted Models are paused by the Operator; switch to a Space or Personal Model or try again later".to_owned()
+            }
+            Self::StoreUnavailable => {
+                "cannot verify Space spending quota right now; please try again".to_owned()
+            }
+        }
+    }
+}
+
+/// Computes authoritative `(cost_micro_usd, cache_savings_micro_usd, pricing_status)`
+/// for one Model call.
+///
+/// Deployment hosted Models always bill from the Operator's published pricing.
+/// Personal and Space Models accept a gateway-reported exact cost when present,
+/// then fall back to the resolved Model pricing, and otherwise record `Unpriced`.
+#[must_use]
+pub fn calculate_call_billing(
+    scope: ProviderScope,
+    pricing: Option<&ModelPricing>,
+    usage: Usage,
+    reported_cost_micro_usd: Option<u64>,
+) -> (u64, u64, PricingStatus) {
+    if scope != ProviderScope::Deployment
+        && let Some(reported) = reported_cost_micro_usd
+    {
+        let savings = pricing.map_or(0, |rates| rates.calculate(usage).cache_savings_micro_usd);
+        return (reported, savings, PricingStatus::Reported);
+    }
+    match pricing {
+        Some(rates) => {
+            let calc = rates.calculate(usage);
+            (
+                calc.cost_micro_usd,
+                calc.cache_savings_micro_usd,
+                PricingStatus::Priced,
+            )
+        }
+        None => (0, 0, PricingStatus::Unpriced),
+    }
+}
+
+/// Resolves the UTC start microsecond bound for a requested `UsagePeriod`.
+#[must_use]
+pub fn period_start_micros(period: UsagePeriod, now: Timestamp) -> Option<i64> {
+    match period {
+        UsagePeriod::Today => Some(now.utc_day_start().as_microseconds()),
+        UsagePeriod::Days7 => Some(
+            now.as_microseconds()
+                .saturating_sub(7 * 24 * 60 * 60 * 1_000_000),
+        ),
+        UsagePeriod::Month => Some(now.utc_month_start().as_microseconds()),
+        UsagePeriod::Days30 => Some(
+            now.as_microseconds()
+                .saturating_sub(30 * 24 * 60 * 60 * 1_000_000),
+        ),
+        UsagePeriod::All => None,
+    }
+}
+
+/// Derives the `UsageCallKind` for a non-compaction Run step.
+#[must_use]
+pub const fn call_kind_for_run(origin: RunOrigin, is_group: bool) -> UsageCallKind {
+    match origin {
+        RunOrigin::User => {
+            if is_group {
+                UsageCallKind::Group
+            } else {
+                UsageCallKind::Chat
+            }
+        }
+        RunOrigin::StandingWork => UsageCallKind::Automation,
+        RunOrigin::BoardTask => UsageCallKind::BoardTask,
+        RunOrigin::Subagent | RunOrigin::SubagentDelivery => UsageCallKind::Subagent,
+    }
+}
+
+/// Resolves one Member's effective monthly quota status from policy, override,
+/// and current-month spend.
+#[must_use]
+pub fn resolve_member_quota_status(
+    now: Timestamp,
+    policy: &StoredQuotaPolicy,
+    override_row: Option<&StoredMemberQuota>,
+    spent_micro_usd: u64,
+) -> MemberQuotaStatus {
+    let (mode, limit_micro_usd) = match override_row {
+        Some(row) if row.mode == MemberQuotaMode::Unlimited => (MemberQuotaMode::Unlimited, None),
+        Some(row) if row.mode == MemberQuotaMode::Custom => (
+            MemberQuotaMode::Custom,
+            Some(row.monthly_limit_micro_usd.unwrap_or(0)),
+        ),
+        _ => (
+            MemberQuotaMode::Default,
+            policy.default_monthly_limit_micro_usd,
+        ),
+    };
+    let exhausted = limit_micro_usd.is_some_and(|limit| spent_micro_usd >= limit);
+    let low_quota = !exhausted
+        && limit_micro_usd.is_some_and(|limit| {
+            limit > 0 && {
+                let remaining = limit.saturating_sub(spent_micro_usd);
+                u128::from(remaining).saturating_mul(5) < u128::from(limit)
+            }
+        });
+    MemberQuotaStatus {
+        month_key: now.utc_month_key(),
+        spent_micro_usd,
+        limit_micro_usd,
+        mode,
+        resets_at: now.utc_next_month_start(),
+        low_quota,
+        exhausted,
+    }
+}
+
+/// Builds a `SpaceCreditSummary` from raw granted/spent/flag values.
+#[must_use]
+pub fn build_credit_summary(
+    granted_micro_usd: u64,
+    spent_micro_usd: u64,
+    suspended: bool,
+    global_paused: bool,
+) -> SpaceCreditSummary {
+    let remaining_micro_usd = granted_micro_usd.saturating_sub(spent_micro_usd);
+    let exhausted = global_paused || suspended || remaining_micro_usd == 0;
+    let low_credit = !exhausted
+        && granted_micro_usd > 0
+        && u128::from(remaining_micro_usd).saturating_mul(5) < u128::from(granted_micro_usd);
+    SpaceCreditSummary {
+        granted_micro_usd,
+        spent_micro_usd,
+        remaining_micro_usd,
+        suspended,
+        global_paused,
+        low_credit,
+        exhausted,
+    }
+}
+
+/// Checks whether a Model call for `(scope, acting_user)` is permitted right now.
+pub async fn check_quota_allowed(
+    store: &Store,
+    delegated_models: Option<&Arc<dyn DelegatedModels>>,
+    space_id: Option<Id>,
+    scope: ProviderScope,
+    acting_user: Id,
+    now: Timestamp,
+) -> Result<(), QuotaRefusal> {
+    if scope == ProviderScope::Personal {
+        return Ok(());
+    }
+    if scope == ProviderScope::Deployment {
+        let Some((delegated, space_id)) = delegated_models.zip(space_id) else {
+            return Err(QuotaRefusal::DeploymentPaused);
+        };
+        let credit = match delegated.space_credit(space_id).await {
+            Ok(Some(credit)) => credit,
+            Ok(None) => {
+                return Err(QuotaRefusal::SpaceCreditExhausted {
+                    granted_micro_usd: 0,
+                    spent_micro_usd: 0,
+                });
+            }
+            Err(_) => return Err(QuotaRefusal::DeploymentPaused),
+        };
+        if credit.global_paused {
+            return Err(QuotaRefusal::DeploymentPaused);
+        }
+        if credit.suspended {
+            return Err(QuotaRefusal::SpaceCreditSuspended);
+        }
+        if credit.remaining_micro_usd == 0 {
+            return Err(QuotaRefusal::SpaceCreditExhausted {
+                granted_micro_usd: credit.granted_micro_usd,
+                spent_micro_usd: credit.spent_micro_usd,
+            });
+        }
+    }
+    let policy = store.quota_policy().await.map_err(|error| {
+        tracing::warn!(
+            target: "neha::billing",
+            event = "billing.quota_policy_read_failed",
+            error = %error,
+            "failing closed because Space quota policy could not be read"
+        );
+        QuotaRefusal::StoreUnavailable
+    })?;
+    let override_row = store
+        .member_quotas()
+        .await
+        .map_err(|error| {
+            tracing::warn!(
+                target: "neha::billing",
+                event = "billing.member_quotas_read_failed",
+                error = %error,
+                "failing closed because Space member quotas could not be read"
+            );
+            QuotaRefusal::StoreUnavailable
+        })?
+        .into_iter()
+        .find(|row| row.user_id == acting_user);
+    let month = now.utc_month_key();
+    let spent = store
+        .member_month_space_spend(acting_user, &month)
+        .await
+        .map_err(|error| {
+            tracing::warn!(
+                target: "neha::billing",
+                event = "billing.member_spend_read_failed",
+                error = %error,
+                "failing closed because Member monthly spend could not be read"
+            );
+            QuotaRefusal::StoreUnavailable
+        })?;
+    let status = resolve_member_quota_status(now, &policy, override_row.as_ref(), spent);
+    if status.exhausted {
+        return Err(QuotaRefusal::MemberLimitExceeded {
+            spent_micro_usd: status.spent_micro_usd,
+            limit_micro_usd: status.limit_micro_usd.unwrap_or(0),
+            resets_at: status.resets_at,
+        });
+    }
+    Ok(())
+}
+
+/// Finds Space-owned Models that currently have no pricing configured.
+#[must_use]
+pub fn unpriced_space_models(state: &State) -> Vec<UnpricedModelHint> {
+    let mut hints = Vec::new();
+    for model in state.models.values() {
+        let Some(provider) = state.providers.get(&model.provider) else {
+            continue;
+        };
+        if provider.owner.is_some() {
+            continue;
+        }
+        if model.pricing.is_none() {
+            hints.push(UnpricedModelHint {
+                model_id: model.id,
+                provider_id: provider.id,
+                provider_name: provider_label(provider),
+                model_name: model.name.clone(),
+            });
+        }
+    }
+    hints.sort_by(|a, b| {
+        a.provider_name
+            .cmp(&b.provider_name)
+            .then_with(|| a.model_name.cmp(&b.model_name))
+    });
+    hints
+}
+
+/// Readable display label for a Space or Personal Provider.
+#[must_use]
+pub fn provider_label(provider: &crate::state::ProviderView) -> String {
+    if let Some(vendor) = provider.vendor.as_deref().filter(|v| !v.is_empty()) {
+        return vendor.to_owned();
+    }
+    if let Some(vendor) = provider
+        .metadata_vendor
+        .as_deref()
+        .filter(|v| !v.is_empty())
+    {
+        return vendor.to_owned();
+    }
+    provider.base_url.clone()
+}
+
+/// Aggregates ledger rows into a `UsageSummaryResult`.
+#[allow(clippy::too_many_arguments)]
+#[must_use]
+pub fn aggregate_usage_summary(
+    scope: UsageQueryScope,
+    period: UsagePeriod,
+    caller_id: Id,
+    rows: &[UsageRecordRow],
+    state: &State,
+    policy: &StoredQuotaPolicy,
+    member_overrides: &[StoredMemberQuota],
+    month_spend_by_member: &HashMap<Id, u64>,
+    my_quota: Option<MemberQuotaStatus>,
+    deployment_credit: Option<SpaceCreditSummary>,
+    now: Timestamp,
+) -> UsageSummaryResult {
+    let mut total_cost_micro_usd = 0u64;
+    let mut cache_savings_micro_usd = 0u64;
+    let mut usage = Usage::default();
+    let mut distinct_runs: HashSet<Id> = HashSet::new();
+    let mut call_count = 0u64;
+    let mut unpriced_calls = 0u64;
+    let mut space_owned_cost_micro_usd = 0u64;
+    let mut deployment_cost_micro_usd = 0u64;
+    let mut personal_cost_micro_usd = 0u64;
+
+    struct BotAggregate {
+        name: String,
+        deleted: bool,
+        runs: HashSet<Id>,
+        calls: u64,
+        usage: Usage,
+        cost_micro_usd: u64,
+    }
+
+    let mut daily_map: BTreeMap<String, DailyUsagePoint> = BTreeMap::new();
+    let mut model_map: HashMap<(ProviderScope, String, String), ModelUsageRow> = HashMap::new();
+    let mut bot_map: HashMap<Option<Id>, BotAggregate> = HashMap::new();
+    let mut origin_map: HashMap<UsageCallKind, OriginUsageRow> = HashMap::new();
+    let mut member_period_map: HashMap<Id, (u64, u64, u64, Usage, u64)> = HashMap::new();
+
+    for row in rows {
+        if scope == UsageQueryScope::Space && row.provider_scope == ProviderScope::Personal {
+            continue;
+        }
+        call_count = call_count.saturating_add(1);
+        usage += row.usage;
+        total_cost_micro_usd = total_cost_micro_usd.saturating_add(row.cost_micro_usd);
+        cache_savings_micro_usd =
+            cache_savings_micro_usd.saturating_add(row.cache_savings_micro_usd);
+        if row.pricing_status == PricingStatus::Unpriced {
+            unpriced_calls = unpriced_calls.saturating_add(1);
+        }
+        if let Some(run_id) = row.run_id {
+            distinct_runs.insert(run_id);
+        }
+        match row.provider_scope {
+            ProviderScope::Personal => {
+                personal_cost_micro_usd =
+                    personal_cost_micro_usd.saturating_add(row.cost_micro_usd);
+            }
+            ProviderScope::Space => {
+                space_owned_cost_micro_usd =
+                    space_owned_cost_micro_usd.saturating_add(row.cost_micro_usd);
+            }
+            ProviderScope::Deployment => {
+                deployment_cost_micro_usd =
+                    deployment_cost_micro_usd.saturating_add(row.cost_micro_usd);
+            }
+        }
+
+        let day = daily_map
+            .entry(row.day_key.clone())
+            .or_insert_with(|| DailyUsagePoint {
+                day: row.day_key.clone(),
+                cost_micro_usd: 0,
+                personal_cost_micro_usd: 0,
+                space_cost_micro_usd: 0,
+                deployment_cost_micro_usd: 0,
+                tokens: 0,
+                calls: 0,
+            });
+        day.cost_micro_usd = day.cost_micro_usd.saturating_add(row.cost_micro_usd);
+        day.tokens = day.tokens.saturating_add(row.usage.budgeted());
+        day.calls = day.calls.saturating_add(1);
+        match row.provider_scope {
+            ProviderScope::Personal => {
+                day.personal_cost_micro_usd = day
+                    .personal_cost_micro_usd
+                    .saturating_add(row.cost_micro_usd);
+            }
+            ProviderScope::Space => {
+                day.space_cost_micro_usd =
+                    day.space_cost_micro_usd.saturating_add(row.cost_micro_usd);
+            }
+            ProviderScope::Deployment => {
+                day.deployment_cost_micro_usd = day
+                    .deployment_cost_micro_usd
+                    .saturating_add(row.cost_micro_usd);
+            }
+        }
+
+        let model_entry = model_map
+            .entry((
+                row.provider_scope,
+                row.provider_name.clone(),
+                row.model_name.clone(),
+            ))
+            .or_insert_with(|| ModelUsageRow {
+                provider_scope: row.provider_scope,
+                provider_name: row.provider_name.clone(),
+                model_name: row.model_name.clone(),
+                calls: 0,
+                usage: Usage::default(),
+                cost_micro_usd: 0,
+                cache_savings_micro_usd: 0,
+                unpriced_calls: 0,
+            });
+        model_entry.calls = model_entry.calls.saturating_add(1);
+        model_entry.usage += row.usage;
+        model_entry.cost_micro_usd = model_entry
+            .cost_micro_usd
+            .saturating_add(row.cost_micro_usd);
+        model_entry.cache_savings_micro_usd = model_entry
+            .cache_savings_micro_usd
+            .saturating_add(row.cache_savings_micro_usd);
+        if row.pricing_status == PricingStatus::Unpriced {
+            model_entry.unpriced_calls = model_entry.unpriced_calls.saturating_add(1);
+        }
+
+        // In Space-wide views, never disclose the name or ID of another
+        // Member's Bot that the calling Admin cannot see (`OwnerOnly` or
+        // `Named` without the caller); fold those calls into one anonymous
+        // aggregate bucket so totals stay exact without leaking Bot names.
+        let (bot_key, fallback_label, is_deleted) = match row.bot_id {
+            Some(bot_id) => match state.bots.get(&bot_id) {
+                Some(bot) => {
+                    if scope == UsageQueryScope::Space && !bot.access.allows(bot.owner, caller_id) {
+                        (None, "Private Bots".to_owned(), false)
+                    } else {
+                        (Some(bot_id), bot.name.clone(), false)
+                    }
+                }
+                None => {
+                    if scope == UsageQueryScope::Space && row.acting_user_id != caller_id {
+                        (None, "Private Bots".to_owned(), false)
+                    } else {
+                        (
+                            Some(bot_id),
+                            row.bot_name
+                                .clone()
+                                .unwrap_or_else(|| "Deleted Bot".to_owned()),
+                            true,
+                        )
+                    }
+                }
+            },
+            None => (None, "Unknown".to_owned(), true),
+        };
+        let bot_entry = bot_map.entry(bot_key).or_insert_with(|| BotAggregate {
+            name: fallback_label,
+            deleted: is_deleted,
+            runs: HashSet::new(),
+            calls: 0,
+            usage: Usage::default(),
+            cost_micro_usd: 0,
+        });
+        if let Some(run_id) = row.run_id {
+            bot_entry.runs.insert(run_id);
+        }
+        bot_entry.calls = bot_entry.calls.saturating_add(1);
+        bot_entry.usage += row.usage;
+        bot_entry.cost_micro_usd = bot_entry.cost_micro_usd.saturating_add(row.cost_micro_usd);
+
+        let origin_entry = origin_map
+            .entry(row.call_kind)
+            .or_insert_with(|| OriginUsageRow {
+                kind: row.call_kind,
+                calls: 0,
+                usage: Usage::default(),
+                cost_micro_usd: 0,
+            });
+        origin_entry.calls = origin_entry.calls.saturating_add(1);
+        origin_entry.usage += row.usage;
+        origin_entry.cost_micro_usd = origin_entry
+            .cost_micro_usd
+            .saturating_add(row.cost_micro_usd);
+
+        if scope == UsageQueryScope::Space {
+            let member = member_period_map
+                .entry(row.acting_user_id)
+                .or_insert_with(|| (0, 0, 0, Usage::default(), 0));
+            member.0 = member.0.saturating_add(row.cost_micro_usd);
+            match row.provider_scope {
+                ProviderScope::Space => member.1 = member.1.saturating_add(row.cost_micro_usd),
+                ProviderScope::Deployment => member.2 = member.2.saturating_add(row.cost_micro_usd),
+                ProviderScope::Personal => {}
+            }
+            member.3 += row.usage;
+            member.4 = member.4.saturating_add(1);
+        }
+    }
+
+    let mut by_model: Vec<ModelUsageRow> = model_map.into_values().collect();
+    by_model.sort_by(|a, b| {
+        b.cost_micro_usd
+            .cmp(&a.cost_micro_usd)
+            .then_with(|| b.usage.budgeted().cmp(&a.usage.budgeted()))
+            .then_with(|| a.model_name.cmp(&b.model_name))
+    });
+
+    let mut by_bot: Vec<BotUsageRow> = bot_map
+        .into_iter()
+        .map(|(bot_id, agg)| BotUsageRow {
+            bot_id,
+            bot_name: agg.name,
+            deleted: agg.deleted,
+            runs: agg.runs.len() as u64,
+            calls: agg.calls,
+            usage: agg.usage,
+            cost_micro_usd: agg.cost_micro_usd,
+        })
+        .collect();
+    by_bot.sort_by(|a, b| {
+        b.cost_micro_usd
+            .cmp(&a.cost_micro_usd)
+            .then_with(|| b.usage.budgeted().cmp(&a.usage.budgeted()))
+            .then_with(|| a.bot_name.cmp(&b.bot_name))
+    });
+
+    let mut by_origin: Vec<OriginUsageRow> = origin_map.into_values().collect();
+    by_origin.sort_by(|a, b| {
+        b.cost_micro_usd
+            .cmp(&a.cost_micro_usd)
+            .then_with(|| b.calls.cmp(&a.calls))
+    });
+
+    let by_member = if scope == UsageQueryScope::Space {
+        build_member_usage_rows(
+            state,
+            policy,
+            member_overrides,
+            month_spend_by_member,
+            &member_period_map,
+            now,
+        )
+    } else {
+        Vec::new()
+    };
+
+    let unpriced = if scope == UsageQueryScope::Space {
+        unpriced_space_models(state)
+    } else {
+        Vec::new()
+    };
+
+    UsageSummaryResult {
+        scope,
+        period,
+        total_cost_micro_usd,
+        cache_savings_micro_usd,
+        usage,
+        run_count: distinct_runs.len() as u64,
+        call_count,
+        unpriced_calls,
+        space_provided_cost_micro_usd: space_owned_cost_micro_usd
+            .saturating_add(deployment_cost_micro_usd),
+        space_owned_cost_micro_usd,
+        deployment_cost_micro_usd,
+        personal_cost_micro_usd,
+        daily: daily_map.into_values().collect(),
+        by_model,
+        by_bot,
+        by_origin,
+        by_member,
+        unpriced_space_models: unpriced,
+        my_quota,
+        deployment_credit,
+    }
+}
+
+/// Builds Space Member usage + quota rows for both `usage_summary(space)` and `space_quota_get`.
+#[must_use]
+pub fn build_member_usage_rows(
+    state: &State,
+    policy: &StoredQuotaPolicy,
+    member_overrides: &[StoredMemberQuota],
+    month_spend_by_member: &HashMap<Id, u64>,
+    period_by_member: &HashMap<Id, (u64, u64, u64, Usage, u64)>,
+    now: Timestamp,
+) -> Vec<MemberUsageRow> {
+    let overrides: HashMap<Id, &StoredMemberQuota> = member_overrides
+        .iter()
+        .map(|row| (row.user_id, row))
+        .collect();
+    let mut rows = Vec::new();
+    for user in state.users.values() {
+        let month_spent = month_spend_by_member.get(&user.id).copied().unwrap_or(0);
+        let (period_spent, space_cost, dep_cost, member_usage, calls) = period_by_member
+            .get(&user.id)
+            .copied()
+            .unwrap_or((0, 0, 0, Usage::default(), 0));
+        let status =
+            resolve_member_quota_status(now, policy, overrides.get(&user.id).copied(), month_spent);
+        rows.push(MemberUsageRow {
+            user_id: user.id,
+            display_name: user.display_name.clone(),
+            role: user.role,
+            month_spent_micro_usd: month_spent,
+            period_spent_micro_usd: period_spent,
+            space_cost_micro_usd: space_cost,
+            deployment_cost_micro_usd: dep_cost,
+            usage: member_usage,
+            calls,
+            mode: status.mode,
+            effective_limit_micro_usd: status.limit_micro_usd,
+            exhausted: status.exhausted,
+        });
+    }
+    // Also surface former members who had spend in the selected period so totals reconcile.
+    for (uid, (period_spent, space_cost, dep_cost, member_usage, calls)) in period_by_member {
+        if state.users.contains_key(uid) {
+            continue;
+        }
+        let month_spent = month_spend_by_member.get(uid).copied().unwrap_or(0);
+        rows.push(MemberUsageRow {
+            user_id: *uid,
+            display_name: "Former member".to_owned(),
+            role: Role::Member,
+            month_spent_micro_usd: month_spent,
+            period_spent_micro_usd: *period_spent,
+            space_cost_micro_usd: *space_cost,
+            deployment_cost_micro_usd: *dep_cost,
+            usage: *member_usage,
+            calls: *calls,
+            mode: MemberQuotaMode::Default,
+            effective_limit_micro_usd: policy.default_monthly_limit_micro_usd,
+            exhausted: false,
+        });
+    }
+    rows.sort_by(|a, b| {
+        b.month_spent_micro_usd
+            .cmp(&a.month_spent_micro_usd)
+            .then_with(|| a.display_name.cmp(&b.display_name))
+    });
+    rows
+}
+
+/// Async metering seam plugged into `SpaceModel` and `Compactor` so every Model
+/// call runs one authoritative pre-call quota gate and post-call ledger write.
+pub trait UsageMeter: Send + Sync {
+    /// Provider scope of this metered Model.
+    fn scope(&self) -> ProviderScope;
+
+    /// Verifies quotas before sending a Model request.
+    fn check_allowed(&self) -> BoxMeterFuture<'_, Result<(), String>>;
+
+    /// Persists one Model call's usage and cost immediately after the Provider answers.
+    fn record_call(
+        &self,
+        usage: Usage,
+        reported_cost_micro_usd: Option<u64>,
+    ) -> BoxMeterFuture<'_, ()>;
+}
+
+/// Concrete `UsageMeter` bound to one Run (or one Compaction context).
+pub struct RunUsageMeter {
+    store: Arc<Store>,
+    clock: Arc<dyn crate::expiry::Clock>,
+    delegated_models: Option<Arc<dyn DelegatedModels>>,
+    space_id: Option<Id>,
+    acting_user_id: Id,
+    bot_id: Id,
+    bot_name: String,
+    run_id: Id,
+    call_kind: UsageCallKind,
+    scope: ProviderScope,
+    provider_id: Id,
+    provider_name: String,
+    model_id: Id,
+    model_name: String,
+    pricing: Option<ModelPricing>,
+    sequence: Arc<AtomicU64>,
+}
+
+impl RunUsageMeter {
+    /// Builds a meter for one Run's Model calls.
+    #[allow(clippy::too_many_arguments)]
+    #[must_use]
+    pub fn new(
+        store: Arc<Store>,
+        clock: Arc<dyn crate::expiry::Clock>,
+        delegated_models: Option<Arc<dyn DelegatedModels>>,
+        space_id: Option<Id>,
+        acting_user_id: Id,
+        bot_id: Id,
+        bot_name: String,
+        run_id: Id,
+        call_kind: UsageCallKind,
+        scope: ProviderScope,
+        provider_id: Id,
+        provider_name: String,
+        model_id: Id,
+        model_name: String,
+        pricing: Option<ModelPricing>,
+    ) -> Self {
+        Self {
+            store,
+            clock,
+            delegated_models,
+            space_id,
+            acting_user_id,
+            bot_id,
+            bot_name,
+            run_id,
+            call_kind,
+            scope,
+            provider_id,
+            provider_name,
+            model_id,
+            model_name,
+            pricing,
+            sequence: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    /// Clones this meter with `UsageCallKind::Compaction` for silent compaction calls.
+    #[must_use]
+    pub fn for_compaction(&self) -> Arc<Self> {
+        Arc::new(Self {
+            store: Arc::clone(&self.store),
+            clock: Arc::clone(&self.clock),
+            delegated_models: self.delegated_models.clone(),
+            space_id: self.space_id,
+            acting_user_id: self.acting_user_id,
+            bot_id: self.bot_id,
+            bot_name: self.bot_name.clone(),
+            run_id: self.run_id,
+            call_kind: UsageCallKind::Compaction,
+            scope: self.scope,
+            provider_id: self.provider_id,
+            provider_name: self.provider_name.clone(),
+            model_id: self.model_id,
+            model_name: self.model_name.clone(),
+            pricing: self.pricing.clone(),
+            sequence: Arc::clone(&self.sequence),
+        })
+    }
+}
+
+impl UsageMeter for RunUsageMeter {
+    fn scope(&self) -> ProviderScope {
+        self.scope
+    }
+
+    fn check_allowed(&self) -> BoxMeterFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            check_quota_allowed(
+                &self.store,
+                self.delegated_models.as_ref(),
+                self.space_id,
+                self.scope,
+                self.acting_user_id,
+                self.clock.now(),
+            )
+            .await
+            .map_err(|refusal| refusal.message())
+        })
+    }
+
+    fn record_call(
+        &self,
+        usage: Usage,
+        reported_cost_micro_usd: Option<u64>,
+    ) -> BoxMeterFuture<'_, ()> {
+        Box::pin(async move {
+            if usage.is_empty() && reported_cost_micro_usd.unwrap_or(0) == 0 {
+                return;
+            }
+            let seq = self.sequence.fetch_add(1, Ordering::Relaxed) + 1;
+            let now = self.clock.now();
+            let (cost_micro_usd, cache_savings_micro_usd, pricing_status) = calculate_call_billing(
+                self.scope,
+                self.pricing.as_ref(),
+                usage,
+                reported_cost_micro_usd,
+            );
+            // Include a fresh per-call attempt UUID alongside run_id, call_kind,
+            // and sequence so resumed Runs (after Approval/Question/Credential/
+            // Screen takeover or crash recovery) and repeated mid-run compactions
+            // never collide, while retries/reconciliation of this same row still
+            // reuse this exact idempotency_key.
+            let attempt = Id::new();
+            let idempotency_key = format!(
+                "{}:{}:{}:{}",
+                self.run_id,
+                self.call_kind.as_str(),
+                seq,
+                attempt
+            );
+            let row_id = Id::new();
+            let is_deployment = self.scope == ProviderScope::Deployment;
+            let row = UsageRecordRow {
+                id: row_id,
+                idempotency_key: idempotency_key.clone(),
+                created_at: now.as_microseconds(),
+                month_key: now.utc_month_key(),
+                day_key: now.date(),
+                acting_user_id: self.acting_user_id,
+                bot_id: Some(self.bot_id),
+                bot_name: Some(self.bot_name.clone()),
+                run_id: Some(self.run_id),
+                call_kind: self.call_kind,
+                provider_scope: self.scope,
+                provider_id: self.provider_id,
+                provider_name: self.provider_name.clone(),
+                model_name: self.model_name.clone(),
+                usage,
+                cost_micro_usd,
+                cache_savings_micro_usd,
+                pricing_status,
+                deployment_synced: !is_deployment,
+            };
+            // Persist the Space ledger row FIRST so a crash or transient Control
+            // Plane debit failure leaves an unsynced durable row that reconciles
+            // idempotently with the same idempotency_key.
+            let persisted = match self.store.record_usage(&row).await {
+                Ok(()) => true,
+                Err(error) => {
+                    tracing::warn!(
+                        target: "neha::billing",
+                        event = "billing.usage_record_failed",
+                        run_id = %self.run_id,
+                        error = %error,
+                        "failed to persist usage ledger row"
+                    );
+                    false
+                }
+            };
+            if is_deployment
+                && let (Some(delegated), Some(space_id)) =
+                    (self.delegated_models.as_ref(), self.space_id)
+            {
+                let host_key = format!("{space_id}:{idempotency_key}");
+                let debit = crate::server::DeploymentUsageDebit {
+                    idempotency_key: host_key,
+                    space_id,
+                    provider_id: self.provider_id,
+                    model_id: Some(self.model_id),
+                    model_name: self.model_name.clone(),
+                    usage,
+                    cost_micro_usd,
+                    cache_savings_micro_usd,
+                    created_at: now.as_microseconds(),
+                    month_key: now.utc_month_key(),
+                    day_key: now.date(),
+                };
+                match delegated.record_debit(debit).await {
+                    Ok(()) => {
+                        if persisted {
+                            let _ = self.store.mark_deployment_usage_synced(row_id).await;
+                        }
+                        if has_space_unsynced(space_id) {
+                            reconcile_unsynced_deployment_usage(&self.store, delegated, space_id)
+                                .await;
+                        }
+                    }
+                    Err(error) => {
+                        mark_space_unsynced(space_id);
+                        tracing::warn!(
+                            target: "neha::billing",
+                            event = "billing.deployment_debit_deferred",
+                            %space_id,
+                            run_id = %self.run_id,
+                            error = %error,
+                            "deferred Deployment credit debit; will reconcile idempotently"
+                        );
+                    }
+                }
+            }
+        })
+    }
+}
+
+/// Replays any Deployment usage ledger rows whose Control Plane debit had to be deferred.
+pub async fn reconcile_unsynced_deployment_usage(
+    store: &Store,
+    delegated: &Arc<dyn DelegatedModels>,
+    space_id: Id,
+) {
+    let rows = match store.unsynced_deployment_usage().await {
+        Ok(rows) => rows,
+        Err(error) => {
+            tracing::warn!(
+                target: "neha::billing",
+                event = "billing.reconcile_read_failed",
+                %space_id,
+                error = %error,
+                "cannot read unsynced Deployment usage rows"
+            );
+            return;
+        }
+    };
+    let mut all_synced = true;
+    for row in rows {
+        let debit = crate::server::DeploymentUsageDebit {
+            idempotency_key: format!("{space_id}:{}", row.idempotency_key),
+            space_id,
+            provider_id: row.provider_id,
+            model_id: None,
+            model_name: row.model_name,
+            usage: row.usage,
+            cost_micro_usd: row.cost_micro_usd,
+            cache_savings_micro_usd: row.cache_savings_micro_usd,
+            created_at: row.created_at,
+            month_key: row.month_key,
+            day_key: row.day_key,
+        };
+        if delegated.record_debit(debit).await.is_ok() {
+            let _ = store.mark_deployment_usage_synced(row.id).await;
+        } else {
+            all_synced = false;
+        }
+    }
+    if all_synced {
+        clear_space_unsynced(space_id);
+    }
+}
+
+/// Fills caller-scoped cost totals on one or more `BotUsage` summaries from `usage_records`.
+pub async fn fill_bot_usage_costs(
+    store: &Store,
+    acting_user: Id,
+    bot_filter: Option<Id>,
+    now: Timestamp,
+    usages: &mut HashMap<Id, crate::state::BotUsage>,
+) {
+    let Ok(rows) = store.usage_records(Some(acting_user), None, false).await else {
+        return;
+    };
+    let week_cutoff = now
+        .as_microseconds()
+        .saturating_sub(7 * 24 * 60 * 60 * 1_000_000);
+    let month_cutoff = now
+        .as_microseconds()
+        .saturating_sub(30 * 24 * 60 * 60 * 1_000_000);
+    for row in rows {
+        let Some(bot_id) = row.bot_id else {
+            continue;
+        };
+        if bot_filter.is_some_and(|filter| filter != bot_id) {
+            continue;
+        }
+        let entry = usages.entry(bot_id).or_default();
+        entry.total_cost_micro_usd = entry
+            .total_cost_micro_usd
+            .saturating_add(row.cost_micro_usd);
+        entry.cache_savings_micro_usd = entry
+            .cache_savings_micro_usd
+            .saturating_add(row.cache_savings_micro_usd);
+        if row.created_at >= week_cutoff {
+            entry.last_7_days_cost_micro_usd = entry
+                .last_7_days_cost_micro_usd
+                .saturating_add(row.cost_micro_usd);
+        }
+        if row.created_at >= month_cutoff {
+            entry.last_30_days_cost_micro_usd = entry
+                .last_30_days_cost_micro_usd
+                .saturating_add(row.cost_micro_usd);
+        }
+    }
+}
+
+/// Fail-closed sanitizer for Deployment hosted Model errors: only passes through
+/// explicitly safe user-actionable codes, replacing all upstream auth/billing/
+/// provider/transport errors with a generic message so Operator credentials,
+/// upstream billing details, or vendor errors never leak to Space Users.
+#[must_use]
+pub fn sanitize_deployment_model_error(code: &str, detail: &str) -> String {
+    if matches!(code, "context_too_large" | "quota" | "cancelled") {
+        detail.to_owned()
+    } else {
+        DEPLOYMENT_MODEL_UNAVAILABLE_MESSAGE.to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deployment_scope_ignores_upstream_reported_cost() {
+        let pricing = ModelPricing {
+            input: 2_000_000,
+            output: 4_000_000,
+            cache_read: None,
+            cache_write: None,
+            reasoning: None,
+            context_over_200k: None,
+        };
+        let usage = Usage {
+            uncached_input: 500_000,
+            output: 250_000,
+            ..Usage::default()
+        };
+        let (cost, _, status) =
+            calculate_call_billing(ProviderScope::Deployment, Some(&pricing), usage, Some(999));
+        assert_eq!(cost, 2_000_000);
+        assert_eq!(status, PricingStatus::Priced);
+
+        let (space_cost, _, space_status) =
+            calculate_call_billing(ProviderScope::Space, Some(&pricing), usage, Some(999));
+        assert_eq!(space_cost, 999);
+        assert_eq!(space_status, PricingStatus::Reported);
+    }
+
+    #[test]
+    fn quota_status_detects_low_and_exhausted_boundaries() {
+        let now = Timestamp::now();
+        let policy = StoredQuotaPolicy {
+            default_monthly_limit_micro_usd: Some(20_000_000),
+            ..StoredQuotaPolicy::default()
+        };
+        let ok = resolve_member_quota_status(now, &policy, None, 15_000_000);
+        assert!(!ok.low_quota);
+        assert!(!ok.exhausted);
+
+        let low = resolve_member_quota_status(now, &policy, None, 16_500_000);
+        assert!(low.low_quota);
+        assert!(!low.exhausted);
+
+        let full = resolve_member_quota_status(now, &policy, None, 20_000_000);
+        assert!(!full.low_quota);
+        assert!(full.exhausted);
+
+        let unlimited = StoredMemberQuota {
+            user_id: Id::new(),
+            mode: MemberQuotaMode::Unlimited,
+            monthly_limit_micro_usd: None,
+            updated_at: 0,
+            updated_by: Id::new(),
+        };
+        let exempt = resolve_member_quota_status(now, &policy, Some(&unlimited), 500_000_000);
+        assert!(exempt.limit_micro_usd.is_none());
+        assert!(!exempt.exhausted);
+    }
+
+    #[test]
+    fn deployment_error_sanitizer_is_fail_closed() {
+        assert_eq!(
+            sanitize_deployment_model_error("invalid_argument", "Insufficient Balance"),
+            DEPLOYMENT_MODEL_UNAVAILABLE_MESSAGE
+        );
+        assert_eq!(
+            sanitize_deployment_model_error("invalid_argument", "invalid x-api-key: sk-123"),
+            DEPLOYMENT_MODEL_UNAVAILABLE_MESSAGE
+        );
+        assert_eq!(
+            sanitize_deployment_model_error("unavailable", "organization org-abc suspended"),
+            DEPLOYMENT_MODEL_UNAVAILABLE_MESSAGE
+        );
+        assert_eq!(
+            sanitize_deployment_model_error("context_too_large", "prompt exceeds context window"),
+            "prompt exceeds context window"
+        );
+    }
+
+    #[tokio::test]
+    async fn resumed_run_and_repeated_compaction_meters_never_collide() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = crate::home::Home::open(dir.path()).expect("open home");
+        let store = Arc::new(
+            crate::store::Store::open(&home)
+                .await
+                .expect("sqlite store"),
+        );
+        let clock: Arc<dyn crate::expiry::Clock> = Arc::new(crate::expiry::SystemClock);
+        let user_id = Id::new();
+        let bot_id = Id::new();
+        let run_id = Id::new();
+        let provider_id = Id::new();
+        let model_id = Id::new();
+        let pricing = ModelPricing {
+            input: 10_000_000, // $10/1M
+            output: 20_000_000,
+            cache_read: None,
+            cache_write: None,
+            reasoning: None,
+            context_over_200k: None,
+        };
+        let call_usage = Usage {
+            uncached_input: 1_000, // $0.01 = 10_000 micro-USD
+            ..Usage::default()
+        };
+
+        let meter_before_pause = RunUsageMeter::new(
+            Arc::clone(&store),
+            Arc::clone(&clock),
+            None,
+            None,
+            user_id,
+            bot_id,
+            "Bot".to_owned(),
+            run_id,
+            UsageCallKind::Chat,
+            ProviderScope::Space,
+            provider_id,
+            "Space Provider".to_owned(),
+            model_id,
+            "gpt-test".to_owned(),
+            Some(pricing.clone()),
+        );
+        meter_before_pause.record_call(call_usage, None).await;
+        // Pre-run and mid-run compaction meters derived from the same Run must not collide.
+        let compact_a = meter_before_pause.for_compaction();
+        let compact_b = meter_before_pause.for_compaction();
+        compact_a.record_call(call_usage, None).await;
+        compact_b.record_call(call_usage, None).await;
+
+        // Fresh meter created on Run resume (after Approval/Question/recovery) for the same run_id.
+        let meter_after_resume = RunUsageMeter::new(
+            Arc::clone(&store),
+            clock,
+            None,
+            None,
+            user_id,
+            bot_id,
+            "Bot".to_owned(),
+            run_id,
+            UsageCallKind::Chat,
+            ProviderScope::Space,
+            provider_id,
+            "Space Provider".to_owned(),
+            model_id,
+            "gpt-test".to_owned(),
+            Some(pricing),
+        );
+        meter_after_resume.record_call(call_usage, None).await;
+
+        let rows = store
+            .usage_records(Some(user_id), None, false)
+            .await
+            .expect("read usage_records");
+        assert_eq!(
+            rows.len(),
+            4,
+            "all 4 calls must persist without key collision"
+        );
+        let unique_keys: HashSet<&str> = rows.iter().map(|r| r.idempotency_key.as_str()).collect();
+        assert_eq!(unique_keys.len(), 4);
+        let month = Timestamp::now().utc_month_key();
+        let spent = store
+            .member_month_space_spend(user_id, &month)
+            .await
+            .expect("month spend");
+        assert_eq!(spent, 40_000, "all 4 calls ($0.01 each) must accumulate");
+    }
+
+    #[test]
+    fn unsynced_deployment_tracking_is_scoped_per_space() {
+        let space_a = Id::new();
+        let space_b = Id::new();
+        mark_space_unsynced(space_a);
+        mark_space_unsynced(space_b);
+        assert!(has_space_unsynced(space_a));
+        assert!(has_space_unsynced(space_b));
+
+        clear_space_unsynced(space_b);
+        assert!(
+            has_space_unsynced(space_a),
+            "reconciling Space B must not clear Space A's deferred debit flag"
+        );
+        assert!(!has_space_unsynced(space_b));
+
+        clear_space_unsynced(space_a);
+        assert!(!has_space_unsynced(space_a));
+    }
+}

@@ -11,8 +11,9 @@ Owned by model. It depends on [Space](../space/product.md) for the Providers a S
 1. Only the Space calls a Model, and a Provider's credential never reaches a Computer.
 2. An adapter translates between one provider protocol and the shared vocabulary. Retry and compaction stay outside it.
 3. A failed step is retried from its start. A stream the Model has begun is never resumed, and its partial output enters no context.
-4. Every run records the usage a Provider reports, in one normalized form.
+4. Every Model call, including compaction and failed attempts that report tokens, records normalized Usage and immutable cost in the Space usage ledger.
 5. A step MAY carry provider-native continuation state to the next step. It is opaque, bound to the protocol, Provider, and Model that produced it, and never enters the Chat or another Provider's call.
+6. Deployment Provider credentials MUST be sealed under the Control Plane key in the Host database and MUST NOT be persisted to any Space database.
 
 These Laws bind every Bot's built-in loop.
 
@@ -86,7 +87,34 @@ An old Provider Event without `discovery_mode` derives Catalog when `vendor` is 
 
 Legacy Models keep their replayed values until an explicit reset.
 
+### Pricing and cost calculation
+
+All monetary rates are stored as unsigned integers in micro-USD per 1,000,000 tokens (`$1.00 / 1M = 1_000_000`), and all recorded costs, cache savings, limits, and credits are stored as integer micro-USD (`$1.00 = 1_000_000`).
+
+Cost calculation runs on the server in one authoritative function using `u128` intermediate sums with half-up rounding:
+
+- Total input is `uncached_input + cache_read + cache_write`. When total input exceeds 200,000 tokens and `context_over_200k` tier rates exist, those tier rates apply.
+- Missing `cache_read` or `cache_write` rates default to the effective `input` rate.
+- Because `Usage.output` includes `Usage.reasoning`, an explicit `reasoning` rate bills `(output - reasoning)` at `output` and `reasoning` at `reasoning`; otherwise all `output` tokens bill at `output`.
+- Cache savings equal `cache_read * (effective_input - effective_cache_read)` when `effective_cache_read < effective_input`, and zero otherwise.
+
+### Personal provider isolation
+
+A Personal Provider records `owner: Some(user_id)` on `ProviderAdded`, where `user_id` MUST equal the Event author. Its API key lives in `space_secrets` under `provider:{provider_id}` and is deleted on Provider removal or Member departure.
+
+`provider_list`, `model_list`, and realtime Event streams MUST deliver a Personal Provider and its Events only to its owner. Another Member, Admin, or Space Owner MUST receive `not_found` when targeting another User's Personal Provider or Model.
+
+### Deployment provider execution and debit
+
+Space runtimes resolve Deployment Models and credit balances in-process through the Hosting Control Plane seam without an extra HTTP streaming proxy hop. The Space calls the upstream endpoint directly with the unsealed key held only in memory for the call.
+
+After each Deployment Model call completes, the Space writes a local `usage_records` entry and records an idempotent Control Plane debit keyed by `(space_id, run_id, step, call_kind, attempt)`. Unsynced debits reconcile idempotently on retry or Space start.
+
+When a Deployment Model call fails with an upstream billing, auth, or rate-limit error, the Space MUST report a generic hosted-service-unavailable error to the User instead of exposing upstream billing details or misreporting Space credit exhaustion.
+
 ### Client compatibility
+
+A client that declares `MODEL_PRICING_CAPABILITY` (`model_pricing`) receives `pricing` on Models and `owner` on Personal Providers. A client without it omits those fields from Provider Event frames.
 
 A client that declares `MODEL_METADATA_CAPABILITY` (`model_metadata`) receives the new metadata fields. A client that does not receives the existing Provider and Model shape.
 

@@ -2,7 +2,7 @@
 import type { PathStyle } from "./folder";
 import type { Role } from "./identity";
 import type { BotPicture, BotResponseMode, ModelFieldSources, ModelOverrides, ModelSource, ProviderDiscoveryMode, Thinking, ThinkingLevel } from "./surface";
-import type { Usage } from "./usage";
+import type { ModelPricing, Usage } from "./usage";
 
 /**
  * The data of `neha.action.finished`.
@@ -1315,7 +1315,11 @@ metadata_unavailable?: boolean | null,
 /**
  * Where each field came from, when the record knows.
  */
-field_sources?: ModelFieldSources | null, };
+field_sources?: ModelFieldSources | null, 
+/**
+ * The resolved per-million-token pricing in micro-USD, when known.
+ */
+pricing?: ModelPricing | null, };
 
 /**
  * The data of `neha.notification.muted`.
@@ -1485,6 +1489,12 @@ export type ProviderAdded = {
  */
 provider: string, 
 /**
+ * The User who owns this Provider when it is a Personal Provider.
+ *
+ * Absent means a Space Provider administered for every Member.
+ */
+owner?: string | null, 
+/**
  * The catalog vendor this Provider came from.
  */
 vendor: string | null, 
@@ -1524,7 +1534,11 @@ export type ProviderKeyReplaced = {
 /**
  * The Provider whose key was replaced.
  */
-provider: string, };
+provider: string, 
+/**
+ * The User who owns this Provider when it is a Personal Provider.
+ */
+owner?: string | null, };
 
 /**
  * The data of `neha.provider.models_updated`.
@@ -1538,6 +1552,10 @@ export type ProviderModelsUpdated = {
  * The Provider.
  */
 provider: string, 
+/**
+ * The User who owns this Provider when it is a Personal Provider.
+ */
+owner?: string | null, 
 /**
  * The Models it now offers.
  */
@@ -1554,7 +1572,11 @@ export type ProviderRemoved = {
 /**
  * The Provider that was removed.
  */
-provider: string, };
+provider: string, 
+/**
+ * The User who owns this Provider when it is a Personal Provider.
+ */
+owner?: string | null, };
 
 /**
  * The data of `neha.question.decided`.
@@ -2285,7 +2307,14 @@ welcome_bot: boolean,
 /**
  * Whether all Standing Work is paused by the Space's administrator.
  */
-standing_work_paused: boolean, };
+standing_work_paused: boolean, 
+/**
+ * Whether Members may connect Personal Providers in this Space.
+ *
+ * Absent in records written before Personal Providers existed, which
+ * defaults to enabled.
+ */
+allow_personal_providers?: boolean | null, };
 
 /**
  * A local wall-clock time in the Standing Work's saved IANA time zone.
@@ -2361,7 +2390,7 @@ monthly?: StandingMonthly | null, };
 /**
  * Why a due Standing Work did not start a normal run.
  */
-export type StandingSkipReason = "active" | "paused" | "stale" | "throttled" | "account_disabled" | "bot_unavailable";
+export type StandingSkipReason = "active" | "paused" | "stale" | "throttled" | "account_disabled" | "bot_unavailable" | "quota_exceeded";
 
 /**
  * What makes a Standing Work due.

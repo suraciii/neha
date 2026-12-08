@@ -283,7 +283,7 @@ A Card with which a Bot asks the Acting User for a Vault entry. The value goes t
 _Avoid_: secret prompt, credential card
 
 **Provider**:
-A source of Models a Space connects to: a known vendor reached with an API key, or an OpenAI-compatible server reached with its address.
+A source of Models reachable by a Deployment, a Space, or a User: a known vendor reached with an API key, or an OpenAI-compatible server reached with its address. A Provider has one scope: Personal (owned by one User inside a Space), Space (owned by a Space and administered by its Admins), or Deployment (owned by the Operator on the Control Plane and metered to Spaces through a credit balance).
 _Avoid_: vendor, backend, adapter, service
 
 **Model**:
@@ -291,8 +291,8 @@ What a Bot thinks with, offered by a Provider. A Model states whether it reads i
 _Avoid_: LLM, engine, model name
 
 **Usage**:
-The token counts a Provider reports for Model calls, normalized as uncached input, cache read, cache write, output, and reasoning. Usage measures tokens and carries no price, amount, budget, or quota.
-_Avoid_: cost, spend, billing, credits
+The token counts a Provider reports for Model calls, normalized as uncached input, cache read, cache write, output, and reasoning, together with their recorded cost and cache savings in micro-USD. Every Model call is attributed to the Run's Acting User and persisted in an immutable usage ledger.
+_Avoid_: raw billing log, unnormalized tokens
 
 **MCP server**:
 A source of tools a Bot can call over the Model Context Protocol. A Space or User may connect it with a credential kept in the Vault; a public server needs none.

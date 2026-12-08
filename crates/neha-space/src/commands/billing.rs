@@ -1,0 +1,358 @@
+//! Usage analytics and Space Member monthly quota commands.
+
+use std::collections::HashMap;
+
+use neha::id::Id;
+use neha::surface::{
+    MemberQuotaMode, QuotaStatusResult, SpaceQuotaDefaultSet, SpaceQuotaGetResult,
+    SpaceQuotaMemberSet, UsageQueryScope, UsageSummaryRequest,
+};
+
+use crate::billing::{
+    StoredMemberQuota, aggregate_usage_summary, build_member_usage_rows, period_start_micros,
+    resolve_member_quota_status, unpriced_space_models,
+};
+use crate::identity::Account;
+use crate::server::ApiError;
+
+use super::{
+    CommandContext, Outcome, existing, existing_outcome, json_error, require_still_administers,
+    store_error,
+};
+
+async fn load_space_credit(
+    context: &CommandContext<'_>,
+) -> Option<neha::surface::SpaceCreditSummary> {
+    let (space_id, delegated) = context.auth_mode.delegated_models()?;
+    match delegated.space_credit(space_id).await {
+        Ok(credit) => credit,
+        Err(error) => {
+            tracing::warn!(
+                target: "neha::billing",
+                event = "billing.space_credit_read_failed",
+                %space_id,
+                error = %error,
+                "cannot read Space Deployment credit summary"
+            );
+            None
+        }
+    }
+}
+
+/// Returns usage and cost analytics for either the caller (`personal`) or the
+/// Space (`space`, Owner/Admin only, excluding all Personal Provider usage).
+pub(super) async fn usage_summary(
+    context: &CommandContext<'_>,
+    account: &Account,
+    arguments: UsageSummaryRequest,
+) -> Result<Outcome, ApiError> {
+    if arguments.scope == UsageQueryScope::Space && !account.is_admin {
+        return Err(ApiError::forbidden(
+            "only the Space Owner or an Admin views Space-wide usage",
+        ));
+    }
+    if arguments.scope == UsageQueryScope::Space
+        && let Some(bot_id) = arguments.bot
+    {
+        let visible = {
+            let state = context
+                .state
+                .read()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            state
+                .bots
+                .get(&bot_id)
+                .is_some_and(|bot| bot.access.allows(bot.owner, account.id))
+        };
+        if !visible {
+            return Err(ApiError::not_found("no such Bot"));
+        }
+    }
+    let now = context.expiry.clock().now();
+    let since = period_start_micros(arguments.period, now);
+    let (user_filter, exclude_personal) = match arguments.scope {
+        UsageQueryScope::Me => (Some(account.id), false),
+        UsageQueryScope::Space => (None, true),
+    };
+    let mut rows = context
+        .store
+        .usage_records(user_filter, since, exclude_personal)
+        .await
+        .map_err(store_error)?;
+    if let Some(bot_id) = arguments.bot {
+        rows.retain(|row| row.bot_id == Some(bot_id));
+    }
+    let policy = context.store.quota_policy().await.map_err(store_error)?;
+    let member_overrides = context.store.member_quotas().await.map_err(store_error)?;
+    let month_key = now.utc_month_key();
+    let month_spend_by_member = if arguments.scope == UsageQueryScope::Space {
+        context
+            .store
+            .all_members_month_space_spend(&month_key)
+            .await
+            .map_err(store_error)?
+    } else {
+        let spent = context
+            .store
+            .member_month_space_spend(account.id, &month_key)
+            .await
+            .map_err(store_error)?;
+        HashMap::from([(account.id, spent)])
+    };
+    let my_spent = month_spend_by_member.get(&account.id).copied().unwrap_or(0);
+    let my_override = member_overrides
+        .iter()
+        .find(|row| row.user_id == account.id);
+    let my_quota = Some(resolve_member_quota_status(
+        now,
+        &policy,
+        my_override,
+        my_spent,
+    ));
+    let deployment_credit = load_space_credit(context).await;
+
+    let result = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        aggregate_usage_summary(
+            arguments.scope,
+            arguments.period,
+            account.id,
+            &rows,
+            &state,
+            &policy,
+            &member_overrides,
+            &month_spend_by_member,
+            my_quota,
+            deployment_credit,
+            now,
+        )
+    };
+    Ok(Outcome {
+        committed: None,
+        result: serde_json::to_value(result).map_err(json_error)?,
+        queued: Vec::new(),
+        events: Vec::new(),
+    })
+}
+
+/// Returns the caller's lightweight quota status and Space Deployment credit summary.
+pub(super) async fn quota_status(
+    context: &CommandContext<'_>,
+    account: &Account,
+) -> Result<Outcome, ApiError> {
+    let now = context.expiry.clock().now();
+    let month_key = now.utc_month_key();
+    let policy = context.store.quota_policy().await.map_err(store_error)?;
+    let overrides = context.store.member_quotas().await.map_err(store_error)?;
+    let spent = context
+        .store
+        .member_month_space_spend(account.id, &month_key)
+        .await
+        .map_err(store_error)?;
+    let my_quota = resolve_member_quota_status(
+        now,
+        &policy,
+        overrides.iter().find(|row| row.user_id == account.id),
+        spent,
+    );
+    let deployment_credit = load_space_credit(context).await;
+    let allow_personal_providers = context
+        .state
+        .read()
+        .map_err(|_| ApiError::internal("state lock"))?
+        .allow_personal_providers();
+    let result = QuotaStatusResult {
+        member: my_quota,
+        deployment_credit,
+        allow_personal_providers,
+    };
+    Ok(Outcome {
+        committed: None,
+        result: serde_json::to_value(result).map_err(json_error)?,
+        queued: Vec::new(),
+        events: Vec::new(),
+    })
+}
+
+/// Returns the Space's monthly quota policy, per-Member overrides, and Space credit status.
+pub(super) async fn space_quota_get(
+    context: &CommandContext<'_>,
+    account: &Account,
+) -> Result<Outcome, ApiError> {
+    if !account.is_admin {
+        return Err(ApiError::forbidden(
+            "only the Space Owner or an Admin views Space quota settings",
+        ));
+    }
+    let now = context.expiry.clock().now();
+    let month_key = now.utc_month_key();
+    let policy = context.store.quota_policy().await.map_err(store_error)?;
+    let overrides = context.store.member_quotas().await.map_err(store_error)?;
+    let month_spend = context
+        .store
+        .all_members_month_space_spend(&month_key)
+        .await
+        .map_err(store_error)?;
+    let period_map: HashMap<Id, (u64, u64, u64, neha::usage::Usage, u64)> = month_spend
+        .iter()
+        .map(|(uid, spent)| (*uid, (*spent, 0, 0, neha::usage::Usage::default(), 0)))
+        .collect();
+    let deployment_credit = load_space_credit(context).await;
+    let (members, unpriced) = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        (
+            build_member_usage_rows(&state, &policy, &overrides, &month_spend, &period_map, now),
+            unpriced_space_models(&state),
+        )
+    };
+    let result = SpaceQuotaGetResult {
+        default_monthly_limit_micro_usd: policy.default_monthly_limit_micro_usd,
+        month_key,
+        resets_at: now.utc_next_month_start(),
+        members,
+        deployment_credit,
+        unpriced_space_models: unpriced,
+    };
+    Ok(Outcome {
+        committed: None,
+        result: serde_json::to_value(result).map_err(json_error)?,
+        queued: Vec::new(),
+        events: Vec::new(),
+    })
+}
+
+/// Sets or clears the Space's default monthly Member spend limit (Space Owner only).
+pub(super) async fn space_quota_default_set(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    arguments: SpaceQuotaDefaultSet,
+) -> Result<Outcome, ApiError> {
+    let _roles = context.roles.lock().await;
+    if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+        return existing_outcome(context.store, command_id, record).await;
+    }
+    let owns = context
+        .state
+        .read()
+        .map_err(|_| ApiError::internal("state lock"))?
+        .users
+        .get(&account.id)
+        .is_some_and(|user| user.role.owns());
+    if !owns {
+        return Err(ApiError::forbidden(
+            "only the Space Owner sets the default monthly Member limit",
+        ));
+    }
+    let mut policy = context.store.quota_policy().await.map_err(store_error)?;
+    policy.default_monthly_limit_micro_usd = arguments.monthly_limit_micro_usd;
+    policy.updated_at = context.expiry.clock().now().as_microseconds();
+    policy.updated_by = Some(account.id);
+    context
+        .store
+        .set_quota_policy(&policy)
+        .await
+        .map_err(store_error)?;
+    let outcome = space_quota_get(context, account).await?;
+    context
+        .store
+        .record_command_result(command_id, fingerprint, outcome.result.clone())
+        .await
+        .map_err(store_error)?;
+    Ok(outcome)
+}
+
+/// Sets or clears one Member's monthly limit override.
+/// Space Owners may edit any User; Space Admins may edit Members only.
+pub(super) async fn space_quota_member_set(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    arguments: SpaceQuotaMemberSet,
+) -> Result<Outcome, ApiError> {
+    let _roles = context.roles.lock().await;
+    if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+        return existing_outcome(context.store, command_id, record).await;
+    }
+    require_still_administers(
+        context,
+        account,
+        "only the Space Owner or an Admin changes Member spending limits",
+    )?;
+    let (caller_owns, target_administers) = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let caller_owns = state
+            .users
+            .get(&account.id)
+            .is_some_and(|user| user.role.owns());
+        let target = state
+            .users
+            .get(&arguments.user)
+            .ok_or_else(|| ApiError::not_found("no such User"))?;
+        (caller_owns, target.role.administers())
+    };
+    if !caller_owns && target_administers {
+        return Err(ApiError::forbidden(
+            "only the Space Owner changes an Owner's or Admin's monthly limit",
+        ));
+    }
+    let now = context.expiry.clock().now().as_microseconds();
+    match arguments.mode {
+        MemberQuotaMode::Default => {
+            context
+                .store
+                .delete_member_quota(arguments.user)
+                .await
+                .map_err(store_error)?;
+        }
+        MemberQuotaMode::Unlimited => {
+            context
+                .store
+                .set_member_quota(&StoredMemberQuota {
+                    user_id: arguments.user,
+                    mode: MemberQuotaMode::Unlimited,
+                    monthly_limit_micro_usd: None,
+                    updated_at: now,
+                    updated_by: account.id,
+                })
+                .await
+                .map_err(store_error)?;
+        }
+        MemberQuotaMode::Custom => {
+            let Some(limit) = arguments.monthly_limit_micro_usd else {
+                return Err(ApiError::invalid_argument(
+                    "a custom Member limit requires a monthly_limit_micro_usd value",
+                ));
+            };
+            context
+                .store
+                .set_member_quota(&StoredMemberQuota {
+                    user_id: arguments.user,
+                    mode: MemberQuotaMode::Custom,
+                    monthly_limit_micro_usd: Some(limit),
+                    updated_at: now,
+                    updated_by: account.id,
+                })
+                .await
+                .map_err(store_error)?;
+        }
+    }
+    let outcome = space_quota_get(context, account).await?;
+    context
+        .store
+        .record_command_result(command_id, fingerprint, outcome.result.clone())
+        .await
+        .map_err(store_error)?;
+    Ok(outcome)
+}
