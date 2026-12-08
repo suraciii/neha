@@ -19,8 +19,11 @@ JAVA_DIR = ANDROID / "android" / "app" / "src" / "main" / "java" / "ai" / "neha"
 JAVA_SOURCES = (
     "SpaceAddress.java",
     "SpaceList.java",
+    "UpdateDialogSpec.java",
+    "UpdateFailure.java",
     "UpdateManifest.java",
     "UpdatePolicy.java",
+    "UpdateState.java",
     "UpdateCheckCallbacks.java",
     "UpdateDialogLifecycle.java",
 )
