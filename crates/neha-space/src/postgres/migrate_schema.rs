@@ -11,9 +11,10 @@ use crate::schema::{SCHEMA_VERSION, SchemaError, schema_build_label};
 
 use super::PostgresError;
 use super::schema::{
-    OLDEST_SUPPORTED_HOST_VERSION, OLDEST_SUPPORTED_SPACE_VERSION, enable_space_security,
-    ensure_cluster_schema, ensure_host_schema, ensure_migrate_reader, ensure_v37_schema,
-    ensure_v38_schema, grant_runtime_role, host_v11_schema_present,
+    OLDEST_SUPPORTED_HOST_VERSION, OLDEST_SUPPORTED_SPACE_VERSION, column_exists,
+    enable_space_security, ensure_cluster_schema, ensure_host_schema, ensure_migrate_reader,
+    ensure_v37_schema, ensure_v38_schema, grant_runtime_role, host_v11_schema_present,
+    table_exists,
 };
 
 /// Schema 38 stays expanded until Phase 1B retires the snapshot read path.
@@ -127,22 +128,27 @@ pub async fn migrate_schema(
         .max_connections(1)
         .connect(&url)
         .await?;
-    let initialized: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM information_schema.tables \
-         WHERE table_schema = current_schema() AND table_name = 'neha_schema') \
-         AND EXISTS(SELECT 1 FROM information_schema.tables \
-         WHERE table_schema = current_schema() AND table_name = 'host_schema')",
-    )
-    .fetch_one(&pool)
-    .await?;
-    if !initialized {
-        super::schema::initialize(&pool).await?;
-    }
     let mut connection = pool.acquire().await?;
+    let initialized = table_exists(&mut connection, "neha_schema").await?
+        && table_exists(&mut connection, "host_schema").await?;
+    if !initialized {
+        super::schema::initialize_connection(&mut connection).await?;
+    }
     let mut transaction = connection.begin().await?;
-    sqlx::query("SELECT pg_advisory_xact_lock(734_220_002)")
-        .execute(&mut *transaction)
-        .await?;
+    // Keep the legacy 1-arg advisory lock on `public` so mixed N/N-1 rollout
+    // jobs remain mutually exclusive; scope non-public schemas by name so
+    // isolated test schemas run concurrently.
+    sqlx::query(
+        "DO $$ BEGIN \
+           IF current_schema() = 'public' THEN \
+             PERFORM pg_advisory_xact_lock(734_220_002); \
+           ELSE \
+             PERFORM pg_advisory_xact_lock(734_220_002, hashtext(COALESCE(current_schema(), ''))); \
+           END IF; \
+         END $$",
+    )
+    .execute(&mut *transaction)
+    .await?;
 
     let report = apply(&mut transaction, phase).await?;
     transaction.commit().await?;
@@ -339,14 +345,7 @@ async fn read_version(
         sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT version FROM {table}")))
             .fetch_one(&mut *connection)
             .await?;
-    let has_minimum: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM information_schema.columns \
-         WHERE table_schema = current_schema() AND table_name = $1 \
-         AND column_name = 'min_reader_version')",
-    )
-    .bind(table)
-    .fetch_one(&mut *connection)
-    .await?;
+    let has_minimum = column_exists(connection, table, "min_reader_version").await?;
     let minimum = if has_minimum {
         sqlx::query_scalar::<_, Option<i64>>(sqlx::AssertSqlSafe(format!(
             "SELECT min_reader_version FROM {table}"

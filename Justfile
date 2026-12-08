@@ -42,8 +42,8 @@ test-s3:
 # Run the tests that need a real PostgreSQL, against a throwaway container.
 #
 # The gate needs no database: these tests skip without NEHA_TEST_DATABASE_URL.
-# One instance serves the run because every test makes its own schema, and a
-# single database serializes the role and pool setup they share.
+# One instance serves the run because every test makes its own isolated schema
+# and acquires schema-scoped initialization locks.
 test-pg:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -52,15 +52,16 @@ test-pg:
     cleanup() { docker rm -f "$name" >/dev/null 2>&1 || true; }
     trap cleanup EXIT
     docker run -d --name "$name" \
+        --tmpfs /var/lib/postgresql/data:rw,size=2g \
         -e POSTGRES_USER=neha -e POSTGRES_PASSWORD=neha -e POSTGRES_DB=neha \
-        -p "127.0.0.1:${port}:5432" postgres:16-alpine >/dev/null
+        -p "127.0.0.1:${port}:5432" postgres:17-alpine >/dev/null
     for _ in $(seq 1 60); do
         docker exec "$name" pg_isready -U neha -d neha >/dev/null 2>&1 && break
         sleep 1
     done
     docker exec "$name" pg_isready -U neha -d neha >/dev/null
     NEHA_TEST_DATABASE_URL="postgres://neha:neha@127.0.0.1:${port}/neha" \
-        cargo test --locked -p neha-space --all-features --lib -- --test-threads=1 postgres
+        cargo test --locked -p neha-space --all-features --lib -- --test-threads=8 postgres
 
 # Replay synthetic records of 10^5, 10^6, and 10^7 events and report time and
 # memory. Not part of the gate: the largest record needs about 5 GB of disk.

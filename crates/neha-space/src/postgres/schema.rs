@@ -5,6 +5,8 @@
 //! column and in every key. Application queries add explicit predicates, and
 //! forced row-level security makes a missing or wrong scope fail closed.
 
+use std::sync::LazyLock;
+
 use sqlx::postgres::PgPool;
 use sqlx::{Connection, PgConnection};
 
@@ -273,18 +275,198 @@ const HOST_V12_SCHEMA: [&str; 5] = [
     "CREATE INDEX IF NOT EXISTS host_device_logins_code_hash ON host_device_logins(code_hash)",
 ];
 
+static FRESH_BASELINE_SQL: LazyLock<String> = LazyLock::new(|| {
+    let mut sql = String::with_capacity(32 * 1024);
+    let mut push = |statement: &str| {
+        sql.push_str(statement);
+        sql.push_str(";\n");
+    };
+    for statement in SPACE_SCHEMA.iter().chain(V37_SCHEMA).chain(V38_SCHEMA) {
+        push(statement);
+    }
+    for statement in [
+        V37_EVENT_INDEX,
+        V37_SEARCH_INDEX,
+        V37_ENTITY_INDEX,
+        V38_TASK_READY_INDEX,
+        V38_RUN_SEQ_INDEX,
+        V38_SUBAGENT_HISTORY_INDEX,
+        V38_RUN_HISTORY_INDEX,
+        V38_SUBAGENT_THREAD_INDEX,
+        V38_STANDING_BASELINE_INDEX,
+    ] {
+        push(statement);
+    }
+    for statement in HOST_SCHEMA {
+        push(statement);
+    }
+    for statement in [
+        "ALTER TABLE cluster_nodes ADD COLUMN IF NOT EXISTS app_version TEXT",
+        "CREATE INDEX IF NOT EXISTS cluster_nodes_app_version ON cluster_nodes(app_version)",
+        "ALTER TABLE neha_schema ADD COLUMN IF NOT EXISTS min_reader_version BIGINT",
+        "ALTER TABLE host_schema ADD COLUMN IF NOT EXISTS min_reader_version BIGINT",
+    ] {
+        push(statement);
+    }
+    push(&format!(
+        "INSERT INTO neha_schema (version, min_reader_version) VALUES ({SCHEMA_VERSION}, {SCHEMA_VERSION})"
+    ));
+    push(&format!(
+        "INSERT INTO host_schema (version, min_reader_version) VALUES ({HOST_SCHEMA_VERSION}, {HOST_SCHEMA_VERSION})"
+    ));
+    for table in SPACE_TABLES {
+        push(&format!("ALTER TABLE {table} ENABLE ROW LEVEL SECURITY"));
+        push(&format!("ALTER TABLE {table} FORCE ROW LEVEL SECURITY"));
+        push(&format!(
+            "CREATE POLICY neha_space_isolation ON {table} \
+             USING (space_id = neha_current_space_id()) \
+             WITH CHECK (space_id = neha_current_space_id())"
+        ));
+    }
+    sql
+});
+
+static SPACE_SECURITY_SQL: LazyLock<String> = LazyLock::new(|| {
+    let mut sql = String::with_capacity(16 * 1024);
+    for table in SPACE_TABLES {
+        sql.push_str(&format!(
+            "ALTER TABLE {table} ENABLE ROW LEVEL SECURITY;\n\
+             ALTER TABLE {table} FORCE ROW LEVEL SECURITY;\n\
+             DROP POLICY IF EXISTS neha_space_isolation ON {table};\n\
+             CREATE POLICY neha_space_isolation ON {table} \
+             USING (space_id = neha_current_space_id()) \
+             WITH CHECK (space_id = neha_current_space_id());\n\
+             DROP TRIGGER IF EXISTS neha_assign_space_id ON {table};\n"
+        ));
+    }
+    sql.push_str("DROP FUNCTION IF EXISTS neha_assign_space_id();\n");
+    sql
+});
+
+static HOST_SCHEMA_UPGRADE_SQL: LazyLock<String> = LazyLock::new(|| {
+    let mut sql = String::new();
+    for statement in HOST_V11_SCHEMA.iter().chain(HOST_V12_SCHEMA.iter()) {
+        sql.push_str(statement);
+        sql.push_str(";\n");
+    }
+    sql
+});
+
+static V37_STATIC_SQL: LazyLock<String> = LazyLock::new(|| {
+    let mut sql = String::with_capacity(16 * 1024);
+    for statement in V37_SCHEMA {
+        sql.push_str(statement);
+        sql.push_str(";\n");
+    }
+    for (column, definition) in V37_RUN_COLUMN_SCHEMA {
+        sql.push_str(&format!(
+            "ALTER TABLE proj_runs ADD COLUMN IF NOT EXISTS {column} {definition};\n"
+        ));
+    }
+    sql
+});
+
+/// Checks whether a table or view visible to `current_user` exists in
+/// `current_schema()`, matching `information_schema.tables` privilege rules.
+pub(super) async fn table_exists(
+    connection: &mut PgConnection,
+    table: &str,
+) -> Result<bool, SchemaError> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 \
+         FROM pg_catalog.pg_class c \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = current_schema() \
+           AND c.relname = $1 \
+           AND c.relkind IN ('r', 'p', 'v', 'f') \
+           AND (pg_catalog.pg_has_role(c.relowner, 'USAGE') \
+                OR pg_catalog.has_table_privilege(c.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER') \
+                OR pg_catalog.has_any_column_privilege(c.oid, 'SELECT, INSERT, UPDATE, REFERENCES')))",
+    )
+    .bind(table)
+    .fetch_one(&mut *connection)
+    .await?)
+}
+
+async fn existing_table_count(
+    connection: &mut PgConnection,
+    tables: &[&str],
+) -> Result<usize, SchemaError> {
+    let count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) \
+         FROM pg_catalog.pg_class c \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = current_schema() \
+           AND c.relname = ANY($1) \
+           AND c.relkind IN ('r', 'p', 'v', 'f') \
+           AND (pg_catalog.pg_has_role(c.relowner, 'USAGE') \
+                OR pg_catalog.has_table_privilege(c.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER') \
+                OR pg_catalog.has_any_column_privilege(c.oid, 'SELECT, INSERT, UPDATE, REFERENCES'))",
+    )
+    .bind(tables)
+    .fetch_one(&mut *connection)
+    .await?;
+    Ok(count.max(0) as usize)
+}
+
+/// Checks whether a live column visible to `current_user` exists on a table or
+/// view in `current_schema()`, matching `information_schema.columns` rules.
+pub(super) async fn column_exists(
+    connection: &mut PgConnection,
+    table: &str,
+    column: &str,
+) -> Result<bool, SchemaError> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 \
+         FROM pg_catalog.pg_attribute a \
+         JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = current_schema() \
+           AND c.relname = $1 \
+           AND c.relkind IN ('r', 'p', 'v', 'f') \
+           AND a.attname = $2 \
+           AND a.attnum > 0 \
+           AND NOT a.attisdropped \
+           AND (pg_catalog.pg_has_role(c.relowner, 'USAGE') \
+                OR pg_catalog.has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES')))",
+    )
+    .bind(table)
+    .bind(column)
+    .fetch_one(&mut *connection)
+    .await?)
+}
+
+async fn existing_column_count(
+    connection: &mut PgConnection,
+    table: &str,
+    columns: &[&str],
+) -> Result<usize, SchemaError> {
+    let count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) \
+         FROM pg_catalog.pg_attribute a \
+         JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = current_schema() \
+           AND c.relname = $1 \
+           AND c.relkind IN ('r', 'p', 'v', 'f') \
+           AND a.attname = ANY($2) \
+           AND a.attnum > 0 \
+           AND NOT a.attisdropped \
+           AND (pg_catalog.pg_has_role(c.relowner, 'USAGE') \
+                OR pg_catalog.has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES'))",
+    )
+    .bind(table)
+    .bind(columns)
+    .fetch_one(&mut *connection)
+    .await?;
+    Ok(count.max(0) as usize)
+}
+
 /// Adds the Host schema 11 columns, constraint, and partial index in place.
 pub(super) async fn ensure_host_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
-    for statement in HOST_V11_SCHEMA {
-        sqlx::query(sqlx::AssertSqlSafe(statement))
-            .execute(&mut *connection)
-            .await?;
-    }
-    for statement in HOST_V12_SCHEMA {
-        sqlx::query(sqlx::AssertSqlSafe(statement))
-            .execute(&mut *connection)
-            .await?;
-    }
+    sqlx::raw_sql(sqlx::AssertSqlSafe(HOST_SCHEMA_UPGRADE_SQL.as_str()))
+        .execute(&mut *connection)
+        .await?;
     Ok(())
 }
 
@@ -293,15 +475,21 @@ pub(crate) async fn host_v12_schema_present(
     connection: &mut PgConnection,
 ) -> Result<bool, SchemaError> {
     Ok(sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM information_schema.tables \
-                       WHERE table_schema = current_schema() AND table_name = 'host_passkeys') \
-          AND EXISTS(SELECT 1 FROM information_schema.tables \
-                     WHERE table_schema = current_schema() AND table_name = 'host_authenticators') \
-          AND EXISTS(SELECT 1 FROM information_schema.tables \
-                     WHERE table_schema = current_schema() AND table_name = 'host_device_logins') \
-          AND EXISTS(SELECT 1 FROM pg_indexes \
-                     WHERE schemaname = current_schema() \
-                     AND indexname = 'host_device_logins_code_hash')",
+        "SELECT (SELECT COUNT(*) \
+                 FROM pg_catalog.pg_class c \
+                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+                 WHERE n.nspname = current_schema() \
+                   AND c.relname IN ('host_passkeys', 'host_authenticators', 'host_device_logins') \
+                   AND c.relkind IN ('r', 'p', 'v', 'f') \
+                   AND (pg_catalog.pg_has_role(c.relowner, 'USAGE') \
+                        OR pg_catalog.has_table_privilege(c.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER') \
+                        OR pg_catalog.has_any_column_privilege(c.oid, 'SELECT, INSERT, UPDATE, REFERENCES'))) = 3 \
+          AND EXISTS(SELECT 1 \
+                     FROM pg_catalog.pg_class c \
+                     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+                     WHERE n.nspname = current_schema() \
+                       AND c.relname = 'host_device_logins_code_hash' \
+                       AND c.relkind IN ('i', 'I'))",
     )
     .fetch_one(&mut *connection)
     .await?)
@@ -312,24 +500,52 @@ pub(crate) async fn host_v11_schema_present(
     connection: &mut PgConnection,
 ) -> Result<bool, SchemaError> {
     Ok(sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM information_schema.columns \
-                      WHERE table_schema = current_schema() AND table_name = 'host_accounts' \
-                      AND column_name = 'email' AND is_nullable = 'YES') \
-         AND EXISTS(SELECT 1 FROM information_schema.columns \
-                    WHERE table_schema = current_schema() AND table_name = 'host_accounts' \
-                    AND column_name = 'username') \
-         AND EXISTS(SELECT 1 FROM information_schema.columns \
-                    WHERE table_schema = current_schema() AND table_name = 'host_sessions' \
-                    AND column_name = 'passkey_id') \
-         AND EXISTS(SELECT 1 FROM information_schema.columns \
-                    WHERE table_schema = current_schema() AND table_name = 'space_invitations' \
-                    AND column_name = 'label') \
-         AND EXISTS(SELECT 1 FROM pg_constraint \
-                    WHERE conrelid = 'host_accounts'::regclass \
-                    AND conname = 'host_accounts_identifier') \
-         AND EXISTS(SELECT 1 FROM pg_indexes \
-                    WHERE schemaname = current_schema() \
-                    AND indexname = 'host_accounts_username')",
+        "SELECT EXISTS(SELECT 1 \
+                       FROM pg_catalog.pg_attribute a \
+                       JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
+                       JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+                       WHERE n.nspname = current_schema() AND c.relname = 'host_accounts' \
+                         AND c.relkind IN ('r', 'p', 'v', 'f') \
+                         AND a.attname = 'email' AND a.attnum > 0 AND NOT a.attisdropped \
+                         AND NOT a.attnotnull \
+                         AND (pg_catalog.pg_has_role(c.relowner, 'USAGE') \
+                              OR pg_catalog.has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES'))) \
+          AND EXISTS(SELECT 1 \
+                     FROM pg_catalog.pg_attribute a \
+                     JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
+                     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+                     WHERE n.nspname = current_schema() AND c.relname = 'host_accounts' \
+                       AND c.relkind IN ('r', 'p', 'v', 'f') \
+                       AND a.attname = 'username' AND a.attnum > 0 AND NOT a.attisdropped \
+                       AND (pg_catalog.pg_has_role(c.relowner, 'USAGE') \
+                            OR pg_catalog.has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES'))) \
+          AND EXISTS(SELECT 1 \
+                     FROM pg_catalog.pg_attribute a \
+                     JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
+                     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+                     WHERE n.nspname = current_schema() AND c.relname = 'host_sessions' \
+                       AND c.relkind IN ('r', 'p', 'v', 'f') \
+                       AND a.attname = 'passkey_id' AND a.attnum > 0 AND NOT a.attisdropped \
+                       AND (pg_catalog.pg_has_role(c.relowner, 'USAGE') \
+                            OR pg_catalog.has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES'))) \
+          AND EXISTS(SELECT 1 \
+                     FROM pg_catalog.pg_attribute a \
+                     JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
+                     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+                     WHERE n.nspname = current_schema() AND c.relname = 'space_invitations' \
+                       AND c.relkind IN ('r', 'p', 'v', 'f') \
+                       AND a.attname = 'label' AND a.attnum > 0 AND NOT a.attisdropped \
+                       AND (pg_catalog.pg_has_role(c.relowner, 'USAGE') \
+                            OR pg_catalog.has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES'))) \
+          AND EXISTS(SELECT 1 FROM pg_catalog.pg_constraint \
+                     WHERE conrelid = 'host_accounts'::regclass \
+                       AND conname = 'host_accounts_identifier') \
+          AND EXISTS(SELECT 1 \
+                     FROM pg_catalog.pg_class c \
+                     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+                     WHERE n.nspname = current_schema() \
+                       AND c.relname = 'host_accounts_username' \
+                       AND c.relkind IN ('i', 'I'))",
     )
     .fetch_one(&mut *connection)
     .await?)
@@ -338,10 +554,45 @@ pub(crate) async fn host_v11_schema_present(
 /// Creates or verifies both baseline schemas in one transaction.
 pub async fn initialize(pool: &PgPool) -> Result<(), SchemaError> {
     let mut connection = pool.acquire().await?;
+    initialize_connection(&mut connection).await
+}
+
+pub(super) async fn initialize_connection(
+    connection: &mut PgConnection,
+) -> Result<(), SchemaError> {
     let mut transaction = connection.begin().await?;
-    sqlx::query("SELECT pg_advisory_xact_lock(734_220_001)")
-        .execute(&mut *transaction)
-        .await?;
+    // Keep the legacy 1-arg advisory lock on `public` so mixed N/N-1 processes
+    // remain mutually exclusive; scope non-public schemas by name so isolated
+    // test schemas initialize concurrently.
+    sqlx::query(
+        "DO $$ BEGIN \
+           IF current_schema() = 'public' THEN \
+             PERFORM pg_advisory_xact_lock(734_220_001); \
+           ELSE \
+             PERFORM pg_advisory_xact_lock(734_220_001, hashtext(COALESCE(current_schema(), ''))); \
+           END IF; \
+         END $$",
+    )
+    .execute(&mut *transaction)
+    .await?;
+    let schema_empty: bool = sqlx::query_scalar(
+        "SELECT NOT EXISTS(SELECT 1 \
+         FROM pg_catalog.pg_class c \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = current_schema() \
+           AND c.relkind IN ('r', 'p', 'v', 'f'))",
+    )
+    .fetch_one(&mut *transaction)
+    .await?;
+    if schema_empty {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(FRESH_BASELINE_SQL.as_str()))
+            .execute(&mut *transaction)
+            .await?;
+        ensure_migrate_reader(&mut transaction).await?;
+        grant_runtime_role(&mut transaction).await?;
+        transaction.commit().await?;
+        return Ok(());
+    }
     let (space_version, host_version) =
         baseline_versions(&mut transaction, "neha_schema", "host_schema").await?;
     match (space_version, host_version) {
@@ -415,40 +666,38 @@ pub async fn initialize(pool: &PgPool) -> Result<(), SchemaError> {
             )));
         }
     }
-    for statement in SPACE_SCHEMA.iter().chain(V37_SCHEMA) {
-        sqlx::query(*statement).execute(&mut *transaction).await?;
-    }
-    ensure_v37_event_index(&mut transaction).await?;
-    ensure_v37_search_index(&mut transaction).await?;
-    ensure_v37_entity_index(&mut transaction).await?;
-    ensure_v38_schema(&mut transaction).await?;
-    for statement in HOST_SCHEMA {
-        sqlx::query(*statement).execute(&mut *transaction).await?;
-    }
-    ensure_host_schema(&mut transaction).await?;
-    ensure_cluster_schema(&mut transaction).await?;
-    ensure_device_login_schema(&mut transaction).await?;
-    check_version(&mut transaction, "neha_schema", SCHEMA_VERSION).await?;
-    check_version(&mut transaction, "host_schema", HOST_SCHEMA_VERSION).await?;
-    ensure_migrate_reader(&mut transaction).await?;
-    enable_space_security(&mut transaction).await?;
-    grant_runtime_role(&mut transaction).await?;
+    initialize_convergence(&mut transaction).await?;
     transaction.commit().await?;
+    Ok(())
+}
+
+async fn initialize_convergence(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    for statement in SPACE_SCHEMA.iter().chain(V37_SCHEMA) {
+        sqlx::query(*statement).execute(&mut *connection).await?;
+    }
+    ensure_v37_event_index(connection).await?;
+    ensure_v37_search_index(connection).await?;
+    ensure_v37_entity_index(connection).await?;
+    ensure_v38_schema(connection).await?;
+    for statement in HOST_SCHEMA {
+        sqlx::query(*statement).execute(&mut *connection).await?;
+    }
+    ensure_host_schema(connection).await?;
+    ensure_cluster_schema(connection).await?;
+    ensure_device_login_schema(connection).await?;
+    check_version(connection, "neha_schema", SCHEMA_VERSION).await?;
+    check_version(connection, "host_schema", HOST_SCHEMA_VERSION).await?;
+    ensure_migrate_reader(connection).await?;
+    enable_space_security(connection).await?;
+    grant_runtime_role(connection).await?;
     Ok(())
 }
 
 /// Creates the additive schema 37 objects without changing either baseline.
 pub(super) async fn ensure_v37_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
-    for statement in V37_SCHEMA {
-        sqlx::query(*statement).execute(&mut *connection).await?;
-    }
-    for (column, definition) in V37_RUN_COLUMN_SCHEMA {
-        let statement =
-            format!("ALTER TABLE proj_runs ADD COLUMN IF NOT EXISTS {column} {definition}");
-        sqlx::query(sqlx::AssertSqlSafe(statement.as_str()))
-            .execute(&mut *connection)
-            .await?;
-    }
+    sqlx::raw_sql(sqlx::AssertSqlSafe(V37_STATIC_SQL.as_str()))
+        .execute(&mut *connection)
+        .await?;
     ensure_v37_event_index(connection).await?;
     ensure_v37_search_index(connection).await?;
     ensure_v37_entity_index(connection).await?;
@@ -457,12 +706,7 @@ pub(super) async fn ensure_v37_schema(connection: &mut PgConnection) -> Result<(
 
 /// Creates the additive schema 38 auxiliary tables without changing baselines.
 pub(super) async fn ensure_v38_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
-    let file_scopes_present: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM information_schema.tables \
-         WHERE table_schema = current_schema() AND table_name = 'proj_file_scopes')",
-    )
-    .fetch_one(&mut *connection)
-    .await?;
+    let file_scopes_present = table_exists(connection, "proj_file_scopes").await?;
     for statement in V38_SCHEMA {
         sqlx::query(*statement).execute(&mut *connection).await?;
     }
@@ -475,50 +719,50 @@ pub(super) async fn ensure_v38_schema(connection: &mut PgConnection) -> Result<(
         reset_stale_manifest_markers(connection).await?;
     }
     ensure_v38_task_index(connection).await?;
-    let has_seq: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM information_schema.columns \
-         WHERE table_schema = current_schema() AND table_name = 'proj_runs' \
-         AND column_name = 'seq')",
-    )
-    .fetch_one(&mut *connection)
-    .await?;
-    if has_seq {
+    if column_exists(connection, "proj_runs", "seq").await? {
         sqlx::query(V38_RUN_SEQ_INDEX)
             .execute(&mut *connection)
             .await?;
     }
-    let history_columns: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM information_schema.columns \
-         WHERE table_schema = current_schema() AND table_name = 'proj_runs' \
-           AND column_name IN ('subagent', 'chat_id', 'bot_id', 'acting_id', 'seq')",
+    if existing_column_count(
+        connection,
+        "proj_runs",
+        &["subagent", "chat_id", "bot_id", "acting_id", "seq"],
     )
-    .fetch_one(&mut *connection)
-    .await?;
-    if history_columns == 5 {
+    .await?
+        == 5
+    {
         sqlx::query(V38_SUBAGENT_HISTORY_INDEX)
             .execute(&mut *connection)
             .await?;
     }
-    let history_page_columns: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM information_schema.columns \
-         WHERE table_schema = current_schema() AND table_name = 'proj_runs' \
-           AND column_name IN ('acting_id', 'subagent', 'started_seq', 'seq', 'status')",
+    if existing_column_count(
+        connection,
+        "proj_runs",
+        &["acting_id", "subagent", "started_seq", "seq", "status"],
     )
-    .fetch_one(&mut *connection)
-    .await?;
-    if history_page_columns == 5 {
+    .await?
+        == 5
+    {
         sqlx::query(V38_RUN_HISTORY_INDEX)
             .execute(&mut *connection)
             .await?;
     }
-    let subagent_thread_columns: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM information_schema.columns \
-         WHERE table_schema = current_schema() AND table_name = 'proj_runs' \
-           AND column_name IN ('chat_id', 'thread_id', 'bot_id', 'acting_id', 'subagent', 'seq')",
+    if existing_column_count(
+        connection,
+        "proj_runs",
+        &[
+            "chat_id",
+            "thread_id",
+            "bot_id",
+            "acting_id",
+            "subagent",
+            "seq",
+        ],
     )
-    .fetch_one(&mut *connection)
-    .await?;
-    if subagent_thread_columns == 6 {
+    .await?
+        == 6
+    {
         sqlx::query(V38_SUBAGENT_THREAD_INDEX)
             .execute(&mut *connection)
             .await?;
@@ -540,13 +784,7 @@ pub(super) async fn ensure_v38_schema(connection: &mut PgConnection) -> Result<(
 /// a still-running older writer can append; the new writer rebuilds from seq0
 /// when it sees them.
 async fn reset_stale_manifest_markers(connection: &mut PgConnection) -> Result<(), SchemaError> {
-    let meta_present: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM information_schema.tables \
-         WHERE table_schema = current_schema() AND table_name = 'meta')",
-    )
-    .fetch_one(&mut *connection)
-    .await?;
-    if !meta_present {
+    if !table_exists(connection, "meta").await? {
         return Ok(());
     }
     let owner: String = sqlx::query_scalar("SELECT current_user")
@@ -579,13 +817,7 @@ async fn reset_stale_manifest_markers(connection: &mut PgConnection) -> Result<(
 async fn ensure_v38_standing_history_column(
     connection: &mut PgConnection,
 ) -> Result<(), SchemaError> {
-    let present: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM information_schema.tables \
-         WHERE table_schema = current_schema() AND table_name = 'proj_standing_firings')",
-    )
-    .fetch_one(&mut *connection)
-    .await?;
-    if present {
+    if table_exists(connection, "proj_standing_firings").await? {
         sqlx::query("ALTER TABLE proj_standing_firings ADD COLUMN IF NOT EXISTS seq BIGINT")
             .execute(&mut *connection)
             .await?;
@@ -595,14 +827,14 @@ async fn ensure_v38_standing_history_column(
 
 /// Adds the ready Task index once an expanded legacy projection has its columns.
 async fn ensure_v38_task_index(connection: &mut PgConnection) -> Result<(), SchemaError> {
-    let columns: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM information_schema.columns \
-         WHERE table_schema = current_schema() AND table_name = 'proj_tasks' \
-           AND column_name IN ('group_id', 'task_id', 'state', 'active_run_id')",
+    if existing_column_count(
+        connection,
+        "proj_tasks",
+        &["group_id", "task_id", "state", "active_run_id"],
     )
-    .fetch_one(&mut *connection)
-    .await?;
-    if columns == 4 {
+    .await?
+        == 4
+    {
         sqlx::query(V38_TASK_READY_INDEX)
             .execute(&mut *connection)
             .await?;
@@ -612,30 +844,32 @@ async fn ensure_v38_task_index(connection: &mut PgConnection) -> Result<(), Sche
 
 /// Adds Watcher baseline identity without advancing either schema baseline.
 async fn ensure_v38_columns(connection: &mut PgConnection) -> Result<(), SchemaError> {
-    let has_runs: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM information_schema.tables \
-         WHERE table_schema = current_schema() AND table_name = 'proj_runs')",
-    )
-    .fetch_one(&mut *connection)
-    .await?;
-    if !has_runs {
+    if !table_exists(connection, "proj_runs").await? {
         return Ok(());
     }
+    let mut alters = String::new();
     for (column, definition) in V38_RUN_BASELINE_COLUMN_SCHEMA {
-        let statement =
-            format!("ALTER TABLE proj_runs ADD COLUMN IF NOT EXISTS {column} {definition}");
-        sqlx::query(sqlx::AssertSqlSafe(statement.as_str()))
-            .execute(&mut *connection)
-            .await?;
+        alters.push_str(&format!(
+            "ALTER TABLE proj_runs ADD COLUMN IF NOT EXISTS {column} {definition};\n"
+        ));
     }
-    let index_columns: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM information_schema.columns \
-         WHERE table_schema = current_schema() AND table_name = 'proj_runs' \
-           AND column_name IN ('standing_work_id', 'standing_scheduled_at', 'seq', 'quiet', 'status')",
+    sqlx::raw_sql(sqlx::AssertSqlSafe(alters))
+        .execute(&mut *connection)
+        .await?;
+    if existing_column_count(
+        connection,
+        "proj_runs",
+        &[
+            "standing_work_id",
+            "standing_scheduled_at",
+            "seq",
+            "quiet",
+            "status",
+        ],
     )
-    .fetch_one(&mut *connection)
-    .await?;
-    if index_columns == 5 {
+    .await?
+        == 5
+    {
         sqlx::query(V38_STANDING_BASELINE_INDEX)
             .execute(&mut *connection)
             .await?;
@@ -647,14 +881,7 @@ async fn ensure_v38_columns(connection: &mut PgConnection) -> Result<(), SchemaE
 /// column. Legacy baseline replacement can temporarily present the older
 /// shape; the next normal open finishes this additive index.
 async fn ensure_v37_event_index(connection: &mut PgConnection) -> Result<(), SchemaError> {
-    let has_kind: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM information_schema.columns \
-         WHERE table_schema = current_schema() AND table_name = 'events' \
-         AND column_name = 'kind')",
-    )
-    .fetch_one(&mut *connection)
-    .await?;
-    if has_kind {
+    if column_exists(connection, "events", "kind").await? {
         sqlx::query(V37_EVENT_INDEX)
             .execute(&mut *connection)
             .await?;
@@ -665,18 +892,16 @@ async fn ensure_v37_event_index(connection: &mut PgConnection) -> Result<(), Sch
 /// Adds the partial File-carrier index only after a legacy projection has all
 /// of its lookup columns. An earlier full index is replaced on convergence.
 async fn ensure_v37_search_index(connection: &mut PgConnection) -> Result<(), SchemaError> {
-    let columns: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM information_schema.columns \
-         WHERE table_schema = current_schema() AND table_name = 'proj_messages' \
-           AND column_name IN ('chat_id', 'file_id', 'seq')",
-    )
-    .fetch_one(&mut *connection)
-    .await?;
-    if columns == 3 {
+    if existing_column_count(connection, "proj_messages", &["chat_id", "file_id", "seq"]).await?
+        == 3
+    {
         let definition: Option<String> = sqlx::query_scalar(
-            "SELECT indexdef FROM pg_indexes \
-             WHERE schemaname = current_schema() \
-               AND indexname = 'proj_messages_chat_file_seq'",
+            "SELECT pg_catalog.pg_get_indexdef(c.oid) \
+             FROM pg_catalog.pg_class c \
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = current_schema() \
+               AND c.relname = 'proj_messages_chat_file_seq' \
+               AND c.relkind IN ('i', 'I')",
         )
         .fetch_optional(&mut *connection)
         .await?;
@@ -710,16 +935,13 @@ pub(super) async fn ensure_v37_entity_index(
 /// denied row must not hold one: the replacement index ignores it, and the old
 /// index is dropped after the new one exists.
 async fn ensure_device_login_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
-    let statements: [&str; 3] = [
-        "ALTER TABLE device_logins ADD COLUMN IF NOT EXISTS denied_at BIGINT",
-        "CREATE UNIQUE INDEX IF NOT EXISTS device_logins_unclaimed_code_live ON device_logins(space_id, code_hash) WHERE owner IS NULL AND denied_at IS NULL",
-        "DROP INDEX IF EXISTS device_logins_unclaimed_code",
-    ];
-    for statement in statements {
-        sqlx::query(sqlx::AssertSqlSafe(statement))
-            .execute(&mut *connection)
-            .await?;
-    }
+    sqlx::raw_sql(
+        "ALTER TABLE device_logins ADD COLUMN IF NOT EXISTS denied_at BIGINT;\n\
+         CREATE UNIQUE INDEX IF NOT EXISTS device_logins_unclaimed_code_live ON device_logins(space_id, code_hash) WHERE owner IS NULL AND denied_at IS NULL;\n\
+         DROP INDEX IF EXISTS device_logins_unclaimed_code;\n",
+    )
+    .execute(&mut *connection)
+    .await?;
     Ok(())
 }
 
@@ -727,30 +949,27 @@ async fn ensure_device_login_schema(connection: &mut PgConnection) -> Result<(),
 pub(super) async fn ensure_cluster_schema(
     connection: &mut PgConnection,
 ) -> Result<(), SchemaError> {
-    let statements: [&str; 17] = [
-        "CREATE TABLE IF NOT EXISTS cluster_nodes (pod_id UUID PRIMARY KEY, pod_addr TEXT NOT NULL DEFAULT '', last_heartbeat TIMESTAMPTZ NOT NULL, draining BOOLEAN NOT NULL DEFAULT false, app_version TEXT)",
-        "ALTER TABLE cluster_nodes ADD COLUMN IF NOT EXISTS app_version TEXT",
-        "CREATE TABLE IF NOT EXISTS space_next_wakeups (space_id UUID PRIMARY KEY, next_due_at BIGINT NOT NULL)",
-        "CREATE INDEX IF NOT EXISTS space_next_wakeups_due ON space_next_wakeups(next_due_at)",
-        "ALTER TABLE space_leases ADD COLUMN IF NOT EXISTS owner_pod_id UUID",
-        "ALTER TABLE space_leases ADD COLUMN IF NOT EXISTS draining BOOLEAN NOT NULL DEFAULT false",
-        "CREATE TABLE IF NOT EXISTS space_worker_cleanups (space_id UUID PRIMARY KEY, epoch BIGINT NOT NULL, keep_data BOOLEAN NOT NULL, created_at BIGINT NOT NULL)",
-        "ALTER TABLE neha_schema ADD COLUMN IF NOT EXISTS min_reader_version BIGINT",
-        "UPDATE neha_schema SET min_reader_version = version WHERE min_reader_version IS NULL",
-        "ALTER TABLE host_schema ADD COLUMN IF NOT EXISTS min_reader_version BIGINT",
-        "UPDATE host_schema SET min_reader_version = version WHERE min_reader_version IS NULL",
-        "CREATE TABLE IF NOT EXISTS auth_state (kind TEXT NOT NULL, key TEXT NOT NULL, value BYTEA NOT NULL, expires_at BIGINT NOT NULL, PRIMARY KEY(kind, key))",
-        "CREATE INDEX IF NOT EXISTS auth_state_expires ON auth_state(expires_at)",
-        "CREATE TABLE IF NOT EXISTS rate_limit_attempts (id BIGSERIAL PRIMARY KEY, kind TEXT NOT NULL, key TEXT NOT NULL, at BIGINT NOT NULL)",
-        "CREATE INDEX IF NOT EXISTS rate_limit_attempts_key ON rate_limit_attempts(kind, key, at)",
-        "CREATE INDEX IF NOT EXISTS rate_limit_attempts_kind ON rate_limit_attempts(kind, at)",
-        "CREATE INDEX IF NOT EXISTS cluster_nodes_app_version ON cluster_nodes(app_version)",
-    ];
-    for statement in statements {
-        sqlx::query(sqlx::AssertSqlSafe(statement))
-            .execute(&mut *connection)
-            .await?;
-    }
+    sqlx::raw_sql(
+        "CREATE TABLE IF NOT EXISTS cluster_nodes (pod_id UUID PRIMARY KEY, pod_addr TEXT NOT NULL DEFAULT '', last_heartbeat TIMESTAMPTZ NOT NULL, draining BOOLEAN NOT NULL DEFAULT false, app_version TEXT);\n\
+         ALTER TABLE cluster_nodes ADD COLUMN IF NOT EXISTS app_version TEXT;\n\
+         CREATE TABLE IF NOT EXISTS space_next_wakeups (space_id UUID PRIMARY KEY, next_due_at BIGINT NOT NULL);\n\
+         CREATE INDEX IF NOT EXISTS space_next_wakeups_due ON space_next_wakeups(next_due_at);\n\
+         ALTER TABLE space_leases ADD COLUMN IF NOT EXISTS owner_pod_id UUID;\n\
+         ALTER TABLE space_leases ADD COLUMN IF NOT EXISTS draining BOOLEAN NOT NULL DEFAULT false;\n\
+         CREATE TABLE IF NOT EXISTS space_worker_cleanups (space_id UUID PRIMARY KEY, epoch BIGINT NOT NULL, keep_data BOOLEAN NOT NULL, created_at BIGINT NOT NULL);\n\
+         ALTER TABLE neha_schema ADD COLUMN IF NOT EXISTS min_reader_version BIGINT;\n\
+         UPDATE neha_schema SET min_reader_version = version WHERE min_reader_version IS NULL;\n\
+         ALTER TABLE host_schema ADD COLUMN IF NOT EXISTS min_reader_version BIGINT;\n\
+         UPDATE host_schema SET min_reader_version = version WHERE min_reader_version IS NULL;\n\
+         CREATE TABLE IF NOT EXISTS auth_state (kind TEXT NOT NULL, key TEXT NOT NULL, value BYTEA NOT NULL, expires_at BIGINT NOT NULL, PRIMARY KEY(kind, key));\n\
+         CREATE INDEX IF NOT EXISTS auth_state_expires ON auth_state(expires_at);\n\
+         CREATE TABLE IF NOT EXISTS rate_limit_attempts (id BIGSERIAL PRIMARY KEY, kind TEXT NOT NULL, key TEXT NOT NULL, at BIGINT NOT NULL);\n\
+         CREATE INDEX IF NOT EXISTS rate_limit_attempts_key ON rate_limit_attempts(kind, key, at);\n\
+         CREATE INDEX IF NOT EXISTS rate_limit_attempts_kind ON rate_limit_attempts(kind, at);\n\
+         CREATE INDEX IF NOT EXISTS cluster_nodes_app_version ON cluster_nodes(app_version);\n",
+    )
+    .execute(&mut *connection)
+    .await?;
     Ok(())
 }
 
@@ -790,28 +1009,24 @@ pub(super) async fn ensure_migrate_reader(
         .fetch_one(&mut *connection)
         .await?;
     let schema = quote_pg_identifier(&schema);
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "GRANT USAGE ON SCHEMA {schema} TO {MIGRATE_READER}"
-    )))
-    .execute(&mut *connection)
-    .await?;
+    let mut script = format!("GRANT USAGE ON SCHEMA {schema} TO {MIGRATE_READER};\n");
     for table in MIGRATE_READER_TABLES {
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "GRANT SELECT ON {schema}.{table} TO {MIGRATE_READER}"
-        )))
-        .execute(&mut *connection)
-        .await?;
         let policy = format!("{table}_migrate_read");
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "DO $$ BEGIN \
-             IF NOT EXISTS (SELECT 1 FROM pg_policies \
-             WHERE schemaname = current_schema() AND tablename = '{table}' AND policyname = '{policy}') THEN \
-             CREATE POLICY {policy} ON {schema}.{table} FOR SELECT TO {MIGRATE_READER} USING (true); \
-             END IF; END $$"
-        )))
+        script.push_str(&format!(
+            "GRANT SELECT ON {schema}.{table} TO {MIGRATE_READER};\n\
+             DO $neha$ BEGIN \
+               IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_policy p \
+                 JOIN pg_catalog.pg_class c ON c.oid = p.polrelid \
+                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+                 WHERE n.nspname = current_schema() AND c.relname = '{table}' AND p.polname = '{policy}') THEN \
+                 CREATE POLICY {policy} ON {table} FOR SELECT TO {MIGRATE_READER} USING (true); \
+               END IF; \
+             END $neha$;\n"
+        ));
+    }
+    sqlx::raw_sql(sqlx::AssertSqlSafe(script))
         .execute(&mut *connection)
         .await?;
-    }
     Ok(())
 }
 
@@ -824,15 +1039,7 @@ pub(super) async fn grant_runtime_role(connection: &mut PgConnection) -> Result<
     let Some(role) = std::env::var("NEHA_PG_RUNTIME_ROLE").ok() else {
         return Ok(());
     };
-    if role.is_empty()
-        || !role.bytes().enumerate().all(|(index, byte)| {
-            if index == 0 {
-                byte.is_ascii_alphabetic() || byte == b'_'
-            } else {
-                byte.is_ascii_alphanumeric() || byte == b'_'
-            }
-        })
-    {
+    if !valid_role(&role) {
         return Err(SchemaError::Database(sqlx::Error::Configuration(
             "NEHA_PG_RUNTIME_ROLE must be a simple SQL identifier".into(),
         )));
@@ -840,18 +1047,15 @@ pub(super) async fn grant_runtime_role(connection: &mut PgConnection) -> Result<
     let current_schema: String = sqlx::query_scalar("SELECT current_schema()")
         .fetch_one(&mut *connection)
         .await?;
-    for statement in [
-        format!("GRANT USAGE ON SCHEMA {current_schema} TO {role}"),
-        format!(
-            "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA {current_schema} TO {role}"
-        ),
-        format!("GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA {current_schema} TO {role}"),
-        format!("GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA {current_schema} TO {role}"),
-    ] {
-        sqlx::query(sqlx::AssertSqlSafe(statement))
-            .execute(&mut *connection)
-            .await?;
-    }
+    let current_schema = quote_pg_identifier(&current_schema);
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "GRANT USAGE ON SCHEMA {current_schema} TO {role};\n\
+         GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA {current_schema} TO {role};\n\
+         GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA {current_schema} TO {role};\n\
+         GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA {current_schema} TO {role};\n"
+    )))
+    .execute(&mut *connection)
+    .await?;
     Ok(())
 }
 
@@ -874,18 +1078,15 @@ async fn grant_gateway_role(connection: &mut PgConnection) -> Result<(), SchemaE
     let current_schema: String = sqlx::query_scalar("SELECT current_schema()")
         .fetch_one(&mut *connection)
         .await?;
-    for statement in [
-        format!("GRANT USAGE ON SCHEMA {current_schema} TO {role}"),
-        format!("GRANT SELECT ON cluster_nodes, host_spaces, space_leases TO {role}"),
-        "DROP POLICY IF EXISTS neha_gateway_routing ON space_leases".to_owned(),
-        format!(
-            "CREATE POLICY neha_gateway_routing ON space_leases FOR SELECT TO {role} USING (true)"
-        ),
-    ] {
-        sqlx::query(sqlx::AssertSqlSafe(statement))
-            .execute(&mut *connection)
-            .await?;
-    }
+    let current_schema = quote_pg_identifier(&current_schema);
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "GRANT USAGE ON SCHEMA {current_schema} TO {role};\n\
+         GRANT SELECT ON cluster_nodes, host_spaces, space_leases TO {role};\n\
+         DROP POLICY IF EXISTS neha_gateway_routing ON space_leases;\n\
+         CREATE POLICY neha_gateway_routing ON space_leases FOR SELECT TO {role} USING (true);\n"
+    )))
+    .execute(&mut *connection)
+    .await?;
     Ok(())
 }
 
@@ -905,23 +1106,27 @@ async fn baseline_versions(
     space_table: &str,
     host_table: &str,
 ) -> Result<(Option<i64>, Option<i64>), SchemaError> {
+    let probe = [space_table, host_table];
+    let present: Vec<String> = sqlx::query_scalar(
+        "SELECT c.relname::text \
+         FROM pg_catalog.pg_class c \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = current_schema() \
+           AND c.relname = ANY($1) \
+           AND c.relkind IN ('r', 'p', 'v', 'f')",
+    )
+    .bind(&probe[..])
+    .fetch_all(&mut *connection)
+    .await?;
     let mut versions = [None, None];
-    for table in [space_table, host_table] {
-        let exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM information_schema.tables \
-             WHERE table_schema = current_schema() AND table_name = $1)",
-        )
-        .bind(table)
-        .fetch_one(&mut *connection)
-        .await?;
-        if !exists {
+    for (slot, table) in [space_table, host_table].into_iter().enumerate() {
+        if !present.iter().any(|name| name == table) {
             continue;
         }
         let version: i64 =
             sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT version FROM {table}")))
                 .fetch_one(&mut *connection)
                 .await?;
-        let slot = if table == space_table { 0 } else { 1 };
         versions[slot] = Some(version);
     }
     Ok((versions[0], versions[1]))
@@ -930,94 +1135,40 @@ async fn baseline_versions(
 /// Checks only the issued v36 subset so an expanded v36 database is not
 /// mistaken for an incomplete legacy baseline.
 async fn space_tables_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
-    for table in BASELINE_V36_TABLES
+    let required: Vec<&str> = BASELINE_V36_TABLES
         .iter()
         .copied()
         .filter(|table| !matches!(*table, "space_master_keys" | "space_next_wakeups"))
-    {
-        let exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM information_schema.tables \
-             WHERE table_schema = current_schema() AND table_name = $1)",
-        )
-        .bind(table)
-        .fetch_one(&mut *connection)
-        .await?;
-        if !exists {
-            return Ok(false);
-        }
-    }
-    Ok(true)
+        .collect();
+    Ok(existing_table_count(connection, &required).await? == required.len())
 }
 
 pub(crate) async fn v37_tables_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
-    for table in V37_TABLES {
-        let exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM information_schema.tables \
-             WHERE table_schema = current_schema() AND table_name = $1)",
-        )
-        .bind(table)
-        .fetch_one(&mut *connection)
-        .await?;
-        if !exists {
-            return Ok(false);
-        }
+    if existing_table_count(connection, &V37_TABLES).await? != V37_TABLES.len() {
+        return Ok(false);
     }
-    for (column, _) in V37_RUN_COLUMN_SCHEMA {
-        let exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM information_schema.columns \
-             WHERE table_schema = current_schema() AND table_name = 'proj_runs' \
-             AND column_name = $1)",
-        )
-        .bind(column)
-        .fetch_one(&mut *connection)
-        .await?;
-        if !exists {
-            return Ok(false);
-        }
-    }
-    Ok(true)
+    let columns: [&str; V37_RUN_COLUMN_SCHEMA.len()] =
+        std::array::from_fn(|index| V37_RUN_COLUMN_SCHEMA[index].0);
+    Ok(existing_column_count(connection, "proj_runs", &columns).await? == columns.len())
 }
 
 pub(crate) async fn v38_tables_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
     // The File-scope projection is a runtime read model: a Pod that starts
     // without the owner URL cannot create it, so admission must refuse an old
     // database and point the operator at `migrate-schema --expand`.
-    for table in V38_TABLES.into_iter().chain(V38_PROJECTION_TABLES) {
-        let exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM information_schema.tables \
-             WHERE table_schema = current_schema() AND table_name = $1)",
-        )
-        .bind(table)
-        .fetch_one(&mut *connection)
-        .await?;
-        if !exists {
-            return Ok(false);
-        }
-    }
-    for (column, _) in V38_RUN_BASELINE_COLUMN_SCHEMA {
-        let exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM information_schema.columns \
-             WHERE table_schema = current_schema() AND table_name = 'proj_runs' \
-             AND column_name = $1)",
-        )
-        .bind(column)
-        .fetch_one(&mut *connection)
-        .await?;
-        if !exists {
-            return Ok(false);
-        }
-    }
-    let standing_history_seq: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM information_schema.columns \
-         WHERE table_schema = current_schema() AND table_name = 'proj_standing_firings' \
-         AND column_name = 'seq')",
-    )
-    .fetch_one(&mut *connection)
-    .await?;
-    if !standing_history_seq {
+    let tables: Vec<&str> = V38_TABLES
+        .into_iter()
+        .chain(V38_PROJECTION_TABLES)
+        .collect();
+    if existing_table_count(connection, &tables).await? != tables.len() {
         return Ok(false);
     }
-    Ok(true)
+    let columns: [&str; V38_RUN_BASELINE_COLUMN_SCHEMA.len()] =
+        std::array::from_fn(|index| V38_RUN_BASELINE_COLUMN_SCHEMA[index].0);
+    if existing_column_count(connection, "proj_runs", &columns).await? != columns.len() {
+        return Ok(false);
+    }
+    column_exists(connection, "proj_standing_firings", "seq").await
 }
 
 async fn check_version(
@@ -1051,34 +1202,7 @@ async fn check_version(
 pub(super) async fn enable_space_security(
     connection: &mut PgConnection,
 ) -> Result<(), SchemaError> {
-    for table in SPACE_TABLES {
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "ALTER TABLE {table} ENABLE ROW LEVEL SECURITY"
-        )))
-        .execute(&mut *connection)
-        .await?;
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "ALTER TABLE {table} FORCE ROW LEVEL SECURITY"
-        )))
-        .execute(&mut *connection)
-        .await?;
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "DROP POLICY IF EXISTS neha_space_isolation ON {table}"
-        )))
-        .execute(&mut *connection)
-        .await?;
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "CREATE POLICY neha_space_isolation ON {table} USING (space_id = neha_current_space_id()) WITH CHECK (space_id = neha_current_space_id())"
-        )))
-        .execute(&mut *connection)
-        .await?;
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "DROP TRIGGER IF EXISTS neha_assign_space_id ON {table}"
-        )))
-        .execute(&mut *connection)
-        .await?;
-    }
-    sqlx::query("DROP FUNCTION IF EXISTS neha_assign_space_id()")
+    sqlx::raw_sql(sqlx::AssertSqlSafe(SPACE_SECURITY_SQL.as_str()))
         .execute(&mut *connection)
         .await?;
     Ok(())
@@ -2601,6 +2725,164 @@ mod tests {
                 .await
                 .unwrap();
         }
+        cleanup.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn postgres_fresh_baseline_matches_full_convergence() {
+        use sqlx::Connection as _;
+
+        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+            return;
+        };
+        let (runtime, fresh_schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let fresh_admin = crate::postgres::test_admin_pool(&url, &fresh_schema)
+            .await
+            .unwrap();
+
+        // Initialize an independent empty schema exclusively through the full
+        // convergence path so any drift in either direction is caught.
+        let converged_schema = format!("neha_converge_{}", uuid::Uuid::new_v4().simple());
+        let mut conn = sqlx::PgConnection::connect(&url).await.unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "CREATE SCHEMA {converged_schema};\nSET search_path TO {converged_schema}, public;\n"
+        )))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        let mut tx = conn.begin().await.unwrap();
+        super::initialize_convergence(&mut tx).await.unwrap();
+        tx.commit().await.unwrap();
+        conn.close().await.unwrap();
+        let converged_admin = crate::postgres::test_admin_pool(&url, &converged_schema)
+            .await
+            .unwrap();
+
+        #[derive(Debug, Eq, PartialEq)]
+        struct CatalogSnapshot {
+            columns: Vec<(String, String, String, bool, String)>,
+            constraints: Vec<(String, String, String, String)>,
+            indexes: Vec<(String, String)>,
+            rls: Vec<(String, String, String, bool, bool, String, String)>,
+            space_version: (i64, i64),
+            host_version: (i64, i64),
+        }
+
+        async fn snapshot_catalog(pool: &sqlx::PgPool, schema: &str) -> CatalogSnapshot {
+            let schema_prefix = format!("{schema}.");
+            let columns: Vec<(String, String, String, bool, String)> = sqlx::query_as(
+                "SELECT c.relname::text, a.attname::text, \
+                        pg_catalog.format_type(a.atttypid, a.atttypmod), a.attnotnull, \
+                        COALESCE(pg_catalog.pg_get_expr(ad.adbin, ad.adrelid), '') \
+                 FROM pg_catalog.pg_attribute a \
+                 JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
+                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+                 LEFT JOIN pg_catalog.pg_attrdef ad \
+                   ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum \
+                 WHERE n.nspname = current_schema() \
+                   AND c.relkind IN ('r', 'p') \
+                   AND a.attnum > 0 AND NOT a.attisdropped \
+                 ORDER BY c.relname, a.attnum",
+            )
+            .fetch_all(pool)
+            .await
+            .unwrap();
+            let constraints: Vec<(String, String, String, String)> = sqlx::query_as(
+                "SELECT c.relname::text, con.conname::text, con.contype::text, \
+                        pg_catalog.pg_get_constraintdef(con.oid) \
+                 FROM pg_catalog.pg_constraint con \
+                 JOIN pg_catalog.pg_class c ON c.oid = con.conrelid \
+                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+                 WHERE n.nspname = current_schema() \
+                 ORDER BY c.relname, con.conname",
+            )
+            .fetch_all(pool)
+            .await
+            .unwrap();
+            let indexes: Vec<(String, String)> = sqlx::query_as(
+                "SELECT indexname::text, indexdef::text \
+                 FROM pg_indexes WHERE schemaname = current_schema() \
+                 ORDER BY indexname",
+            )
+            .fetch_all(pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|(name, def): (String, String)| (name, def.replace(&schema_prefix, "<schema>.")))
+            .collect();
+            let rls: Vec<(String, String, String, bool, bool, String, String)> = sqlx::query_as(
+                "SELECT c.relname::text, COALESCE(p.polname::text, ''), \
+                        COALESCE(p.polcmd::text, ''), \
+                        c.relrowsecurity, c.relforcerowsecurity, \
+                        COALESCE(pg_catalog.pg_get_expr(p.polqual, p.polrelid), ''), \
+                        COALESCE(pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid), '') \
+                 FROM pg_catalog.pg_class c \
+                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+                 LEFT JOIN pg_catalog.pg_policy p ON p.polrelid = c.oid \
+                 WHERE n.nspname = current_schema() AND c.relkind IN ('r', 'p') \
+                 ORDER BY c.relname, p.polname",
+            )
+            .fetch_all(pool)
+            .await
+            .unwrap();
+            let space_version: (i64, i64) =
+                sqlx::query_as("SELECT version, min_reader_version FROM neha_schema")
+                    .fetch_one(pool)
+                    .await
+                    .unwrap();
+            let host_version: (i64, i64) =
+                sqlx::query_as("SELECT version, min_reader_version FROM host_schema")
+                    .fetch_one(pool)
+                    .await
+                    .unwrap();
+            CatalogSnapshot {
+                columns,
+                constraints,
+                indexes,
+                rls,
+                space_version,
+                host_version,
+            }
+        }
+
+        let fresh_snap = snapshot_catalog(&fresh_admin, &fresh_schema).await;
+        let converged_snap = snapshot_catalog(&converged_admin, &converged_schema).await;
+        assert_eq!(
+            fresh_snap, converged_snap,
+            "fresh baseline fast path must match full convergence bidirectionally"
+        );
+
+        super::initialize(&fresh_admin).await.unwrap();
+        let after_reinit = snapshot_catalog(&fresh_admin, &fresh_schema).await;
+        assert_eq!(
+            fresh_snap, after_reinit,
+            "re-running initialize on a fresh baseline must be idempotent"
+        );
+
+        // Runtime schema admission must still fail closed when neha_runtime
+        // lacks table privileges (matching information_schema privilege checks).
+        crate::postgres::verify_schema_versions(&runtime)
+            .await
+            .unwrap();
+        sqlx::query("REVOKE ALL ON TABLE proj_file_scopes FROM neha_runtime")
+            .execute(&fresh_admin)
+            .await
+            .unwrap();
+        assert!(
+            crate::postgres::verify_schema_versions(&runtime)
+                .await
+                .is_err(),
+            "verify_schema_versions must reject tables inaccessible to neha_runtime"
+        );
+
+        converged_admin.close().await;
+        let mut cleanup = sqlx::PgConnection::connect(&url).await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DROP SCHEMA {converged_schema} CASCADE"
+        )))
+        .execute(&mut cleanup)
+        .await
+        .unwrap();
         cleanup.close().await.unwrap();
     }
 }
