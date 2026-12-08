@@ -1,21 +1,52 @@
 const fs = require("node:fs");
 const { spawnSync } = require("node:child_process");
 
-/** The paired Computer id, only when its pairing belongs to this Local Space. */
-function localComputerId(configFile, spaceUrl) {
-  if (typeof spaceUrl !== "string" || spaceUrl === "") return null;
-  let expected;
+/** The stable key of a Space URL.
+ *
+ * Version 2 stores a Local Space's key without the random port its browser
+ * hostname carries, so a restart still finds the same pairing. Every other
+ * Space keeps its origin. The rule matches the CLI's `space_key`.
+ */
+function spaceKey(value) {
+  if (typeof value !== "string" || value === "") return null;
+  let url;
   try {
-    expected = new URL(spaceUrl).origin;
+    url = new URL(value);
   } catch {
     return null;
   }
+  if (url.protocol === "http:" && /^neha-[0-9a-f]{16}\.localhost$/.test(url.hostname)) {
+    return `http://${url.hostname}`;
+  }
+  return url.origin;
+}
+
+/** The Computer id one pairing entry records for this Space, if any. */
+function entryComputer(entry, expected) {
+  if (typeof entry?.computer !== "string" || entry.computer.trim() === "") return null;
+  if (typeof entry.space_url === "string" && spaceKey(entry.space_url) === expected) return entry.computer;
+  if (typeof entry.space_key === "string" && spaceKey(entry.space_key) === expected) return entry.computer;
+  return null;
+}
+
+/** The paired Computer id, only when its pairing belongs to this Local Space.
+ *
+ * Reads both the version 1 single record and the version 2 `spaces` table, so
+ * an existing desktop pairing keeps working after the CLI upgrades the file.
+ */
+function localComputerId(configFile, spaceUrl) {
+  const expected = spaceKey(spaceUrl);
+  if (expected === null) return null;
   try {
     const config = JSON.parse(fs.readFileSync(configFile, "utf8"));
-    if (typeof config?.computer !== "string" || config.computer.trim() === "") return null;
-    if (typeof config.space_url !== "string") return null;
-    if (new URL(config.space_url).origin !== expected) return null;
-    return config.computer;
+    if (Array.isArray(config?.spaces)) {
+      for (const entry of config.spaces) {
+        const computer = entryComputer(entry, expected);
+        if (computer !== null) return computer;
+      }
+      return null;
+    }
+    return entryComputer(config, expected);
   } catch {
     return null;
   }

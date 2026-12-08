@@ -13,6 +13,7 @@ use neha::id::Id;
 use neha::surface::{
     ClientFrame, CommandCall, FileSummary, PROTOCOL_VERSION, STANDING_WORK_CAPABILITY, ServerFrame,
 };
+use neha_space::diagnostics::scrub_error;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
@@ -518,6 +519,24 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
         restrict(parent, 0o700)?;
     }
     let temporary = path.with_extension(format!("tmp-{}", std::process::id()));
+    let result = write_private_temporary(&temporary, bytes)
+        .and_then(|()| {
+            fs::rename(&temporary, path)
+                .with_context(|| format!("cannot move the file to {}", path.display()))
+        })
+        .and_then(|()| restrict(path, 0o600))
+        .and_then(|()| sync_parent_directory(path));
+    if result.is_err() {
+        // A failed write must not leave its temporary behind for the next
+        // attempt to trip over; the final name was never replaced.
+        let _ = fs::remove_file(&temporary);
+    }
+
+    result
+}
+
+/// Writes one private temporary file and makes its bytes durable.
+fn write_private_temporary(temporary: &Path, bytes: &[u8]) -> Result<()> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -526,18 +545,51 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
         options.mode(0o600);
     }
     let mut file = options
-        .open(&temporary)
+        .open(temporary)
         .with_context(|| format!("cannot write {}", temporary.display()))?;
     {
         use std::io::Write as _;
         file.write_all(bytes)?;
         file.sync_all()?;
     }
-    drop(file);
-    fs::rename(&temporary, path)
-        .with_context(|| format!("cannot move the file to {}", path.display()))?;
-    restrict(path, 0o600)?;
 
+    Ok(())
+}
+
+/// Makes a rename durable by syncing the directory that holds the file.
+///
+/// Windows has no portable way to open a directory for this; the file's own
+/// contents are still synced before the rename.
+#[cfg(unix)]
+fn sync_parent_directory(path: &Path) -> Result<()> {
+    let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    else {
+        return Ok(());
+    };
+    let directory =
+        fs::File::open(parent).with_context(|| format!("cannot open {}", parent.display()))?;
+    match directory.sync_all() {
+        Ok(()) => Ok(()),
+        // Some platforms refuse to sync a directory. The file's own bytes and
+        // the rename were already synced; only the metadata ordering is left
+        // to the platform's ordinary flush.
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::InvalidInput | std::io::ErrorKind::Unsupported
+            ) =>
+        {
+            Ok(())
+        }
+        Err(error) => Err(error).with_context(|| format!("cannot sync {}", parent.display())),
+    }
+}
+
+/// Makes a rename durable by syncing the directory that holds the file.
+#[cfg(not(unix))]
+fn sync_parent_directory(_path: &Path) -> Result<()> {
     Ok(())
 }
 
@@ -837,11 +889,15 @@ async fn accepted(response: reqwest::Response) -> Result<reqwest::Response> {
         return Ok(response);
     }
     let body: Value = response.json().await.unwrap_or(Value::Null);
-    let code = body["code"].as_str().unwrap_or("error");
-    let message = body["message"]
-        .as_str()
-        .or(status.canonical_reason())
-        .unwrap_or("no message");
+    // The Space chooses these strings, and the CLI prints the error; a
+    // control character must not reach the terminal.
+    let code = scrub_error(body["code"].as_str().unwrap_or("error"));
+    let message = scrub_error(
+        body["message"]
+            .as_str()
+            .or(status.canonical_reason())
+            .unwrap_or("no message"),
+    );
     bail!("the Space refused ({code}): {message}");
 }
 

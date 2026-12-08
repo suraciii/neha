@@ -25,8 +25,8 @@ use pairing::{
     refuse_older_pairing, refuse_workspaces, same_origin, space_key_for,
 };
 pub(crate) use pairing::{
-    cli_session_name, credential_path, display_pairing_code, migrate_legacy_credential,
-    normalized_any_space_url,
+    cli_session_name, credential_path, display_pairing_code, is_loopback_space_url,
+    migrate_legacy_credential, normalized_any_space_url,
 };
 
 use std::collections::HashMap;
@@ -86,7 +86,15 @@ pub async fn run(space: Option<String>, workspace: Option<PathBuf>) -> Result<()
     let pairings = Pairings::load()?;
     let expected = desktop_space_url()?;
     let mut configs = selected_pairings(&pairings, space.as_deref(), expected.as_deref())?;
-    apply_workspace(&mut configs, space.is_some(), workspace)?;
+    // The refusal below is about the saved table, not about how many Spaces
+    // this run narrowed itself to: one `--workspace` must never be written
+    // over several pairings just because an environment variable selected one.
+    apply_workspace(
+        &mut configs,
+        space.is_some(),
+        pairings.spaces().len(),
+        workspace,
+    )?;
     let configs = configs
         .into_iter()
         .map(|config| {
@@ -96,12 +104,12 @@ pub async fn run(space: Option<String>, workspace: Option<PathBuf>) -> Result<()
             })
         })
         .collect::<Result<Vec<_>>>()?;
+    // Validate the whole pairing table with the selected Spaces' current
+    // roots: serving one Space must not leave its overridden Workspace
+    // overlapping another pairing's.
     refuse_workspaces(
         &pairing_directory,
-        &configs
-            .iter()
-            .map(|config| config.workspace.clone())
-            .collect::<Vec<_>>(),
+        &pairing_table_workspaces(&pairings, &configs),
     )?;
 
     for config in &configs {
@@ -119,6 +127,10 @@ pub async fn run(space: Option<String>, workspace: Option<PathBuf>) -> Result<()
     let denied = denied_paths()?;
     // A machine that cannot fence a command never serves as a Computer.
     fence(&hidden)?;
+    // The machine's one physical screen has one controller, whichever Space
+    // asks. All channels share this gate; their Workspaces and credentials
+    // stay separate.
+    let machine_controls: screen::MachineControls = Default::default();
     let (stop_tx, _) = tokio::sync::watch::channel(false);
     let mut shutdown = signals::Stop::install().context("cannot listen for a stop signal")?;
     let mut tasks = tokio::task::JoinSet::new();
@@ -126,7 +138,10 @@ pub async fn run(space: Option<String>, workspace: Option<PathBuf>) -> Result<()
         let hidden = hidden.clone();
         let denied = denied.clone();
         let stopped = stop_tx.subscribe();
-        tasks.spawn(async move { serve_space(config, false, hidden, denied, stopped).await });
+        let machine = machine_controls.clone();
+        tasks.spawn(async move {
+            serve_space(config, false, hidden, denied, stopped, Some(machine)).await
+        });
     }
     supervise(tasks, stop_tx, &mut shutdown).await
 }
@@ -156,12 +171,16 @@ pub fn pairings() -> Result<()> {
 
 /// Forgets one Space's pairing and keeps every other Space.
 pub fn unpair(space: &str) -> Result<()> {
-    let mut saved = Pairings::load_optional()?.unwrap_or_default();
-    let config = saved
-        .find(space)?
-        .with_context(|| format!("no Local Computer pairing matches {space}"))?;
-    saved.remove(&config.space_key);
-    saved.save()?;
+    // Re-read under the machine's lock: another Space may have been paired or
+    // forgotten while this command was starting.
+    let config = Pairings::update(|saved| {
+        let config = saved
+            .find(space)?
+            .with_context(|| format!("no Local Computer pairing matches {space}"))?;
+        saved.remove(&config.space_key);
+
+        Ok(config)
+    })?;
     println!(
         "Unpaired Computer {} from {}.",
         config.computer, config.space_url
@@ -181,7 +200,7 @@ pub async fn worker() -> Result<()> {
     println!("Workspace root: {}", config.workspace.display());
     let (stop_tx, stopped) = tokio::sync::watch::channel(false);
     let mut shutdown = signals::Stop::install().context("cannot listen for a stop signal")?;
-    let serving = serve_space(config, true, Vec::new(), Vec::new(), stopped);
+    let serving = serve_space(config, true, Vec::new(), Vec::new(), stopped, None);
     tokio::pin!(serving);
     tokio::select! {
         result = &mut serving => result,
@@ -204,6 +223,7 @@ async fn serve_space(
     hidden: Vec<PathBuf>,
     denied: Vec<PathBuf>,
     mut stopped: tokio::sync::watch::Receiver<bool>,
+    machine: Option<screen::MachineControls>,
 ) -> Result<()> {
     // Refuse a saved Space URL this build cannot serve before opening
     // anything: a Local Computer keeps the origin it paired with (loopback or
@@ -231,6 +251,7 @@ async fn serve_space(
             Arc::clone(&runtimes),
             &acknowledged,
             channel_stop.clone(),
+            machine.clone(),
         ));
         let served = tokio::select! {
             () = stop_requested(&mut stopped) => {
@@ -363,6 +384,7 @@ fn selected_pairings(
 fn apply_workspace(
     configs: &mut [Config],
     explicit_space: bool,
+    paired: usize,
     workspace: Option<PathBuf>,
 ) -> Result<()> {
     let Some(workspace) = workspace else {
@@ -370,11 +392,11 @@ fn apply_workspace(
     };
     // One directory cannot be the Workspace of several Spaces: each Bot folder
     // would be visible to every Space.
-    if !explicit_space && configs.len() > 1 {
+    if !explicit_space && paired > 1 {
         bail!(
             "this machine is paired with {} Spaces; pass --space with --workspace to choose the \
              Space that gets {}",
-            configs.len(),
+            paired,
             workspace.display()
         );
     }
@@ -387,6 +409,30 @@ fn apply_workspace(
     }
 
     Ok(())
+}
+
+/// Returns every saved Workspace with the selected Spaces' roots substituted.
+///
+/// The final overlap check covers the whole table, so a `--workspace` override
+/// for one Space cannot leave another pairing's root nested in it.
+fn pairing_table_workspaces(pairings: &Pairings, selected: &[Config]) -> Vec<PathBuf> {
+    let mut table: Vec<PathBuf> = pairings
+        .spaces()
+        .iter()
+        .map(|saved| saved.workspace.clone())
+        .collect();
+    for config in selected {
+        match pairings
+            .spaces()
+            .iter()
+            .position(|saved| saved.space_key == config.space_key)
+        {
+            Some(index) => table[index] = config.workspace.clone(),
+            None => table.push(config.workspace.clone()),
+        }
+    }
+
+    table
 }
 
 /// Watches stdin for the desktop shell closing its private pipe.
@@ -875,6 +921,7 @@ pub mod test_support {
             Arc::default(),
             false,
             tokio::sync::watch::channel(false).0,
+            None,
         )
         .await
     }

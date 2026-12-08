@@ -5,7 +5,7 @@
 //! the same activity state that retires it, control routes only for the session
 //! the Space named, and channel teardown joins every screen before shutdown.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -63,6 +63,79 @@ pub(super) struct ScreenSession {
 
 pub(super) type Screens = Arc<Mutex<HashMap<String, ScreenSession>>>;
 
+/// The machine's one physical screen, claimed by one Space's session at a time.
+///
+/// A Local Computer serves several Spaces, but the display, keyboard, and
+/// pointer are one machine resource. Each Space's authority can name a
+/// controller independently; this gate admits one at a time and keeps the
+/// others in FIFO order. A session that has not been admitted injects nothing.
+#[derive(Default)]
+pub(super) struct MachineControl {
+    /// The `(Space key, session)` allowed to drive the machine now.
+    owner: Option<(String, String)>,
+    /// Sessions waiting for the machine in arrival order.
+    waiting: VecDeque<(String, String)>,
+}
+
+impl MachineControl {
+    /// Claims the machine for one Space's session.
+    ///
+    /// Returns whether the caller owns it now. A denial keeps the session in
+    /// FIFO order so a release hands the machine over; a repeated claim of a
+    /// session already waiting changes nothing.
+    pub(super) fn claim(&mut self, space_key: &str, session: &str) -> bool {
+        let owner = (space_key.to_owned(), session.to_owned());
+        match &self.owner {
+            None => {
+                self.owner = Some(owner);
+                true
+            }
+            Some(current) if *current == owner => true,
+            Some(_) => {
+                if !self.waiting.contains(&owner) {
+                    self.waiting.push_back(owner);
+                }
+                false
+            }
+        }
+    }
+
+    /// Whether this Space's session owns the machine's screen.
+    pub(super) fn owns(&self, space_key: &str, session: &str) -> bool {
+        self.owner
+            .as_ref()
+            .is_some_and(|(owner_space, owner_session)| {
+                owner_space == space_key && owner_session == session
+            })
+    }
+
+    /// Releases one session's claim, promoting the oldest waiting session.
+    pub(super) fn release(&mut self, space_key: &str, session: &str) {
+        let owner = (space_key.to_owned(), session.to_owned());
+        if self.owner.as_ref() == Some(&owner) {
+            self.owner = self.waiting.pop_front();
+            return;
+        }
+        self.waiting.retain(|waiting| waiting != &owner);
+    }
+
+    /// Releases every claim of one Space, for a channel that is ending.
+    pub(super) fn release_space(&mut self, space_key: &str) {
+        self.waiting
+            .retain(|(waiting_space, _)| waiting_space != space_key);
+        if self
+            .owner
+            .as_ref()
+            .is_some_and(|(owner_space, _)| owner_space == space_key)
+        {
+            self.owner = self.waiting.pop_front();
+        }
+    }
+}
+
+/// The machine-level control gate every local channel shares.
+pub(super) type MachineControls = Arc<Mutex<MachineControl>>;
+
 /// The screens a User holds on this Computer, as the Space last stated.
 ///
 /// The Space is the authority on control: it sends
@@ -77,6 +150,8 @@ pub(super) struct ControlState {
     space_key: String,
     space_url: String,
     computer_id: String,
+    /// The machine gate this local channel shares with every other Space.
+    machine: Option<MachineControls>,
     /// Connected viewer bridges on the shared Local display.
     viewers: usize,
     action_guard: Arc<tokio::sync::Mutex<()>>,
@@ -118,6 +193,7 @@ impl ControlState {
 
     fn end_route(&mut self, session: &str) {
         if self.sessions.remove(session) {
+            self.release_machine(session);
             self.report("computer.control.changed");
         }
     }
@@ -135,6 +211,54 @@ impl ControlState {
         self.space_url = config.space_url.clone();
         self.computer_id = config.computer.clone();
         self
+    }
+
+    /// Shares one machine-level control gate with every other Space.
+    pub(super) fn with_machine(mut self, machine: Option<MachineControls>) -> Self {
+        self.machine = machine;
+        self
+    }
+
+    /// Claims the machine for one session, or queues it behind the owner.
+    fn claim_machine(&self, session: &str) {
+        if let Some(machine) = &self.machine
+            && let Ok(mut gate) = machine.lock()
+        {
+            gate.claim(&self.space_key, session);
+        }
+    }
+
+    /// Releases one session's machine claim, promoting a waiting Space.
+    fn release_machine(&self, session: &str) {
+        if let Some(machine) = &self.machine
+            && let Ok(mut gate) = machine.lock()
+        {
+            gate.release(&self.space_key, session);
+        }
+    }
+
+    /// Releases every machine claim this channel holds.
+    fn release_machine_space(&self) {
+        if let Some(machine) = &self.machine
+            && let Ok(mut gate) = machine.lock()
+        {
+            gate.release_space(&self.space_key);
+        }
+    }
+
+    /// Whether input from this Space's session may reach the machine now.
+    ///
+    /// A worker has no shared machine and needs no gate. A local channel that
+    /// does not own the machine refuses input: the Space on the other side may
+    /// already believe its User controls the screen.
+    fn may_inject(&self, session: &str) -> bool {
+        match &self.machine {
+            None => true,
+            Some(machine) => machine
+                .lock()
+                .map(|gate| gate.owns(&self.space_key, session))
+                .unwrap_or(false),
+        }
     }
 
     pub(super) async fn order_local_action(
@@ -188,11 +312,13 @@ impl ControlState {
             let replaced = self
                 .bots
                 .insert(bot.to_owned(), session.to_owned())
-                .filter(|previous| previous != session)
-                .inspect(|previous| {
-                    self.sessions.remove(previous);
-                });
+                .filter(|previous| previous != session);
+            if let Some(previous) = &replaced {
+                self.sessions.remove(previous);
+                self.release_machine(previous);
+            }
             self.sessions.insert(session.to_owned());
+            self.claim_machine(session);
             self.report("computer.control.changed");
             // Controlling a screen holds it; a claim after a grace keeps it.
             self.leases.insert(bot.to_owned());
@@ -809,6 +935,11 @@ pub(super) fn inject_control(
     if !state.routes(session, bot) {
         return Ok(());
     }
+    // Another Space's session may own the machine's physical screen; a
+    // session that has not been admitted must not inject anything.
+    if !state.may_inject(session) {
+        return Ok(());
+    }
     match state.inject(desktops, bot, &[event]) {
         Ok(()) => state.record_input(session, bot, event),
         Err(reason) if state.local => {
@@ -906,6 +1037,9 @@ fn release_session(desktops: &Desktops, controls: &Controls, session: &str) -> V
 /// holding a key or button.
 fn release_all_control(desktops: &Desktops, controls: &Controls) {
     if let Ok(mut state) = controls.lock() {
+        // A channel that ends releases the machine even when its Space never
+        // sent the release notice; the next waiting Space takes over.
+        state.release_machine_space();
         for (bot, mut held) in state.release_all_input() {
             if state.local {
                 if let Err(reason) = neha_computer::screen_backend::LocalScreen::from_environment()
@@ -1785,6 +1919,108 @@ mod tests {
                 "aborting finish() while contended must not leak in_flight"
             );
             tokio::task::yield_now().await;
+        }
+    }
+
+    /// One local channel sharing a machine-level control gate.
+    fn gated_controls(space_key: &str, machine: &super::MachineControls) -> super::Controls {
+        Arc::new(Mutex::new(
+            super::ControlState::new(true)
+                .with_space(&super::Config {
+                    space_key: space_key.to_owned(),
+                    space_url: space_key.to_owned(),
+                    computer: "01890a5d-ac96-774b-bcce-b302099a8057".to_owned(),
+                    token: "machine-token".to_owned(),
+                    workspace: std::env::temp_dir(),
+                })
+                .with_machine(Some(machine.clone())),
+        ))
+    }
+
+    #[test]
+    fn a_second_space_waits_for_the_machines_screen_in_fifo_order() {
+        let machine: super::MachineControls = Default::default();
+        let first = gated_controls("https://a.example.com", &machine);
+        let second = gated_controls("https://b.example.com", &machine);
+        let third = gated_controls("https://c.example.com", &machine);
+        first
+            .lock()
+            .unwrap()
+            .set("session-a", "bot-a", true, true, 1);
+        second
+            .lock()
+            .unwrap()
+            .set("session-b", "bot-b", true, true, 1);
+        third
+            .lock()
+            .unwrap()
+            .set("session-c", "bot-c", true, true, 1);
+
+        // Each Space's authority named a controller, but only one may drive
+        // the machine's physical screen; the later claims inject nothing.
+        assert!(first.lock().unwrap().may_inject("session-a"));
+        assert!(!second.lock().unwrap().may_inject("session-b"));
+        assert!(!third.lock().unwrap().may_inject("session-c"));
+
+        // Releasing the first admission hands the machine to the oldest wait,
+        // never to the newest claim.
+        first.lock().unwrap().end_route("session-a");
+        assert!(!first.lock().unwrap().may_inject("session-a"));
+        assert!(second.lock().unwrap().may_inject("session-b"));
+        assert!(!third.lock().unwrap().may_inject("session-c"));
+
+        second.lock().unwrap().end_route("session-b");
+        assert!(third.lock().unwrap().may_inject("session-c"));
+    }
+
+    #[test]
+    fn each_space_releases_only_the_keys_its_own_session_held() {
+        let machine: super::MachineControls = Default::default();
+        let first = gated_controls("https://a.example.com", &machine);
+        let second = gated_controls("https://b.example.com", &machine);
+        first
+            .lock()
+            .unwrap()
+            .set("session-a", "bot-a", true, true, 1);
+        second
+            .lock()
+            .unwrap()
+            .set("session-b", "bot-b", true, true, 1);
+
+        {
+            let mut state = first.lock().unwrap();
+            state.record_input(
+                "session-a",
+                "bot-a",
+                ControlEvent::Key {
+                    keysym: 0xffe1,
+                    pressed: true,
+                },
+            );
+            let (bot, mut held) = state
+                .release_input("session-a")
+                .expect("the owner holds a key");
+            assert_eq!(bot, "bot-a");
+            assert!(!held.releases().is_empty());
+        }
+        {
+            let mut state = second.lock().unwrap();
+            state.record_input(
+                "session-b",
+                "bot-b",
+                ControlEvent::Button {
+                    button: 1,
+                    pressed: true,
+                },
+            );
+            // A waiting Space injected nothing, so nothing of the owner can
+            // be released from its state; its own held input is untouched.
+            assert!(state.release_input("session-a").is_none());
+            let (bot, mut held) = state
+                .release_input("session-b")
+                .expect("the waiting Space keeps its own held input");
+            assert_eq!(bot, "bot-b");
+            assert!(!held.releases().is_empty());
         }
     }
 }

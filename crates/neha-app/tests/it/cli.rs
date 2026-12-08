@@ -783,6 +783,21 @@ fn line_reader(stream: impl std::io::Read + Send + 'static) -> mpsc::Receiver<St
     received
 }
 
+/// Reads a daemon's stderr, echoing each line so a failure stays diagnosable.
+fn error_reader(stream: impl std::io::Read + Send + 'static) -> mpsc::Receiver<String> {
+    let (lines, received) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stream).lines().map_while(Result::ok) {
+            eprintln!("[computer stderr] {line}");
+            if lines.send(line).is_err() {
+                break;
+            }
+        }
+    });
+
+    received
+}
+
 /// Starts the CLI in the background and returns readers of its stdout and
 /// stderr.
 fn spawn_cli(
@@ -1297,6 +1312,8 @@ struct ComputerDaemon {
     child: Option<Child>,
     lines: mpsc::Receiver<String>,
     output: String,
+    errors: mpsc::Receiver<String>,
+    error_output: String,
 }
 
 impl ComputerDaemon {
@@ -1306,15 +1323,19 @@ impl ComputerDaemon {
         command
             .args(arguments)
             .env("NEHA_CREDENTIAL", credential)
-            .stdout(Stdio::piped());
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         machine.apply(&mut command);
         let mut child = command.spawn().expect("neha computer starts");
         let lines = line_reader(child.stdout.take().unwrap());
+        let errors = error_reader(child.stderr.take().unwrap());
 
         Self {
             child: Some(child),
             lines,
             output: String::new(),
+            errors,
+            error_output: String::new(),
         }
     }
 
@@ -1325,6 +1346,41 @@ impl ComputerDaemon {
             line == expected
         });
         self.output = output;
+    }
+
+    /// Reads this daemon's stderr until one line contains `needle`.
+    ///
+    /// The daemon reports a refused channel on stderr; waiting for it proves
+    /// the refusal was handled instead of inferring it from a later state.
+    fn expect_error_line(&mut self, needle: &str) {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            assert!(
+                !remaining.is_zero(),
+                "the daemon did not report `{needle}`; stderr:\n{}",
+                self.error_output
+            );
+            match self
+                .errors
+                .recv_timeout(remaining.min(Duration::from_millis(500)))
+            {
+                Ok(line) => {
+                    self.error_output.push_str(&line);
+                    self.error_output.push('\n');
+                    if line.contains(needle) {
+                        return;
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    panic!(
+                        "the daemon's stderr closed before it reported `{needle}`; stderr:\n{}",
+                        self.error_output
+                    );
+                }
+            }
+        }
     }
 
     /// Stops the daemon and waits for it to go.

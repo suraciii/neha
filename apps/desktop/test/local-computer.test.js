@@ -36,6 +36,53 @@ test("does not hand a Local Space another pairing's Computer id", (t) => {
   assert.equal(localComputerId(file, "http://127.0.0.1:7444"), null);
 });
 
+test("reads the version 2 pairing table and matches a local Space across ports", (t) => {
+  const file = fixture(t, {
+    version: 2,
+    spaces: [
+      {
+        space_key: "https://other.example.com",
+        space_url: "https://other.example.com",
+        computer: "p-remote",
+        token: "never expose this",
+        workspace: "/work/other",
+      },
+      {
+        space_key: "http://neha-0123456789abcdef.localhost",
+        space_url: "http://neha-0123456789abcdef.localhost:7337",
+        computer: "p-local",
+        token: "never expose this",
+        workspace: "/work/local",
+      },
+    ],
+  });
+
+  assert.equal(localComputerId(file, "http://neha-0123456789abcdef.localhost:7337"), "p-local");
+  // A restarted Local Space on another random port still names the same key.
+  assert.equal(localComputerId(file, "http://neha-0123456789abcdef.localhost:7444"), "p-local");
+  assert.equal(localComputerId(file, "http://neha-0123456789abcdef.localhost"), "p-local");
+  assert.equal(localComputerId(file, "https://other.example.com"), "p-remote");
+  assert.equal(localComputerId(file, "https://missing.example.com"), null);
+});
+
+test("a hand-made local hostname keeps its port in the version 2 table", (t) => {
+  const file = fixture(t, {
+    version: 2,
+    spaces: [
+      {
+        space_key: "http://neha-dev.localhost:7000",
+        space_url: "http://neha-dev.localhost:7000",
+        computer: "p-dev",
+        token: "never expose this",
+        workspace: "/work/dev",
+      },
+    ],
+  });
+
+  assert.equal(localComputerId(file, "http://neha-dev.localhost:7000"), "p-dev");
+  assert.equal(localComputerId(file, "http://neha-dev.localhost:7001"), null);
+});
+
 test("returns null for a missing or unreadable pairing", (t) => {
   assert.equal(localComputerId(path.join(os.tmpdir(), "missing-computer.json"), "http://127.0.0.1:7337"), null);
   const file = fixture(t, "not json");

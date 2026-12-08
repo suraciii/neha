@@ -174,13 +174,29 @@ impl Pairings {
         Self::upgraded(document.spaces)
     }
 
-    /// Derives the key of a record written before keys existed, and refuses a
-    /// file that pairs one Space twice.
+    /// Derives the key of a record written before keys existed, refuses a key
+    /// that does not belong to its URL, and refuses a file that pairs one
+    /// Space twice.
     fn upgraded(mut spaces: Vec<Config>) -> Result<Self> {
         for space in &mut spaces {
+            let expected = space_key_for(&space.space_url).with_context(|| {
+                format!(
+                    "the saved computer configuration has an unusable Space URL: {}",
+                    space.space_url
+                )
+            })?;
             if space.space_key.trim().is_empty() {
-                space.space_key = space_key_for(&space.space_url)
-                    .unwrap_or_else(|_| space.space_url.trim_end_matches('/').to_owned());
+                // A version 1 record predates keys; deriving one must not move
+                // the record or its Workspace.
+                space.space_key = expected;
+            } else if space.space_key != expected {
+                bail!(
+                    "the saved computer configuration pairs {} with space key {}; expected {}; \
+                     run `neha computer pair` again",
+                    space.space_url,
+                    space.space_key,
+                    expected
+                );
             }
         }
         let mut seen = std::collections::HashSet::new();
@@ -260,11 +276,6 @@ impl Pairings {
         Some(self.spaces.remove(index))
     }
 
-    /// Saves every pairing at the machine's configuration path.
-    pub(super) fn save(&self) -> Result<()> {
-        self.save_to(&config_path()?)
-    }
-
     /// Saves every pairing atomically at one path.
     fn save_to(&self, path: &Path) -> Result<()> {
         let document = Document {
@@ -273,6 +284,74 @@ impl Pairings {
         };
         client::write_private(path, &serde_json::to_vec(&document)?)
     }
+
+    /// Applies one update after re-reading the file, under the machine's lock.
+    ///
+    /// Pairing can wait minutes for approval. Writing the snapshot loaded
+    /// before that wait would drop a pairing or an unpair another process made
+    /// meanwhile, so every write re-reads and changes its own record in place.
+    pub(super) fn update<R>(mutate: impl FnOnce(&mut Self) -> Result<R>) -> Result<R> {
+        Self::update_at(&config_path()?, mutate)
+    }
+
+    /// Applies one update at a known path, for the unit tests.
+    fn update_at<R>(path: &Path, mutate: impl FnOnce(&mut Self) -> Result<R>) -> Result<R> {
+        let _lock = PairingLock::acquire(path)?;
+        let mut saved = Self::load_optional_from(path)?.unwrap_or_default();
+        let result = mutate(&mut saved)?;
+        saved.save_to(path)?;
+
+        Ok(result)
+    }
+}
+
+/// The file lock that serializes updates to one pairing document.
+struct PairingLock {
+    /// Holding the descriptor holds the lock; closing it releases the lock.
+    _file: std::fs::File,
+}
+
+impl PairingLock {
+    /// Opens and locks `<path>.lock`, creating it privately when missing.
+    fn acquire(path: &Path) -> Result<Self> {
+        let lock_path = lock_path(path);
+        if let Some(parent) = lock_path.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("cannot create {}", parent.display()))?;
+            client::restrict(parent, 0o700)?;
+        }
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).write(true).create(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600);
+        }
+        let file = options
+            .open(&lock_path)
+            .with_context(|| format!("cannot open {}", lock_path.display()))?;
+        client::restrict(&lock_path, 0o600)?;
+        file.lock()
+            .with_context(|| format!("cannot lock {}", lock_path.display()))?;
+
+        Ok(Self { _file: file })
+    }
+}
+
+impl Drop for PairingLock {
+    fn drop(&mut self) {
+        // Closing the descriptor would release the lock too; the explicit
+        // unlock keeps the intent local to this guard.
+        let _ = self._file.unlock();
+    }
+}
+
+/// Returns the lock file that serializes writes to one pairing document.
+fn lock_path(path: &Path) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".lock");
+
+    path.with_file_name(name)
 }
 
 /// Pairs this machine with a Space, on this machine or another.
@@ -304,7 +383,7 @@ pub async fn pair(
     if let Some(workspace) = workspace.as_deref() {
         refuse_workspace(&config_directory, workspace)?;
     }
-    let mut pairings = Pairings::load_optional()?.unwrap_or_default();
+    let pairings = Pairings::load_optional()?.unwrap_or_default();
 
     // The explicit Space decides the flow before any ticket is read or any
     // request is made: a Space on another machine pairs through a code, and so
@@ -317,7 +396,7 @@ pub async fn pair(
     if pairing_code {
         let space_url = explicit_space
             .context("--pairing-code needs --space <url> to name the Space it pairs with")?;
-        return pair_with_code(space_url, workspace, &config_directory, &mut pairings, yes).await;
+        return pair_with_code(space_url, workspace, &config_directory, &pairings, yes).await;
     }
     let remote_space = explicit_space
         .clone()
@@ -329,14 +408,7 @@ pub async fn pair(
                  --space names another machine"
             );
         }
-        return pair_with_code(
-            remote_space,
-            workspace,
-            &config_directory,
-            &mut pairings,
-            yes,
-        )
-        .await;
+        return pair_with_code(remote_space, workspace, &config_directory, &pairings, yes).await;
     }
 
     // Everything up to the confirmation only reads local files. The User must
@@ -457,8 +529,7 @@ pub async fn pair(
         token: paired.credential,
         workspace,
     };
-    pairings.upsert(config.clone());
-    pairings.save()?;
+    save_pairing(&config, &config_directory)?;
     println!(
         "Paired Computer {} with {}.",
         config.computer, config.space_url
@@ -494,7 +565,7 @@ async fn pair_with_code(
     space_url: String,
     workspace: Option<PathBuf>,
     config_directory: &Path,
-    pairings: &mut Pairings,
+    pairings: &Pairings,
     yes: bool,
 ) -> Result<()> {
     let (workspace, secure_workspace) =
@@ -538,12 +609,33 @@ async fn pair_with_code(
         token,
         workspace,
     };
-    pairings.upsert(config.clone());
-    pairings.save()?;
+    save_pairing(&config, config_directory)?;
     println!(
         "Paired Computer {} with {}.",
         config.computer, config.space_url
     );
+
+    Ok(())
+}
+
+/// Records one pairing after re-reading the file under the machine's lock.
+///
+/// The Workspace is checked against the pairing table as it is now, not the
+/// snapshot taken before this pairing waited for approval.
+fn save_pairing(config: &Config, config_directory: &Path) -> Result<()> {
+    Pairings::update(|saved| save_pairing_into(saved, config, config_directory))
+}
+
+/// Records one pairing in an already loaded table, refusing a Workspace the
+/// table's other Spaces use.
+fn save_pairing_into(saved: &mut Pairings, config: &Config, config_directory: &Path) -> Result<()> {
+    // The record being replaced does not conflict with itself, but every other
+    // current record is checked against the new Workspace and against each
+    // other.
+    let mut table: Vec<PathBuf> = other_workspaces(saved, &config.space_key);
+    table.push(config.workspace.clone());
+    refuse_workspaces(config_directory, &table)?;
+    saved.upsert(config.clone());
 
     Ok(())
 }
@@ -583,7 +675,10 @@ pub(super) async fn wait_for_remote_approval(
                  `neha computer pair --space {space_url}` again"
             ),
             Ok(Err(error)) => {
-                eprintln!("warning: a pairing poll failed; retrying: {error:#}");
+                eprintln!(
+                    "warning: a pairing poll failed; retrying: {}",
+                    scrub_error(&format!("{error:#}"))
+                );
                 budget.retry_delay()
             }
             Err(_) => {
@@ -683,7 +778,7 @@ fn parsed_space_origin(url: &str) -> Result<reqwest::Url> {
 }
 
 /// Returns whether a Space origin is the Space on this machine.
-pub(super) fn is_loopback_space_url(origin: &str) -> bool {
+pub(crate) fn is_loopback_space_url(origin: &str) -> bool {
     reqwest::Url::parse(origin)
         .ok()
         .and_then(|url| url.host_str().map(str::to_owned))
@@ -725,14 +820,25 @@ fn space_key_of(space_url: &str) -> String {
 
 /// Returns whether a host is a Local Space's own browser hostname.
 ///
-/// `neha-<hash>.localhost` belongs to exactly one Space start after another,
-/// so the port is not part of its identity; no other loopback or public host
-/// has that property.
+/// The Space generates `neha-<16 lowercase hex>.localhost` from its home
+/// directory ([`neha_space::server::proxy`]), so that exact shape belongs to
+/// one Space start after another and the port is not part of its identity.
+/// A hand-made name such as `neha-dev.localhost` is an ordinary host: its
+/// ports are separate Spaces.
 fn is_browser_host(host: &str) -> bool {
+    let host = host.to_ascii_lowercase();
     let Some((local, domain)) = host.split_once('.') else {
         return false;
     };
-    domain == "localhost" && local.starts_with("neha-") && local.len() > "neha-".len()
+    let Some(hash) = local.strip_prefix("neha-") else {
+        return false;
+    };
+
+    domain == "localhost"
+        && hash.len() == 16
+        && hash
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 /// Returns the name this machine reports to a remote Space.
@@ -1737,11 +1843,11 @@ fn resolved_path(path: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod pairings_tests {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     use super::{
-        Config, Pairings, refuse_workspace_among, space_key_for, space_workspace_from,
-        workspace_slug,
+        Config, Pairings, refuse_workspace_among, save_pairing_into, space_key_for,
+        space_workspace_from, workspace_slug,
     };
 
     /// One saved pairing for a Space, with values a fixture can compare.
@@ -1828,6 +1934,166 @@ mod pairings_tests {
             space_key_for("https://neha.example.com/").unwrap(),
             "https://neha.example.com"
         );
+        // Only the exact generator shape is the stable browser host. A hand-
+        // made name, a short hash, a long one, and non-hex text are ordinary
+        // hosts whose ports are separate Spaces.
+        for host in [
+            "http://neha-dev.localhost:7000",
+            "http://neha-0123456789abcde.localhost:7000",
+            "http://neha-0123456789abcdef0.localhost:7000",
+            "http://neha-0123456789abcdeg.localhost:7000",
+        ] {
+            assert_eq!(space_key_for(host).unwrap(), host.trim_end_matches('/'));
+        }
+        assert_ne!(
+            space_key_for("http://neha-dev.localhost:7000").unwrap(),
+            space_key_for("http://neha-dev.localhost:7001").unwrap()
+        );
+        // URL hosts are compared lowercase, so an uppercase spelling of the
+        // generator's hash is the same Local Space.
+        assert_eq!(
+            space_key_for("http://neha-0123456789ABCDEF.localhost:7000").unwrap(),
+            "http://neha-0123456789abcdef.localhost"
+        );
+    }
+
+    #[test]
+    fn a_version_two_pairing_refuses_a_key_that_is_not_its_url() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("computer.json");
+        std::fs::write(
+            &path,
+            r#"{
+                "version": 2,
+                "spaces": [{
+                    "space_key": "https://wrong.example.com",
+                    "space_url": "https://neha.example.com",
+                    "computer": "01890a5d-ac96-774b-bcce-b302099a8057",
+                    "token": "machine-token",
+                    "workspace": "/workspaces/neha"
+                }]
+            }"#,
+        )
+        .unwrap();
+
+        let error = format!("{:#}", Pairings::load_from(&path).unwrap_err());
+        assert!(
+            error.contains("space key https://wrong.example.com")
+                && error.contains("expected https://neha.example.com"),
+            "{error}"
+        );
+
+        // A Local Space's key deliberately omits the port, so a URL whose
+        // port changed still matches its record.
+        std::fs::write(
+            &path,
+            r#"{
+                "version": 2,
+                "spaces": [{
+                    "space_key": "http://neha-0123456789abcdef.localhost",
+                    "space_url": "http://neha-0123456789abcdef.localhost:7444",
+                    "computer": "01890a5d-ac96-774b-bcce-b302099a8057",
+                    "token": "machine-token",
+                    "workspace": "/workspaces/local"
+                }]
+            }"#,
+        )
+        .unwrap();
+        let saved = Pairings::load_from(&path).unwrap();
+        assert_eq!(saved.spaces().len(), 1);
+        assert_eq!(
+            saved.spaces()[0].space_url,
+            "http://neha-0123456789abcdef.localhost:7444"
+        );
+    }
+
+    #[test]
+    fn interleaved_pair_writers_keep_every_record() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("computer.json");
+        Pairings::update_at(&path, |saved| {
+            saved.upsert(config("https://first.example.com", "/workspaces/first"));
+            Ok(())
+        })
+        .unwrap();
+
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let mut writers = Vec::new();
+        for (space_url, workspace) in [
+            ("https://second.example.com", "/workspaces/second"),
+            ("https://third.example.com", "/workspaces/third"),
+        ] {
+            let path = path.clone();
+            let barrier = std::sync::Arc::clone(&barrier);
+            let config = config(space_url, workspace);
+            writers.push(std::thread::spawn(move || {
+                // Both writers saw the same old table before either stored its
+                // record, as pairing does while it waits for approval.
+                let stale = Pairings::load_optional_from(&path).unwrap().unwrap();
+                assert_eq!(stale.spaces().len(), 1);
+                barrier.wait();
+                Pairings::update_at(&path, |saved| {
+                    saved.upsert(config);
+                    Ok(())
+                })
+                .unwrap();
+            }));
+        }
+        for writer in writers {
+            writer.join().unwrap();
+        }
+
+        let saved = Pairings::load_from(&path).unwrap();
+        let mut keys: Vec<&str> = saved
+            .spaces()
+            .iter()
+            .map(|space| space.space_key.as_str())
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "https://first.example.com",
+                "https://second.example.com",
+                "https://third.example.com",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_pairing_workspace_is_checked_against_the_table_as_it_is_now() {
+        let first = config("https://first.example.com", "/workspaces/first");
+        let second = config("https://second.example.com", "/workspaces/second");
+        let mut saved = Pairings::single(first);
+        saved.upsert(second);
+
+        // A pairing that finished while another Space already took this
+        // directory must not add a second record on it.
+        let new = config("https://third.example.com", "/workspaces/second");
+        let error = save_pairing_into(&mut saved, &new, Path::new("/config"))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("more than one Space"), "{error}");
+        assert_eq!(saved.spaces().len(), 2, "the refused record was not added");
+    }
+
+    #[test]
+    fn a_failed_pairing_write_leaves_no_temporary_behind() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("computer.json");
+        // Renaming a file over a directory fails after the temporary exists.
+        std::fs::create_dir(&path).unwrap();
+        let pairings = Pairings::single(config("https://neha.example.com", "/workspaces/neha"));
+
+        pairings.save_to(&path).unwrap_err();
+
+        let leftovers: Vec<String> = std::fs::read_dir(directory.path())
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("computer.tmp-"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
     }
 
     #[test]

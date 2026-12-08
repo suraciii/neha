@@ -133,6 +133,29 @@ fn remote_pairing_client() -> Result<reqwest::Client> {
         .context("cannot build the pairing HTTP client")
 }
 
+/// Whether a pairing-code exchange may use the environment's proxy.
+///
+/// A loopback Space is on this machine; the start and poll bodies carry the
+/// machine's new token and its poll secret, so a system proxy must not see
+/// them. A Space reached over the network keeps the environment's policy.
+fn pairing_code_uses_proxy(space_url: &str) -> bool {
+    !crate::computer::is_loopback_space_url(space_url)
+}
+
+/// The HTTP client for a pairing-code exchange.
+fn pairing_code_client(space_url: &str) -> Result<reqwest::Client> {
+    let builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
+    let builder = if pairing_code_uses_proxy(space_url) {
+        builder
+    } else {
+        builder.no_proxy()
+    };
+
+    builder
+        .build()
+        .context("cannot build the pairing HTTP client")
+}
+
 /// Starts a remote pairing and returns the code to show the User.
 pub async fn start_pairing(
     space_url: &str,
@@ -141,7 +164,7 @@ pub async fn start_pairing(
     token: &str,
     poll_secret: &str,
 ) -> Result<StartedPairing> {
-    let response = remote_pairing_client()?
+    let response = pairing_code_client(space_url)?
         .post(format!(
             "{}/api/computers/pair",
             space_url.trim_end_matches('/')
@@ -176,7 +199,7 @@ pub async fn start_pairing(
 
 /// Polls one remote pairing. A 404 means the Space forgot the pairing.
 pub async fn poll_pairing(space_url: &str, device: &str, poll_secret: &str) -> Result<PairingPoll> {
-    let response = remote_pairing_client()?
+    let response = pairing_code_client(space_url)?
         .post(format!(
             "{}/api/computers/pair/{device}",
             space_url.trim_end_matches('/')
@@ -413,5 +436,29 @@ mod tests {
             matches!(polled, DeviceLoginPoll::Denied),
             "a declined SignIn stops the wait: {polled:?}"
         );
+    }
+
+    #[test]
+    fn a_loopback_pairing_code_exchange_ignores_the_system_proxy() {
+        // The start and poll carry the machine's token and poll secret, and a
+        // Space on this machine is reached directly, never through a proxy.
+        for local in [
+            "http://127.0.0.1:7337",
+            "http://[::1]:7337",
+            "https://localhost:7337",
+            "http://neha-0123456789abcdef.localhost:7337",
+        ] {
+            assert!(
+                !pairing_code_uses_proxy(local),
+                "{local} must bypass the system proxy"
+            );
+        }
+        // A Space on another machine keeps the environment's proxy policy.
+        for remote in ["https://neha.example.com", "https://space.example.com:8443"] {
+            assert!(
+                pairing_code_uses_proxy(remote),
+                "{remote} keeps the configured proxy"
+            );
+        }
     }
 }
