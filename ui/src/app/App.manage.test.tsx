@@ -1,12 +1,10 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
-
 import { cleanup, fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type { Model } from "@/shared/api";
 import { formatBytes, ProtocolError } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
+import { declValue, findRules, mediaQueries } from "@/test/cssAudit";
 import { space } from "@/test/fakeSpace";
 import {
   anyPanelText,
@@ -57,6 +55,16 @@ vi.mock("@/shared/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api")>()),
   Commands: (await import("@/test/fakeSpace")).FakeCommands,
 }));
+
+function shellPadding(): string {
+  const app = findRules(".app", { path: "app/shell/shell.css" }).find(
+    (rule) => mediaQueries(rule).length === 0,
+  );
+  if (!app) throw new Error("no base .app rule");
+  const padding = declValue(app, "padding");
+  if (padding === undefined) throw new Error("no .app padding");
+  return padding;
+}
 
 describe("App management", () => {
   it("lets the Bot owner set the Group response mode", async () => {
@@ -3003,27 +3011,36 @@ describe("App management", () => {
   it("keeps the roster reachable on a narrow viewport", () => {
     // The roster is the only navigation the client has, so the narrow layout
     // keeps it in place except beside a surface the User opened.
-    const css = readFileSync(resolve(process.cwd(), "src/app/styles.css"), "utf8");
-    const narrow = css.slice(css.indexOf("@media (max-width: 900px)"));
-    expect(narrow).toMatch(/\.app--detail \.roster[^{]*\{[^}]*display:\s*none/);
-    expect(narrow).not.toMatch(/\n\s*\.roster\s*\{[^}]*display:\s*none/);
+    const hidden = findRules(".app--detail .roster", {
+      path: "app/shell/Roster.css",
+      media: "(max-width: 900px)",
+    });
+    expect(hidden.some((rule) => declValue(rule, "display") === "none")).toBe(true);
+    // No phone breakpoint may hide the roster itself, not only the 900px band
+    // the surface list lives in.
+    const roster = findRules(".roster", { path: "app/shell/Roster.css" });
+    expect(roster.length).toBeGreaterThan(0);
+    const hiddenRoster = roster.filter(
+      (rule) =>
+        declValue(rule, "display") === "none" &&
+        mediaQueries(rule).some((query) => /\(max-width: (?:900|560|360)px\)/.test(query)),
+    );
+    expect(hiddenRoster).toEqual([]);
   });
 
   it("keeps the roster's ends out of the notch and the home indicator", () => {
     // The roster fills a phone's screen, so its first and last rows must clear
     // an installed window's notch and home indicator.
-    const css = readFileSync(resolve(process.cwd(), "src/app/styles.css"), "utf8");
-    expect(css).toMatch(
-      /\.app\s*\{[^}]*padding:\s*var\(--safe-top\) var\(--safe-right\) var\(--safe-bottom\) var\(--safe-left\)/,
+    expect(shellPadding()).toBe(
+      "var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left)",
     );
   });
 
   it("keeps a management page's Back out of the notch", () => {
     // A narrow viewport shows one surface at a time, so a management page's head
     // carries the Back action; the notch must not cover it.
-    const css = readFileSync(resolve(process.cwd(), "src/app/styles.css"), "utf8");
-    expect(css).toMatch(
-      /\.app\s*\{[^}]*padding:\s*var\(--safe-top\) var\(--safe-right\) var\(--safe-bottom\) var\(--safe-left\)/,
+    expect(shellPadding()).toBe(
+      "var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left)",
     );
   });
 

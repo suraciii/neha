@@ -30,6 +30,11 @@ function deferEntryStyles(): Plugin {
 }
 
 export default defineConfig({
+  css: {
+    // Vite 8 bundles Lightning CSS. The native nesting and the cascade layers
+    // the client authors are lowered here, and one compressor handles both.
+    transformer: "lightningcss",
+  },
   plugins: [solid(), deferEntryStyles()],
   resolve: {
     // The client is organized by Feature-Sliced Design; `@/` names `src/` so a

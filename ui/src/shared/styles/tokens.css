@@ -1,0 +1,257 @@
+@layer tokens {
+  /* ==========================================================================
+   Neha browser client
+   The tokens come from the visual design; the components are the first
+   production implementation of the client spec.
+   ========================================================================== */
+
+  /* The interface face is Inter, the neutral grotesk the visual reference draws
+   in; Noto Sans SC carries Chinese, and Geist Mono stays the code face. */
+
+  @font-face {
+    font-family: "Inter";
+    src: url("/fonts/Inter-latin.woff2") format("woff2");
+    font-weight: 400 700;
+    font-style: normal;
+    font-display: swap;
+  }
+
+  @font-face {
+    font-family: "Neha Sans SC";
+    src: url("/fonts/NotoSansSC-subset.woff2") format("woff2");
+    font-weight: 400;
+    font-style: normal;
+    font-display: swap;
+  }
+
+  /* impeccable-disable overused-font -- Geist Mono is the bundled code face for commands, URLs, and machine data; Inter is the interface face. */
+
+  @font-face {
+    font-family: "Geist Mono";
+    src: url("/fonts/GeistMono-latin.woff2") format("woff2");
+    font-weight: 400 600;
+    font-style: normal;
+    font-display: swap;
+  }
+
+  :root {
+    color-scheme: light;
+    /* One safe-area vocabulary for the browser and installed client. The signed-in
+     shell owns these insets once; fixed overlays own them separately. Android's
+     shell zeroes the values after applying the same insets natively. */
+    --safe-top: env(safe-area-inset-top, 0px);
+    --safe-right: env(safe-area-inset-right, 0px);
+    --safe-bottom: env(safe-area-inset-bottom, 0px);
+    --safe-left: env(safe-area-inset-left, 0px);
+    --font-sans:
+      "Inter", "Neha Sans SC", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+    --font-mono: "Geist Mono", "SFMono-Regular", "Cascadia Code", Consolas, monospace;
+
+    /* The light ground is the reference's white app surface. The raised, sunken,
+     sidebar, selected, and line roles are neutral grey steps around it, so the
+     chrome reads as one neutral family rather than a white ground with warm
+     patches. The Android app's warm window background (`#f8f7f5`,
+     `Theme.Grok` / `color/appBackground`) is the phone app's own window and is
+     not the web client's ground; the dark theme turns the same neutral role
+     list over onto the product's near-black ground. */
+    --ground: #ffffff;
+    --bg: #ffffff;
+    --raised: #ffffff;
+    --sunken: #ebebeb;
+    --sidebar: #f7f7f7;
+
+    --ink: #0a0a0a;
+    --ink-2: #3c3c3c;
+    --ink-3: #525252;
+    --ink-4: #606060;
+    /* The quiet time the reference draws lighter than quaternary ink. It is the
+     lightest grey that still keeps 4.5:1 on the light chat ground. */
+    --ink-time: #767676;
+
+    --line: #e8e8e8;
+    --line-soft: #efefef;
+    --line-strong: #d4d4d4;
+    --control-line: #8a8a8a;
+
+    --ink-hover: rgba(10, 10, 10, 0.06);
+    --ink-hover-soft: rgba(10, 10, 10, 0.045);
+
+    --accent: #0a0a0a;
+    --accent-2: #1f1f1f;
+    --accent-soft: #e1e1e1;
+    --accent-line: #d4d4d4;
+    --accent-wash: #f2f2f2;
+
+    --attention: #0a0a0a;
+    --attention-soft: #e8e8e8;
+    --attention-line: #cfcfcf;
+    --attention-ink: #ffffff;
+
+    --danger: #b42318;
+    --danger-soft: #fbe9e7;
+    --danger-line: #f2c9c4;
+    --success: #166f30;
+
+    /* The dimmed ground a dialog covers the client with, and the two shadows the
+     client raises: a popover's and the dialog's. */
+    --scrim: rgba(0, 0, 0, 0.25);
+    --shadow-pop: 0 8px 24px rgb(0 0 0 / 8%);
+    --dialog-shadow: 0 24px 64px rgb(0 0 0 / 16%);
+
+    /* A Bot's picture: the measured eleven die colours. The ink and cream numeral
+     tokens are the die's own paints, so they stay off the chrome. */
+    --bav-c-black: #000000;
+    --bav-c-blue: #1e86fc;
+    --bav-c-brown: #a06b39;
+    --bav-c-cyan: #13b7a2;
+    --bav-c-gray: #959595;
+    --bav-c-green: #14c16f;
+    --bav-c-magenta: #f93498;
+    --bav-c-orange: #fd690f;
+    --bav-c-red: #fb2b3e;
+    --bav-c-violet: #8f59f9;
+    --bav-c-yellow: #f59312;
+    --die-ink: #241632;
+    --die-number: #f6eee2;
+
+    --text-sm: 13px;
+    --text-md: 14px;
+    --text-base: 14px;
+    --text-lg: 16px;
+    --text-xl: 16px;
+    /* A management surface's title carries the page; its sections stay quiet. */
+    --text-title: 17px;
+    --text-display: 23px;
+
+    --sp-1: 4px;
+    --sp-2: 8px;
+    --sp-3: 12px;
+    --sp-4: 16px;
+    --sp-5: 20px;
+    --sp-6: 24px;
+    --sp-7: 32px;
+    --sp-8: 40px;
+
+    --r-sm: 8px;
+    --r-md: 10px;
+    --r-lg: 12px;
+    --r-xl: 14px;
+    /* A Chat bubble is rounder than any card the client raises. */
+    --r-bubble: 18px;
+    --ease-soft: cubic-bezier(0.2, 0.7, 0.3, 1);
+
+    /* The two content measures a management surface shares: one reading column
+     for prose, forms, and details, and the wider measure for a list or a
+     master-detail view. The page gutter is the horizontal safety slot every
+     such surface keeps. */
+    --measure-read: 720px;
+    --measure-wide: 960px;
+    --gutter-page: 24px;
+
+    /* The screen's desktop frame is the same dark surface in both palettes: a
+     monitor's picture does not follow the client's theme. */
+    --screen-ground: #000000;
+    --screen-grid: #111111;
+    --screen-grid-alt: #151515;
+    --screen-ink: #ffffff;
+    --screen-note: #d6d6d6;
+    --screen-line: #3a3a3a;
+    --screen-control: #262626;
+    --screen-error: #f5f5f5;
+
+    /* A QR code is optical data, not themed chrome: its ground and modules stay
+     fixed so a scanner sees the same contrast in either palette. */
+    --qr-ground: #fff;
+    --qr-modules: #0a0a0a;
+  }
+
+  /* The dark palette sits behind the same semantic names, so every component
+   keeps one set of rules and the tokens decide the surface. The values are the
+   light palette's neutral role list turned over: a near-black ground, light ink,
+   and hairlines raised just enough to see. The pairs that carry text,
+   boundaries, or a picture meet the contrast targets in
+   specs/client/design-system.md. The classic `/theme-boot.js` script the
+   pages load in the head names the theme before the first paint, and
+   `color-scheme` makes the browser draw native controls, scrollbars, and the
+   caret in the same theme. */
+
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+
+    --ground: #0a0a0a;
+    --bg: #0d0d0d;
+    --raised: #1a1a1a;
+    --sunken: #242424;
+    --sidebar: #121212;
+
+    --ink: #f5f5f5;
+    --ink-2: #c8c8c8;
+    --ink-3: #a3a3a3;
+    --ink-4: #9a9a9a;
+    --ink-time: #9a9a9a;
+
+    --line: #2a2a2a;
+    --line-soft: #222222;
+    --line-strong: #3a3a3a;
+    --control-line: #6b6b6b;
+
+    --ink-hover: rgba(245, 245, 245, 0.07);
+    --ink-hover-soft: rgba(245, 245, 245, 0.05);
+
+    --accent: #f5f5f5;
+    --accent-2: #e5e5e5;
+    --accent-soft: #2a2a2a;
+    --accent-line: #3f3f3f;
+    --accent-wash: #1f1f1f;
+
+    --attention: #f5f5f5;
+    --attention-soft: #2a2a2a;
+    --attention-line: #3f3f3f;
+    --attention-ink: #0a0a0a;
+
+    --danger: #f97066;
+    --danger-soft: #331a17;
+    --danger-line: #5b2a24;
+    --success: #3fb950;
+
+    /* The dark-theme steps for the same eleven die colours. */
+    --bav-c-black: #ffffff;
+    --bav-c-blue: #1884fc;
+    --bav-c-brown: #a16b39;
+    --bav-c-cyan: #13b8a3;
+    --bav-c-gray: #777777;
+    --bav-c-green: #14c370;
+    --bav-c-magenta: #fb3499;
+    --bav-c-orange: #f9670e;
+    --bav-c-red: #fc2c3e;
+    --bav-c-violet: #905afb;
+    --bav-c-yellow: #f69412;
+    --die-ink: #1a1026;
+    --die-number: #f6eee2;
+
+    --scrim: rgba(0, 0, 0, 0.6);
+    --shadow-pop: 0 8px 24px rgb(0 0 0 / 40%);
+    --dialog-shadow: 0 24px 64px rgb(0 0 0 / 60%);
+
+    /* The screen's desktop frame is the same dark surface in both palettes: a
+     monitor's picture does not follow the client's theme. */
+    --screen-ground: #000000;
+    --screen-grid: #111111;
+    --screen-grid-alt: #151515;
+    --screen-ink: #ffffff;
+    --screen-note: #d6d6d6;
+    --screen-line: #3a3a3a;
+    --screen-control: #262626;
+    --screen-error: #f5f5f5;
+
+    --qr-ground: #fff;
+    --qr-modules: #0a0a0a;
+  }
+
+  @media (max-width: 900px) {
+    /* The phone keeps the same page measure with a tighter safety slot. */
+    :root {
+      --gutter-page: 14px;
+    }
+  }
+}

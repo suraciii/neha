@@ -41,6 +41,7 @@ import { SpaceDeleteDialog, SpaceLeaveDialog } from "./SpaceDialogs";
 import SpaceInviteView from "./SpaceInviteView";
 import SpaceMembersDialog from "./SpaceMembersDialog";
 import SpacesHome from "./SpacesHome";
+import "./HostApp.css";
 
 type InvitationStatus = "pending" | "used" | "expired";
 type SpaceInvitationStatus = "pending" | "used" | "expired" | "revoked";

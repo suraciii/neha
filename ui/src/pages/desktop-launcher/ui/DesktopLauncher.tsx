@@ -7,6 +7,7 @@ import DesktopUpdateFooter from "@/shared/ui/DesktopUpdateFooter";
 import Icon from "@/shared/ui/Icon";
 import LocaleSwitch from "@/shared/ui/LocaleSwitch";
 import SpaceList from "@/shared/ui/SpaceList";
+import "./DesktopLauncher.css";
 
 // The launcher a `neha:` window shows before a Space is on screen: the Spaces
 // this computer remembers, the way to add one, and the one Local Space this

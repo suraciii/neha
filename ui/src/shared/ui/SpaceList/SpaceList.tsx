@@ -3,6 +3,7 @@ import { type SpaceEntry, spaceInitial } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
+import "./SpaceList.css";
 
 interface SpaceListProps {
   spaces: SpaceEntry[];

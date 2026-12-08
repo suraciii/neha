@@ -6,7 +6,10 @@
 // browser.
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import type { Rule } from "postcss";
 import { describe, expect, it } from "vitest";
+
+import { declarations, declValue, findRules, mediaQueries, readAllSheets } from "@/test/cssAudit";
 
 const ui = process.cwd();
 
@@ -14,67 +17,63 @@ function read(...parts: string[]): string {
   return readFileSync(resolve(ui, ...parts), "utf8");
 }
 
-// The declarations of one exact style rule. A selector may share a rule with
-// another, so the match must stand alone: it starts its line and the line does
-// not end in a comma.
-function rule(css: string, selector: string): string {
-  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const pattern = new RegExp(`(?:^|\\n)\\s*${escaped} \\{`, "g");
-  for (let match = pattern.exec(css); match !== null; match = pattern.exec(css)) {
-    let cursor = match.index - 1;
-    while (cursor >= 0 && /\s/.test(css[cursor] ?? "")) cursor -= 1;
-    if (css[cursor] === ",") continue;
-    const open = css.indexOf("{", match.index);
-    const close = css.indexOf("}", open);
-    return css.slice(open + 1, close);
+const sheets = readAllSheets();
+const allCss = sheets.map((sheet) => sheet.css).join("\n");
+
+function css(path: string): string {
+  const sheet = sheets.find((candidate) => candidate.path === path);
+  if (!sheet) throw new Error(`no ${path}`);
+  return sheet.css;
+}
+
+function exactRule(found: Rule[], selector: string): Rule {
+  const expected = selector.trim().replace(/\s+/g, " ");
+  const rule = found.find(
+    (candidate) => candidate.selector.trim().replace(/\s+/g, " ") === expected,
+  );
+  if (!rule) throw new Error(`no ${selector} rule`);
+  return rule;
+}
+
+function rule(path: string | undefined, selector: string): Rule {
+  const found = findRules(selector, { path }).filter(
+    (candidate) => mediaQueries(candidate).length === 0,
+  );
+  return exactRule(found, selector);
+}
+
+function sharedRule(path: string | undefined, selector: string): Rule {
+  const found = findRules(selector, { path }).filter(
+    (candidate) => mediaQueries(candidate).length === 0,
+  );
+  if (!found[0]) throw new Error(`no ${selector} rule`);
+  return found[0];
+}
+
+function media(path: string | undefined, query: string, selector: string, shared = false): Rule {
+  const found = findRules(selector, { path, media: query });
+  if (shared) {
+    if (!found[0]) throw new Error(`no ${query} media block holds ${selector}`);
+    return found[0];
   }
-  throw new Error(`no ${selector} rule`);
+  return exactRule(found, selector);
 }
 
-// The declarations of the first rule a selector appears in, including a rule
-// it shares with another selector.
-function sharedRule(css: string, selector: string): string {
-  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const start = new RegExp(`(?:^|\\n)\\s*${escaped}(?=\\s*[,{])`).exec(css);
-  if (start === null) throw new Error(`no ${selector} rule`);
-  const open = css.indexOf("{", start.index);
-  const close = css.indexOf("}", open);
-  return css.slice(open + 1, close);
+function declaration(rule: Rule, property: string): string {
+  const value = declValue(rule, property);
+  if (value === undefined) throw new Error(`no ${property} declaration`);
+  return value;
 }
 
-// The declarations of one rule inside the media block that holds it. A file
-// may hold several blocks for one query, so each is tried in turn.
-function media(css: string, query: string, selector: string, shared = false): string {
-  let from = 0;
-  while (true) {
-    const start = css.indexOf(`@media ${query} {`, from);
-    if (start < 0) throw new Error(`no ${query} media block holds ${selector}`);
-    const open = css.indexOf("{", start);
-    let depth = 1;
-    let end = open + 1;
-    while (depth > 0 && end < css.length) {
-      if (css[end] === "{") depth += 1;
-      if (css[end] === "}") depth -= 1;
-      end += 1;
-    }
-    const block = css.slice(open, end);
-    try {
-      return shared ? sharedRule(block, selector) : rule(block, selector);
-    } catch {
-      from = end;
-    }
-  }
+function body(rule: Rule): string {
+  return declarations(rule)
+    .map((node) => node.toString())
+    .join(";");
 }
 
-function declaration(body: string, property: string): string {
-  const match = body.match(new RegExp(`(?:^|;|\\s)${property}:\\s*([^;]+);`));
-  if (!match?.[1]) throw new Error(`no ${property} declaration`);
-  return match[1].trim();
-}
-
-const styles = read("src", "app", "styles.css");
-const chat = read("src", "pages", "chat", "ui", "ChatView.css");
-const library = read("src", "pages", "library", "ui", "LibraryPage.css");
+const styles: string | undefined = undefined;
+const chat = "pages/chat/ui/ChatView.css";
+const library = "pages/library/ui/LibraryPage.css";
 const chatView = [
   read("src", "pages", "chat", "ui", "ChatView.tsx"),
   read("src", "pages", "chat", "ui", "chat", "ChatHeader.tsx"),
@@ -83,8 +82,8 @@ const chatView = [
   read("src", "pages", "chat", "ui", "chat", "Composer.tsx"),
   read("src", "pages", "chat", "ui", "chat", "ChatOverlays.tsx"),
 ].join("\n");
-const approval = read("src", "pages", "chat", "ui", "ApprovalCard.css");
-const activity = read("src", "pages", "chat", "ui", "ActivityCard.css");
+const approval = "pages/chat/ui/ApprovalCard.css";
+const activity = "pages/chat/ui/ActivityCard.css";
 const auth = read("src", "pages", "auth", "ui", "AuthView.tsx");
 const panel = read("src", "pages", "chat", "ui", "BotPanel.tsx");
 const screenPanel = read("src", "pages", "chat", "ui", "ScreenPanel.tsx");
@@ -446,9 +445,9 @@ describe("the phone roster", () => {
 
   it("does not reserve New Bot room for the removed roster controls", () => {
     const newBot = media(styles, PHONE, ".roster__new", true);
-    expect(newBot).not.toMatch(/(?:^|;)\s*margin-inline-start:/);
-    expect(styles).not.toContain(".locale-switch--head");
-    expect(styles).not.toContain(".locale-switch--foot");
+    expect(body(newBot)).not.toMatch(/(?:^|;)\s*margin-inline-start:/);
+    expect(allCss).not.toContain(".locale-switch--head");
+    expect(allCss).not.toContain(".locale-switch--foot");
   });
 });
 
@@ -532,15 +531,16 @@ describe("the phone sign-in page", () => {
     for (const band of ["top", "bottom"] as const) {
       const indices = band === "top" ? [1, 2, 3] : [4, 5, 6];
       for (const index of indices) {
-        const body = media(styles, PHONE, `.auth__decor--${band} .auth__shape--${index}`);
-        const size = declaration(body, "--bav-size");
+        const shapeRule = media(styles, PHONE, `.auth__decor--${band} .auth__shape--${index}`);
+        const shapeBody = body(shapeRule);
+        const size = declaration(shapeRule, "--bav-size");
         expect(size).toMatch(/^\d+px$/);
         if (band === "top") {
-          expect(body).not.toMatch(/(?:^|;|\s)top:/);
-          const offset = declaration(body, "bottom");
+          expect(shapeBody).not.toMatch(/(?:^|;|\s)top:/);
+          const offset = declaration(shapeRule, "bottom");
           expect(offset).toMatch(/^\d+px$/);
-          const left = body.match(/(?:^|;|\s)left:\s*([\d.]+)%/);
-          const right = body.match(/(?:^|;|\s)right:\s*([-\d.]+)%/);
+          const left = shapeBody.match(/(?:^|;|\s)left:\s*([\d.]+)%/);
+          const right = shapeBody.match(/(?:^|;|\s)right:\s*([-\d.]+)%/);
           shapes.push({
             band,
             size: Number.parseFloat(size),
@@ -549,11 +549,11 @@ describe("the phone sign-in page", () => {
             right: right ? Number.parseFloat(right[1]!) : undefined,
           });
         } else {
-          expect(body).not.toMatch(/(?:^|;|\s)bottom:/);
-          const offset = declaration(body, "top");
+          expect(shapeBody).not.toMatch(/(?:^|;|\s)bottom:/);
+          const offset = declaration(shapeRule, "top");
           expect(offset).toMatch(/^\d+px$/);
-          const left = body.match(/(?:^|;|\s)left:\s*([\d.]+)%/);
-          const right = body.match(/(?:^|;|\s)right:\s*([-\d.]+)%/);
+          const left = shapeBody.match(/(?:^|;|\s)left:\s*([\d.]+)%/);
+          const right = shapeBody.match(/(?:^|;|\s)right:\s*([-\d.]+)%/);
           shapes.push({
             band,
             size: Number.parseFloat(size),
@@ -663,7 +663,7 @@ describe("the phone sign-in page", () => {
       authBody.indexOf('class="auth__card-wrap"'),
     );
     // Reduced motion stops the float with every other animation.
-    expect(styles).toContain("@media (prefers-reduced-motion: reduce)");
+    expect(allCss).toContain("@media (prefers-reduced-motion: reduce)");
   });
 });
 
@@ -699,7 +699,7 @@ describe("the phone sheets", () => {
     expect(declaration(circle, "border")).toBe("1px solid var(--line)");
     expect(declaration(circle, "background")).toBe("var(--raised)");
     const sectionTitle = media(styles, PHONE, ".settings-section__title", true);
-    expect(sectionTitle).not.toMatch(/display:\s*none/);
+    expect(body(sectionTitle)).not.toMatch(/display:\s*none/);
     expect(declaration(sectionTitle, "position")).toBe("absolute");
     expect(declaration(sectionTitle, "clip")).toBe("rect(0 0 0 0)");
   });
@@ -775,12 +775,25 @@ describe("the phone Page viewer", () => {
   it("keeps setup and package details inside the shell's single safe area", () => {
     // Neither surface has a header inset of its own: both render inside .app,
     // so the shell's padding is their only and authoritative avoidance.
-    expect(rule(styles, ".setup")).not.toMatch(/safe-area-inset/);
-    expect(rule(library, ".library__head")).not.toMatch(/safe-area-inset/);
-    expect(rule(styles, ".group-sheet__form")).not.toMatch(/safe-area-inset/);
-    expect(rule(chat, ".composer")).not.toMatch(/safe-area-inset/);
-    expect(rule(chat, ".chat__head")).not.toMatch(/safe-area-inset/);
-    expect(styles.match(/env\(safe-area-inset/g)).toHaveLength(4);
+    expect(body(rule(styles, ".setup"))).not.toMatch(/safe-area-inset/);
+    expect(body(rule(library, ".library__head"))).not.toMatch(/safe-area-inset/);
+    expect(body(rule(styles, ".group-sheet__form"))).not.toMatch(/safe-area-inset/);
+    expect(body(rule(chat, ".composer"))).not.toMatch(/safe-area-inset/);
+    expect(body(rule(chat, ".chat__head"))).not.toMatch(/safe-area-inset/);
+    // The four tokens are the shell's insets. The two standalone surfaces
+    // (the Chat ground and the device page) own their insets because they are
+    // not inside the shell; no other slice may add a fifth, however small.
+    const allowed = new Set([
+      "shared/styles/tokens.css",
+      "pages/chat/ui/ChatView.css",
+      "pages/device/ui/TerminalApprovalPage.css",
+    ]);
+    const occurrences = readAllSheets().flatMap(({ path, css: sheet }) =>
+      [...sheet.matchAll(/env\(safe-area-inset/g)].map(() => path),
+    );
+    expect(new Set(occurrences)).toEqual(allowed);
+    expect(occurrences).toHaveLength(7);
+    expect(occurrences.filter((path) => path === "shared/styles/tokens.css")).toHaveLength(4);
   });
 });
 
@@ -795,7 +808,6 @@ describe("the phone Plugins rows", () => {
       library,
       PHONE,
       ".library__row:has(> .plugin-row__icon, > .plugin-row__glyph) > .library__actions",
-      true,
     );
     expect(declaration(actions, "flex")).toBe("0 0 calc(100% - 52px)");
     expect(declaration(actions, "margin-left")).toBe("52px");

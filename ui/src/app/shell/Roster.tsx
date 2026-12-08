@@ -42,6 +42,7 @@ import BotColourPicker from "@/shared/ui/BotColourPicker";
 import Icon from "@/shared/ui/Icon";
 import { GroupRow, NewGroupSheet } from "./Groups";
 import HostedSpaceChip from "./HostedSpaceChip";
+import "./Roster.css";
 
 // What the main area shows beside the roster: Chats, a Bot's details panel, the
 // unified Plugins page, or the task boards. Settings is a surface of its own.

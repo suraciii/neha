@@ -13,6 +13,7 @@ import type {
 import { t } from "@/shared/i18n";
 import { deprecated, metadataUnavailable } from "@/shared/lib/domain";
 import Icon from "@/shared/ui/Icon";
+import "./ProviderConnectForm.css";
 
 // How much thought a Model can give, cheapest first.
 const LEVELS: ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "max"];

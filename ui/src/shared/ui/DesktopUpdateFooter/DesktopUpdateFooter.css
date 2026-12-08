@@ -1,0 +1,57 @@
+@layer primitives {
+  /* The shell update is one quiet foot on the two trusted desktop pages. It
+   never enters a Space page, and it yields to the picker's scrolling list. */
+
+  .desktop-update {
+    flex: none;
+    margin-top: var(--sp-3);
+    padding-top: var(--sp-3);
+    border-top: 1px solid var(--line-soft);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+  }
+
+  .desktop-update__row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--sp-1) var(--sp-3);
+  }
+
+  .desktop-update__version {
+    color: var(--ink-3);
+    font-weight: 500;
+  }
+
+  .desktop-update__status {
+    color: var(--ink-2);
+  }
+
+  .desktop-update__actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 var(--sp-3);
+    margin-top: var(--sp-1);
+  }
+
+  .desktop-update__action {
+    min-height: 40px;
+    padding-block: 0;
+    font-size: var(--text-sm);
+  }
+
+  .desktop-update__actions .inline-confirm {
+    flex-basis: 100%;
+    margin-top: var(--sp-2);
+  }
+
+  .desktop-update__error {
+    margin: var(--sp-2) 0 0;
+    color: var(--danger);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+  }
+}

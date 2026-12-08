@@ -8,6 +8,7 @@ import ProviderConnectForm, {
   type CustomProviderInput,
   type ProviderConnectInput,
 } from "@/shared/ui/ProviderConnectForm";
+import "./SetupPage.css";
 
 export interface SetupPageProps {
   account: Account;

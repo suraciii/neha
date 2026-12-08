@@ -59,6 +59,7 @@ import ComputerTab, {
 import Row from "./botPanel/Row";
 import RulesTab from "./botPanel/RulesTab";
 import PageViewer from "./PageViewer";
+import "./BotPanel.css";
 
 // The sections of the Bot's details, in the order the tabs show them.
 // Activity says what it is doing, Computer where it works and what it may do

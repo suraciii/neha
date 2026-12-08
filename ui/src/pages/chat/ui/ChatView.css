@@ -1,2113 +1,1502 @@
-/* The conversation: one reading column of bubbles under centred time groups,
+@layer pages {
+  .attachment__remove {
+    transition:
+      background-color 140ms var(--ease-soft),
+      border-color 140ms var(--ease-soft),
+      color 140ms var(--ease-soft),
+      transform 140ms var(--ease-soft);
+  }
+
+  /* ---------------------------------------------------------------- chat --- */
+
+  /* One ChatView the page renders. A Chat the reader left keeps its view mounted
+   — a removed frame loses the document that must answer the host's teardown
+   request — and only hides it: `visibility` keeps the frame's browsing context,
+   and the absolute position takes the leaving view out of the reader's layout. */
+
+  .chat-pane {
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    flex-direction: column;
+  }
+
+  .chat-pane--retiring {
+    position: absolute;
+    inset: 0;
+    visibility: hidden;
+    pointer-events: none;
+  }
+
+  .select-chat {
+    margin: auto;
+    padding: var(--sp-7);
+    text-align: center;
+    color: var(--ink-3);
+  }
+
+  .select-chat h2 {
+    font-size: var(--text-title);
+    font-weight: 500;
+    color: var(--ink);
+    text-wrap: balance;
+  }
+
+  .select-chat__text {
+    max-width: 38ch;
+    margin: var(--sp-3) auto 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.6;
+    text-wrap: pretty;
+  }
+
+  .select-chat__actions {
+    display: flex;
+    justify-content: center;
+    gap: var(--sp-2);
+    margin-top: var(--sp-5);
+  }
+
+  @media (max-width: 900px) {
+    .composer__input {
+      font-size: 16px;
+    }
+  }
+
+  .composer__attach:not(:disabled):active,
+  .attachment__remove:active {
+    transform: translateY(1px);
+  }
+
+  /* The conversation: one reading column of bubbles under centred time groups,
    a compact header that carries the Bot's identity, and the single-line pill
    composer. The component owns these styles and the tokens they use live in
    styles.css. Two global rules stay there on purpose: the 16px field floor a
    phone's browser needs to stop zooming a focused field, and the shared
    press-feedback list every control joins. */
 
-.chat {
-  /* The reading column the stream, its bubbles, and the composer share. The
+  .chat {
+    /* The reading column the stream, its bubbles, and the composer share. The
      side gutters grow with the viewport; the column stops growing before the
      line length stops reading. */
-  --chat-read: 720px;
-  --chat-gutter: 24px;
-  --chat-gap: 10px;
-  height: 100%;
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-}
+    --chat-read: 720px;
+    --chat-gutter: 24px;
+    --chat-gap: 10px;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
 
-/* The conversation keeps its own column while a wide viewport places the
+  /* The conversation keeps its own column while a wide viewport places the
    Thread beside it. On a phone the same DOM becomes one pushed surface. */
-.chat__conversation,
-.chat__view {
-  display: flex;
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-  flex-direction: column;
-}
 
-.chat--thread {
-  flex-direction: row;
-}
+  .chat__conversation,
+  .chat__view {
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    flex-direction: column;
+  }
 
-.chat__group-view {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  height: 32px;
-  padding: 2px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--sunken);
-}
+  .chat--thread {
+    flex-direction: row;
+  }
 
-.chat__group-view-button {
-  min-height: 26px;
-  padding: 0 10px;
-  border-radius: 999px;
-  color: var(--ink-3);
-  font-size: var(--text-sm);
-  font-weight: 500;
-  line-height: 1;
-  transition:
-    background-color 140ms var(--ease-soft),
-    color 140ms var(--ease-soft);
-}
+  .chat__group-view {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    height: 32px;
+    padding: 2px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--sunken);
+  }
 
-.chat__group-view-button:hover {
-  color: var(--ink);
-}
+  .chat__group-view-button {
+    min-height: 26px;
+    padding: 0 10px;
+    border-radius: 999px;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    line-height: 1;
+    transition:
+      background-color 140ms var(--ease-soft),
+      color 140ms var(--ease-soft);
+  }
 
-.chat__group-view-button[aria-selected="true"] {
-  background: var(--raised);
-  color: var(--ink);
-}
+  .chat__group-view-button:hover {
+    color: var(--ink);
+  }
 
-/* A Thread takes 440px of the main area. When that leaves the Group header
+  .chat__group-view-button[aria-selected="true"] {
+    background: var(--raised);
+    color: var(--ink);
+  }
+
+  /* A Thread takes 440px of the main area. When that leaves the Group header
    less room, let its controls wrap instead of overflowing under the Thread:
    an idle header still fits one line, and a waiting or working pill takes a
    second line only when it needs one. */
-@media (max-width: 1280px) {
-  .chat--thread .chat__head--group {
-    flex-wrap: wrap;
-    row-gap: 6px;
-  }
 
-  /* The Group's name keeps its natural width: the view switch wraps before the
+  @media (max-width: 1280px) {
+    .chat--thread .chat__head--group {
+      flex-wrap: wrap;
+      row-gap: 6px;
+    }
+
+    /* The Group's name keeps its natural width: the view switch wraps before the
      header gives up the identity it is named for. */
-  .chat--thread .chat__titles {
-    flex: 1 1 auto;
+    .chat--thread .chat__titles {
+      flex: 1 1 auto;
+    }
+
+    .chat--thread .chat__group-view {
+      justify-content: center;
+    }
   }
 
-  .chat--thread .chat__group-view {
-    justify-content: center;
-  }
-}
-
-/* A root keeps the ordinary Message row and adds the Space's Thread projection
+  /* A root keeps the ordinary Message row and adds the Space's Thread projection
    beneath it. The latest reply never enters the Stream as a flattened turn. */
-.group-thread-root {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  width: min(100%, 520px);
-  margin-top: var(--sp-2);
-  padding: 8px 10px;
-  border-radius: var(--r-sm);
-  color: var(--ink-3);
-  font-size: var(--text-sm);
-  line-height: 1.45;
-  text-align: start;
-  transition: background-color 140ms var(--ease-soft);
-}
 
-.group-thread-root:hover {
-  background: var(--ink-hover-soft);
-}
+  .group-thread-root {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    width: min(100%, 520px);
+    margin-top: var(--sp-2);
+    padding: 8px 10px;
+    border-radius: var(--r-sm);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+    text-align: start;
+    transition: background-color 140ms var(--ease-soft);
+  }
 
-.group-thread-root__latest {
-  display: flex;
-  gap: 6px;
-  min-width: 0;
-}
+  .group-thread-root:hover {
+    background: var(--ink-hover-soft);
+  }
 
-.group-thread-root__latest > :last-child {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
+  .group-thread-root__latest {
+    display: flex;
+    gap: 6px;
+    min-width: 0;
+  }
 
-.group-thread-root__author {
-  flex: none;
-  color: var(--ink-2);
-  font-weight: 600;
-}
+  .group-thread-root__latest > :last-child {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
 
-.group-thread-root__count {
-  color: var(--ink-4);
-  font-variant-numeric: tabular-nums;
-}
+  .group-thread-root__author {
+    flex: none;
+    color: var(--ink-2);
+    font-weight: 600;
+  }
 
-/* Threads is a main-area view, not a sheet over the Stream. */
-.group-threads {
-  display: flex;
-  flex: 1;
-  min-height: 0;
-  flex-direction: column;
-}
+  .group-thread-root__count {
+    color: var(--ink-4);
+    font-variant-numeric: tabular-nums;
+  }
 
-.group-threads__body {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: var(--sp-2) var(--chat-gutter) var(--sp-4);
-  gap: var(--sp-2);
-}
+  /* Threads is a main-area view, not a sheet over the Stream. */
 
-.group-threads__list {
-  display: grid;
-  gap: 2px;
-  width: min(100%, var(--chat-read));
-  margin: 0;
-  margin-inline: auto;
-  padding: 0;
-  list-style: none;
-}
+  .group-threads {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+    flex-direction: column;
+  }
 
-.group-threads__row {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-1);
-  width: 100%;
-  min-height: 44px;
-  padding: 12px 8px;
-  border-radius: var(--r-sm);
-  text-align: start;
-}
+  .group-threads__body {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: var(--sp-2) var(--chat-gutter) var(--sp-4);
+    gap: var(--sp-2);
+  }
 
-.group-threads__row:hover {
-  background: var(--ink-hover-soft);
-}
+  .group-threads__list {
+    display: grid;
+    gap: 2px;
+    width: min(100%, var(--chat-read));
+    margin: 0;
+    margin-inline: auto;
+    padding: 0;
+    list-style: none;
+  }
 
-.group-threads__preview {
-  overflow: hidden;
-  color: var(--ink);
-  font-size: var(--text-md);
-  font-weight: 500;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
+  .group-threads__row {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+    width: 100%;
+    min-height: 44px;
+    padding: 12px 8px;
+    border-radius: var(--r-sm);
+    text-align: start;
+  }
 
-.group-threads__meta {
-  display: flex;
-  flex-wrap: wrap;
-  color: var(--ink-3);
-  font-size: var(--text-sm);
-  line-height: 1.4;
-}
+  .group-threads__row:hover {
+    background: var(--ink-hover-soft);
+  }
 
-.group-threads__meta > span + span::before {
-  content: "·";
-  margin-inline: var(--sp-2);
-}
+  .group-threads__preview {
+    overflow: hidden;
+    color: var(--ink);
+    font-size: var(--text-md);
+    font-weight: 500;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
 
-.group-threads__empty {
-  display: grid;
-  gap: var(--sp-2);
-  width: min(100%, var(--chat-read));
-  margin: 0 auto;
-  padding: var(--sp-3) var(--sp-2);
-  justify-items: start;
-  color: var(--ink-3);
-  font-size: var(--text-md);
-}
+  .group-threads__meta {
+    display: flex;
+    flex-wrap: wrap;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+  }
 
-.group-threads__latest {
-  display: flex;
-  gap: 6px;
-  min-width: 0;
-  color: var(--ink-3);
-  font-size: var(--text-sm);
-  line-height: 1.45;
-}
+  .group-threads__meta > span + span::before {
+    content: "·";
+    margin-inline: var(--sp-2);
+  }
 
-.group-threads__latest > :last-child {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
+  .group-threads__empty {
+    display: grid;
+    gap: var(--sp-2);
+    width: min(100%, var(--chat-read));
+    margin: 0 auto;
+    padding: var(--sp-3) var(--sp-2);
+    justify-items: start;
+    color: var(--ink-3);
+    font-size: var(--text-md);
+  }
 
-.group-threads__latest-author {
-  flex: none;
-  color: var(--ink-2);
-  font-weight: 500;
-}
+  .group-threads__latest {
+    display: flex;
+    gap: 6px;
+    min-width: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+  }
 
-/* The wide Thread panel keeps the Chat's reading geometry and owns its scroll
+  .group-threads__latest > :last-child {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .group-threads__latest-author {
+    flex: none;
+    color: var(--ink-2);
+    font-weight: 500;
+  }
+
+  /* The wide Thread panel keeps the Chat's reading geometry and owns its scroll
    and composer. Below the product's phone boundary it replaces the conversation
    instead of opening a second overlay over it. */
-.thread-view {
-  --chat-read: 100%;
-  --chat-gutter: 16px;
-  display: flex;
-  flex: none;
-  flex-direction: column;
-  width: min(440px, 46vw);
-  min-width: 320px;
-  min-height: 0;
-  border-left: 1px solid var(--line);
-  background: var(--bg);
-}
 
-.thread-view__head {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  flex: none;
-  min-height: 52px;
-  padding: 7px 12px;
-}
+  .thread-view {
+    --chat-read: 100%;
+    --chat-gutter: 16px;
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    width: min(440px, 46vw);
+    min-width: 320px;
+    min-height: 0;
+    border-left: 1px solid var(--line);
+    background: var(--bg);
+  }
 
-.thread-view__head h2 {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  font-size: var(--text-md);
-  font-weight: 600;
-  line-height: 1.35;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
+  .thread-view__head {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    flex: none;
+    min-height: 52px;
+    padding: 7px 12px;
+  }
 
-.thread-view__back {
-  display: grid;
-  flex: none;
-  width: 32px;
-  height: 32px;
-  place-items: center;
-  border-radius: var(--r-sm);
-  color: var(--ink-3);
-}
+  .thread-view__head h2 {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    font-size: var(--text-md);
+    font-weight: 600;
+    line-height: 1.35;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
 
-.thread-view__back:hover {
-  background: var(--ink-hover-soft);
-  color: var(--ink);
-}
+  .thread-view__back {
+    display: grid;
+    flex: none;
+    width: 32px;
+    height: 32px;
+    place-items: center;
+    border-radius: var(--r-sm);
+    color: var(--ink-3);
+  }
 
-.thread-view__status {
-  flex: none;
-  color: var(--ink-4);
-  font-size: var(--text-sm);
-}
+  .thread-view__back:hover {
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
 
-/* ---------------------------------------------------------------- head --- */
+  .thread-view__status {
+    flex: none;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+  }
 
-/* The Chat's identity: one quiet line with a small picture and the Bot's name.
+  /* ---------------------------------------------------------------- head --- */
+
+  /* The Chat's identity: one quiet line with a small picture and the Bot's name.
    No rule separates the header from the stream and no second line repeats the
    Computer; the Computer panel and the Bot's details panel state those facts.
    The header is the one place the surface names its Bot, so the stream itself
    never repeats an author row. */
-.chat__head {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex: none;
-  min-height: 52px;
-  /* The header's line starts and ends on the reading column's edges, so the
+
+  .chat__head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex: none;
+    min-height: 52px;
+    /* The header's line starts and ends on the reading column's edges, so the
      Bot's identity lines up with the first bubble and the controls with the
      composer's end. The gutters grow with the viewport exactly as the
      stream's do. */
-  padding-block: 7px;
-  padding-inline: max(var(--chat-gutter), calc((100% - var(--chat-read)) / 2));
-  background: var(--bg);
-}
+    padding-block: 7px;
+    padding-inline: max(var(--chat-gutter), calc((100% - var(--chat-read)) / 2));
+    background: var(--bg);
+  }
 
-/* The identity wrapper exists for the phone's name pill; above the narrow
+  /* The identity wrapper exists for the phone's name pill; above the narrow
    breakpoint it generates no box, and the header lays its picture, titles, and
    controls out as the one compact line it always drew. */
-.chat__identity {
-  display: contents;
-}
 
-.chat__background-wrap {
-  position: relative;
-  display: flex;
-  min-width: 0;
-  max-width: 42%;
-}
-
-.chat__background {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  max-width: 100%;
-  padding: 3px 8px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--raised);
-  color: var(--ink-2);
-  font-size: var(--text-sm);
-  white-space: nowrap;
-  overflow: hidden;
-}
-
-.chat__background-panel {
-  position: absolute;
-  top: calc(100% + 6px);
-  inset-inline-start: 0;
-  z-index: 30;
-  min-width: 180px;
-  max-width: 280px;
-  max-height: min(60vh, 420px);
-  overflow-y: auto;
-  padding: 8px;
-  border-radius: var(--r-sm);
-  background: var(--raised);
-  box-shadow: var(--shadow);
-}
-
-.chat__background-summary {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-
-.chat__agents {
-  display: flex;
-  flex-direction: column;
-}
-
-.chat__agent {
-  min-width: 0;
-}
-
-.chat__agent + .chat__agent {
-  border-top: 1px solid var(--line);
-}
-
-.chat__agent-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.chat__agent-summary {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-  min-width: 0;
-  min-height: 40px;
-  padding: 6px 4px;
-  border-radius: var(--r-sm);
-  color: var(--ink-2);
-  text-align: start;
-}
-
-.chat__agent-summary:hover {
-  background: var(--ink-hover-soft);
-}
-
-.chat__agent-title {
-  max-width: 100%;
-  overflow: hidden;
-  font-size: var(--text-sm);
-  font-weight: 500;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.chat__agent-status {
-  color: var(--ink-4);
-  font-size: var(--text-sm);
-}
-
-.chat__agent-stop {
-  flex: none;
-  min-height: 40px;
-  padding: 0 8px;
-  border: 1px solid var(--line-strong);
-  border-radius: var(--r-sm);
-  background: var(--raised);
-  color: var(--ink-2);
-  font-size: var(--text-sm);
-}
-
-.chat__agent-stop:hover {
-  background: var(--ink-hover-soft);
-}
-
-.chat__agent-stop:disabled {
-  opacity: 0.6;
-}
-
-.chat__agent-detail {
-  padding: 6px 4px 8px;
-  border-top: 1px solid var(--line);
-}
-
-.chat__agent-heading {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: var(--text-sm);
-}
-
-.chat__agent-heading strong {
-  min-width: 0;
-  overflow: hidden;
-  font-weight: 500;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.chat__agent-heading span {
-  flex: none;
-  color: var(--ink-4);
-}
-
-.chat__agent-facts {
-  display: grid;
-  gap: 4px;
-  margin: 8px 0 0;
-  font-size: var(--text-sm);
-}
-
-.chat__agent-facts > div {
-  display: grid;
-  grid-template-columns: 64px minmax(0, 1fr);
-  gap: 8px;
-  min-width: 0;
-}
-
-.chat__agent-facts dt {
-  color: var(--ink-4);
-}
-
-.chat__agent-facts dd {
-  min-width: 0;
-  margin: 0;
-  color: var(--ink-2);
-  overflow-wrap: anywhere;
-  text-align: start;
-}
-
-.chat__agent-output {
-  margin-top: 8px;
-}
-
-.chat__agent-output h4 {
-  margin: 0 0 4px;
-  color: var(--ink-4);
-  font-size: var(--text-sm);
-  font-weight: 500;
-}
-
-.chat__agent-output p {
-  margin: 0;
-  color: var(--ink-2);
-  font-size: var(--text-sm);
-  line-height: 1.45;
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
-}
-
-.chat__agent-output--error p {
-  color: var(--danger);
-}
-
-.chat__agent-error,
-.chat__agent-note {
-  margin: 4px;
-  color: var(--ink-4);
-  font-size: var(--text-sm);
-}
-
-.chat__agent-error {
-  color: var(--danger);
-}
-
-.chat__background-label {
-  flex: none;
-  color: var(--ink-3);
-}
-
-.chat__background-item {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.chat__back {
-  display: none;
-  width: 32px;
-  height: 32px;
-  place-items: center;
-  border-radius: 8px;
-  color: var(--ink-3);
-  transition: transform 140ms var(--ease-soft);
-}
-
-.chat__back:active {
-  transform: translateY(1px);
-}
-
-.chat__titles {
-  min-width: 0;
-  flex: 1;
-}
-
-.chat__titles h1 {
-  min-width: 0;
-  font-size: var(--text-md);
-  line-height: 1.25;
-  font-weight: 500;
-  letter-spacing: -0.005em;
-}
-
-/* The picture is the leading glyph of the identity control: it carries no
-   target or motion of its own. */
-.chat__avatar {
-  display: grid;
-  place-items: center;
-  flex: none;
-}
-
-/* The Bot's picture and name are one control: the picture, the name, and a
-   quiet chevron read as a single line, and a press opens the Bot's details
-   panel. The control keeps the heading's type so the header stays one quiet
-   line. */
-.chat__name {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  max-width: 100%;
-  min-height: 36px;
-  padding: 2px 8px 2px 2px;
-  border-radius: var(--r-sm);
-  color: inherit;
-  font: inherit;
-  letter-spacing: inherit;
-  text-align: start;
-  transition:
-    background-color 140ms var(--ease-soft),
-    color 140ms var(--ease-soft);
-}
-
-.chat__name:hover {
-  background: var(--ink-hover-soft);
-}
-
-.chat__name:active {
-  background: var(--sunken);
-}
-
-/* The name truncates inside the header's column; the chevron keeps its width,
-   so a long name never pushes the header's controls. */
-.chat__name-text {
-  display: block;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* The quiet hint that the line opens a surface rather than being plain text:
-   it stays out of the way until the control is hovered. */
-.chat__name-chev {
-  flex: none;
-  width: 15px;
-  height: 15px;
-  color: var(--ink-4);
-  transition:
-    color 140ms var(--ease-soft),
-    transform 140ms var(--ease-soft);
-}
-
-.chat__name:hover .chat__name-chev {
-  color: var(--ink-3);
-  transform: translateX(1px);
-}
-
-.chat__dot {
-  width: 2px;
-  height: 2px;
-  border-radius: 50%;
-  background: var(--ink-4);
-}
-
-/* The header's marks and controls stay compact: the reference's header is one
-   quiet line, not a bar of filled pills. */
-.chat__attention {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  flex: none;
-  height: 28px;
-  padding: 0 9px;
-  border: 1px solid var(--attention-line);
-  border-radius: 999px;
-  background: var(--attention-soft);
-  color: var(--attention);
-  font-size: var(--text-sm);
-  font-weight: 500;
-  white-space: nowrap;
-}
-
-.chat__attention .icon {
-  width: 14px;
-  height: 14px;
-}
-
-.chat__attention-short {
-  display: none;
-}
-
-/* A pill beside the header: the Bot works, or its Run failed. It never carries
-   the whole state alone; the activity row and the Approval Card say more. */
-.chat__state {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  flex: none;
-  height: 28px;
-  padding: 0 9px;
-  border: 1px solid var(--accent-line);
-  border-radius: 999px;
-  background: var(--accent-soft);
-  color: var(--accent-2);
-  font-size: var(--text-sm);
-  font-weight: 500;
-  white-space: nowrap;
-}
-
-.chat__state .icon {
-  width: 14px;
-  height: 14px;
-}
-
-.chat__state--failed {
-  border-color: var(--danger-line);
-  background: var(--danger-soft);
-  color: var(--danger);
-}
-
-/* The Stop control: one small pill beside the header, shown only while the
-   followed Run works or waits. It is quiet, not destructive: it ends the
-   User's own request, and the record keeps the stopped end. */
-.chat__stop {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  flex: none;
-  height: 28px;
-  padding: 0 9px;
-  border: 1px solid var(--control-line);
-  border-radius: 999px;
-  background: var(--raised);
-  color: var(--ink-2);
-  font-size: var(--text-sm);
-  font-weight: 500;
-  white-space: nowrap;
-  transition:
-    background 140ms var(--ease-soft),
-    border-color 140ms var(--ease-soft);
-}
-
-.chat__stop:hover:not(:disabled) {
-  border-color: var(--line-strong);
-  background: var(--ink-hover-soft);
-}
-
-.chat__stop:disabled {
-  opacity: 0.6;
-}
-
-.chat__stop .icon {
-  width: 14px;
-  height: 14px;
-}
-
-.chat__stop-label {
-  display: inline;
-}
-
-/* The Group's low-frequency controls (Mute, Leave or Delete) live in one
-   overflow beside the view switch, so opening a Thread never pushes the
-   switch onto a line of its own. */
-.chat__group-menu-wrap {
-  position: relative;
-  flex: none;
-}
-
-.chat__group-more {
-  display: grid;
-  place-items: center;
-  width: 32px;
-  height: 32px;
-  padding: 0;
-  border: 0;
-  border-radius: var(--r-sm);
-  background: transparent;
-  color: var(--ink-3);
-}
-
-.chat__group-more:hover,
-.chat__group-more[aria-expanded="true"] {
-  background: var(--ink-hover-soft);
-  color: var(--ink);
-}
-
-.chat__group-menu {
-  inset-inline-start: auto;
-  inset-inline-end: 0;
-}
-
-/* The screen toggle is part of the header's quiet control group: the reference
-   draws it as an icon alone, so the wide header keeps a 32px glyph button and
-   the phone band below restores the floating pill and its word. */
-.chat__screen {
-  display: grid;
-  width: 32px;
-  height: 32px;
-  place-items: center;
-  margin-left: auto;
-  padding: 0;
-  border: 0;
-  border-radius: var(--r-sm);
-  background: transparent;
-  color: var(--ink-3);
-  font: inherit;
-  cursor: pointer;
-  transition:
-    background 140ms var(--ease-soft),
-    color 140ms var(--ease-soft);
-}
-
-.chat__screen:hover,
-.chat__screen--open {
-  color: var(--ink);
-  background: var(--ink-hover-soft);
-}
-
-.chat__screen-long {
-  display: none;
-}
-
-/* -------------------------------------------------------------- stream --- */
-
-/* The stream is one reading column: the groups, the bubbles, the Cards, the
-   activity row and the composer all share its width and its centre. */
-.chat__stream {
-  position: relative;
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  gap: 0;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 22px var(--chat-gutter) 8px;
-}
-
-.chat__loading {
-  position: absolute;
-  inset: 0;
-  display: grid;
-  place-items: center;
-  color: var(--ink-3);
-  font-size: var(--text-sm);
-}
-
-.chat__stream--loading > :not(.chat__loading) {
-  visibility: hidden;
-}
-
-.chat-row,
-.chat__stream > .approval,
-.chat__stream > .activity,
-.chat__empty {
-  width: min(100%, var(--chat-read));
-  margin-inline: auto;
-}
-
-/* The reference spaces turns by who wrote them: a new author opens a beat of
-   about 16px, and consecutive turns by one author sit 4px apart. The Cards
-   that land in the stream take the same author-change beat, and the first
-   child starts at the stream's own padding. */
-.chat-row,
-.chat__stream > .approval,
-.chat__stream > .activity {
-  margin-top: 16px;
-}
-
-.chat-row--bot + .chat-row--bot,
-.chat-row--user + .chat-row--user {
-  margin-top: 4px;
-}
-
-.chat-row--bot + .chat-row--bot.chat-row--author-change,
-.chat-row--user + .chat-row--user.chat-row--author-change {
-  margin-top: 16px;
-}
-
-.chat__stream > :first-child {
-  margin-top: 0;
-}
-
-/* The day a span of turns belongs to, and the time a group starts at. Both are
-   one centred quiet line: the reference states the time above a span of
-   Messages instead of repeating it on every row. */
-.chat__day,
-.chat__time {
-  display: flex;
-  justify-content: center;
-  margin: 10px 0 1px;
-  color: var(--ink-time);
-  font-size: var(--text-sm);
-  line-height: 1.4;
-  font-variant-numeric: tabular-nums;
-}
-
-.chat__stream > :first-child .chat__day,
-.chat__stream > :first-child .chat__time {
-  margin-top: 0;
-}
-
-/* A row the Chat retired keeps its Card's frame alive until the app answers the
-   host's teardown request. Re-parenting an iframe resets its document, so the
-   row keeps its place in the stream and is only hidden: `visibility` hides it
-   without discarding the frame's browsing context, and the absolute position
-   takes it out of the reader's layout. */
-.chat-row--closing {
-  position: absolute;
-  visibility: hidden;
-  pointer-events: none;
-}
-
-/* A Chat with no Messages starts the conversation at the composer: the Bot's
-   picture, welcome line, and starting prompts stack on the reading column's
-   centre and sit just above the field that carries the first Message. The
-   block grows from its content and scrolls with the stream on a short
-   viewport, so its first line never sits out of reach above the fold. */
-.chat__empty {
-  display: flex;
-  flex: 1 0 auto;
-  flex-direction: column;
-  justify-content: flex-end;
-  align-items: center;
-  padding: var(--sp-6) 0 14px;
-  text-align: center;
-}
-
-.chat__empty-avatar {
-  margin-bottom: var(--sp-3);
-}
-
-.chat__empty-avatar .bav {
-  --bav-size: 40px;
-}
-
-.chat__empty h2 {
-  max-width: 100%;
-  font-size: var(--text-display);
-  line-height: 1.2;
-  letter-spacing: -0.02em;
-  font-weight: 600;
-  overflow-wrap: anywhere;
-}
-
-.chat__empty .chips {
-  justify-content: center;
-  max-width: 100%;
-  margin-top: var(--sp-4);
-}
-
-/* -------------------------------------------------------------- turns --- */
-
-/* One turn: a bubble, and any Card the Message carries beside it. No author
-   row repeats what the header already says; the hidden label keeps the
-   author available to assistive tech, and the centred time group above the
-   span states when the turns arrived. */
-.chat__turn {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
-  min-width: 0;
-}
-
-.chat__turn--user {
-  align-items: flex-end;
-}
-
-.chat__author-sr {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  margin: -1px;
-  padding: 0;
-  overflow: hidden;
-  clip: rect(0 0 0 0);
-  white-space: nowrap;
-  border: 0;
-}
-
-/* A Group names each Message's real author. One line opens a run of turns by
-   that author; the hidden label remains for assistive technology in Chats. */
-.chat__author-line {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-}
-
-.chat__author {
-  color: var(--ink-2);
-  font-size: var(--text-sm);
-  font-weight: 600;
-  line-height: 1.4;
-}
-
-/* A handoff stays part of its ordinary Group Message. The marker names the
-   source, target, hop, and full Bot chain without becoming another Card. */
-.chat__handoff {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  max-width: 100%;
-  color: var(--ink-3);
-  font-size: var(--text-sm);
-  line-height: 1.4;
-}
-
-.chat__handoff-main {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-
-.chat__handoff-main .icon {
-  flex: none;
-}
-
-.chat__handoff-path {
-  padding-inline-start: 20px;
-  color: var(--ink-4);
-  overflow-wrap: anywhere;
-}
-
-/* A turn's actions are one quiet bar at the end of its author line. The bar
-   never changes the row's height: it only turns its opacity, so sweeping the
-   pointer down the stream cannot move a Message. The controls stay in the tab
-   order, and a focused action makes the bar visible through :focus-within. */
-.chat__turn-actions {
-  position: absolute;
-  top: 0;
-  right: 0;
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 2px;
-  padding: 2px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--raised);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 140ms var(--ease-soft);
-  z-index: 1;
-}
-
-/* On a User turn the name sits at the end and the bar takes the empty start. */
-.chat__turn--user .chat__turn-actions {
-  right: auto;
-  left: 0;
-}
-
-.chat__turn:hover .chat__turn-actions,
-.chat__turn:focus-within .chat__turn-actions {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-.chat__turn-action {
-  display: inline-flex;
-  align-items: center;
-  min-height: 24px;
-  padding: 0 8px;
-  border-radius: 999px;
-  color: var(--ink-4);
-  font-size: var(--text-sm);
-  white-space: nowrap;
-}
-
-.chat__turn-action:hover {
-  background: var(--ink-hover-soft);
-  color: var(--ink);
-}
-
-.chat__body {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--sp-2);
-  width: 100%;
-  min-width: 0;
-}
-
-.chat__turn--user .chat__body {
-  align-items: flex-end;
-}
-
-/* The opt-in Run reader entry floats in the empty margin at the foot of a Bot
-   turn, so it adds no vertical gap when hidden and never moves a Message on
-   hover or keyboard focus. */
-.chat__run-entry {
-  position: absolute;
-  right: 0;
-  bottom: 0;
-  display: inline-flex;
-  align-items: center;
-  min-height: 24px;
-  padding: 0 10px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--raised);
-  color: var(--ink-4);
-  font-size: var(--text-sm);
-  white-space: nowrap;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 140ms var(--ease-soft);
-  z-index: 1;
-}
-
-.chat__run-entry:hover {
-  background: var(--ink-hover-soft);
-  color: var(--ink);
-}
-
-.chat__turn:hover .chat__run-entry,
-.chat__turn:focus-within .chat__run-entry {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-/* A bubble is one turn's own surface: the reference's grey for the Bot and
-   black for the User (a light bubble in the dark theme, as the ink turns
-   over). The reference draws the Bot's 300px bubble across about four fifths
-   of its 380px column, so a bubble takes at most 79% of the reading column
-   and a long Message wraps instead of spanning the page. */
-.chat__bubble {
-  min-width: 0;
-  max-width: 79%;
-  padding: 10px 14px;
-  border-radius: var(--r-bubble);
-  background: var(--sunken);
-  color: var(--ink);
-}
-
-.chat__bubble--user {
-  background: var(--ink);
-  color: var(--bg);
-}
-
-.chat__text {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  font-size: var(--text-base);
-  line-height: 1.5;
-  text-wrap: pretty;
-}
-
-.chat__bubble .chat__text {
-  overflow-wrap: anywhere;
-}
-
-/* A Bot Message that uses Markdown keeps the same text and bubble contract,
-   but lets block content own its spacing instead of pre-wrap. */
-.chat__text--markdown {
-  white-space: normal;
-}
-
-.chat__text--markdown > :first-child {
-  margin-top: 0;
-}
-
-.chat__text--markdown > :last-child {
-  margin-bottom: 0;
-}
-
-.md-p {
-  margin: 0 0 10px;
-}
-
-.md-heading {
-  margin: 14px 0 6px;
-  font-weight: 600;
-  line-height: 1.3;
-  letter-spacing: -0.01em;
-}
-
-.md-heading--1 {
-  font-size: var(--text-title);
-}
-
-.md-heading--2 {
-  font-size: var(--text-lg);
-}
-
-.md-heading--3 {
-  font-size: var(--text-md);
-}
-
-.md-heading--4 {
-  font-size: var(--text-base);
-}
-
-.md-list {
-  margin: 0 0 10px;
-  padding-left: 1.25em;
-}
-
-.md-list .md-list {
-  margin: 4px 0 0;
-}
-
-.md-li {
-  margin: 2px 0;
-}
-
-.md-li > .md-p {
-  margin: 0;
-}
-
-.md-li--task {
-  list-style: none;
-}
-
-.md-task-box {
-  width: 14px;
-  height: 14px;
-  margin: 0 6px 0 0;
-  vertical-align: -2px;
-  accent-color: var(--ink);
-}
-
-.md-quote {
-  margin: 10px 0;
-  padding: 1px 0 1px 12px;
-  border-left: 2px solid var(--line-strong);
-  color: var(--ink-2);
-}
-
-.md-hr {
-  height: 1px;
-  margin: 14px 0;
-  border: 0;
-  background: var(--line);
-}
-
-.md-inline-code {
-  padding: 1px 5px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--raised);
-  font: 13px / 1.35 var(--font-mono);
-  overflow-wrap: anywhere;
-}
-
-.md-code {
-  max-width: 100%;
-  margin: 10px 0;
-  overflow: hidden;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--raised);
-}
-
-.md-code__head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 40px;
-  padding: 0 0 0 12px;
-  border-bottom: 1px solid var(--line);
-}
-
-.md-code__lang {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  color: var(--ink-3);
-  font: 13px / 20px var(--font-mono);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.md-code__copy {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-  width: 40px;
-  height: 40px;
-  padding: 0;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--ink-3);
-  cursor: pointer;
-}
-
-.md-code__copy:hover {
-  background: var(--sunken);
-  color: var(--ink);
-}
-
-.md-code__copy:focus-visible,
-.md-code pre:focus-visible,
-.md-table:focus-visible {
-  outline: 2px solid var(--attention);
-  outline-offset: 2px;
-}
-
-.md-code pre {
-  max-width: 100%;
-  margin: 0;
-  padding: 12px 14px;
-  overflow-x: auto;
-  background: transparent;
-}
-
-.md-code pre code {
-  font: 13px / 1.55 var(--font-mono);
-  white-space: pre;
-}
-
-.md-table {
-  max-width: 100%;
-  margin: 10px 0;
-  overflow-x: auto;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--raised);
-}
-
-.md-table table {
-  min-width: 100%;
-  border-collapse: collapse;
-  font-size: 13px;
-  line-height: 1.45;
-}
-
-.md-table th,
-.md-table td {
-  padding: 8px 10px;
-  border-bottom: 1px solid var(--line);
-  text-align: left;
-  white-space: nowrap;
-}
-
-.md-table th {
-  color: var(--ink-3);
-  font-weight: 500;
-}
-
-.md-table tr:last-child td {
-  border-bottom: 0;
-}
-
-.md-cell--center {
-  text-align: center;
-}
-
-.md-cell--right {
-  text-align: right;
-}
-
-.md-raw {
-  color: var(--ink-3);
-  font: 13px / 1.45 var(--font-mono);
-  white-space: pre-wrap;
-}
-
-.md-image-alt {
-  color: var(--ink-3);
-  font-style: italic;
-}
-
-.md-footnote {
-  color: var(--ink-3);
-  font-size: var(--text-sm);
-}
-
-.md-sr {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip: rect(0 0 0 0);
-  white-space: nowrap;
-}
-
-/* A File a Message carries reads as an inline card inside the bubble: the
-   raised surface stays legible on either bubble colour. */
-.chat__bubble .file-card {
-  max-width: 100%;
-  margin-top: var(--sp-2);
-  background: var(--raised);
-  border-color: var(--line);
-}
-
-.chat__turn--user .chat__bubble .file-card {
-  color: var(--ink);
-}
-
-/* ------------------------------------------------------------ compact --- */
-
-/* The boundary a Chat's compaction left: every Message above it still shows,
-   and choosing the mark opens the summary the Model reads in their place. */
-.chat__compaction {
-  margin-top: var(--sp-2);
-}
-
-.chat__compacted {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-3);
-  width: 100%;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--ink-4);
-  font: inherit;
-  font-size: var(--text-sm);
-  cursor: pointer;
-  transition:
-    color 140ms var(--ease-soft),
-    transform 140ms var(--ease-soft);
-}
-
-.chat__compacted:hover {
-  color: var(--ink-2);
-}
-
-.chat__compacted:not(.chat__compacted--static):active {
-  transform: translateY(1px);
-}
-
-.chat__compacted--static {
-  cursor: default;
-}
-
-.chat__compacted--static:hover {
-  color: var(--ink-4);
-}
-
-.chat__compacted::before,
-.chat__compacted::after {
-  content: "";
-  height: 1px;
-  flex: 1;
-  background: var(--line-soft);
-}
-
-.chat__compacted-chev {
-  flex: none;
-  width: 15px;
-  height: 15px;
-  transition: transform 140ms var(--ease-soft);
-}
-
-.chat__compacted[aria-expanded="false"] .chat__compacted-chev {
-  transform: rotate(-90deg);
-}
-
-.chat__compacted-summary {
-  margin: 10px auto 0;
-  max-width: 720px;
-  color: var(--ink-2);
-  font-size: var(--text-sm);
-  line-height: 1.7;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-/* ------------------------------------------------------------ composer --- */
-
-/* The composer is the reference's single-line pill: attach on the left, the
-    field, and a circular send control on the right. A queue place or send caption
-   shows as a small caption above it, only while there is something to say. It
-   sits in the same column as the stream's rows: the narrow block changes
-   `--chat-gutter` on `.chat` once, and both the stream's padding and this width
-   read it, so the pill's edges are the column's edges at every width. */
-.composer {
-  position: relative;
-  flex: none;
-  width: min(calc(100% - 2 * var(--chat-gutter)), var(--chat-read));
-  margin: 0 auto 18px;
-}
-
-.chat__unavailable {
-  flex: none;
-  width: min(calc(100% - 2 * var(--chat-gutter)), var(--chat-read));
-  margin: 0 auto 18px;
-  padding: 10px 6px;
-  color: var(--ink-4);
-  font-size: var(--text-sm);
-  line-height: 1.45;
-}
-
-.thread-view .composer {
-  margin-bottom: max(12px, env(safe-area-inset-bottom));
-}
-
-.composer__queue,
-.composer__pending {
-  margin: 0 6px 6px;
-  color: var(--ink-4);
-  font-size: var(--text-sm);
-  line-height: 1.4;
-}
-
-/* The wait or queue notice and the followed count share one quiet row. */
-.composer__status {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 8px;
-  margin: 0 6px 6px;
-}
-
-.composer__status .composer__pending,
-.composer__status .composer__queue {
-  margin: 0;
-}
-
-/* While a Run works, the line directly above the field names what the Bot is
-   doing now: the plan entry it is on, or the step it holds. The picture is a
-   still, so the stream keeps its one animated working indicator. */
-.composer__focus {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  margin: 0 6px 8px;
-  color: var(--ink-3);
-  font-size: var(--text-sm);
-  line-height: 1.4;
-}
-
-.composer__focus .bav {
-  --bav-size: 20px;
-}
-
-.composer__focus-bot {
-  /* A Group's Bot name yields to the Run's step instead of pushing it out of
-     the line; a Chat keeps no name here, because its header holds one. */
-  flex: 0 1 auto;
-  min-width: 0;
-  max-width: 40%;
-  overflow: hidden;
-  color: var(--ink-2);
-  font-weight: 500;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.composer__focus-sep {
-  flex: none;
-  color: var(--ink-4);
-}
-
-.composer__focus-text {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* The field wrapper exists for the phone's one pill; above the narrow
-   breakpoint it generates no box, and the wide composer keeps one pill around
-   the attach control and the field. */
-.composer__field {
-  display: contents;
-}
-
-.composer__pill {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 50px;
-  padding: 5px 5px 5px 6px;
-  border: 1px solid var(--control-line);
-  border-radius: 999px;
-  background: var(--raised);
-  transition: border-color 140ms var(--ease-soft);
-}
-
-/* The pill's border is the field's focus indicator, so the field inside it
-   does not draw a second ring on top of it. */
-.composer:focus-within .composer__pill {
-  border-color: var(--accent-2);
-}
-
-.composer__input {
-  display: block;
-  flex: 1;
-  min-width: 0;
-  min-height: 24px;
-  max-height: 132px;
-  padding: 7px 2px;
-  resize: none;
-  border: 0;
-  background: transparent;
-  font-size: var(--text-base);
-  line-height: 1.5;
-  /* The field grows with the lines the User writes, up to the pill's compact
-     ceiling; a browser without field sizing keeps the one-line pill. */
-  field-sizing: content;
-}
-
-.composer__input::placeholder {
-  color: var(--ink-4);
-}
-
-.composer:focus-within .composer__input {
-  outline: none;
-}
-
-.composer__input:disabled {
-  opacity: 0.55;
-}
-
-/* The attach control is the reference's `+`: ink on the pill, no surface of
-   its own until it is hovered. */
-.composer__attach {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 32px;
-  height: 32px;
-  border-radius: 50%;
-  color: var(--ink);
-  transition:
-    background 140ms var(--ease-soft),
-    color 140ms var(--ease-soft),
-    transform 140ms var(--ease-soft);
-}
-
-.composer__mention {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 32px;
-  height: 32px;
-  border-radius: 50%;
-  color: var(--ink);
-  transition:
-    background 140ms var(--ease-soft),
-    color 140ms var(--ease-soft),
-    transform 140ms var(--ease-soft);
-}
-
-.composer__attach:hover:not(:disabled),
-.composer__mention:hover:not(:disabled) {
-  background: var(--sunken);
-}
-
-.composer__attach .icon,
-.composer__mention .icon {
-  width: 16px;
-  height: 16px;
-}
-
-/* The send control is a circle of ink at the pill's end; when it cannot send,
-   it turns into the quiet surface instead of a faded black. */
-.btn.composer__send {
-  flex: none;
-  width: 36px;
-  height: 36px;
-  min-height: 36px;
-  border: 0;
-  border-radius: 50%;
-  padding: 0;
-}
-
-.btn.composer__send:disabled {
-  opacity: 1;
-  background: var(--sunken);
-  color: var(--ink-4);
-}
-
-/* The keyboard hint belongs to the field for assistive tech; the reference's
-   pill shows no copy beside its controls. */
-.composer__hint {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  margin: -1px;
-  padding: 0;
-  overflow: hidden;
-  clip: rect(0 0 0 0);
-  white-space: nowrap;
-  border: 0;
-}
-
-.composer__reply {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  width: fit-content;
-  max-width: 100%;
-  min-height: 36px;
-  margin: 0 4px 6px;
-  padding: 2px 4px 2px 12px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--raised);
-  color: var(--ink-3);
-  font-size: var(--text-sm);
-}
-
-.composer__reply > span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* The mention picker is the composer's popover: one raised surface with the
-   soft shadow, never a second card around each member. */
-.mention {
-  position: absolute;
-  z-index: 20;
-  bottom: calc(100% + 8px);
-  inset-inline: 0;
-  max-height: min(320px, 50vh);
-  overflow-y: auto;
-  padding: 6px;
-  border-radius: var(--r-lg);
-  background: var(--raised);
-  box-shadow: var(--shadow-pop);
-}
-
-.mention__row {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-3);
-  width: 100%;
-  min-height: 40px;
-  padding: 6px 10px;
-  border-radius: var(--r-sm);
-  color: var(--ink);
-  font-size: var(--text-md);
-  text-align: start;
-}
-
-.mention__row:hover,
-.mention__row[aria-selected="true"] {
-  background: var(--ink-hover-soft);
-}
-
-.mention__row--all {
-  margin-top: 2px;
-  border-top: 1px solid var(--line-soft);
-  border-radius: 0 0 var(--r-sm) var(--r-sm);
-  color: var(--ink-2);
-}
-
-.mention__empty {
-  padding: var(--sp-3);
-  color: var(--ink-4);
-  font-size: var(--text-sm);
-}
-
-.chat__name--group .member-pictures > * {
-  border-color: var(--bg);
-}
-
-/* A File the composer picked, shown above the pill as a small chip. */
-.attachment {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  width: fit-content;
-  max-width: 100%;
-  margin: 0 4px 6px;
-  padding: 3px 4px 3px 10px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--raised);
-  color: var(--ink-2);
-  font-size: var(--text-sm);
-}
-
-.attachment__name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.attachment__size {
-  flex: none;
-  color: var(--ink-4);
-  font-size: var(--text-sm);
-}
-
-.attachment__remove {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 22px;
-  height: 22px;
-  border-radius: 999px;
-  color: var(--ink-3);
-}
-
-.attachment__remove:hover {
-  background: var(--sunken);
-  color: var(--ink);
-}
-
-/* ------------------------------------------------------------ narrowing --- */
-
-/* The phone composition is the iOS reference's: the header floats its controls
-   over the white ground instead of drawing a bar, the composer is one pill
-   with the `+` and the ink send circle inside it, and the stream takes the
-   reference's mobile bubble geometry. The wide composition above stays exactly
-   as it was; only this band changes. */
-
-@media (max-width: 900px) {
-  .chat__head--group {
-    flex-wrap: wrap;
+  .chat__identity {
+    display: contents;
   }
 
-  .chat__group-view {
-    height: 44px;
-  }
-
-  .chat__group-view-button {
-    height: 40px;
-    min-height: 40px;
-  }
-
-  .chat--thread {
-    flex-direction: column;
-  }
-
-  .chat--thread .chat__conversation {
-    display: none;
-  }
-
-  .thread-view {
-    flex: 1;
-    height: 100%;
-    max-height: 100%;
-    width: 100%;
+  .chat__background-wrap {
+    position: relative;
+    display: flex;
     min-width: 0;
-    min-height: 0;
-    overflow: hidden;
-    border-left: 0;
-  }
-
-  .thread-view__head {
-    min-height: 44px;
-    padding: 8px var(--chat-gutter) 6px;
-  }
-
-  .thread-view__back {
-    width: 44px;
-    height: 44px;
-    border: 1px solid var(--line);
-    border-radius: 50%;
-    background: var(--raised);
-    color: var(--ink);
-  }
-
-  /* No bar: the controls themselves are the floating white surfaces. */
-  .chat__head {
-    gap: 8px;
-    min-height: 0;
-    padding: 8px var(--chat-gutter) 6px;
-    border-bottom: 0;
-    background: transparent;
+    max-width: 42%;
   }
 
   .chat__background {
     display: flex;
-    max-width: none;
-    padding: 2px 7px;
-  }
-
-  .chat__background-wrap {
-    max-width: none;
-  }
-
-  .chat__background-panel {
-    inset-inline-start: auto;
-    inset-inline-end: 0;
-    width: 280px;
-    min-width: 0;
-    max-width: calc(100vw - 24px);
-  }
-
-  .chat__background-item {
-    display: none;
-  }
-
-  .chat__back {
-    display: grid;
-    flex: none;
-    width: 44px;
-    min-width: 44px;
-    height: 44px;
-    min-height: 44px;
-    place-items: center;
-    border: 1px solid var(--line);
-    border-radius: 50%;
-    background: var(--raised);
-    color: var(--ink);
-  }
-
-  /* The Bot's picture and name ride together as the reference's name pill.
-     The pill hugs its content, and the first control that follows it takes the
-     rest of the line, so the pill never stretches across a tablet. */
-  .chat__identity {
-    display: flex;
     align-items: center;
-    flex: 0 1 auto;
+    gap: 6px;
+    min-width: 0;
     max-width: 100%;
-    min-width: 0;
-    height: 44px;
-    padding: 0;
-    border: 1px solid var(--line);
-    border-radius: 999px;
-    background: var(--raised);
-  }
-
-  .chat__identity + * {
-    margin-left: auto;
-  }
-
-  .chat__avatar .bav {
-    --bav-size: 32px;
-  }
-
-  .chat__titles {
-    display: flex;
-    align-self: stretch;
-    flex: 1 1 auto;
-    min-width: 0;
-  }
-
-  /* The one identity button covers the whole inner pill, picture included, so
-     a tap anywhere on the pill opens the Bot's details. Its words truncate
-     inside the pill, and Back and the state controls keep their own width. */
-  .chat__name {
-    display: flex;
-    flex: 1;
-    min-width: 0;
-    min-height: 44px;
-    padding: 0 14px 0 6px;
-    border-radius: 999px;
-  }
-
-  .chat__titles h1 {
-    display: flex;
-    flex: 1;
-    min-width: 0;
-    font-size: var(--text-lg);
-    font-weight: 500;
-  }
-
-  /* The waiting, working, failed, and Stop controls are the reference's
-     compact floating pills: white on the ground, hairline edge, quiet ink. */
-  .chat__attention,
-  .chat__state,
-  .chat__stop,
-  .chat__screen {
-    flex: none;
-    height: 40px;
-    padding: 0 12px;
+    padding: 3px 8px;
     border: 1px solid var(--line);
     border-radius: 999px;
     background: var(--raised);
     color: var(--ink-2);
     font-size: var(--text-sm);
+    white-space: nowrap;
+    overflow: hidden;
   }
 
-  /* The header wraps its floating controls: the screen toggle sits in the
-     control group rather than pushing the name pill apart. */
-  .chat__screen {
-    display: inline-flex;
+  .chat__background-panel {
+    position: absolute;
+    top: calc(100% + 6px);
+    inset-inline-start: 0;
+    z-index: 30;
+    min-width: 180px;
+    max-width: 280px;
+    max-height: min(60vh, 420px);
+    overflow-y: auto;
+    padding: 8px;
+    border-radius: var(--r-sm);
+    background: var(--raised);
+    box-shadow: var(--shadow);
+  }
+
+  .chat__background-summary {
+    display: flex;
     align-items: center;
     gap: 6px;
-    width: auto;
-    min-width: 40px;
-    padding: 0 12px;
-    justify-content: center;
-    margin-left: 0;
+    min-width: 0;
   }
 
-  /* The phone band gives the toggle its word back beside the glyph. */
-  .chat__screen-long {
-    display: inline;
+  .chat__agents {
+    display: flex;
+    flex-direction: column;
   }
 
-  .chat__screen .icon {
+  .chat__agent {
+    min-width: 0;
+  }
+
+  .chat__agent + .chat__agent {
+    border-top: 1px solid var(--line);
+  }
+
+  .chat__agent-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .chat__agent-summary {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    min-width: 0;
+    min-height: 40px;
+    padding: 6px 4px;
+    border-radius: var(--r-sm);
+    color: var(--ink-2);
+    text-align: start;
+  }
+
+  .chat__agent-summary:hover {
+    background: var(--ink-hover-soft);
+  }
+
+  .chat__agent-title {
+    max-width: 100%;
+    overflow: hidden;
+    font-size: var(--text-sm);
+    font-weight: 500;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .chat__agent-status {
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+  }
+
+  .chat__agent-stop {
+    flex: none;
+    min-height: 40px;
+    padding: 0 8px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--r-sm);
+    background: var(--raised);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+  }
+
+  .chat__agent-stop:hover {
+    background: var(--ink-hover-soft);
+  }
+
+  .chat__agent-stop:disabled {
+    opacity: 0.6;
+  }
+
+  .chat__agent-detail {
+    padding: 6px 4px 8px;
+    border-top: 1px solid var(--line);
+  }
+
+  .chat__agent-heading {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: var(--text-sm);
+  }
+
+  .chat__agent-heading strong {
+    min-width: 0;
+    overflow: hidden;
+    font-weight: 500;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .chat__agent-heading span {
+    flex: none;
+    color: var(--ink-4);
+  }
+
+  .chat__agent-facts {
+    display: grid;
+    gap: 4px;
+    margin: 8px 0 0;
+    font-size: var(--text-sm);
+  }
+
+  .chat__agent-facts > div {
+    display: grid;
+    grid-template-columns: 64px minmax(0, 1fr);
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .chat__agent-facts dt {
+    color: var(--ink-4);
+  }
+
+  .chat__agent-facts dd {
+    min-width: 0;
+    margin: 0;
+    color: var(--ink-2);
+    overflow-wrap: anywhere;
+    text-align: start;
+  }
+
+  .chat__agent-output {
+    margin-top: 8px;
+  }
+
+  .chat__agent-output h4 {
+    margin: 0 0 4px;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    font-weight: 500;
+  }
+
+  .chat__agent-output p {
+    margin: 0;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+  }
+
+  .chat__agent-output--error p {
+    color: var(--danger);
+  }
+
+  .chat__agent-error,
+  .chat__agent-note {
+    margin: 4px;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+  }
+
+  .chat__agent-error {
+    color: var(--danger);
+  }
+
+  .chat__background-label {
+    flex: none;
+    color: var(--ink-3);
+  }
+
+  .chat__background-item {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .chat__back {
+    display: none;
+    width: 32px;
+    height: 32px;
+    place-items: center;
+    border-radius: 8px;
+    color: var(--ink-3);
+    transition: transform 140ms var(--ease-soft);
+  }
+
+  .chat__back:active {
+    transform: translateY(1px);
+  }
+
+  .chat__titles {
+    min-width: 0;
+    flex: 1;
+  }
+
+  .chat__titles h1 {
+    min-width: 0;
+    font-size: var(--text-md);
+    line-height: 1.25;
+    font-weight: 500;
+    letter-spacing: -0.005em;
+  }
+
+  /* The picture is the leading glyph of the identity control: it carries no
+   target or motion of its own. */
+
+  .chat__avatar {
+    display: grid;
+    place-items: center;
+    flex: none;
+  }
+
+  /* The Bot's picture and name are one control: the picture, the name, and a
+   quiet chevron read as a single line, and a press opens the Bot's details
+   panel. The control keeps the heading's type so the header stays one quiet
+   line. */
+
+  .chat__name {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    max-width: 100%;
+    min-height: 36px;
+    padding: 2px 8px 2px 2px;
+    border-radius: var(--r-sm);
+    color: inherit;
+    font: inherit;
+    letter-spacing: inherit;
+    text-align: start;
+    transition:
+      background-color 140ms var(--ease-soft),
+      color 140ms var(--ease-soft);
+  }
+
+  .chat__name:hover {
+    background: var(--ink-hover-soft);
+  }
+
+  .chat__name:active {
+    background: var(--sunken);
+  }
+
+  /* The name truncates inside the header's column; the chevron keeps its width,
+   so a long name never pushes the header's controls. */
+
+  .chat__name-text {
+    display: block;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* The quiet hint that the line opens a surface rather than being plain text:
+   it stays out of the way until the control is hovered. */
+
+  .chat__name-chev {
+    flex: none;
     width: 15px;
     height: 15px;
+    color: var(--ink-4);
+    transition:
+      color 140ms var(--ease-soft),
+      transform 140ms var(--ease-soft);
   }
 
-  .chat__attention .icon,
-  .chat__stop .icon,
-  .chat__group-more .icon {
-    width: 15px;
-    height: 15px;
+  .chat__name:hover .chat__name-chev {
+    color: var(--ink-3);
+    transform: translateX(1px);
+  }
+
+  .chat__dot {
+    width: 2px;
+    height: 2px;
+    border-radius: 50%;
+    background: var(--ink-4);
+  }
+
+  /* The header's marks and controls stay compact: the reference's header is one
+   quiet line, not a bar of filled pills. */
+
+  .chat__attention {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex: none;
+    height: 28px;
+    padding: 0 9px;
+    border: 1px solid var(--attention-line);
+    border-radius: 999px;
+    background: var(--attention-soft);
+    color: var(--attention);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .chat__attention .icon {
+    width: 14px;
+    height: 14px;
+  }
+
+  .chat__attention-short {
+    display: none;
+  }
+
+  /* A pill beside the header: the Bot works, or its Run failed. It never carries
+   the whole state alone; the activity row and the Approval Card say more. */
+
+  .chat__state {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex: none;
+    height: 28px;
+    padding: 0 9px;
+    border: 1px solid var(--accent-line);
+    border-radius: 999px;
+    background: var(--accent-soft);
+    color: var(--accent-2);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .chat__state .icon {
+    width: 14px;
+    height: 14px;
   }
 
   .chat__state--failed {
     border-color: var(--danger-line);
-    background: var(--raised);
+    background: var(--danger-soft);
     color: var(--danger);
+  }
+
+  /* The Stop control: one small pill beside the header, shown only while the
+   followed Run works or waits. It is quiet, not destructive: it ends the
+   User's own request, and the record keeps the stopped end. */
+
+  .chat__stop {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex: none;
+    height: 28px;
+    padding: 0 9px;
+    border: 1px solid var(--control-line);
+    border-radius: 999px;
+    background: var(--raised);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    white-space: nowrap;
+    transition:
+      background 140ms var(--ease-soft),
+      border-color 140ms var(--ease-soft);
   }
 
   .chat__stop:hover:not(:disabled) {
     border-color: var(--line-strong);
-    background: var(--sunken);
+    background: var(--ink-hover-soft);
   }
 
-  /* A phone gives the screen its own full-viewport room. The card's gutter
-     and corner stay for a wider viewport, and its close and retry controls
-     keep the 40px touch target on the fallback surfaces. */
-  .screen {
-    margin: 0 var(--chat-gutter) var(--chat-gap);
-    border-radius: 16px;
+  .chat__stop:disabled {
+    opacity: 0.6;
   }
 
-  .screen.screen--room {
-    margin: 0;
-    border: 0;
-    border-radius: 0;
+  .chat__stop .icon {
+    width: 14px;
+    height: 14px;
   }
 
-  .screen__head {
-    min-height: 44px;
-    padding: 6px 12px;
+  .chat__stop-label {
+    display: inline;
   }
 
-  .screen__state,
-  .screen__control,
-  .screen__action,
-  .screen__note {
-    font-size: var(--text-sm);
+  /* The Group's low-frequency controls (Mute, Leave or Delete) live in one
+   overflow beside the view switch, so opening a Thread never pushes the
+   switch onto a line of its own. */
+
+  .chat__group-menu-wrap {
+    position: relative;
+    flex: none;
   }
 
-  .screen__close {
+  .chat__group-more {
     display: grid;
-    width: 40px;
-    height: 40px;
-    padding: 0;
     place-items: center;
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--ink-3);
   }
 
-  .screen__retry {
-    min-width: 40px;
-    min-height: 40px;
-    font-size: var(--text-sm);
+  .chat__group-more:hover,
+  .chat__group-more[aria-expanded="true"] {
+    background: var(--ink-hover-soft);
+    color: var(--ink);
   }
 
-  .screen__action {
-    min-height: 40px;
+  .chat__group-menu {
+    inset-inline-start: auto;
+    inset-inline-end: 0;
   }
 
-  /* The narrow reading column keeps 14px gutters; the stream and the composer
-     both read the one token, so they stay on the same column. */
-  .chat {
-    --chat-gutter: 14px;
-    --chat-gap: 8px;
-    /* The reference's mobile bubbles are rounder than the wide ones. */
-    --r-bubble: 24px;
+  /* The screen toggle is part of the header's quiet control group: the reference
+   draws it as an icon alone, so the wide header keeps a 32px glyph button and
+   the phone band below restores the floating pill and its word. */
+
+  .chat__screen {
+    display: grid;
+    width: 32px;
+    height: 32px;
+    place-items: center;
+    margin-left: auto;
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--ink-3);
+    font: inherit;
+    cursor: pointer;
+    transition:
+      background 140ms var(--ease-soft),
+      color 140ms var(--ease-soft);
   }
+
+  .chat__screen:hover,
+  .chat__screen--open {
+    color: var(--ink);
+    background: var(--ink-hover-soft);
+  }
+
+  .chat__screen-long {
+    display: none;
+  }
+
+  /* -------------------------------------------------------------- stream --- */
+
+  /* The stream is one reading column: the groups, the bubbles, the Cards, the
+   activity row and the composer all share its width and its centre. */
 
   .chat__stream {
-    padding: 28px var(--chat-gutter) 6px;
+    position: relative;
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 0;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 22px var(--chat-gutter) 8px;
   }
 
-  .chat__bubble {
-    /* The iOS reference draws the Bot bubble at about 85% of the phone's
-       content width; the 561-900 band holds 84%, and a 560px viewport and
-       narrower keeps 86% below. */
-    max-width: 84%;
-    padding: 12px 16px;
+  .chat__loading {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
   }
+
+  .chat__stream--loading > :not(.chat__loading) {
+    visibility: hidden;
+  }
+
+  .chat-row,
+  .chat__stream > .approval,
+  .chat__stream > .activity,
+  .chat__empty {
+    width: min(100%, var(--chat-read));
+    margin-inline: auto;
+  }
+
+  /* The reference spaces turns by who wrote them: a new author opens a beat of
+   about 16px, and consecutive turns by one author sit 4px apart. The Cards
+   that land in the stream take the same author-change beat, and the first
+   child starts at the stream's own padding. */
+
+  .chat-row,
+  .chat__stream > .approval,
+  .chat__stream > .activity {
+    margin-top: 16px;
+  }
+
+  .chat-row--bot + .chat-row--bot,
+  .chat-row--user + .chat-row--user {
+    margin-top: 4px;
+  }
+
+  .chat-row--bot + .chat-row--bot.chat-row--author-change,
+  .chat-row--user + .chat-row--user.chat-row--author-change {
+    margin-top: 16px;
+  }
+
+  .chat__stream > :first-child {
+    margin-top: 0;
+  }
+
+  /* The day a span of turns belongs to, and the time a group starts at. Both are
+   one centred quiet line: the reference states the time above a span of
+   Messages instead of repeating it on every row. */
 
   .chat__day,
   .chat__time {
-    margin: 8px 0 1px;
+    display: flex;
+    justify-content: center;
+    margin: 10px 0 1px;
+    color: var(--ink-time);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+    font-variant-numeric: tabular-nums;
   }
 
+  .chat__stream > :first-child .chat__day,
+  .chat__stream > :first-child .chat__time {
+    margin-top: 0;
+  }
+
+  /* A row the Chat retired keeps its Card's frame alive until the app answers the
+   host's teardown request. Re-parenting an iframe resets its document, so the
+   row keeps its place in the stream and is only hidden: `visibility` hides it
+   without discarding the frame's browsing context, and the absolute position
+   takes it out of the reader's layout. */
+
+  .chat-row--closing {
+    position: absolute;
+    visibility: hidden;
+    pointer-events: none;
+  }
+
+  /* A Chat with no Messages starts the conversation at the composer: the Bot's
+   picture, welcome line, and starting prompts stack on the reading column's
+   centre and sit just above the field that carries the first Message. The
+   block grows from its content and scrolls with the stream on a short
+   viewport, so its first line never sits out of reach above the fold. */
+
   .chat__empty {
-    padding: var(--sp-5) 0 10px;
+    display: flex;
+    flex: 1 0 auto;
+    flex-direction: column;
+    justify-content: flex-end;
+    align-items: center;
+    padding: var(--sp-6) 0 14px;
+    text-align: center;
+  }
+
+  .chat__empty-avatar {
+    margin-bottom: var(--sp-3);
   }
 
   .chat__empty-avatar .bav {
-    --bav-size: 48px;
+    --bav-size: 40px;
   }
 
-  /* The composer floats at the foot: the `+` circle beside the pill input and
-     the ink send circle inside it. The 560px band below folds both into one
-     pill. */
+  .chat__empty h2 {
+    max-width: 100%;
+    font-size: var(--text-display);
+    line-height: 1.2;
+    letter-spacing: -0.02em;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+
+  .chat__empty .chips {
+    justify-content: center;
+    max-width: 100%;
+    margin-top: var(--sp-4);
+  }
+
+  /* -------------------------------------------------------------- turns --- */
+
+  /* One turn: a bubble, and any Card the Message carries beside it. No author
+   row repeats what the header already says; the hidden label keeps the
+   author available to assistive tech, and the centred time group above the
+   span states when the turns arrived. */
+
+  .chat__turn {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  .chat__turn--user {
+    align-items: flex-end;
+  }
+
+  .chat__author-sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  /* A Group names each Message's real author. One line opens a run of turns by
+   that author; the hidden label remains for assistive technology in Chats. */
+
+  .chat__author-line {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+
+  .chat__author {
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    font-weight: 600;
+    line-height: 1.4;
+  }
+
+  /* A handoff stays part of its ordinary Group Message. The marker names the
+   source, target, hop, and full Bot chain without becoming another Card. */
+
+  .chat__handoff {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    max-width: 100%;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+  }
+
+  .chat__handoff-main {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .chat__handoff-main .icon {
+    flex: none;
+  }
+
+  .chat__handoff-path {
+    padding-inline-start: 20px;
+    color: var(--ink-4);
+    overflow-wrap: anywhere;
+  }
+
+  /* A turn's actions are one quiet bar at the end of its author line. The bar
+   never changes the row's height: it only turns its opacity, so sweeping the
+   pointer down the stream cannot move a Message. The controls stay in the tab
+   order, and a focused action makes the bar visible through :focus-within. */
+
+  .chat__turn-actions {
+    position: absolute;
+    top: 0;
+    right: 0;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 2px;
+    padding: 2px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--raised);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 140ms var(--ease-soft);
+    z-index: 1;
+  }
+
+  /* On a User turn the name sits at the end and the bar takes the empty start. */
+
+  .chat__turn--user .chat__turn-actions {
+    right: auto;
+    left: 0;
+  }
+
+  .chat__turn:hover .chat__turn-actions,
+  .chat__turn:focus-within .chat__turn-actions {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .chat__turn-action {
+    display: inline-flex;
+    align-items: center;
+    min-height: 24px;
+    padding: 0 8px;
+    border-radius: 999px;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    white-space: nowrap;
+  }
+
+  .chat__turn-action:hover {
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
+
+  .chat__body {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--sp-2);
+    width: 100%;
+    min-width: 0;
+  }
+
+  .chat__turn--user .chat__body {
+    align-items: flex-end;
+  }
+
+  /* The opt-in Run reader entry floats in the empty margin at the foot of a Bot
+   turn, so it adds no vertical gap when hidden and never moves a Message on
+   hover or keyboard focus. */
+
+  .chat__run-entry {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    display: inline-flex;
+    align-items: center;
+    min-height: 24px;
+    padding: 0 10px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--raised);
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    white-space: nowrap;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 140ms var(--ease-soft);
+    z-index: 1;
+  }
+
+  .chat__run-entry:hover {
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
+
+  .chat__turn:hover .chat__run-entry,
+  .chat__turn:focus-within .chat__run-entry {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  /* A bubble is one turn's own surface: the reference's grey for the Bot and
+   black for the User (a light bubble in the dark theme, as the ink turns
+   over). The reference draws the Bot's 300px bubble across about four fifths
+   of its 380px column, so a bubble takes at most 79% of the reading column
+   and a long Message wraps instead of spanning the page. */
+
+  .chat__bubble {
+    min-width: 0;
+    max-width: 79%;
+    padding: 10px 14px;
+    border-radius: var(--r-bubble);
+    background: var(--sunken);
+    color: var(--ink);
+  }
+
+  .chat__bubble--user {
+    background: var(--ink);
+    color: var(--bg);
+  }
+
+  .chat__text {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font-size: var(--text-base);
+    line-height: 1.5;
+    text-wrap: pretty;
+  }
+
+  .chat__bubble .chat__text {
+    overflow-wrap: anywhere;
+  }
+
+  /* A Bot Message that uses Markdown keeps the same text and bubble contract,
+   but lets block content own its spacing instead of pre-wrap. */
+
+  .chat__text--markdown {
+    white-space: normal;
+  }
+
+  .chat__text--markdown > :first-child {
+    margin-top: 0;
+  }
+
+  .chat__text--markdown > :last-child {
+    margin-bottom: 0;
+  }
+
+  /* A File a Message carries reads as an inline card inside the bubble: the
+   raised surface stays legible on either bubble colour. */
+
+  .chat__bubble .file-card {
+    max-width: 100%;
+    margin-top: var(--sp-2);
+    background: var(--raised);
+    border-color: var(--line);
+  }
+
+  .chat__turn--user .chat__bubble .file-card {
+    color: var(--ink);
+  }
+
+  /* ------------------------------------------------------------ compact --- */
+
+  /* The boundary a Chat's compaction left: every Message above it still shows,
+   and choosing the mark opens the summary the Model reads in their place. */
+
+  .chat__compaction {
+    margin-top: var(--sp-2);
+  }
+
+  .chat__compacted {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--ink-4);
+    font: inherit;
+    font-size: var(--text-sm);
+    cursor: pointer;
+    transition:
+      color 140ms var(--ease-soft),
+      transform 140ms var(--ease-soft);
+  }
+
+  .chat__compacted:hover {
+    color: var(--ink-2);
+  }
+
+  .chat__compacted:not(.chat__compacted--static):active {
+    transform: translateY(1px);
+  }
+
+  .chat__compacted--static {
+    cursor: default;
+  }
+
+  .chat__compacted--static:hover {
+    color: var(--ink-4);
+  }
+
+  .chat__compacted::before,
+  .chat__compacted::after {
+    content: "";
+    height: 1px;
+    flex: 1;
+    background: var(--line-soft);
+  }
+
+  .chat__compacted-chev {
+    flex: none;
+    width: 15px;
+    height: 15px;
+    transition: transform 140ms var(--ease-soft);
+  }
+
+  .chat__compacted[aria-expanded="false"] .chat__compacted-chev {
+    transform: rotate(-90deg);
+  }
+
+  .chat__compacted-summary {
+    margin: 10px auto 0;
+    max-width: 720px;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    line-height: 1.7;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  /* ------------------------------------------------------------ composer --- */
+
+  /* The composer is the reference's single-line pill: attach on the left, the
+    field, and a circular send control on the right. A queue place or send caption
+   shows as a small caption above it, only while there is something to say. It
+   sits in the same column as the stream's rows: the narrow block changes
+   `--chat-gutter` on `.chat` once, and both the stream's padding and this width
+   read it, so the pill's edges are the column's edges at every width. */
+
   .composer {
-    margin-bottom: 10px;
+    position: relative;
+    flex: none;
+    width: min(calc(100% - 2 * var(--chat-gutter)), var(--chat-read));
+    margin: 0 auto 18px;
+  }
+
+  .chat__unavailable {
+    flex: none;
+    width: min(calc(100% - 2 * var(--chat-gutter)), var(--chat-read));
+    margin: 0 auto 18px;
+    padding: 10px 6px;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+  }
+
+  .thread-view .composer {
+    margin-bottom: max(12px, env(safe-area-inset-bottom));
+  }
+
+  .composer__queue,
+  .composer__pending {
+    margin: 0 6px 6px;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+  }
+
+  /* The wait or queue notice and the followed count share one quiet row. */
+
+  .composer__status {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 8px;
+    margin: 0 6px 6px;
+  }
+
+  .composer__status .composer__pending,
+  .composer__status .composer__queue {
+    margin: 0;
+  }
+
+  /* While a Run works, the line directly above the field names what the Bot is
+   doing now: the plan entry it is on, or the step it holds. The picture is a
+   still, so the stream keeps its one animated working indicator. */
+
+  .composer__focus {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    margin: 0 6px 8px;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+  }
+
+  .composer__focus .bav {
+    --bav-size: 20px;
+  }
+
+  .composer__focus-bot {
+    /* A Group's Bot name yields to the Run's step instead of pushing it out of
+     the line; a Chat keeps no name here, because its header holds one. */
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 40%;
+    overflow: hidden;
+    color: var(--ink-2);
+    font-weight: 500;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .composer__focus-sep {
+    flex: none;
+    color: var(--ink-4);
+  }
+
+  .composer__focus-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* The field wrapper exists for the phone's one pill; above the narrow
+   breakpoint it generates no box, and the wide composer keeps one pill around
+   the attach control and the field. */
+
+  .composer__field {
+    display: contents;
   }
 
   .composer__pill {
-    align-items: flex-end;
-    gap: 8px;
-    min-height: 0;
-    padding: 0;
-    border: 0;
-    border-radius: 0;
-    background: transparent;
-  }
-
-  .composer__field {
     display: flex;
     align-items: center;
     gap: 6px;
-    flex: 1;
-    min-width: 0;
-    min-height: 44px;
-    padding: 2px 4px 2px 16px;
+    min-height: 50px;
+    padding: 5px 5px 5px 6px;
     border: 1px solid var(--control-line);
     border-radius: 999px;
     background: var(--raised);
+    transition: border-color 140ms var(--ease-soft);
   }
 
-  .composer:focus-within .composer__field {
+  /* The pill's border is the field's focus indicator, so the field inside it
+   does not draw a second ring on top of it. */
+
+  .composer:focus-within .composer__pill {
     border-color: var(--accent-2);
   }
 
   .composer__input {
-    padding: 9px 2px;
-    /* The component stylesheet loads after the global floor, so the composer
-       restates the phone's 16px itself or its 14px base would win. */
-    font-size: 16px;
+    display: block;
+    flex: 1;
+    min-width: 0;
+    min-height: 24px;
+    max-height: 132px;
+    padding: 7px 2px;
+    resize: none;
+    border: 0;
+    background: transparent;
+    font-size: var(--text-base);
+    line-height: 1.5;
+    /* The field grows with the lines the User writes, up to the pill's compact
+     ceiling; a browser without field sizing keeps the one-line pill. */
+    field-sizing: content;
   }
 
+  .composer__input::placeholder {
+    color: var(--ink-4);
+  }
+
+  .composer:focus-within .composer__input {
+    outline: none;
+  }
+
+  .composer__input:disabled {
+    opacity: 0.55;
+  }
+
+  /* The attach control is the reference's `+`: ink on the pill, no surface of
+   its own until it is hovered. */
+
   .composer__attach {
-    width: 44px;
-    height: 44px;
-    margin-bottom: 2px;
-    border: 1px solid var(--line);
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 32px;
+    height: 32px;
     border-radius: 50%;
-    background: var(--raised);
     color: var(--ink);
+    transition:
+      background 140ms var(--ease-soft),
+      color 140ms var(--ease-soft),
+      transform 140ms var(--ease-soft);
   }
 
   .composer__mention {
-    width: 44px;
-    height: 44px;
-    margin-bottom: 2px;
-    border: 1px solid var(--line);
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 32px;
+    height: 32px;
     border-radius: 50%;
-    background: var(--raised);
     color: var(--ink);
+    transition:
+      background 140ms var(--ease-soft),
+      color 140ms var(--ease-soft),
+      transform 140ms var(--ease-soft);
   }
 
   .composer__attach:hover:not(:disabled),
@@ -2115,199 +1504,711 @@
     background: var(--sunken);
   }
 
+  .composer__attach .icon,
+  .composer__mention .icon {
+    width: 16px;
+    height: 16px;
+  }
+
+  /* The send control is a circle of ink at the pill's end; when it cannot send,
+   it turns into the quiet surface instead of a faded black. */
+
   .btn.composer__send {
-    width: 40px;
-    height: 40px;
-    min-height: 40px;
-  }
-
-  .attachment {
-    min-height: 44px;
-  }
-
-  .attachment__remove {
-    width: 40px;
-    height: 40px;
-  }
-
-  .composer__queue,
-  .composer__pending,
-  .composer__status,
-  .composer__focus {
-    margin: 0 8px 6px;
-  }
-
-  /* A touch screen has no hover: the bar stays visible and keeps a finger's
-     target, still on its own line rather than over the bubble. */
-  .chat__turn-actions {
-    position: static;
-    justify-content: flex-start;
-    margin-top: var(--sp-1);
-    padding: 0;
+    flex: none;
+    width: 36px;
+    height: 36px;
+    min-height: 36px;
     border: 0;
-    background: transparent;
-    opacity: 1;
-    pointer-events: auto;
-  }
-
-  .chat__turn-action {
-    min-height: 40px;
-    padding: 0 10px;
-  }
-
-  .chat__run-entry {
-    position: static;
+    border-radius: 50%;
     padding: 0;
-    border: 0;
-    background: transparent;
-    min-height: 40px;
+  }
+
+  .btn.composer__send:disabled {
     opacity: 1;
-    pointer-events: auto;
+    background: var(--sunken);
+    color: var(--ink-4);
+  }
+
+  /* The keyboard hint belongs to the field for assistive tech; the reference's
+   pill shows no copy beside its controls. */
+
+  .composer__hint {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+    border: 0;
   }
 
   .composer__reply {
-    min-height: 44px;
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    width: fit-content;
+    max-width: 100%;
+    min-height: 36px;
+    margin: 0 4px 6px;
+    padding: 2px 4px 2px 12px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--raised);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
   }
 
-  .composer__reply .attachment__remove {
-    width: 40px;
-    height: 40px;
+  .composer__reply > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
-}
 
-@media (max-width: 560px) {
-  /* The phone's header keeps the reference's floating shapes, but on the
+  /* The mention picker is the composer's popover: one raised surface with the
+   soft shadow, never a second card around each member. */
+
+  .mention {
+    position: absolute;
+    z-index: 20;
+    bottom: calc(100% + 8px);
+    inset-inline: 0;
+    max-height: min(320px, 50vh);
+    overflow-y: auto;
+    padding: 6px;
+    border-radius: var(--r-lg);
+    background: var(--raised);
+    box-shadow: var(--shadow-pop);
+  }
+
+  .mention__row {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    width: 100%;
+    min-height: 40px;
+    padding: 6px 10px;
+    border-radius: var(--r-sm);
+    color: var(--ink);
+    font-size: var(--text-md);
+    text-align: start;
+  }
+
+  .mention__row:hover,
+  .mention__row[aria-selected="true"] {
+    background: var(--ink-hover-soft);
+  }
+
+  .mention__row--all {
+    margin-top: 2px;
+    border-top: 1px solid var(--line-soft);
+    border-radius: 0 0 var(--r-sm) var(--r-sm);
+    color: var(--ink-2);
+  }
+
+  .mention__empty {
+    padding: var(--sp-3);
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+  }
+
+  .chat__name--group .member-pictures > * {
+    border-color: var(--bg);
+  }
+
+  /* A File the composer picked, shown above the pill as a small chip. */
+
+  .attachment {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    width: fit-content;
+    max-width: 100%;
+    margin: 0 4px 6px;
+    padding: 3px 4px 3px 10px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--raised);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+  }
+
+  .attachment__name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .attachment__size {
+    flex: none;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+  }
+
+  .attachment__remove {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 22px;
+    height: 22px;
+    border-radius: 999px;
+    color: var(--ink-3);
+  }
+
+  .attachment__remove:hover {
+    background: var(--sunken);
+    color: var(--ink);
+  }
+
+  /* ------------------------------------------------------------ narrowing --- */
+
+  /* The phone composition is the iOS reference's: the header floats its controls
+   over the white ground instead of drawing a bar, the composer is one pill
+   with the `+` and the ink send circle inside it, and the stream takes the
+   reference's mobile bubble geometry. The wide composition above stays exactly
+   as it was; only this band changes. */
+
+  @media (max-width: 900px) {
+    .chat__head--group {
+      flex-wrap: wrap;
+    }
+
+    .chat__group-view {
+      height: 44px;
+    }
+
+    .chat__group-view-button {
+      height: 40px;
+      min-height: 40px;
+    }
+
+    .chat--thread {
+      flex-direction: column;
+    }
+
+    .chat--thread .chat__conversation {
+      display: none;
+    }
+
+    .thread-view {
+      flex: 1;
+      height: 100%;
+      max-height: 100%;
+      width: 100%;
+      min-width: 0;
+      min-height: 0;
+      overflow: hidden;
+      border-left: 0;
+    }
+
+    .thread-view__head {
+      min-height: 44px;
+      padding: 8px var(--chat-gutter) 6px;
+    }
+
+    .thread-view__back {
+      width: 44px;
+      height: 44px;
+      border: 1px solid var(--line);
+      border-radius: 50%;
+      background: var(--raised);
+      color: var(--ink);
+    }
+
+    /* No bar: the controls themselves are the floating white surfaces. */
+    .chat__head {
+      gap: 8px;
+      min-height: 0;
+      padding: 8px var(--chat-gutter) 6px;
+      border-bottom: 0;
+      background: transparent;
+    }
+
+    .chat__background {
+      display: flex;
+      max-width: none;
+      padding: 2px 7px;
+    }
+
+    .chat__background-wrap {
+      max-width: none;
+    }
+
+    .chat__background-panel {
+      inset-inline-start: auto;
+      inset-inline-end: 0;
+      width: 280px;
+      min-width: 0;
+      max-width: calc(100vw - 24px);
+    }
+
+    .chat__background-item {
+      display: none;
+    }
+
+    .chat__back {
+      display: grid;
+      flex: none;
+      width: 44px;
+      min-width: 44px;
+      height: 44px;
+      min-height: 44px;
+      place-items: center;
+      border: 1px solid var(--line);
+      border-radius: 50%;
+      background: var(--raised);
+      color: var(--ink);
+    }
+
+    /* The Bot's picture and name ride together as the reference's name pill.
+     The pill hugs its content, and the first control that follows it takes the
+     rest of the line, so the pill never stretches across a tablet. */
+    .chat__identity {
+      display: flex;
+      align-items: center;
+      flex: 0 1 auto;
+      max-width: 100%;
+      min-width: 0;
+      height: 44px;
+      padding: 0;
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      background: var(--raised);
+    }
+
+    .chat__identity + * {
+      margin-left: auto;
+    }
+
+    .chat__avatar .bav {
+      --bav-size: 32px;
+    }
+
+    .chat__titles {
+      display: flex;
+      align-self: stretch;
+      flex: 1 1 auto;
+      min-width: 0;
+    }
+
+    /* The one identity button covers the whole inner pill, picture included, so
+     a tap anywhere on the pill opens the Bot's details. Its words truncate
+     inside the pill, and Back and the state controls keep their own width. */
+    .chat__name {
+      display: flex;
+      flex: 1;
+      min-width: 0;
+      min-height: 44px;
+      padding: 0 14px 0 6px;
+      border-radius: 999px;
+    }
+
+    .chat__titles h1 {
+      display: flex;
+      flex: 1;
+      min-width: 0;
+      font-size: var(--text-lg);
+      font-weight: 500;
+    }
+
+    /* The waiting, working, failed, and Stop controls are the reference's
+     compact floating pills: white on the ground, hairline edge, quiet ink. */
+    .chat__attention,
+    .chat__state,
+    .chat__stop,
+    .chat__screen {
+      flex: none;
+      height: 40px;
+      padding: 0 12px;
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      background: var(--raised);
+      color: var(--ink-2);
+      font-size: var(--text-sm);
+    }
+
+    /* The header wraps its floating controls: the screen toggle sits in the
+     control group rather than pushing the name pill apart. */
+    .chat__screen {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      width: auto;
+      min-width: 40px;
+      padding: 0 12px;
+      justify-content: center;
+      margin-left: 0;
+    }
+
+    /* The phone band gives the toggle its word back beside the glyph. */
+    .chat__screen-long {
+      display: inline;
+    }
+
+    .chat__screen .icon {
+      width: 15px;
+      height: 15px;
+    }
+
+    .chat__attention .icon,
+    .chat__stop .icon,
+    .chat__group-more .icon {
+      width: 15px;
+      height: 15px;
+    }
+
+    .chat__state--failed {
+      border-color: var(--danger-line);
+      background: var(--raised);
+      color: var(--danger);
+    }
+
+    .chat__stop:hover:not(:disabled) {
+      border-color: var(--line-strong);
+      background: var(--sunken);
+    }
+
+    /* A phone gives the screen its own full-viewport room. The card's gutter
+     and corner stay for a wider viewport, and its close and retry controls
+     keep the 40px touch target on the fallback surfaces. */
+    .screen {
+      margin: 0 var(--chat-gutter) var(--chat-gap);
+      border-radius: 16px;
+    }
+
+    .screen.screen--room {
+      margin: 0;
+      border: 0;
+      border-radius: 0;
+    }
+
+    .screen__head {
+      min-height: 44px;
+      padding: 6px 12px;
+    }
+
+    .screen__state,
+    .screen__control,
+    .screen__action,
+    .screen__note {
+      font-size: var(--text-sm);
+    }
+
+    .screen__close {
+      display: grid;
+      width: 40px;
+      height: 40px;
+      padding: 0;
+      place-items: center;
+    }
+
+    .screen__retry {
+      min-width: 40px;
+      min-height: 40px;
+      font-size: var(--text-sm);
+    }
+
+    .screen__action {
+      min-height: 40px;
+    }
+
+    /* The narrow reading column keeps 14px gutters; the stream and the composer
+     both read the one token, so they stay on the same column. */
+    .chat {
+      --chat-gutter: 14px;
+      --chat-gap: 8px;
+      /* The reference's mobile bubbles are rounder than the wide ones. */
+      --r-bubble: 24px;
+    }
+
+    .chat__stream {
+      padding: 28px var(--chat-gutter) 6px;
+    }
+
+    .chat__bubble {
+      /* The iOS reference draws the Bot bubble at about 85% of the phone's
+       content width; the 561-900 band holds 84%, and a 560px viewport and
+       narrower keeps 86% below. */
+      max-width: 84%;
+      padding: 12px 16px;
+    }
+
+    .chat__day,
+    .chat__time {
+      margin: 8px 0 1px;
+    }
+
+    .chat__empty {
+      padding: var(--sp-5) 0 10px;
+    }
+
+    .chat__empty-avatar .bav {
+      --bav-size: 48px;
+    }
+
+    /* The composer floats at the foot: the `+` circle beside the pill input and
+     the ink send circle inside it. The 560px band below folds both into one
+     pill. */
+    .composer {
+      margin-bottom: 10px;
+    }
+
+    .composer__pill {
+      align-items: flex-end;
+      gap: 8px;
+      min-height: 0;
+      padding: 0;
+      border: 0;
+      border-radius: 0;
+      background: transparent;
+    }
+
+    .composer__field {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex: 1;
+      min-width: 0;
+      min-height: 44px;
+      padding: 2px 4px 2px 16px;
+      border: 1px solid var(--control-line);
+      border-radius: 999px;
+      background: var(--raised);
+    }
+
+    .composer:focus-within .composer__field {
+      border-color: var(--accent-2);
+    }
+
+    .composer__input {
+      padding: 9px 2px;
+      /* The component stylesheet loads after the global floor, so the composer
+       restates the phone's 16px itself or its 14px base would win. */
+      font-size: 16px;
+    }
+
+    .composer__attach {
+      width: 44px;
+      height: 44px;
+      margin-bottom: 2px;
+      border: 1px solid var(--line);
+      border-radius: 50%;
+      background: var(--raised);
+      color: var(--ink);
+    }
+
+    .composer__mention {
+      width: 44px;
+      height: 44px;
+      margin-bottom: 2px;
+      border: 1px solid var(--line);
+      border-radius: 50%;
+      background: var(--raised);
+      color: var(--ink);
+    }
+
+    .composer__attach:hover:not(:disabled),
+    .composer__mention:hover:not(:disabled) {
+      background: var(--sunken);
+    }
+
+    .btn.composer__send {
+      width: 40px;
+      height: 40px;
+      min-height: 40px;
+    }
+
+    .attachment {
+      min-height: 44px;
+    }
+
+    .attachment__remove {
+      width: 40px;
+      height: 40px;
+    }
+
+    .composer__queue,
+    .composer__pending,
+    .composer__status,
+    .composer__focus {
+      margin: 0 8px 6px;
+    }
+
+    /* A touch screen has no hover: the bar stays visible and keeps a finger's
+     target, still on its own line rather than over the bubble. */
+    .chat__turn-actions {
+      position: static;
+      justify-content: flex-start;
+      margin-top: var(--sp-1);
+      padding: 0;
+      border: 0;
+      background: transparent;
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    .chat__turn-action {
+      min-height: 40px;
+      padding: 0 10px;
+    }
+
+    .chat__run-entry {
+      position: static;
+      padding: 0;
+      border: 0;
+      background: transparent;
+      min-height: 40px;
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    .composer__reply {
+      min-height: 44px;
+    }
+
+    .composer__reply .attachment__remove {
+      width: 40px;
+      height: 40px;
+    }
+  }
+
+  @media (max-width: 560px) {
+    /* The phone's header keeps the reference's floating shapes, but on the
      phone band they sit at the 40px touch floor instead of the tablet's 44px:
      three 44px circles were the loudest thing above the stream. The picture
      steps down with them, and the title keeps the same type. */
-  .chat__head {
-    gap: 6px;
-    padding: 6px var(--chat-gutter) 4px;
-  }
+    .chat__head {
+      gap: 6px;
+      padding: 6px var(--chat-gutter) 4px;
+    }
 
-  .chat__back {
-    width: 40px;
-    min-width: 40px;
-    height: 40px;
-    min-height: 40px;
-  }
+    .chat__back {
+      width: 40px;
+      min-width: 40px;
+      height: 40px;
+      min-height: 40px;
+    }
 
-  .chat__identity {
-    height: 40px;
-  }
+    .chat__identity {
+      height: 40px;
+    }
 
-  .chat__avatar .bav {
-    --bav-size: 28px;
-  }
+    .chat__avatar .bav {
+      --bav-size: 28px;
+    }
 
-  .chat__name {
-    min-height: 40px;
-    gap: 6px;
-    padding: 0 12px 0 5px;
-  }
+    .chat__name {
+      min-height: 40px;
+      gap: 6px;
+      padding: 0 12px 0 5px;
+    }
 
-  /* One pill like the reference's composer: the + and the send circle live
+    /* One pill like the reference's composer: the + and the send circle live
      inside it, and the field carries no second edge. */
-  .composer__pill {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    min-height: 48px;
-    padding: 4px 4px 4px 6px;
-    border: 1px solid var(--control-line);
-    border-radius: 999px;
-    background: var(--raised);
-  }
+    .composer__pill {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      min-height: 48px;
+      padding: 4px 4px 4px 6px;
+      border: 1px solid var(--control-line);
+      border-radius: 999px;
+      background: var(--raised);
+    }
 
-  .composer:focus-within .composer__pill {
-    border-color: var(--accent-2);
-  }
+    .composer:focus-within .composer__pill {
+      border-color: var(--accent-2);
+    }
 
-  .composer__field {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    flex: 1;
-    min-width: 0;
-    min-height: 0;
-    padding: 0;
-    border: 0;
-    background: transparent;
-  }
+    .composer__field {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex: 1;
+      min-width: 0;
+      min-height: 0;
+      padding: 0;
+      border: 0;
+      background: transparent;
+    }
 
-  .composer__input {
-    padding: 8px 2px;
-  }
+    .composer__input {
+      padding: 8px 2px;
+    }
 
-  /* The + keeps a 40px hit area; it has no visible surface, so the icon and
+    /* The + keeps a 40px hit area; it has no visible surface, so the icon and
      the pill keep the mock's compact look. */
-  .composer__attach {
-    width: 40px;
-    height: 40px;
-    margin: 0;
-    border: 0;
-    background: transparent;
-  }
+    .composer__attach {
+      width: 40px;
+      height: 40px;
+      margin: 0;
+      border: 0;
+      background: transparent;
+    }
 
-  .composer__mention {
-    width: 40px;
-    height: 40px;
-    margin: 0;
-    border: 0;
-    background: transparent;
-  }
+    .composer__mention {
+      width: 40px;
+      height: 40px;
+      margin: 0;
+      border: 0;
+      background: transparent;
+    }
 
-  /* A 38px visible circle inside the 40px touch target. */
-  .btn.composer__send {
-    width: 40px;
-    height: 40px;
-    min-height: 40px;
-    padding: 1px;
-    background-clip: content-box;
-  }
+    /* A 38px visible circle inside the 40px touch target. */
+    .btn.composer__send {
+      width: 40px;
+      height: 40px;
+      min-height: 40px;
+      padding: 1px;
+      background-clip: content-box;
+    }
 
-  .chat__head--group .chat__identity {
-    flex: 1 1 120px;
-  }
+    .chat__head--group .chat__identity {
+      flex: 1 1 120px;
+    }
 
-  /* The switch takes a quiet second row rather than squeezing the Busy header's
+    /* The switch takes a quiet second row rather than squeezing the Busy header's
      identity, state, Mute, Leave, and Stop controls at 320–360px. */
-  .chat__group-view {
-    order: 10;
-    flex-basis: 100%;
-    justify-content: center;
-    margin-top: 2px;
-  }
+    .chat__group-view {
+      order: 10;
+      flex-basis: 100%;
+      justify-content: center;
+      margin-top: 2px;
+    }
 
-  /* A phone's header has room for the picture and the name, then glyph
+    /* A phone's header has room for the picture and the name, then glyph
      controls: the words stay on the controls' accessible names. */
-  .chat__attention,
-  .chat__state,
-  .chat__stop,
-  .chat__screen {
-    width: 40px;
-    min-width: 40px;
-    padding: 0;
-    justify-content: center;
-  }
+    .chat__attention,
+    .chat__state,
+    .chat__stop,
+    .chat__screen {
+      width: 40px;
+      min-width: 40px;
+      padding: 0;
+      justify-content: center;
+    }
 
-  .chat__screen-long {
-    display: none;
-  }
+    .chat__screen-long {
+      display: none;
+    }
 
-  .chat__attention-long,
-  .chat__attention-short,
-  .chat__state-long,
-  .chat__stop-label {
-    display: none;
-  }
+    .chat__attention-long,
+    .chat__attention-short,
+    .chat__state-long,
+    .chat__stop-label {
+      display: none;
+    }
 
-  .chat__group-more {
-    width: 40px;
-    height: 40px;
-  }
+    .chat__group-more {
+      width: 40px;
+      height: 40px;
+    }
 
-  .chat__bubble {
-    max-width: 86%;
+    .chat__bubble {
+      max-width: 86%;
+    }
   }
 }

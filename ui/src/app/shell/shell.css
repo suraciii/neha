@@ -1,0 +1,154 @@
+@layer shell {
+  /* -------------------------------------------------------------- shell --- */
+
+  /* The shell is one roster beside one main area. The roster is the only
+   navigation the client has, so every signed-in surface keeps it in place and
+   the main area changes beside it. */
+
+  .app {
+    height: var(--viewport-height, 100%);
+    display: grid;
+    grid-template-columns: 316px minmax(0, 1fr);
+    padding: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
+    background: var(--bg);
+  }
+
+  .main {
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    background: var(--bg);
+  }
+
+  /* The Chat on a wide viewport: the conversation and its Computer panel share
+   the main area as one row. The page renders the panel only at 1280 CSS pixels
+   or wider (see ComputerPanel.tsx), so below it the row holds the conversation
+   alone and the Chat fills the main area as it did before. */
+
+  .app--chat .main {
+    flex-direction: row;
+  }
+
+  .boot {
+    position: fixed;
+    inset: 0;
+    z-index: 1;
+    height: var(--viewport-height, 100%);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: var(--sp-3);
+    padding: var(--sp-6);
+    padding-top: calc(var(--sp-6) + var(--safe-top));
+    padding-right: calc(var(--sp-6) + var(--safe-right));
+    padding-bottom: calc(var(--sp-6) + var(--safe-bottom));
+    padding-left: calc(var(--sp-6) + var(--safe-left));
+    background: var(--bg);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    text-align: center;
+  }
+
+  .boot__mark {
+    width: 30px;
+    height: 30px;
+    display: grid;
+    place-items: center;
+    border-radius: 9px;
+    background: var(--ink);
+    color: var(--bg);
+  }
+
+  .boot__mark svg {
+    width: 20px;
+    height: 20px;
+    fill: currentColor;
+  }
+
+  .boot__line {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+  }
+
+  .boot__label,
+  .boot__detail {
+    color: var(--ink-3);
+  }
+
+  .boot__detail {
+    max-width: 38ch;
+    margin: 0;
+    font-size: var(--text-sm);
+    line-height: 1.5;
+  }
+
+  .boot__spinner {
+    flex: none;
+    width: 14px;
+    height: 14px;
+    border: 2px solid var(--line-strong);
+    border-top-color: var(--ink);
+    border-radius: 50%;
+    animation: boot-spin 800ms linear infinite;
+  }
+
+  @keyframes boot-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  .offline {
+    height: var(--viewport-height, 100%);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: var(--sp-3);
+    padding: calc(var(--sp-7) + var(--safe-top)) calc(var(--sp-6) + var(--safe-right))
+      calc(32px + var(--safe-bottom)) calc(var(--sp-6) + var(--safe-left));
+    text-align: center;
+  }
+
+  .offline__title {
+    margin: var(--sp-1) 0 0;
+    font-size: var(--text-lg);
+    font-weight: 600;
+    color: var(--ink);
+  }
+
+  .offline__text {
+    max-width: 38ch;
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+  }
+
+  @media (max-width: 1080px) {
+    .app {
+      grid-template-columns: 288px minmax(0, 1fr);
+    }
+  }
+
+  @media (max-width: 900px) {
+    /* One surface at a time: the roster is the home screen, and a Chat or a
+     surface opened from it fills the viewport alone with a Back action. */
+    .app {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .main {
+      display: none;
+    }
+    .app--detail .main,
+    .app--setup .main,
+    .app--library .main {
+      display: flex;
+    }
+  }
+}

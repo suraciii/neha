@@ -4,10 +4,9 @@
 // focus ring meets its contrast target, the Bot picture palette is pinned to
 // the desktop's measured values, and the pre-paint script answers exactly as
 // the client module does.
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-
 import {
   DARK_THEME_COLOR,
   LIGHT_THEME_COLOR,
@@ -16,6 +15,7 @@ import {
   THEME_MEDIA_QUERY,
   THEME_STORAGE_KEY,
 } from "@/shared/lib/theme";
+import { customProps, declValue, findRules, readAllSheets } from "@/test/cssAudit";
 
 const ui = process.cwd();
 
@@ -32,20 +32,13 @@ function readDesktop(...parts: string[]): string {
   return readFileSync(resolve(ui, "..", "apps", "desktop", ...parts), "utf8");
 }
 
-// The custom properties one block of styles.css declares.
-function tokenBlock(css: string, selector: string): Record<string, string> {
-  const start = css.indexOf(`${selector} {`);
-  if (start < 0) throw new Error(`styles.css has no ${selector} block`);
-  const open = css.indexOf("{", start);
-  const end = css.indexOf("}", open);
-  const tokens: Record<string, string> = {};
-  for (const match of css.slice(open + 1, end).matchAll(/(--[a-z0-9-]+):\s*([^;]+);/g)) {
-    const name = match[1];
-    const value = match[2];
-    if (!name || !value) continue;
-    tokens[name] = value.trim();
-  }
-  return tokens;
+const allSheets = readAllSheets();
+const TOKENS = "shared/styles/tokens.css";
+
+function tokenRule(selector: string) {
+  const rule = findRules(selector, { path: TOKENS })[0];
+  if (!rule) throw new Error(`tokens.css has no ${selector} block`);
+  return rule;
 }
 
 // A token carries a colour when its value holds any colour literal: a plain
@@ -73,9 +66,8 @@ function contrast(first: string, second: string): number {
   return (high! + 0.05) / (low! + 0.05);
 }
 
-const styles = read("src", "app", "styles.css");
-const light = colorTokens(tokenBlock(styles, ":root"));
-const dark = colorTokens(tokenBlock(styles, ':root[data-theme="dark"]'));
+const light = colorTokens(customProps(":root"));
+const dark = colorTokens(customProps(':root[data-theme="dark"]'));
 
 // Every pair a component draws as text or machine data. 4.5:1 is the floor
 // design-system.md gives body text, secondary text, and placeholders.
@@ -222,8 +214,8 @@ describe("the theme's palette", () => {
     expect(dark["--bg"]).toBe(DARK_THEME_COLOR);
     // `color-scheme` makes the browser draw native controls and scrollbars in
     // the theme, and each palette states its own.
-    expect(styles).toMatch(/:root \{[^}]*color-scheme:\s*light;/);
-    expect(styles).toMatch(/:root\[data-theme="dark"\] \{[^}]*color-scheme:\s*dark;/);
+    expect(declValue(tokenRule(":root"), "color-scheme")).toBe("light");
+    expect(declValue(tokenRule(':root[data-theme="dark"]'), "color-scheme")).toBe("dark");
   });
 
   it("meets 4.5:1 for every pair that carries text", () => {
@@ -356,11 +348,10 @@ describe("the theme's palette", () => {
     // The token pair test alone cannot catch the badge's rule going back to
     // the screen's white ink: this reads the rule and resolves the pair it
     // names, then demands that pair carries the text floor in the contract.
-    const rule = stripComments(styles).match(/\.screen__state--live\s*\{([^}]*)\}/);
-    expect(rule, "styles.css has the live badge rule").toBeTruthy();
-    const found = declarations(`{${rule![1] ?? ""}}`);
+    const rule = findRules(".screen__state--live", { path: "pages/chat/ui/ScreenPanel.css" })[0];
+    if (!rule) throw new Error("ScreenPanel.css has no live badge rule");
     const tokenOf = (property: string) => {
-      const value = found.find((declaration) => declaration.property === property)?.value;
+      const value = declValue(rule, property);
       expect(value, `the badge sets ${property}`).toBeTruthy();
       const token = value!.match(/^var\((--[a-z0-9-]+)\)$/);
       expect(token, `the badge's ${property} names one token`).toBeTruthy();
@@ -386,10 +377,7 @@ describe("the theme's palette", () => {
     // below it is a regression, and so is a type-scale token below it: most
     // labels take `--text-sm`, so the token must be checked too, not only the
     // literal declarations that bypass it.
-    const sheets = readdirSync(uiFile("src"), { recursive: true })
-      .map(String)
-      .filter((name) => name.endsWith(".css"))
-      .map((name) => read("src", name));
+    const sheets = allSheets.map((sheet) => sheet.css);
     const sizeOf = (value: string): number | null => {
       const px = value.match(/^([0-9.]+)px$/);
       if (px) return Number(px[1]);
@@ -397,7 +385,7 @@ describe("the theme's palette", () => {
       if (rem) return Number(rem[1]) * 16;
       return null;
     };
-    const lightTokens = tokenBlock(styles, ":root");
+    const lightTokens = customProps(":root");
     const typeTokens = Object.keys(lightTokens).filter((name) => name.startsWith("--text-"));
     expect(typeTokens.length).toBeGreaterThan(0);
     for (const name of typeTokens) {
@@ -529,25 +517,22 @@ describe("the theme's palette", () => {
   it("leaves no raw colour in a component's stylesheet", () => {
     // Every colour a component paints comes from a token, so the dark palette
     // covers it. Only the two token blocks above may spell a colour value.
-    const sheets = readdirSync(uiFile("src"), { recursive: true })
-      .map(String)
-      .filter((name) => name.endsWith(".css"));
-    expect(sheets.length).toBeGreaterThan(0);
-    for (const name of sheets) {
-      let css = read("src", name);
-      if (name === "app/styles.css") {
+    expect(allSheets.length).toBeGreaterThan(0);
+    for (const { path, css: source } of allSheets) {
+      let css = source;
+      if (path === TOKENS) {
         css = css
-          .replace(/:root \{[\s\S]*?\n\}/, "")
-          .replace(/:root\[data-theme="dark"\] \{[\s\S]*?\n\}/, "");
+          .replace(/:root \{[\s\S]*?\n\s*\}/, "")
+          .replace(/:root\[data-theme="dark"\] \{[\s\S]*?\n\s*\}/, "");
       }
-      expect(css, `${name} spells a raw colour`).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
-      expect(css, `${name} spells a raw colour`).not.toMatch(/\brgba?\(/);
-      expect(css, `${name} spells a raw colour`).not.toMatch(/\bhsl[a]?\(/);
+      expect(css, `${path} spells a raw colour`).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+      expect(css, `${path} spells a raw colour`).not.toMatch(/\brgba?\(/);
+      expect(css, `${path} spells a raw colour`).not.toMatch(/\bhsl[a]?\(/);
       // A named colour is a raw colour too. `transparent`, `currentColor`, and
       // `inherit` are roles, not values from a light-only palette.
       for (const { property, value } of declarations(stripComments(css))) {
         if (!COLOUR_PROPERTY.test(property)) continue;
-        expect(value, `${name}: ${property} names a colour`).not.toMatch(NAMED_COLOUR);
+        expect(value, `${path}: ${property} names a colour`).not.toMatch(NAMED_COLOUR);
       }
     }
   });
@@ -555,22 +540,14 @@ describe("the theme's palette", () => {
   it("takes every placeholder colour from a token", () => {
     // A UA default placeholder is a raw light-only colour the palette never
     // sees. Every field that shows one asks the token list for its colour.
-    const sheets = readdirSync(uiFile("src"), { recursive: true })
-      .map(String)
-      .filter((name) => name.endsWith(".css"));
-    const rules = sheets.flatMap((name) =>
-      [
-        ...stripComments(read("src", name)).matchAll(/([^{}]*::placeholder[^{}]*)\{([^{}]*)\}/g),
-      ].map((match) => ({ name, selector: match[1]!.trim(), body: match[2]! })),
-    );
     for (const field of [
       ".input::placeholder",
       ".composer__input::placeholder",
       ".search__input::placeholder",
     ]) {
-      const rule = rules.find((candidate) => candidate.selector === field);
+      const rule = findRules(field)[0];
       expect(rule, `${field} asks a token for its colour`).toBeTruthy();
-      expect(rule!.body).toMatch(/color:\s*var\(--[a-z0-9-]+\)/);
+      expect(declValue(rule!, "color")).toMatch(/^var\(--[a-z0-9-]+\)$/);
     }
   });
 });

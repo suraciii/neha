@@ -6,7 +6,10 @@
 // stylesheet itself is what this test can check.
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import type { Rule } from "postcss";
 import { describe, expect, it } from "vitest";
+
+import { declarations, declValue, findRules, mediaQueries, readAllSheets } from "@/test/cssAudit";
 
 const ui = process.cwd();
 
@@ -14,60 +17,68 @@ function read(...parts: string[]): string {
   return readFileSync(resolve(ui, ...parts), "utf8");
 }
 
-// The declarations of one exact style rule.
-function rule(css: string, selector: string): string {
-  const start = css.indexOf(`${selector} {`);
-  if (start < 0) throw new Error(`no ${selector} rule`);
-  const open = css.indexOf("{", start);
-  const close = css.indexOf("}", open);
-  return css.slice(open + 1, close);
+const sheets = readAllSheets();
+
+function css(path: string): string {
+  const sheet = sheets.find((candidate) => candidate.path === path);
+  if (!sheet) throw new Error(`no ${path}`);
+  return sheet.css;
 }
 
-// The body of the first rule that names a selector and sets a property. A
-// selector may share its rule with another, and a file may state the same
-// selector twice (the base rule and a media override), so the property picks
-// the rule meant.
-function ruleWith(css: string, selector: string, property: string): string {
-  for (const match of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
-    const selectors = match[1] ?? "";
-    const body = match[2] ?? "";
-    if (!selectors.includes(selector)) continue;
-    if (new RegExp(`(?:^|;|\\s)${property}:`).test(body)) return body;
-  }
-  throw new Error(`no ${selector} rule with ${property}`);
+function exactRule(found: Rule[], selector: string): Rule {
+  const expected = selector.trim().replace(/\s+/g, " ");
+  const rule = found.find(
+    (candidate) => candidate.selector.trim().replace(/\s+/g, " ") === expected,
+  );
+  if (!rule) throw new Error(`no ${selector} rule`);
+  return rule;
 }
 
-// The declarations of one rule inside a media query.
-function media(css: string, query: string, selector: string): string {
-  const start = css.indexOf(`@media ${query} {`);
-  if (start < 0) throw new Error(`no ${query} media block`);
-  const open = css.indexOf("{", start);
-  let depth = 1;
-  let end = open + 1;
-  while (depth > 0 && end < css.length) {
-    if (css[end] === "{") depth += 1;
-    if (css[end] === "}") depth -= 1;
-    end += 1;
-  }
-  return rule(css.slice(open, end), selector);
+function rule(path: string, selector: string): Rule {
+  const found = findRules(selector, { path }).filter(
+    (candidate) => mediaQueries(candidate).length === 0,
+  );
+  return exactRule(found, selector);
 }
 
-function declaration(body: string, property: string): string {
-  const match = body.match(new RegExp(`(?:^|;|\\s)${property}:\\s*([^;]+);`));
-  if (!match?.[1]) throw new Error(`no ${property} declaration`);
-  return match[1].trim();
+// A selector may share its rule with another, and a file may state it twice
+// (the base rule and a media override), so the property picks the rule meant.
+function ruleWith(path: string, selector: string, property: string): Rule {
+  const found = findRules(selector, { path }).filter(
+    (candidate) => declValue(candidate, property) !== undefined,
+  );
+  if (!found[0]) throw new Error(`no ${selector} rule with ${property}`);
+  return found[0];
 }
 
-const view = read("src", "pages", "chat", "ui", "ChatView.css");
+function media(path: string, query: string, selector: string): Rule {
+  const found = findRules(selector, { path, media: query });
+  return exactRule(found, selector);
+}
+
+function declaration(rule: Rule, property: string): string {
+  const value = declValue(rule, property);
+  if (value === undefined) throw new Error(`no ${property} declaration`);
+  return value;
+}
+
+function body(rule: Rule): string {
+  return declarations(rule)
+    .map((node) => node.toString())
+    .join(";");
+}
+
+const view = "pages/chat/ui/ChatView.css";
 const component = [
   read("src", "pages", "chat", "ui", "ChatView.tsx"),
   read("src", "pages", "chat", "ui", "chat", "ChatHeader.tsx"),
   read("src", "pages", "chat", "ui", "chat", "MessageTimeline.tsx"),
 ].join("\n");
-const approvals = read("src", "pages", "chat", "ui", "ApprovalCard.css");
-const activity = read("src", "pages", "chat", "ui", "ActivityCard.css");
-const activityTab = read("src", "pages", "chat", "ui", "botPanel", "ActivityTab.css");
-const taskCard = read("src", "shared", "ui", "TaskCard", "TaskCard.css");
+const markdown = "shared/ui/Markdown/Markdown.css";
+const approvals = "pages/chat/ui/ApprovalCard.css";
+const activity = "pages/chat/ui/ActivityCard.css";
+const activityTab = "pages/chat/ui/botPanel/ActivityTab.css";
+const taskCard = "shared/ui/TaskCard/TaskCard.css";
 
 describe("the turn's actions and the composer's mode", () => {
   it("floats the actions without ever changing the turn's height", () => {
@@ -75,10 +86,10 @@ describe("the turn's actions and the composer's mode", () => {
     expect(declaration(bar, "position")).toBe("absolute");
     expect(declaration(bar, "opacity")).toBe("0");
     expect(declaration(bar, "pointer-events")).toBe("none");
-    expect(bar).not.toMatch(/(?:^|;)\s*(?:height|min-height|margin):/);
+    expect(body(bar)).not.toMatch(/(?:^|;)\s*(?:height|min-height|margin):/);
     const shown = ruleWith(view, ".chat__turn:hover .chat__turn-actions", "opacity");
     expect(declaration(shown, "opacity")).toBe("1");
-    expect(shown).not.toMatch(/(?:^|;)\s*(?:height|min-height|margin):/);
+    expect(body(shown)).not.toMatch(/(?:^|;)\s*(?:height|min-height|margin):/);
     // A focused action reveals the bar too, so the keyboard can reach it.
     expect(
       declaration(
@@ -87,7 +98,7 @@ describe("the turn's actions and the composer's mode", () => {
       ),
     ).toBe("1");
     // The old reply control grew on hover; it is gone.
-    expect(view).not.toContain(".chat__turn:hover .chat__reply");
+    expect(css(view)).not.toContain(".chat__turn:hover .chat__reply");
     expect(declaration(media(view, "(max-width: 900px)", ".chat__turn-actions"), "opacity")).toBe(
       "1",
     );
@@ -131,7 +142,7 @@ describe("the opt-in Run details entries", () => {
     expect(declaration(entry, "pointer-events")).toBe("none");
     const shown = ruleWith(view, ".chat__turn:hover .chat__run-entry", "opacity");
     expect(declaration(shown, "opacity")).toBe("1");
-    expect(shown).not.toMatch(/(?:^|;)\s*(?:height|min-height|margin|padding):/);
+    expect(body(shown)).not.toMatch(/(?:^|;)\s*(?:height|min-height|margin|padding):/);
     expect(
       declaration(
         ruleWith(view, ".chat__turn:focus-within .chat__run-entry", "opacity"),
@@ -163,7 +174,7 @@ describe("the Chat conversation surface", () => {
     expect(declaration(bubble, "padding")).toBe("10px 14px");
     expect(declaration(bubble, "border-radius")).toBe("var(--r-bubble)");
     expect(declaration(bubble, "background")).toBe("var(--sunken)");
-    expect(bubble).not.toMatch(/(?:^|;)\s*border:/);
+    expect(body(bubble)).not.toMatch(/(?:^|;)\s*border:/);
     // The User's end is ink, which turns over into a light bubble in the dark
     // theme; both bubbles keep the same corner and padding.
     const user = rule(view, ".chat__bubble--user");
@@ -173,27 +184,24 @@ describe("the Chat conversation surface", () => {
 
   it("renders Message Markdown inside the bubble's existing measure", () => {
     expect(declaration(rule(view, ".chat__text--markdown"), "white-space")).toBe("normal");
-    const code = rule(view, ".md-code");
+    const code = rule(markdown, ".md-code");
     expect(declaration(code, "border-radius")).toBe("10px");
     expect(declaration(code, "background")).toBe("var(--raised)");
-    const copy = rule(view, ".md-code__copy");
+    const copy = rule(markdown, ".md-code__copy");
     expect(declaration(copy, "width")).toBe("40px");
     expect(declaration(copy, "height")).toBe("40px");
-    const table = rule(view, ".md-table");
+    const table = rule(markdown, ".md-table");
     expect(declaration(table, "overflow-x")).toBe("auto");
     expect(declaration(table, "border-radius")).toBe("10px");
-    expect(declaration(rule(view, ".md-inline-code"), "font")).toContain("13px");
+    expect(declaration(rule(markdown, ".md-inline-code"), "font")).toContain("13px");
     // Markdown never widens the Message: the bubble's shared measure remains.
     expect(declaration(rule(view, ".chat__bubble"), "max-width")).toBe("79%");
   });
 
   it("keeps the reading column and the reference's bubble share", () => {
-    expect(view).toContain("--chat-read: 720px;");
-    const row = view.slice(
-      view.indexOf(".chat-row,"),
-      view.indexOf("}", view.indexOf(".chat-row,")) + 1,
-    );
-    expect(row).toContain("width: min(100%, var(--chat-read));");
+    expect(declaration(rule(view, ".chat"), "--chat-read")).toBe("720px");
+    const row = ruleWith(view, ".chat-row", "width");
+    expect(declaration(row, "width")).toBe("min(100%, var(--chat-read))");
     // The reference's 300px bubble in a 380px column is about 79% of the
     // reading column.
     const bubble = declaration(rule(view, ".chat__bubble"), "max-width");
@@ -210,7 +218,7 @@ describe("the Chat conversation surface", () => {
     // The stream's programmatic foot placement is a landing, not a transition.
     // CSS smooth scrolling also animates `scrollTop` assignments, so a long
     // Chat visibly runs from its first Message to its newest on every open.
-    expect(rule(view, ".chat__stream")).not.toMatch(/scroll-behavior:\s*smooth/);
+    expect(body(rule(view, ".chat__stream"))).not.toMatch(/scroll-behavior:\s*smooth/);
   });
 
   it("keeps the composer in the stream's reading column at every width", () => {
@@ -223,11 +231,8 @@ describe("the Chat conversation surface", () => {
     expect(declaration(rule(view, ".composer"), "width")).toBe(
       "min(calc(100% - 2 * var(--chat-gutter)), var(--chat-read))",
     );
-    const row = view.slice(
-      view.indexOf(".chat-row,"),
-      view.indexOf("}", view.indexOf(".chat-row,")) + 1,
-    );
-    expect(row).toContain("width: min(100%, var(--chat-read));");
+    const row = ruleWith(view, ".chat-row", "width");
+    expect(declaration(row, "width")).toBe("min(100%, var(--chat-read))");
     // The narrow band moves the one gutter token, and the composer keeps the
     // shared width expression instead of its own margin.
     const narrow = media(view, "(max-width: 900px)", ".chat");
@@ -236,8 +241,8 @@ describe("the Chat conversation surface", () => {
       "28px var(--chat-gutter) 6px",
     );
     // No second copy of the width math survives in the file.
-    expect(view).not.toContain("100% - 40px");
-    expect(view).not.toContain("calc(100% - 24px)");
+    expect(css(view)).not.toContain("100% - 40px");
+    expect(css(view)).not.toContain("calc(100% - 24px)");
   });
 
   it("states a span's time once, centred and quiet", () => {
@@ -261,7 +266,7 @@ describe("the Chat conversation surface", () => {
     );
     // The reference draws no rule between the header and the stream, and no
     // second line under the name: the Computer lives in the panels.
-    expect(head).not.toMatch(/(?:^|;)\s*border(?:-(?:top|bottom))?:/);
+    expect(body(head)).not.toMatch(/(?:^|;)\s*border(?:-(?:top|bottom))?:/);
     expect(component).not.toContain("chat__sub");
     const title = rule(view, ".chat__titles h1");
     expect(declaration(title, "font-size")).toBe("var(--text-md)");
@@ -326,13 +331,11 @@ describe("the Chat conversation surface", () => {
     // the rows carry the spacing and the cards keep the author-change beat.
     expect(declaration(rule(view, ".chat__stream"), "gap")).toBe("0");
     expect(declaration(ruleWith(view, ".chat-row", "margin-top"), "margin-top")).toBe("16px");
-    const same = view.slice(
-      view.indexOf(".chat-row--bot + .chat-row--bot,"),
-      view.indexOf("}", view.indexOf(".chat-row--bot + .chat-row--bot,")) + 1,
-    );
-    expect(same).toContain("margin-top: 4px;");
-    expect(same).toContain(".chat-row--user + .chat-row--user");
-    expect(view).toContain(".chat__stream > :first-child {\n  margin-top: 0;");
+    const same = findRules(".chat-row--bot + .chat-row--bot", { path: view })[0];
+    if (!same) throw new Error("no consecutive Bot row rule");
+    expect(declaration(same, "margin-top")).toBe("4px");
+    expect(same.selector).toContain(".chat-row--user + .chat-row--user");
+    expect(declaration(rule(view, ".chat__stream > :first-child"), "margin-top")).toBe("0");
     expect(component).toContain("chat-row--bot");
     expect(component).toContain("chat-row--user");
   });
@@ -370,11 +373,11 @@ describe("the Chat conversation surface", () => {
   });
 
   it("gives the in-chat cards the reference's inline card shell", () => {
-    for (const [name, css] of [
+    for (const [name, path] of [
       ["approval", approvals],
       ["activity", activity],
     ] as const) {
-      const shell = rule(css, name === "approval" ? ".approval" : ".activity");
+      const shell = rule(path, name === "approval" ? ".approval" : ".activity");
       expect(declaration(shell, "background"), `${name} surface`).toBe("var(--raised)");
       expect(declaration(shell, "border"), `${name} border`).toBe("1px solid var(--line)");
       expect(declaration(shell, "border-radius"), `${name} corner`).toBe("var(--r-xl)");

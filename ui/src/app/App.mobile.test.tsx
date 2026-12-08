@@ -1,13 +1,11 @@
 // The client at a phone width: the roster is the page until a Chat or a
 // surface opens, and the system Back walks the same steps the page's Back does.
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
-
 import { cleanup, fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 
 import { ProtocolError } from "@/shared/api";
+import { declValue, findRules } from "@/test/cssAudit";
 import { pageOf, space } from "@/test/fakeSpace";
 import {
   button,
@@ -869,11 +867,24 @@ describe("the mobile client", () => {
   it("keeps the narrow layout's roster hidden beside an open surface", () => {
     // The shell's layout is a stylesheet rule: beside a detail the roster gives
     // way, and a library or the setup steps fill the viewport the same way.
-    const css = readFileSync(resolve(process.cwd(), "src/app/styles.css"), "utf8");
-    const narrow = css.slice(css.indexOf("@media (max-width: 900px)"));
-    expect(narrow).toContain(".app--detail .roster");
-    expect(narrow).toContain(".app--library .roster");
-    expect(narrow).toContain(".app--setup .roster");
-    expect(narrow).toMatch(/\.app--detail \.main[^{]*\{[^}]*display:\s*flex/);
+    for (const selector of [
+      ".app--detail .roster",
+      ".app--library .roster",
+      ".app--setup .roster",
+    ]) {
+      const rules = findRules(selector, {
+        path: "app/shell/Roster.css",
+        media: "(max-width: 900px)",
+      });
+      expect(
+        rules.some((rule) => declValue(rule, "display") === "none"),
+        selector,
+      ).toBe(true);
+    }
+    const main = findRules(".app--detail .main", {
+      path: "app/shell/shell.css",
+      media: "(max-width: 900px)",
+    });
+    expect(main.some((rule) => declValue(rule, "display") === "flex")).toBe(true);
   });
 });

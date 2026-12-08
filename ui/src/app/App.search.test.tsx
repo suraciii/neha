@@ -4,14 +4,12 @@
 // against a real record. These tests read the surface the client shows for one
 // answer, and the keyboard that reaches it: one registry, one Escape, and no
 // shortcut that fires where the User is typing.
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
-
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type { Group, Message, SearchResults } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
+import { declValue, findRules } from "@/test/cssAudit";
 import { space } from "@/test/fakeSpace";
 import {
   button,
@@ -328,11 +326,15 @@ describe("the search surface", () => {
   it("keeps the query field at 16px on a narrow viewport, so iOS does not zoom", () => {
     // iOS zooms a focused field under 16px and leaves the page scrolled. The
     // stylesheet is where the rule lives, so the test reads the rule.
-    const css = readFileSync(resolve(process.cwd(), "src/app/styles.css"), "utf8");
-    const narrow = css.slice(css.indexOf("@media (max-width: 900px)"));
-    expect(narrow).toMatch(
-      /\.input,\s*\.composer__input,\s*\.search__input\s*\{\s*font-size:\s*16px/,
-    );
+    for (const [path, selector] of [
+      ["shared/styles/primitives.css", ".input"],
+      ["pages/chat/ui/ChatView.css", ".composer__input"],
+      ["pages/search/ui/SearchDialog.css", ".search__input"],
+    ] as const) {
+      const rule = findRules(selector, { path, media: "(max-width: 900px)" })[0];
+      if (!rule) throw new Error(`no phone rule for ${selector}`);
+      expect(declValue(rule, "font-size")).toBe("16px");
+    }
   });
 
   it("opens from the roster and from Cmd/Ctrl+K, and Escape closes it", async () => {

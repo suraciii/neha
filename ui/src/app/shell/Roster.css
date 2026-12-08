@@ -1,0 +1,999 @@
+@layer shell {
+  .roster__row,
+  .roster__plugins,
+  .roster__work,
+  .roster__new,
+  .roster__account,
+  .roster__menu-item {
+    transition:
+      background-color 140ms var(--ease-soft),
+      border-color 140ms var(--ease-soft),
+      color 140ms var(--ease-soft),
+      transform 140ms var(--ease-soft);
+  }
+
+  /* -------------------------------------------------------------- roster --- */
+
+  /* The identity row and the utilities stay in reach while the Chat list scrolls. */
+
+  .roster {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    border-right: 1px solid var(--line);
+    background: var(--sidebar);
+  }
+
+  .roster__head {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    flex: none;
+    padding: var(--sp-2) var(--sp-3);
+  }
+
+  .roster__new {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 40px;
+    height: 40px;
+    margin-inline-start: auto;
+    border-radius: 50%;
+    color: var(--ink-2);
+  }
+
+  .roster__new:hover {
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
+
+  /* The desktop shell supplies the current Space and the count of other waits. */
+
+  .spacechip {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-2);
+    min-width: 0;
+    max-width: 54%;
+    height: 34px;
+    padding: 0 var(--sp-2) 0 var(--sp-1);
+    border-radius: var(--r-md);
+    color: var(--ink);
+    text-align: left;
+    transition:
+      background-color 140ms var(--ease-soft),
+      transform 140ms var(--ease-soft);
+  }
+
+  .spacechip:hover {
+    background: var(--ink-hover-soft);
+  }
+
+  .spacechip__label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--text-md);
+    font-weight: 500;
+    letter-spacing: -0.01em;
+  }
+
+  .spacechip__caret {
+    flex: none;
+    color: var(--ink-4);
+  }
+
+  /* The count of the waits in the other Spaces: an ink badge, because the
+   attention state is the ink itself. */
+
+  .spacechip__count {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    min-width: 20px;
+    height: 20px;
+    padding: 0 6px;
+    border-radius: 999px;
+    background: var(--attention);
+    color: var(--attention-ink);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* A browser reaches one Hosted Space, so its chip needs no shell: it anchors
+   its own quiet menu. The wrap holds the chip's room and the menu's place. */
+
+  .spacechip-wrap {
+    position: relative;
+    display: flex;
+    min-width: 0;
+    max-width: 54%;
+  }
+
+  .spacechip-wrap .spacechip {
+    max-width: 100%;
+  }
+
+  .spacechip-wrap .roster__menu {
+    width: min(288px, calc(100vw - 96px));
+    max-height: calc(100vh - 96px);
+    overflow-y: auto;
+  }
+
+  /* The menu's head repeats the chip's own mark and name, so the Space it
+   belongs to reads before its actions. */
+
+  .spacechip__heading {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .spacechip__heading .spacemark {
+    width: 22px;
+    height: 22px;
+  }
+
+  .spacechip__name {
+    min-width: 0;
+  }
+
+  /* The inline invitation field keeps the menu's rhythm: a 40px field, an
+   actionable error under it, and the two actions below. */
+
+  .spacejoin {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+    padding: 2px 6px 6px;
+  }
+
+  .spacejoin__input {
+    min-height: 40px;
+  }
+
+  .spacejoin__error {
+    margin: 0 2px;
+    color: var(--danger);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+  }
+
+  .spacejoin__actions {
+    display: flex;
+    justify-content: space-between;
+    gap: var(--sp-2);
+  }
+
+  .spacejoin__actions .btn {
+    min-height: 40px;
+  }
+
+  /* One Space's mark: a rounded square carrying the first letter of its name, in
+   the ink when the Space is the current one and on the sunken fill when not. */
+
+  .spacemark {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 22px;
+    height: 22px;
+    border-radius: var(--r-sm);
+    background: var(--sunken);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    font-weight: 600;
+    line-height: 1;
+  }
+
+  .spacemark--current {
+    background: var(--ink);
+    color: var(--bg);
+  }
+
+  /* The search entry, between the top line and the list: a field-shaped pill
+   that opens the search surface everything the User can read. */
+
+  .roster__search {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: none;
+    height: 34px;
+    margin: 0 var(--sp-4) var(--sp-3);
+    padding: 0 10px;
+    border-radius: var(--r-sm);
+    background: var(--sunken);
+    color: var(--ink-4);
+    font-size: var(--text-md);
+    text-align: left;
+    transition:
+      background-color 140ms var(--ease-soft),
+      color 140ms var(--ease-soft);
+  }
+
+  .roster__search:hover {
+    background: var(--accent-soft);
+    color: var(--ink-3);
+  }
+
+  .roster__search .icon {
+    flex: none;
+    color: var(--ink-4);
+  }
+
+  .roster__search[aria-expanded="true"] {
+    background: var(--raised);
+    box-shadow: inset 0 0 0 1px var(--line-soft);
+    color: var(--ink);
+  }
+
+  .roster__row.is-active .member-pictures > * {
+    border-color: var(--accent-soft);
+  }
+
+  .roster__nav {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  .roster__list {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: var(--sp-1);
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 2px 10px var(--sp-2);
+  }
+
+  .roster__entries {
+    display: contents;
+  }
+
+  .roster__group-heading {
+    margin: var(--sp-3) 10px var(--sp-1);
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    font-weight: 500;
+  }
+
+  /* One Bot: its picture carries the Chat's state, and the line under its name
+   carries either the latest Message or the one state that applies. The row is
+   a soft filled pill when it is the Chat on screen; no rule divides rows. */
+
+  .roster__item {
+    position: relative;
+  }
+
+  .roster__row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    min-height: 48px;
+    padding: 6px 10px;
+    border-radius: var(--r-md);
+    text-align: left;
+    cursor: pointer;
+    user-select: none;
+    -webkit-touch-callout: none;
+  }
+
+  /* The quiet row action is a sibling of the row button, never a nested
+   control. It takes the time's place while hover or keyboard focus reveals
+   it, so the row keeps its geometry. */
+
+  .roster__row-more {
+    position: absolute;
+    top: 50%;
+    right: 4px;
+    display: grid;
+    place-items: center;
+    width: 40px;
+    height: 40px;
+    border-radius: var(--r-sm);
+    color: var(--ink-3);
+    opacity: 0;
+    pointer-events: none;
+    transform: translateY(-50%);
+    transition:
+      opacity 140ms var(--ease-soft),
+      background-color 140ms var(--ease-soft),
+      color 140ms var(--ease-soft);
+  }
+
+  @media (min-width: 901px) {
+    .roster__item:hover .roster__row-more,
+    .roster__item:focus-within .roster__row-more {
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    .roster__item:hover .roster__time,
+    .roster__item:focus-within .roster__time {
+      visibility: hidden;
+    }
+  }
+
+  @media (max-width: 900px) {
+    .roster__row-more {
+      display: none;
+    }
+  }
+
+  .roster__row-more:hover {
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
+
+  .roster__row-menu-panel {
+    position: fixed;
+    z-index: 30;
+    width: min(240px, calc(100vw - var(--sp-8)));
+    max-height: calc(100vh - 16px);
+    overflow-y: auto;
+    padding: 6px;
+    border-radius: var(--r-sm);
+    background: var(--raised);
+    box-shadow: var(--shadow-pop);
+  }
+
+  .roster__row:hover {
+    background: var(--ink-hover-soft);
+  }
+
+  .roster__row.is-active {
+    background: var(--accent-soft);
+  }
+
+  .roster__avatar {
+    position: relative;
+    display: grid;
+    flex: none;
+    place-items: center;
+  }
+
+  /* The state mark's ring takes the ground the picture stands on, which is the
+   row's fill: the quiet sidebar, or the selected pill. */
+
+  .roster__row .bav {
+    --bav-ground: var(--sidebar);
+  }
+
+  .roster__row.is-active .bav {
+    --bav-ground: var(--accent-soft);
+  }
+
+  .roster__text {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+    flex: 1;
+  }
+
+  .roster__top {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .roster__name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--ink);
+    font-size: var(--text-md);
+    font-weight: 500;
+    line-height: 1.25;
+  }
+
+  /* A Bot the reader does not own names its owner beside the name. The badge
+   stands at the name's end and never widens the row: the name keeps its
+   ellipsis, and the badge takes the ellipsis when the two cannot share the
+   line. */
+
+  .roster__badge {
+    flex: none;
+    max-width: 45%;
+    overflow: hidden;
+    padding: 0 6px;
+    border-radius: 999px;
+    background: var(--sunken);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 18px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .roster__time {
+    flex: none;
+    margin-left: auto;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    line-height: 1.25;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* The one state a row says when one applies: the waiting reason, the working
+   count, or the activity the User has not read. It takes the preview's line,
+   so the row keeps its two-line anatomy. */
+
+  .roster__state,
+  .roster__preview {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--text-sm);
+    line-height: 1.3;
+  }
+
+  .roster__state {
+    font-weight: 500;
+  }
+
+  .roster__state--waiting {
+    color: var(--attention);
+  }
+
+  .roster__state--working {
+    color: var(--ink-3);
+  }
+
+  .roster__state--unread {
+    color: var(--ink-2);
+  }
+
+  .roster__preview {
+    color: var(--ink-3);
+  }
+
+  /* Plugins sits below the scrolling Chat list. */
+
+  .roster__foot {
+    flex: none;
+    padding: 2px 10px 10px;
+  }
+
+  .roster__plugins,
+  .roster__work {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    flex: 1;
+    width: 100%;
+    min-width: 0;
+    padding: 7px 10px;
+    border-radius: var(--r-md);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    text-align: left;
+  }
+
+  /* The Plugins row keeps its own stable rule for the roster's foot contract. */
+
+  .roster__plugins {
+    width: 100%;
+    color: var(--ink-2);
+  }
+
+  .roster__plugins .icon,
+  .roster__work .icon {
+    flex: none;
+    color: var(--ink-3);
+  }
+
+  .roster__plugins:hover,
+  .roster__work:hover {
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
+
+  .roster__plugins.is-active,
+  .roster__work.is-active {
+    background: var(--accent-soft);
+    color: var(--ink);
+  }
+
+  .roster__account-wrap {
+    position: relative;
+    min-width: 0;
+  }
+
+  /* The plus sits at the row's end, and its New menu opens under it, aligned to
+   the plus rather than to the row. */
+
+  .roster__new-wrap {
+    margin-inline-start: auto;
+  }
+
+  .roster__menu.roster__menu--end {
+    inset-inline-start: auto;
+    inset-inline-end: 0;
+  }
+
+  .roster__account {
+    display: grid;
+    place-items: center;
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+  }
+
+  .roster__account:hover {
+    background: var(--ink-hover-soft);
+  }
+
+  .roster__account .avatar {
+    flex: none;
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+  }
+
+  /* The menu opens under the avatar, aligned to its leading edge. */
+
+  .roster__menu {
+    position: absolute;
+    top: calc(100% + var(--sp-1));
+    inset-inline-start: 0;
+    z-index: 30;
+    width: min(224px, calc(100vw - var(--sp-8)));
+    padding: 6px;
+    border-radius: var(--r-sm);
+    background: var(--raised);
+    box-shadow: var(--shadow-pop);
+  }
+
+  .roster__menu-head {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    padding: 8px 10px 10px;
+    border-bottom: 1px solid var(--line-soft);
+    margin-bottom: 4px;
+  }
+
+  .roster__menu-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--ink);
+    font-size: var(--text-sm);
+    font-weight: 600;
+  }
+
+  .roster__menu-role {
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+  }
+
+  .roster__menu-item {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    width: 100%;
+    min-height: 40px;
+    padding: 6px 10px;
+    border-radius: var(--r-sm);
+    color: var(--ink);
+    font-size: var(--text-sm);
+    text-align: left;
+  }
+
+  .roster__menu-item:hover {
+    background: var(--ink-hover-soft);
+  }
+
+  .roster__menu-item--danger {
+    color: var(--danger);
+  }
+
+  .roster__menu-sep {
+    height: 1px;
+    margin: 5px 10px;
+    background: var(--line-soft);
+    border: 0;
+  }
+
+  .roster__form-actions {
+    display: flex;
+    gap: var(--sp-2);
+  }
+
+  .roster__form-error {
+    margin: 0;
+    color: var(--danger);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+  }
+
+  /* The New Group sheet keeps the dialog's raised surface and soft shadow. Its
+   member choices are quiet rows rather than cards inside the sheet. */
+
+  .group-sheet {
+    width: min(100%, 520px);
+    height: min(100%, 680px);
+  }
+
+  /* Step 0 keeps the computed size the single stylesheet produced: the base
+   .dialog rule still wins over this sheet. Step 1 replaces both Group sheets
+   with DialogShell and deletes this compatibility rule. */
+  .dialog.group-sheet {
+    width: min(100%, 1000px);
+    height: min(100%, 720px);
+  }
+
+  @media (max-width: 900px) {
+    .dialog.group-sheet {
+      width: 100%;
+      height: 100%;
+    }
+  }
+
+  .group-sheet__form {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: var(--sp-4);
+    min-height: 0;
+    overflow-y: auto;
+    padding: var(--sp-4) var(--sp-4) var(--sp-5);
+  }
+
+  .group-sheet__members {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  .group-sheet__legend {
+    margin-bottom: var(--sp-1);
+    padding: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-weight: 500;
+  }
+
+  .group-sheet__choice {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    min-height: 44px;
+    padding: 6px 0;
+    border-radius: var(--r-sm);
+    font-size: var(--text-md);
+  }
+
+  .group-sheet__choice:hover {
+    background: var(--ink-hover-soft);
+  }
+
+  .group-sheet__choice input {
+    flex: none;
+    accent-color: var(--accent);
+  }
+
+  .group-sheet__actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: var(--sp-2);
+    margin-top: auto;
+    padding-top: var(--sp-3);
+  }
+
+  .group-action__body {
+    display: grid;
+    gap: var(--sp-4);
+    padding: var(--sp-5);
+  }
+
+  .group-action__text {
+    margin: 0;
+    color: var(--ink-2);
+    font-size: var(--text-md);
+    line-height: 1.6;
+  }
+
+  .group-action__actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: var(--sp-2);
+  }
+
+  .group-members__section {
+    display: grid;
+    gap: 2px;
+  }
+
+  .group-members__row,
+  .group-members__add {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--sp-3);
+    min-height: 44px;
+    padding: 6px 8px;
+    border-radius: var(--r-sm);
+  }
+
+  .group-members__row + .group-members__row {
+    border-top: 1px solid var(--line);
+    border-top-left-radius: 0;
+    border-top-right-radius: 0;
+  }
+
+  .group-members__row:hover {
+    background: var(--ink-hover-soft);
+  }
+
+  /* Threads stays a quiet page-level action above the roster of members. */
+
+  .group-members__links {
+    display: flex;
+    justify-content: flex-end;
+    padding: 0 0 var(--sp-1);
+  }
+
+  .group-members__name {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-width: 0;
+    font-size: var(--text-md);
+  }
+
+  .group-members__note {
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+  }
+
+  .group-members__add {
+    padding-top: var(--sp-2);
+  }
+
+  .group-members__add .input {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .group-members__role-select {
+    width: auto;
+    min-width: 108px;
+    height: 40px;
+    font-size: var(--text-sm);
+  }
+
+  @media (max-width: 900px) {
+    /* A member row keeps its name readable and sends the role controls to the
+     next line when five controls cannot share one. */
+    .group-members__row {
+      flex-wrap: wrap;
+    }
+
+    .group-members__name {
+      flex: 1 1 140px;
+    }
+
+    .group-members__row > .badge,
+    .group-members__row > .btn {
+      flex: none;
+    }
+
+    .group-members__row > select {
+      flex: 1 1 160px;
+    }
+  }
+
+  .group-members__everyone {
+    display: grid;
+    flex: none;
+    width: 28px;
+    height: 28px;
+    place-items: center;
+    color: var(--ink-3);
+  }
+
+  .create-bot__identity {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: var(--sp-3);
+  }
+
+  .create-bot__roll {
+    display: flex;
+    justify-content: center;
+    margin-top: -2px;
+  }
+
+  .create-bot__colours {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 0;
+    padding: 2px 1px;
+    border: 0;
+    min-width: 0;
+  }
+
+  .create-bot__legend {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  .create-bot__colour {
+    position: relative;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: var(--swatch);
+    cursor: pointer;
+  }
+
+  .create-bot__colour.is-selected {
+    box-shadow:
+      0 0 0 2px var(--raised),
+      0 0 0 3.5px var(--ink);
+  }
+
+  .roster-create__body {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: var(--sp-1) var(--sp-4) var(--sp-4);
+  }
+
+  .roster-create__foot {
+    flex: none;
+    padding: var(--sp-3) var(--sp-4) calc(var(--sp-3) + var(--safe-bottom));
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .roster-create__foot .roster__form-actions {
+    justify-content: flex-end;
+  }
+
+  @media (max-width: 900px) {
+    /* An installed window owns the status bar and the notch. The roster is the
+     phone's home surface: a white ground, one floating search pill, and the
+     reference's taller rows without a divider anywhere. */
+    .roster__head {
+      padding: var(--sp-1) var(--sp-3) var(--sp-2);
+    }
+    .spacechip {
+      height: 44px;
+    }
+    .spacejoin__input {
+      min-height: 44px;
+    }
+    .spacejoin__actions .btn {
+      min-height: 44px;
+    }
+    .roster__foot {
+      padding: 2px 12px 10px;
+    }
+    .app--detail .roster,
+    .app--setup .roster,
+    .app--library .roster {
+      display: none;
+    }
+    .roster__plugins,
+    .roster__work,
+    .roster__new,
+    .roster__search,
+    .roster__account,
+    .roster__menu-item {
+      min-height: 44px;
+    }
+    .roster__account,
+    .roster__new {
+      width: 44px;
+    }
+
+    .roster {
+      border-right: 0;
+      background: var(--raised);
+    }
+    .roster__search {
+      height: 44px;
+      margin: 0 16px 12px;
+      padding: 0 14px;
+      border-radius: 999px;
+      font-size: var(--text-md);
+    }
+    .roster__sections {
+      margin-inline: var(--sp-4);
+    }
+    /* A finger needs 40px, so the swatches sit on a 40px pitch and each one's
+     hit area reaches 6px past its 28px dot. */
+    .create-bot__colours {
+      display: grid;
+      grid-template-columns: repeat(6, 28px);
+      gap: 12px;
+      justify-content: start;
+    }
+    .create-bot__colour::before {
+      content: "";
+      position: absolute;
+      inset: -6px;
+    }
+    .roster__list {
+      gap: 2px;
+      padding: 0 12px var(--sp-2);
+    }
+    .roster__row {
+      gap: 12px;
+      min-height: 56px;
+      padding: 8px 12px;
+      border-radius: var(--r-lg);
+    }
+    /* The row's picture stands on the white ground now, not the sidebar grey. */
+    .roster__row .bav {
+      --bav-ground: var(--raised);
+    }
+    .roster__row.is-active .bav {
+      --bav-ground: var(--accent-soft);
+    }
+    .roster__plugins,
+    .roster__work {
+      padding: 9px 12px;
+      border-radius: var(--r-lg);
+    }
+    .create-bot__colour {
+      width: 28px;
+      height: 28px;
+    }
+  }
+
+  @media (max-width: 560px) {
+    /* A shared Bot's owner badge shares the row's line with the time, so it keeps
+     to the room the name can spare. */
+    .roster__badge {
+      max-width: 40%;
+    }
+  }
+
+  .roster__row:active,
+  .roster__new:active,
+  .roster__plugins:active,
+  .roster__work:active,
+  .roster__account:active,
+  .roster__menu-item:active {
+    transform: translateY(1px);
+  }
+
+  @media (max-width: 900px) {
+    .group-members__role-select {
+      font-size: 16px;
+    }
+  }
+}
