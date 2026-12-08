@@ -9,7 +9,7 @@ use sqlx::postgres::PgPool;
 use sqlx::{Connection, PgConnection};
 
 use crate::hosting::store::SCHEMA_VERSION as HOST_SCHEMA_VERSION;
-use crate::schema::{SCHEMA_VERSION, SchemaError, V37_TABLES, V38_TABLES};
+use crate::schema::{SCHEMA_VERSION, SchemaError, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES};
 
 pub(crate) const OLDEST_SUPPORTED_SPACE_VERSION: i64 = SCHEMA_VERSION - 2;
 pub(crate) const OLDEST_SUPPORTED_HOST_VERSION: i64 = HOST_SCHEMA_VERSION - 2;
@@ -45,8 +45,8 @@ const BASELINE_V36_TABLE_NAMES: [&str; 24] = [
 /// The tables an issued PostgreSQL v36 baseline already contains.
 pub(crate) const BASELINE_V36_TABLES: &[&str] = &BASELINE_V36_TABLE_NAMES;
 
-const fn all_space_tables() -> [&'static str; 41] {
-    let mut tables = [""; 41];
+const fn all_space_tables() -> [&'static str; 42] {
+    let mut tables = [""; 42];
     let mut index = 0;
     while index < BASELINE_V36_TABLE_NAMES.len() {
         tables[index] = BASELINE_V36_TABLE_NAMES[index];
@@ -56,10 +56,11 @@ const fn all_space_tables() -> [&'static str; 41] {
         tables[index] = V37_TABLES[index - BASELINE_V36_TABLE_NAMES.len()];
         index += 1;
     }
-    while index < tables.len() - 1 {
+    while index < BASELINE_V36_TABLE_NAMES.len() + V37_TABLES.len() + V38_TABLES.len() {
         tables[index] = V38_TABLES[index - BASELINE_V36_TABLE_NAMES.len() - V37_TABLES.len()];
         index += 1;
     }
+    tables[tables.len() - 2] = V38_PROJECTION_TABLES[0];
     tables[tables.len() - 1] = "space_worker_cleanups";
     tables
 }
@@ -174,6 +175,8 @@ const V37_SCHEMA: &[&str] = &[
 const V38_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS run_reasoning (space_id UUID NOT NULL, run TEXT NOT NULL, step INTEGER NOT NULL, text TEXT, preview TEXT NOT NULL, text_bytes INTEGER NOT NULL, omitted_bytes BIGINT NOT NULL DEFAULT 0, redacted INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(space_id, run, step))",
     "CREATE TABLE IF NOT EXISTS run_metadata (space_id UUID NOT NULL, run TEXT NOT NULL, model_name TEXT NOT NULL, thinking_level TEXT, PRIMARY KEY(space_id, run))",
+    "CREATE TABLE IF NOT EXISTS proj_file_scopes (space_id UUID NOT NULL, chat_id TEXT NOT NULL, file_id TEXT NOT NULL, name TEXT NOT NULL, name_folded TEXT NOT NULL, media_type TEXT NOT NULL, sha256 TEXT NOT NULL, size BIGINT NOT NULL, author TEXT NOT NULL, acting_id TEXT, at BIGINT NOT NULL, seq BIGINT NOT NULL, PRIMARY KEY(space_id, chat_id, file_id))",
+    "CREATE INDEX IF NOT EXISTS proj_file_scopes_file ON proj_file_scopes(space_id, file_id)",
 ];
 
 const V38_RUN_SEQ_INDEX: &str =
@@ -454,8 +457,20 @@ pub(super) async fn ensure_v37_schema(connection: &mut PgConnection) -> Result<(
 
 /// Creates the additive schema 38 auxiliary tables without changing baselines.
 pub(super) async fn ensure_v38_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    let file_scopes_present: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM information_schema.tables \
+         WHERE table_schema = current_schema() AND table_name = 'proj_file_scopes')",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
     for statement in V38_SCHEMA {
         sqlx::query(*statement).execute(&mut *connection).await?;
+    }
+    if !file_scopes_present {
+        // A projection marker signed before this table existed cannot certify
+        // the File-scope rows. Dropping the markers makes the next Space open
+        // rebuild both File tables from seq0 before it signs a new marker.
+        reset_projection_markers(connection).await?;
     }
     ensure_v38_task_index(connection).await?;
     let has_seq: bool = sqlx::query_scalar(
@@ -508,6 +523,46 @@ pub(super) async fn ensure_v38_schema(connection: &mut PgConnection) -> Result<(
     }
     ensure_v38_columns(connection).await?;
     ensure_v38_standing_history_column(connection).await?;
+    Ok(())
+}
+
+/// Drops every Space projection marker while forced row-level security is on.
+///
+/// A marker reset answers a schema-level question, but `meta` is scoped to one
+/// Space. A temporary permissive policy for the owner role lets this one
+/// statement see every row without disabling forced RLS or touching any other
+/// role. It covers `SELECT` as well, because deleting a row under row-level
+/// security also needs a policy that can see it. The policy is dropped before
+/// the enclosing transaction commits.
+async fn reset_projection_markers(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    let meta_present: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM information_schema.tables \
+         WHERE table_schema = current_schema() AND table_name = 'meta')",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if !meta_present {
+        return Ok(());
+    }
+    let owner: String = sqlx::query_scalar("SELECT current_user")
+        .fetch_one(&mut *connection)
+        .await?;
+    let owner = quote_pg_identifier(&owner);
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "CREATE POLICY neha_projection_marker_reset ON meta FOR ALL TO {owner} \
+         USING (true) WITH CHECK (true)"
+    )))
+    .execute(&mut *connection)
+    .await?;
+    sqlx::query(
+        "DELETE FROM meta WHERE key IN \
+         ('projection_seq', 'hot_state_manifest_version', 'max_authority_kind_version')",
+    )
+    .execute(&mut *connection)
+    .await?;
+    sqlx::query("DROP POLICY neha_projection_marker_reset ON meta")
+        .execute(&mut *connection)
+        .await?;
     Ok(())
 }
 
@@ -1027,7 +1082,7 @@ mod tests {
     };
     use crate::schema::{
         SCHEMA_VERSION, V37_EVENT_INDEX as SQLITE_V37_EVENT_INDEX,
-        V37_SEARCH_INDEX as SQLITE_V37_SEARCH_INDEX, V37_TABLES, V38_TABLES,
+        V37_SEARCH_INDEX as SQLITE_V37_SEARCH_INDEX, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES,
         VERSION_THIRTY_EIGHT_STATEMENTS, VERSION_THIRTY_SEVEN_STATEMENTS,
     };
 
@@ -1061,7 +1116,11 @@ mod tests {
         assert!(SPACE_TABLES.contains(&"space_next_wakeups"));
         assert!(!SPACE_TABLES.contains(&"cluster_nodes"));
         assert_eq!(&SPACE_TABLES[24..38], V37_TABLES);
-        assert_eq!(&SPACE_TABLES[38..SPACE_TABLES.len() - 1], V38_TABLES);
+        assert_eq!(&SPACE_TABLES[38..40], V38_TABLES);
+        assert_eq!(
+            &SPACE_TABLES[40..SPACE_TABLES.len() - 1],
+            V38_PROJECTION_TABLES
+        );
         assert!(
             SPACE_SCHEMA
                 .iter()
@@ -1345,9 +1404,14 @@ mod tests {
                     })
             })
             .collect::<BTreeMap<_, _>>();
-        assert_eq!(sqlite_tables.len(), V38_TABLES.len());
-        assert_eq!(postgres_tables.len(), V38_TABLES.len());
-        for table in V38_TABLES {
+        let tables = V38_TABLES
+            .iter()
+            .copied()
+            .chain(V38_PROJECTION_TABLES)
+            .collect::<Vec<_>>();
+        assert_eq!(sqlite_tables.len(), tables.len());
+        assert_eq!(postgres_tables.len(), tables.len());
+        for table in tables {
             let (sqlite_columns, sqlite_key) = &sqlite_tables[table];
             let (postgres_columns, postgres_key) = &postgres_tables[table];
             let postgres_columns = postgres_columns
@@ -1656,7 +1720,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(count, 6);
-        for table in V38_TABLES {
+        for table in V38_TABLES.into_iter().chain(V38_PROJECTION_TABLES) {
             let present: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
                 .bind(table)
                 .fetch_one(&mut *connection)
@@ -2220,6 +2284,80 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(host.schema_version(), 10);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn postgres_expands_file_scopes_with_forced_rls_and_resets_old_markers() {
+        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+            return;
+        };
+        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+        crate::postgres::initialize(&admin).await.unwrap();
+
+        let key: Vec<String> = sqlx::query_scalar(
+            "SELECT a.attname FROM pg_index i \
+             JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey) \
+             WHERE i.indrelid = 'proj_file_scopes'::regclass AND i.indisprimary \
+             ORDER BY a.attnum",
+        )
+        .fetch_all(&admin)
+        .await
+        .unwrap();
+        assert_eq!(key, ["space_id", "chat_id", "file_id"]);
+        let (rls, forced): (bool, bool) = sqlx::query_as(
+            "SELECT relrowsecurity, relforcerowsecurity FROM pg_class \
+             WHERE oid = 'proj_file_scopes'::regclass",
+        )
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+        assert!(rls && forced, "the File-scope projection must force RLS");
+        let policies: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pg_policies \
+             WHERE schemaname = current_schema() AND tablename = 'proj_file_scopes' \
+             AND policyname = 'neha_space_isolation'",
+        )
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+        assert_eq!(policies, 1);
+
+        // A marker written before this table existed must be dropped when the
+        // expansion creates it, so the next Space open rebuilds from seq0.
+        let space = neha::id::Id::new();
+        crate::postgres::space_raw_query(
+            space,
+            "INSERT INTO meta (space_id, key, value) VALUES \
+             ($1, 'projection_seq', '1'), ($1, 'hot_state_manifest_version', '3')",
+        )
+        .bind(*space.as_uuid())
+        .execute(&*pool)
+        .await
+        .unwrap();
+        sqlx::query("DROP TABLE proj_file_scopes")
+            .execute(&admin)
+            .await
+            .unwrap();
+        crate::postgres::initialize(&admin).await.unwrap();
+        let cursor: Option<String> = crate::postgres::space_raw_query_scalar(
+            space,
+            "SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'",
+        )
+        .bind(*space.as_uuid())
+        .fetch_optional(&*pool)
+        .await
+        .unwrap();
+        assert_eq!(cursor, None, "the missing table must invalidate trust");
+        let present: bool =
+            sqlx::query_scalar("SELECT to_regclass('proj_file_scopes') IS NOT NULL")
+                .fetch_one(&admin)
+                .await
+                .unwrap();
+        assert!(present);
         pool.close().await;
     }
 }

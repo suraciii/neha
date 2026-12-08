@@ -36,7 +36,7 @@ use crate::hosting::store::{
 use crate::kek::{self, EnvKek, FileKek, KekProvider};
 use crate::postgres::{self, PostgresError};
 use crate::projection::ProjectionTrust;
-use crate::schema::{SCHEMA_VERSION, V37_TABLES, V38_TABLES};
+use crate::schema::{SCHEMA_VERSION, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES};
 use crate::secrets::{self, SecretsError};
 use crate::state::{State, WakeupState};
 use crate::store::{Projection, StoreError, postgres as postgres_store, sqlite};
@@ -755,12 +755,20 @@ impl SourceSpace {
                 })?;
             }
         }
+        // The File-scope projection is newer than the first schema 38 build.
+        // An older source may lack it, or may carry rows from a build the
+        // target rebuilds anyway; either way the target rebuilds it from
+        // events rather than trusting the copied shadow rows.
+        let file_scopes_present = V38_PROJECTION_TABLES
+            .iter()
+            .all(|table| tables.contains(*table));
         for table in &tables {
             require(
                 SPACE_SOURCE_TABLES.contains(&table.as_str())
                     || SPACE_SKIPPED_TABLES.contains(&table.as_str())
                     || V37_TABLES.contains(&table.as_str())
                     || V38_TABLES.contains(&table.as_str())
+                    || V38_PROJECTION_TABLES.contains(&table.as_str())
                     || table.starts_with("proj_messages_fts")
                     || table.starts_with("sqlite_"),
                 || {
@@ -793,6 +801,18 @@ impl SourceSpace {
             );
         }
         for table in V38_TABLES {
+            if tables.contains(table) {
+                columns.insert(
+                    table.to_owned(),
+                    table_columns(&mut connection, table).await?,
+                );
+                counts.insert(
+                    table.to_owned(),
+                    count_sqlite(&mut connection, table).await?,
+                );
+            }
+        }
+        for table in V38_PROJECTION_TABLES {
             if tables.contains(table) {
                 columns.insert(
                     table.to_owned(),
@@ -880,7 +900,10 @@ impl SourceSpace {
                     "cannot read source projection trust metadata: {error}"
                 ))
             })?;
-        let rebuild_projections = matches!(metadata.trust(), ProjectionTrust::Rebuild(_));
+        // A source that predates the File-scope table has no rows to copy, so
+        // the target rebuilds both File projections from its events.
+        let rebuild_projections =
+            matches!(metadata.trust(), ProjectionTrust::Rebuild(_)) || !file_scopes_present;
         Ok(Self {
             root: root.to_path_buf(),
             id,
@@ -1116,6 +1139,7 @@ fn primary_key(table: &str) -> &'static [&'static str] {
         "proj_tasks" => &["task_id"],
         "proj_standing_firings" => &["work_id", "scheduled_at"],
         "proj_group_bot_activity" => &["group_id", "bot_id"],
+        "proj_file_scopes" => &["chat_id", "file_id"],
         "run_reasoning" => &["run", "step"],
         "run_metadata" => &["run"],
         other => panic!("no primary key for {other}"),
@@ -1502,6 +1526,7 @@ async fn build_space_plans(
         .chain(SPACE_TARGET_ONLY_TABLES)
         .chain(V37_TABLES)
         .chain(V38_TABLES)
+        .chain(V38_PROJECTION_TABLES)
     {
         let columns = target_columns(connection, table).await?;
         require(
@@ -1535,6 +1560,7 @@ async fn build_space_plans(
             space: true,
             synthetic: SPACE_TARGET_ONLY_TABLES.contains(&table)
                 || (!include_projections && V37_TABLES.contains(&table))
+                || (!include_projections && V38_PROJECTION_TABLES.contains(&table))
                 || (!include_v38 && V38_TABLES.contains(&table)),
         });
     }
@@ -1809,6 +1835,7 @@ async fn target_has_data(
             .chain(SPACE_TARGET_ONLY_TABLES)
             .chain(V37_TABLES)
             .chain(V38_TABLES)
+            .chain(V38_PROJECTION_TABLES)
             .chain(SPACE_SKIPPED_TABLES)
         {
             if table_exists(connection, table).await? {
@@ -2410,8 +2437,9 @@ async fn verify_space_in_transaction(
             source.counts[&plan.source]
         };
         let target = count_target_space(connection, &plan.target, source.id).await?;
-        let rebuilt_projections =
-            source.rebuild_projections && V37_TABLES.contains(&plan.target.as_str());
+        let is_rebuilt_projection = V37_TABLES.contains(&plan.target.as_str())
+            || V38_PROJECTION_TABLES.contains(&plan.target.as_str());
+        let rebuilt_projections = source.rebuild_projections && is_rebuilt_projection;
         let expected = if plan.target == "space_master_keys" {
             match &key_plan.transfer {
                 KeyTransfer::Copy { .. } => source_count,
@@ -2431,7 +2459,7 @@ async fn verify_space_in_transaction(
                 source.id, plan.target
             )
         })?;
-        let (source_checksum, target_checksum) = if V37_TABLES.contains(&plan.target.as_str())
+        let (source_checksum, target_checksum) = if is_rebuilt_projection
             || V38_TABLES.contains(&plan.target.as_str())
         {
             let (source_checksum, target_checksum) = if rebuilt_projections {
@@ -2555,6 +2583,14 @@ fn render_source_only(report: &mut String, source: &SourceLayout) -> Result<(), 
             .ok();
         }
         for table in V38_TABLES {
+            writeln!(
+                report,
+                "  {table}: {} -> -",
+                space.counts.get(table).copied().unwrap_or(0)
+            )
+            .ok();
+        }
+        for table in V38_PROJECTION_TABLES {
             writeln!(
                 report,
                 "  {table}: {} -> -",

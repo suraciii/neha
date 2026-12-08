@@ -273,10 +273,15 @@ Those objects are `space_entities` and the 13 core projection tables:
 `proj_run_actions`, `proj_approvals`, `proj_questions`, `proj_pages`,
 `proj_page_versions`, `proj_compactions`, `proj_tasks`,
 `proj_standing_firings`, and `proj_group_bot_activity`. It also installs the
-schema 38 tables `run_reasoning` and `run_metadata`.
+schema 38 tables `run_reasoning` and `run_metadata`, and the
+`proj_file_scopes` projection that keys a File by its Conversation for exact
+preload reads.
 
 The Job enables forced row-level security and restores the configured runtime
-grants on every Space table. It preserves existing Spaces, snapshots, and rows.
+grants on every Space table. Creating `proj_file_scopes` on an existing schema
+drops every Space's projection marker, so each Space rebuilds its File
+projections from seq0 before it certifies the new table. It preserves existing
+Spaces, snapshots, and rows.
 
 | Space state before expand | Space `version` after expand | Space `min_reader_version` after expand |
 | --- | --- | --- |
@@ -562,8 +567,10 @@ seed with password-only sign-in.
 
 A schema 37 source must have empty entity and projection tables when those
 tables exist. A schema 38 source copies them and verifies sorted SHA-256
-checksums for `space_entities` and all 13 projection tables. FTS tables are
-skipped.
+checksums for `space_entities` and every projection table, including
+`proj_file_scopes`. A schema 38 source that predates `proj_file_scopes` is
+accepted; the target rebuilds both File projection tables from the copied
+events. FTS tables are skipped.
 
 ## Worker epoch tombstones
 

@@ -1221,7 +1221,7 @@ async fn a_version_thirty_seven_source_copies_v37_rows_and_skips_fts() {
     .unwrap();
     sqlx::query(
         "INSERT INTO meta (key, value) VALUES \
-         ('projection_seq', '1'), ('hot_state_manifest_version', '2'), \
+         ('projection_seq', '1'), ('hot_state_manifest_version', '3'), \
          ('max_authority_kind_version', '36') \
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
     )
@@ -1249,6 +1249,15 @@ async fn a_version_thirty_seven_source_copies_v37_rows_and_skips_fts() {
     .await
     .unwrap();
     sqlx::query(
+        "INSERT INTO proj_file_scopes \
+         (chat_id, file_id, name, name_folded, media_type, sha256, size, author, acting_id, at, seq) \
+         VALUES ('chat-1', 'file-1', 'Hello.txt', 'hello.txt', 'text/plain', ?, 5, '{}', NULL, 1, 1)",
+    )
+    .bind("0".repeat(64))
+    .execute(&mut source)
+    .await
+    .unwrap();
+    sqlx::query(
         "INSERT INTO proj_messages_fts (message_id, chat_id, text_folded) \
          VALUES ('message-1', 'chat-1', 'hello')",
     )
@@ -1263,6 +1272,7 @@ async fn a_version_thirty_seven_source_copies_v37_rows_and_skips_fts() {
     assert!(report.contains("space_entities: 1002 -> 1002"), "{report}");
     assert!(report.contains("proj_messages: 1 -> 1"), "{report}");
     assert!(report.contains("proj_files: 1 -> 1"), "{report}");
+    assert!(report.contains("proj_file_scopes: 1 -> 1"), "{report}");
     assert!(report.matches("checksum:").count() >= 3, "{report}");
     assert!(report.contains("run_reasoning: 0 -> 0"), "{report}");
     assert!(report.contains("run_metadata: 0 -> 0"), "{report}");
@@ -1281,6 +1291,15 @@ async fn a_version_thirty_seven_source_copies_v37_rows_and_skips_fts() {
     .await
     .unwrap();
     assert_eq!(message, "Hello");
+    let scoped: (String, String) = sqlx::query_as(
+        "SELECT chat_id, name FROM proj_file_scopes \
+         WHERE space_id = $1 AND chat_id = 'chat-1' AND file_id = 'file-1'",
+    )
+    .bind(*seed.space.as_uuid())
+    .fetch_one(&target.admin)
+    .await
+    .unwrap();
+    assert_eq!(scoped, ("chat-1".to_owned(), "Hello.txt".to_owned()));
     let pg_fts: bool = sqlx::query_scalar("SELECT to_regclass('proj_messages_fts') IS NULL")
         .fetch_one(&target.admin)
         .await
@@ -1574,6 +1593,67 @@ async fn untrusted_v38_sources_rebuild_projections_but_copy_auxiliary_rows() {
         assert_eq!(marker, "1", "{case}");
         target.cleanup().await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_old_v38_source_without_file_scopes_rebuilds_both_file_tables() {
+    let Some(target) = PgTarget::new().await else {
+        eprintln!("skipping migrate-db: NEHA_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let seed = seed_space(&directory.path().join("home"), Id::new()).await;
+    let last = append_rich_migration_corpus(&seed).await;
+    let database = seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE);
+    let mut source = open_sqlite(&database).await;
+    // A schema 38 source written before the File-scope table existed has the
+    // older manifest and no per-Conversation File rows at all.
+    sqlx::query("DROP TABLE proj_file_scopes")
+        .execute(&mut source)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE meta SET value = '2' WHERE key = 'hot_state_manifest_version'")
+        .execute(&mut source)
+        .await
+        .unwrap();
+    source.close().await.unwrap();
+
+    let migrated = migrate(&target, &seed.root, false, false, &[]);
+    assert_success(&migrated);
+    let report = stdout(&migrated);
+    assert!(report.contains("proj_file_scopes: 0 -> 1"), "{report}");
+    assert!(report.contains("proj_files: 0 -> 1"), "{report}");
+
+    let scoped: (String, String) =
+        sqlx::query_as("SELECT chat_id, name FROM proj_file_scopes WHERE space_id = $1")
+            .bind(*seed.space.as_uuid())
+            .fetch_one(&target.admin)
+            .await
+            .unwrap();
+    assert_eq!(scoped.1, "Grüße.csv");
+    let files: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM proj_files WHERE space_id = $1")
+        .bind(*seed.space.as_uuid())
+        .fetch_one(&target.admin)
+        .await
+        .unwrap();
+    assert_eq!(files, 1, "the rebuilt download projection lost its File");
+    let marker: String =
+        sqlx::query_scalar("SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'")
+            .bind(*seed.space.as_uuid())
+            .fetch_one(&target.admin)
+            .await
+            .unwrap();
+    assert_eq!(marker, last.to_string());
+    let manifest: String = sqlx::query_scalar(
+        "SELECT value FROM meta WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
+    )
+    .bind(*seed.space.as_uuid())
+    .fetch_one(&target.admin)
+    .await
+    .unwrap();
+    assert_eq!(manifest, "3");
+    assert_success(&migrate(&target, &seed.root, true, false, &[]));
+    target.cleanup().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

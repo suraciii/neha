@@ -15,10 +15,11 @@ use tempfile::tempdir;
 use super::{AppendRequest, ProjectedStore, Store, StoreError};
 use crate::home::Home;
 
-const PROJECTION_TABLES: [&str; 13] = [
+const PROJECTION_TABLES: [&str; 14] = [
     "proj_messages",
     "proj_threads",
     "proj_files",
+    "proj_file_scopes",
     "proj_runs",
     "proj_run_actions",
     "proj_approvals",
@@ -876,6 +877,202 @@ async fn sqlite_manifest_one_upgrade_rebuilds_subagent_projection_and_answers() 
     close_sqlite(record, projected).await;
 }
 
+fn file_corpus() -> (Id, Id, Vec<EventDraft>) {
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let file = Id::new();
+    let drafts = vec![
+        joined(owner, "Owner"),
+        EventDraft::new(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            json!({"computer":computer,"owner":owner,"kind":"hosted","workspace":"/tmp/recovery"}),
+        ),
+        EventDraft::new(
+            EventKind::BotCreated,
+            Author::User(owner),
+            json!({"bot":bot,"owner":owner,"name":"Recovery","computer":computer,"chat":chat}),
+        ),
+        EventDraft::new(
+            EventKind::ChatCreated,
+            Author::User(owner),
+            json!({"chat":chat,"owner":owner,"bot":bot}),
+        ),
+        EventDraft::new(
+            EventKind::FileAdded,
+            Author::User(owner),
+            json!({"file":file,"chat":chat,"name":"report.csv","media_type":"text/csv","size":1,"sha256":"a".repeat(64)}),
+        ),
+    ];
+    (chat, file, drafts)
+}
+
+#[tokio::test]
+async fn sqlite_manifest_two_rebuilds_both_file_projections() {
+    let (directory, home, record, projected) = sqlite_fixture().await;
+    let (chat, file, drafts) = file_corpus();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "recovery:file-manifest-two".to_owned(),
+            drafts,
+        ))
+        .await
+        .unwrap();
+    close_sqlite(record, projected).await;
+    let pool = sqlite_pool(&directory).await;
+    // A version 2 writer signed this cursor before the File-scope table
+    // existed, so neither File projection can be trusted.
+    sqlx::query("UPDATE meta SET value = '2' WHERE key = 'hot_state_manifest_version'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+
+    let record = Arc::new(Store::open(&home).await.unwrap());
+    let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+    assert!(
+        projected
+            .shared_state()
+            .read()
+            .unwrap()
+            .files
+            .get(chat, file)
+            .is_some()
+    );
+    let pool = sqlite_pool(&directory).await;
+    assert_eq!(
+        marker(&pool, "hot_state_manifest_version").await.as_deref(),
+        Some("3")
+    );
+    let scoped: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM proj_file_scopes")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(scoped, 1, "the rebuild must recreate the File scope");
+    let download: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM proj_files")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(download, 1, "the rebuild must recreate the download row");
+    pool.close().await;
+    close_sqlite(record, projected).await;
+}
+
+#[tokio::test]
+async fn sqlite_missing_file_scope_table_rebuilds_both_file_projections() {
+    let (directory, home, record, projected) = sqlite_fixture().await;
+    let (chat, file, drafts) = file_corpus();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "recovery:file-scope-table".to_owned(),
+            drafts,
+        ))
+        .await
+        .unwrap();
+    close_sqlite(record, projected).await;
+    let pool = sqlite_pool(&directory).await;
+    sqlx::query("DROP TABLE proj_file_scopes")
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+
+    // Opening the record recreates the expanded table and drops the marker;
+    // the projected open then rebuilds from seq0.
+    let record = Arc::new(Store::open(&home).await.unwrap());
+    let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+    assert!(
+        projected
+            .shared_state()
+            .read()
+            .unwrap()
+            .files
+            .get(chat, file)
+            .is_some()
+    );
+    let pool = sqlite_pool(&directory).await;
+    assert_eq!(
+        marker(&pool, "hot_state_manifest_version").await.as_deref(),
+        Some("3")
+    );
+    let catches: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM proj_file_scopes WHERE chat_id = ? AND file_id = ?",
+    )
+    .bind(chat.to_string())
+    .bind(file.to_string())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(catches, 1);
+    let download: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM proj_files")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(download, 1);
+    pool.close().await;
+    close_sqlite(record, projected).await;
+}
+
+#[tokio::test]
+async fn sqlite_old_writer_manifest_two_cannot_be_resigned_without_rebuild() {
+    let (directory, home, record, projected) = sqlite_fixture().await;
+    let (_chat, _file, drafts) = file_corpus();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "recovery:old-writer".to_owned(),
+            drafts,
+        ))
+        .await
+        .unwrap();
+    let last = record.last_seq().await.unwrap();
+    close_sqlite(record, projected).await;
+    let pool = sqlite_pool(&directory).await;
+    sqlx::query("UPDATE meta SET value = '2' WHERE key = 'hot_state_manifest_version'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+
+    let record = Arc::new(Store::open(&home).await.unwrap());
+    record.enforce_projection_marker_guard_for_test();
+    let refused = record
+        .append_planned(
+            AppendRequest::new(
+                Id::new(),
+                "recovery:must-not-resign".to_owned(),
+                vec![joined(Id::new(), "Late")],
+            ),
+            Box::new(|_, _, _| panic!("the manifest gate must refuse before planning")),
+        )
+        .await;
+    assert!(
+        matches!(refused, Err(StoreError::Closed)),
+        "the append was not refused"
+    );
+    let pool = sqlite_pool(&directory).await;
+    assert_eq!(
+        marker(&pool, "hot_state_manifest_version").await.as_deref(),
+        Some("2"),
+        "a refused append must not re-sign the newer manifest"
+    );
+    assert_eq!(
+        marker(&pool, "projection_seq").await,
+        Some(last.as_i64().to_string())
+    );
+    pool.close().await;
+    Arc::try_unwrap(record)
+        .ok()
+        .expect("the record is no longer shared")
+        .close()
+        .await
+        .unwrap();
+}
+
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn postgres_incremental_projection_rows_match_full_rebuild_for_complex_corpus() {
@@ -895,6 +1092,97 @@ async fn postgres_incremental_projection_rows_match_full_rebuild_for_complex_cor
         incremental, rebuilt,
         "PostgreSQL incremental rows differ from rebuild"
     );
+    Arc::try_unwrap(record)
+        .ok()
+        .expect("the record is no longer shared")
+        .close()
+        .await
+        .unwrap();
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn postgres_snapshot_tail_replay_matches_seq0_file_projections() {
+    let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        return;
+    };
+    let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let space = Id::new();
+    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+    let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+    let (chat, file, drafts) = file_corpus();
+    let ids = projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "recovery:snapshot-setup".to_owned(),
+            drafts,
+        ))
+        .await
+        .unwrap();
+    let owner = match ids.events.first().map(|event| event.author) {
+        Some(Author::User(owner)) => owner,
+        other => panic!("unexpected corpus author {other:?}"),
+    };
+    let bot = Id::new();
+    let computer = Id::new();
+    let second_chat = Id::new();
+    let snapshot_seq = record.last_seq().await.unwrap();
+    let snapshot_state = projected.shared_state().read().unwrap().clone();
+    record
+        .write_snapshot(&snapshot_state, snapshot_seq, None)
+        .await
+        .unwrap();
+    drop(snapshot_state);
+
+    // The tail moves the same File ID into a second Conversation, so both
+    // File projections have rows a snapshot-only replay would not produce.
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "recovery:snapshot-tail".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({"computer":computer,"owner":owner,"kind":"hosted","workspace":"/tmp/tail"}),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({"bot":bot,"owner":owner,"name":"Tail","computer":computer,"chat":second_chat}),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat":second_chat,"owner":owner,"bot":bot}),
+                ),
+                EventDraft::new(
+                    EventKind::FileAdded,
+                    Author::User(owner),
+                    json!({"file":file,"chat":second_chat,"name":"tail.csv","media_type":"text/csv","size":2,"sha256":"b".repeat(64)}),
+                ),
+            ],
+        ))
+        .await
+        .unwrap();
+
+    let incremental = postgres_dump(&pool, space).await;
+    let incremental_state = projected.shared_state().read().unwrap().clone();
+    drop(projected);
+    let (rebuilt_state, rebuilt_seq) = record.rebuild_projections().await.unwrap();
+    let rebuilt = postgres_dump(&pool, space).await;
+    assert_eq!(
+        incremental, rebuilt,
+        "snapshot + tail projection rows differ from the seq0 rebuild"
+    );
+    let (snapshot_state, snapshot_seq) = crate::store::postgres::load_projection(&pool, space)
+        .await
+        .unwrap();
+    assert_eq!(snapshot_seq, rebuilt_seq);
+    assert_eq!(snapshot_state.files, rebuilt_state.files);
+    assert_eq!(snapshot_state.files, incremental_state.files);
+    assert!(rebuilt_state.files.get(chat, file).is_some());
+    assert!(rebuilt_state.files.get(second_chat, file).is_some());
     Arc::try_unwrap(record)
         .ok()
         .expect("the record is no longer shared")
@@ -994,6 +1282,157 @@ async fn postgres_manifest_one_upgrade_rebuilds_subagent_projection_and_answers(
     assert!(answer.contains("\"kind\":\"subagent\""));
     assert!(answer.contains("child result"));
     drop(projected);
+    Arc::try_unwrap(record)
+        .ok()
+        .expect("the record is no longer shared")
+        .close()
+        .await
+        .unwrap();
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn postgres_manifest_two_rebuilds_both_file_projections() {
+    let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        return;
+    };
+    let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let space = Id::new();
+    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+    let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+    let (chat, file, drafts) = file_corpus();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "recovery:pg-file-manifest-two".to_owned(),
+            drafts,
+        ))
+        .await
+        .unwrap();
+    drop(projected);
+    Arc::try_unwrap(record)
+        .ok()
+        .expect("the record is no longer shared")
+        .close()
+        .await
+        .unwrap();
+    crate::postgres::space_raw_query(
+        space,
+        "UPDATE meta SET value = '2' WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
+    )
+    .bind(*space.as_uuid())
+    .execute(&*pool)
+    .await
+    .unwrap();
+
+    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+    let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+    assert!(
+        projected
+            .shared_state()
+            .read()
+            .unwrap()
+            .files
+            .get(chat, file)
+            .is_some()
+    );
+    let manifest: String = crate::postgres::space_raw_query_scalar(
+        space,
+        "SELECT value FROM meta WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
+    )
+    .bind(*space.as_uuid())
+    .fetch_one(&*pool)
+    .await
+    .unwrap();
+    assert_eq!(manifest, "3");
+    for table in ["proj_files", "proj_file_scopes"] {
+        let count: i64 = crate::postgres::space_raw_query_scalar(
+            space,
+            &format!("SELECT COUNT(*) FROM {table}"),
+        )
+        .fetch_one(&*pool)
+        .await
+        .unwrap();
+        assert_eq!(count, 1, "{table} was not rebuilt");
+    }
+    drop(projected);
+    Arc::try_unwrap(record)
+        .ok()
+        .expect("the record is no longer shared")
+        .close()
+        .await
+        .unwrap();
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn postgres_old_writer_manifest_two_cannot_be_resigned_without_rebuild() {
+    let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        return;
+    };
+    let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let space = Id::new();
+    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+    let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "recovery:pg-old-writer".to_owned(),
+            vec![joined(Id::new(), "First")],
+        ))
+        .await
+        .unwrap();
+    let last = record.last_seq().await.unwrap();
+    drop(projected);
+    Arc::try_unwrap(record)
+        .ok()
+        .expect("the record is no longer shared")
+        .close()
+        .await
+        .unwrap();
+    crate::postgres::space_raw_query(
+        space,
+        "UPDATE meta SET value = '2' WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
+    )
+    .bind(*space.as_uuid())
+    .execute(&*pool)
+    .await
+    .unwrap();
+
+    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+    record.enforce_projection_marker_guard_for_test();
+    let refused = record
+        .append_planned(
+            AppendRequest::new(
+                Id::new(),
+                "recovery:pg-must-not-resign".to_owned(),
+                vec![joined(Id::new(), "Late")],
+            ),
+            Box::new(|_, _, _| panic!("the manifest gate must refuse before planning")),
+        )
+        .await;
+    assert!(
+        matches!(refused, Err(StoreError::Closed)),
+        "the append was not refused"
+    );
+    let manifest: String = crate::postgres::space_raw_query_scalar(
+        space,
+        "SELECT value FROM meta WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
+    )
+    .bind(*space.as_uuid())
+    .fetch_one(&*pool)
+    .await
+    .unwrap();
+    assert_eq!(manifest, "2", "a refused append must not re-sign");
+    let cursor: String = crate::postgres::space_raw_query_scalar(
+        space,
+        "SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'",
+    )
+    .bind(*space.as_uuid())
+    .fetch_one(&*pool)
+    .await
+    .unwrap();
+    assert_eq!(cursor, last.as_i64().to_string());
     Arc::try_unwrap(record)
         .ok()
         .expect("the record is no longer shared")
@@ -1390,6 +1829,83 @@ async fn sqlite_rebuild_failure_leaves_no_marker_and_retry_converges() {
         expected_state
     );
     assert_eq!(marker(&pool, "projection_seq").await.as_deref(), Some("4"));
+    close_sqlite(record, projected).await;
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn sqlite_interrupted_rebuild_retry_restores_file_scopes() {
+    let (directory, home, record, projected) = sqlite_fixture().await;
+    let (chat, file, drafts) = file_corpus();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "recovery:interrupted-file-scopes".to_owned(),
+            drafts,
+        ))
+        .await
+        .unwrap();
+    close_sqlite(record, projected).await;
+    let pool = sqlite_pool(&directory).await;
+    sqlx::query("DELETE FROM meta WHERE key = 'projection_seq'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER reject_rebuild_marker BEFORE INSERT ON meta \
+         WHEN NEW.key = 'projection_seq' \
+         BEGIN SELECT RAISE(ABORT, 'injected rebuild marker failure'); END",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let record = Arc::new(Store::open(&home).await.unwrap());
+    assert!(ProjectedStore::open(Arc::clone(&record)).await.is_err());
+    Arc::try_unwrap(record)
+        .ok()
+        .expect("the failed open released its record")
+        .close()
+        .await
+        .unwrap();
+    assert_eq!(marker(&pool, "projection_seq").await, None);
+    let interrupted: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM proj_file_scopes")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(
+        interrupted > 0,
+        "the interrupted rebuild had no File-scope rows"
+    );
+
+    sqlx::query("DROP TRIGGER reject_rebuild_marker")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let record = Arc::new(Store::open(&home).await.unwrap());
+    let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+    assert!(
+        projected
+            .shared_state()
+            .read()
+            .unwrap()
+            .files
+            .get(chat, file)
+            .is_some()
+    );
+    let scoped: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM proj_file_scopes WHERE chat_id = ? AND file_id = ?",
+    )
+    .bind(chat.to_string())
+    .bind(file.to_string())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(scoped, 1, "the retry did not converge");
+    assert_eq!(
+        marker(&pool, "hot_state_manifest_version").await.as_deref(),
+        Some("3")
+    );
     close_sqlite(record, projected).await;
     pool.close().await;
 }

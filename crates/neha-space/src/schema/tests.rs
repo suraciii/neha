@@ -256,6 +256,88 @@ async fn the_task_ready_index_is_fresh_expanded_and_legacy_guarded() {
 }
 
 #[tokio::test]
+async fn the_file_scope_projection_is_fresh_expanded_and_marker_resetting() {
+    let mut connection = connection().await;
+    migrate(&mut connection).await.unwrap();
+    assert!(table_exists(&mut connection, "proj_file_scopes").await);
+    let columns: Vec<(String, i64)> =
+        sqlx::query_as("SELECT name, pk FROM pragma_table_info('proj_file_scopes') ORDER BY cid")
+            .fetch_all(&mut connection)
+            .await
+            .unwrap();
+    assert_eq!(
+        columns
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "chat_id",
+            "file_id",
+            "name",
+            "name_folded",
+            "media_type",
+            "sha256",
+            "size",
+            "author",
+            "acting_id",
+            "at",
+            "seq"
+        ]
+    );
+    assert_eq!(
+        columns
+            .iter()
+            .filter(|(_, pk)| *pk > 0)
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>(),
+        ["chat_id", "file_id"]
+    );
+
+    // A schema 38 database written before this table existed carries a marker
+    // that cannot certify it. The expansion creates the table and drops the
+    // marker in one transaction so the next open rebuilds from seq0.
+    sqlx::query(
+        "INSERT INTO meta (key, value) VALUES \
+         ('projection_seq', '1'), ('hot_state_manifest_version', '3'), \
+         ('max_authority_kind_version', '36') \
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    sqlx::query("DROP TABLE proj_file_scopes")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    migrate(&mut connection).await.unwrap();
+    assert!(table_exists(&mut connection, "proj_file_scopes").await);
+    let markers: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM meta WHERE key IN \
+         ('projection_seq', 'hot_state_manifest_version', 'max_authority_kind_version')",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(markers, 0, "the missing table must invalidate trust");
+
+    // An existing table is left alone; a later open must not reset trust.
+    sqlx::query(
+        "INSERT INTO meta (key, value) VALUES ('projection_seq', '1') \
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    migrate(&mut connection).await.unwrap();
+    let marker: Option<String> =
+        sqlx::query_scalar("SELECT value FROM meta WHERE key = 'projection_seq'")
+            .fetch_one(&mut connection)
+            .await
+            .unwrap();
+    assert_eq!(marker.as_deref(), Some("1"));
+}
+
+#[tokio::test]
 async fn the_message_carrier_index_waits_for_legacy_columns_and_is_idempotent() {
     let mut connection = connection().await;
     migrate(&mut connection).await.unwrap();

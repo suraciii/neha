@@ -12,8 +12,8 @@ use thiserror::Error;
 
 use crate::entities::{AccessDto, ActionDto, ApprovalCardDto, StepDto};
 use crate::state::{
-    ActionView, ApprovalView, Change, CompactionView, FileView, GroupChange, MessageView,
-    PageVersionView, QuestionView, RunView, State, StateDelta, TaskView, ThreadView,
+    ActionView, ApprovalView, Change, CompactionView, FileView, GroupChange, HistoryChange,
+    MessageView, PageVersionView, QuestionView, RunView, State, StateDelta, TaskView, ThreadView,
 };
 
 use super::*;
@@ -328,6 +328,22 @@ fn file_row(file: &FileView) -> Result<FileRow, ProjectionMaterializeError> {
     })
 }
 
+fn file_scope_row(file: &FileView) -> Result<FileScopeRow, ProjectionMaterializeError> {
+    Ok(FileScopeRow {
+        chat_id: file.chat.to_string(),
+        file_id: file.id.to_string(),
+        name: file.name.clone(),
+        name_folded: folded(&file.name),
+        media_type: file.media_type.clone(),
+        sha256: file.sha256.clone(),
+        size: bigint(file.size)?,
+        author: text(&file.author)?,
+        acting_id: id(file.acting),
+        at: file.at.as_microseconds(),
+        seq: file.seq.as_i64(),
+    })
+}
+
 fn collect_files(
     delta: &StateDelta,
     output: &mut MutationSet,
@@ -339,6 +355,25 @@ fn collect_files(
         match &change.value {
             Some(file) => output.upsert(&file_row(file)?, true)?,
             None => output.delete(ProjectionMutation::FileDelete(*id)),
+        }
+    }
+    // `proj_files` collapses both Conversations of one File ID into a single
+    // row, so the per-Conversation rows come from the batch's final compound
+    // changes: an upsert or recreation writes this Chat's after-image, and a
+    // tombstone removes only this Chat's row.
+    for ((file_id, chat_id), change) in &delta.files.changes {
+        match change {
+            HistoryChange::Upsert(file) | HistoryChange::Recreate(file) => {
+                debug_assert_eq!(file.id, *file_id);
+                debug_assert_eq!(file.chat, *chat_id);
+                output.upsert(&file_scope_row(file)?, false)?;
+            }
+            HistoryChange::Delete => {
+                output.delete(ProjectionMutation::FileScopeDelete {
+                    chat_id: *chat_id,
+                    file_id: *file_id,
+                });
+            }
         }
     }
     Ok(())
