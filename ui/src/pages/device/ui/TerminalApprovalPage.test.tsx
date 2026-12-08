@@ -3,6 +3,7 @@ import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Account, Commands } from "@/shared/api";
 import { ProtocolError } from "@/shared/api";
+import { declValue, findRules } from "@/test/cssAudit";
 import { FakeCommands, space } from "@/test/fakeSpace";
 import { button, drain, element, useView } from "@/test/view";
 import TerminalApprovalPage from "./TerminalApprovalPage";
@@ -211,7 +212,10 @@ describe("TerminalApprovalPage", () => {
     const allow = await ready(view);
 
     expect(element(view, ".terminal-approval__code").textContent).toBe("ABCD-2345");
-    expect(document.activeElement).toBe(allow);
+    // The destructive Allow is not focused for the User: the ready heading
+    // holds focus, so a stray Enter cannot approve the sign-in.
+    await waitFor(() => expect(document.activeElement).toBe(element(view, "[tabindex='-1']")));
+    expect(document.activeElement).not.toBe(allow);
     expect(location.pathname).toBe("/device");
     expect(location.search).toBe("?code=ABCD-2345");
 
@@ -357,7 +361,7 @@ describe("TerminalApprovalPage", () => {
 
     await waitFor(() =>
       expect(element(view, ".terminal-approval__title").textContent).toBe(
-        "Cancelled. The terminal will not sign in",
+        "Canceled. The terminal will not sign in",
       ),
     );
     expect(space.asked.filter((name) => name === "device_deny")).toHaveLength(1);
@@ -368,7 +372,9 @@ describe("TerminalApprovalPage", () => {
     expect(element(view, ".terminal-approval__sub").textContent).toBe(
       "The terminal has been told.",
     );
-    expect(view.queryAllByRole("button")).toHaveLength(1);
+    // One action answers the decline; the only other control is the head's
+    // language switch.
+    expect(view.container.querySelectorAll(".terminal-approval__column button")).toHaveLength(1);
     expect(onLeave).not.toHaveBeenCalled();
 
     flush(() => fireEvent.click(view.getByRole("button", { name: "Back to Neha" })));
@@ -376,20 +382,22 @@ describe("TerminalApprovalPage", () => {
     expect(onOpenSessions).not.toHaveBeenCalled();
   });
 
-  it("treats Escape in ready as Decline", async () => {
+  it("does not decline on Escape", async () => {
     const { view, onLeave } = renderPage();
     const allow = await ready(view);
     flush(() => fireEvent.keyDown(allow, { key: "Escape" }));
 
-    await waitFor(() =>
-      expect(element(view, ".terminal-approval__title").textContent).toBe(
-        "Cancelled. The terminal will not sign in",
-      ),
-    );
-    expect(onLeave).not.toHaveBeenCalled();
-    expect(space.asked.filter((name) => name === "device_deny")).toHaveLength(1);
-    expect(space.deviceDenials).toEqual(["ABCD-2345"]);
+    await drain();
+    // A single stray Escape must never answer for the User: the page stays
+    // ready, sends nothing, and leaves no silent decline behind.
+    expect(space.asked.filter((name) => name === "device_deny")).toHaveLength(0);
+    expect(space.deviceDenials).toEqual([]);
     expect(space.deviceApprovals).toEqual([]);
+    expect(onLeave).not.toHaveBeenCalled();
+    expect(element(view, ".terminal-approval__title").textContent).toBe(
+      'Terminal "pluto · pts-2" wants to sign in as Ada (Owner)',
+    );
+    expect(button(view, "Allow").disabled).toBe(false);
   });
 
   it("leaves without an error when the code cannot be declined", async () => {
@@ -403,7 +411,7 @@ describe("TerminalApprovalPage", () => {
 
     await waitFor(() => expect(onLeave).toHaveBeenCalledTimes(1));
     expect(view.container.querySelector('[role="alert"]')).toBeNull();
-    expect(view.container.textContent).not.toContain("Cancelled. The terminal will not sign in");
+    expect(view.container.textContent).not.toContain("Canceled. The terminal will not sign in");
     expect(space.deviceDenials).toEqual([]);
   });
 
@@ -435,7 +443,7 @@ describe("TerminalApprovalPage", () => {
     expect(ids[1]).toBe(ids[0]);
     await waitFor(() =>
       expect(element(view, ".terminal-approval__title").textContent).toBe(
-        "Cancelled. The terminal will not sign in",
+        "Canceled. The terminal will not sign in",
       ),
     );
     expect(space.deviceDenials).toEqual(["ABCD-2345"]);
@@ -459,7 +467,7 @@ describe("TerminalApprovalPage", () => {
 
     await waitFor(() =>
       expect(element(view, ".terminal-approval__title").textContent).toBe(
-        "Cancelled. The terminal will not sign in",
+        "Canceled. The terminal will not sign in",
       ),
     );
     expect(space.deviceDenials).toEqual(["ABCD-2345"]);
@@ -478,5 +486,22 @@ describe("TerminalApprovalPage", () => {
       "On a hosted Space, run neha login --email on the terminal instead.",
     );
     expect(view.queryByRole("button", { name: "Allow" })).toBeNull();
+    // A hosted Space keeps one way home: the page links back to it rather than
+    // stranding the reader on a state they cannot act on.
+    const home = view.getByRole("link", { name: "Back to Neha" });
+    expect(home.getAttribute("href")).toBe("/");
+  });
+
+  it("keeps the standalone head on one line with the language switch", () => {
+    const { view } = renderPage();
+    const head = view.container.querySelector(".terminal-approval__head");
+    expect(head?.querySelector(".brand__word")?.textContent).toBe("Neha");
+    expect(head?.querySelector(".locale-switch")).toBeTruthy();
+    expect([...(head?.children ?? [])]).toHaveLength(2);
+    const rule = findRules(".terminal-approval__head", {
+      path: "pages/device/ui/TerminalApprovalPage.css",
+    })[0];
+    if (!rule) throw new Error("no .terminal-approval__head rule");
+    expect(declValue(rule, "flex-wrap")).toBe("nowrap");
   });
 });

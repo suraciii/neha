@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it } from "vitest";
 import { catalogs, locale, setLocale, t, toggleLocale } from "./i18n";
@@ -66,7 +69,7 @@ describe("i18n", () => {
     expect(t("settings.account.passkeys")).toBe("通行密钥");
     expect(t("settings.section.vault")).toBe("凭证库");
     expect(t("bots.new.computer")).toBe("计算机");
-    expect(t("bot.standing.title")).toBe("自动任务");
+    expect(t("bot.standing.title")).toBe("自动化");
     expect(t("search.kind.group")).toBe("群组");
     expect(t("chat.title")).toBe("聊天");
     expect(t("bot.activity.section.run")).toBe("运行");
@@ -79,7 +82,7 @@ describe("i18n", () => {
     expect(t("bot.primary.set")).toBe("设为常用 Bot");
     expect(t("roster.primary.error")).toBe("无法更改常用 Bot。");
     expect(t("bot.manage.label")).toBe("管理你的 Bot 与群组");
-    expect(t("settings.people.firstBot")).toBe("First Bot");
+    expect(t("settings.people.firstBot")).toBe("首个 Bot");
     expect(t("bot.computer.hostedNote")).toContain("沙箱");
     expect(t("bot.computer.hostedNote")).toContain("Workspace");
     expect(t("integrations.bots")).toBe("Bot");
@@ -141,20 +144,20 @@ describe("i18n", () => {
       "将结束 2 个使用中的会话。你仍然可以用密码登录。",
     );
     expect(t("settings.account.passkeys.remove.currentHint", { count: 1 })).toBe(
-      "将结束 1 个使用中的会话，其中包括当前会话，这台设备会立即登出。你仍然可以用密码登录。",
+      "将结束 1 个使用中的会话，其中包括当前会话，这台设备会立即退出登录。你仍然可以用密码登录。",
     );
     expect(t("settings.account.passkeys.remove.hint.none")).toBe(
       "这会结束用此通行密钥登录的会话，其中可能包括当前设备。你仍然可以用密码登录。",
     );
     expect(t("settings.account.passkeys.remove.currentHint.unknown")).toBe(
-      "其中包括当前会话，这台设备会立即登出。你仍然可以用密码登录。",
+      "其中包括当前会话，这台设备会立即退出登录。你仍然可以用密码登录。",
     );
     expect(t("settings.people.transfer.hint", { name: "Nova" })).toBe(
       "这会让 Nova 成为 Space 所有者。你会成为管理员，并保留访问权限。",
     );
     expect(t("settings.people.revoke.hint")).toBe("这会撤销邀请。此链接将不能再让任何人加入。");
     expect(t("settings.members.authenticator.reset.hint", { name: "Nova" })).toBe(
-      "这会移除 Nova 的验证器。他们可以在账户中重新添加。",
+      "这会移除 Nova 的验证器。他们可以在账号中重新添加。",
     );
     expect(t("settings.computers.reset.confirm", { name: "Build" })).toBe("重置 Build？");
     expect(t("settings.computers.reset.hint")).toBe(
@@ -206,11 +209,100 @@ describe("i18n", () => {
     expect(t("settings.account.passkeys.rename.failed")).toBe("无法重命名通行密钥。");
   });
 
-  it("keeps implementation-only worker and daemon terms out of Settings copy", () => {
+  it("keeps implementation-only worker and daemon terms out of both locales", () => {
+    // The deployment's internal machinery never reaches the reader: a Space's
+    // worker, its daemon, and the models.dev catalogue are implementation
+    // words, so a visible value names the product instead.
     for (const catalog of Object.values(catalogs)) {
       for (const [key, value] of Object.entries(catalog)) {
-        if (key.startsWith("settings.")) expect(value).not.toMatch(/\b(?:worker|daemon)s?\b/i);
+        expect(value, key).not.toMatch(/\bworkers?\b/i);
+        expect(value, key).not.toMatch(/models\.dev/i);
+        expect(value, key).not.toMatch(/\bdaemons?\b/i);
       }
+    }
+  });
+
+  it("keeps the English catalog free of Chinese characters", () => {
+    // Every Chinese character in en-US is a leaked translation: the reader of
+    // one locale never meets another locale's script.
+    const cjk =
+      /[\u2e80-\u2fdf\u3000-\u303f\u31c0-\u31ef\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\ufe30-\ufe4f\uff00-\uffef]/u;
+    for (const [key, value] of Object.entries(catalogs["en-US"])) {
+      expect(value, key).not.toMatch(cjk);
+    }
+  });
+
+  it("keeps the Chinese catalog out of whole English sentences", () => {
+    // The catalog's Chinese values name the product's terms in Chinese. A value
+    // that is still an English sentence means a translation was missed; the
+    // narrow allowlist holds the product words that stay in Latin script, and
+    // the key list holds values that are protocol names, units, or formats.
+    const productWords = new Set([
+      "API",
+      "Bot",
+      "Bots",
+      "Chinese",
+      "English",
+      "ID",
+      "MCP",
+      "Neha",
+      "OAuth",
+      "Operator",
+      "Passkey",
+      "Passkeys",
+      "Space",
+      "Spaces",
+      "Subagent",
+      "Token",
+      "Tokens",
+      "URL",
+      "Workspace",
+      "ms",
+      "s",
+      "MB",
+      "GB",
+      "KB",
+    ]);
+    const englishOnlyKeys = new Set([
+      "bot.folders.placeholder",
+      "computer.permission.atspi",
+      "desktop.update.version",
+      "device.entry.placeholder",
+      "host.admin.accounts.id",
+      "host.admin.spaces.id",
+      "runDetails.duration.hours",
+      "runDetails.duration.minutes",
+      "settings.computers.add.placeholder",
+      "spaces.add.placeholder",
+    ]);
+    // A protocol's display name is its own proper noun, not a translation: the
+    // value must be exactly this literal.
+    const protocolLabels = new Map([
+      ["settings.protocol.anthropic_messages", "Anthropic Messages"],
+      ["settings.protocol.chat_completions", "Chat Completions"],
+      ["settings.protocol.openai_responses", "OpenAI Responses"],
+    ]);
+    for (const [key, value] of Object.entries(catalogs["zh-CN"])) {
+      const protocol = protocolLabels.get(key);
+      if (protocol !== undefined) {
+        expect(value, key).toBe(protocol);
+        continue;
+      }
+      const withoutPlaceholders = value.replace(/\{[^}]*\}/g, " ");
+      if (/[\u3400-\u9fff]/.test(withoutPlaceholders)) continue;
+      const words = withoutPlaceholders.match(/[A-Za-z][A-Za-z’']*/g) ?? [];
+      if (words.length === 0) continue;
+      // A format/path key may stay Latin, but a sentence is never a format:
+      // two adjacent words outside the product vocabulary are a missed
+      // translation, even when the key is allowlisted.
+      if (
+        englishOnlyKeys.has(key) &&
+        !/\b[A-Za-z]{2,}\s+[A-Za-z]{2,}\b/.test(withoutPlaceholders)
+      ) {
+        continue;
+      }
+      const untranslated = words.filter((word) => !productWords.has(word));
+      expect(untranslated, `${key}: ${value}`).toEqual([]);
     }
   });
 
@@ -224,6 +316,18 @@ describe("i18n", () => {
         expect(value).not.toMatch(/<(?:origin|this Space)/i);
       }
     }
+  });
+
+  it("keeps the shipped service-worker notifications out of implementation words", () => {
+    const source = readFileSync(resolve(process.cwd(), "public/sw.js"), "utf8");
+    // Only the shipped copy strings, not the worker's own code or comments.
+    const start = source.indexOf("const COPY = {");
+    const end = source.indexOf("\n};", start);
+    const copy = start >= 0 && end > start ? source.slice(start, end) : "";
+    expect(copy).not.toMatch(/Standing Work/);
+    expect(copy).not.toMatch(/凭据/);
+    expect(copy).not.toMatch(/models\.dev/i);
+    expect(copy).not.toMatch(/\b(?:workers?|daemons?)\b/i);
   });
 
   it("keeps catalog keys and interpolation placeholders in parity", () => {
@@ -278,7 +382,7 @@ describe("i18n", () => {
     expect(t("settings.computers.add.hint")).not.toMatch(/neha|`/i);
     expect(t("device.entry.haveNone")).toBe("还没有码？");
     expect(t("device.unavailable.sub", { command: "neha login --email" })).toBe(
-      "托管 Space 请在终端运行 neha login --email 登录部署账号。",
+      "在托管 Space 上，请在终端运行 neha login --email 登录。",
     );
   });
 
@@ -327,7 +431,7 @@ describe("i18n", () => {
     expect(t("settings.providers.empty.text")).toContain("模型目录");
     expect(t("settings.providers.empty.text")).toContain("自定义 API 端点");
     expect(t("settings.models.default.search")).toBe("搜索模型和提供商");
-    expect(t("settings.models.default.empty", { query: "Quill" })).toBe("没有匹配‘Quill’的模型。");
+    expect(t("settings.models.default.empty", { query: "Quill" })).toBe("没有匹配“Quill”的模型。");
   });
 
   it("names the Space's Members, Invitations, and the role each holds", () => {
@@ -373,16 +477,16 @@ describe("i18n", () => {
   });
 
   it("names per-User notification scopes separately from the device switch", () => {
-    expect(t("notify.bot.mute", { name: "Scout" })).toBe("Mute notifications for Scout");
-    expect(t("notify.group.unmute", { name: "Launch" })).toBe("Unmute notifications for Launch");
+    expect(t("notify.bot.mute")).toBe("Mute notifications");
+    expect(t("notify.group.unmute")).toBe("Unmute notifications");
     expect(t("notify.space.label")).toBe("Space notifications");
     expect(t("notify.device.on")).toBe("Notifications are on for this device.");
     expect(t("settings.section.notifications")).toBe("Notifications");
     expect(t("settings.notifications.active.text")).toContain("suppresses push notifications");
     expect(t("settings.notifications.active.text")).not.toContain("work content");
     flush(() => setLocale("zh-CN"));
-    expect(t("notify.bot.mute", { name: "Scout" })).toBe("静音 Scout 的通知");
-    expect(t("notify.group.unmute", { name: "Launch" })).toBe("取消 Launch 的通知静音");
+    expect(t("notify.bot.mute")).toBe("静音通知");
+    expect(t("notify.group.unmute")).toBe("取消通知静音");
     expect(t("notify.space.label")).toBe("Space 通知");
     expect(t("notify.device.on")).toBe("这台设备的通知已开启。");
     expect(t("settings.section.notifications")).toBe("通知");
@@ -480,7 +584,7 @@ describe("i18n", () => {
     expect(t("device.approval.note")).toContain("decline");
     expect(t("device.approved.title")).toBe("Terminal signed in");
     expect(t("device.approved.sessions")).toBe("Manage in Sessions");
-    expect(t("device.declined.title")).toBe("Cancelled. The terminal will not sign in");
+    expect(t("device.declined.title")).toBe("Canceled. The terminal will not sign in");
     expect(t("device.declined.sub")).toBe("The terminal has been told.");
     expect(t("device.declined.back")).toBe("Back to Neha");
     expect(t("device.invalid.sub")).toContain("15 minutes");
@@ -508,14 +612,14 @@ describe("i18n", () => {
         name: "Nova",
         role: "所有者",
       }),
-    ).toBe("终端「pluto · pts-2」请求以 Nova（所有者）身份登录");
+    ).toBe("终端“pluto · pts-2”请求以 Nova（所有者）身份登录");
     expect(t("device.approval.allow")).toBe("同意登录");
     expect(t("device.approval.decline")).toBe("拒绝");
     expect(t("device.approval.allowing")).toBe("正在同意…");
     expect(t("device.approval.declining")).toBe("正在拒绝…");
     expect(t("device.approval.note")).toContain("请拒绝");
     expect(t("device.approved.title")).toBe("终端已登录");
-    expect(t("device.approved.sessions")).toBe("在「会话」中管理");
+    expect(t("device.approved.sessions")).toBe("在“会话”中管理");
     expect(t("device.declined.title")).toBe("已取消，终端不会登录");
     expect(t("device.declined.sub")).toBe("终端已收到这次结果。");
     expect(t("device.declined.back")).toBe("返回 Neha");
@@ -558,7 +662,7 @@ describe("i18n", () => {
     flush(() => setLocale("zh-CN"));
     expect(t("settings.account.yourSpaces.title")).toBe("你的 Space");
     expect(t("settings.account.yourSpaces.open")).toBe("打开你的 Space");
-    expect(t("settings.account.yourSpaces.note")).toContain("管理账户中的 Space");
+    expect(t("settings.account.yourSpaces.note")).toContain("管理账号中的 Space");
     expect(t("settings.account.yourSpaces.note")).not.toMatch(/通行密钥|验证器/);
     expect(t("settings.account.yourSpaces.unavailable")).toBe("此 Space 暂无法使用“你的 Space”。");
   });
@@ -569,7 +673,7 @@ describe("i18n", () => {
     );
     flush(() => setLocale("zh-CN"));
     expect(t("auth.join.hint")).toBe(
-      "用显示名称和密码创建你的账户。邀请只能使用一次，且仅在 Space 运行期间有效。",
+      "用显示名称和密码创建你的账号。邀请只能使用一次，且仅在 Space 运行期间有效。",
     );
   });
 
@@ -608,7 +712,7 @@ describe("i18n", () => {
     expect(t("roster.startChat", { name: "Nova" })).toBe("和 Nova 打个招呼");
     expect(t("roster.plugins")).toBe("插件");
     expect(t("roster.settings")).toBe("设置");
-    expect(t("roster.signOut")).toBe("登出");
+    expect(t("roster.signOut")).toBe("退出登录");
     expect(t("roster.role.admin")).toBe("管理员");
     expect(t("bots.new")).toBe("新建 Bot");
   });

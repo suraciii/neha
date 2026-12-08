@@ -359,12 +359,12 @@ describe("Standing work", () => {
     expect(history.textContent).toContain("Started after the check found a change");
     expect(history.textContent).toContain("Checked; no change");
     expect(history.textContent).toContain("previous run is still active");
-    expect(history.textContent).toContain("Standing Work is paused");
+    expect(history.textContent).toContain("Automation is paused");
     expect(history.textContent).toContain("more than 24 hours ago");
     expect(history.textContent).toContain("Space's run limit was reached");
     expect(history.textContent).toContain("Run failed");
     expect(history.textContent).toContain("the Model was unavailable");
-    expect(history.textContent).toContain("Run cancelled");
+    expect(history.textContent).toContain("Run canceled");
     expect(history.textContent).toContain("stopped by the creator");
     expect(history.textContent).toContain("7 shown");
   });
@@ -380,7 +380,7 @@ describe("Standing work", () => {
     );
 
     flush(() => setLocale("zh-CN"));
-    expect(element(view, "[data-bot-tab='standing']").textContent).toBe("自动任务");
+    expect(element(view, "[data-bot-tab='standing']").textContent).toBe("自动化");
     expect(element(view, ".standing-work").textContent).toContain("每周五下午生成报告");
     expect(element(view, ".standing-work").textContent).toContain("盯着这条命令，变了告诉我");
   });
@@ -391,14 +391,14 @@ describe("Standing work", () => {
     const view = await openChat();
     await openStanding(view);
     expect(element(view, ".standing-work").textContent).toContain(
-      "An admin has paused all Standing Work in this Space.",
+      "An admin has paused all Automations in this Space.",
     );
 
     space.standingWorkPaused = false;
     record("neha.space.updated", { welcome_bot: true, standing_work_paused: false });
     await waitFor(() =>
       expect(element(view, ".standing-work").textContent).not.toContain(
-        "An admin has paused all Standing Work in this Space.",
+        "An admin has paused all Automations in this Space.",
       ),
     );
   });
@@ -562,7 +562,7 @@ describe("Standing work", () => {
     await waitFor(() => expect(view.container.querySelector(".bot-panel")).toBeNull());
     await waitFor(() =>
       expect(element<HTMLTextAreaElement>(view, ".composer__input").value).toBe(
-        "修改 Weekly report 的日程",
+        "Edit schedule for Weekly report",
       ),
     );
     await waitFor(() => expect(document.activeElement).toBe(element(view, ".composer__input")));
@@ -571,7 +571,7 @@ describe("Standing work", () => {
     flush(() => fireEvent.click(menuAction(view, "Edit prompt")));
     await waitFor(() =>
       expect(element<HTMLTextAreaElement>(view, ".composer__input").value).toBe(
-        "修改 Weekly report 的说明",
+        "Edit prompt for Weekly report",
       ),
     );
   });
@@ -588,7 +588,7 @@ describe("Standing work", () => {
     flush(() => fireEvent.click(action(view, "Pause")));
     await waitFor(() =>
       expect(element(view, ".standing-work").textContent).toContain(
-        "Only the creator or the Bot's owner can change this Standing Work.",
+        "Only the creator or the Bot's owner can change this Automation.",
       ),
     );
     expect(row(view).textContent).toContain("Active");

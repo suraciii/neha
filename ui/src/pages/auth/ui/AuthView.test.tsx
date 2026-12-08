@@ -3,6 +3,7 @@ import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type Account, ApiError, api } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
+import { declValue, findRules } from "@/test/cssAudit";
 import AuthView from "./AuthView";
 
 afterEach(() => {
@@ -209,11 +210,55 @@ describe("AuthView", () => {
     );
   });
 
+  it("keeps the entry head on one line and the card title centred by itself", () => {
+    const view = render(() => <AuthView mode="login" secret="" onAuthed={() => undefined} />);
+    const head = view.container.querySelector(".auth__head");
+    // The head is one row: Brand left, language switch right, and nothing that
+    // shares the row with the card's title.
+    expect(head?.querySelector(".brand__word")?.textContent).toBe("Neha");
+    expect(head?.querySelector(".locale-switch")).toBeTruthy();
+    expect([...(head?.children ?? [])]).toHaveLength(2);
+    // The card title no longer shares its row with the language switch, so the
+    // phone's centred title is centred on the card rather than shifted left.
+    expect(view.container.querySelector(".auth__card-head .locale-switch")).toBeNull();
+    const rule = findRules(".auth__head", { path: "pages/auth/ui/AuthView.css" })[0];
+    if (!rule) throw new Error("no .auth__head rule");
+    expect(declValue(rule, "display")).toBe("flex");
+    expect(declValue(rule, "flex-wrap")).toBe("nowrap");
+  });
+
+  it("shows the password rule only where a password is being created", () => {
+    const joined = render(() => (
+      <AuthView mode="join" secret="secret" onAuthed={() => undefined} />
+    ));
+    expect(joined.container.querySelector(".auth__card")?.textContent).toContain(
+      "At least 8 characters",
+    );
+    cleanup();
+
+    const signingIn = render(() => <AuthView mode="login" secret="" onAuthed={() => undefined} />);
+    expect(signingIn.container.querySelector(".auth__card")?.textContent).not.toContain(
+      "At least 8 characters",
+    );
+  });
+
+  it("says why a passkey cannot be used instead of leaving a disabled control", () => {
+    const view = render(() => <AuthView mode="login" secret="" onAuthed={() => undefined} />);
+    // A browser without the ceremony offers no passkey, and the page states the
+    // reason rather than a greyed control that explains nothing.
+    expect(view.container.querySelector(".locale-switch")).toBeTruthy();
+    expect(view.container.textContent).toContain("This browser cannot use passkeys.");
+    expect(view.container.querySelector(".auth__card .link-btn")).toBeNull();
+  });
+
   it("keeps the sign-in mark and tagline in the DOM with hidden floating decoration", () => {
     const view = render(() => <AuthView mode="login" secret="" onAuthed={() => undefined} />);
     // The phone composition is the same page: a mark, the tagline, the form,
     // and the reference's Bot shapes as decoration.
-    expect(view.container.querySelector(".auth__intro .brand__word")?.textContent).toBe("Neha");
+    expect(view.container.querySelector(".auth__head .brand__word")?.textContent).toBe("Neha");
+    expect(
+      view.container.querySelector<HTMLAnchorElement>(".auth__head a.brand")?.getAttribute("href"),
+    ).toBe("/");
     expect(view.container.querySelector(".auth__copy h1")?.textContent).toBe(
       "Put work in the hands of a team you can see.",
     );
@@ -229,12 +274,11 @@ describe("AuthView", () => {
     const auth = view.container.querySelector(".auth");
     const children = [...(auth?.children ?? [])];
     const top = children.indexOf(view.container.querySelector(".auth__decor--top")!);
-    const intro = children.indexOf(view.container.querySelector(".auth__intro")!);
-    const card = children.indexOf(view.container.querySelector(".auth__card-wrap")!);
+    const main = children.indexOf(view.container.querySelector(".auth__main")!);
     const bottom = children.indexOf(view.container.querySelector(".auth__decor--bottom")!);
     expect(top).toBeGreaterThanOrEqual(0);
-    expect(top).toBeLessThan(intro);
-    expect(bottom).toBeGreaterThan(card);
+    expect(top).toBeLessThan(main);
+    expect(bottom).toBeGreaterThan(main);
     // The form keeps one ink primary action, the pill the stylesheet draws.
     const primary = view.container.querySelector(".auth__card .btn--primary.btn--wide");
     expect(primary?.textContent).toBe("Sign in");

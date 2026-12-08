@@ -1,6 +1,7 @@
 import { createEffect, createSignal, onSettled, Show } from "solid-js";
 import { launcherBridge, type SpaceEntry, spacesBridge, validSpaceUrl } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
+import { watchSystemTheme } from "@/shared/lib/theme";
 import DesktopUpdateFooter from "@/shared/ui/DesktopUpdateFooter";
 import Icon from "@/shared/ui/Icon";
 import SpaceList from "@/shared/ui/SpaceList";
@@ -109,16 +110,30 @@ export default function SpacesMenu() {
   );
 
   // Escape closes the picker even from a field: a 320px panel leaves no other
-  // way out for a reader without a pointer.
+  // way out for a reader without a pointer. A row in the middle of an edit
+  // keeps the key for itself: the first press cancels the edit, and only the
+  // next one leaves the window.
   onSettled(() => {
+    const stopTheme = watchSystemTheme();
     void load();
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       event.preventDefault();
+      if (renaming() !== null) {
+        setRenaming(null);
+        return;
+      }
+      if (removing() !== null) {
+        setRemoving(null);
+        return;
+      }
       close();
     };
     document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
+    return () => {
+      stopTheme();
+      document.removeEventListener("keydown", onKeyDown);
+    };
   });
 
   async function open(entry: SpaceEntry) {

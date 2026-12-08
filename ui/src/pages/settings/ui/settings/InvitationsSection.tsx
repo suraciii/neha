@@ -1,11 +1,14 @@
 import { For, Show } from "solid-js";
-import type { CreatedInvitation, Invitation } from "@/shared/api";
-import { locale, t } from "@/shared/i18n";
+import { locale, type MessageKey, t } from "@/shared/i18n";
 import { dayLabel, timeOfDay } from "@/shared/lib/format";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import { reachesOnlyLocally } from "../../model/reach";
-import type { SettingsReadStatus } from "../../model/store";
+import type {
+  CreatedInvitationAnswer,
+  SettingsReadStatus,
+  SpaceInvitation,
+} from "../../model/store";
 import QrCode from "../QrCode";
 import type { SectionProps } from "./SectionProps";
 import type { createInvitationsSectionState } from "./sectionState";
@@ -13,11 +16,13 @@ import type { createInvitationsSectionState } from "./sectionState";
 export default function InvitationsSection(
   props: SectionProps & {
     state: ReturnType<typeof createInvitationsSectionState>;
-    invitations: Invitation[];
+    invitations: SpaceInvitation[];
     status: SettingsReadStatus;
     busy: boolean;
+    /** Whether this Space belongs to a hosted deployment. */
+    hosted: boolean;
     onRefresh: () => Promise<void>;
-    onInvite: (label: string) => Promise<CreatedInvitation | null>;
+    onInvite: (label: string) => Promise<CreatedInvitationAnswer | null>;
     onRevokeInvitation: (invitation: string) => Promise<boolean>;
   },
 ) {
@@ -39,17 +44,26 @@ export default function InvitationsSection(
   // The one-time link the page last created. A second create replaces it, a
   // reload forgets it, and revoking or using that invitation takes it away.
   // Other pending invitations leave the link alone.
+  const invitationStatus = (invitation: SpaceInvitation) => invitation.status ?? "pending";
+  const isPending = (invitation: SpaceInvitation) => invitationStatus(invitation) === "pending";
+  const statusLabel = (invitation: SpaceInvitation) =>
+    t(`host.space_invitations.status.${invitationStatus(invitation)}` as MessageKey);
   const createdLink = () => {
     const answer = created();
-    if (answer === null || typeof answer.secret !== "string") return null;
-    if (!props.invitations.some((known) => known.id === answer.invitation.id)) return null;
+    if (answer === null) return null;
+    const current = props.invitations.find((known) => known.id === answer.invitation.id);
+    if (!current || !isPending(current)) return null;
+    // A Hosted Space's directory answers the root-origin link itself; a Local
+    // Space answers the secret its own page turns into a link.
+    if (typeof answer.url === "string" && answer.url !== "") return answer.url;
+    if (typeof answer.secret !== "string") return null;
     return `${location.origin}/invite#${answer.secret}`;
   };
   // A Local Space's link reaches only the devices that can reach this machine.
-  const localReach = () => reachesOnlyLocally(location.hostname);
+  const localReach = () => !props.hosted && reachesOnlyLocally(location.hostname);
   // When the pending invitation stops working, in the reader's words. An
   // invitation lasts a week, so the day and the time are enough.
-  const expiry = (invitation: Invitation) =>
+  const expiry = (invitation: SpaceInvitation) =>
     `${dayLabel(invitation.expires_at, locale())} · ${timeOfDay(invitation.expires_at)}`;
 
   async function invite() {
@@ -60,7 +74,7 @@ export default function InvitationsSection(
     const answer = await props.onInvite(inviteLabel().trim());
     if (answer === null) return;
     setInviteLabel("");
-    if (typeof answer.secret !== "string") {
+    if (typeof answer.url !== "string" && typeof answer.secret !== "string") {
       // The Space answered from a recorded command, which keeps no secret; a
       // new link is the only way to show one.
       props.onNote("settings.people.invite.again");
@@ -121,24 +135,29 @@ export default function InvitationsSection(
                 <div class="row">
                   <span class="row__text">
                     <span class="row__name">
-                      {invitation.label || t("settings.people.pending")}
+                      {invitation.label ||
+                        (isPending(invitation)
+                          ? t("settings.people.pending")
+                          : statusLabel(invitation))}
                     </span>
                     <span class="row__meta">
-                      {t("settings.people.pending.expires", {
-                        time: expiry(invitation),
-                      })}
+                      {isPending(invitation)
+                        ? t("settings.people.pending.expires", { time: expiry(invitation) })
+                        : statusLabel(invitation)}
                     </span>
                   </span>
-                  <InlineConfirm
-                    armed={armedRevoke() === invitation.id}
-                    label={t("settings.people.revoke")}
-                    confirmLabel={t("settings.people.revoke.armed")}
-                    hint={t("settings.people.revoke.hint")}
-                    disabled={props.busy}
-                    onArm={() => setArmedRevoke(invitation.id)}
-                    onCancel={() => setArmedRevoke(null)}
-                    onConfirm={() => revoke(invitation.id)}
-                  />
+                  <Show when={isPending(invitation)}>
+                    <InlineConfirm
+                      armed={armedRevoke() === invitation.id}
+                      label={t("settings.people.revoke")}
+                      confirmLabel={t("settings.people.revoke.armed")}
+                      hint={t("settings.people.revoke.hint")}
+                      disabled={props.busy}
+                      onArm={() => setArmedRevoke(invitation.id)}
+                      onCancel={() => setArmedRevoke(null)}
+                      onConfirm={() => revoke(invitation.id)}
+                    />
+                  </Show>
                 </div>
               )}
             </For>

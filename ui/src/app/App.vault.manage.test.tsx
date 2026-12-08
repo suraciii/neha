@@ -586,4 +586,36 @@ describe("App Vault entry management", () => {
     typed(view, "vault_label", "Phone key");
     await waitFor(() => expect(button(view, "Save").disabled).toBe(false));
   });
+
+  it("refuses an editor that allows no Bot", async () => {
+    threeBots();
+    space.vaultEntries = [{ ...siteKey }];
+    const view = await openVault();
+    await openEditor(view, "edit");
+
+    flush(() => fireEvent.click(field(view, "vault_bots_all")));
+    await waitFor(() => expect(field(view, "vault_bot_b1")).toBeTruthy());
+    for (const id of ["b1", "b2", "b3"]) {
+      flush(() => fireEvent.click(field(view, `vault_bot_${id}`)));
+    }
+
+    expect(button(view, "Save").hasAttribute("disabled")).toBe(true);
+    const form = field(view, "vault_label").closest("form");
+    if (!form) throw new Error("no Vault editor");
+    fireEvent.submit(form);
+    flush();
+    expect(space.vaultUpdates).toHaveLength(0);
+  });
+
+  it("leaves an inline editor on Escape without closing Settings", async () => {
+    space.vaultEntries = [{ ...siteKey }];
+    const view = await openVault();
+    await openEditor(view, "edit");
+
+    flush(() => fireEvent.keyDown(field(view, "vault_label"), { key: "Escape" }));
+
+    await waitFor(() => expect(view.container.querySelector(".row__editor")).toBeNull());
+    expect(view.container.querySelector(".settings")).not.toBeNull();
+    await waitFor(() => expect(document.activeElement?.textContent?.trim()).toBe("Edit"));
+  });
 });

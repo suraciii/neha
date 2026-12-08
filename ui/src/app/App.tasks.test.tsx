@@ -175,6 +175,7 @@ describe("App Tasks and Boards", () => {
     });
     flush(() => fireEvent.click(element(view, "#group-view-board")));
     await waitFor(() => expect(taskRows(view)).toHaveLength(3));
+    expect(element(view, ".group-board__name").textContent).toBe("Launch Board");
     expect(element(view, ".group-board").textContent).toContain("Ready");
     expect(element(view, ".group-board").textContent).toContain("Waiting");
     expect(element(view, ".group-board").textContent).toContain("Completed");
@@ -312,6 +313,9 @@ describe("App Tasks and Boards", () => {
       expect(space.taskUpdates).toContainEqual({ task: "t1", tags: ["urgent"], needs: ["t2"] }),
     );
     flush(() => fireEvent.click(element(view, '[data-task="t1"] .task-card__cancel')));
+    // Cancelling asks twice: the first press only shows what it will do.
+    expect(space.taskCancels).toEqual([]);
+    flush(() => fireEvent.click(element(view, '[data-task="t1"] .inline-confirm .btn--danger')));
     await waitFor(() => expect(space.taskCancels).toEqual(["t1"]));
     await waitFor(() =>
       expect(element(view, '[data-task="t1"] .task-card__state').textContent).toBe("Canceled"),
@@ -359,6 +363,7 @@ describe("App Tasks and Boards", () => {
     );
     expect(view.container.querySelector(".group-board__actions")).toBeNull();
     expect(view.container.querySelector(".group-board__actions button")).toBeNull();
+    expect(view.container.querySelector(".group-board__head")).toBeNull();
   });
 
   it("creates, attaches, updates, detaches, and deletes a Board", async () => {

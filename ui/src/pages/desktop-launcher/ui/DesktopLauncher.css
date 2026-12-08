@@ -1,8 +1,61 @@
 @layer pages {
   /* --------------------------------------------------------- desktop choose --- */
 
-  .desktop__card {
-    width: min(100%, 500px);
+  .launcher {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: var(--viewport-height, 100dvh);
+    background: var(--bg);
+    color: var(--ink);
+  }
+
+  /* The shared standalone entry head: the mark left, the language switch
+     right. It never wraps, so no second bar appears above the card. */
+  .launcher__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: nowrap;
+    flex: none;
+    gap: var(--sp-4);
+    padding: 20px clamp(20px, 5vw, 48px);
+    border-bottom: 1px solid var(--line-soft);
+  }
+
+  .launcher__body {
+    display: grid;
+    place-items: center;
+    flex: 1;
+    padding: clamp(24px, 4vw, 48px) clamp(16px, 4vw, 32px) calc(48px + var(--safe-bottom));
+  }
+
+  /* An entry form caps at the compact 440px card measure. */
+  .launcher__card {
+    width: min(100%, 440px);
+    padding: var(--sp-7);
+    border: 1px solid var(--line);
+    border-radius: var(--r-xl);
+    background: var(--raised);
+  }
+
+  .launcher__card h2 {
+    font-size: var(--text-lg);
+    line-height: 1.2;
+    letter-spacing: -0.015em;
+    font-weight: 500;
+  }
+
+  @media (max-width: 560px) {
+    .launcher__head {
+      gap: var(--sp-2);
+      padding: 14px calc(16px + var(--safe-right)) 14px calc(16px + var(--safe-left));
+    }
+
+    .launcher__body {
+      padding: 20px calc(14px + var(--safe-right)) calc(24px + var(--safe-bottom))
+        calc(14px + var(--safe-left));
+    }
   }
 
   .desktop__choice {

@@ -3,6 +3,7 @@ import type { Account, Bot, Commands, Group, TaskView, User } from "@/shared/api
 import { type MessageKey, t } from "@/shared/i18n";
 import { canManageTask, taskTitle } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
+import InlineConfirm from "@/shared/ui/InlineConfirm";
 import "./TaskCard.css";
 
 interface TaskCardProps {
@@ -24,6 +25,8 @@ interface TaskCardProps {
 export default function TaskCard(props: TaskCardProps) {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
+  // Cancelling is not reversible, so the card asks twice before it writes.
+  const [armedCancel, setArmedCancel] = createSignal(false);
   const manageable = () => canManageTask(props.group, props.account, props.task);
   const cancellable = () =>
     manageable() && !["completed", "failed", "canceled"].includes(props.task.state);
@@ -37,15 +40,17 @@ export default function TaskCard(props: TaskCardProps) {
     return need ? taskTitle(need, props.titles) : id;
   };
 
-  async function change(command: "task_cancel" | "task_reopen") {
-    if (busy()) return;
+  async function change(command: "task_cancel" | "task_reopen"): Promise<boolean> {
+    if (busy()) return false;
     setBusy(true);
     setError(null);
     try {
       await props.commands.command(command, { task: props.task.task });
       props.onChanged();
+      return true;
     } catch (reason) {
       setError(messageFor(reason));
+      return false;
     } finally {
       setBusy(false);
     }
@@ -121,14 +126,19 @@ export default function TaskCard(props: TaskCardProps) {
             </button>
           </Show>
           <Show when={cancellable()}>
-            <button
-              class="btn btn--quiet task-card__cancel"
-              type="button"
+            <InlineConfirm
+              armed={armedCancel()}
+              actionClass="btn btn--quiet task-card__cancel"
+              label={t("task.cancel")}
+              confirmLabel={t("task.cancel")}
+              hint={t("approval.caution.notUndoable")}
               disabled={busy()}
-              onClick={() => void change("task_cancel")}
-            >
-              {t("task.cancel")}
-            </button>
+              onArm={() => setArmedCancel(true)}
+              onCancel={() => setArmedCancel(false)}
+              onConfirm={async () => {
+                if (await change("task_cancel")) setArmedCancel(false);
+              }}
+            />
           </Show>
           <Show when={reopenable()}>
             <button

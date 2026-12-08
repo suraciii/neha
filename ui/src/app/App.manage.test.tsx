@@ -51,6 +51,27 @@ vi.mock("@/shared/api", async (importOriginal) => ({
   Commands: (await import("@/test/fakeSpace")).FakeCommands,
 }));
 
+// A Model metadata row's Override and Reset controls sit beside the field they
+// act on, so their visible words carry the action alone. Their accessible name
+// still says which field they act on, and this finds that one control.
+function fieldButton(view: View, action: "Override" | "Reset", field: string): HTMLButtonElement {
+  const found = [...view.container.querySelectorAll<HTMLButtonElement>("button")].find((known) =>
+    (known.getAttribute("aria-label") ?? "").startsWith(`${action} ${field} for `),
+  );
+  if (!found) throw new Error(`no ${action} ${field} button in the view`);
+  return found;
+}
+
+function maybeFieldButton(
+  view: View,
+  action: "Override" | "Reset",
+  field: string,
+): HTMLButtonElement | undefined {
+  return [...view.container.querySelectorAll<HTMLButtonElement>("button")].find((known) =>
+    (known.getAttribute("aria-label") ?? "").startsWith(`${action} ${field} for `),
+  );
+}
+
 // The Model chooser is a portaled popover: its rows live beside the rendered
 // view, in the document, not inside the view's container. These helpers read
 // that surface and keep it open so a Model and a thinking level can be chosen
@@ -1250,7 +1271,7 @@ describe("App management", () => {
     type(view, "api_key", "sk-preview");
     choose(view, "metadata_vendor", "openai");
     expect(view.container.textContent).toContain(
-      "Only this field inherits models.dev metadata. The URL is never sniffed.",
+      "Only this field inherits catalog metadata. The client never sniffs the URL.",
     );
     press(view, "Fetch available models");
     await waitFor(() => expect(space.providerPreviews).toHaveLength(1));
@@ -1322,7 +1343,7 @@ describe("App management", () => {
     expect(marks()).toContain("default");
     flush(() => fireEvent.click(button(view, "Model metadata")));
     expect(view.container.querySelector('[name="override_context_limit"]')).toBeNull();
-    flush(() => fireEvent.click(button(view, "Override Context limit")));
+    flush(() => fireEvent.click(fieldButton(view, "Override", "Context limit")));
     type(view, "override_context_limit", "256000");
     press(view, "Save");
     await waitFor(() => expect(space.modelSets).toHaveLength(1));
@@ -1334,7 +1355,7 @@ describe("App management", () => {
     expect(space.models[0]?.max_output).toBe(128_000);
 
     flush(() => fireEvent.click(button(view, "Model metadata")));
-    flush(() => fireEvent.click(button(view, "Reset Context limit")));
+    flush(() => fireEvent.click(fieldButton(view, "Reset", "Context limit")));
     await waitFor(() => expect(space.modelResets).toHaveLength(1));
     expect(space.modelResets[0]).toEqual({ model: "m1", fields: ["context_limit"] });
     await waitFor(() => expect(marks()).toContain("catalog"));
@@ -1350,7 +1371,7 @@ describe("App management", () => {
     const view = await openSettings();
     openProvider(view, "manual");
     flush(() => fireEvent.click(button(view, "Model metadata")));
-    flush(() => fireEvent.click(button(view, "Override Tools")));
+    flush(() => fireEvent.click(fieldButton(view, "Override", "Tools")));
 
     expect(field<HTMLInputElement>(view, "override_tools").disabled).toBe(true);
     expect(button(view, "Save").disabled).toBe(true);
@@ -1368,7 +1389,7 @@ describe("App management", () => {
     const view = await openSettings();
     openProvider(view, "manual");
     flush(() => fireEvent.click(button(view, "Model metadata")));
-    flush(() => fireEvent.click(button(view, "Override Thinking")));
+    flush(() => fireEvent.click(fieldButton(view, "Override", "Thinking")));
     choose(view, "override_thinking", "disabled");
     press(view, "Save");
 
@@ -1379,13 +1400,13 @@ describe("App management", () => {
     });
     await waitFor(() => expect(space.models[0]?.thinking).toBeNull());
     await waitFor(() => {
-      if (!maybeButton(view, "Reset Thinking")) {
+      if (!maybeFieldButton(view, "Reset", "Thinking")) {
         const metadata = maybeButton(view, "Model metadata");
         if (metadata?.getAttribute("aria-expanded") === "false") fireEvent.click(metadata);
       }
-      expect(maybeButton(view, "Reset Thinking")).toBeTruthy();
+      expect(maybeFieldButton(view, "Reset", "Thinking")).toBeTruthy();
     });
-    flush(() => fireEvent.click(button(view, "Reset Thinking")));
+    flush(() => fireEvent.click(fieldButton(view, "Reset", "Thinking")));
     await waitFor(() => expect(space.modelResets).toEqual([{ model: "m1", fields: ["thinking"] }]));
   });
 
@@ -2071,7 +2092,7 @@ describe("App management", () => {
     const view = await openBots();
     await waitFor(() => expect(rowValue(view, "Computer", "Kind")).toBe("Hosted Computer"));
     // The Space Computer names itself apart from a created Hosted Computer.
-    expect(rowValue(view, "Computer", "Space Computer")).toBe("Yes");
+    expect(rowValue(view, "Computer", "Default Computer")).toBe("Yes");
     expect(view.container.textContent).not.toContain("Reset Workspace");
     cleanup();
 
@@ -2106,7 +2127,7 @@ describe("App management", () => {
     expect(rows[1]?.textContent).toContain("No Bot works here");
     // The Space Computer is explained, and the create form still stands.
     expect(view.container.textContent).toContain(
-      "Bots use the built-in Space Computer by default.",
+      "Bots run on your Default Computer unless you choose another.",
     );
     expect(field<HTMLInputElement>(view, "computer_name")).toBeTruthy();
 
@@ -2205,12 +2226,12 @@ describe("App management", () => {
     openProvider(view, "api.openai.com");
     await waitFor(() => expect(element(view, ".model-line__name").textContent).toBe("Atlas plain"));
     flush(() => fireEvent.click(button(view, "Model metadata")));
-    await waitFor(() => expect(button(view, "Override Thinking")).toBeTruthy());
+    await waitFor(() => expect(fieldButton(view, "Override", "Thinking")).toBeTruthy());
 
     openProvider(view, "manual");
     await waitFor(() => expect(button(view, "Model metadata")).toBeTruthy());
     flush(() => fireEvent.click(button(view, "Model metadata")));
-    flush(() => fireEvent.click(button(view, "Override Thinking")));
+    flush(() => fireEvent.click(fieldButton(view, "Override", "Thinking")));
     await waitFor(() => expect(field<HTMLInputElement>(view, "thinking_api_high")).toBeTruthy());
     expect(field<HTMLInputElement>(view, "thinking_api_high").value).toBe("high");
     // A row is offered only when the Model's mapping names it, so Off stays
@@ -2280,7 +2301,7 @@ describe("App management", () => {
     openProvider(view, "manual");
     await waitFor(() => expect(button(view, "Model metadata")).toBeTruthy());
     flush(() => fireEvent.click(button(view, "Model metadata")));
-    flush(() => fireEvent.click(button(view, "Override Thinking")));
+    flush(() => fireEvent.click(fieldButton(view, "Override", "Thinking")));
     await waitFor(() =>
       expect(field<HTMLInputElement>(view, "thinking_offered_low").checked).toBe(true),
     );
@@ -2333,7 +2354,7 @@ describe("App management", () => {
     openProvider(view, "manual");
     await waitFor(() => expect(button(view, "Model metadata")).toBeTruthy());
     flush(() => fireEvent.click(button(view, "Model metadata")));
-    flush(() => fireEvent.click(button(view, "Override Thinking")));
+    flush(() => fireEvent.click(fieldButton(view, "Override", "Thinking")));
     await waitFor(() =>
       expect(field<HTMLInputElement>(view, "thinking_offered_low").checked).toBe(true),
     );
@@ -2430,7 +2451,7 @@ describe("App management", () => {
     openProvider(view, "127.0.0.1");
     await waitFor(() => expect(button(view, "Model metadata")).toBeTruthy());
     flush(() => fireEvent.click(button(view, "Model metadata")));
-    flush(() => fireEvent.click(button(view, "Override Thinking")));
+    flush(() => fireEvent.click(fieldButton(view, "Override", "Thinking")));
     await waitFor(() =>
       expect(field<HTMLInputElement>(view, "thinking_offered_high")).toBeTruthy(),
     );
@@ -2675,7 +2696,7 @@ describe("App management", () => {
     openProvider(view, "manual");
     await waitFor(() => expect(element(view, ".model-line__name").textContent).toBe("Atlas plain"));
     flush(() => fireEvent.click(button(view, "Model metadata")));
-    flush(() => fireEvent.click(button(view, "Override Thinking")));
+    flush(() => fireEvent.click(fieldButton(view, "Override", "Thinking")));
     await waitFor(() =>
       expect(field<HTMLInputElement>(view, "thinking_offered_high")).toBeTruthy(),
     );
@@ -2735,8 +2756,8 @@ describe("App management", () => {
     await waitFor(() => expect(element(view, ".model-line__name").textContent).toBe("Atlas"));
     flush(() => fireEvent.click(button(view, "Model metadata")));
     expect(
-      Array.from(view.container.querySelectorAll("button")).some(
-        (known) => known.textContent?.trim() === "Override Thinking",
+      Array.from(view.container.querySelectorAll("button")).some((known) =>
+        (known.getAttribute("aria-label") ?? "").startsWith("Override Thinking for "),
       ),
     ).toBe(false);
     expect(view.container.querySelector(".model-thinking")).toBeNull();
@@ -2915,8 +2936,10 @@ describe("App management", () => {
     expect(occurrences(rules(), "takes only rules for actions the Space answers")).toBe(1);
 
     flush(() => setLocale("zh-CN"));
-    await waitFor(() => expect(rules()).toContain("只接受 Skill 和 MCP 工具"));
-    expect(occurrences(rules(), "只接受 Skill 和 MCP 工具")).toBe(1);
+    await waitFor(() =>
+      expect(rules()).toContain("托管计算机只接受技能和 MCP 工具等由 Space 执行的规则"),
+    );
+    expect(occurrences(rules(), "只接受技能和 MCP 工具")).toBe(1);
     expect(rules()).not.toContain("暂不支持 Ask/Allow 规则");
   });
 

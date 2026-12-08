@@ -447,14 +447,14 @@ describe("the installed shell worker", () => {
     const worker = fakeWorker(async () => new Response("ok"));
     await pushed(worker.handlers, {
       kind: "standing_stopped",
-      title: "Standing Work stopped",
+      title: "Automation stopped",
       url: "/",
       tag: "standing-stopped:w1",
     });
     expect(worker.showNotification).toHaveBeenCalledWith(
-      "Standing Work stopped",
+      "Automation stopped",
       expect.objectContaining({
-        body: "A Standing Work you created stopped.",
+        body: "An Automation you created stopped.",
         data: { url: "/" },
         tag: "standing-stopped:w1",
       }),
@@ -509,7 +509,7 @@ describe("the installed shell worker", () => {
     });
     expect(chinese.showNotification).toHaveBeenCalledWith(
       "Scout",
-      expect.objectContaining({ body: "等待你提供凭据。" }),
+      expect.objectContaining({ body: "等待你提供凭证。" }),
     );
   });
 

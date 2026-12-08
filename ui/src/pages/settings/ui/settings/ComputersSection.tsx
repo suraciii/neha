@@ -86,6 +86,10 @@ export default function ComputersSection(
   // Local Computer's access belongs to its Bots, so this is where the summary
   // lives; the Bot's own page is where it changes.
   const botsOn = (computer: Computer) => props.bots.filter((bot) => bot.computer === computer.id);
+  // Only a Hosted Computer the User created or received has a Workspace the
+  // Space may reset. The Default Computer (the Space Computer) is shared and
+  // offers no reset, and a Local Computer belongs to its machine.
+  const resettable = (computer: Computer) => computer.kind === "hosted" && !computer.space;
   // A Computer whose daemon serves no fence runs the Bot's shell with the
   // machine user's own rights: the folders the Bot names are ones the daemon
   // would have to honor, and this one honors none of them. So the summary says
@@ -512,7 +516,7 @@ export default function ComputersSection(
                               },
                             ]
                           : []),
-                        ...(computer.kind === "hosted"
+                        ...(resettable(computer)
                           ? [
                               {
                                 label: t("bot.computer.reset"),
@@ -600,7 +604,7 @@ export default function ComputersSection(
                         onConfirm={() => deleteDesktop(computer.id)}
                       />
                     </Show>
-                    <Show when={computer.kind === "hosted"}>
+                    <Show when={resettable(computer)}>
                       <InlineConfirm
                         armed={armedReset() === computer.id}
                         label={t("bot.computer.reset")}
@@ -622,7 +626,9 @@ export default function ComputersSection(
               )}
             </For>
           </div>
-          <p class="panel__note">{t("bot.computer.reset.hint")}</p>
+          <Show when={managed().some(resettable)}>
+            <p class="panel__note">{t("bot.computer.reset.hint")}</p>
+          </Show>
         </Show>
 
         <Show when={props.computersCapability.desktops && props.computersCapability.always_on}>

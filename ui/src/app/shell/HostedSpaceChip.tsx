@@ -249,11 +249,11 @@ export default function HostedSpaceChip(props: HostedSpaceChipProps) {
                 </p>
               </Show>
               <div class="spacejoin__actions">
-                <button class="btn btn--primary" type="submit">
-                  {t("spaces.join.action")}
-                </button>
                 <button class="btn btn--quiet" type="button" onClick={closeJoin}>
                   {t("common.cancel")}
+                </button>
+                <button class="btn btn--primary" type="submit">
+                  {t("spaces.join.action")}
                 </button>
               </div>
             </form>

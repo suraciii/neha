@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-li
 import { type ComponentProps, createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Bot, Computer } from "@/shared/api";
-import { setLocale } from "@/shared/i18n";
+import { setLocale, t } from "@/shared/i18n";
 import { closeShortcutLayer } from "@/shared/lib/shortcuts";
 import { botUsageOf } from "@/test/fakeSpace";
 import type { DesktopCapability } from "../../model/store";
@@ -391,6 +391,17 @@ describe("ComputersSection confirmations", () => {
     await waitFor(() =>
       expect(document.activeElement).toBe(view.container.querySelector('[aria-haspopup="menu"]')),
     );
+  });
+
+  it("shows the Reset guidance only when a resettable Computer is listed", () => {
+    const local = renderSection({ computers: [makeComputer({ kind: "local" })] });
+    // A Local Computer belongs to its machine, so the Workspace reset has
+    // nothing to describe here.
+    expect(local.queryByText(t("bot.computer.reset.hint"))).toBeNull();
+    cleanup();
+
+    const hosted = renderSection({ computers: [makeComputer()] });
+    expect(hosted.getByText(t("bot.computer.reset.hint"))).toBeTruthy();
   });
 
   it("does not focus a Delete trigger whose row was removed", async () => {

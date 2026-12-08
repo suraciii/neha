@@ -6,6 +6,7 @@ import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DesktopUpdaterBridge, SpaceEntry } from "@/shared/desktop";
 import { setLocale, t } from "@/shared/i18n";
+import { declValue, findRules } from "@/test/cssAudit";
 import DesktopLauncher from "./DesktopLauncher";
 
 const local: SpaceEntry = {
@@ -214,8 +215,40 @@ describe("DesktopLauncher", () => {
 
   it("sends a browser window to the desktop app", () => {
     const view = render(() => <DesktopLauncher />);
-    expect(view.container.querySelector(".form__error")?.textContent).toBe(
+    expect(view.container.querySelector(".banner")?.textContent).toBe(
       "Open Neha from the desktop app to choose a Space.",
+    );
+  });
+
+  it("keeps the entry head on one line above a 440px card", () => {
+    const view = render(() => <DesktopLauncher />);
+    const head = view.container.querySelector(".launcher__head");
+    expect(head?.querySelector(".brand__word")?.textContent).toBe("Neha");
+    expect(head?.querySelector(".locale-switch")).toBeTruthy();
+    expect([...(head?.children ?? [])]).toHaveLength(2);
+    const headRule = findRules(".launcher__head", {
+      path: "pages/desktop-launcher/ui/DesktopLauncher.css",
+    })[0];
+    if (!headRule) throw new Error("no .launcher__head rule");
+    expect(declValue(headRule, "flex-wrap")).toBe("nowrap");
+    const cardRule = findRules(".launcher__card", {
+      path: "pages/desktop-launcher/ui/DesktopLauncher.css",
+    })[0];
+    if (!cardRule) throw new Error("no .launcher__card rule");
+    expect(declValue(cardRule, "width")).toBe("min(100%, 440px)");
+  });
+
+  it("draws a failure as the danger banner rather than a grey box", async () => {
+    const shell = bridges();
+    shell.chooseLocal.mockResolvedValue({ ok: false });
+    const view = render(() => <DesktopLauncher />);
+    await waitFor(() => expect(view.container.querySelector(".desktop__choice")).toBeTruthy());
+
+    flush(() => fireEvent.click(view.container.querySelector(".desktop__choice")!));
+    await waitFor(() =>
+      expect(view.container.querySelector(".banner--error")?.textContent).toBe(
+        "The local Space could not start. Check the desktop logs.",
+      ),
     );
   });
 

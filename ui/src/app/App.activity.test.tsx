@@ -153,11 +153,11 @@ describe("App run activity", () => {
       "推理",
     ]);
     expect(usageRows(view).map((row) => row.value)).toEqual([
-      "1,234 token",
-      "0 token",
-      "56 token",
-      "7 token",
-      "1 token",
+      "1,234 个 Token",
+      "0 个 Token",
+      "56 个 Token",
+      "7 个 Token",
+      "1 个 Token",
     ]);
   });
 

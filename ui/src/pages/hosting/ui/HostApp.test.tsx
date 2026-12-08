@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLocale } from "@/shared/i18n";
 import { dateTimeLabel } from "@/shared/lib/format";
 import { browserLocation } from "@/shared/lib/navigation";
+import { declarationsInMedia, declValue, findRules } from "@/test/cssAudit";
 import HostApp from "./HostApp";
 
 interface TestAccount {
@@ -28,24 +29,6 @@ interface TestAdminSpace {
   status: string;
   role?: "owner" | "admin" | "member";
   deleted_at?: number;
-}
-
-interface TestSpaceMember {
-  account_id: string;
-  email: string;
-  display_name: string;
-  role: string;
-  joined_at: number;
-}
-
-interface TestSpaceInvitation {
-  id: string;
-  created_by: string;
-  created_at: number;
-  expires_at: number;
-  used_at: number | null;
-  revoked_at: number | null;
-  status: "pending" | "used" | "expired" | "revoked";
 }
 
 const emptyDepartureImpact = {
@@ -94,15 +77,6 @@ function mockLocationAssign() {
   return vi.spyOn(browserLocation, "assign").mockImplementation(() => {});
 }
 
-function mockClipboard(): ReturnType<typeof vi.fn> {
-  const writeText = vi.fn().mockResolvedValue(undefined);
-  Object.defineProperty(navigator, "clipboard", {
-    configurable: true,
-    value: { writeText },
-  });
-  return writeText;
-}
-
 function mockHostApi(options: {
   account?: TestAccount | null;
   loginAccount?: TestAccount;
@@ -129,29 +103,9 @@ function mockHostApi(options: {
   spaceLeaveImpact?: unknown;
   spaceLeaveImpactStatuses?: number[];
   spaceLeaveImpactGate?: Promise<void>;
-  spaceMembers?: TestSpaceMember[];
-  spaceMembersStatus?: number;
-  spaceMembersFailure?: Error;
-  spaceMembersGate?: Promise<void>;
-  spaceMemberRemoveStatus?: number;
-  spaceMemberRemoveCode?: string;
-  spaceMemberRemoveFailure?: Error;
-  spaceMemberRemoveGate?: Promise<void>;
-  spaceMemberRemoveImpact?: unknown;
-  spaceMemberRemoveImpactStatuses?: number[];
-  spaceMemberRemoveImpactGate?: Promise<void>;
-  spaceInvitations?: TestSpaceInvitation[];
-  spaceInvitationsStatus?: number;
-  spaceInvitationsFailure?: Error;
-  spaceInvitationsGate?: Promise<void>;
-  spaceInviteRevokeStatus?: number;
-  spaceInviteRevokeCode?: string;
-  spaceInviteRevokeFailure?: Error;
-  spaceInviteRevokeGate?: Promise<void>;
   spaceRestoreStatus?: number;
   spaceRestoreFailure?: Error;
   spaceRestoreGate?: Promise<void>;
-  spaceInvitationUrl?: string;
   spaceInviteLookupStatus?: number;
   spaceInviteLookup?: {
     space_name: string;
@@ -171,12 +125,9 @@ function mockHostApi(options: {
   let account = options.account ?? null;
   let accounts = options.accounts ?? [];
   let spaces = options.spaces ?? [];
-  let members = options.spaceMembers ?? [];
-  let spaceInvitations = options.spaceInvitations ?? [];
   let emailVerificationFailures = options.emailVerificationFailures ?? 0;
   const spaceInviteAcceptStatuses = [...(options.spaceInviteAcceptStatuses ?? [])];
   const spaceLeaveImpactStatuses = [...(options.spaceLeaveImpactStatuses ?? [])];
-  const spaceMemberRemoveImpactStatuses = [...(options.spaceMemberRemoveImpactStatuses ?? [])];
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
     const method = init?.method ?? "GET";
@@ -297,94 +248,6 @@ function mockHostApi(options: {
             : "the Space could not be left",
         status === 403 ? "forbidden" : status === 404 ? "not_found" : "refused",
       );
-    }
-    if (path.startsWith("/api/host/spaces/") && path.endsWith("/remove-impact")) {
-      await options.spaceMemberRemoveImpactGate;
-      const status = spaceMemberRemoveImpactStatuses.shift() ?? 200;
-      if (status !== 200) return failure(status, "the departure impact is not available");
-      return answer(options.spaceMemberRemoveImpact ?? emptyDepartureImpact);
-    }
-    if (path.startsWith("/api/host/spaces/") && path.endsWith("/members")) {
-      if (options.spaceMembersFailure) throw options.spaceMembersFailure;
-      await options.spaceMembersGate;
-      if (options.spaceMembersStatus) {
-        return failure(options.spaceMembersStatus, "the member list is not available");
-      }
-      return answer({ members });
-    }
-    if (path.startsWith("/api/host/spaces/") && path.endsWith("/remove")) {
-      if (options.spaceMemberRemoveFailure) throw options.spaceMemberRemoveFailure;
-      await options.spaceMemberRemoveGate;
-      const status = options.spaceMemberRemoveStatus ?? 204;
-      if (status === 204 || status === 503) {
-        const id = decodeURIComponent(
-          path.slice("/api/host/spaces/".length, -"/remove".length).split("/")[1] ?? "",
-        );
-        members = members.filter((entry) => entry.account_id !== id);
-      }
-      if (status === 204) return new Response(null, { status: 204 });
-      if (status === 503) {
-        return failure(503, "cleanup will finish in the background", "cleanup_pending");
-      }
-      return failure(
-        status,
-        status === 403
-          ? "only the Space Owner can remove members"
-          : status === 404
-            ? "the member is no longer available"
-            : "the member could not be removed",
-        options.spaceMemberRemoveCode ??
-          (status === 403 ? "forbidden" : status === 404 ? "not_found" : "refused"),
-      );
-    }
-    if (path.startsWith("/api/host/spaces/") && path.endsWith("/space-invitations")) {
-      if (options.spaceInvitationsFailure) throw options.spaceInvitationsFailure;
-      await options.spaceInvitationsGate;
-      if (options.spaceInvitationsStatus) {
-        return failure(options.spaceInvitationsStatus, "the invitation list is not available");
-      }
-      return answer({ invitations: spaceInvitations });
-    }
-    if (path.startsWith("/api/host/spaces/") && path.endsWith("/revoke") && method === "POST") {
-      if (options.spaceInviteRevokeFailure) throw options.spaceInviteRevokeFailure;
-      await options.spaceInviteRevokeGate;
-      const status = options.spaceInviteRevokeStatus ?? 204;
-      if (status === 204) {
-        const id = decodeURIComponent(
-          path.slice("/api/host/spaces/".length, -"/revoke".length).split("/")[1] ?? "",
-        );
-        spaceInvitations = spaceInvitations.map((entry) =>
-          entry.id === id
-            ? { ...entry, status: "revoked", revoked_at: 1_700_000_002_000_000 }
-            : entry,
-        );
-        return new Response(null, { status: 204 });
-      }
-      return failure(
-        status,
-        status === 404
-          ? "no such invitation"
-          : status === 409
-            ? "the invitation is no longer pending"
-            : "the invitation could not be revoked",
-        options.spaceInviteRevokeCode ??
-          (status === 404 ? "not_found" : status === 409 ? "invitation_not_pending" : "refused"),
-      );
-    }
-    if (path.startsWith("/api/host/spaces/") && path.endsWith("/invitations")) {
-      return answer({
-        url: options.spaceInvitationUrl ?? "http://localhost:3000/space-invite#space-secret",
-        invitation: {
-          id: "space-invitation-1",
-          space_id: "space-1",
-          created_by: account?.id ?? "account-1",
-          created_at: 1_700_000_000_000_000,
-          expires_at: 1_700_000_900_000_000,
-          used_at: null,
-          used_by: null,
-          revoked_at: null,
-        },
-      });
     }
     if (path === "/api/host/space-invitations/lookup") {
       if (options.spaceInviteLookupStatus) {
@@ -593,19 +456,43 @@ function spaceRowByText(container: HTMLElement, text: string): HTMLLIElement {
   return required(row, `the Space row for ${text} is missing`);
 }
 
-function spaceMemberRowByEmail(container: HTMLElement, email: string): HTMLLIElement {
-  const row = [...container.querySelectorAll<HTMLLIElement>("li.host__space-member")].find(
-    (entry) => entry.textContent?.includes(email),
-  );
-  return required(row, `the member row for ${email} is missing`);
-}
-
 function dialogCloseButton(dialog: HTMLElement): HTMLButtonElement {
   return required(
     dialog.querySelector<HTMLButtonElement>(".dialog__close"),
     "the Close action is missing",
   );
 }
+
+describe("HostApp entry shell", () => {
+  it("keeps one single-line head and the entry card at 440px", async () => {
+    mockHostApi({ account: null, quota: 1 });
+    const view = render(() => <HostApp />);
+    await waitFor(() => expect(view.getByRole("heading", { name: "Sign in" })).toBeTruthy());
+
+    // The head is one row: the mark on the left links home and the language
+    // switch keeps the right, so no second bar row appears above the card.
+    const bar = required(view.container.querySelector(".host__bar"), "no Host head");
+    const brand = required(bar.querySelector<HTMLAnchorElement>(".host__brand"), "no Brand link");
+    expect(brand.getAttribute("href")).toBe("/");
+    expect(bar.querySelector(".host__bar-actions .locale-switch")).toBeTruthy();
+    const barRule = findRules(".host__bar", { path: "pages/hosting/ui/HostApp.css" })[0];
+    if (!barRule) throw new Error("no .host__bar rule");
+    expect(declValue(barRule, "flex-wrap")).toBe("nowrap");
+    // A phone keeps one row: the actions never claim a full line of their own.
+    expect(
+      declarationsInMedia(".host__bar-actions", /max-width: 560px/, {
+        path: "pages/hosting/ui/HostApp.css",
+      }).filter((declaration) => declaration.prop === "width"),
+    ).toEqual([]);
+
+    const entryCard = findRules(".host__main--entry .host__card", {
+      path: "pages/hosting/ui/HostApp.css",
+    })[0];
+    if (!entryCard) throw new Error("no entry card rule");
+    expect(declValue(entryCard, "max-width")).toBe("440px");
+    expect(view.container.querySelector(".host__main--entry .host__card")).toBeTruthy();
+  });
+});
 
 describe("HostApp invitations", () => {
   const account: TestAccount = {
@@ -859,68 +746,8 @@ describe("HostApp Space invitation management", () => {
   const invitationUrl = "http://localhost:3000/space-invite#space-secret";
   const handoffUrl = "https://work.example.test/__auth?code=handoff-code";
 
-  it("shows a translated error when the generated link is empty", async () => {
-    mockHostApi({ account, quota: 1, spaces: [space], spaceInvitationUrl: "" });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
-    const row = spaceRowByText(view.container, space.name);
-    flush(() =>
-      fireEvent.click(required(buttonByText(row, "Invite"), "the Invite action is missing")),
-    );
-
-    await waitFor(() =>
-      expect(view.container.textContent).toContain("The deployment could not answer."),
-    );
-    expect(view.container.textContent).not.toContain("host.error.generic");
-  });
-
-  it("generates, selects, copies, and dismisses a Space invitation URL", async () => {
-    const writeText = mockClipboard();
-    const fetchSpy = mockHostApi({
-      account,
-      quota: 1,
-      spaces: [space],
-      spaceInvitationUrl: invitationUrl,
-    });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
-    expect(view.container.textContent).toContain("1 of 2 Spaces");
-    const row = spaceRowByText(view.container, space.name);
-    const invite = required(buttonByText(row, "Invite"), "the Invite action is missing");
-    flush(() => fireEvent.click(invite));
-
-    await waitFor(() =>
-      expect(inputBySelector(view.container, ".host__space-invite-url").value).toBe(invitationUrl),
-    );
-    const input = inputBySelector(view.container, ".host__space-invite-url");
-    await waitFor(() => expect(document.activeElement).toBe(input));
-    expect(view.container.textContent).toContain(
-      "This link works once and is shown only now. Copy it before leaving this page.",
-    );
-    expect(fetchSpy).toHaveBeenCalledWith(
-      "/api/host/spaces/space-1/invitations",
-      expect.objectContaining({ method: "POST", body: JSON.stringify({}) }),
-    );
-
-    flush(() =>
-      fireEvent.click(
-        required(buttonByText(view.container, "Copy link"), "the Copy action is missing"),
-      ),
-    );
-    await waitFor(() => expect(buttonByText(view.container, "Link copied")).toBeTruthy());
-    expect(writeText).toHaveBeenCalledWith(invitationUrl);
-
-    flush(() =>
-      fireEvent.click(required(buttonByText(view.container, "Done"), "the Done action is missing")),
-    );
-    expect(view.container.querySelector(".host__space-invite-url")).toBeNull();
-    await waitFor(() => expect(document.activeElement).toBe(invite));
-  });
-
   it("shows a member Space without owner actions", async () => {
-    const fetchSpy = mockHostApi({
+    mockHostApi({
       account: { ...account, id: "member-1", email: "member@example.test" },
       quota: 1,
       spaces: [space],
@@ -942,7 +769,6 @@ describe("HostApp Space invitation management", () => {
     // A Member has no administration actions, so there is no ellipsis to open.
     expect(row.querySelector('[aria-haspopup="menu"]')).toBeNull();
     expect(required(buttonByText(row, "Open"), "the Open action is missing").disabled).toBe(false);
-    expect(fetchSpy.mock.calls.some(([url]) => String(url).endsWith("/invitations"))).toBe(false);
   });
 
   it("counts only owned Spaces toward a member's zero quota", async () => {
@@ -970,18 +796,11 @@ describe("HostApp Space invitation management", () => {
     const row = spaceRowByText(view.container, space.name);
     expect(row.textContent).toContain("Paused");
     expect(row.querySelector(".host__badge")?.textContent?.trim()).toBe("Paused");
-    for (const name of ["Invite", "Open"]) {
-      expect(required(buttonByText(row, name), `the ${name} action is missing`).disabled).toBe(
-        true,
-      );
-    }
+    expect(required(buttonByText(row, "Open"), "the Open action is missing").disabled).toBe(true);
     expect(required(rowAction(row, "Rename"), "the Rename action is missing").disabled).toBe(true);
     expect(
       required(rowAction(row, "Delete Space"), "the Delete Space action is missing").disabled,
     ).toBe(false);
-    expect(required(rowAction(row, "Members"), "the Members action is missing").disabled).toBe(
-      false,
-    );
   });
 
   it("looks up a Space invitation and hands off after the signed-in Account joins", async () => {
@@ -1885,7 +1704,7 @@ describe("HostApp Space leaving", () => {
     for (const summary of [
       "Owned Bots: 2",
       "Shared Bots other Members use: 1",
-      "Standing Work items other Members created on those Bots affected: 3",
+      "Automations other Members created on those Bots affected: 3",
       "Shared Pages to archive as read-only: 4",
       "Private Pages to delete: 5",
       "Groups needing an in-Group successor: 6",
@@ -1991,12 +1810,12 @@ describe("HostApp Space leaving", () => {
     expect(fetchSpy.mock.calls.filter(([url]) => String(url).endsWith("/leave"))).toHaveLength(1);
   });
 
-  it("localizes the member action and confirmation in Chinese", async () => {
+  it("localizes the leave confirmation in Chinese", async () => {
     setLocale("zh-CN");
     mockHostApi({ account, quota: 1, spaces: [space] });
     const view = render(() => <HostApp />);
 
-    await waitFor(() => expect(view.getByRole("heading", { name: "你的 Spaces" })).toBeTruthy());
+    await waitFor(() => expect(view.getByRole("heading", { name: "你的 Space" })).toBeTruthy());
     const leave = required(
       buttonByText(spaceRowByText(view.container, space.name), "离开 Space"),
       "the localized Leave Space action is missing",
@@ -2008,880 +1827,37 @@ describe("HostApp Space leaving", () => {
       "the localized leaving dialog is missing",
     );
     expect(dialog.textContent).toContain("离开 Work？");
-    expect(dialog.textContent).toContain("个人 Bot、工作、凭据和 Computer");
-    expect(dialog.textContent).toContain("共享 Page 将移交给 Space 所有者");
+    expect(dialog.textContent).toContain("个人 Bot、工作、凭证和计算机");
+    expect(dialog.textContent).toContain("共享页面将移交给 Space 所有者");
     expect(dialog.textContent).toContain("新的邀请才能回来");
     await waitFor(() => expect(dialog.textContent).toContain("离开将影响："));
     expect(dialog.textContent).toContain("不会影响任何 Bot、页面或群组");
   });
 });
 
-describe("HostApp Space members", () => {
-  const account: TestAccount = {
-    id: "account-1",
-    email: "owner@example.test",
-    email_verified: true,
-    display_name: "Owner",
-    is_operator: false,
-    space_quota: 2,
-  };
-  const space: TestAdminSpace = {
-    id: "space-1",
-    owner_account_id: account.id,
-    address: "work",
-    name: "Work",
-    owner_email: account.email,
-    status: "active",
-  };
-  const ownerMember: TestSpaceMember = {
-    account_id: account.id,
-    email: account.email,
-    display_name: account.display_name,
-    role: "owner",
-    joined_at: 1_700_000_000_000_000,
-  };
-  const member: TestSpaceMember = {
-    account_id: "member-1",
-    email: "member@example.test",
-    display_name: "Member",
-    role: "member",
-    joined_at: 1_700_000_001_000_000,
-  };
-
-  function openMembersDialog(container: HTMLElement) {
-    const row = spaceRowByText(container, space.name);
-    const action = required(rowAction(row, "Members"), "the Members action is missing");
-    const trigger = required(
-      row.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]'),
-      "the Space actions trigger is missing",
-    );
-    flush(() => fireEvent.click(action));
-    const dialog = required(
-      container.querySelector<HTMLElement>('[role="dialog"]'),
-      "the Space members dialog is missing",
-    );
-    return { trigger, dialog };
-  }
-
-  async function openLoadedMembersDialog(container: HTMLElement) {
-    const opened = openMembersDialog(container);
-    await waitFor(() => expect(opened.dialog.textContent).toContain(member.email));
-    return opened;
-  }
-
-  it("shows the Owner a named Members action without loading the roster early", async () => {
-    const fetchSpy = mockHostApi({
-      account,
-      quota: 1,
-      spaces: [space],
-      spaceMembers: [ownerMember, member],
-    });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
-    const members = required(
-      rowAction(spaceRowByText(view.container, space.name), "Members"),
-      "the Members action is missing",
-    );
-    expect(members.getAttribute("aria-label")).toBe("Manage members of Work");
-    expect(members.disabled).toBe(false);
-    expect(fetchSpy.mock.calls.some(([url]) => String(url).endsWith("/members"))).toBe(false);
-  });
-
-  it("lets an Admin manage Members and invitations without Owner-only controls", async () => {
-    const adminAccount = { ...account, id: "admin-1", display_name: "Admin" };
-    const adminSpace = {
-      ...space,
-      owner_account_id: "owner-1",
-      owner_email: "owner@example.test",
-      role: "admin" as const,
-    };
-    const fetchSpy = mockHostApi({ account: adminAccount, quota: 1, spaces: [adminSpace] });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
-    const row = spaceRowByText(view.container, adminSpace.name);
-    expect(rowAction(row, "Members")).not.toBeNull();
-    expect(rowAction(row, "Invitations")).not.toBeNull();
-    expect(buttonByText(row, "Invite")).not.toBeNull();
-    expect(buttonByText(row, "Rename")).toBeUndefined();
-    expect(buttonByText(row, "Delete")).toBeUndefined();
-    expect(buttonByText(row, "Leave")).not.toBeNull();
-    expect(row.textContent).toContain("Admin");
-
-    const invitations = required(
-      rowAction(row, "Invitations"),
-      "the Invitations action is missing",
-    );
-    fireEvent.click(invitations);
-    await waitFor(() =>
-      expect(
-        fetchSpy.mock.calls.some(([url]) =>
-          String(url).endsWith("/api/host/spaces/space-1/space-invitations"),
-        ),
-      ).toBe(true),
-    );
-    fireEvent.click(
-      required(
-        view.container.querySelector<HTMLButtonElement>('button[aria-label="Close invitations"]'),
-        "the close invitations action is missing",
-      ),
-    );
-    await waitFor(() =>
-      expect(view.container.querySelector('button[aria-label="Close invitations"]')).toBeNull(),
-    );
-
-    const members = required(rowAction(row, "Members"), "the Members action is missing");
-    fireEvent.click(members);
-    await waitFor(() =>
-      expect(
-        fetchSpy.mock.calls.some(([url]) =>
-          String(url).endsWith("/api/host/spaces/space-1/members"),
-        ),
-      ).toBe(true),
-    );
-
-    const invite = buttonByText(row, "Invite");
-    expect(invite).not.toBeNull();
-    fireEvent.click(invite as HTMLButtonElement);
-    await waitFor(() =>
-      expect(
-        fetchSpy.mock.calls.some(
-          ([url, init]) =>
-            String(url).endsWith("/api/host/spaces/space-1/invitations") && init?.method === "POST",
-        ),
-      ).toBe(true),
-    );
-  });
-
-  it("loads the roster, traps focus, and cancels removal before closing on Escape", async () => {
-    let release: (() => void) | undefined;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const fetchSpy = mockHostApi({
-      account,
-      quota: 1,
-      spaces: [space],
-      spaceMembers: [ownerMember, member],
-      spaceMembersGate: gate,
-    });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
-    const { trigger, dialog } = openMembersDialog(view.container);
-    expect(dialog.getAttribute("role")).toBe("dialog");
-    expect(dialog.getAttribute("aria-modal")).toBe("true");
-    expect(dialog.textContent).toContain("Members of Work");
-    expect(dialog.textContent).toContain("Loading members…");
-    expect(fetchSpy).toHaveBeenCalledWith(
-      "/api/host/spaces/space-1/members",
-      expect.objectContaining({ method: "GET", credentials: "same-origin", body: undefined }),
-    );
-    release?.();
-
-    await waitFor(() => expect(dialog.textContent).toContain(member.email));
-    const ownerRow = spaceMemberRowByEmail(dialog, account.email);
-    expect(ownerRow.textContent).toContain("Owner");
-    expect(buttonByText(ownerRow, "Remove")).toBeUndefined();
-    const memberRow = spaceMemberRowByEmail(dialog, member.email);
-    expect(memberRow.textContent).toContain("Member");
-    const remove = required(buttonByText(memberRow, "Remove"), "the Remove action is missing");
-    expect(remove.getAttribute("aria-label")).toBe("Remove member@example.test from Work");
-    const close = dialogCloseButton(dialog);
-    expect(close.getAttribute("aria-label")).toBe("Close members");
-    await waitFor(() => expect(document.activeElement).toBe(close));
-
-    remove.focus();
-    flush(() => fireEvent.keyDown(remove, { key: "Tab" }));
-    expect(document.activeElement).toBe(close);
-
-    flush(() => fireEvent.click(remove));
-    const cancel = required(buttonByText(dialog, "Cancel"), "the Cancel action is missing");
-    await waitFor(() => expect(document.activeElement).toBe(cancel));
-    expect(dialog.textContent).toContain("access to Work immediately");
-    expect(dialog.textContent).toContain("personal Bots, work, credentials, and Computers");
-    expect(dialog.textContent).toContain("Shared Pages move to the Space Owner");
-    expect(dialog.textContent).toContain("cannot be undone");
-    expect(dialog.textContent).toContain("new invitation to return");
-
-    flush(() => fireEvent.keyDown(cancel, { key: "Escape" }));
-    expect(view.container.querySelector('[role="dialog"]')).toBe(dialog);
-    await waitFor(() => expect(document.activeElement).toBe(remove));
-    flush(() => fireEvent.keyDown(remove, { key: "Escape" }));
-    expect(view.container.querySelector('[role="dialog"]')).toBeNull();
-    await waitFor(() => expect(document.activeElement).toBe(trigger));
-  });
-
-  it("loads a count-only removal impact without disabling confirmation", async () => {
-    let release: (() => void) | undefined;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const fetchSpy = mockHostApi({
-      account,
-      quota: 1,
-      spaces: [space],
-      spaceMembers: [ownerMember, member],
-      spaceMemberRemoveImpactGate: gate,
-      spaceMemberRemoveImpact: {
-        owned_bots: 2,
-        shared_bots: 1,
-        affected_other_standing_work: 3,
-        shared_pages_to_archive: 4,
-        private_pages_deleted: 5,
-        groups_needing_successor: 6,
-        private_titles: ["Private payroll title"],
-        bot_names: ["Secret Bot"],
-      },
-    });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
-    const { dialog } = await openLoadedMembersDialog(view.container);
-    flush(() =>
-      fireEvent.click(
-        required(
-          buttonByText(spaceMemberRowByEmail(dialog, member.email), "Remove"),
-          "the Remove action is missing",
-        ),
-      ),
-    );
-    const loading = required(
-      dialog.querySelector<HTMLElement>('[role="status"]'),
-      "the impact loading status is missing",
-    );
-    expect(loading.textContent).toContain("Loading impact…");
-    expect(
-      required(buttonByText(dialog, "Confirm remove"), "Confirm remove is missing").disabled,
-    ).toBe(false);
-    expect(fetchSpy).toHaveBeenCalledWith(
-      "/api/host/spaces/space-1/members/member-1/remove-impact",
-      expect.objectContaining({ method: "GET", credentials: "same-origin", body: undefined }),
-    );
-    release?.();
-
-    await waitFor(() => expect(dialog.textContent).toContain("Removing this member will affect:"));
-    for (const summary of [
-      "Owned Bots: 2",
-      "Shared Bots other Members use: 1",
-      "Standing Work items other Members created on those Bots affected: 3",
-      "Shared Pages to archive as read-only: 4",
-      "Private Pages to delete: 5",
-      "Groups needing an in-Group successor: 6",
-    ]) {
-      expect(dialog.textContent).toContain(summary);
-    }
-    expect(dialog.querySelector('[role="status"]')?.textContent).toContain(
-      "Removing this member will affect:",
-    );
-    expect(dialog.textContent).not.toContain("Private payroll title");
-    expect(dialog.textContent).not.toContain("Secret Bot");
-  });
-
-  it("keeps removal available when impact loading fails and retries the preview", async () => {
-    const fetchSpy = mockHostApi({
-      account,
-      quota: 1,
-      spaces: [space],
-      spaceMembers: [ownerMember, member],
-      spaceMemberRemoveImpactStatuses: [503],
-    });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
-    const { dialog } = await openLoadedMembersDialog(view.container);
-    flush(() =>
-      fireEvent.click(
-        required(
-          buttonByText(spaceMemberRowByEmail(dialog, member.email), "Remove"),
-          "the Remove action is missing",
-        ),
-      ),
-    );
-    await waitFor(() => expect(dialog.textContent).toContain("The impact is unknown."));
-    expect(
-      required(buttonByText(dialog, "Confirm remove"), "Confirm remove is missing").disabled,
-    ).toBe(false);
-
-    flush(() => fireEvent.click(required(buttonByText(dialog, "Try again"), "Retry is missing")));
-    await waitFor(() =>
-      expect(dialog.textContent).toContain("No Bots, Pages, or Groups will be affected."),
-    );
-    expect(
-      fetchSpy.mock.calls.filter(([url]) => String(url).endsWith("/remove-impact")),
-    ).toHaveLength(2);
-
-    flush(() =>
-      fireEvent.click(
-        required(buttonByText(dialog, "Confirm remove"), "Confirm remove is missing"),
-      ),
-    );
-    await waitFor(() => expect(dialog.textContent).not.toContain(member.email));
-    expect(view.container.textContent).toContain("member@example.test was removed from Work.");
-  });
-
-  it("removes the exact member with Origin, prevents a double submit, and announces success", async () => {
-    let release: (() => void) | undefined;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const fetchSpy = mockHostApi({
-      account,
-      quota: 1,
-      spaces: [space],
-      spaceMembers: [ownerMember, member],
-      spaceMemberRemoveGate: gate,
-    });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
-    const { dialog } = await openLoadedMembersDialog(view.container);
-    flush(() =>
-      fireEvent.click(
-        required(
-          buttonByText(spaceMemberRowByEmail(dialog, member.email), "Remove"),
-          "the Remove action is missing",
-        ),
-      ),
-    );
-    const confirm = required(
-      buttonByText(dialog, "Confirm remove"),
-      "the Confirm remove action is missing",
-    );
-    flush(() => fireEvent.click(confirm));
-
-    const busy = required(buttonByText(dialog, "Removing…"), "the busy Remove action is missing");
-    await waitFor(() => expect(busy.disabled).toBe(true));
-    expect(dialog.getAttribute("aria-busy")).toBe("true");
-    expect(dialogCloseButton(dialog).disabled).toBe(true);
-    flush(() => fireEvent.keyDown(busy, { key: "Escape" }));
-    expect(view.container.querySelector('[role="dialog"]')).toBe(dialog);
-    flush(() => fireEvent.click(busy));
-    expect(fetchSpy.mock.calls.filter(([url]) => String(url).endsWith("/remove"))).toHaveLength(1);
-    release?.();
-
-    await waitFor(() => expect(dialog.textContent).not.toContain(member.email));
-    expect(view.container.querySelector('[role="dialog"]')).toBe(dialog);
-    expect(view.container.textContent).toContain("member@example.test was removed from Work.");
-    await waitFor(() => expect(document.activeElement === dialogCloseButton(dialog)).toBe(true));
-    expect(fetchSpy).toHaveBeenCalledWith(
-      "/api/host/spaces/space-1/members/member-1/remove",
-      expect.objectContaining({
-        method: "POST",
-        credentials: "same-origin",
-        headers: { Origin: window.location.origin },
-        body: undefined,
-      }),
-    );
-    expect(fetchSpy.mock.calls.filter(([url]) => String(url).endsWith("/remove"))).toHaveLength(1);
-  });
-
-  it("treats cleanup_pending as a successful removal and keeps the dialog open", async () => {
-    mockHostApi({
-      account,
-      quota: 1,
-      spaces: [space],
-      spaceMembers: [ownerMember, member],
-      spaceMemberRemoveStatus: 503,
-      spaceMemberRemoveCode: "cleanup_pending",
-    });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
-    const { dialog } = await openLoadedMembersDialog(view.container);
-    flush(() =>
-      fireEvent.click(
-        required(
-          buttonByText(spaceMemberRowByEmail(dialog, member.email), "Remove"),
-          "the Remove action is missing",
-        ),
-      ),
-    );
-    flush(() =>
-      fireEvent.click(
-        required(buttonByText(dialog, "Confirm remove"), "the Confirm remove action is missing"),
-      ),
-    );
-
-    await waitFor(() => expect(dialog.textContent).not.toContain(member.email));
-    expect(view.container.querySelector('[role="dialog"]')).toBe(dialog);
-    expect(view.container.textContent).toContain(
-      "member@example.test was removed from Work; cleanup will finish in the background.",
-    );
-  });
-
-  const failures: Array<{
-    name: string;
-    options: { spaceMemberRemoveStatus?: number; spaceMemberRemoveFailure?: Error };
-    message: string;
-  }> = [
-    {
-      name: "403",
-      options: { spaceMemberRemoveStatus: 403 },
-      message: "Only the Space Owner or an Admin can remove a Member.",
-    },
-    {
-      name: "404",
-      options: { spaceMemberRemoveStatus: 404 },
-      message: "This member is no longer available. Refresh the page and try again.",
-    },
-    {
-      name: "network failure",
-      options: { spaceMemberRemoveFailure: new TypeError("Failed to fetch") },
-      message: "The member could not be removed. Try again.",
-    },
-  ];
-
-  it.each(failures)("keeps the dialog and member after a $name", async ({ options, message }) => {
-    const fetchSpy = mockHostApi({
-      account,
-      quota: 1,
-      spaces: [space],
-      spaceMembers: [ownerMember, member],
-      ...options,
-    });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
-    const { dialog } = await openLoadedMembersDialog(view.container);
-    flush(() =>
-      fireEvent.click(
-        required(
-          buttonByText(spaceMemberRowByEmail(dialog, member.email), "Remove"),
-          "the Remove action is missing",
-        ),
-      ),
-    );
-    flush(() =>
-      fireEvent.click(
-        required(buttonByText(dialog, "Confirm remove"), "the Confirm remove action is missing"),
-      ),
-    );
-
-    await waitFor(() => expect(dialog.textContent).toContain(message));
-    expect(view.container.querySelector('[role="dialog"]')).toBe(dialog);
-    expect(spaceMemberRowByEmail(dialog, member.email).textContent).toContain(member.email);
-    expect(view.container.textContent).not.toContain("was removed from Work");
-    const confirm = required(
-      buttonByText(dialog, "Confirm remove"),
-      "the Confirm remove action is missing",
-    );
-    await waitFor(() => expect(confirm.disabled).toBe(false));
-    expect(document.activeElement).toBe(confirm);
-    expect(fetchSpy.mock.calls.filter(([url]) => String(url).endsWith("/remove"))).toHaveLength(1);
-  });
-
-  it("localizes the member roster and removal confirmation in Chinese", async () => {
-    setLocale("zh-CN");
-    mockHostApi({
-      account,
-      quota: 1,
-      spaces: [space],
-      spaceMembers: [ownerMember, member],
-    });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(view.getByRole("heading", { name: "你的 Spaces" })).toBeTruthy());
-    const members = required(
-      rowAction(spaceRowByText(view.container, space.name), "成员"),
-      "the localized Members action is missing",
-    );
-    expect(members.getAttribute("aria-label")).toBe("管理 Work 的成员");
-    flush(() => fireEvent.click(members));
-    const dialog = required(
-      view.container.querySelector<HTMLElement>('[role="dialog"]'),
-      "the localized Space members dialog is missing",
-    );
-    await waitFor(() => expect(dialog.textContent).toContain(member.email));
-    expect(dialog.textContent).toContain("Work 的成员");
-    expect(spaceMemberRowByEmail(dialog, account.email).textContent).toContain("所有者");
-    flush(() =>
-      fireEvent.click(
-        required(
-          buttonByText(spaceMemberRowByEmail(dialog, member.email), "移除"),
-          "the localized Remove action is missing",
-        ),
-      ),
-    );
-    expect(dialog.textContent).toContain("立即撤销 member@example.test 对 Work 的访问");
-    expect(dialog.textContent).toContain("个人 Bot、工作、凭据和 Computer");
-    expect(dialog.textContent).toContain("共享 Page 将移交给 Space 所有者");
-    expect(dialog.textContent).toContain("无法撤销");
-    expect(dialog.textContent).toContain("新的邀请才能回来");
-    await waitFor(() => expect(dialog.textContent).toContain("移除这名成员将影响："));
-    expect(dialog.textContent).toContain("不会影响任何 Bot、页面或群组");
-  });
-});
-
-describe("HostApp Space invitations", () => {
-  const account: TestAccount = {
-    id: "account-1",
-    email: "owner@example.test",
-    email_verified: true,
-    display_name: "Owner",
-    is_operator: false,
-    space_quota: 2,
-  };
-  const space: TestAdminSpace = {
-    id: "space-1",
-    owner_account_id: account.id,
-    address: "work",
-    name: "Work",
-    owner_email: account.email,
-    status: "active",
-  };
-  const createdAt = 1_700_000_000_000_000;
-  const expiresAt = 1_700_000_900_000_000;
-  const pending: TestSpaceInvitation = {
-    id: "invitation-pending",
-    created_by: account.id,
-    created_at: createdAt,
-    expires_at: expiresAt,
-    used_at: null,
-    revoked_at: null,
-    status: "pending",
-  };
-  const used: TestSpaceInvitation = {
-    ...pending,
-    id: "invitation-used",
-    used_at: createdAt + 1_000_000,
-    status: "used",
-  };
-  const expired: TestSpaceInvitation = {
-    ...pending,
-    id: "invitation-expired",
-    expires_at: createdAt + 1_000_000,
-    status: "expired",
-  };
-  const revoked: TestSpaceInvitation = {
-    ...pending,
-    id: "invitation-revoked",
-    revoked_at: createdAt + 2_000_000,
-    status: "revoked",
-  };
-
-  function invitationRow(container: HTMLElement, id: string): HTMLLIElement {
-    return required(
-      [...container.querySelectorAll<HTMLLIElement>("li.host__space-invitation")].find((row) =>
-        row.textContent?.includes(id),
-      ),
-      `the invitation row ${id} is missing`,
-    );
-  }
-
-  function openInvitationsDialog(container: HTMLElement) {
-    const row = spaceRowByText(container, space.name);
-    const action = required(rowAction(row, "Invitations"), "the Invitations action is missing");
-    const trigger = required(
-      row.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]'),
-      "the Space actions trigger is missing",
-    );
-    flush(() => fireEvent.click(action));
-    const dialog = required(
-      container.querySelector<HTMLElement>('[role="dialog"]'),
-      "the Space invitations dialog is missing",
-    );
-    return { trigger, dialog };
-  }
-
-  async function openLoadedInvitationsDialog(container: HTMLElement) {
-    const opened = openInvitationsDialog(container);
-    await waitFor(() => expect(opened.dialog.textContent).toContain(pending.id));
-    return opened;
-  }
-
-  it("shows the Owner a named Invitations action and loads metadata without tokens", async () => {
-    const fetchSpy = mockHostApi({
-      account,
-      quota: 2,
-      spaces: [space],
-      spaceInvitations: [pending, used, expired, revoked],
-    });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
-    const action = required(
-      rowAction(spaceRowByText(view.container, space.name), "Invitations"),
-      "the Invitations action is missing",
-    );
-    expect(action.getAttribute("aria-label")).toBe("Manage invitations of Work");
-    expect(fetchSpy.mock.calls.some(([url]) => String(url).endsWith("/space-invitations"))).toBe(
-      false,
-    );
-
-    const { dialog } = await openLoadedInvitationsDialog(view.container);
-    expect(dialog.textContent).toContain("Invitations of Work");
-    expect(invitationRow(dialog, pending.id).textContent).toContain("Pending");
-    expect(invitationRow(dialog, used.id).textContent).toContain("Used");
-    expect(invitationRow(dialog, expired.id).textContent).toContain("Expired");
-    expect(invitationRow(dialog, revoked.id).textContent).toContain("Revoked");
-    const created = dateTimeLabel(new Date(createdAt / 1_000).toISOString(), "en-US");
-    const expires = dateTimeLabel(new Date(expiresAt / 1_000).toISOString(), "en-US");
-    expect(invitationRow(dialog, pending.id).textContent).toContain(`Created ${created}`);
-    expect(invitationRow(dialog, pending.id).textContent).toContain(`Expires ${expires}`);
-    expect(dialog.textContent).not.toContain("space-secret");
-    expect(dialog.textContent).not.toContain("token");
-    expect(dialog.querySelector("input")).toBeNull();
-    expect(buttonByText(invitationRow(dialog, used.id), "Revoke")).toBeUndefined();
-    expect(buttonByText(invitationRow(dialog, expired.id), "Revoke")).toBeUndefined();
-    expect(buttonByText(invitationRow(dialog, revoked.id), "Revoke")).toBeUndefined();
-    await waitFor(() =>
-      expect(document.activeElement).toBe(
-        required(
-          [...dialog.querySelectorAll<HTMLButtonElement>("button")].find(
-            (button) => button.getAttribute("aria-label") === "Close invitations",
-          ),
-          "the close action is missing",
-        ),
-      ),
-    );
-  });
-
-  it("does not offer invitation management to a non-Owner", async () => {
-    const member: TestAccount = {
-      ...account,
-      id: "member-account",
-      email: "member@example.test",
-      display_name: "Member",
-    };
-    mockHostApi({
-      account: member,
-      quota: 1,
-      spaces: [{ ...space, owner_account_id: account.id }],
-      spaceInvitations: [pending],
-    });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
-    expect(rowAction(spaceRowByText(view.container, space.name), "Invitations")).toBeUndefined();
-  });
-
-  it("confirms revoke, sends Origin once, and keeps the revoked row visible", async () => {
-    let release: (() => void) | undefined;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const fetchSpy = mockHostApi({
-      account,
-      quota: 2,
-      spaces: [space],
-      spaceInvitations: [pending, used],
-      spaceInviteRevokeGate: gate,
-    });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
-    const { dialog } = await openLoadedInvitationsDialog(view.container);
-    const revoke = required(
-      buttonByText(invitationRow(dialog, pending.id), "Revoke"),
-      "the Revoke action is missing",
-    );
-    flush(() => fireEvent.click(revoke));
-    const cancel = required(buttonByText(dialog, "Cancel"), "the Cancel action is missing");
-    await waitFor(() => expect(document.activeElement).toBe(cancel));
-    expect(dialog.textContent).toContain("The link stops working immediately");
-    expect(dialog.textContent).toContain("cannot be undone");
-    const confirm = required(
-      buttonByText(dialog, "Confirm revoke"),
-      "the Confirm revoke action is missing",
-    );
-    flush(() => fireEvent.click(confirm));
-    const busy = required(buttonByText(dialog, "Revoking…"), "the busy revoke action is missing");
-    expect(busy.disabled).toBe(true);
-    expect(dialog.getAttribute("aria-busy")).toBe("true");
-    flush(() => fireEvent.click(busy));
-    expect(fetchSpy.mock.calls.filter(([url]) => String(url).endsWith("/revoke"))).toHaveLength(1);
-    release?.();
-
-    await waitFor(() => expect(invitationRow(dialog, pending.id).textContent).toContain("Revoked"));
-    expect(buttonByText(invitationRow(dialog, pending.id), "Revoke")).toBeUndefined();
-    expect(view.container.textContent).toContain("Invitation invitation-pending was revoked.");
-    expect(fetchSpy).toHaveBeenCalledWith(
-      "/api/host/spaces/space-1/space-invitations/invitation-pending/revoke",
-      expect.objectContaining({
-        method: "POST",
-        credentials: "same-origin",
-        headers: { Origin: window.location.origin },
-        body: undefined,
-      }),
-    );
-  });
-
-  it("shows loading, empty, and failed states with a retry", async () => {
-    let release: (() => void) | undefined;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const fetchSpy = mockHostApi({
-      account,
-      quota: 2,
-      spaces: [space],
-      spaceInvitations: [],
-      spaceInvitationsGate: gate,
-    });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
-    const { dialog } = openInvitationsDialog(view.container);
-    expect(dialog.textContent).toContain("Loading invitations…");
-    release?.();
-    await waitFor(() =>
-      expect(dialog.textContent).toContain("No invitations yet. Use Invite to create one."),
-    );
-    expect(fetchSpy).toHaveBeenCalledWith(
-      "/api/host/spaces/space-1/space-invitations",
-      expect.objectContaining({ method: "GET", credentials: "same-origin", body: undefined }),
-    );
-
-    cleanup();
-    vi.restoreAllMocks();
-    const failedFetch = mockHostApi({
-      account,
-      quota: 2,
-      spaces: [space],
-      spaceInvitationsFailure: new TypeError("Failed to fetch"),
-    });
-    const failedView = render(() => <HostApp />);
-    await waitFor(() =>
-      expect(failedView.getByRole("heading", { name: "Your Spaces" })).toBeTruthy(),
-    );
-    const failed = openInvitationsDialog(failedView.container);
-    await waitFor(() =>
-      expect(failed.dialog.textContent).toContain("Invitations could not be loaded. Try again."),
-    );
-    flush(() =>
-      fireEvent.click(
-        required(buttonByText(failed.dialog, "Try again"), "the retry action is missing"),
-      ),
-    );
-    await waitFor(() =>
-      expect(
-        failedFetch.mock.calls.filter(([url]) => String(url).endsWith("/space-invitations")),
-      ).toHaveLength(2),
-    );
-  });
-
-  const failures: Array<{
-    name: string;
-    options: {
-      spaceInviteRevokeStatus?: number;
-      spaceInviteRevokeFailure?: Error;
-    };
-    message: string;
-    clearsConfirmation?: boolean;
-  }> = [
-    {
-      name: "403",
-      options: { spaceInviteRevokeStatus: 403 },
-      message: "Only the Space Owner or an Admin can revoke invitations.",
-    },
-    {
-      name: "404",
-      options: { spaceInviteRevokeStatus: 404 },
-      message: "This invitation is no longer available. The list has been refreshed.",
-      clearsConfirmation: true,
-    },
-    {
-      name: "409",
-      options: { spaceInviteRevokeStatus: 409 },
-      message: "This invitation is no longer pending. The list has been refreshed.",
-      clearsConfirmation: true,
-    },
-    {
-      name: "network failure",
-      options: { spaceInviteRevokeFailure: new TypeError("Failed to fetch") },
-      message: "The invitation could not be revoked. Try again.",
-    },
-  ];
-
-  it.each(failures)(
-    "keeps the dialog and row after a $name",
-    async ({ options, message, clearsConfirmation }) => {
-      mockHostApi({
-        account,
-        quota: 2,
-        spaces: [space],
-        spaceInvitations: [pending],
-        ...options,
-      });
-      const view = render(() => <HostApp />);
-
-      await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
-      const { dialog } = await openLoadedInvitationsDialog(view.container);
-      flush(() =>
-        fireEvent.click(
-          required(
-            buttonByText(invitationRow(dialog, pending.id), "Revoke"),
-            "the Revoke action is missing",
-          ),
-        ),
-      );
-      flush(() =>
-        fireEvent.click(
-          required(buttonByText(dialog, "Confirm revoke"), "the Confirm revoke action is missing"),
-        ),
-      );
-
-      await waitFor(() => expect(dialog.textContent).toContain(message));
-      expect(view.container.querySelector('[role="dialog"]')).toBe(dialog);
-      expect(invitationRow(dialog, pending.id).textContent).toContain("Pending");
-      expect(view.container.textContent).not.toContain("was revoked");
-      if (clearsConfirmation) {
-        expect(buttonByText(dialog, "Confirm revoke")).toBeUndefined();
-        expect(document.activeElement?.getAttribute("aria-label")).toBe("Close invitations");
-        return;
-      }
-      const confirm = required(
-        buttonByText(dialog, "Confirm revoke"),
-        "the Confirm revoke action is missing",
-      );
-      await waitFor(() => expect(confirm.disabled).toBe(false));
-      expect(document.activeElement).toBe(confirm);
-    },
-  );
-
-  it("localizes invitation states and revocation in Chinese", async () => {
-    setLocale("zh-CN");
-    mockHostApi({
-      account,
-      quota: 2,
-      spaces: [space],
-      spaceInvitations: [pending, revoked],
-    });
-    const view = render(() => <HostApp />);
-
-    await waitFor(() => expect(view.getByRole("heading", { name: "你的 Spaces" })).toBeTruthy());
-    const action = required(
-      rowMenuItem(spaceRowByText(view.container, space.name), "邀请"),
-      "the localized Invitations action is missing",
-    );
-    expect(action.getAttribute("aria-label")).toBe("管理 Work 的邀请");
-    flush(() => fireEvent.click(action));
-    const dialog = required(
-      view.container.querySelector<HTMLElement>('[role="dialog"]'),
-      "the localized invitations dialog is missing",
-    );
-    await waitFor(() => expect(dialog.textContent).toContain(pending.id));
-    expect(dialog.textContent).toContain("Work 的邀请");
-    expect(invitationRow(dialog, pending.id).textContent).toContain("待使用");
-    expect(invitationRow(dialog, revoked.id).textContent).toContain("已撤销");
-    expect(invitationRow(dialog, pending.id).textContent).toContain("创建于");
-    expect(invitationRow(dialog, pending.id).textContent).toContain("过期时间");
-    flush(() =>
-      fireEvent.click(
-        required(
-          buttonByText(invitationRow(dialog, pending.id), "撤销"),
-          "the localized Revoke action is missing",
-        ),
-      ),
-    );
-    expect(dialog.textContent).toContain("链接将立即失效");
-    expect(dialog.textContent).toContain("无法恢复");
-  });
-});
-
 describe("HostApp password reset", () => {
+  it("offers a way back to sign in from the reset route", async () => {
+    window.history.replaceState(null, "", "/reset");
+    mockHostApi({ account: null, quota: 1 });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByRole("heading", { name: "Reset password" })).toBeTruthy());
+    const back = required(
+      view.container.querySelector<HTMLAnchorElement>(".host__card .host__forgot"),
+      "the Back to sign in link is missing",
+    );
+    expect(back.getAttribute("href")).toBe("/");
+    expect(back.textContent).toBe("Back to sign in");
+    // The quiet link keeps the 32px desktop / 40px phone floor.
+    const forgot = findRules(".host__forgot", { path: "pages/hosting/ui/HostApp.css" })[0];
+    if (!forgot) throw new Error("no .host__forgot rule");
+    expect(declValue(forgot, "min-height")).toBe("var(--h-ctl-sm)");
+    const onPhone = declarationsInMedia(".host__forgot", /max-width: 900px/, {
+      path: "pages/hosting/ui/HostApp.css",
+    }).find((declaration) => declaration.prop === "min-height");
+    expect(onPhone?.value).toBe("var(--h-ctl-md)");
+  });
+
   it("requests a code, resets the password, and keeps credentials out of the URL", async () => {
     window.history.replaceState(null, "", "/reset");
     const fetchSpy = mockHostApi({ account: null, quota: 1, emailVerification: true });
@@ -2945,9 +1921,9 @@ describe("HostApp password reset", () => {
     flush(() => fireEvent.submit(resetForm));
 
     await waitFor(() =>
-      expect(view.getByRole("link", { name: "Back to sign in" }).getAttribute("href")).toBe("/"),
+      expect(view.container.textContent).toContain("Your password has been reset."),
     );
-    expect(view.container.textContent).toContain("Your password has been reset.");
+    expect(view.getByRole("link", { name: "Back to sign in" }).getAttribute("href")).toBe("/");
     expect(view.container.querySelector("input")).toBeNull();
     expect(fetchSpy).toHaveBeenCalledWith(
       "/api/host/password/reset",
@@ -3472,6 +2448,12 @@ describe("HostApp administration", () => {
     );
     await waitFor(() => expect(tabs[2]?.getAttribute("aria-selected")).toBe("true"));
     expect(document.activeElement).toBe(tabs[2]);
+
+    // The Admin page's title keeps the small title step, not a display step.
+    const adminHeadSizes = findRules(".host__admin-head h1", {
+      path: "pages/hosting/ui/HostApp.css",
+    }).map((rule) => declValue(rule, "font-size"));
+    expect(adminHeadSizes.at(-1)).toBe("var(--text-lg)");
   });
 
   it("refuses a non-Operator without requesting Admin data", async () => {
@@ -3758,7 +2740,7 @@ describe("HostApp administration", () => {
       "the restoration consequence is not described",
     );
     expect(document.getElementById(hintId)?.textContent).toContain(
-      "Restoring invalidates old sessions, invitations, and Worker credentials. Everyone must sign in again, and every Local Computer must pair again.",
+      "Restoring invalidates old sessions, invitations, and computer credentials. Everyone must sign in again, and every Local Computer must pair again.",
     );
     expect(fetchSpy.mock.calls.some(([url]) => String(url).endsWith("/restore"))).toBe(false);
 

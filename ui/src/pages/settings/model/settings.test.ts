@@ -17,7 +17,7 @@ import type {
 import { createChatRuntime, type VaultRefreshResult } from "../../chat/model/runtime";
 import { emptyChatState } from "../../chat/model/store";
 import { createSettings, type SettingsDeps, type SettingsSection } from "./settings";
-import { type AdminComputer, emptySettingsState } from "./store";
+import { type AdminComputer, type DirectoryMember, emptySettingsState } from "./store";
 
 const account: Account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" };
 const member: Account = { id: "u1", display_name: "Ada", is_admin: false, role: "member" };
@@ -315,6 +315,43 @@ function harness(
   };
 }
 
+function hostedMember(
+  id: string,
+  role: "owner" | "admin" | "member",
+  overrides: Partial<DirectoryMember> = {},
+): DirectoryMember {
+  return {
+    local_user_id: id,
+    display_name: id === "u1" ? "Ada" : "Grace",
+    email: `${id}@example.test`,
+    username: null,
+    role,
+    is_owner: role === "owner",
+    is_operator: false,
+    has_authenticator: false,
+    ...overrides,
+  };
+}
+
+// The Hosted Settings directory answers over same-origin HTTP. A route with an
+// undefined body is a 204 write; an unknown route is a 404.
+function directoryFetch(routes: Record<string, unknown>) {
+  return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = new URL(String(input), "http://localhost").pathname;
+    const key = `${init?.method ?? "GET"} ${path}`;
+    if (!(key in routes)) {
+      return {
+        ok: false,
+        status: 404,
+        json: async () => ({ code: "not_found", message: "no route" }),
+      };
+    }
+    const body = routes[key];
+    if (body === undefined) return { ok: true, status: 204, json: async () => ({}) };
+    return { ok: true, status: 200, json: async () => body };
+  });
+}
+
 describe("Settings read state", () => {
   it("starts without assuming whether the Space is Hosted", () => {
     const state = emptySettingsState();
@@ -558,7 +595,7 @@ describe("Settings read state", () => {
     expect(state.managing).toBe(false);
   });
 
-  it("reads Users immediately but waits for a Local deployment before Invitations", async () => {
+  it("waits for the deployment before reading Users and Invitations", async () => {
     const { settings, state, command } = harness({ hosted: null });
     const pending = deferred<{
       hosted: boolean;
@@ -571,8 +608,9 @@ describe("Settings read state", () => {
     );
 
     const opening = settings.loadSettings();
-    await vi.waitFor(() => expect(state.usersStatus).toBe("ready"));
-    expect(command.mock.calls.map(([name]) => name)).toContain("user_list");
+    // The deployment decides whether People come from the Record or the
+    // Control Plane directory, so neither read starts before its answer.
+    expect(command.mock.calls.map(([name]) => name)).not.toContain("user_list");
     expect(command.mock.calls.map(([name]) => name)).not.toContain("invitation_list");
 
     pending.resolve({
@@ -627,7 +665,31 @@ describe("Settings read state", () => {
     expect(command.mock.calls.map(([name]) => name)).toEqual(["space_settings"]);
   });
 
-  it("skips Invitations and Sessions on a Hosted Space", async () => {
+  it("reads Hosted Members and Invitations from the directory and skips Sessions", async () => {
+    const expires = 1_700_086_400_000_000;
+    const fetch = directoryFetch({
+      "GET /api/space/members": [
+        hostedMember("u2", "member", { has_authenticator: false }),
+        hostedMember("u1", "owner", { is_owner: true, is_operator: true }),
+      ],
+      "GET /api/space/invitations": [
+        {
+          id: "i9",
+          created_at: 1_700_000_000_000_000,
+          expires_at: expires,
+          status: "pending",
+          label: "Grace",
+        },
+        {
+          id: "i8",
+          created_at: 1_699_000_000_000_000,
+          expires_at: 1_699_086_400_000_000,
+          status: "revoked",
+          label: "Linus",
+        },
+      ],
+    });
+    vi.stubGlobal("fetch", fetch);
     const { settings, state, command } = harness();
     command.mockImplementation(async (name: string) => {
       if (name === "space_settings") {
@@ -639,7 +701,7 @@ describe("Settings read state", () => {
         };
       }
       if (name === "invitation_list" || name === "session_list") {
-        throw new Error("a Hosted Space refuses this read");
+        throw new Error("a Hosted Space reads this outside the Record");
       }
       return answer(name);
     });
@@ -650,12 +712,243 @@ describe("Settings read state", () => {
 
     expect(state.hosted).toBe(true);
     expect(state.yourSpacesUrl).toBe("https://neha.test");
-    expect(state.invitations).toEqual([]);
-    expect(state.invitationsStatus).toBe("idle");
+    expect(state.directoryMembers.map((member) => member.local_user_id)).toEqual(["u2", "u1"]);
+    expect(state.users.map((member) => member.id)).toEqual(["u2", "u1"]);
+    expect(state.invitations).toHaveLength(1);
+    expect(state.invitations[0]?.id).toBe("i9");
+    expect(state.invitations[0]?.status).toBe("pending");
+    expect(state.invitations[0]?.expires_at).toBe(new Date(expires / 1_000).toISOString());
+    expect(state.invitationsStatus).toBe("ready");
     expect(state.sessions).toEqual([]);
     expect(state.sessionsStatus).toBe("idle");
     expect(command.mock.calls.map(([name]) => name)).not.toContain("invitation_list");
     expect(command.mock.calls.map(([name]) => name)).not.toContain("session_list");
+    expect(fetch.mock.calls.map(([input]) => String(input))).toContain("/api/space/members");
+    expect(fetch.mock.calls.map(([input]) => String(input))).toContain("/api/space/invitations");
+  });
+
+  it("removes and resets a Hosted Member through the directory and rereads the list", async () => {
+    const impact = {
+      owned_bots: 2,
+      shared_bots: 0,
+      affected_other_standing_work: 0,
+      shared_pages_to_archive: 0,
+      private_pages_deleted: 0,
+      groups_needing_successor: 0,
+    };
+    const fetch = directoryFetch({
+      "GET /api/space/members/u2/remove-impact": impact,
+      "POST /api/space/members/u2/remove": undefined,
+      "POST /api/space/members/u2/reset-authenticator": undefined,
+      "GET /api/space/members": [hostedMember("u1", "owner", { is_owner: true })],
+    });
+    vi.stubGlobal("fetch", fetch);
+    const { settings, state } = harness({ hosted: true });
+
+    expect(await settings.memberRemoveImpact("u2")).toEqual(impact);
+    expect(await settings.removeMember("u2")).toBe(true);
+    expect(await settings.resetAuthenticator("u2")).toBe(true);
+
+    expect(fetch.mock.calls.map(([input, init]) => `${init?.method} ${String(input)}`)).toEqual([
+      "GET /api/space/members/u2/remove-impact",
+      "POST /api/space/members/u2/remove",
+      "GET /api/space/members",
+      "POST /api/space/members/u2/reset-authenticator",
+      "GET /api/space/members",
+    ]);
+    expect(state.directoryMembers.map((member) => member.local_user_id)).toEqual(["u1"]);
+  });
+
+  it("treats a committed cleanup_pending removal as done and keeps the row gone", async () => {
+    const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(String(input), "http://localhost").pathname;
+      const method = init?.method ?? "GET";
+      if (method === "POST" && path === "/api/space/members/u2/remove") {
+        return {
+          ok: false,
+          status: 503,
+          json: async () => ({ code: "cleanup_pending", message: "cleanup continues" }),
+        };
+      }
+      if (method === "GET" && path === "/api/space/members") {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => [hostedMember("u1", "owner", { is_owner: true })],
+        };
+      }
+      return { ok: false, status: 404, json: async () => ({ code: "not_found" }) };
+    });
+    vi.stubGlobal("fetch", fetch);
+    const { settings, state } = harness({ hosted: true });
+
+    expect(await settings.removeMember("u2")).toBe(true);
+    expect(state.managePending).toBe(true);
+    expect(state.manageError).toBeNull();
+    expect(state.directoryMembers.map((member) => member.local_user_id)).toEqual(["u1"]);
+  });
+
+  it("keeps a committed removal out of the list when the roster refresh fails", async () => {
+    let members = [hostedMember("u1", "owner", { is_owner: true }), hostedMember("u2", "member")];
+    let failReads = false;
+    const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(String(input), "http://localhost").pathname;
+      const method = init?.method ?? "GET";
+      if (method === "GET" && path === "/api/space/members") {
+        if (failReads)
+          return { ok: false, status: 500, json: async () => ({ code: "unavailable" }) };
+        return { ok: true, status: 200, json: async () => members };
+      }
+      if (method === "POST" && path === "/api/space/members/u2/remove") {
+        members = [hostedMember("u1", "owner", { is_owner: true })];
+        failReads = true;
+        return {
+          ok: false,
+          status: 503,
+          json: async () => ({ code: "cleanup_pending", message: "cleanup continues" }),
+        };
+      }
+      return { ok: false, status: 404, json: async () => ({ code: "not_found" }) };
+    });
+    vi.stubGlobal("fetch", fetch);
+    const { settings, state } = harness({ hosted: true });
+
+    await settings.refreshUsers();
+    expect(state.users.map((user) => user.id)).toEqual(["u1", "u2"]);
+    expect(await settings.removeMember("u2")).toBe(true);
+
+    expect(state.users.map((user) => user.id)).toEqual(["u1"]);
+    expect(state.directoryMembers.map((member) => member.local_user_id)).toEqual(["u1"]);
+    expect(state.usersStatus).toBe("error");
+    expect(state.managePending).toBe(true);
+  });
+
+  it("never admits a Hosted invitation with an unknown status", async () => {
+    const fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const path = new URL(String(input), "http://localhost").pathname;
+      if (path === "/api/space/invitations") {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => [
+            {
+              id: "i9",
+              created_at: 1_700_000_000_000_000,
+              expires_at: 1_700_086_400_000_000,
+              status: "unknown",
+              label: "Grace",
+            },
+          ],
+        };
+      }
+      return { ok: false, status: 404, json: async () => ({ code: "not_found" }) };
+    });
+    vi.stubGlobal("fetch", fetch);
+    const { settings, state, command } = harness({ hosted: true });
+    command.mockImplementation(async (name: string) => answer(name));
+
+    await settings.refreshInvitations();
+    expect(state.invitations).toEqual([]);
+  });
+
+  it("refuses a directory creation answer that is not pending", async () => {
+    const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(String(input), "http://localhost").pathname;
+      if ((init?.method ?? "GET") === "POST" && path === "/api/space/invitations") {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            url: "https://neha.test/invite#secret",
+            invitation: {
+              id: "i9",
+              created_at: 1_700_000_000_000_000,
+              expires_at: 1_700_086_400_000_000,
+            },
+          }),
+        };
+      }
+      if (path === "/api/space/invitations") {
+        return { ok: true, status: 200, json: async () => [] };
+      }
+      return { ok: false, status: 404, json: async () => ({ code: "not_found" }) };
+    });
+    vi.stubGlobal("fetch", fetch);
+    const { settings, state, command } = harness({ hosted: true });
+    command.mockImplementation(async (name: string) => answer(name));
+
+    expect(await settings.createInvitation("")).toBeNull();
+    expect(state.invitations).toEqual([]);
+  });
+
+  it("reads directory Members when General Retry reveals a Hosted Space", async () => {
+    const fetch = directoryFetch({
+      "GET /api/space/members": [hostedMember("u1", "owner", { is_owner: true })],
+      "GET /api/space/invitations": [],
+    });
+    vi.stubGlobal("fetch", fetch);
+    const { settings, state, command } = harness({ hosted: null });
+    let failGeneral = true;
+    command.mockImplementation(async (name: string) => {
+      if (name === "space_settings") {
+        if (failGeneral) throw new Error("General unavailable");
+        return {
+          hosted: true,
+          your_spaces_url: "https://neha.test",
+          welcome_bot: true,
+          standing_work_paused: false,
+        };
+      }
+      return answer(name);
+    });
+
+    await settings.loadSettings();
+    failGeneral = false;
+    expect(await settings.refreshGeneral()).toBe(true);
+
+    expect(state.hosted).toBe(true);
+    expect(fetch.mock.calls.map(([input]) => String(input))).toContain("/api/space/members");
+    expect(state.directoryMembers.map((member) => member.local_user_id)).toEqual(["u1"]);
+    expect(state.users.map((member) => member.id)).toEqual(["u1"]);
+  });
+
+  it("drops an invitation that a refresh reports as revoked", async () => {
+    let revoked = false;
+    const fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const path = new URL(String(input), "http://localhost").pathname;
+      if (path === "/api/space/invitations") {
+        const rows = revoked
+          ? [
+              {
+                id: "i9",
+                created_at: 1_700_000_000_000_000,
+                expires_at: 1_700_086_400_000_000,
+                status: "revoked",
+                label: "Grace",
+              },
+            ]
+          : [
+              {
+                id: "i9",
+                created_at: 1_700_000_000_000_000,
+                expires_at: 1_700_086_400_000_000,
+                status: "pending",
+                label: "Grace",
+              },
+            ];
+        return { ok: true, status: 200, json: async () => rows };
+      }
+      return { ok: false, status: 404, json: async () => ({ code: "not_found" }) };
+    });
+    vi.stubGlobal("fetch", fetch);
+    const { settings, state, command } = harness({ hosted: true });
+    command.mockImplementation(async (name: string) => answer(name));
+
+    await settings.refreshInvitations();
+    expect(state.invitations.map((invitation) => invitation.id)).toEqual(["i9"]);
+    revoked = true;
+    await settings.refreshInvitations();
+    expect(state.invitations).toEqual([]);
   });
 
   it("does not read Sessions before the deployment answer is known", async () => {

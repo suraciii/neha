@@ -121,7 +121,9 @@ function defaults(): Props {
       hosted: false,
       yourSpacesUrl: null,
       users,
+      directoryMembers: [],
       invitations: [],
+      managePending: false,
       welcomeBot: true,
       spaceSettingsLoaded: true,
       computersCapability: {
@@ -186,6 +188,8 @@ function defaults(): Props {
       onCatalog: async () => true,
       onInvite: async () => null,
       onRevokeInvitation: async () => true,
+      onMemberRemoveImpact: async () => null,
+      onMemberRemove: async () => true,
       onSetRole: async () => true,
       onTransfer: async () => true,
       onWelcomeBot: async () => true,
@@ -300,14 +304,20 @@ afterEach(() => {
 });
 
 describe("SettingsDialog section boundaries", () => {
-  it("removes Invitations and falls back from its old Hosted route", () => {
+  it("shows Invitations in every deployment and falls back from an unknown one", () => {
     const view = renderDialog("invitations", { state: { hosted: true } });
 
-    expect(view.container.querySelector('[data-section="invitations"]')).toBeNull();
+    expect(view.container.querySelector('[data-section="invitations"]')).not.toBeNull();
     expect(view.container.querySelector(".settings-section__title")?.textContent).toBe(
+      "Invitations",
+    );
+    cleanup();
+
+    const unknown = renderDialog("invitations", { state: { hosted: null } });
+    expect(unknown.container.querySelector('[data-section="invitations"]')).toBeNull();
+    expect(unknown.container.querySelector(".settings-section__title")?.textContent).toBe(
       "Preferences",
     );
-    expect(view.container.textContent).not.toContain("Invitations");
   });
 
   it("keeps Local-only controls hidden while the deployment is unknown", () => {
@@ -338,7 +348,7 @@ describe("SettingsDialog section boundaries", () => {
 
     fireEvent.click(field(view.container, "welcome_bot"));
     await waitFor(() => expect(onWelcomeBot).toHaveBeenCalledWith(false));
-    fireEvent.click(field(view.container, "standing_work_paused"));
+    fireEvent.click(field(view.container, "automations_running"));
     await waitFor(() => expect(onStandingWorkPaused).toHaveBeenCalledWith(true));
   });
 
@@ -377,6 +387,19 @@ describe("SettingsDialog section boundaries", () => {
     expect(button(view.container, "Sign out this client")).toBeTruthy();
   });
 
+  it("draws one hairline between a Hosted Account's two blocks", () => {
+    const view = renderDialog("account", {
+      state: { hosted: true, yourSpacesUrl: "https://neha.test" },
+    });
+    const section = view.container.querySelector(".settings-account");
+    if (!section) throw new Error("no Account section");
+
+    expect(section.querySelectorAll(":scope > .settings-account__block")).toHaveLength(2);
+    // A panel foot inside the block would draw a second rule above the
+    // sign-out actions; the hosted Account keeps one divider between blocks.
+    expect(section.querySelectorAll(".panel__foot")).toHaveLength(0);
+  });
+
   it("keeps General independent of unrelated write errors and retries its own read", async () => {
     const onRefreshPolicies = vi.fn(async () => {});
     const view = renderDialog("general", {
@@ -393,7 +416,7 @@ describe("SettingsDialog section boundaries", () => {
     expect(view.container.querySelector(".dialog__error")?.textContent).toContain(
       "An unrelated write failed.",
     );
-    expect(field(view.container, "standing_work_paused")).toBeTruthy();
+    expect(field(view.container, "automations_running").checked).toBe(true);
     expect(onRefreshPolicies).not.toHaveBeenCalled();
   });
 
@@ -779,21 +802,23 @@ describe("SettingsDialog section boundaries", () => {
       expect(view.container.querySelector(".dialog__note")?.textContent).toBe("Catalog updated"),
     );
 
+    // The note belonged to the section that wrote it. Changing sections drops
+    // it, so a save in Models never reads as an Account message.
     view.open("account");
-    expect(view.container.querySelector(".dialog__note")?.textContent).toBe("Catalog updated");
+    expect(view.container.querySelector(".dialog__note")).toBeNull();
     const form = field(view.container, "current_password").closest("form");
     if (!form) throw new Error("no password form");
     fireEvent.submit(form);
     flush();
 
     // The dialog's command error stays above the pane; the form's own
-    // validation does not clear or replace another section's note.
+    // validation says its own words beside it.
     expect(
       Array.from(view.container.querySelectorAll('[role="alert"]')).map((alert) =>
         alert.textContent?.trim(),
       ),
     ).toEqual(["The Space refused the request.", "Enter the current password and the new one."]);
-    expect(view.container.querySelector(".dialog__note")?.textContent).toBe("Catalog updated");
+    expect(view.container.querySelector(".dialog__note")).toBeNull();
     expect(onChangePassword).not.toHaveBeenCalled();
 
     type(field(view.container, "current_password"), "current");

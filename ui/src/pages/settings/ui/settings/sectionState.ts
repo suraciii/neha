@@ -1,5 +1,6 @@
 import { createSignal } from "solid-js";
-import type { Computer, CreatedInvitation } from "@/shared/api";
+import type { Computer } from "@/shared/api";
+import type { CreatedInvitationAnswer } from "../../model/store";
 
 // Section drafts and confirmations live for the whole dialog, not for one
 // mount of its pane. A phone's Back removes the pane from the DOM; reopening a
@@ -90,7 +91,7 @@ export function createSpaceComputersSectionState() {
 }
 
 export function createInvitationsSectionState() {
-  const [created, setCreated] = createSignal<CreatedInvitation | null>(null);
+  const [created, setCreated] = createSignal<CreatedInvitationAnswer | null>(null);
   const [inviteLabel, setInviteLabel] = createSignal("");
   const [copied, setCopied] = createSignal(false);
   const [armedRevoke, setArmedRevoke] = createSignal<string | null>(null);
@@ -109,12 +110,15 @@ export function createInvitationsSectionState() {
 export function createMembersSectionState() {
   const [armedTransfer, setArmedTransfer] = createSignal<string | null>(null);
   const [armedAuthenticatorReset, setArmedAuthenticatorReset] = createSignal<string | null>(null);
+  const [armedMemberRemove, setArmedMemberRemove] = createSignal<string | null>(null);
   const [welcomeWanted, setWelcomeWanted] = createSignal<boolean | null>(null);
   return {
     armedTransfer,
     setArmedTransfer,
     armedAuthenticatorReset,
     setArmedAuthenticatorReset,
+    armedMemberRemove,
+    setArmedMemberRemove,
     welcomeWanted,
     setWelcomeWanted,
   };
@@ -157,5 +161,6 @@ export function disarmSettingsConfirmations(state: ReturnType<typeof createSetti
   state.invitations.setArmedRevoke(null);
   state.members.setArmedTransfer(null);
   state.members.setArmedAuthenticatorReset(null);
+  state.members.setArmedMemberRemove(null);
   state.vault.setArmedRemove(null);
 }

@@ -132,6 +132,27 @@ export default function AccountSection(
     props.onSignOut();
   }
 
+  // The two ways to end this client's session. A Local Space keeps them in the
+  // Sessions block's footer; a Hosted Space shows them alone, with no empty
+  // block or extra rule above them.
+  const signOutControls = () => (
+    <>
+      <button class="btn btn--quiet" type="button" disabled={props.busy} onClick={() => signOut()}>
+        {t("settings.account.signOut.client")}
+      </button>
+      <InlineConfirm
+        armed={armedSignOutEverywhere()}
+        label={t("settings.account.signOut.everywhere")}
+        confirmLabel={t("settings.account.signOut.everywhere.armed")}
+        hint={t("settings.account.signOut.everywhere.hint")}
+        disabled={props.busy}
+        onArm={() => setArmedSignOutEverywhere(true)}
+        onCancel={() => setArmedSignOutEverywhere(false)}
+        onConfirm={signOutEverywhere}
+      />
+    </>
+  );
+
   async function openYourSpaces() {
     if (props.busy) return;
     const bridge = desktopYourSpaces();
@@ -193,7 +214,7 @@ export default function AccountSection(
                     </p>
                   }
                 >
-                  <div class="panel__foot panel__foot--end">
+                  <div class="row__actions">
                     <a
                       class="btn btn--quiet"
                       href={props.yourSpacesUrl ?? undefined}
@@ -214,7 +235,7 @@ export default function AccountSection(
                   </p>
                 }
               >
-                <div class="panel__foot panel__foot--end">
+                <div class="row__actions">
                   <button
                     class="btn btn--quiet"
                     type="button"
@@ -250,15 +271,15 @@ export default function AccountSection(
           />
         </Show>
 
-        <div
-          class="panel__form settings-account__block"
-          aria-busy={
-            local() && (props.sessionsStatus === "idle" || props.sessionsStatus === "loading")
-              ? "true"
-              : "false"
-          }
-        >
-          <Show when={local()}>
+        <Show when={local()}>
+          <div
+            class="panel__form settings-account__block"
+            aria-busy={
+              local() && (props.sessionsStatus === "idle" || props.sessionsStatus === "loading")
+                ? "true"
+                : "false"
+            }
+          >
             <h3 class="panel__subtitle">{t("settings.account.sessions")}</h3>
             <p class="panel__note">{t("settings.account.sessions.note")}</p>
             <Show when={props.sessionsStatus === "idle" || props.sessionsStatus === "loading"}>
@@ -324,33 +345,17 @@ export default function AccountSection(
                 </div>
               </Show>
             </Show>
-          </Show>
-
-          <div class="panel__foot panel__foot--end">
-            <button
-              class="btn btn--quiet"
-              type="button"
-              disabled={props.busy}
-              onClick={() => signOut()}
-            >
-              {t("settings.account.signOut.client")}
-            </button>
-            <InlineConfirm
-              armed={armedSignOutEverywhere()}
-              label={t("settings.account.signOut.everywhere")}
-              confirmLabel={t("settings.account.signOut.everywhere.armed")}
-              hint={t("settings.account.signOut.everywhere.hint")}
-              disabled={props.busy}
-              onArm={() => setArmedSignOutEverywhere(true)}
-              onCancel={() => setArmedSignOutEverywhere(false)}
-              onConfirm={signOutEverywhere}
-            />
-          </div>
-
-          <Show when={local()}>
+            <div class="panel__foot panel__foot--end">{signOutControls()}</div>
             <TerminalLoginSection onEnter={props.onEnterDeviceCode} />
-          </Show>
-        </div>
+          </div>
+        </Show>
+
+        {/* A Hosted Space has no local security forms to separate, so the
+            sign-out actions are their own block: one hairline, no empty panel
+            above it. */}
+        <Show when={!local()}>
+          <div class="row__actions settings-account__block">{signOutControls()}</div>
+        </Show>
 
         <Show when={local()}>
           <form

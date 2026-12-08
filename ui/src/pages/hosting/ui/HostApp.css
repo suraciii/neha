@@ -28,20 +28,42 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    flex-wrap: wrap;
+    /* One row at every width: a second bar row above the sign-in card is the
+       double header the phone audit caught. */
+    flex-wrap: nowrap;
     gap: 16px;
     padding: 20px clamp(20px, 5vw, 48px);
     border-bottom: 1px solid var(--line-soft);
   }
 
+  .host__brand {
+    display: inline-flex;
+    flex: none;
+    color: inherit;
+    text-decoration: none;
+  }
+
+  .host__brand:focus-visible {
+    outline: 2px solid var(--ink);
+    outline-offset: 2px;
+    border-radius: var(--r-sm);
+  }
+
   .host__bar-actions {
     display: flex;
     align-items: center;
-    flex-wrap: wrap;
+    justify-content: flex-end;
+    flex-wrap: nowrap;
+    min-width: 0;
     gap: 12px;
   }
 
   .host__who {
+    min-width: 0;
+    max-width: 32vw;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     font-size: var(--text-sm);
     color: var(--ink-2);
   }
@@ -53,6 +75,15 @@
     display: flex;
     flex-direction: column;
     gap: 28px;
+  }
+
+  /* A standalone entry form (setup, sign in, reset, invitation) is one 440px
+     card, whatever the Host column's measure. */
+
+  .host__main--entry .host__card {
+    width: 100%;
+    max-width: 440px;
+    margin-inline: auto;
   }
 
   .host__card,
@@ -191,12 +222,16 @@
 
   .host__join-switch {
     display: flex;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     gap: var(--sp-2);
     min-width: 0;
     margin: 0;
     padding: 0;
     border: 0;
+  }
+
+  .host__join-switch .btn {
+    white-space: nowrap;
   }
 
   .host__join-switch .btn[aria-pressed="true"] {
@@ -685,7 +720,13 @@
     gap: var(--sp-4);
   }
 
-  .host__admin-head h1,
+  .host__admin-head h1 {
+    margin: 0;
+    font-size: var(--text-lg);
+    font-weight: 600;
+    letter-spacing: -0.01em;
+  }
+
   .host__admin h2 {
     margin: 0;
     font-size: var(--text-title);
@@ -696,8 +737,10 @@
   /* The Administration page's own title keeps the display step. */
 
   .host__admin-head h1 {
-    font-size: var(--text-display);
-    letter-spacing: -0.02em;
+    /* A management surface's title keeps the small title step; the display
+       step belongs to a standalone page, not a card head. */
+    font-size: var(--text-lg);
+    letter-spacing: -0.01em;
   }
 
   .host__admin-head p {
@@ -789,9 +832,9 @@
   }
 
   @media (max-width: 560px) {
-    .host__bar-actions {
-      width: 100%;
-      justify-content: flex-end;
+    .host__bar {
+      gap: var(--sp-2);
+      padding: 14px calc(16px + var(--safe-right)) 14px calc(16px + var(--safe-left));
     }
 
     .host .input {

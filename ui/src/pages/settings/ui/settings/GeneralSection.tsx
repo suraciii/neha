@@ -67,10 +67,11 @@ export default function GeneralSection(props: {
             }
           />
           <CheckRow
-            label={t("settings.people.standingWorkPaused")}
-            note={t("settings.people.standingWorkPaused.hint")}
-            name="standing_work_paused"
-            checked={props.standingWorkPaused}
+            // The record stores a pause flag, but the row reads the positive
+            // choice: on means Automations run, off means an Admin paused them.
+            label={t("bot.standing.title")}
+            name="automations_running"
+            checked={!props.standingWorkPaused}
             status={
               props.loaded
                 ? props.standingWorkPaused
@@ -83,7 +84,7 @@ export default function GeneralSection(props: {
             disabled={props.busy}
             onChange={
               props.loaded && props.status === "ready" && props.canManage
-                ? (value) => void props.onStandingWorkPaused(value)
+                ? (value) => void props.onStandingWorkPaused(!value)
                 : undefined
             }
           />
