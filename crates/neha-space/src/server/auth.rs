@@ -239,7 +239,9 @@ impl SessionAuthority for UnavailableSessionAuthority {
         _host_session_id: Id,
         _source: DelegatedCredentialSource,
     ) -> BoxFuture<'a, Result<bool, String>> {
-        Box::pin(async { Ok(true) })
+        // A direct start without the Control Plane cannot prove a delegated
+        // Session is live, so it refuses rather than admitting one.
+        Box::pin(async { Ok(false) })
     }
 
     fn member_active<'a>(
@@ -247,11 +249,12 @@ impl SessionAuthority for UnavailableSessionAuthority {
         _space_id: &'a str,
         _subject: &'a str,
     ) -> BoxFuture<'a, Result<bool, String>> {
-        Box::pin(async { Ok(true) })
+        // Without an authority there is no Membership proof to trust.
+        Box::pin(async { Ok(false) })
     }
 
     fn requires_delegated_subject(&self) -> bool {
-        false
+        true
     }
 
     fn touch_session<'a>(&'a self, _session: Id) -> BoxFuture<'a, Result<(), String>> {

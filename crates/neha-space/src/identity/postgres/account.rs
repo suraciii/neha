@@ -36,7 +36,7 @@ impl PostgresIdentity {
 
     /// Sets a Membership's role and keeps its legacy Admin flag in step.
     pub async fn set_role(&self, account: Id, role: Role) -> Result<bool, IdentityError> {
-        let updated = space_query(
+        let query = space_query(
             self.space_id,
             "UPDATE accounts SET role = ?, is_admin = ? \
              WHERE id = ? AND (role <> ? OR is_admin <> ?)",
@@ -45,9 +45,8 @@ impl PostgresIdentity {
         .bind(i64::from(role.administers()))
         .bind(account.to_string())
         .bind(role.as_str())
-        .bind(i64::from(role.administers()))
-        .execute(&self.pool)
-        .await?;
+        .bind(i64::from(role.administers()));
+        let updated = self.execute_write(query).await?;
         Ok(updated.rows_affected() > 0)
     }
 

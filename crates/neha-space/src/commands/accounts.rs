@@ -427,6 +427,7 @@ pub(super) async fn space_settings(context: &CommandContext<'_>) -> Result<Outco
             "allow_personal_providers": state.allow_personal_providers(),
             "default_thinking": default_thinking,
             "default_thinking_preference": state.default_thinking,
+            "hosted": true,
             "your_spaces_url": your_spaces_url,
             "space_name": space_name,
         }))

@@ -376,7 +376,7 @@ async fn the_socket_rejects_a_bad_greeting() {
     outdated
         .send(Message::Text(
             serde_json::to_string(&ClientFrame::Hello {
-                version: PROTOCOL_VERSION + 1,
+                version: 24,
                 capabilities: Vec::new(),
                 time_zone: None,
                 release: None,
@@ -398,8 +398,7 @@ async fn the_socket_rejects_a_bad_greeting() {
             assert_eq!(
                 message,
                 format!(
-                    "protocol version mismatch: client speaks {}, Space speaks {PROTOCOL_VERSION}",
-                    PROTOCOL_VERSION + 1
+                    "protocol version mismatch: client speaks 24, Space speaks {PROTOCOL_VERSION}"
                 )
             );
         }
