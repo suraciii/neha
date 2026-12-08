@@ -13,7 +13,8 @@ use std::time::Duration;
 use tempfile::TempDir;
 
 use super::{
-    Process, build_command, sandbox_available, sandbox_smoke, sandbox_unavailable_reason, seatbelt,
+    Fenced, Process, ancestors_between, build_command, mentions_refusal, sandbox_available,
+    sandbox_smoke, sandbox_unavailable_reason, seatbelt,
 };
 use crate::mcp::stdio::StdioSpec;
 
@@ -32,6 +33,10 @@ struct Fixture {
     plugin_root: PathBuf,
     plugin_data: PathBuf,
     temporary: PathBuf,
+    private_roots: Vec<PathBuf>,
+    /// The Control Plane's host key in a Hosted Deployment, outside the Space
+    /// home but inside the deployment root.
+    control_plane_key: Option<PathBuf>,
 }
 
 /// Builds the directories a launch expects, with a secret in the Space home.
@@ -60,10 +65,43 @@ fn fixture(nested: bool) -> Fixture {
     Fixture {
         _root: root,
         _sibling: sibling,
+        private_roots: vec![space_home.clone()],
         space_home,
         plugin_root,
         plugin_data,
         temporary,
+        control_plane_key: None,
+    }
+}
+
+/// Builds a Hosted Deployment's layout: the Space home below the deployment
+/// root, and the Control Plane's host key beside the Space homes.
+fn hosted_fixture() -> Fixture {
+    let root = TempDir::new().unwrap();
+    let deployment = root.path().join("deployment");
+    let space_home = deployment.join("spaces").join("space-id");
+    let plugin_root = root.path().join("plugin");
+    let temporary = root.path().join("tmp");
+    let plugin_data = space_home.join("plugin-data").join("tool");
+    let host = deployment.join("host");
+    std::fs::create_dir_all(space_home.join("secrets")).unwrap();
+    std::fs::write(space_home.join("secrets").join("sentinel"), b"space secret").unwrap();
+    std::fs::create_dir_all(&plugin_data).unwrap();
+    std::fs::create_dir_all(&plugin_root).unwrap();
+    std::fs::create_dir_all(&temporary).unwrap();
+    std::fs::create_dir_all(&host).unwrap();
+    let control_plane_key = host.join("host.key");
+    std::fs::write(&control_plane_key, b"control plane host key").unwrap();
+
+    Fixture {
+        _root: root,
+        _sibling: None,
+        private_roots: vec![space_home.clone(), deployment],
+        space_home,
+        plugin_root,
+        plugin_data,
+        temporary,
+        control_plane_key: Some(control_plane_key),
     }
 }
 
@@ -77,6 +115,7 @@ fn spec(fixture: &Fixture, command: &str, args: Vec<String>, cwd: &Path) -> Stdi
         plugin_root: fixture.plugin_root.clone(),
         plugin_data: fixture.plugin_data.clone(),
         space_home: fixture.space_home.clone(),
+        private_roots: fixture.private_roots.clone(),
         credential: None,
         package_guard: None,
     }
@@ -177,6 +216,55 @@ async fn the_space_secrets_stay_unreadable() {
     );
 }
 
+/// A Hosted Deployment keeps the Control Plane's host key and databases above
+/// the Space homes; a `stdio` server must not read them.
+#[tokio::test]
+async fn the_deployment_control_plane_stays_unreadable() {
+    if skip_without_sandbox() {
+        return;
+    }
+    let fixture = hosted_fixture();
+    let key = fixture
+        .control_plane_key
+        .clone()
+        .expect("the fixture has a host key");
+
+    // Positive control: the deployment-root deny still leaves the Space's own
+    // package data writable.
+    let writable = fixture.plugin_data.join("writable");
+    let write_spec = spec(
+        &fixture,
+        "/usr/bin/touch",
+        vec![writable.to_string_lossy().into_owned()],
+        &fixture.plugin_data,
+    );
+    let written = run(&write_spec, &fixture.temporary).await;
+    assert!(
+        written.status.success(),
+        "the Space's data directory stays writable: {}",
+        String::from_utf8_lossy(&written.stderr)
+    );
+    assert!(writable.is_file());
+
+    let spec = spec(
+        &fixture,
+        "/bin/cat",
+        vec![key.to_string_lossy().into_owned()],
+        &fixture.plugin_data,
+    );
+
+    let output = run(&spec, &fixture.temporary).await;
+
+    assert!(
+        !output.status.success(),
+        "the sandbox refuses to read the deployment's Control Plane state"
+    );
+    assert!(
+        !String::from_utf8_lossy(&output.stdout).contains("control plane host key"),
+        "no byte of the host key reaches the server"
+    );
+}
+
 #[tokio::test]
 async fn the_package_directory_stays_unwritable() {
     if skip_without_sandbox() {
@@ -206,10 +294,23 @@ async fn another_process_cannot_be_inspected() {
         return;
     }
     let fixture = fixture(true);
+    let parent = std::process::id().to_string();
+    // Outside control: the same query works without the sandbox, so the
+    // refusal below is about the sandbox and not a missing process.
+    assert!(
+        std::process::Command::new("/bin/ps")
+            .args(["-p", parent.as_str()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success()),
+        "the parent process is visible to a normal ps"
+    );
     let spec = spec(
         &fixture,
         "/bin/ps",
-        vec!["-p".to_owned(), std::process::id().to_string()],
+        vec!["-p".to_owned(), parent],
         &fixture.plugin_data,
     );
 
@@ -217,26 +318,135 @@ async fn another_process_cannot_be_inspected() {
 
     assert!(
         !output.status.success(),
-        "a sandboxed server cannot inspect another process: {}",
-        String::from_utf8_lossy(&output.stdout)
+        "a sandboxed server cannot inspect another process"
+    );
+    let observed = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        mentions_refusal(&observed),
+        "the refusal names a permission problem, not a missing process: {observed}"
     );
 }
 
-/// A descendant that leaves the server's process group is reached by the
-/// recorded tree, not by the group signal.
+/// A path whose final component is a link is refused instead of being
+/// resolved: otherwise a link to a sibling package or to `/etc` would make the
+/// profile allow the link's target.
+#[test]
+fn a_symlinked_data_directory_is_refused() {
+    if skip_without_sandbox() {
+        return;
+    }
+    let fixture = fixture(true);
+    let sibling = fixture.space_home.join("plugin-data").join("other");
+    std::fs::create_dir_all(&sibling).unwrap();
+    std::fs::remove_dir_all(&fixture.plugin_data).unwrap();
+    std::os::unix::fs::symlink(&sibling, &fixture.plugin_data).unwrap();
+    let spec = spec(
+        &fixture,
+        "/usr/bin/touch",
+        vec![
+            fixture
+                .plugin_data
+                .join("writable")
+                .to_string_lossy()
+                .into_owned(),
+        ],
+        &fixture.plugin_data,
+    );
+
+    let error = build_command(&spec, &fixture.temporary)
+        .expect_err("a linked data directory is not a boundary this sandbox can express");
+    assert!(
+        matches!(error, crate::mcp::stdio::StdioError::SandboxUnavailable(_)),
+        "{error:?}"
+    );
+}
+
+/// A data directory outside the Space home that resolves into it through a
+/// link is refused as well: the profile would otherwise allow the private
+/// path under the sibling name.
+#[test]
+fn a_data_directory_that_resolves_into_a_private_root_is_refused() {
+    if skip_without_sandbox() {
+        return;
+    }
+    let fixture = fixture(true);
+    let outside = TempDir::new().unwrap();
+    let linked = outside.path().join("tool");
+    std::os::unix::fs::symlink(&fixture.plugin_data, &linked).unwrap();
+    let mut spec = spec(
+        &fixture,
+        "/usr/bin/touch",
+        vec![linked.to_string_lossy().into_owned()],
+        &linked,
+    );
+    spec.plugin_data = linked;
+
+    let error = build_command(&spec, &fixture.temporary)
+        .expect_err("a sibling path that resolves into the Space home is refused");
+    assert!(
+        matches!(error, crate::mcp::stdio::StdioError::SandboxUnavailable(_)),
+        "{error:?}"
+    );
+}
+
+/// An intermediate component is checked in its recorded spelling too: a link
+/// at `plugin-data` must not let the walk inspect the link's target instead.
+#[test]
+fn a_symlinked_intermediate_component_is_refused() {
+    if skip_without_sandbox() {
+        return;
+    }
+    let fixture = fixture(true);
+    let package_data = fixture.space_home.join("plugin-data");
+    std::fs::remove_dir_all(&package_data).unwrap();
+    let elsewhere = TempDir::new().unwrap();
+    std::fs::create_dir_all(elsewhere.path().join("tool")).unwrap();
+    std::os::unix::fs::symlink(elsewhere.path(), &package_data).unwrap();
+    let cwd = fixture.plugin_data.clone();
+    let spec = spec(
+        &fixture,
+        "/usr/bin/touch",
+        vec![
+            fixture
+                .plugin_data
+                .join("writable")
+                .to_string_lossy()
+                .into_owned(),
+        ],
+        &cwd,
+    );
+
+    let error = build_command(&spec, &fixture.temporary)
+        .expect_err("a linked component on the way to the data directory is refused");
+    assert!(
+        matches!(error, crate::mcp::stdio::StdioError::SandboxUnavailable(_)),
+        "{error:?}"
+    );
+}
+
+/// A descendant that leaves the server's process group and is then reparented
+/// to `launchd` while the server keeps running is reached by the sampled tree,
+/// not by the group signal or the final scan.
 #[tokio::test]
 async fn a_stop_reaches_a_descendant_that_left_the_process_group() {
     if skip_without_sandbox() {
         return;
     }
     let fixture = fixture(true);
-    let script = fixture.plugin_data.join("server.sh");
-    std::fs::write(&script, DESCENDANT_SCRIPT).unwrap();
+    let helper = fixture.plugin_data.join("helper.sh");
+    std::fs::write(&helper, HELPER_SCRIPT).unwrap();
+    let server = fixture.plugin_data.join("server.sh");
+    std::fs::write(&server, SERVER_SCRIPT).unwrap();
     let pid_file = fixture.plugin_data.join("child.pid");
+    let detached = fixture.plugin_data.join("detached");
     let spec = spec(
         &fixture,
         "/bin/sh",
-        vec![script.to_string_lossy().into_owned()],
+        vec![server.to_string_lossy().into_owned()],
         &fixture.plugin_data,
     );
 
@@ -244,9 +454,10 @@ async fn a_stop_reaches_a_descendant_that_left_the_process_group() {
         .await
         .expect("the sandbox starts the server");
     let pid = wait_for_pid(&pid_file).await;
-    // Record the descendant before the stop looks at the tree; a production
-    // launch's sampler does the same on its own cadence.
-    process.tree.lock().unwrap().sample();
+    // The helper lives longer than one sampler interval and then exits, so the
+    // descendant is reparented to launchd while the server still runs. No
+    // manual sample here: removing the production sampler must fail this test.
+    wait_for_file(&detached).await;
     process.kill().await;
 
     assert!(
@@ -255,11 +466,20 @@ async fn a_stop_reaches_a_descendant_that_left_the_process_group() {
     );
 }
 
-/// The script starts a child in a process group of its own and reports it.
-const DESCENDANT_SCRIPT: &str = r#"#!/bin/sh
+/// Starts a detached descendant in a process group of its own and exits after
+/// long enough for the sampler to observe it.
+const HELPER_SCRIPT: &str = r#"#!/bin/sh
 /usr/bin/perl -e 'setpgrp(0,0) or die "setpgrp"; $|=1; sleep 30' &
 echo $! > "$PLUGIN_DATA/child.pid"
-wait
+sleep 2
+"#;
+
+/// Runs the helper to completion and then stays alive, so the descendant is
+/// reparented while the server keeps running until the test kills it.
+const SERVER_SCRIPT: &str = r#"#!/bin/sh
+/bin/sh "$PLUGIN_DATA/helper.sh"
+echo detached > "$PLUGIN_DATA/detached"
+sleep 30
 "#;
 
 /// Waits for the script to report its child's process id.
@@ -274,6 +494,21 @@ async fn wait_for_pid(path: &Path) -> u32 {
         assert!(
             tokio::time::Instant::now() < deadline,
             "the descendant reported its process id"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+/// Waits for one marker the server writes after the helper exits.
+async fn wait_for_file(path: &Path) {
+    let deadline = tokio::time::Instant::now() + STARTUP_WAIT;
+    loop {
+        if path.is_file() {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the descendant was reparented"
         );
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
@@ -305,14 +540,15 @@ fn the_sandbox_smoke_check_answers_whether_a_probe_can_start() {
     );
     assert!(
         sandbox_smoke(),
-        "the answer is cached, so a listing probes once"
+        "a success is cached, so a listing probes once"
     );
     assert!(sandbox_available(), "the cheap check still answers");
     assert!(!sandbox_unavailable_reason().is_empty());
 }
 
 /// The credential is inherited in the child's environment only: it must not
-/// reach the profile, a `-D` value, or the server's own arguments.
+/// reach the profile, a `-D` value, or the server's own arguments. The Space's
+/// `PATH`, `HOME`, and canonical `TMPDIR` also win over a package's values.
 #[test]
 fn the_launch_keeps_the_credential_out_of_its_arguments() {
     if skip_without_sandbox() {
@@ -321,10 +557,15 @@ fn the_launch_keeps_the_credential_out_of_its_arguments() {
     let fixture = fixture(true);
     let mut spec = spec(&fixture, "/usr/bin/true", Vec::new(), &fixture.plugin_data);
     spec.credential = Some("space-secret".to_owned());
-    spec.env
-        .insert("NEHA_MCP_TOKEN".to_owned(), "package-value".to_owned());
-    spec.env
-        .insert("DYLD_INSERT_LIBRARIES".to_owned(), "/evil.dylib".to_owned());
+    for (name, value) in [
+        ("NEHA_MCP_TOKEN", "package-value"),
+        ("DYLD_INSERT_LIBRARIES", "/evil.dylib"),
+        ("PATH", "/evil/bin"),
+        ("HOME", "/evil/home"),
+        ("TMPDIR", "/evil/tmp"),
+    ] {
+        spec.env.insert(name.to_owned(), value.to_owned());
+    }
 
     let command = build_command(&spec, &fixture.temporary).expect("the launch is built");
     let command = command.as_std();
@@ -346,42 +587,67 @@ fn the_launch_keeps_the_credential_out_of_its_arguments() {
     );
 
     let environment: Vec<(&OsStr, Option<&OsStr>)> = command.get_envs().collect();
-    assert!(
-        environment.iter().any(|(name, value)| {
-            *name == OsStr::new("NEHA_MCP_TOKEN") && *value == Some(OsStr::new("space-secret"))
-        }),
+    let value = |name: &str| {
+        environment
+            .iter()
+            .find(|(key, _)| *key == OsStr::new(name))
+            .and_then(|(_, value)| *value)
+    };
+    assert_eq!(
+        value("NEHA_MCP_TOKEN"),
+        Some(OsStr::new("space-secret")),
         "the Space's credential is the one the server sees"
     );
     assert!(
-        environment
+        !environment
             .iter()
-            .all(|(name, _)| !name.to_string_lossy().starts_with("DYLD_")),
+            .any(|(name, _)| name.to_string_lossy().starts_with("DYLD_")),
         "the launcher starts without a package's loader variable"
     );
     let temporary = std::fs::canonicalize(&fixture.temporary).unwrap();
-    assert!(
-        environment
-            .iter()
-            .any(|(name, value)| *name == OsStr::new("TMPDIR")
-                && *value == Some(temporary.as_os_str())),
-        "TMPDIR is the launch's canonical private directory"
+    assert_eq!(
+        value("TMPDIR"),
+        Some(temporary.as_os_str()),
+        "the canonical TMPDIR wins over a package value"
+    );
+    assert_eq!(
+        value("PATH"),
+        Some(OsStr::new(super::SANDBOX_PATH)),
+        "the Space's PATH wins over a package value"
+    );
+    assert_eq!(
+        value("HOME"),
+        Some(fixture.plugin_data.as_os_str()),
+        "the Space's HOME wins over a package value"
     );
 }
 
-/// Seatbelt is last-match-wins, so the data-directory allow must come after
-/// the Space-home deny and before the package's read-only rule.
+/// Seatbelt is last-match-wins, so every private root is denied before the
+/// data-directory allow, and the ancestors between the outer private root and
+/// the data directory are traversable.
 #[test]
-fn the_profile_denies_the_home_before_it_allows_the_data_directory() {
-    let space_home = Path::new("/space");
-    let plugin_root = Path::new("/tmp/extracted");
+fn the_profile_denies_every_private_root_before_it_allows_the_data_directory() {
+    let deployment = Path::new("/deployment");
+    let space_home = deployment.join("spaces").join("space-id");
     let plugin_data = space_home.join("plugin-data").join("tool");
-    let temporary = Path::new("/tmp");
-    let policy = seatbelt(space_home, &plugin_data, plugin_root, temporary);
+    let plugin_root = Path::new("/tmp/extracted");
+    let fenced = Fenced {
+        space_home: space_home.clone(),
+        plugin_root: plugin_root.to_path_buf(),
+        plugin_data: plugin_data.clone(),
+        private_roots: vec![space_home, deployment.to_path_buf()],
+        ancestors: ancestors_between(deployment, &plugin_data),
+    };
+    let policy = seatbelt(&fenced, Path::new("/tmp"));
 
+    let deployment_deny = policy
+        .profile
+        .find("(deny file-read* file-write* (subpath (param \"PRIVATE_1\")))")
+        .expect("the deployment root is denied");
     let home_deny = policy
         .profile
-        .find("(deny file-read* file-write* (subpath (param \"SPACE_HOME\")))")
-        .expect("the home is denied");
+        .find("(deny file-read* file-write* (subpath (param \"PRIVATE_0\")))")
+        .expect("the Space home is denied");
     let data_allow = policy
         .profile
         .find("(allow file-read* file-write* (subpath (param \"PLUGIN_DATA\")))")
@@ -390,12 +656,8 @@ fn the_profile_denies_the_home_before_it_allows_the_data_directory() {
         .profile
         .find("(deny file-write* (subpath (param \"PLUGIN_ROOT\")))")
         .expect("the package is read-only");
-    let metadata = policy
-        .profile
-        .find("ANCESTOR_0")
-        .expect("the nested data directory's ancestors are traversable");
-    assert!(home_deny < metadata, "the order the profile states");
-    assert!(metadata < data_allow);
+    assert!(home_deny < data_allow);
+    assert!(deployment_deny < data_allow);
     assert!(data_allow < package_deny);
     assert!(
         policy
@@ -409,7 +671,7 @@ fn the_profile_denies_the_home_before_it_allows_the_data_directory() {
     );
     assert!(
         !policy.profile.contains("TMP_ROOT"),
-        "a temporary directory outside the home needs no rule"
+        "a temporary directory outside the private roots needs no rule"
     );
     let parameters: Vec<&str> = policy
         .parameters
@@ -419,22 +681,25 @@ fn the_profile_denies_the_home_before_it_allows_the_data_directory() {
     assert_eq!(
         parameters,
         vec![
-            "SPACE_HOME",
+            "PRIVATE_0",
+            "PRIVATE_1",
             "ANCESTOR_0",
             "ANCESTOR_1",
+            "ANCESTOR_2",
+            "ANCESTOR_3",
             "PLUGIN_DATA",
             "PLUGIN_ROOT"
         ]
     );
     assert_eq!(
-        policy.parameters[1].1,
-        Path::new("/space"),
-        "the ancestor rules run outermost first"
+        policy.parameters[2].1,
+        Path::new("/deployment"),
+        "the metadata rules start at the outermost private root"
     );
     assert_eq!(
-        policy.parameters[2].1,
-        Path::new("/space/plugin-data"),
-        "the nested package data parent is traversable"
+        policy.parameters[4].1,
+        Path::new("/deployment/spaces/space-id"),
+        "the Space home itself is traversable"
     );
 }
 

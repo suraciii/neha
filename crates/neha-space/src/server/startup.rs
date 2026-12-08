@@ -362,6 +362,7 @@ impl SpaceServer {
         cluster_node: Option<ClusterNodeHandle>,
         policy: DeploymentPolicy,
         shared: Arc<crate::hosting::SharedTransport>,
+        private_roots: Vec<PathBuf>,
     ) -> Result<Self, ServerError> {
         let authority = public_url.as_deref().and_then(authority_of);
         let server = Self::open_with_ui_workers_with_clock_and_cluster(
@@ -384,6 +385,7 @@ impl SpaceServer {
             None,
             Some(storage),
             Some(shared),
+            private_roots,
         )
         .await?;
         let authority = authority.unwrap_or_else(|| server.browser_host.clone());
@@ -420,6 +422,7 @@ impl SpaceServer {
         pool: sqlx::PgPool,
         control_pool: sqlx::PgPool,
         shared: Arc<crate::hosting::SharedTransport>,
+        private_roots: Vec<PathBuf>,
     ) -> Result<Self, ServerError> {
         let space = space_id.parse::<Id>().map_err(|_| {
             ServerError::Config(crate::config::ConfigError::Invalid(
@@ -450,6 +453,7 @@ impl SpaceServer {
             Some(space),
             Some(storage),
             Some(shared),
+            private_roots,
         )
         .await
     }
@@ -511,6 +515,7 @@ impl SpaceServer {
             Some(space_id),
             None,
             None,
+            Vec::new(),
         )
         .await
     }
@@ -563,6 +568,7 @@ impl SpaceServer {
             None,
             None,
             None,
+            Vec::new(),
         )
         .await
     }
@@ -584,6 +590,7 @@ impl SpaceServer {
         _space_id_override: Option<Id>,
         storage_override: Option<Storage>,
         shared: Option<Arc<crate::hosting::SharedTransport>>,
+        private_roots: Vec<PathBuf>,
     ) -> Result<Self, ServerError> {
         let deployment_mode = proxy.deployment();
         // Cluster policy tests predate the PostgreSQL requirement. Keep an
@@ -662,7 +669,8 @@ impl SpaceServer {
             None => CatalogStore::with_cache(&config.catalog, catalog_cache, policy.security),
         });
         let local_hosted = local_hosted.then(|| LocalSandboxRoot::from_home(&home));
-        let local_plugins = local_plugins.then(|| LocalPluginRoot::from_home(&home));
+        let local_plugins = local_plugins
+            .then(|| LocalPluginRoot::from_home(&home).with_private_roots(private_roots.clone()));
         #[cfg(feature = "postgres")]
         let (store, identity, ownership): (
             Arc<ProjectedStore>,

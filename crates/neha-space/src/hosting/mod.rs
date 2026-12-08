@@ -1899,6 +1899,17 @@ impl Hosting {
         self.config.root.join("spaces").join(id.to_string())
     }
 
+    /// The deployment-level roots a host-native `stdio` server must not read.
+    ///
+    /// Every Hosted Space home lives below the deployment root, and the
+    /// Control Plane's host key and databases live beside it under
+    /// `<root>/host`. A `stdio` server that may run in a non-containerized
+    /// Standalone Space is therefore fenced from the deployment root as well
+    /// as from its own Space home.
+    fn stdio_private_roots(&self) -> Vec<PathBuf> {
+        vec![self.config.root.clone()]
+    }
+
     /// Returns the root domain's router.
     fn router(self: &Arc<Self>) -> Router {
         routes::router(Arc::clone(self))

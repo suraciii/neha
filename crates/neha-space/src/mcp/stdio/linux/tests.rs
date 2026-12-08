@@ -87,6 +87,7 @@ fn linux_spec() -> (TempDir, TempDir, TempDir, StdioSpec) {
         plugin_root: root.path().to_path_buf(),
         plugin_data: data.path().to_path_buf(),
         space_home: home.path().to_path_buf(),
+        private_roots: vec![home.path().to_path_buf()],
         credential: Some("stdio-credential".to_owned()),
         package_guard: None,
     };
@@ -423,6 +424,7 @@ fn the_sandbox_refuses_a_specification_that_escapes_its_directories() {
         plugin_root: root.path().to_path_buf(),
         plugin_data: data.path().to_path_buf(),
         space_home: home.path().to_path_buf(),
+        private_roots: vec![home.path().to_path_buf()],
         credential: None,
         package_guard: None,
     };

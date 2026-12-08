@@ -30,7 +30,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
-#[cfg(any(unix, windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -126,20 +126,20 @@ const WORKING_DIRECTORY_ESCAPES: &str =
     "the MCP server's working directory leaves the directory the sandbox mounts";
 
 /// The fixed reason a working directory cannot be read.
-#[cfg(any(unix, windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 const WORKING_DIRECTORY_UNREADABLE: &str = "the MCP server's working directory cannot be read";
 
 /// The fixed reason the directory a working directory hangs from cannot be
 /// read.
-#[cfg(any(unix, windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 const MOUNT_UNREADABLE: &str = "the MCP server's package or data directory cannot be read";
 
 /// The fixed reason a working directory cannot be created.
-#[cfg(any(unix, windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 const WORKING_DIRECTORY_UNCREATABLE: &str = "the MCP server's working directory cannot be created";
 
 /// The fixed reason a package-rooted working directory is not there.
-#[cfg(any(unix, windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 const WORKING_DIRECTORY_MISSING: &str = "the MCP server's working directory is not a directory";
 
 /// A stdio MCP server failed.
@@ -216,6 +216,13 @@ pub struct StdioSpec {
     pub plugin_data: PathBuf,
     /// The Space's home directory; no system mount may expose it.
     pub space_home: PathBuf,
+    /// Every root this server's sandbox denies outright.
+    ///
+    /// The Space home is always one. A Hosted Deployment adds its deployment
+    /// root, where the Control Plane's host key and databases live. A platform
+    /// with a path-based sandbox denies each root; a platform whose sandbox
+    /// mounts only chosen directories may ignore the list.
+    pub private_roots: Vec<PathBuf>,
     /// The bearer token the server may use, when the Space has one.
     pub credential: Option<String>,
     /// The temporary package copy owned by this launch. It is dropped after
@@ -232,6 +239,7 @@ impl PartialEq for StdioSpec {
             && self.plugin_root == other.plugin_root
             && self.plugin_data == other.plugin_data
             && self.space_home == other.space_home
+            && self.private_roots == other.private_roots
             && self.credential == other.credential
     }
 }
@@ -1069,7 +1077,7 @@ pub(crate) fn sandbox_unavailable_reason() -> &'static str {
 /// `PATH`, a `HOME` and a `TMPDIR` inside the mounts. A sandboxed server
 /// inherits them from the bubblewrap process; an unsandboxed one gets them from
 /// its launch environment.
-#[cfg(any(unix, windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 fn base_environment(spec: &StdioSpec) -> Vec<(OsString, OsString)> {
     vec![
         (OsString::from("PATH"), platform::sandbox_path()),
@@ -1124,7 +1132,7 @@ fn sandboxed_environment(spec: &StdioSpec) -> Vec<(OsString, OsString)> {
 }
 
 /// The package's variables, in the order the record holds them.
-#[cfg(any(unix, windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 fn package_environment(spec: &StdioSpec) -> Vec<(OsString, OsString)> {
     spec.env
         .iter()
@@ -1133,7 +1141,7 @@ fn package_environment(spec: &StdioSpec) -> Vec<(OsString, OsString)> {
 }
 
 /// The Space's two roots, written after the package's variables so they win.
-#[cfg(any(unix, windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 fn space_roots(spec: &StdioSpec) -> Vec<(OsString, OsString)> {
     vec![
         (
@@ -1148,14 +1156,14 @@ fn space_roots(spec: &StdioSpec) -> Vec<(OsString, OsString)> {
 }
 
 /// The Space's credential, when this server has one.
-#[cfg(any(unix, windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 fn credential_of(spec: &StdioSpec) -> Option<&str> {
     spec.credential
         .as_deref()
         .filter(|credential| !credential.is_empty())
 }
 
-/// The data root's walk on a Unix machine, anchored to opened descriptors.
+/// The data root's walk on Linux or macOS, anchored to opened descriptors.
 ///
 /// The root is opened first, and every step is relative to the descriptor of
 /// the directory before it: `statat` with `AT_SYMLINK_NOFOLLOW` classifies the
@@ -1170,7 +1178,7 @@ fn credential_of(spec: &StdioSpec) -> Option<&str> {
 /// Linux's bubblewrap launch and macOS's Seatbelt launch share this walk: both
 /// mount the package's data directory at its canonical path, and both must
 /// refuse a symlink another process planted in it.
-#[cfg(unix)]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn walk_data_root(
     canonical_root: &Path,
     relative: &Path,
@@ -1227,7 +1235,7 @@ fn walk_data_root(
 /// is not a failure: `mkdirat` answers `EEXIST`, and the caller's `openat`
 /// still decides whether the component is a directory it can enter. A file or
 /// link that replaced it is refused there.
-#[cfg(unix)]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn create_data_component(directory: &rustix::fd::OwnedFd, name: &Path) -> Result<(), StdioError> {
     use rustix::fs::{Mode, mkdirat};
 
@@ -1242,7 +1250,7 @@ fn create_data_component(directory: &rustix::fd::OwnedFd, name: &Path) -> Result
 /// The component's type was checked with `statat` first, so these are the
 /// races and permission failures left: either way the walk refuses instead of
 /// creating or starting anything through the path.
-#[cfg(unix)]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn working_directory_open_error(error: rustix::io::Errno) -> StdioError {
     match error {
         // `O_NOFOLLOW` refuses a symlink that replaced the checked directory
@@ -1261,7 +1269,7 @@ fn working_directory_open_error(error: rustix::io::Errno) -> StdioError {
 ///
 /// Validation is static; this also resolves the working directory, creating a
 /// missing data-rooted one a component at a time.
-#[cfg(any(unix, windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 fn prepare_launch(spec: &StdioSpec) -> Result<(), StdioError> {
     validate_spec(spec)?;
     resolve_working_directory(spec, true)?;
@@ -1275,7 +1283,7 @@ fn prepare_launch(spec: &StdioSpec) -> Result<(), StdioError> {
 /// directory inside the root the sandbox mounts. The checks are the launch's
 /// own, minus the directory creation, so a listing reports the reason a launch
 /// would and leaves the disk as it was.
-#[cfg(any(unix, windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 fn check_launch_spec(spec: &StdioSpec) -> Result<(), StdioError> {
     validate_spec(spec)?;
     resolve_working_directory(spec, false)?;
@@ -1296,7 +1304,7 @@ fn check_launch_spec(spec: &StdioSpec) -> Result<(), StdioError> {
 /// `create` is false for the checks a listing makes: a data-rooted component
 /// that does not exist yet is accepted there (the launch creates it), and
 /// nothing on disk changes.
-#[cfg(any(unix, windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 fn resolve_working_directory(spec: &StdioSpec, create: bool) -> Result<PathBuf, StdioError> {
     let (root, relative, data_rooted) =
         if let Ok(relative) = spec.cwd.strip_prefix(&spec.plugin_root) {
@@ -1309,7 +1317,7 @@ fn resolve_working_directory(spec: &StdioSpec, create: bool) -> Result<PathBuf, 
     let canonical_root =
         std::fs::canonicalize(root).map_err(|_| unusable_error(MOUNT_UNREADABLE))?;
     if data_rooted {
-        #[cfg(unix)]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         return walk_data_root(&canonical_root, relative, create);
         #[cfg(windows)]
         return platform::walk_data_root(&canonical_root, relative, create);
@@ -1322,7 +1330,7 @@ fn resolve_working_directory(spec: &StdioSpec, create: bool) -> Result<PathBuf, 
 /// The path is resolved and checked against the canonical package root, so the
 /// server starts in the package and never outside it. Nothing is created: a
 /// package directory is read-only to the Space.
-#[cfg(any(unix, windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 fn walk_package_working_directory(
     canonical_root: &Path,
     relative: &Path,
@@ -1356,7 +1364,7 @@ fn walk_package_working_directory(
 ///
 /// The final directory is opened as a directory, not merely named: the sandbox
 /// `chdir`s the server into it, so a path that no longer opens is refused.
-#[cfg(any(unix, windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 fn finish_working_directory(resolved: &Path) -> Result<(), StdioError> {
     std::fs::read_dir(resolved).map_err(|_| unusable_error(WORKING_DIRECTORY_UNREADABLE))?;
     Ok(())

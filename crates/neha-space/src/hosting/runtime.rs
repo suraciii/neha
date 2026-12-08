@@ -875,6 +875,7 @@ impl Hosting {
                 pool.clone(),
                 control.clone(),
                 Arc::clone(&self.shared_transport),
+                self.stdio_private_roots(),
             )
             .await?
         } else {
@@ -891,6 +892,7 @@ impl Hosting {
                 cluster_node,
                 self.policy.clone(),
                 Arc::clone(&self.shared_transport),
+                self.stdio_private_roots(),
             )
             .await?
         };
@@ -908,6 +910,7 @@ impl Hosting {
             cluster_node,
             self.policy.clone(),
             Arc::clone(&self.shared_transport),
+            self.stdio_private_roots(),
         )
         .await?;
         let server = Arc::new(server);

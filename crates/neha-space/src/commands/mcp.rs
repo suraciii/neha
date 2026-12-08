@@ -286,6 +286,7 @@ pub(super) async fn stdio_spec(
         plugin_root,
         plugin_data,
         space_home: local_plugins.space_home().to_path_buf(),
+        private_roots: local_plugins.private_roots().to_vec(),
         credential,
         package_guard: Some(guard),
     })
@@ -330,6 +331,7 @@ async fn stdio_launchable(
         plugin_root,
         plugin_data,
         space_home: local_plugins.space_home().to_path_buf(),
+        private_roots: local_plugins.private_roots().to_vec(),
         credential: None,
         package_guard: Some(guard),
     };
