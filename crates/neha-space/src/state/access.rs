@@ -539,11 +539,13 @@ pub(crate) trait StateAccess: StateCollections {
         None
     }
 
-    /// The still-active Runs of each preloaded cascade scope.
+    /// The still-active Runs of each preloaded Bot scope's own Bot.
     ///
     /// A Bot deletion reads these to refuse a cascade that would remove a live
     /// Run, without scanning the resident Run history or trusting a Chat index
-    /// whose active set a complete State does not carry.
+    /// whose active set a complete State does not carry. Only the Bot's own
+    /// Runs appear: a foreign Bot's active Run in a removed private Chat goes
+    /// with the Chat, as it always has.
     fn preloaded_active_run_ids(&self) -> Option<&BTreeMap<RunScope, BTreeSet<Id>>> {
         None
     }

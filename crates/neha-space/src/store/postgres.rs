@@ -2884,31 +2884,28 @@ async fn read_preload(
             }
             RunScope::Chats(chats) => chats,
         };
+        // A Chat scope only names Runs to remove. Only a Bot scope's own Runs
+        // may refuse the deletion, so only its `bot_id` query feeds the guard.
         for chunk in chats.chunks(PRELOAD_CHUNK) {
             let rows = space_raw_query(
                 space_id,
-                &format!(
-                    "SELECT run_id, (status IN ({ACTIVE_RUN_STATUSES})) AS active \
-                     FROM proj_runs WHERE space_id = $1 AND chat_id = ANY($2)"
-                ),
+                "SELECT run_id FROM proj_runs WHERE space_id = $1 AND chat_id = ANY($2)",
             )
             .bind(*space_id.as_uuid())
             .bind(chunk.iter().map(Id::to_string).collect::<Vec<_>>())
             .fetch_all(&mut *transaction)
             .await?;
             for row in rows {
-                let run = required_id(row.try_get("run_id")?)?;
-                if row.try_get::<bool, _>("active")? {
-                    active.insert(run);
-                }
-                ids.insert(run);
+                ids.insert(required_id(row.try_get("run_id")?)?);
             }
         }
         run_ids.entry(scope.clone()).or_default().extend(ids);
-        active_run_ids
-            .entry(scope.clone())
-            .or_default()
-            .extend(active);
+        if matches!(scope, RunScope::Bot { .. }) {
+            active_run_ids
+                .entry(scope.clone())
+                .or_default()
+                .extend(active);
+        }
     }
     transaction.commit().await?;
     Ok(PreloadBatch::from_projection(
@@ -7548,7 +7545,7 @@ mod preload_tests {
         let (bot_run, foreign_run, chat_run, unrelated) =
             (Id::new(), Id::new(), Id::new(), Id::new());
         insert_run(&pool, space, bot_run, other_chat, bot, "running", 1).await;
-        insert_run(&pool, space, foreign_run, chat_a, other_bot, "succeeded", 2).await;
+        insert_run(&pool, space, foreign_run, chat_a, other_bot, "running", 2).await;
         insert_run(&pool, space, chat_run, chat_b, bot, "waiting", 3).await;
         insert_run(&pool, space, unrelated, other_chat, other_bot, "running", 4).await;
 
@@ -7582,10 +7579,7 @@ mod preload_tests {
             batch.run_ids.get(&chat_scope),
             Some(&BTreeSet::from([foreign_run]))
         );
-        assert_eq!(
-            batch.active_run_ids.get(&chat_scope),
-            Some(&BTreeSet::new())
-        );
+        assert!(!batch.active_run_ids.contains_key(&chat_scope));
 
         let empty_scope = RunScope::Bot {
             bot: Id::new(),
@@ -7634,10 +7628,7 @@ mod preload_tests {
             .await
             .unwrap();
         assert_eq!(batch.run_ids.get(&scope), Some(&BTreeSet::from([target])));
-        assert_eq!(
-            batch.active_run_ids.get(&scope),
-            Some(&BTreeSet::from([target]))
-        );
+        assert!(!batch.active_run_ids.contains_key(&scope));
     }
 
     fn skip() -> Option<String> {

@@ -3041,30 +3041,29 @@ async fn read_preload(
             }
             RunScope::Chats(chats) => chats,
         };
+        // A Chat scope only names Runs to remove. Only a Bot scope's own Runs
+        // may refuse the deletion, so only its `bot_id` query feeds the guard.
         for chunk in chats.chunks(PRELOAD_CHUNK) {
             let placeholders = std::iter::repeat_n("?", chunk.len())
                 .collect::<Vec<_>>()
                 .join(", ");
             let mut query = sqlx::query(sqlx::AssertSqlSafe(format!(
-                "SELECT run_id, (status IN ({ACTIVE_RUN_STATUSES})) AS active \
-                 FROM proj_runs WHERE chat_id IN ({placeholders})"
+                "SELECT run_id FROM proj_runs WHERE chat_id IN ({placeholders})"
             )));
             for chat in chunk {
                 query = query.bind(chat.to_string());
             }
             for row in query.fetch_all(&mut *transaction).await? {
-                let run = required_id(row.try_get("run_id")?)?;
-                if row.try_get::<i64, _>("active")? == 1 {
-                    active.insert(run);
-                }
-                ids.insert(run);
+                ids.insert(required_id(row.try_get("run_id")?)?);
             }
         }
         run_ids.entry(scope.clone()).or_default().extend(ids);
-        active_run_ids
-            .entry(scope.clone())
-            .or_default()
-            .extend(active);
+        if matches!(scope, RunScope::Bot { .. }) {
+            active_run_ids
+                .entry(scope.clone())
+                .or_default()
+                .extend(active);
+        }
     }
     transaction.commit().await?;
     Ok(PreloadBatch::from_projection(
@@ -5956,7 +5955,7 @@ mod preload_tests {
         let (bot_run, foreign_run, chat_run, unrelated) =
             (Id::new(), Id::new(), Id::new(), Id::new());
         insert_run(&pool, bot_run, other_chat, bot, "running", 1).await;
-        insert_run(&pool, foreign_run, chat_a, other_bot, "succeeded", 2).await;
+        insert_run(&pool, foreign_run, chat_a, other_bot, "running", 2).await;
         insert_run(&pool, chat_run, chat_b, bot, "waiting", 3).await;
         insert_run(&pool, unrelated, other_chat, other_bot, "running", 4).await;
 
@@ -5973,11 +5972,18 @@ mod preload_tests {
             batch.run_ids.get(&scope),
             Some(&BTreeSet::from([bot_run, foreign_run, chat_run]))
         );
-        // The guard sees a live Run the deletion would remove, whether it is
-        // the Bot's own or one queued in a private Chat it removes.
+        // Only the Bot's own active Runs may refuse the deletion. The
+        // foreign Bot's active Run in its private Chat is removed with the
+        // Chat but never guards it.
         assert_eq!(
             batch.active_run_ids.get(&scope),
             Some(&BTreeSet::from([bot_run, chat_run]))
+        );
+        assert!(
+            !batch
+                .active_run_ids
+                .get(&scope)
+                .is_some_and(|active| active.contains(&foreign_run))
         );
 
         let chat_scope = RunScope::Chats(vec![chat_a]);
@@ -5989,11 +5995,8 @@ mod preload_tests {
             batch.run_ids.get(&chat_scope),
             Some(&BTreeSet::from([foreign_run]))
         );
-        // The only Run in this Chat ended, so nothing is active.
-        assert_eq!(
-            batch.active_run_ids.get(&chat_scope),
-            Some(&BTreeSet::new())
-        );
+        // A Chat scope feeds no activity guard.
+        assert!(!batch.active_run_ids.contains_key(&chat_scope));
 
         let empty_scope = RunScope::Bot {
             bot: Id::new(),
@@ -6038,10 +6041,7 @@ mod preload_tests {
             .await
             .unwrap();
         assert_eq!(batch.run_ids.get(&scope), Some(&BTreeSet::from([target])));
-        assert_eq!(
-            batch.active_run_ids.get(&scope),
-            Some(&BTreeSet::from([target]))
-        );
+        assert!(!batch.active_run_ids.contains_key(&scope));
     }
 
     #[tokio::test]

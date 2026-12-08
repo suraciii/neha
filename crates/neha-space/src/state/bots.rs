@@ -207,16 +207,38 @@ where
         None => None,
     };
     // A preloaded batch may not walk the resident Run history, so the
-    // projection names the still-active Runs of the cascade scope. A Run the
-    // deletion would remove while it is still live therefore refuses the
-    // cascade. The complete-State path keeps its historical walk.
+    // projection names the Bot's own still-active Runs. A Run the deletion
+    // would remove while it is still live therefore refuses the cascade,
+    // unless an earlier event in this batch already ended or removed it. The
+    // complete-State path keeps its historical walk.
     let active = match state.preloaded_run_ids() {
         Some(_) => {
             let active = state
                 .preloaded_active_run_ids()
                 .and_then(|scopes| scopes.get(&scope))
                 .ok_or("the preload omitted the active Runs of a Bot deletion")?;
-            !active.is_empty()
+            let mut blocked = false;
+            for run in active {
+                // The projection named this Run as active when the batch
+                // began. An earlier event in the same batch may have ended or
+                // removed it, so the overlay decides: a tombstone is gone, a
+                // terminal view no longer blocks, and a Run the partial State
+                // does not carry still counts because the preload proved it.
+                match state.run(run) {
+                    Lookup::Loaded(view) => {
+                        blocked |= matches!(
+                            view.status,
+                            RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
+                        );
+                    }
+                    Lookup::Absent => {}
+                    Lookup::NotLoaded(_) => blocked = true,
+                }
+                if blocked {
+                    break;
+                }
+            }
+            blocked
         }
         None => state.runs().any(|run| {
             matches!(

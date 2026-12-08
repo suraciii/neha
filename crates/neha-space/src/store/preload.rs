@@ -232,11 +232,12 @@ pub(crate) struct PreloadBatch {
     /// Keyed by the event's scope because one batch may remove Runs for
     /// several cascades and the reducer must delete only its own event's Runs.
     pub(crate) run_ids: BTreeMap<RunScope, BTreeSet<Id>>,
-    /// The still-active Runs of each cascade scope.
+    /// The still-active Runs of each Bot scope's own Bot.
     ///
     /// A Bot deletion refuses a cascade that would remove a live Run without
-    /// reading a resident Run view. The reader keeps the subset so the guard
-    /// only needs the typed ids.
+    /// reading a resident Run view. Only the Bot's own Runs may refuse it, so
+    /// the reader filters this subset by the scope's `bot_id`; a Chat scope
+    /// carries none.
     pub(crate) active_run_ids: BTreeMap<RunScope, BTreeSet<Id>>,
 }
 
@@ -303,7 +304,7 @@ impl PreloadBatch {
     /// rather than unloaded, and a returned row always belongs to its own
     /// Conversation. A whole scope is complete once its query succeeded. The
     /// `run_ids` are the reader's `proj_runs` result for each cascade scope,
-    /// keyed by that scope; `active_run_ids` names the live Runs there.
+    /// keyed by that scope; `active_run_ids` names the Bot's own live Runs there.
     pub(crate) fn from_projection(
         watermark: Seq,
         request: PreloadRequest,
