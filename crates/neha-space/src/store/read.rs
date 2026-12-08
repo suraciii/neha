@@ -27,7 +27,7 @@ use crate::projection::{
     ActionRow, CompactionRow, FileRow, MessageRow, PageRow, RunRow, TaskRow, ThreadRow,
 };
 use crate::state::{
-    ActionView, BotUsage, ChatStatus, CompactionView, FileView, MessageView, RunView,
+    ActionView, BotUsage, ChatStatus, CompactionView, FileView, HistoryKey, MessageView, RunView,
     StandingWorkFireView, State, TaskView, ThreadView,
 };
 
@@ -158,7 +158,7 @@ pub(crate) struct HistorySnapshot {
     pub(crate) acting: Id,
     pub(crate) cutoff: Seq,
     pub(crate) messages: Vec<MessageView>,
-    pub(crate) files: HashMap<Id, FileView>,
+    pub(crate) files: HashMap<HistoryKey, FileView>,
     pub(crate) compactions: Vec<CompactionView>,
     pub(crate) runs: HashMap<Id, RunView>,
 }
@@ -174,7 +174,10 @@ impl HistorySnapshot {
 
     /// Renders one Message with the File row from this same snapshot.
     pub(crate) fn model_text(&self, message: &MessageView) -> String {
-        let Some(file) = message.file.and_then(|file| self.files.get(&file)) else {
+        let Some(file) = message
+            .file
+            .and_then(|file| self.files.get(&(file, message.chat)))
+        else {
             return message.text.clone();
         };
         let line = format!(
@@ -207,8 +210,8 @@ impl HistorySnapshot {
         let files = messages
             .iter()
             .filter_map(|message| message.file)
-            .filter_map(|file| state.files.iter().find(|view| view.id == file))
-            .map(|file| (file.id, file.clone()))
+            .filter_map(|file| state.files.get(request.chat, file))
+            .map(|file| ((file.id, file.chat), file.clone()))
             .collect();
         let compactions = state
             .compactions
@@ -747,6 +750,7 @@ pub(crate) const PG_MESSAGE_COLUMNS: &str = "message_id, chat_id, thread_id, run
 pub(crate) const PG_THREAD_COLUMNS: &str = "thread_id, group_id, author, preview, card_kind, file_id, created, created_seq, reply_count::BIGINT AS reply_count, latest_json, participants_json, last_activity, last_activity_seq, last_run_status";
 #[cfg(feature = "postgres")]
 pub(crate) const PG_RUN_COLUMNS: &str = "run_id, chat_id, thread_id, bot_id, acting_id, command_id, message_id, origin, quiet::BIGINT AS quiet, standing_work_id, standing_scheduled_at, standing_command, standing_interval, standing_generation, standing_manual::BIGINT AS standing_manual, status, started_at, started_seq, seq, usage_seq, reply_id, error, approval_id, vault_request_id, question_id, cwd, cwd_writable::BIGINT AS cwd_writable, computer_id, access_json, usage_uncached_input, usage_cache_read, usage_cache_write, usage_output, usage_reasoning, steps_json, actions_json, plan_json, waiting_json, subagent, subagent_title, subagent_parent, input, result, delivered::BIGINT AS delivered";
+#[cfg(feature = "postgres")]
 pub(crate) const PG_ACTION_COLUMNS: &str = "action_id, run_id, step::BIGINT AS step, seq, tool, arguments_json, server_id, skill_id, script, script_sha256, finished::BIGINT AS finished, status, output, shell_json, truncated::BIGINT AS truncated, omitted_bytes, error, image_sha256";
 #[cfg(feature = "postgres")]
 pub(crate) const PG_PAGE_COLUMNS: &str = "page_id, chat_id, owner_id, bot_id, title, access, read_only::BIGINT AS read_only, current_version::BIGINT AS current_version, media_type, size, sha256, created, updated, seq";

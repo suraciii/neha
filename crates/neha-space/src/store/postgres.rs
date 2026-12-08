@@ -2244,7 +2244,7 @@ async fn read_history_snapshot(
         .await?;
         for row in rows {
             let file = row.into_view()?;
-            files.insert(file.id, file);
+            files.insert((file.id, file.chat), file);
         }
     }
 
@@ -4431,7 +4431,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(fresh.messages.len(), 2);
-        assert!(fresh.files.contains_key(&fixture.file));
+        assert!(fresh.files.contains_key(&(fixture.file, fixture.chat)));
         assert_eq!(fresh.compactions.len(), 1);
         assert!(fresh.run(fixture.child).is_some());
 

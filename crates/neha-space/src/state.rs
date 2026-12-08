@@ -21,9 +21,13 @@ use neha::vault::{VaultBots, VaultKind};
 use neha_loop::tools;
 use serde::{Deserialize, Serialize};
 
+pub(crate) use access::{
+    Lookup, ReadSet, StateAccess, StateCollections, optional, present, required,
+};
 #[cfg(test)]
-pub(crate) use access::Lookup;
-pub(crate) use access::{ReadSet, StateAccess, StateCollections, optional, present, required};
+pub(crate) use history::HistoryChange;
+pub(crate) use history::HistoryKey;
+pub use history::{HistoryCollection, HistoryIntoIter, HistoryIter};
 pub use neha::record::RunStatus;
 /// A File, as the projection holds it and a client reads it.
 pub use neha::surface::FileSummary as FileView;
@@ -56,6 +60,7 @@ mod bots;
 mod chats;
 mod computers;
 mod groups;
+mod history;
 mod mcp;
 mod memory;
 mod pages;
@@ -1857,8 +1862,8 @@ pub struct State {
     pub(crate) chat_runs: HashMap<Id, chats::ChatRuns>,
     /// The Messages, in cursor order.
     pub messages: Vec<MessageView>,
-    /// The Files, in cursor order.
-    pub files: Vec<FileView>,
+    /// The Files, keyed by ID and indexed in cursor and Conversation order.
+    pub files: HistoryCollection<FileView>,
     /// The Pages, by identifier.
     pub pages: HashMap<Id, PageRecord>,
     /// The lightweight Page authorization index, by Page identifier.
