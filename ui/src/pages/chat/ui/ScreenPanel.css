@@ -1,0 +1,373 @@
+@layer pages {
+  /* A Bot's screen: a picture of its desktop, beside the Messages.
+   The card is the wider viewport's shape. A phone gives the screen its own
+   room: the same head and controls, over the whole viewport, with the Chat
+   and its draft underneath. */
+
+  .screen {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    margin: 0 16px 12px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--raised);
+    overflow: hidden;
+  }
+
+  /* The phone's room: one surface above the Chat, below the client's dialogs. */
+
+  .screen.screen--room,
+  .screen.screen--expanded {
+    position: fixed;
+    inset: 0;
+    z-index: 30;
+    height: var(--viewport-height, 100%);
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+    background: var(--bg);
+    overscroll-behavior: contain;
+    overflow: hidden;
+    touch-action: none;
+  }
+
+  .screen__head {
+    display: flex;
+    flex: none;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    min-height: 44px;
+    padding: 4px 10px;
+    background: var(--raised);
+    border-bottom: 1px solid var(--line);
+  }
+
+  .screen__title {
+    min-width: 0;
+    margin: 0;
+    overflow: hidden;
+    color: var(--ink);
+    font-size: 13px;
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .screen__spacer {
+    flex: 1 1 auto;
+  }
+
+  .screen__state {
+    flex: none;
+    padding: 1px 8px;
+    border-radius: 999px;
+    background: var(--sunken);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .screen__state--live {
+    background: var(--accent);
+    /* The badge sits on the app's accent, not on the screen picture: the ground
+     colour keeps it legible in both themes, where the screen's white ink would
+     vanish on the dark theme's light accent. */
+    color: var(--bg);
+  }
+
+  .screen__back,
+  .screen__close {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--ink-2);
+    cursor: pointer;
+  }
+
+  .screen__back:hover,
+  .screen__close:hover {
+    color: var(--ink);
+    background: var(--sunken);
+  }
+
+  /* The display's own coordinate space. The stage is transformed; the viewport
+   clips it, so a zoomed picture never paints over the Chat or the toolbar. */
+
+  .screen__viewport {
+    position: relative;
+    flex: 1 1 auto;
+    min-height: 0;
+    height: min(60vh, 520px);
+    overflow: hidden;
+    background: var(--screen-ground);
+    overscroll-behavior: contain;
+    touch-action: none;
+  }
+
+  .screen__stage {
+    position: absolute;
+    top: 0;
+    left: 0;
+    transform-origin: 0 0;
+    will-change: transform;
+  }
+
+  /* noVNC creates its own canvas here, so the box owns the display's size. */
+
+  .screen__view {
+    position: relative;
+    overflow: hidden;
+  }
+
+  .screen__viewport canvas,
+  .screen__view canvas {
+    display: block;
+    outline: none;
+  }
+
+  /* The canvas holds the keyboard while the User controls the screen, so it
+   shows the focus ring a control shows. */
+
+  .screen__view canvas:focus {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+
+  .screen__viewport--failed {
+    background: repeating-linear-gradient(
+      45deg,
+      var(--screen-grid),
+      var(--screen-grid) 10px,
+      var(--screen-grid-alt) 10px,
+      var(--screen-grid-alt) 20px
+    );
+  }
+
+  /* Starting, failed, and closed read in the picture's own dark ground. */
+
+  .screen__overlay {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: var(--sp-5);
+    background: var(--screen-ground);
+  }
+
+  /* A failed picture keeps its woven ground under the reason. */
+
+  .screen__viewport--failed .screen__overlay {
+    background: transparent;
+  }
+
+  .screen__note {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 0;
+    padding: 6px 10px 10px;
+    color: var(--screen-note);
+    font-size: 13px;
+  }
+
+  .screen__overlay .screen__note {
+    flex-direction: column;
+    align-items: center;
+    padding: 0;
+    text-align: center;
+  }
+
+  .screen__retry {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 32px;
+    padding: 3px 12px;
+    border: 1px solid var(--screen-line);
+    border-radius: var(--r-sm);
+    background: var(--screen-control);
+    color: inherit;
+    font: inherit;
+    text-decoration: none;
+    cursor: pointer;
+  }
+
+  /* Who holds the screen, and the one action that changes it: Take control, or
+   I'm done. The head wraps on a narrow viewport instead of squeezing them. */
+
+  .screen__control {
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .screen__control--you {
+    color: var(--ink);
+    font-weight: 600;
+  }
+
+  .screen__action {
+    flex: none;
+    min-height: 32px;
+    padding: 0 12px;
+    font-size: var(--text-sm);
+  }
+
+  /* A claim the Space refused reads as the error it is, on the raised shell
+   above the picture's own dark ground. */
+
+  .screen__note--error {
+    align-items: flex-start;
+    padding: 8px 12px;
+    border-top: 1px solid var(--danger-line);
+    background: var(--danger-soft);
+    color: var(--danger);
+  }
+
+  /* The zoom controls sit under the picture: the reader's thumb reaches them,
+   and they name the fit instead of asking the reader to infer it. */
+
+  .screen__foot {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    gap: 2px;
+    padding: 6px 10px 8px;
+    border-top: 1px solid var(--line);
+    background: var(--raised);
+  }
+
+  .screen__hint {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.35;
+  }
+
+  .screen__tools {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .screen__tool {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--ink-2);
+    cursor: pointer;
+  }
+
+  .screen__tool:hover:not(:disabled) {
+    color: var(--ink);
+    background: var(--sunken);
+  }
+
+  .screen__tool:disabled {
+    opacity: 0.35;
+    cursor: default;
+  }
+
+  .screen__fit {
+    min-width: 56px;
+    height: 36px;
+    padding: 0 10px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--raised);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
+    cursor: pointer;
+  }
+
+  .screen__fit--on {
+    border-color: var(--line-strong);
+    background: var(--accent-soft);
+    color: var(--ink);
+    font-weight: 500;
+  }
+
+  /* The room's head and foot carry the device's safe areas; the picture keeps
+   the room between them. */
+
+  .screen--room .screen__head,
+  .screen--expanded .screen__head {
+    flex-wrap: nowrap;
+    min-height: 56px;
+    padding: calc(6px + var(--safe-top)) calc(12px + var(--safe-right)) 6px
+      calc(12px + var(--safe-left));
+  }
+
+  .screen--room .screen__title,
+  .screen--expanded .screen__title {
+    flex: 0 1 auto;
+    font-size: var(--text-lg);
+  }
+
+  .screen--room .screen__back {
+    width: 44px;
+    height: 44px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--raised);
+    color: var(--ink);
+  }
+
+  .screen--room .screen__control {
+    display: none;
+  }
+
+  .screen--room .screen__viewport,
+  .screen--expanded .screen__viewport {
+    flex: 1 1 auto;
+    height: auto;
+  }
+
+  .screen--room .screen__foot,
+  .screen--expanded .screen__foot {
+    padding: 8px calc(12px + var(--safe-right)) calc(8px + var(--safe-bottom))
+      calc(12px + var(--safe-left));
+  }
+
+  /* A phone's zoom controls sit in the middle of the foot, where either thumb
+   reaches them; the hint above them shares that centre. */
+
+  .screen--room .screen__hint {
+    text-align: center;
+  }
+
+  .screen--room .screen__tools {
+    justify-content: center;
+  }
+
+  .screen--room .screen__tools .screen__spacer {
+    display: none;
+  }
+
+  .screen--room .screen__tool {
+    width: 44px;
+    height: 44px;
+  }
+
+  .screen--room .screen__fit {
+    min-width: 72px;
+    height: 44px;
+    font-size: var(--text-md);
+  }
+}

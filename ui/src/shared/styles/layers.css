@@ -1,0 +1,4 @@
+/* One cascade order for the whole client. The entry imports this sheet before
+   any layered rule, so every component layer resolves against the same list
+   instead of against import order. */
+@layer reset, tokens, primitives, shell, pages, overrides;

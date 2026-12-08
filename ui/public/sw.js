@@ -187,6 +187,17 @@ self.addEventListener("activate", (event) => {
   );
 });
 
+// Control-Plane entry pages share this origin, but none of them is the Space's
+// shell: a navigation to one must neither read nor replace the `/` shell cache,
+// or a later Space visit would open the wrong client. This set is the one place
+// that decision lives.
+const TRUSTED_PAGES = new Set(["/admin", "/desktop.html", "/device", "/host.html", "/spaces.html"]);
+
+function isTrustedPage(pathname) {
+  const page = pathname.length > 1 && pathname.endsWith("/") ? pathname.slice(0, -1) : pathname;
+  return TRUSTED_PAGES.has(page);
+}
+
 self.addEventListener("fetch", (event) => {
   const request = event.request;
   if (request.method !== "GET") return;
@@ -196,7 +207,7 @@ self.addEventListener("fetch", (event) => {
   if (url.pathname.startsWith("/api") || url.pathname === "/healthz") return;
 
   if (request.mode === "navigate") {
-    const trustedPage = url.pathname === "/desktop.html" || url.pathname === "/spaces.html";
+    const trustedPage = isTrustedPage(url.pathname);
     // Keep the worker alive for a background refresh without making the
     // navigation wait for it. waitUntil is called while the event is still
     // being dispatched.
@@ -216,7 +227,7 @@ self.addEventListener("fetch", (event) => {
         }
         try {
           const response = await fetch(request);
-          // The trusted launcher pages are not the Space's shell: caching one
+          // The Control-Plane pages are not the Space's shell: caching one
           // would replace the client a later navigation opens.
           if (!trustedPage && (await isShell(response))) {
             try {

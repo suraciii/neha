@@ -1,0 +1,859 @@
+@layer pages {
+  .settings-vault__empty {
+    padding-inline: 0;
+  }
+
+  .model-thinking {
+    display: grid;
+    gap: 10px;
+    flex-basis: 100%;
+    padding-top: 10px;
+    border-top: 1px solid var(--line-soft);
+  }
+
+  /* One offered level: the enable control beside the value it sends. */
+
+  .model-thinking__rows {
+    display: grid;
+    gap: var(--sp-2);
+  }
+
+  .model-thinking__row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: var(--sp-3);
+    align-items: center;
+  }
+
+  /* Enrollment and the one-time invitation answer are hairline groups on the
+   Settings surface, never cards inside the dialog. The QR code keeps its own
+   fixed light ground and quiet zone so it reads from the screen. */
+
+  .invite {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-4);
+    align-items: flex-start;
+    padding: var(--sp-3) 0;
+    border-top: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
+    border-radius: 0;
+    background: transparent;
+  }
+
+  .invite__details {
+    display: grid;
+    gap: var(--sp-2);
+    flex: 1 1 260px;
+    min-width: 0;
+  }
+
+  .invite__link {
+    display: block;
+    padding: var(--sp-2) 10px;
+    border: 1px solid var(--line-soft);
+    border-radius: var(--r-sm);
+    background: var(--raised);
+    color: var(--ink);
+    font-size: var(--text-sm);
+    overflow-wrap: anywhere;
+    user-select: all;
+  }
+
+  .invite__actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+    align-items: center;
+  }
+
+  .invite__qr {
+    flex: none;
+    width: 200px;
+    height: 200px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--r-sm);
+  }
+
+  .invite__qr-ground {
+    fill: var(--qr-ground);
+  }
+
+  .invite__qr-modules {
+    fill: var(--qr-modules);
+  }
+
+  .settings-models__usage {
+    margin: 0;
+    line-height: 1.5;
+  }
+
+  .settings-models__usage a {
+    color: inherit;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  .settings-models__usage a:hover {
+    color: var(--ink);
+  }
+
+  .settings__back {
+    display: grid;
+    place-items: center;
+    width: 36px;
+    height: 36px;
+    flex: none;
+    border-radius: var(--r-sm);
+    color: var(--ink-3);
+    transition:
+      background-color 140ms var(--ease-soft),
+      color 140ms var(--ease-soft),
+      transform 140ms var(--ease-soft);
+  }
+
+  .settings__back:hover {
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
+
+  .settings__back:active {
+    transform: translateY(1px);
+  }
+
+  /* The list of sections beside the chosen one: quiet labels on the sheet's own
+   white surface, divided from the pane by one hairline. */
+
+  .settings__body {
+    display: grid;
+    grid-template-columns: 224px minmax(0, 1fr);
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+  }
+
+  .settings__nav {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-height: 0;
+    overflow-y: auto;
+    padding: var(--sp-3);
+    border-right: 1px solid var(--line);
+    background: var(--raised);
+  }
+
+  .settings__item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 10px;
+    border-radius: var(--r-sm);
+    color: var(--ink-2);
+    font-size: var(--text-md);
+    font-weight: 450;
+    text-align: start;
+    transition:
+      background-color 140ms var(--ease-soft),
+      color 140ms var(--ease-soft),
+      transform 140ms var(--ease-soft);
+  }
+
+  .settings__item:hover {
+    background: var(--ink-hover-soft);
+  }
+
+  .settings__item.is-active {
+    background: var(--accent-soft);
+    color: var(--ink);
+  }
+
+  .settings__item:active {
+    transform: translateY(1px);
+  }
+
+  .settings__item .icon {
+    color: var(--ink-4);
+  }
+
+  .settings__item.is-active .icon {
+    color: var(--accent-2);
+  }
+
+  .settings__item-name {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .settings__group {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .settings__group + .settings__group {
+    margin-top: var(--sp-4);
+  }
+
+  .settings__group-title {
+    padding: var(--sp-2) 10px var(--sp-1);
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    font-weight: 500;
+  }
+
+  .settings__pane {
+    min-width: 0;
+    max-width: var(--measure-read);
+    overflow-x: hidden;
+    overflow-y: auto;
+    padding: var(--sp-5) var(--sp-6) var(--sp-8);
+  }
+
+  /* One section of settings: a heading, its own words, and its rows. It is not a
+   card, because the dialog is the surface that holds it. */
+
+  .settings-section {
+    display: grid;
+    gap: var(--sp-4);
+  }
+
+  .settings-section + .settings-section {
+    margin-top: var(--sp-7);
+    padding-top: var(--sp-6);
+    border-top: 1px solid var(--line);
+  }
+
+  .settings-section__title {
+    font-size: var(--text-lg);
+    line-height: 1.25;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+  }
+
+  .settings-section__meta {
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+  }
+
+  .settings-account > .settings-account__block + .settings-account__block {
+    margin-top: var(--sp-2);
+    padding-top: var(--sp-5);
+    border-top: 1px solid var(--line);
+  }
+
+  .settings-preferences__group + .settings-preferences__group {
+    margin-top: var(--sp-6);
+    padding-top: var(--sp-5);
+    border-top: 1px solid var(--line);
+  }
+
+  /* A command stays selectable and wraps inside its own quiet field. Copy stays
+   beside it on a wide pane and may wrap below on a phone without losing its
+   40px target. */
+
+  .command-snippet {
+    display: grid;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
+  .command-snippet__description {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+  }
+
+  .command-snippet__row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
+  .command-snippet__code {
+    flex: 1 1 220px;
+    min-width: 0;
+    margin: 0;
+    padding: 10px 12px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--r-sm);
+    background: var(--sunken);
+    color: var(--ink);
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .command-snippet__copy {
+    flex: none;
+    min-height: 40px;
+  }
+
+  .command-snippet__status {
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+  }
+
+  /* The Model section: one screen for the Space's Models. The section's head
+   states the default; each Provider is a hairline row that opens in place; the
+   add action is one quiet button under the list. */
+
+  .model-head {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-4);
+  }
+
+  .model-default {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-height: 32px;
+    padding: 2px 0;
+    border-radius: var(--r-sm);
+    color: var(--ink-2);
+    font-size: var(--text-md);
+    transition: color 140ms var(--ease-soft);
+  }
+
+  .model-default:hover:not(:disabled) {
+    color: var(--ink);
+  }
+
+  .model-default:disabled {
+    color: var(--ink-3);
+  }
+
+  .model-default__label {
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+  }
+
+  .model-default .icon {
+    color: var(--ink-4);
+  }
+
+  /* The default Model's chooser: one popover under the value that opened it. */
+
+  .model-picker {
+    display: flex;
+    flex-direction: column;
+    position: absolute;
+    top: calc(100% + 6px);
+    right: 0;
+    z-index: 20;
+    width: 300px;
+    max-width: 100%;
+    max-height: 360px;
+    overflow: hidden;
+    padding: 6px;
+    border-radius: var(--r-lg);
+    background: var(--raised);
+    box-shadow: var(--shadow-pop);
+  }
+
+  .model-picker__title {
+    flex: none;
+    padding: 6px 8px 2px;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    font-weight: 500;
+  }
+
+  .model-picker__search {
+    flex: none;
+    height: 40px;
+    margin: 4px 2px 2px;
+  }
+
+  .model-picker__list {
+    min-height: 0;
+    overflow-y: auto;
+    padding: 2px 6px 8px;
+  }
+
+  .model-picker__empty {
+    padding: 12px 8px;
+    color: var(--ink-4);
+    font-size: var(--text-md);
+  }
+
+  .model-picker__group {
+    padding: 8px 8px 2px;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    font-weight: 500;
+  }
+
+  .model-picker__row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 40px;
+    padding: 6px 8px;
+    border-radius: var(--r-sm);
+    color: var(--ink);
+    font-size: var(--text-md);
+  }
+
+  .model-picker__row input {
+    width: 16px;
+    height: 16px;
+    flex: none;
+    accent-color: var(--accent);
+  }
+
+  .model-picker__row.is-active {
+    background: var(--accent-soft);
+  }
+
+  .model-picker__row:has(input:disabled) {
+    color: var(--ink-4);
+    cursor: not-allowed;
+  }
+
+  .model-picker__row:hover:not(:has(input:disabled)) {
+    background: var(--ink-hover-soft);
+  }
+
+  .model-picker__name {
+    display: grid;
+    gap: 2px;
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .model-picker__id {
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+  }
+
+  .model-marks {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+
+  /* A provider row, closed and open, keeps one line for its name and actions. */
+
+  .provider-line {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    padding: 12px 0;
+  }
+
+  .provider-line__name {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    flex: 1;
+    min-width: 0;
+    font-size: var(--text-md);
+    font-weight: 500;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .provider-line__state {
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    font-weight: 400;
+  }
+
+  /* A text action keeps a pointer target a thumb can find, and reads as words
+   until it is hovered or focused. */
+
+  .row-action {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex: none;
+    min-height: 40px;
+    padding: 0 6px;
+    border-radius: var(--r-sm);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    transition:
+      background-color 140ms var(--ease-soft),
+      color 140ms var(--ease-soft);
+  }
+
+  .row-action:hover:not(:disabled) {
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
+
+  .row-action:disabled {
+    color: var(--ink-4);
+  }
+
+  .row-action--danger {
+    color: var(--danger);
+  }
+
+  .row-action--danger:hover:not(:disabled) {
+    background: var(--danger-soft);
+    color: var(--danger);
+  }
+
+  .row-action--danger:disabled {
+    color: var(--ink-4);
+  }
+
+  .row-action .icon {
+    color: var(--ink-4);
+  }
+
+  /* Replacing a key keeps the field and its two answers on one line under the
+   key it replaces. */
+
+  .provider-replace {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    padding: 2px 0 var(--sp-2);
+  }
+
+  .provider-replace .input {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .provider-open {
+    padding-bottom: var(--sp-3);
+    border-bottom: 1px solid var(--line);
+  }
+
+  .provider-group {
+    display: grid;
+    gap: var(--sp-2);
+  }
+
+  .provider-key {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    min-height: 32px;
+  }
+
+  .provider-key__label,
+  .provider-group__title {
+    min-width: 72px;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    letter-spacing: 0.02em;
+  }
+
+  .key-state {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: var(--text-sm);
+  }
+
+  .key-state .dot {
+    background: var(--success);
+  }
+
+  .provider-models__head {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+  }
+
+  .provider-models__head .row-action {
+    margin-left: auto;
+  }
+
+  /* One Model: its name, and the way into its own thinking values. The whole
+   line answers the pointer. */
+
+  .model-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--sp-2);
+    padding: 7px 0;
+  }
+
+  .model-line + .model-line {
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .model-line__text {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    flex: 1;
+    min-width: 0;
+    font-size: var(--text-md);
+    overflow-wrap: anywhere;
+    flex-wrap: wrap;
+  }
+
+  .model-line__id {
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+  }
+
+  .model-line__text .row-action {
+    margin-left: auto;
+  }
+
+  /* Resolved Model fields stay as quiet hairline rows. Opening a field is the
+   only state that adds an editor; the Model row itself writes nothing. */
+
+  .model-metadata {
+    display: grid;
+    gap: var(--sp-3);
+    flex-basis: 100%;
+    padding-top: var(--sp-3);
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .model-metadata__rows {
+    display: grid;
+  }
+
+  .model-metadata__row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2) var(--sp-3);
+    padding: 10px 0;
+  }
+
+  .model-metadata__row + .model-metadata__row {
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .model-metadata__value {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+    flex: 1;
+    min-width: 0;
+    font-size: var(--text-md);
+  }
+
+  .model-metadata__label {
+    min-width: 104px;
+    color: var(--ink-3);
+    font-weight: 500;
+  }
+
+  .model-metadata__actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+  }
+
+  .model-metadata__editor {
+    display: grid;
+    gap: var(--sp-3);
+    flex-basis: 100%;
+    padding-top: var(--sp-3);
+    border-top: 1px solid var(--line);
+  }
+
+  .model-metadata__editor > .input,
+  .model-metadata__editor > .field {
+    width: 100%;
+    max-width: 320px;
+  }
+
+  .provider-model-entry {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: end;
+    gap: var(--sp-3);
+  }
+
+  .provider-model-entry .field {
+    flex: 1 1 220px;
+  }
+
+  .provider-model-entry__fetch {
+    min-height: 40px;
+    margin-bottom: 1px;
+  }
+
+  /* The add form is the next block of the section, opened in place under the
+   list it adds to. It is not a card, because the dialog is the surface. */
+
+  .model-add {
+    display: grid;
+    gap: var(--sp-3);
+    max-width: 480px;
+  }
+
+  .model-add__title {
+    font-size: var(--text-md);
+    font-weight: 600;
+  }
+
+  /* One card, two ways in: the choice stays quiet and the chosen way wears the
+   selected fill. */
+
+  .provider-modes {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-1);
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  .provider-mode {
+    min-height: 32px;
+    padding: 0 10px;
+    border-radius: var(--r-sm);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    transition:
+      background-color 140ms var(--ease-soft),
+      color 140ms var(--ease-soft);
+  }
+
+  .provider-mode:hover {
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
+
+  .provider-mode[aria-pressed="true"] {
+    background: var(--accent-soft);
+    color: var(--ink);
+  }
+
+  /* One theme choice in the Appearance section: a row the whole label answers,
+   with a native radio that follows the theme through `color-scheme`. */
+
+  .settings-choice {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    cursor: pointer;
+  }
+
+  .settings-choice__icon {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 30px;
+    height: 30px;
+    border-radius: var(--r-sm);
+    background: var(--sunken);
+    color: var(--ink-3);
+  }
+
+  .settings-choice:hover .settings-choice__icon {
+    color: var(--ink);
+  }
+
+  .settings-choice__input {
+    flex: none;
+    width: 18px;
+    height: 18px;
+    margin: 0;
+    accent-color: var(--accent);
+    cursor: pointer;
+  }
+
+  .settings-notifications__notes {
+    display: grid;
+    gap: var(--sp-2);
+    margin-top: var(--sp-3);
+  }
+
+  @media (max-width: 900px) {
+    .row-action {
+      min-height: 40px;
+    }
+    .provider-mode {
+      min-height: 40px;
+    }
+    .settings__back {
+      width: 44px;
+      height: 44px;
+      border: 1px solid var(--line);
+      border-radius: 50%;
+      background: var(--raised);
+      color: var(--ink);
+    }
+    .settings__body {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: minmax(0, 1fr);
+    }
+    .settings__nav {
+      border-right: 0;
+      background: var(--raised);
+      padding: var(--sp-2) var(--sp-3) var(--sp-6);
+    }
+    .settings__item {
+      min-height: 48px;
+      padding-inline: var(--sp-3);
+    }
+    .settings__pane {
+      padding: 0 var(--sp-4) var(--sp-8);
+    }
+    /* A row's words take their own line before its action: side by side, a long
+     Computer line and its button crowd each other on a phone. */
+    .settings .row:not(.settings-choice) {
+      align-items: flex-start;
+    }
+    .settings .row__text {
+      flex-basis: 100%;
+    }
+    .settings .row .mono {
+      overflow-wrap: anywhere;
+    }
+    .settings__group-title {
+      padding-inline: var(--sp-3);
+    }
+    .settings-section__title {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      margin: -1px;
+      padding: 0;
+      overflow: hidden;
+      clip: rect(0 0 0 0);
+      white-space: nowrap;
+      border: 0;
+    }
+    .settings .model-default {
+      min-height: 40px;
+      margin-inline-start: auto;
+    }
+    .model-picker__search {
+      font-size: 16px;
+    }
+  }
+
+  @media (max-width: 560px) {
+    .model-thinking__row {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 6px;
+    }
+    .model-metadata__label {
+      min-width: 0;
+      flex-basis: 100%;
+    }
+    .model-metadata__actions {
+      flex-basis: 100%;
+    }
+  }
+}

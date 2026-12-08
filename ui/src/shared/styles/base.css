@@ -1,0 +1,6 @@
+/* The shared foundation every client entry loads first: the layer order, the
+   token list both themes share, the reset, and the visual primitives. */
+@import "./layers.css";
+@import "./tokens.css";
+@import "./reset.css";
+@import "./primitives.css";

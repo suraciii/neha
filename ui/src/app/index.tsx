@@ -1,8 +1,9 @@
 /* @refresh reload */
+import "@/shared/styles/base.css";
+import "./styles.css";
 import { render } from "@solidjs/web";
 import { registerServiceWorker, restoreShellRoute } from "@/shared/lib/pwa";
 import App from "./App";
-import "./styles.css";
 
 restoreShellRoute();
 

@@ -15,6 +15,7 @@ import { dayLabel, timeOfDay } from "@/shared/lib/format";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
+import "./SearchDialog.css";
 
 // How long the surface waits after a keystroke before it asks the Space.
 const SEARCH_DELAY_MS = 150;

@@ -1090,6 +1090,9 @@ const en = {
   "roster.failed.title": "Could not read Bots.",
   "roster.failed.text": "This read did not finish.",
   "roster.readFailed": "This refresh did not finish.",
+  "fault.text": "This part could not be shown. The rest of the page still works.",
+  "fault.retry": "Retry",
+  "fault.close": "Close",
 
   "settings.title": "Settings",
   "settings.back": "Back to Settings",
@@ -3312,6 +3315,9 @@ const zh: Record<MessageKey, string> = {
   "roster.failed.title": "没读到 Bot。",
   "roster.failed.text": "这次读取没有完成。",
   "roster.readFailed": "这次刷新没有完成。",
+  "fault.text": "这部分内容无法显示。页面其余部分仍然可用。",
+  "fault.retry": "重试",
+  "fault.close": "关闭",
 
   "settings.title": "设置",
   "settings.back": "返回设置",

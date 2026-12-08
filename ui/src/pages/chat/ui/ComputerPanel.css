@@ -1,288 +1,298 @@
-/* The Chat's Computer panel: the third column a wide viewport adds beside the
+@layer pages {
+  /* The Chat's Computer panel: the third column a wide viewport adds beside the
    roster and the conversation. It follows the reference's right column: a
    compact header line, the screen's frame with a centred caption, and quiet
    section labels over hairline rows. The component owns these styles; the
    tokens they use live in styles.css. */
 
-.computer {
-  display: flex;
-  flex: none;
-  flex-direction: column;
-  gap: 10px;
-  width: 320px;
-  min-height: 0;
-  overflow-y: auto;
-  padding: var(--sp-3) 14px var(--sp-6);
-  border-left: 1px solid var(--line);
-  background: var(--raised);
-}
+  .computer {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    gap: 10px;
+    width: 320px;
+    min-height: 0;
+    overflow-y: auto;
+    padding: var(--sp-3) 14px var(--sp-6);
+    border-left: 1px solid var(--line);
+    background: var(--raised);
+  }
 
-/* One compact line: the panel's title, and the Chat's Bot with its picture. A
+  /* One compact line: the panel's title, and the Chat's Bot with its picture. A
    long name truncates instead of pushing the title. */
-.computer__head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--sp-3);
-  min-width: 0;
-  min-height: 32px;
-}
 
-.computer__title {
-  flex: none;
-  color: var(--ink-3);
-  font-size: var(--text-sm);
-  line-height: 1.2;
-  font-weight: 500;
-}
+  .computer__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-3);
+    min-width: 0;
+    min-height: 32px;
+  }
 
-.computer__bot {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  color: var(--ink-4);
-  font-size: var(--text-sm);
-}
+  .computer__title {
+    flex: none;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.2;
+    font-weight: 500;
+  }
 
-.computer__bot .bav {
-  flex: none;
-}
+  .computer__bot {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+  }
 
-.computer__bot-name {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--ink-2);
-  font-weight: 500;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
+  .computer__bot .bav {
+    flex: none;
+  }
 
-/* The bounded screen frame: the reference's 8px corner on a light grey ground.
+  .computer__bot-name {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--ink-2);
+    font-weight: 500;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* The bounded screen frame: the reference's 8px corner on a light grey ground.
    A Local Computer keeps the compact status row instead of a loopback mirror. */
-.computer__screen {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  aspect-ratio: 16 / 10;
-  padding: var(--sp-3);
-  border: 1px solid var(--line);
-  border-radius: var(--r-sm);
-  background: var(--sunken);
-  color: var(--ink-3);
-  text-align: center;
-}
 
-.computer__screen .icon {
-  color: var(--ink-4);
-}
+  .computer__screen {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    aspect-ratio: 16 / 10;
+    padding: var(--sp-3);
+    border: 1px solid var(--line);
+    border-radius: var(--r-sm);
+    background: var(--sunken);
+    color: var(--ink-3);
+    text-align: center;
+  }
 
-/* Reserve a preview frame only for a Computer that offers a screen. */
-.computer__screen--compact {
-  flex-direction: row;
-  justify-content: flex-start;
-  aspect-ratio: auto;
-  gap: var(--sp-2);
-  text-align: start;
-}
+  .computer__screen .icon {
+    color: var(--ink-4);
+  }
 
-.computer__screen--compact .icon {
-  flex: none;
-  width: 18px;
-  height: 18px;
-}
+  /* Reserve a preview frame only for a Computer that offers a screen. */
 
-.computer__screen-text {
-  max-width: 26ch;
-  color: var(--ink-3);
-  font-size: var(--text-sm);
-  line-height: 1.45;
-  text-wrap: pretty;
-}
+  .computer__screen--compact {
+    flex-direction: row;
+    justify-content: flex-start;
+    aspect-ratio: auto;
+    gap: var(--sp-2);
+    text-align: start;
+  }
 
-/* The screen's caption: one centred quiet line, as the reference draws the
+  .computer__screen--compact .icon {
+    flex: none;
+    width: 18px;
+    height: 18px;
+  }
+
+  .computer__screen-text {
+    max-width: 26ch;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+    text-wrap: pretty;
+  }
+
+  /* The screen's caption: one centred quiet line, as the reference draws the
    name under its preview. */
-.computer__note {
-  margin-top: -2px;
-  color: var(--ink-4);
-  font-size: var(--text-sm);
-  line-height: 1.5;
-  text-align: center;
-  text-wrap: pretty;
-}
 
-.computer__screen--compact + .computer__note {
-  margin-bottom: var(--sp-2);
-  text-align: start;
-}
+  .computer__note {
+    margin-top: -2px;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+    text-align: center;
+    text-wrap: pretty;
+  }
 
-.computer__viewers {
-  margin: 0;
-  color: var(--ink-3);
-  font-size: var(--text-sm);
-  line-height: 1.45;
-}
+  .computer__screen--compact + .computer__note {
+    margin-bottom: var(--sp-2);
+    text-align: start;
+  }
 
-.computer__watch {
-  align-self: flex-start;
-  min-height: 40px;
-}
+  .computer__viewers {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+  }
 
-/* The platform permissions a Local Computer reports. They use the same quiet
+  .computer__watch {
+    align-self: flex-start;
+    min-height: 40px;
+  }
+
+  /* The platform permissions a Local Computer reports. They use the same quiet
    label-value rows as the Computer's details, without a second card shell. */
-.computer__permissions,
-.computer__apps {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
 
-/* A quiet section label over the rows it names. */
-.computer__section {
-  color: var(--ink-4);
-  font-size: var(--text-sm);
-  font-weight: 500;
-  line-height: 1.3;
-}
+  .computer__permissions,
+  .computer__apps {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
 
-.computer__loading {
-  color: var(--ink-4);
-  font-size: var(--text-sm);
-}
+  /* A quiet section label over the rows it names. */
 
-/* What the Space's record knows about the Computer: one hairline row each,
+  .computer__section {
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    line-height: 1.3;
+  }
+
+  .computer__loading {
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+  }
+
+  /* What the Space's record knows about the Computer: one hairline row each,
    label and value on the body step. */
-.computer__facts {
-  display: flex;
-  flex-direction: column;
-  margin: 0;
-  border-top: 1px solid var(--line);
-}
 
-.computer__fact {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--sp-3);
-  padding: 8px 0;
-}
+  .computer__facts {
+    display: flex;
+    flex-direction: column;
+    margin: 0;
+    border-top: 1px solid var(--line);
+  }
 
-.computer__fact + .computer__fact {
-  border-top: 1px solid var(--line);
-}
+  .computer__fact {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--sp-3);
+    padding: 8px 0;
+  }
 
-.computer__fact dt {
-  flex: none;
-  color: var(--ink-4);
-  font-size: var(--text-sm);
-}
+  .computer__fact + .computer__fact {
+    border-top: 1px solid var(--line);
+  }
 
-.computer__fact dd {
-  min-width: 0;
-  margin: 0;
-  color: var(--ink-2);
-  font-size: var(--text-sm);
-  overflow-wrap: anywhere;
-  text-align: end;
-}
+  .computer__fact dt {
+    flex: none;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+  }
 
-/* The Chat's current work: its state, and the plan's progress or the step and
+  .computer__fact dd {
+    min-width: 0;
+    margin: 0;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    overflow-wrap: anywhere;
+    text-align: end;
+  }
+
+  /* The Chat's current work: its state, and the plan's progress or the step and
    tool the Run works with now. */
-.computer__work {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding-top: var(--sp-3);
-  border-top: 1px solid var(--line);
-}
 
-.computer__subagents {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding-top: var(--sp-3);
-  border-top: 1px solid var(--line);
-}
+  .computer__work {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding-top: var(--sp-3);
+    border-top: 1px solid var(--line);
+  }
 
-.computer__work-title {
-  color: var(--ink-4);
-  font-size: var(--text-sm);
-  font-weight: 500;
-}
+  .computer__subagents {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding-top: var(--sp-3);
+    border-top: 1px solid var(--line);
+  }
 
-.computer__state {
-  color: var(--ink-2);
-  font-size: var(--text-md);
-  font-weight: 500;
-}
+  .computer__work-title {
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    font-weight: 500;
+  }
 
-.computer__state--working {
-  color: var(--accent-2);
-}
+  .computer__state {
+    color: var(--ink-2);
+    font-size: var(--text-md);
+    font-weight: 500;
+  }
 
-.computer__state--waiting {
-  color: var(--attention);
-}
+  .computer__state--working {
+    color: var(--accent-2);
+  }
 
-.computer__state--failed {
-  color: var(--danger);
-}
+  .computer__state--waiting {
+    color: var(--attention);
+  }
 
-.computer__state--idle {
-  color: var(--ink-4);
-}
+  .computer__state--failed {
+    color: var(--danger);
+  }
 
-.computer__progress {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-}
+  .computer__state--idle {
+    color: var(--ink-4);
+  }
 
-.computer__bar {
-  flex: 1;
-  height: 3px;
-  overflow: hidden;
-  border-radius: 999px;
-  background: var(--line);
-}
+  .computer__progress {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+  }
 
-.computer__bar-fill {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
-  background: var(--accent-2);
-  transition: width 140ms var(--ease-soft);
-}
+  .computer__bar {
+    flex: 1;
+    height: 3px;
+    overflow: hidden;
+    border-radius: 999px;
+    background: var(--line);
+  }
 
-.computer__count {
-  flex: none;
-  color: var(--ink-4);
-  font-size: var(--text-sm);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
+  .computer__bar-fill {
+    display: block;
+    height: 100%;
+    border-radius: inherit;
+    background: var(--accent-2);
+    transition: width 140ms var(--ease-soft);
+  }
 
-.computer__now {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-  min-width: 0;
-  color: var(--ink-3);
-  font-size: var(--text-sm);
-}
+  .computer__count {
+    flex: none;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
 
-.computer__dot {
-  flex: none;
-  color: var(--ink-4);
-}
+  .computer__now {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    min-width: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+  }
 
-.computer__tool {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--ink-2);
-  font-family: var(--font-mono);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  .computer__dot {
+    flex: none;
+    color: var(--ink-4);
+  }
+
+  .computer__tool {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--ink-2);
+    font-family: var(--font-mono);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
 }

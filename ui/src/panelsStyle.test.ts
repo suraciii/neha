@@ -6,7 +6,10 @@
 // itself is what this test can check.
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import type { Rule } from "postcss";
 import { describe, expect, it } from "vitest";
+
+import { declarations, declValue, findRules, readAllSheets } from "@/test/cssAudit";
 
 const ui = process.cwd();
 
@@ -14,37 +17,46 @@ function read(...parts: string[]): string {
   return readFileSync(resolve(ui, ...parts), "utf8");
 }
 
-// The declarations of one exact style rule. A selector may share a rule with
-// another, so the match must stand alone: it starts its line and the line does
-// not end in a comma.
-function rule(css: string, selector: string): string {
-  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const pattern = new RegExp(`(?:^|\\n)${escaped} \\{`, "g");
-  for (let match = pattern.exec(css); match !== null; match = pattern.exec(css)) {
-    let cursor = match.index - 1;
-    while (cursor >= 0 && css[cursor] === "\n") cursor -= 1;
-    if (css[cursor] === ",") continue;
-    const open = css.indexOf("{", match.index);
-    const close = css.indexOf("}", open);
-    return css.slice(open + 1, close);
-  }
-  throw new Error(`no ${selector} rule`);
+const sheets = readAllSheets();
+const allCss = sheets.map((sheet) => sheet.css).join("\n");
+
+// Style rules are read through the PostCSS AST.
+function exactRule(found: Rule[], selector: string): Rule {
+  const rule = found.find((candidate) => candidate.selector.trim() === selector);
+  if (!rule) throw new Error(`no ${selector} rule`);
+  return rule;
 }
 
-function declaration(body: string, property: string): string {
-  const match = body.match(new RegExp(`(?:^|;|\\s)${property}:\\s*([^;]+);`));
-  if (!match?.[1]) throw new Error(`no ${property} declaration`);
-  return match[1].trim();
+function rule(path: string | undefined, selector: string): Rule {
+  return exactRule(findRules(selector, { path }), selector);
+}
+
+function declaration(rule: Rule, property: string): string {
+  const value = declValue(rule, property);
+  if (value === undefined) throw new Error(`no ${property} declaration`);
+  return value;
+}
+
+function body(rule: Rule): string {
+  return declarations(rule)
+    .map((node) => node.toString())
+    .join(";");
+}
+
+function sourceLine(rule: Rule): number {
+  const line = rule.source?.start?.line;
+  if (line === undefined) throw new Error("the rule has no source line");
+  return line;
 }
 
 // A restyled rule carries tokens, never a literal colour: one rule list draws
 // both themes.
-function expectTokensOnly(body: string, what: string) {
-  expect(body, `${what} carries no raw colour`).not.toMatch(/#[0-9a-f]{3,8}\b|rgba?\(/i);
+function expectTokensOnly(rule: Rule, what: string) {
+  expect(body(rule), `${what} carries no raw colour`).not.toMatch(/#[0-9a-f]{3,8}\b|rgba?\(/i);
 }
 
-const styles = read("src", "app", "styles.css");
-const computerCss = read("src", "pages", "chat", "ui", "ComputerPanel.css");
+const styles: string | undefined = undefined;
+const computerCss = "pages/chat/ui/ComputerPanel.css";
 const computer = read("src", "pages", "chat", "ui", "ComputerPanel.tsx");
 const botPanel = read("src", "pages", "chat", "ui", "BotPanel.tsx");
 const settings = read("src", "pages", "settings", "ui", "SettingsDialog.tsx");
@@ -63,7 +75,7 @@ const invitations = read("src", "pages", "settings", "ui", "settings", "Invitati
 const inlineConfirm = read("src", "shared", "ui", "InlineConfirm", "InlineConfirm.tsx");
 const search = read("src", "pages", "search", "ui", "SearchDialog.tsx");
 const appCard = read("src", "pages", "chat", "ui", "AppCard.tsx");
-const libraryCss = read("src", "pages", "library", "ui", "LibraryPage.css");
+const libraryCss = "pages/library/ui/LibraryPage.css";
 
 describe("the Chat's Computer panel", () => {
   it("draws a compact head over the screen frame and its caption", () => {
@@ -142,15 +154,15 @@ describe("the Bot details panel", () => {
 
   it("draws the five or six tabs with the shared quiet pill", () => {
     // No underline: the chosen tab is the selected pill V3's roster uses.
-    expect(rule(styles, ".bot-panel__tabs")).not.toMatch(/border-bottom/);
+    expect(body(rule(styles, ".bot-panel__tabs"))).not.toMatch(/border-bottom/);
     const tab = rule(styles, ".tab-pill");
     expect(declaration(tab, "border-radius")).toBe("var(--r-sm)");
     expect(declaration(tab, "font-size")).toBe("var(--text-md)");
-    expect(tab).not.toMatch(/border-bottom/);
-    expect(styles).toMatch(
-      /\.tab-pill\[aria-selected="true"\]\s*\{[^}]*background:\s*var\(--accent-soft\)/,
-    );
-    expect(styles).toMatch(/\.tab-pill\[aria-selected="true"\]\s*\{[^}]*color:\s*var\(--ink\)/);
+    expect(body(tab)).not.toMatch(/border-bottom/);
+    const selected = findRules('.tab-pill[aria-selected="true"]', { path: styles })[0];
+    if (!selected) throw new Error("no selected tab rule");
+    expect(declaration(selected, "background")).toBe("var(--accent-soft)");
+    expect(declaration(selected, "color")).toBe("var(--ink)");
     // The tablist is the panel's own; its buttons keep the role the arrow keys
     // move along.
     expect(botPanel).toContain('role="tablist"');
@@ -204,7 +216,9 @@ describe("the Settings dialog", () => {
   it("puts a footer's one action at the end", () => {
     // The modifier and the base rule share a specificity, so the modifier only
     // wins the cascade when it follows the base rule.
-    expect(styles.indexOf(".panel__foot {")).toBeLessThan(styles.indexOf(".panel__foot--end {"));
+    expect(sourceLine(rule(styles, ".panel__foot"))).toBeLessThan(
+      sourceLine(rule(styles, ".panel__foot--end")),
+    );
     expect(declaration(rule(styles, ".panel__foot--end"), "justify-content")).toBe("flex-end");
   });
 
@@ -242,16 +256,16 @@ describe("the Settings dialog", () => {
     expect(declaration(invite, "border-bottom")).toBe("1px solid var(--line)");
     expect(declaration(invite, "border-radius")).toBe("0");
     expect(declaration(invite, "background")).toBe("transparent");
-    expect(invite).not.toMatch(/box-shadow/);
+    expect(body(invite)).not.toMatch(/box-shadow/);
     // The class stays as a test hook even though it no longer draws a card.
     expect(authenticator).toContain('class="invite settings-account__block"');
     expect(invitations).toContain('class="invite"');
   });
 
   it("removes obsolete variants and gives every changed action an explicit variant", () => {
-    expect(styles).not.toContain(".row--model");
+    expect(allCss).not.toContain(".row--model");
     expect(declaration(rule(styles, ".row-action--danger"), "color")).toBe("var(--danger)");
-    expect(styles).not.toContain(".panel__title");
+    expect(allCss).not.toContain(".panel__title");
     for (const source of [computers, spaceComputers, authenticator, invitations, inlineConfirm]) {
       expect(source).not.toMatch(/class="btn"/);
     }
@@ -264,7 +278,7 @@ describe("the Search surface", () => {
       "1px solid var(--line)",
     );
     const row = rule(styles, ".search__row");
-    expect(row).not.toMatch(/(?:^|;)\s*border-radius:/);
+    expect(body(row)).not.toMatch(/(?:^|;)\s*border-radius:/);
     expect(declaration(row, "padding")).toBe("10px 8px");
     const title = rule(styles, ".search__row-title");
     expect(declaration(title, "font-size")).toBe("var(--text-md)");
@@ -290,7 +304,7 @@ describe("the New Bot dialog and the account popover", () => {
     expect(declaration(form, "align-self")).toBe("center");
     expect(declaration(rule(styles, ".dialog"), "border-radius")).toBe("var(--r-xl)");
     expect(declaration(rule(styles, ".dialog"), "box-shadow")).toBe("var(--dialog-shadow)");
-    expect(form).not.toMatch(/(?:^|;)\s*border:/);
+    expect(body(form)).not.toMatch(/(?:^|;)\s*border:/);
     // The sheet opens over the list: one soft shadow, no second edge.
     expect(declaration(rule(styles, ".btn--primary"), "background")).toBe("var(--ink)");
   });
@@ -299,7 +313,7 @@ describe("the New Bot dialog and the account popover", () => {
     const menu = rule(styles, ".roster__menu");
     expect(declaration(menu, "border-radius")).toBe("var(--r-sm)");
     expect(declaration(menu, "box-shadow")).toBe("var(--shadow-pop)");
-    expect(menu).not.toMatch(/(?:^|;)\s*border:/);
+    expect(body(menu)).not.toMatch(/(?:^|;)\s*border:/);
     expect(declaration(rule(styles, ".roster__menu-item"), "font-size")).toBe("var(--text-sm)");
   });
 });
@@ -344,8 +358,11 @@ describe("the Plugins page", () => {
     expect(declaration(section, "margin")).toBe("0");
 
     // The surface under the head is a pass-through: one body scroller only.
-    expect(rule(libraryCss, ".library")).not.toMatch(/overflow/);
-    expect(libraryCss.match(/overflow-y:\s*auto/g)).toHaveLength(1);
+    expect(body(rule(libraryCss, ".library"))).not.toMatch(/overflow/);
+    const scrollers = findRules(/.*/, { path: libraryCss })
+      .flatMap(declarations)
+      .filter((node) => node.prop === "overflow-y" && node.value === "auto");
+    expect(scrollers).toHaveLength(1);
   });
 
   it("draws Discover as a two-column card directory", () => {
@@ -356,7 +373,7 @@ describe("the Plugins page", () => {
     expect(declaration(card, "border")).toBe("1px solid var(--line)");
     expect(declaration(card, "border-radius")).toBe("var(--r-lg)");
     expect(declaration(card, "background")).toBe("var(--raised)");
-    expect(card).not.toContain("box-shadow");
+    expect(body(card)).not.toContain("box-shadow");
     expect(declaration(rule(libraryCss, ".plugin-card__description"), "-webkit-line-clamp")).toBe(
       "2",
     );
@@ -380,7 +397,7 @@ describe("the Group members sheet", () => {
     expect(
       declaration(rule(styles, ".group-members__row + .group-members__row"), "border-top"),
     ).toBe("1px solid var(--line)");
-    expect(rule(styles, ".group-members__links")).toContain("justify-content: flex-end");
+    expect(declaration(rule(styles, ".group-members__links"), "justify-content")).toBe("flex-end");
   });
 });
 
@@ -389,7 +406,7 @@ describe("the details rows", () => {
     expect(declaration(rule(styles, ".detail-row"), "grid-template-columns")).toBe(
       "minmax(120px, 42%) minmax(0, 1fr)",
     );
-    expect(rule(styles, ".detail-row__head")).not.toContain("max-width");
+    expect(body(rule(styles, ".detail-row__head"))).not.toContain("max-width");
   });
 });
 
@@ -424,9 +441,9 @@ describe("both themes", () => {
 
 describe("management contract details", () => {
   it("keeps labels sentence-case and Settings blocks flat", () => {
-    expect(rule(styles, ".page-card__kind")).not.toMatch(/text-transform:\s*uppercase/);
-    expect(rule(styles, ".fact__label")).not.toMatch(/text-transform:\s*uppercase/);
-    expect(rule(styles, ".model-metadata__editor")).not.toMatch(/border-radius|background/);
+    expect(body(rule(styles, ".page-card__kind"))).not.toMatch(/text-transform:\s*uppercase/);
+    expect(body(rule(styles, ".fact__label"))).not.toMatch(/text-transform:\s*uppercase/);
+    expect(body(rule(styles, ".model-metadata__editor"))).not.toMatch(/border-radius|background/);
     expect(declaration(rule(styles, ".model-metadata__editor"), "border-top")).toBe(
       "1px solid var(--line)",
     );
@@ -436,6 +453,6 @@ describe("management contract details", () => {
     expect(declaration(rule(styles, ".settings__pane"), "max-width")).toBe("var(--measure-read)");
     expect(declaration(rule(styles, ".search__select"), "height")).toBe("32px");
     expect(declaration(rule(styles, ".inline-confirm__actions .btn"), "min-height")).toBe("40px");
-    expect(rule(styles, ".inline-confirm--neutral")).toContain("var(--line)");
+    expect(body(rule(styles, ".inline-confirm--neutral"))).toContain("var(--line)");
   });
 });

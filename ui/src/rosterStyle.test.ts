@@ -3,51 +3,49 @@
 // search field pill and the quiet foot) is stated here so a quiet change to a
 // number fails a fast test. The values are measured live in a browser as well;
 // jsdom has no layout, so the stylesheet itself is what this test can check.
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import type { Rule } from "postcss";
 import { describe, expect, it } from "vitest";
 
-const ui = process.cwd();
+import { declarations, declValue, findRules, readAllSheets } from "@/test/cssAudit";
 
-function read(...parts: string[]): string {
-  return readFileSync(resolve(ui, ...parts), "utf8");
+const sheets = readAllSheets();
+
+function css(path: string): string {
+  const sheet = sheets.find((candidate) => candidate.path === path);
+  if (!sheet) throw new Error(`no ${path}`);
+  return sheet.css;
 }
 
-// The declarations of one exact style rule. A selector may share a rule with
-// another, so the match must stand alone: it starts its line and the line does
-// not end in a comma.
-function rule(css: string, selector: string): string {
-  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const pattern = new RegExp(`(?:^|\\n)${escaped} \\{`, "g");
-  for (let match = pattern.exec(css); match !== null; match = pattern.exec(css)) {
-    let cursor = match.index - 1;
-    while (cursor >= 0 && css[cursor] === "\n") cursor -= 1;
-    if (css[cursor] === ",") continue;
-    const open = css.indexOf("{", match.index);
-    const close = css.indexOf("}", open);
-    return css.slice(open + 1, close);
-  }
-  throw new Error(`no ${selector} rule`);
+function exactRule(found: Rule[], selector: string): Rule {
+  const rule = found.find((candidate) => candidate.selector.trim() === selector);
+  if (!rule) throw new Error(`no ${selector} rule`);
+  return rule;
 }
 
-// The declarations of the first rule a selector appears in, including a rule
-// it shares with another selector.
-function sharedRule(css: string, selector: string): string {
-  const start = css.indexOf(`${selector} {`);
-  if (start < 0) throw new Error(`no ${selector} rule`);
-  const open = css.indexOf("{", start);
-  const close = css.indexOf("}", open);
-  return css.slice(open + 1, close);
+function rule(path: string, selector: string): Rule {
+  return exactRule(findRules(selector, { path }), selector);
 }
 
-function declaration(body: string, property: string): string {
-  const match = body.match(new RegExp(`(?:^|;|\\s)${property}:\\s*([^;]+);`));
-  if (!match?.[1]) throw new Error(`no ${property} declaration`);
-  return match[1].trim();
+function sharedRule(path: string, selector: string): Rule {
+  const found = findRules(selector, { path });
+  if (!found[0]) throw new Error(`no ${selector} rule`);
+  return found[0];
 }
 
-const styles = read("src", "app", "styles.css");
-const avatar = read("src", "shared", "ui", "BotAvatar", "BotAvatar.css");
+function declaration(rule: Rule, property: string): string {
+  const value = declValue(rule, property);
+  if (value === undefined) throw new Error(`no ${property} declaration`);
+  return value;
+}
+
+function body(rule: Rule): string {
+  return declarations(rule)
+    .map((node) => node.toString())
+    .join(";");
+}
+
+const styles = "app/shell/Roster.css";
+const avatar = "shared/ui/BotAvatar/BotAvatar.css";
 
 describe("the roster", () => {
   it("draws a Bot row as two lines with the reference's compact height", () => {
@@ -57,7 +55,7 @@ describe("the roster", () => {
     expect(declaration(row, "border-radius")).toBe("var(--r-md)");
     // The row is a soft pill, not a bordered or divided line. The one-line
     // anatomy itself is behaviour, so App.roster asserts it against the DOM.
-    expect(row).not.toMatch(/(?:^|;)\s*border(?:-(?:top|bottom|left|right))?:/);
+    expect(body(row)).not.toMatch(/(?:^|;)\s*border(?:-(?:top|bottom|left|right))?:/);
   });
 
   it("draws the selected row as a soft filled pill and the hover as a lift", () => {
@@ -115,7 +113,7 @@ describe("the roster", () => {
 
   it("gives the roster no dividers and one quiet foot", () => {
     // The reference divides no part of the sidebar with a rule.
-    expect(rule(styles, ".roster__foot")).not.toMatch(
+    expect(body(rule(styles, ".roster__foot"))).not.toMatch(
       /(?:^|;)\s*border(?:-(?:top|bottom|left|right))?:/,
     );
     expect(declaration(rule(styles, ".roster__plugins"), "width")).toBe("100%");
@@ -123,10 +121,10 @@ describe("the roster", () => {
   });
 
   it("leaves language and device push controls out of the roster", () => {
-    expect(styles).not.toContain(".locale-switch--head");
-    expect(styles).not.toContain(".locale-switch--foot");
-    expect(styles).not.toContain(".roster__quiet");
-    expect(styles).not.toContain(".notify__panel");
+    expect(css(styles)).not.toContain(".locale-switch--head");
+    expect(css(styles)).not.toContain(".locale-switch--foot");
+    expect(css(styles)).not.toContain(".roster__quiet");
+    expect(css(styles)).not.toContain(".notify__panel");
   });
 });
 
@@ -135,6 +133,6 @@ describe("the roster's Groups heading", () => {
     const heading = rule(styles, ".roster__group-heading");
     expect(declaration(heading, "color")).toBe("var(--ink-4)");
     expect(declaration(heading, "font-size")).toBe("var(--text-sm)");
-    expect(heading).not.toMatch(/(?:^|;)\s*border/);
+    expect(body(heading)).not.toMatch(/(?:^|;)\s*border/);
   });
 });

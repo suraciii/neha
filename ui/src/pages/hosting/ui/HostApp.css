@@ -1,0 +1,1020 @@
+@layer pages {
+  .host__space-delete-form,
+  .host__space-leave-form {
+    display: grid;
+    gap: var(--sp-3);
+  }
+
+  .host__space-delete-actions,
+  .host__space-leave-actions {
+    flex-wrap: wrap;
+  }
+
+  /* ==========================================================================
+   Deployment root: sign-in, setup, and Your Spaces
+   The root domain is the deployment's own page, not a Space: it keeps the same
+   neutral ground and control vocabulary, with a narrow single column.
+   ========================================================================== */
+
+  .host {
+    min-height: 100dvh;
+    display: flex;
+    flex-direction: column;
+    background: var(--ground);
+    color: var(--ink);
+  }
+
+  .host__bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 16px;
+    padding: 20px clamp(20px, 5vw, 48px);
+    border-bottom: 1px solid var(--line-soft);
+  }
+
+  .host__bar-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+
+  .host__who {
+    font-size: var(--text-sm);
+    color: var(--ink-2);
+  }
+
+  .host__main {
+    width: min(720px, 100%);
+    margin: 0 auto;
+    padding: clamp(28px, 6vw, 64px) clamp(20px, 5vw, 32px) 72px;
+    display: flex;
+    flex-direction: column;
+    gap: 28px;
+  }
+
+  .host__card,
+  .host__section {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  .host__card {
+    padding: clamp(20px, 4vw, 28px);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    background: var(--raised);
+  }
+
+  .host__card h1,
+  .host__section h1,
+  .host__card h2 {
+    margin: 0;
+    letter-spacing: -0.02em;
+  }
+
+  /* A Host page's title carries the display step; a card's section heading stays
+   at the small title step. */
+
+  .host__card h1,
+  .host__section h1 {
+    font-size: var(--text-display);
+  }
+
+  .host__card h2 {
+    font-size: var(--text-title);
+  }
+
+  .host__card form,
+  .host__create form {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  /* The Join field is the one Host form that reads as a row: a pasted link and
+   its action. A phone stacks them. */
+
+  form.host__join-form {
+    flex-direction: row;
+    align-items: flex-end;
+    gap: var(--sp-2);
+  }
+
+  .host__join-form .field {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .host__join-form .btn {
+    flex: none;
+    min-height: 40px;
+  }
+
+  .host__email-field {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: end;
+    gap: var(--sp-2);
+  }
+
+  .host__email-field .field {
+    min-width: 0;
+  }
+
+  .host__send-code {
+    white-space: nowrap;
+  }
+
+  .host__code {
+    font-family: var(--font-mono);
+    letter-spacing: 0.16em;
+  }
+
+  .host__forgot {
+    align-self: flex-start;
+    color: var(--ink-2);
+    font-size: var(--text-md);
+    text-underline-offset: 3px;
+  }
+
+  .host__forgot:hover {
+    color: var(--ink);
+  }
+
+  .host__muted {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-md);
+    line-height: 1.5;
+  }
+
+  .host__error {
+    margin: 0;
+    padding: 12px 14px;
+    border: 1px solid var(--danger-line);
+    border-radius: 10px;
+    background: var(--danger-soft);
+    color: var(--danger);
+    font-size: var(--text-md);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+
+  .host__error .btn {
+    flex-shrink: 0;
+  }
+
+  .host__notice {
+    margin: 0;
+    padding: 12px 14px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--raised);
+    color: var(--success);
+    font-size: var(--text-md);
+  }
+
+  .host .btn {
+    min-height: 40px;
+  }
+
+  .host__card a.btn {
+    text-decoration: none;
+  }
+
+  .host__join-account {
+    margin: 0;
+    color: var(--ink-2);
+    font-size: var(--text-md);
+  }
+
+  .host__join-switch {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  .host__join-switch .btn[aria-pressed="true"] {
+    border-color: var(--accent-line);
+    background: var(--accent-soft);
+    color: var(--ink);
+  }
+
+  .host__section-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+
+  /* Email verification is an inline Account task on Your Spaces, not a card
+   inside the list. Its rules separate it from the Space rows without adding a
+   second raised surface. */
+
+  .host__verify {
+    display: grid;
+    gap: var(--sp-3);
+    padding: var(--sp-4) 0;
+    border-top: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
+  }
+
+  .host__verify-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: var(--sp-4);
+  }
+
+  .host__verify-copy {
+    display: grid;
+    gap: var(--sp-1);
+    min-width: 0;
+  }
+
+  .host__verify h2 {
+    margin: 0;
+    font-size: var(--text-title);
+    font-weight: 600;
+    letter-spacing: -0.01em;
+  }
+
+  .host__verify-form {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: end;
+    gap: var(--sp-3);
+  }
+
+  .host__verify-sent {
+    grid-column: 1 / -1;
+    overflow-wrap: anywhere;
+  }
+
+  .host__verify-code {
+    min-width: 0;
+  }
+
+  .host__verify-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+  }
+
+  .host__verify-error {
+    margin: 0;
+    color: var(--danger);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+  }
+
+  .host__spaces {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .host__space {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 14px 16px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--raised);
+  }
+
+  .host__space-main {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .host__space-main strong {
+    font-size: var(--text-base);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .host__address {
+    color: var(--ink-3);
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .host__badge {
+    display: inline-flex;
+    align-items: center;
+    height: 24px;
+    padding: 0 var(--sp-2);
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    white-space: nowrap;
+  }
+
+  .host__space-actions,
+  .host__rename {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+
+  .host__space-actions {
+    justify-content: flex-end;
+  }
+
+  .host__rename .input {
+    width: min(220px, 40vw);
+  }
+
+  .host__space-members,
+  .host__space-invitations {
+    width: min(100%, 720px);
+    height: auto;
+    max-height: min(100%, 640px);
+  }
+
+  .host__space-members__body,
+  .host__space-invitations__body {
+    display: grid;
+    align-content: start;
+    gap: var(--sp-3);
+    min-height: 0;
+    padding: var(--sp-5);
+    overflow-y: auto;
+  }
+
+  .host__space-members-list,
+  .host__space-invitations-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+
+  .host__space-member,
+  .host__space-invitation {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: var(--sp-3);
+    padding: var(--sp-3) 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .host__space-member:last-child,
+  .host__space-invitation:last-child {
+    border-bottom: 0;
+  }
+
+  .host__space-member-main {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .host__space-member-name {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
+  .host__space-member-name strong {
+    min-width: 0;
+    font-size: var(--text-base);
+    font-weight: 500;
+    overflow-wrap: anywhere;
+  }
+
+  .host__space-member-email {
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    overflow-wrap: anywhere;
+  }
+
+  .host__space-member-side {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+  }
+
+  .host__space-member-role {
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    white-space: nowrap;
+  }
+
+  .host__space-invitation-main {
+    display: grid;
+    gap: var(--sp-1);
+    min-width: 0;
+  }
+
+  .host__space-invitation-heading {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
+  .host__space-invitation-heading strong {
+    min-width: 0;
+    font-size: var(--text-sm);
+    font-weight: 500;
+    overflow-wrap: anywhere;
+  }
+
+  .host__space-invitation-time {
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    overflow-wrap: anywhere;
+  }
+
+  .host__space-member .inline-confirm,
+  .host__space-invitation .inline-confirm {
+    grid-column: 1 / -1;
+    margin-top: 0;
+  }
+
+  .host__space-members__error,
+  .host__space-invitations__error {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: var(--sp-3);
+  }
+
+  .host__space-members__error p,
+  .host__space-invitations__error p {
+    margin: 0;
+    color: var(--danger);
+    font-size: var(--text-sm);
+  }
+
+  @media (max-width: 900px) {
+    .host__space-members,
+    .host__space-invitations {
+      width: 100%;
+      height: 100%;
+      max-height: 100%;
+    }
+  }
+
+  .host__operator {
+    gap: var(--sp-3);
+  }
+
+  .host__operator h2,
+  .host__invitations-head h3 {
+    margin: 0;
+    font-size: var(--text-title);
+    font-weight: 600;
+    letter-spacing: -0.01em;
+  }
+
+  .host__invite-form {
+    display: flex;
+    align-items: flex-end;
+    gap: var(--sp-3);
+  }
+
+  .host__quota {
+    width: 200px;
+  }
+
+  .host__generated {
+    display: grid;
+    gap: var(--sp-3);
+    padding: var(--sp-4);
+    border: 1px solid var(--line);
+    border-radius: var(--r-lg);
+    background: var(--accent-wash);
+  }
+
+  .host__invite-url {
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+  }
+
+  .host__generated-actions {
+    display: flex;
+    justify-content: flex-end;
+  }
+
+  .host__space-invite-details {
+    margin: 0;
+    display: grid;
+    border-top: 1px solid var(--line);
+  }
+
+  .host__space-invite-details > div {
+    display: grid;
+    grid-template-columns: minmax(88px, 32%) minmax(0, 1fr);
+    gap: 12px;
+    padding: 10px 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .host__space-invite-details dt {
+    color: var(--ink-3);
+    font-size: var(--text-md);
+  }
+
+  .host__space-invite-details dd {
+    min-width: 0;
+    margin: 0;
+    color: var(--ink);
+    font-size: var(--text-md);
+    overflow-wrap: anywhere;
+  }
+
+  .host__space-invite-details .host__address {
+    white-space: normal;
+  }
+
+  .host__space-invite-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+  }
+
+  .host__space-invite-actions .btn {
+    flex: 1 1 auto;
+  }
+
+  .host__space-invite-link-actions {
+    display: flex;
+    justify-content: flex-end;
+  }
+
+  .host__space-invite-link {
+    display: grid;
+    gap: var(--sp-3);
+    padding-top: var(--sp-4);
+    border-top: 1px solid var(--line);
+  }
+
+  .host__space-invite-link-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: var(--sp-3);
+  }
+
+  .host__space-invite-link-head h2 {
+    margin: 0;
+    font-size: var(--text-title);
+    font-weight: 600;
+    letter-spacing: -0.01em;
+  }
+
+  .host__space-invite-link-head p {
+    margin-top: 4px;
+  }
+
+  .host__space-invite-url {
+    min-width: 0;
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+  }
+
+  .host__invitations-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--sp-3);
+    margin-top: var(--sp-2);
+  }
+
+  .host__invitations {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    border-top: 1px solid var(--line);
+  }
+
+  .host__invitation {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-4);
+    padding: var(--sp-3) 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .host__invitation-main {
+    display: grid;
+    gap: var(--sp-1);
+    min-width: 0;
+  }
+
+  .host__invitation-id {
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    overflow-wrap: anywhere;
+  }
+
+  .host__invitation-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-1) var(--sp-3);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+  }
+
+  .host__status {
+    font-weight: 500;
+  }
+
+  .host__status--pending {
+    color: var(--ink);
+  }
+
+  .host__status--used {
+    color: var(--success);
+  }
+
+  .host__status--expired {
+    color: var(--ink-4);
+  }
+
+  .host__main--admin {
+    width: min(1120px, 100%);
+  }
+
+  .host__tabs {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-1);
+  }
+
+  .host__admin {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-5);
+  }
+
+  .host__admin-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: var(--sp-4);
+  }
+
+  .host__admin-head h1,
+  .host__admin h2 {
+    margin: 0;
+    font-size: var(--text-title);
+    font-weight: 600;
+    letter-spacing: -0.01em;
+  }
+
+  /* The Administration page's own title keeps the display step. */
+
+  .host__admin-head h1 {
+    font-size: var(--text-display);
+    letter-spacing: -0.02em;
+  }
+
+  .host__admin-head p {
+    margin-top: var(--sp-1);
+  }
+
+  .host__table-wrap {
+    overflow-x: auto;
+    border-top: 1px solid var(--line);
+  }
+
+  .host__table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: var(--text-md);
+  }
+
+  .host__table th {
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--line-strong);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    text-align: left;
+    white-space: nowrap;
+  }
+
+  .host__table td {
+    padding: 12px;
+    border-bottom: 1px solid var(--line);
+    vertical-align: top;
+  }
+
+  .host__table tbody tr:last-child td {
+    border-bottom: 0;
+  }
+
+  .host__table th:last-child,
+  .host__table td:last-child {
+    text-align: right;
+  }
+
+  .host__id {
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+    overflow-wrap: anywhere;
+  }
+
+  .host__email {
+    overflow-wrap: anywhere;
+  }
+
+  .host__delete-time {
+    display: block;
+    margin-top: 4px;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+  }
+
+  .host__table .host__address {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .host__protected {
+    display: block;
+    max-width: 28ch;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+    text-align: left;
+  }
+
+  .host__status--active {
+    color: var(--ink);
+  }
+
+  .host__status--disabled {
+    color: var(--danger);
+  }
+
+  .host__status--deleted {
+    color: var(--danger);
+  }
+
+  .host__status--creating {
+    color: var(--ink-3);
+  }
+
+  @media (max-width: 560px) {
+    .host__bar-actions {
+      width: 100%;
+      justify-content: flex-end;
+    }
+
+    .host .input {
+      font-size: 16px;
+    }
+
+    .host__space-delete .confirm-dialog__body,
+    .host__space-leave .confirm-dialog__body {
+      padding-bottom: calc(var(--sp-5) + var(--safe-bottom));
+    }
+
+    .host__space-delete-actions .btn,
+    .host__space-leave-actions .btn {
+      flex: 1 1 140px;
+    }
+
+    .host__space-members__body,
+    .host__space-invitations__body {
+      padding: var(--sp-4);
+      padding-bottom: calc(var(--sp-5) + var(--safe-bottom));
+    }
+
+    .host__space-member,
+    .host__space-invitation {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .host__space-member-side {
+      justify-content: space-between;
+    }
+
+    .host__space-members .inline-confirm__actions .btn,
+    .host__space-invitations .inline-confirm__actions .btn {
+      flex: 1 1 140px;
+    }
+
+    .host__space-invitation > .btn {
+      justify-self: end;
+    }
+
+    .host__email-field {
+      gap: 4px;
+    }
+
+    .host__send-code {
+      padding-inline: 8px;
+    }
+
+    .host__space {
+      align-items: stretch;
+      flex-direction: column;
+    }
+
+    .host__space-actions {
+      justify-content: flex-end;
+    }
+
+    .host__rename {
+      flex-wrap: wrap;
+    }
+
+    .host__rename .input {
+      width: 100%;
+    }
+
+    .host__invite-form {
+      align-items: stretch;
+      flex-direction: column;
+    }
+
+    form.host__join-form {
+      align-items: stretch;
+      flex-direction: column;
+    }
+
+    .host__join-form .btn {
+      align-self: flex-start;
+    }
+
+    .host__quota {
+      width: 100%;
+    }
+
+    .host__generated-actions .btn {
+      width: 100%;
+    }
+
+    .host__space-invite-link-head {
+      align-items: stretch;
+      flex-direction: column;
+    }
+
+    .host__space-invite-link-head .btn {
+      align-self: flex-end;
+    }
+
+    .host__space-invite-link-actions .btn {
+      width: 100%;
+    }
+
+    .host__invitation {
+      align-items: stretch;
+      flex-direction: column;
+    }
+
+    .host__invitation .btn {
+      align-self: flex-end;
+    }
+
+    .host__error {
+      align-items: flex-start;
+    }
+
+    .host__verify-head {
+      align-items: stretch;
+      flex-direction: column;
+    }
+
+    .host__verify-form {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .host__verify-actions .btn {
+      flex: 1 1 auto;
+    }
+
+    .host__admin-head {
+      align-items: stretch;
+    }
+
+    .host__tabs {
+      overflow-x: auto;
+    }
+
+    .host__table-wrap {
+      overflow: visible;
+      border-top: 0;
+    }
+
+    .host__table,
+    .host__table tbody {
+      display: block;
+    }
+
+    .host__table thead {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+
+    .host__table tr {
+      display: grid;
+      gap: 10px;
+      padding: 14px;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: var(--raised);
+    }
+
+    .host__table tr + tr {
+      margin-top: 10px;
+    }
+
+    .host__table td {
+      display: grid;
+      grid-template-columns: minmax(88px, 32%) minmax(0, 1fr);
+      gap: 12px;
+      min-width: 0;
+      padding: 0;
+      border: 0;
+    }
+
+    .host__table td::before {
+      content: attr(data-label);
+      color: var(--ink-3);
+      font-size: var(--text-sm);
+    }
+
+    .host__table td:last-child {
+      text-align: left;
+    }
+
+    .host__table .btn {
+      width: 100%;
+    }
+
+    .host__protected {
+      max-width: none;
+    }
+  }
+
+  @media (max-width: 360px) {
+    .host__space-invite-details > div {
+      grid-template-columns: 72px minmax(0, 1fr);
+      gap: 8px;
+    }
+
+    .host__email-field {
+      grid-template-columns: minmax(0, 1fr);
+      gap: var(--sp-2);
+    }
+
+    .host__send-code {
+      width: 100%;
+    }
+  }
+
+  @media (max-width: 900px) {
+    .host .input {
+      font-size: 16px;
+    }
+  }
+}
