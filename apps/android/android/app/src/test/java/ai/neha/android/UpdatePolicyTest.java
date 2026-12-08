@@ -127,32 +127,32 @@ public class UpdatePolicyTest {
         // PENDING/CONFLICT results.
         assertEquals(
             UpdatePolicy.InstallReceiptRoute.COMMITTED,
-            UpdatePolicy.routeInstallReceipt(7, -1, 7)
+            UpdatePolicy.routeInstallReceipt(7, -1, false, 7)
         );
         assertEquals(
             UpdatePolicy.InstallReceiptRoute.CURRENT,
-            UpdatePolicy.routeInstallReceipt(7, 7, 7)
+            UpdatePolicy.routeInstallReceipt(7, 7, false, 7)
         );
         assertEquals(
             UpdatePolicy.InstallReceiptRoute.IGNORED,
-            UpdatePolicy.routeInstallReceipt(6, -1, 7)
+            UpdatePolicy.routeInstallReceipt(6, -1, false, 7)
         );
         assertEquals(
             UpdatePolicy.InstallReceiptRoute.IGNORED,
-            UpdatePolicy.routeInstallReceipt(6, 8, 7)
+            UpdatePolicy.routeInstallReceipt(6, 8, false, 7)
         );
         assertEquals(
             UpdatePolicy.InstallReceiptRoute.IGNORED,
-            UpdatePolicy.routeInstallReceipt(-1, -1, 7)
+            UpdatePolicy.routeInstallReceipt(-1, -1, false, 7)
         );
         // A newer attempt is live: the old committed session is stale, not current.
         assertEquals(
             UpdatePolicy.InstallReceiptRoute.STALE_COMMITTED,
-            UpdatePolicy.routeInstallReceipt(7, 8, 7)
+            UpdatePolicy.routeInstallReceipt(7, 8, false, 7)
         );
         assertEquals(
             UpdatePolicy.InstallReceiptRoute.IGNORED,
-            UpdatePolicy.routeInstallReceipt(6, 7, 8)
+            UpdatePolicy.routeInstallReceipt(6, 7, false, 8)
         );
     }
 
@@ -200,11 +200,35 @@ public class UpdatePolicyTest {
         // restarted, and a new attempt got 3: A's late receipt is not CURRENT.
         assertEquals(
             UpdatePolicy.InstallReceiptRoute.IGNORED,
-            UpdatePolicy.routeInstallReceipt(1, 3, -1)
+            UpdatePolicy.routeInstallReceipt(1, 3, false, -1)
         );
         assertEquals(
             UpdatePolicy.InstallReceiptRoute.IGNORED,
-            UpdatePolicy.routeInstallReceipt(1, 3, 3)
+            UpdatePolicy.routeInstallReceipt(1, 3, false, 3)
+        );
+    }
+
+    @Test
+    public void anAttemptBeingAllocatedMakesAnOlderCommittedPromptStale() {
+        // The retry has set sessionInFlight but its attempt id is still being
+        // allocated; the old committed prompt must not open beside it.
+        assertEquals(
+            UpdatePolicy.InstallReceiptRoute.STALE_COMMITTED,
+            UpdatePolicy.routeInstallReceipt(7, -1, true, 7)
+        );
+        // A session older than the committed one is still ignored.
+        assertEquals(
+            UpdatePolicy.InstallReceiptRoute.IGNORED,
+            UpdatePolicy.routeInstallReceipt(6, -1, true, 7)
+        );
+    }
+
+    @Test
+    public void aRecreatedActivityWithoutAnAttemptLeavesTheCommittedPrompt() {
+        // No new install is being written, so A still owns its system prompt.
+        assertEquals(
+            UpdatePolicy.InstallReceiptRoute.COMMITTED,
+            UpdatePolicy.routeInstallReceipt(7, -1, false, 7)
         );
     }
 

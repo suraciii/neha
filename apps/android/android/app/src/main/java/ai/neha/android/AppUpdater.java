@@ -1098,9 +1098,11 @@ final class AppUpdater {
         AppUpdater updater = active.get();
         if (updater != null && updater.destroyed) updater = null;
         int liveSession = updater == null ? -1 : updater.currentSessionId;
+        boolean liveAttempting = updater != null && updater.sessionInFlight;
         UpdatePolicy.InstallReceiptRoute route = UpdatePolicy.routeInstallReceipt(
             sessionId,
             liveSession,
+            liveAttempting,
             committedInstallSession(context)
         );
         if (route == UpdatePolicy.InstallReceiptRoute.IGNORED) return ReceiptDisposition.IGNORED;

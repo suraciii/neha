@@ -111,14 +111,22 @@ final class UpdatePolicy {
     /**
      * Routes a receipt by its install session. A committed session can outlive the
      * Activity that created it, so its persisted id is still authoritative. When a
-     * newer attempt is already live, the old committed result is stale: it may
-     * clean its own state but must not touch that attempt.
+     * newer attempt is already live, or is being attempted and has no id yet, the
+     * old committed result is stale: it may clean its own state but must not touch
+     * that attempt or open its prompt.
      */
-    static InstallReceiptRoute routeInstallReceipt(int receiptSession, int liveSession, int committedSession) {
+    static InstallReceiptRoute routeInstallReceipt(
+        int receiptSession,
+        int liveSession,
+        boolean liveAttempting,
+        int committedSession
+    ) {
         if (receiptSession < 0) return InstallReceiptRoute.IGNORED;
         if (liveSession >= 0 && receiptSession == liveSession) return InstallReceiptRoute.CURRENT;
         if (committedSession >= 0 && receiptSession == committedSession) {
-            return liveSession >= 0 ? InstallReceiptRoute.STALE_COMMITTED : InstallReceiptRoute.COMMITTED;
+            return liveSession >= 0 || liveAttempting
+                ? InstallReceiptRoute.STALE_COMMITTED
+                : InstallReceiptRoute.COMMITTED;
         }
         return InstallReceiptRoute.IGNORED;
     }
