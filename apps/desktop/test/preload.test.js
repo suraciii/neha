@@ -88,3 +88,16 @@ test("a trusted page invokes only the narrow updater bridge", async () => {
     ["updater:release-notes"],
   ]);
 });
+
+test("a trusted page sends both Local Space choices as strict booleans", async () => {
+  const { exposed, calls } = load("trusted", "neha:");
+  await exposed.nehaDesktop.chooseLocal(true, true);
+  await exposed.nehaDesktop.chooseLocal("yes", 1);
+  // A page written before the second choice existed still starts a Local Space.
+  await exposed.nehaDesktop.chooseLocal(true);
+  assert.deepEqual(calls, [
+    ["desktop:choose-local", true, true],
+    ["desktop:choose-local", false, false],
+    ["desktop:choose-local", true, false],
+  ]);
+});

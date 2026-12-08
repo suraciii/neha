@@ -199,7 +199,15 @@ Removing a Space stops that Space's Local Computer and forgets only that
 Space's local pairing. An update install stops every Local Computer before it
 restarts.
 
-On macOS and Windows a Local Space starts no Hosted Computer. The launcher says that Local Computer is what lets the Space's Bots run commands and use files.
+On macOS and Windows a Local Space starts no Hosted Computer in its own process. The launcher says that Local Computer is what lets the Space's Bots run commands and use files.
+
+**This computer** also offers **Use isolated Hosted Computers**, which stays off unless the User selects it. The app starts a local Supervisor only for a Local Space saved with that choice; [Computer](../computer/product.md#worker-backed-hosted-computers) owns what the Supervisor gives the Space.
+
+When the Supervisor cannot start, the app MUST NOT fail the Local Space or stay silent. It says so in a native dialog that offers to turn the choice off, and the Space runs without isolated Hosted Computers. The dialog names what happened:
+
+- No supported container engine was found on this computer.
+- This computer's Local Computer still works.
+- Isolated Hosted Computers need Docker, OrbStack, or Colima.
 
 ### macOS window and menu bar
 

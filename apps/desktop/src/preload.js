@@ -16,8 +16,14 @@ const pageKind = process.argv.includes("--neha-root")
 
 if (pageKind === "trusted" && window.location.protocol === "neha:") {
   contextBridge.exposeInMainWorld("nehaDesktop", {
-    chooseLocal: (useLocalComputer) =>
-      ipcRenderer.invoke("desktop:choose-local", useLocalComputer === true),
+    // Both choices are strict booleans: a page that omits the second keeps
+    // isolated Hosted Computers off, as a page from before it existed does.
+    chooseLocal: (useLocalComputer, useIsolatedComputers) =>
+      ipcRenderer.invoke(
+        "desktop:choose-local",
+        useLocalComputer === true,
+        useIsolatedComputers === true,
+      ),
     connectRemote: (url) => ipcRenderer.invoke("desktop:connect-remote", String(url)),
     // The launcher reads the platform only to word what a Local Space's
     // Local Computer consent enables on macOS and Windows.

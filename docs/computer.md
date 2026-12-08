@@ -203,6 +203,8 @@ A Local Space can run its Hosted Computers in containers on the same machine ins
 
 It needs a Docker-compatible engine: Docker Engine on Linux, or Docker Desktop, OrbStack, Colima, or Rancher Desktop on macOS. The engine must offer Docker API 1.45 or newer (Engine 26.0). `neha supervisor` uses `DOCKER_HOST` when it is set; otherwise it probes `/var/run/docker.sock`, `~/.orbstack/run/docker.sock`, `~/.colima/default/docker.sock`, and `~/.rd/docker.sock` in that order. If no endpoint answers, or the daemon is older than API 1.45, it prints an actionable error and exits with status 2; it never starts a partial backend, and the Local Space keeps its process-local Hosted Computers.
 
+The desktop app runs this sequence for you. Turn on **Use isolated Hosted Computers (Docker)** under **This computer** in the launcher; the choice is saved with the Local Space. The app then starts the Supervisor before the Space, registers the Space's port once it listens, and stops the Supervisor after the Space when the Local Space stops, Neha quits, or an update installs. Without the checkbox the app starts no Supervisor and needs no container engine. When the Supervisor cannot start, the app says so in a dialog and the Local Space keeps running without container Hosted Computers. The steps below are for running the sequence by hand.
+
 ### Start the Supervisor
 
 Generate one long random token and share it with the Space. Keep it out of shell history and process listings where you can:
@@ -212,7 +214,7 @@ export NEHA_SUPERVISOR_TOKEN="$(openssl rand -hex 32)"
 target/debug/neha supervisor
 ```
 
-The command prints two lines; a desktop launcher parses the first:
+The command prints two lines; a desktop launcher parses both:
 
 ```text
 supervisor: listening on http://127.0.0.1:8787

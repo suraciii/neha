@@ -33,6 +33,7 @@ const {
   spaceEntries,
   spaceLabel,
   withLocal,
+  withIsolatedComputers,
   withRemote,
   withoutRemote,
 } = require("../src/selection");
@@ -235,12 +236,40 @@ test("reads a list of Spaces, and keeps one entry per origin", () => {
 
 test("migrates the first saved shape", () => {
   const local = readModel({ version: 1, mode: "local", localComputer: true });
-  assert.deepEqual(local.local, { localComputer: true });
+  assert.deepEqual(local.local, { localComputer: true, isolatedComputers: false });
   assert.equal(local.last, LOCAL_KEY);
 
   const remote = readModel({ version: 1, mode: "remote", spaceUrl: "https://acme.example/x" });
   assert.equal(remote.remotes.length, 1);
   assert.equal(remote.last, "https://acme.example");
+});
+
+test("the isolated Hosted Computers choice is a strict boolean a saved list may lack", () => {
+  // A file written before the choice existed reads as off, at every version.
+  for (const version of [1, 2, 3]) {
+    const body = version === 1
+      ? { version, mode: "local", localComputer: false }
+      : { version, local: { localComputer: false } };
+    assert.equal(readModel(body).local.isolatedComputers, false);
+  }
+  assert.equal(readModel({ version: 3, local: { isolatedComputers: "true" } }).local.isolatedComputers, false);
+
+  const model = withIsolatedComputers(readModel({ version: 3, local: {} }), true);
+  assert.equal(model.local.isolatedComputers, true);
+  assert.equal(model.local.localComputer, false);
+  const body = serialize(model);
+  assert.equal(body.version, 3);
+  assert.deepEqual(body.local, { localComputer: false, isolatedComputers: true });
+  assert.deepEqual(readModel(body), model);
+  // An older shell reads the same file and ignores the choice it does not know.
+  assert.equal(body.local.localComputer, false);
+
+  assert.equal(withIsolatedComputers(model, "true").local.isolatedComputers, false);
+  assert.equal(withIsolatedComputers(emptyModel(), true).local, null);
+  assert.equal(
+    withLocal(model, { localComputer: true, isolatedComputers: true }).local.isolatedComputers,
+    true,
+  );
 });
 
 test("refuses a body that names no list", () => {
@@ -488,6 +517,7 @@ test("renaming changes one Space and an empty name restores its host", () => {
   // The Local Space has no name of its own.
   assert.deepEqual(rename(withLocal(model, { localComputer: false }), LOCAL_KEY, "Home").local, {
     localComputer: false,
+    isolatedComputers: false,
   });
 });
 

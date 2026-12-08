@@ -65,6 +65,16 @@ function button(view: ReturnType<typeof render>, text: string): HTMLButtonElemen
   return found;
 }
 
+/** The checkbox of the consent whose title reads `title`. */
+function consentInput(view: ReturnType<typeof render>, title: string): HTMLInputElement {
+  const found = Array.from(
+    view.container.querySelectorAll<HTMLLabelElement>(".desktop__consent"),
+  ).find((label) => label.querySelector(".desktop__consent-title")?.textContent === title);
+  const input = found?.querySelector<HTMLInputElement>("input");
+  if (!input) throw new Error(`no ${title} consent in the launcher`);
+  return input;
+}
+
 afterEach(() => {
   cleanup();
   delete (window as { nehaDesktop?: unknown }).nehaDesktop;
@@ -114,7 +124,7 @@ describe("DesktopLauncher", () => {
     await waitFor(() => expect(view.container.querySelector(".desktop__choice")).toBeTruthy());
 
     flush(() => fireEvent.click(view.container.querySelector(".desktop__choice")!));
-    await waitFor(() => expect(shell.chooseLocal).toHaveBeenCalledWith(false));
+    await waitFor(() => expect(shell.chooseLocal).toHaveBeenCalledWith(false, false));
   });
 
   it("passes explicit consent for the Local Computer", async () => {
@@ -124,7 +134,28 @@ describe("DesktopLauncher", () => {
 
     flush(() => fireEvent.click(view.container.querySelector(".desktop__consent input")!));
     flush(() => fireEvent.click(view.container.querySelector(".desktop__choice")!));
-    await waitFor(() => expect(shell.chooseLocal).toHaveBeenCalledWith(true));
+    await waitFor(() => expect(shell.chooseLocal).toHaveBeenCalledWith(true, false));
+  });
+
+  it("starts isolated Hosted Computers only when their own checkbox is on", async () => {
+    const shell = bridges();
+    const view = render(() => <DesktopLauncher />);
+    await waitFor(() =>
+      expect(view.container.querySelectorAll(".desktop__consent")).toHaveLength(2),
+    );
+    // The choice is the User's: it starts off, says what it needs, and stands
+    // apart from the Local Computer's consent.
+    const isolated = consentInput(view, t("desktop.isolated.title"));
+    expect(isolated.checked).toBe(false);
+    expect(isolated.closest(".desktop__consent")?.textContent).toContain(
+      "Needs a Docker-compatible engine",
+    );
+    expect(consentInput(view, t("desktop.localComputer.title")).checked).toBe(false);
+
+    flush(() => fireEvent.click(isolated));
+    flush(() => fireEvent.click(view.container.querySelector(".desktop__choice")!));
+    await waitFor(() => expect(shell.chooseLocal).toHaveBeenCalledWith(false, true));
+    expect(consentInput(view, t("desktop.localComputer.title")).checked).toBe(false);
   });
 
   it.each(["darwin", "win32"] as const)(
@@ -144,7 +175,7 @@ describe("DesktopLauncher", () => {
       // The note explains the consent; it does not make the choice for the User.
       flush(() => fireEvent.click(consent!));
       flush(() => fireEvent.click(view.container.querySelector(".desktop__choice")!));
-      await waitFor(() => expect(shell.chooseLocal).toHaveBeenCalledWith(true));
+      await waitFor(() => expect(shell.chooseLocal).toHaveBeenCalledWith(true, false));
     },
   );
 

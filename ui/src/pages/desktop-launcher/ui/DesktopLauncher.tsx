@@ -33,6 +33,10 @@ export default function DesktopLauncher() {
 
   // Starting the Local Space, and the consent the action may need.
   const [useLocalComputer, setUseLocalComputer] = createSignal(false);
+  // Isolated Hosted Computers run in containers through the machine's local
+  // Supervisor. Off by default: a machine with no container engine keeps a
+  // Local Space that needs none.
+  const [useIsolatedComputers, setUseIsolatedComputers] = createSignal(false);
   const [starting, setStarting] = createSignal(false);
   const [localError, setLocalError] = createSignal<string | null>(null);
 
@@ -92,7 +96,7 @@ export default function DesktopLauncher() {
     setLocalError(null);
     setStarting(true);
     void launcher
-      .chooseLocal(useLocalComputer())
+      .chooseLocal(useLocalComputer(), useIsolatedComputers())
       .then((result) => {
         if (!result.ok) setLocalError(t("desktop.error.local"));
       })
@@ -284,6 +288,19 @@ export default function DesktopLauncher() {
                         {t("desktop.localComputer.hostedNote")}
                       </span>
                     </Show>
+                  </span>
+                </label>
+                {/* Isolated Hosted Computers are a choice of their own: the
+                    shell starts a local Supervisor only when this is on. */}
+                <label class="desktop__consent">
+                  <input
+                    type="checkbox"
+                    checked={useIsolatedComputers()}
+                    onChange={(event) => setUseIsolatedComputers(event.currentTarget.checked)}
+                  />
+                  <span>
+                    <span class="desktop__consent-title">{t("desktop.isolated.title")}</span>
+                    <span class="desktop__consent-text">{t("desktop.isolated.text")}</span>
                   </span>
                 </label>
                 <Show when={localError()}>

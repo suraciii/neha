@@ -345,7 +345,11 @@ function readV3(body) {
 function readV2(body) {
   const model = emptyModel();
   if (body.local && typeof body.local === "object") {
-    model.local = { localComputer: body.local.localComputer === true };
+    model.local = {
+      localComputer: body.local.localComputer === true,
+      // A file from before the isolated choice reads as off.
+      isolatedComputers: body.local.isolatedComputers === true,
+    };
   }
   if (Array.isArray(body.remotes)) {
     for (const entry of body.remotes) {
@@ -383,7 +387,7 @@ function readV2(body) {
 function fromV1(body) {
   const model = emptyModel();
   if (body.mode === "local") {
-    model.local = { localComputer: body.localComputer === true };
+    model.local = { localComputer: body.localComputer === true, isolatedComputers: false };
     model.last = LOCAL_KEY;
     return model;
   }
@@ -410,7 +414,12 @@ function readLast(value, model) {
 function serialize(model) {
   const body = { version: 3 };
   if (model.quitOnClose === true) body.quitOnClose = true;
-  if (model.local) body.local = { localComputer: model.local.localComputer === true };
+  if (model.local) {
+    body.local = {
+      localComputer: model.local.localComputer === true,
+      isolatedComputers: model.local.isolatedComputers === true,
+    };
+  }
   body.remotes = model.remotes.map((entry) => ({
     url: entry.url,
     ...(entry.label ? { label: entry.label } : {}),
@@ -545,16 +554,31 @@ function mergeCatalog(model, root, spaces, { keep = [] } = {}) {
   return { ...model, remotes, roots, last };
 }
 
-/** Records the one Local Space, or clears it when `local` is null. */
+/**
+ * Records the one Local Space, or clears it when `local` is null.
+ *
+ * Both choices are written together: a Local Computer needs the User's
+ * consent, and isolated Hosted Computers need a choice of their own, so a
+ * caller never carries one of them over from the model by accident.
+ */
 function withLocal(model, local) {
   if (!local) {
     return { ...model, local: null, last: model.last === LOCAL_KEY ? null : model.last };
   }
   return {
     ...model,
-    local: { localComputer: local.localComputer === true },
+    local: {
+      localComputer: local.localComputer === true,
+      isolatedComputers: local.isolatedComputers === true,
+    },
     last: LOCAL_KEY,
   };
+}
+
+/** Sets whether the Local Space runs isolated Hosted Computers through a local Supervisor. */
+function withIsolatedComputers(model, enabled) {
+  if (!model.local) return model;
+  return { ...model, local: { ...model.local, isolatedComputers: enabled === true } };
 }
 
 /** Renames one Space, or restores its host when the label is empty. */
@@ -745,6 +769,7 @@ module.exports = {
   remoteLocalComputer,
   setRemoteLocalComputer,
   withLocal,
+  withIsolatedComputers,
   withRemote,
   withoutRemote,
   mergeCatalog,
