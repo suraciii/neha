@@ -1,5 +1,23 @@
 //! `neha` runs a Space and talks to its Bots from a terminal.
 
+/// The stack the whole command line runs on.
+///
+/// Windows gives the main thread one MiB. Parsing the command line, the
+/// daemon's command future, and the synchronous capture helper all share it;
+/// the helper captures a screen while the parser's structures are still on the
+/// stack, and a wider command line can tip that over. Running the entry point
+/// on a thread with room to spare keeps the stack independent of how many
+/// commands and arguments the line grows.
+const COMMAND_STACK_BYTES: usize = 8 * 1024 * 1024;
+
 fn main() -> anyhow::Result<()> {
-    neha_app::cli::run()
+    let command = std::thread::Builder::new()
+        .name("main".to_owned())
+        .stack_size(COMMAND_STACK_BYTES)
+        .spawn(neha_app::cli::run)?;
+    match command.join() {
+        Ok(result) => result,
+        // A panic keeps its usual exit status and message.
+        Err(panic) => std::panic::resume_unwind(panic),
+    }
 }
