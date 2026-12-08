@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use serde::Serialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::config::{Resources, is_docker_name};
 
@@ -27,6 +27,41 @@ pub const LOCAL_OWNER_VALUE: &str = "1";
 #[must_use]
 pub fn local_owner_label() -> String {
     format!("{LOCAL_OWNER_LABEL}={LOCAL_OWNER_VALUE}")
+}
+
+/// The labels that mark a Worker container or Workspace volume as this
+/// Supervisor's for one Computer (and, for a hosted Space, that Space).
+#[must_use]
+pub fn owner_labels(computer: &str, space_id: Option<&str>) -> BTreeMap<String, String> {
+    let mut labels = BTreeMap::from([
+        ("neha.worker".to_owned(), "1".to_owned()),
+        ("neha.computer".to_owned(), computer.to_owned()),
+        (LOCAL_OWNER_LABEL.to_owned(), LOCAL_OWNER_VALUE.to_owned()),
+    ]);
+    if let Some(space_id) = space_id {
+        labels.insert("neha.space_id".to_owned(), space_id.to_owned());
+    }
+    labels
+}
+
+/// Whether a volume inspect answer is the Workspace volume this Supervisor
+/// created for exactly this Computer (and Space).
+///
+/// This is the one ownership test every path that mounts, clears, or removes a
+/// single Workspace volume uses. A volume whose name collides with another
+/// deployment's — or with a hand-made volume — lacks the marker, names another
+/// Computer or Space, and never matches.
+#[must_use]
+pub fn owns_volume(info: &Value, computer: &str, space_id: Option<&str>) -> bool {
+    let labels = info.get("Labels").and_then(Value::as_object);
+    owner_labels(computer, space_id)
+        .iter()
+        .all(|(name, value)| {
+            labels
+                .and_then(|labels| labels.get(name))
+                .and_then(Value::as_str)
+                == Some(value.as_str())
+        })
 }
 
 /// The container name of one Computer's Worker.
@@ -152,14 +187,7 @@ pub fn plan_worker(
             "the Workspace volume name is not a Docker volume name",
         ));
     }
-    let mut labels = BTreeMap::from([
-        ("neha.worker".to_owned(), "1".to_owned()),
-        ("neha.computer".to_owned(), request.computer.to_owned()),
-        (LOCAL_OWNER_LABEL.to_owned(), LOCAL_OWNER_VALUE.to_owned()),
-    ]);
-    if let Some(space_id) = request.space_id {
-        labels.insert("neha.space_id".to_owned(), space_id.to_owned());
-    }
+    let labels = owner_labels(request.computer, request.space_id);
     let environment = vec![
         format!("NEHA_WORKER_SPACE_URL={}", target.space_url),
         format!("NEHA_WORKER_HOST={}", target.worker_host),
