@@ -592,7 +592,9 @@ test("quiesce aborts a pairing that is still on its first request", { timeout: 1
       return beginLocalComputerPairing(controller, origin, request);
     })()`,
     main.context,
-  ).catch(() => null);
+  );
+  let failure = null;
+  const settled = started.catch((error) => { failure = error; });
   // Let the session register and issue its POST.
   for (let attempt = 0; attempt < 5; attempt += 1) await flush();
   assert.equal(vm.runInContext("pairingSessions.size", main.context), 1);
@@ -601,7 +603,10 @@ test("quiesce aborts a pairing that is still on its first request", { timeout: 1
   // Before this change the session had no `done` yet, so cleanup counted a
   // service it could not wait for and quiesce gave up with an error.
   await vm.runInContext("quiesce()", main.context);
-  await started;
+  await settled;
+  // A User's Stop is a cancellation: the page can retry instead of seeing a
+  // failure report for a request it stopped itself.
+  assert.equal(failure?.code, "PAIRING_ABORTED");
   assert.equal(vm.runInContext("pairingSessions.size", main.context), 0);
   assert.equal(vm.runInContext("cleanupDone", main.context), true);
 });

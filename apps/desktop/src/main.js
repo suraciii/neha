@@ -2116,6 +2116,9 @@ async function beginLocalComputerPairing(controller, origin, request) {
     if (controller.connect === session) controller.connect = undefined;
     controller.phase = "offline";
     installMenu();
+    // A User's Stop aborts this request; the page must hear the cancellable
+    // terminal state, not a failure. A request that timed out is a failure.
+    if (session.cancelled || !sessionIsLive(session)) throw stalePairing();
     throw error;
   }
   if (!sessionIsLive(session)) {

@@ -454,8 +454,9 @@ async function startRemotePairing(spaceUrl, { machine, workspace, token, pollSec
     body: JSON.stringify({ machine, workspace, token, poll_secret: pollSecret }),
     redirect: "error",
     // A Stop aborts the request at once; the transaction still settles, so a
-    // quit never has to wait for the Space's first answer.
-    signal: signal ?? AbortSignal.timeout(30_000),
+    // quit never has to wait for the Space's first answer. The deadline still
+    // applies: the caller's signal must not disable it.
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000),
   });
   const body = await pairingResponse(started, spaceUrl);
   if (!pairingDevice(body?.device)) {
