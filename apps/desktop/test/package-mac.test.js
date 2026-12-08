@@ -21,9 +21,9 @@ test("defaults to the host architecture and never publishes", () => {
 });
 
 test("parses architecture, version, and publish overrides", () => {
-  assert.deepEqual(mac.parseArgs(["--arch", "x64", "--version", "1.2.3", "--publish", "always"], "arm64"), {
+  assert.deepEqual(mac.parseArgs(["--arch", "x64", "--version", "2026.12.2", "--publish", "always"], "arm64"), {
     arch: "x64",
-    version: "1.2.3",
+    version: "2026.12.2",
     publish: "always",
   });
   // pnpm forwards the separator from `pnpm package:mac -- --arch arm64`.
@@ -45,6 +45,11 @@ test("rejects malformed or unsupported package arguments", () => {
     ["--arch", "universal"],
     ["--version", "1.2"],
     ["--version", "01.2.3"],
+    ["--version", "1.99.0"],
+    ["--version", "2025.12.1"],
+    ["--version", "2026.13.1"],
+    ["--version", "2026.12.0"],
+    ["--version", "2026.12.1-rc1"],
     ["--publish", "onError"],
     ["--arch"],
     ["--version", "--publish", "always"],
@@ -201,15 +206,80 @@ test("marks ad-hoc local macOS previews as prereleases so the updater never trea
     ),
     "0.0.42-ci.gabcdef0",
   );
+  // An explicit version still validates the channel and the version itself.
+  assert.throws(() =>
+    mac.resolveMacVersion(
+      "2026.12.1",
+      { arch: "arm64", version: "2026.12.2", publish: "never" },
+      { signed: false, notarize: false },
+      { NEHA_DESKTOP_UPDATE_CHANNEL: "beta" },
+    ),
+  );
+  assert.throws(() =>
+    mac.resolveMacVersion(
+      "2026.12.1",
+      { arch: "arm64", version: "1.99.0", publish: "never" },
+      { signed: false, notarize: false },
+      {},
+    ),
+  );
 });
 
-test("refuses to publish an unsigned, unnotarized, or prerelease macOS package", () => {
-  assert.doesNotThrow(() => mac.assertPublishable("never", { signed: false, notarize: false }, "0.1.0-preview"));
-  assert.doesNotThrow(() => mac.assertPublishable("always", { signed: true, notarize: true }, "0.2.0"));
-  assert.throws(() => mac.assertPublishable("always", { signed: false, notarize: false }, "0.2.0"));
-  assert.throws(() => mac.assertPublishable("always", { signed: true, notarize: false }, "0.2.0"));
-  assert.throws(() => mac.assertPublishable("always", { signed: true, notarize: true }, "0.2.0-nightly.42"));
-  assert.throws(() => mac.assertPublishable("always", { signed: true, notarize: true }, "0.2.0-preview"));
+test("reads the legacy UPDATE_CHANNEL name as the same packaging channel", () => {
+  const resolved = {
+    NEHA_DESKTOP_UPDATE_CHANNEL: "nightly",
+    GITHUB_RUN_NUMBER: "42",
+    GITHUB_SHA: "fe3c569a1b2c3d4e",
+  };
+  assert.equal(
+    library.resolvePackageVersion("2026.12.1", resolved),
+    library.resolvePackageVersion("2026.12.1", { ...resolved, NEHA_DESKTOP_UPDATE_CHANNEL: undefined, UPDATE_CHANNEL: "nightly" }),
+  );
+  assert.equal(
+    library.resolvePackageVersion("2026.12.1", {
+      UPDATE_CHANNEL: "nightly",
+      GITHUB_RUN_NUMBER: "42",
+      GITHUB_SHA: "fe3c569a1b2c3d4e",
+    }),
+    "0.0.42-ci.gfe3c569",
+  );
+  assert.throws(() =>
+    library.resolvePackageVersion("2026.12.1", {
+      UPDATE_CHANNEL: "beta",
+      GITHUB_RUN_NUMBER: "42",
+      GITHUB_SHA: "fe3c569a1b2c3d4e",
+    }),
+  );
+});
+
+test("refuses to publish an unsigned, unnotarized, or mismatched macOS package", () => {
+  assert.doesNotThrow(() => mac.assertPublishable("never", { signed: false, notarize: false }, "2026.12.1-preview"));
+  assert.doesNotThrow(() =>
+    mac.assertPublishable("always", { signed: true, notarize: true }, "2026.12.1", "2026.12.1", {}),
+  );
+  assert.throws(() => mac.assertPublishable("always", { signed: false, notarize: false }, "2026.12.1", "2026.12.1", {}));
+  assert.throws(() => mac.assertPublishable("always", { signed: true, notarize: false }, "2026.12.1", "2026.12.1", {}));
+  assert.throws(() =>
+    mac.assertPublishable("always", { signed: true, notarize: true }, "2026.12.2", "2026.12.1", {}),
+  );
+  assert.throws(() =>
+    mac.assertPublishable("always", { signed: true, notarize: true }, "1.99.0", "1.99.0", {}),
+  );
+  assert.throws(() =>
+    mac.assertPublishable("always", { signed: true, notarize: true }, "2026.12.1-ci.gfe3c569", "2026.12.1", {}),
+  );
+  assert.throws(() =>
+    mac.assertPublishable("always", { signed: true, notarize: true }, "2026.12.1-preview", "2026.12.1", {}),
+  );
+  assert.throws(() =>
+    mac.assertPublishable(
+      "always",
+      { signed: true, notarize: true },
+      "2026.12.1",
+      "2026.12.1",
+      { NEHA_DESKTOP_UPDATE_CHANNEL: "beta" },
+    ),
+  );
 });
 
 test("reads the workspace version rather than a package version", () => {
@@ -232,8 +302,8 @@ test("rejects missing or out-of-range workspace versions", () => {
   assert.throws(() => library.parseWorkspaceVersion('[workspace.package]\nversion = "2026.13.1"'));
   assert.throws(() => library.parseWorkspaceVersion('[workspace.package]\nversion = "2026.12.0"'));
   assert.throws(() => library.parseWorkspaceVersion('[workspace.package]\nversion = "02026.12.1"'));
-  assert.throws(() => library.resolvePackageVersion("1.2.3.4"));
-  assert.throws(() => library.resolvePackageVersion("2025.12.1"));
+  assert.throws(() => library.resolvePackageVersion("1.2.3.4", {}));
+  assert.throws(() => library.resolvePackageVersion("2025.12.1", {}));
 });
 
 test("packages CalVer for Stable and a run-scoped prerelease for Nightly", () => {
@@ -250,7 +320,12 @@ test("packages CalVer for Stable and a run-scoped prerelease for Nightly", () =>
     }),
     "0.0.42-ci.gfe3c569",
   );
-  // Without CI inputs, the local nightly fallback stays a test build.
+  // Without CI inputs, the local nightly fallback stays a test build and keeps
+  // a positive Android versionCode.
+  assert.deepEqual(library.resolveNightlyVersion({}), {
+    version: "0.0.0-ci.local",
+    versionCode: 1,
+  });
   assert.equal(
     library.resolvePackageVersion("2026.12.1", { NEHA_DESKTOP_UPDATE_CHANNEL: "nightly" }),
     "0.0.0-ci.local",

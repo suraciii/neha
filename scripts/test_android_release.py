@@ -128,7 +128,7 @@ class NightlyTests(unittest.TestCase):
         with mock.patch.dict(
             os.environ, {"GITHUB_RUN_NUMBER": "", "GITHUB_SHA": ""}, clear=False
         ):
-            self.assertEqual(release.nightly_version(), ("0.0.0-ci.local", 0))
+            self.assertEqual(release.nightly_version(), ("0.0.0-ci.local", 1))
 
     def test_rejects_invalid_run_numbers_and_shas(self) -> None:
         for run_number in ("0", "65536", "-1", "01", "4 2", "abc"):
@@ -161,6 +161,25 @@ class LatestTests(unittest.TestCase):
             release.is_newest("2026.12.1", ["nightly", "v2026.12.1-rc1", ""])
         )
         self.assertFalse(release.is_newest("2026.12.1", ["v2026.12.1"]))
+
+    def test_ignores_prerelease_and_non_calver_tags(self) -> None:
+        for tag in (
+            "v2027.1.1-rc1",
+            "v2027.99.0",
+            "v0.1.0",
+            "v2026.12.0",
+            "v2026.13.1",
+            "v21475.1.1",
+            "v02026.12.1",
+        ):
+            with self.subTest(tag=tag):
+                self.assertTrue(release.is_newest("2026.12.1", [tag]))
+
+    def test_a_maintenance_release_published_late_is_not_latest(self) -> None:
+        # 2026.11.2 may be published after 2026.12.1; the published tag alone
+        # decides latest, so the maintenance patch must not take the badge.
+        self.assertFalse(release.is_newest("2026.11.2", ["v2026.12.1"]))
+        self.assertTrue(release.is_newest("2027.1.1", ["v2026.12.1"]))
 
 
 class ManifestTests(unittest.TestCase):
@@ -286,11 +305,26 @@ class BadgingTests(unittest.TestCase):
         )
         release.validate_badging(path, version="2026.12.1", min_sdk=24)
 
-    def test_accepts_a_nightly_apk_when_only_the_min_sdk_is_checked(self) -> None:
+    def test_checks_a_nightly_identity_when_given_explicitly(self) -> None:
         path = self.badging(version="0.0.412-ci.gfe3c569", code=412, sdk=24)
-        release.validate_badging(path, min_sdk=24)
+        release.validate_badging(
+            path,
+            version_name="0.0.412-ci.gfe3c569",
+            version_code_value=412,
+            min_sdk=24,
+        )
+        with self.assertRaises(release.ReleaseError):
+            release.validate_badging(
+                path, version_name="0.0.413-ci.gfe3c569", version_code_value=412
+            )
+        with self.assertRaises(release.ReleaseError):
+            release.validate_badging(
+                path, version_name="0.0.412-ci.gfe3c569", version_code_value=413
+            )
         with self.assertRaises(release.ReleaseError):
             release.validate_badging(path, min_sdk=26)
+        with self.assertRaises(release.ReleaseError):
+            release.validate_badging(path, version_code_value=0)
 
     def test_rejects_a_wrong_package_version_or_min_sdk(self) -> None:
         with self.assertRaises(release.ReleaseError):
@@ -409,7 +443,7 @@ class CommandTests(unittest.TestCase):
         result = self.run_command("nightly")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(
-            json.loads(result.stdout), {"version": "0.0.0-ci.local", "versionCode": 0}
+            json.loads(result.stdout), {"version": "0.0.0-ci.local", "versionCode": 1}
         )
 
     def test_nightly_entry_point_rejects_a_run_number_above_the_limit(self) -> None:
@@ -455,6 +489,38 @@ class CommandTests(unittest.TestCase):
                 "24",
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+            nightly_badging = Path(directory) / "nightly-badging.txt"
+            nightly_badging.write_text(
+                "package: name='ai.neha.android' versionCode='412' "
+                "versionName='0.0.412-ci.gfe3c569' platformBuildVersionName='16'\n"
+                "sdkVersion:'24'\n",
+                encoding="utf-8",
+            )
+            result = self.run_command(
+                "check-badging",
+                "--badging",
+                str(nightly_badging),
+                "--version-name",
+                "0.0.412-ci.gfe3c569",
+                "--version-code",
+                "412",
+                "--min-sdk",
+                "24",
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            result = self.run_command(
+                "check-badging",
+                "--badging",
+                str(nightly_badging),
+                "--version-name",
+                "0.0.412-ci.gfe3c569",
+                "--version-code",
+                "0",
+                "--min-sdk",
+                "24",
+            )
+            self.assertNotEqual(result.returncode, 0)
 
     def test_self_check_entry_point(self) -> None:
         result = self.run_command("self-check")

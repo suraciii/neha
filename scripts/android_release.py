@@ -105,7 +105,8 @@ def nightly_version(
     )
     sha = os.environ.get("GITHUB_SHA") if sha is None else sha
     if run_number is None or run_number == "":
-        return "0.0.0-ci.local", 0
+        # A local Nightly test build still needs Android's positive versionCode.
+        return "0.0.0-ci.local", 1
     if re.fullmatch(r"[1-9][0-9]*", run_number) is None:
         raise ReleaseError(
             f"GITHUB_RUN_NUMBER {run_number!r} is not a positive integer without "
@@ -125,13 +126,19 @@ def nightly_version(
 
 
 def is_newest(version: str, released: list[str]) -> bool:
-    """Whether `version` is newer than every published Stable version."""
+    """Whether `version` is newer than every published Stable version.
+
+    Tags outside CalVer are ignored: prereleases and tags from an earlier
+    version scheme cannot unseat the current Stable release.
+    """
     current = parse_version(version, label="version")
     for value in released:
-        match = TAG_PATTERN.fullmatch(value) if isinstance(value, str) else None
-        if match is None:
+        if not isinstance(value, str) or TAG_PATTERN.fullmatch(value) is None:
             continue
-        candidate = tuple(int(part) for part in match.groups())
+        try:
+            candidate = parse_version(value[1:], label=f"released tag {value!r}")
+        except ReleaseError:
+            continue
         if candidate >= current:
             return False
     return True
@@ -160,26 +167,28 @@ def validate_badging(
     path: Path,
     *,
     version: str | None = None,
+    version_name: str | None = None,
     version_code_value: int | None = None,
     min_sdk: int | None = None,
 ) -> None:
-    name, code, version_name, sdk = read_badging(path)
+    name, code, actual_version_name, sdk = read_badging(path)
     if name != PACKAGE_NAME:
         raise ReleaseError(
             f"APK package name {name!r} does not match {PACKAGE_NAME!r}"
         )
-    if version is not None and version_name != version:
+    expected_name = version if version is not None else version_name
+    if expected_name is not None and actual_version_name != expected_name:
         raise ReleaseError(
-            f"APK versionName {version_name!r} does not match {version!r}"
+            f"APK versionName {actual_version_name!r} does not match {expected_name!r}"
         )
     if version is not None:
-        expected = version_code(version)
-        if code != expected:
+        expected_code = version_code(version)
+        if code != expected_code:
             raise ReleaseError(
-                f"APK versionCode {code} does not match {version!r}; expected {expected}"
+                f"APK versionCode {code} does not match {version!r}; expected {expected_code}"
             )
     elif version_code_value is not None:
-        validate_version_code(code)
+        validate_version_code(version_code_value)
         if code != version_code_value:
             raise ReleaseError(
                 f"APK versionCode {code} does not match {version_code_value}"
@@ -420,7 +429,16 @@ def main(argv: list[str] | None = None) -> int:
     badging.add_argument("--badging", type=Path, required=True)
     badging.add_argument(
         "--version",
-        help="Stable version to compare with versionName; omit for a Nightly APK",
+        help="Stable version to compare with versionName and versionCode",
+    )
+    badging.add_argument(
+        "--version-name",
+        help="Nightly versionName to compare, when no Stable version applies",
+    )
+    badging.add_argument(
+        "--version-code",
+        type=int,
+        help="Nightly versionCode to compare, when no Stable version applies",
     )
     badging.add_argument("--min-sdk", type=int, required=True)
 
@@ -470,9 +488,15 @@ def main(argv: list[str] | None = None) -> int:
             validate_badging(
                 arguments.badging,
                 version=arguments.version,
+                version_name=arguments.version_name,
+                version_code_value=arguments.version_code,
                 min_sdk=arguments.min_sdk,
             )
-            named = f"Neha {arguments.version}" if arguments.version else "an APK"
+            named = (
+                f"Neha {arguments.version}"
+                if arguments.version
+                else arguments.version_name or "an APK"
+            )
             print(f"ok: {arguments.badging} names {named}")
         else:
             self_check()

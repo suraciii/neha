@@ -15,7 +15,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ inputs.tag || github.ref_name }}
+  # One release at a time: the latest comparison must not read a list another
+  # release run is about to change.
+  group: release
   cancel-in-progress: false
 
 jobs:
@@ -55,7 +57,7 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ steps.tag.outputs.tag }}
+          ref: refs/tags/${{ steps.tag.outputs.tag }}
 
       - name: Record the validated commit
         id: commit
@@ -202,8 +204,8 @@ jobs:
           }
           $sidecarVersion = & (Join-Path $app.Directory "resources\neha.exe") --version
           if ($LASTEXITCODE -ne 0) { throw "the installed sidecar exited $LASTEXITCODE" }
-          if (-not ($sidecarVersion -match [regex]::Escape($env:VERSION))) {
-            throw "the installed sidecar reports '$sidecarVersion', not $env:VERSION"
+          if ($sidecarVersion.Trim() -ne "neha $env:VERSION") {
+            throw "the installed sidecar reports '$sidecarVersion', not neha $env:VERSION"
           }
           Write-Host "installed $($app.FullName) with sidecar $sidecarVersion"
 
@@ -544,8 +546,8 @@ jobs:
               raise SystemExit(f"release assets are not fully uploaded: {unavailable}")
           print(f"verified {len(expected)} assets for {tag}")
           PY
-          released="$(gh release list --repo "$GH_REPO" --exclude-drafts --limit 1000 \
-            --json tagName --jq '.[].tagName')"
+          released="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
+            --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')"
           latest="$(printf '%s\n' "$released" | python3 scripts/android_release.py latest --version "$VERSION")"
           echo "release $TAG is latest=$latest"
           gh release edit "$TAG" \

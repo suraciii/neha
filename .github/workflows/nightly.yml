@@ -48,7 +48,6 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_INCREMENTAL: "0"
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
-      NEHA_DESKTOP_UPDATE_CHANNEL: nightly
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -84,6 +83,8 @@ jobs:
         run: pnpm --dir apps/desktop test
 
       - name: Build the Windows installer
+        env:
+          NEHA_DESKTOP_UPDATE_CHANNEL: nightly
         run: pnpm --dir apps/desktop package:win
 
       - name: Upload the installer
@@ -97,8 +98,6 @@ jobs:
       - name: Install the Windows app
         shell: pwsh
         run: |
-          $installer = Get-ChildItem apps/desktop/dist/Neha-Setup-*.exe | Select-Object -First 1
-          if (-not $installer) { throw "installer was not built" }
           $latest = Get-Content apps/desktop/dist/latest.yml |
             Select-String -Pattern '^version:\s*(.+)$' | Select-Object -First 1
           if (-not $latest) { throw "latest.yml does not name a version" }
@@ -106,11 +105,11 @@ jobs:
           if (-not $desktopVersion.Contains("-ci.")) {
             throw "the nightly installer version is not a test build: $desktopVersion"
           }
-          $expectedInstaller = "Neha-Setup-$desktopVersion.exe"
-          if (-not (Test-Path (Join-Path "apps/desktop/dist" $expectedInstaller))) {
+          $expectedInstaller = Join-Path "apps/desktop/dist" "Neha-Setup-$desktopVersion.exe"
+          if (-not (Test-Path $expectedInstaller)) {
             throw "the installer is not named for its nightly version: $expectedInstaller"
           }
-          $process = Start-Process -FilePath $installer.FullName -ArgumentList "/S" -PassThru -Wait
+          $process = Start-Process -FilePath $expectedInstaller -ArgumentList "/S" -PassThru -Wait
           if ($process.ExitCode -ne 0) { throw "installer exited $($process.ExitCode)" }
           $app = Get-ChildItem (Join-Path $env:LOCALAPPDATA "Programs") -Recurse -Filter Neha.exe |
             Where-Object { Test-Path (Join-Path $_.Directory "resources\neha.exe") } |
@@ -133,8 +132,8 @@ jobs:
           if (-not $workspaceVersion) { throw "cannot read the workspace version" }
           $sidecarVersion = & (Join-Path $app.Directory "resources\neha.exe") --version
           if ($LASTEXITCODE -ne 0) { throw "the installed sidecar exited $LASTEXITCODE" }
-          if (-not ($sidecarVersion -match [regex]::Escape($workspaceVersion))) {
-            throw "the installed sidecar reports '$sidecarVersion', not $workspaceVersion"
+          if ($sidecarVersion.Trim() -ne "neha $workspaceVersion") {
+            throw "the installed sidecar reports '$sidecarVersion', not neha $workspaceVersion"
           }
           Write-Host "installed $($app.FullName) as $desktopVersion, sidecar $sidecarVersion"
 
@@ -294,7 +293,6 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_INCREMENTAL: "0"
-      NEHA_DESKTOP_UPDATE_CHANNEL: nightly
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -316,9 +314,6 @@ jobs:
 
       - name: Install the UI
         run: pnpm --dir ui install --frozen-lockfile
-
-      - name: Build the UI
-        run: pnpm --dir ui build
 
       - name: Install the desktop shell
         run: pnpm --dir apps/desktop install --frozen-lockfile
@@ -357,6 +352,7 @@ jobs:
           # APPLE_API_KEY secrets are written to a private file above.
           CSC_LINK: ${{ secrets.CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          NEHA_DESKTOP_UPDATE_CHANNEL: nightly
         run: pnpm --dir apps/desktop package:mac -- --arch arm64
 
       - name: Mount and verify the installer
@@ -396,10 +392,11 @@ jobs:
           workspace_version="$(awk -F'"' '/^\[workspace.package\]/{found=1} found && /^version = /{print $2; exit}' Cargo.toml)"
           test -n "$workspace_version"
           sidecar_version="$("$sidecar" --version)"
-          case "$sidecar_version" in
-            *"$workspace_version"*) echo "sidecar: $sidecar_version" ;;
-            *) echo "the sidecar reports '$sidecar_version', not $workspace_version" >&2; exit 1 ;;
-          esac
+          if [ "$sidecar_version" != "neha $workspace_version" ]; then
+            echo "the sidecar reports '$sidecar_version', not neha $workspace_version" >&2
+            exit 1
+          fi
+          echo "sidecar: $sidecar_version"
           grep -Eq "^version: '?0\\.0\\.[1-9][0-9]*-ci\\.g[0-9a-f]{7}'?$" apps/desktop/dist/latest-mac.yml
           for binary in "$desktop" "$sidecar"; do
             archs="$(lipo -archs "$binary")"
@@ -659,6 +656,8 @@ jobs:
           head -5 "$RUNNER_TEMP/neha-apk-badging.txt"
           python3 scripts/android_release.py check-badging \
             --badging "$RUNNER_TEMP/neha-apk-badging.txt" \
+            --version-name "$NEHA_ANDROID_VERSION_NAME" \
+            --version-code "$NEHA_ANDROID_VERSION_CODE" \
             --min-sdk "$min_sdk"
           cp "$apk" "$RUNNER_TEMP/$artifact"
 

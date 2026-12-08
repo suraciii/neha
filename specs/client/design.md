@@ -209,7 +209,7 @@ ticket to the bundled CLI over loopback. It MUST NOT expose the token to a page.
 | `version` | A Stable `YYYY.M.N` CalVer version without a prefix or leading zeros |
 | `versionCode` | A positive integer from the [release formula](#release-identity-and-distribution); an update also requires it to exceed the installed code |
 | `minSdk` | A positive integer; the device SDK MUST meet or exceed it |
-| `apk` | A name matching `^Neha-(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-release\.apk$` whose embedded version equals `version` |
+| `apk` | `Neha-<version>-release.apk`; the embedded version equals `version` and has no leading zeros |
 | `size` | The exact APK byte count, greater than zero and no greater than 128 MiB |
 | `sha256` | The lowercase hexadecimal SHA-256 digest of those exact APK bytes |
 

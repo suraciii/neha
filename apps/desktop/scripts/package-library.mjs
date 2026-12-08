@@ -6,7 +6,7 @@ const nightlyRun = /^[1-9][0-9]*$/;
 const commitSha = /^[0-9A-Fa-f]{7,40}$/;
 const MAX_NIGHTLY_RUN = 65535;
 
-function parseCalVer(value, label) {
+export function parseCalVer(value, label = "version") {
   const match = calver.exec(String(value));
   if (!match) throw new Error(`${label} is not CalVer YYYY.M.N: ${value}`);
   const [year, month, release] = match.slice(1).map(Number);
@@ -36,7 +36,8 @@ export function parseWorkspaceVersion(manifest) {
 /** The Nightly version and versionCode CI derives from its run and commit. */
 export function resolveNightlyVersion(env = process.env) {
   const rawRun = env.GITHUB_RUN_NUMBER;
-  if (rawRun === undefined || rawRun === "") return { version: "0.0.0-ci.local", versionCode: 0 };
+  // Android needs a positive versionCode even for the no-CI test build.
+  if (rawRun === undefined || rawRun === "") return { version: "0.0.0-ci.local", versionCode: 1 };
   if (typeof rawRun !== "string" || !nightlyRun.test(rawRun)) {
     throw new Error(`GITHUB_RUN_NUMBER is not a positive integer: ${rawRun}`);
   }
@@ -52,6 +53,17 @@ export function resolveNightlyVersion(env = process.env) {
 }
 
 /**
+ * Reads the one desktop packaging channel. The prefixed variable wins and the
+ * old name stays a compatibility fallback; a value nobody serves is refused.
+ */
+export function releaseChannel(env = process.env) {
+  const channel = env.NEHA_DESKTOP_UPDATE_CHANNEL ?? env.UPDATE_CHANNEL;
+  if (channel === undefined || channel === "" || channel === "stable") return "stable";
+  if (channel === "nightly") return "nightly";
+  throw new Error(`unknown NEHA_DESKTOP_UPDATE_CHANNEL: ${channel}`);
+}
+
+/**
  * Resolves the version packaged into the desktop shell.
  *
  * Stable builds carry the workspace CalVer version. Nightly builds carry
@@ -60,13 +72,9 @@ export function resolveNightlyVersion(env = process.env) {
  * as Stable.
  */
 export function resolvePackageVersion(workspaceVersion, env = process.env) {
-  const channel = env.NEHA_DESKTOP_UPDATE_CHANNEL;
-  if (channel === undefined || channel === "" || channel === "stable") {
+  if (releaseChannel(env) === "stable") {
     parseCalVer(workspaceVersion, "workspace version");
     return workspaceVersion;
-  }
-  if (channel !== "nightly") {
-    throw new Error(`unknown NEHA_DESKTOP_UPDATE_CHANNEL: ${channel}`);
   }
   return resolveNightlyVersion(env).version;
 }

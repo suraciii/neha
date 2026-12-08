@@ -400,7 +400,7 @@ A page that loaded before this rule existed cannot show it until it next loads. 
 
 A shell update comes only from the official `suraciii/neha` GitHub Releases. Only a published Stable release with a `vYYYY.M.N` tag offers an update.
 
-`YYYY` is the year, `M` the month, and `N` the 1-based release in that month, without leading zeros. Nightly builds carry `0.0.<N>-ci.g<sha7>` and development builds `0.0.0-dev`; neither receives Stable updates.
+`YYYY` is the year, `M` the month, and `N` the 1-based release in that month, without leading zeros. Nightly builds carry `0.0.<N>-ci.g<sha7>`; an unpackaged Desktop shell reports `0.0.0`, and an Android development build uses `0.0.0-dev`. Neither Nightly nor development builds receives Stable updates.
 
 The shell MUST update only to a version newer than the installed version. Android MUST require both a newer version name and a newer version code. An older `latest` release leaves the installed app unchanged and silent.
 
