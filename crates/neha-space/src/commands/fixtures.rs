@@ -230,6 +230,29 @@ impl TestSpace {
         }
     }
 
+    /// Returns this Space's context with no Hosted Computer backend: no worker
+    /// runtime and no process-local sandbox, as a worker-backed Local Space
+    /// started with `NEHA_WORKERS_DISABLED=true` runs.
+    pub(super) fn context_without_hosted_backend(&self) -> CommandContext<'_> {
+        CommandContext {
+            local_hosted: None,
+            ..self.context()
+        }
+    }
+
+    /// Returns this Space's context with one Supervisor-backed worker runtime.
+    pub(super) fn context_with_worker<'a>(
+        &'a self,
+        worker: &'a crate::workers::WorkerRuntime,
+    ) -> CommandContext<'a> {
+        CommandContext {
+            local_hosted: None,
+            workers: true,
+            worker: Some(worker),
+            ..self.context()
+        }
+    }
+
     /// Adds one active queued Run to Hot state without waking a pump.
     pub(super) fn queue_run_for_test(&self, bot: Id, chat: Id, acting: Id) -> Id {
         let run = Id::new();

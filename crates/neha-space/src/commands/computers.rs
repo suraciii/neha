@@ -495,9 +495,14 @@ fn derived_hosted_workspace(
             computer,
         )))
     } else {
+        // A Hosted Computer's Workspace exists only in its backend. With no
+        // worker runtime and no process-local sandbox there is no path this
+        // process may name, delete, or clear.
         Ok(context
             .local_hosted
-            .ok_or_else(|| ApiError::internal("this Space has no local sandbox root"))?
+            .ok_or_else(|| {
+                ApiError::unavailable("the container backend is offline; retry once it returns")
+            })?
             .workspace_dir(computer))
     }
 }
@@ -1724,6 +1729,16 @@ async fn computer_delete_with_space(
             ));
         }
     };
+    // A Hosted Computer's Workspace lives in its backend: a worker container's
+    // volume or this process's sandbox. When neither is available the deletion
+    // would skip the Supervisor, leave its Docker volume behind, and could
+    // resolve a host directory that only shares the identifier. Refuse before
+    // any side effect and let the operator retry once the backend returns.
+    if context.worker.is_none() && context.local_hosted.is_none() {
+        return Err(ApiError::unavailable(
+            "the container backend is offline; retry once it returns",
+        ));
+    }
     if let Some(worker) = context.worker {
         worker
             .delete(computer, context.runtime)
@@ -2115,5 +2130,133 @@ mod tests {
         let runtime = space.runtime.lock().unwrap();
         assert!(runtime.hosted_workspaces.is_empty());
         assert!(!runtime.hosted_workspaces.contains_key(&first_computer));
+    }
+
+    #[tokio::test]
+    async fn deleting_a_hosted_computer_is_refused_while_its_container_backend_is_offline() {
+        use std::time::Duration;
+
+        use axum::Router;
+        use axum::http::StatusCode;
+        use axum::response::IntoResponse as _;
+        use axum::routing::delete;
+
+        let (space, account) = computer_space().await;
+        let created = computer_create(
+            &space.context(),
+            &account,
+            Id::new(),
+            "create-offline".to_owned(),
+            create("Offline"),
+        )
+        .await
+        .unwrap();
+        let computer: Id = serde_json::from_value(created.result["id"].clone()).unwrap();
+        let host_workspace = space.home.workspace_dir(computer);
+        assert!(host_workspace.is_dir());
+        let record_before = space.store.last_seq().await.unwrap();
+
+        // A workers-disabled start installs no Hosted Workspace path.
+        space.runtime.lock().unwrap().hosted_workspaces.clear();
+        let error = match computer_delete(
+            &space.context_without_hosted_backend(),
+            &account,
+            Id::new(),
+            "delete-offline".to_owned(),
+            computer,
+        )
+        .await
+        {
+            Ok(_) => panic!("a deletion without a backend is refused"),
+            Err(error) => error,
+        };
+        assert!(
+            error.message().contains("container backend is offline"),
+            "{}",
+            error.message()
+        );
+        assert_eq!(
+            error.into_response().status(),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the refusal is retryable"
+        );
+        assert_eq!(
+            space.store.last_seq().await.unwrap(),
+            record_before,
+            "the refused deletion commits nothing"
+        );
+        assert!(
+            space
+                .state
+                .read()
+                .unwrap()
+                .computers
+                .contains_key(&computer)
+        );
+        assert!(
+            host_workspace.is_dir(),
+            "the refused deletion leaves the directory with the same identifier alone"
+        );
+        assert!(
+            space.runtime.lock().unwrap().hosted_workspaces.is_empty(),
+            "the refusal does not heal a host path for an offline backend"
+        );
+
+        // The container backend returns: the Supervisor deletes the Worker's
+        // volume and the record commit proceeds.
+        let deleted = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let recorder = Arc::clone(&deleted);
+        let supervisor = Router::new().route(
+            "/v1/workers/{computer}",
+            delete(
+                move |axum::extract::Path(computer): axum::extract::Path<String>| {
+                    let recorder = Arc::clone(&recorder);
+                    async move {
+                        recorder.lock().unwrap().push(computer);
+                        StatusCode::NO_CONTENT
+                    }
+                },
+            ),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let supervisor_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, supervisor).await;
+        });
+        let worker = crate::workers::WorkerRuntime::with_http(
+            crate::workers::WorkerConfig::for_test(
+                format!("http://{address}"),
+                "supervisor-token",
+                false,
+                Duration::from_secs(1),
+            ),
+            Arc::new(reqwest::Client::new()),
+        )
+        .unwrap();
+        let outcome = computer_delete(
+            &space.context_with_worker(&worker),
+            &account,
+            Id::new(),
+            "delete-online".to_owned(),
+            computer,
+        )
+        .await
+        .unwrap();
+        supervisor_task.abort();
+
+        assert_eq!(outcome.result["computer"], json!(computer));
+        assert_eq!(
+            deleted.lock().unwrap().as_slice(),
+            [computer.to_string()],
+            "the Worker volume is deleted through the Supervisor"
+        );
+        assert!(
+            !space
+                .state
+                .read()
+                .unwrap()
+                .computers
+                .contains_key(&computer)
+        );
     }
 }

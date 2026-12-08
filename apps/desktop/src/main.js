@@ -59,6 +59,7 @@ const updater = require("./updater");
 const { hidesOnClose, quitsWhenAllWindowsClosed } = require("./lifecycle");
 const { buildMenuTemplate } = require("./menu");
 const { createTray } = require("./tray");
+const { createLocalSupervisor } = require("./local-supervisor");
 
 const REPO_ROOT = path.resolve(__dirname, "../../..");
 const DRIVER_LABEL = {
@@ -109,6 +110,11 @@ let localUrl = null;
 let localListening;
 let spaceStopTask = null;
 let localRecoveryTask = null;
+// The saved choice asked for worker-backed Hosted Computers, but no local
+// Supervisor started. The Space then disables its Worker subsystem instead of
+// falling back to this computer's directories for Hosted Computers whose files
+// are in Docker volumes.
+let isolatedSupervisorUnavailable = false;
 let activeKey = null;
 let pickerOpen = false;
 let pickerAnchor = null;
@@ -144,6 +150,22 @@ const spaces = new Map();
 let model = selection.emptyModel();
 
 const desktopLog = logs.configure(app);
+
+// The Local Space's local Supervisor. It runs only while the saved choice asks
+// for isolated Hosted Computers, and stops through the same cleanup as the
+// Space and the Local Computer.
+let localSupervisor = createLocalSupervisor({
+  log,
+  platform: process.platform,
+  killTree,
+  relay: {
+    stdout: (line) => process.stdout.write(`[supervisor] ${line}\n`),
+    stderr: (chunk) => {
+      process.stderr.write(`[supervisor:err] ${chunk}`);
+      desktopLog.scope("supervisor").error(String(chunk).trimEnd());
+    },
+  },
+});
 
 function log(...args) {
   const text = args.map((value) => logs.redactText(value));
@@ -254,6 +276,14 @@ function spaceEnv() {
   // The bundled Space is private. A shell configured for a public proxy must
   // not change its origin or cookie host.
   delete env.NEHA_PUBLIC_URL;
+  // A running local Supervisor backs the Space's Hosted Computers with
+  // Workers. The Space reaches it on loopback, and a Worker's Bot CLI reaches
+  // the Space through its bridge as `host.docker.internal`.
+  if (localSupervisor.isRunning()) return { ...env, ...localSupervisor.spaceEnv() };
+  // Without a Supervisor the Space would run Hosted Computers out of this
+  // computer's directories, which are not where a worker-backed Computer's
+  // files are. Its Worker subsystem stays disabled until a later start.
+  if (isolatedSupervisorUnavailable) return { ...env, NEHA_WORKERS_DISABLED: "true" };
   return env;
 }
 
@@ -843,12 +873,88 @@ function stopSpace() {
   return task;
 }
 
+/**
+ * Starts the local Supervisor the saved choice asks for, before the Space.
+ *
+ * A machine without a supported container engine keeps its Local Space: the
+ * Space starts as it does without isolated Hosted Computers, and a native
+ * dialog says why and offers to turn the choice off. Nothing degrades
+ * silently, and a Supervisor that is still stopping goes before a new one.
+ */
+async function startLocalSupervisor() {
+  markLocalServiceStarted();
+  await localSupervisor.stop();
+  try {
+    await localSupervisor.start(binaryPath());
+  } catch {
+    await localSupervisor.stop();
+    isolatedSupervisorUnavailable = true;
+    reportSupervisorUnavailable();
+  }
+}
+
+function reportSupervisorUnavailable() {
+  void showMessageDialog({
+    type: "info",
+    buttons: ["Turn off", "Not now"],
+    defaultId: 1,
+    cancelId: 1,
+    message: "Isolated Hosted Computers are not available",
+    detail:
+      "Neha could not reach a supported container engine on this computer. The Local Space keeps running, and its Hosted Computers stay offline and keep their Docker Workspaces, so their files are never mistaken for this computer's files. " +
+      "This computer's Local Computer still works. Isolated Hosted Computers need Docker, OrbStack, or Colima; turn the choice off to run Hosted Computers from this computer's directories instead.",
+  })
+    .then((answer) => {
+      if (answer.response === 0) writeModel(selection.withIsolatedComputers(model, false));
+    })
+    .catch(() => {});
+}
+
+/**
+ * Says the Local Space's Worker-backed Computers are offline.
+ *
+ * Registration failing after the Space started is not a reason to restart the
+ * Space without its Supervisor: every Hosted Computer of this Local Space is
+ * worker-backed while the Supervisor runs, and their files live in Docker
+ * volumes. A restart without the environment would silently switch them back
+ * to the host Workspace, where their files are not. Keeping the worker-backed
+ * Space makes the outage explicit and leaves the Local Computer alone.
+ */
+function reportSupervisorRegistrationFailed() {
+  void showMessageDialog({
+    type: "warning",
+    buttons: ["OK"],
+    defaultId: 0,
+    message: "Isolated Hosted Computers are offline",
+    detail:
+      "The Local Space started with its local Supervisor, but the Supervisor could not register the Space's new address. " +
+      "Hosted Computers stay offline and keep their Docker Workspaces, so they are never mistaken for this computer's files. " +
+      "Quit Neha and open the Local Space again to retry. The Local Computer still works.",
+  }).catch(() => {});
+}
+
 /** Starts the bundled Local Space once and remembers the page it serves. */
-async function ensureLocalSpace(useLocalComputer) {
+async function ensureLocalSpace(useLocalComputer, useIsolatedComputers = isolatedComputersWanted()) {
   if (localRecoveryTask !== null) await localRecoveryTask;
   if (localUrl) return localUrl;
   log("starting the local Space");
-  const started = await startSpace(useLocalComputer);
+  // The Supervisor comes first, so the Space finds it listening when it
+  // starts. One that could not start leaves the Space as it is without one.
+  isolatedSupervisorUnavailable = false;
+  if (useIsolatedComputers) await startLocalSupervisor();
+  let started = await startSpace(useLocalComputer);
+  if (localSupervisor.isRunning()) {
+    try {
+      await localSupervisor.registerSpace(new URL(started.listening).port);
+    } catch (error) {
+      // The Space started believing a Supervisor backs its Hosted Computers.
+      // Restarting it without one would switch every Hosted Computer from its
+      // Docker Workspace to the host directory while the same records still
+      // name the volume; keep the worker-backed Space and report the outage.
+      log("the local Supervisor could not register the Space:", error.message);
+      reportSupervisorRegistrationFailed();
+    }
+  }
   log(`the Space is ready at ${started.listening}`);
   const origin = await discoverOrigin(started.listening);
   log(`the browser origin is ${origin}`);
@@ -1057,6 +1163,10 @@ async function showSpace(key, handoffUrl = null, fromRoot = false) {
 
 function localComputerWanted() {
   return model.local?.localComputer === true;
+}
+
+function isolatedComputersWanted() {
+  return model.local?.isolatedComputers === true;
 }
 
 /** Reads one Space's waiting count off the title it writes. */
@@ -2389,13 +2499,16 @@ function showLocalStartFailure(error) {
 
 // -------------------------------------------------------------------- choices ---
 
-async function openLocalSpace(useLocalComputer) {
+async function openLocalSpace(useLocalComputer, useIsolatedComputers = false) {
   // Returning to a Local Space that already runs keeps its daemon and the
   // consent the User gave for it; only a fresh start picks the choice again.
   const fresh = localUrl === null;
   if (fresh) {
     void stopController(computerController(selection.LOCAL_KEY));
-    writeModel(selection.withLocal(model, { localComputer: useLocalComputer }));
+    writeModel(selection.withLocal(model, {
+      localComputer: useLocalComputer,
+      isolatedComputers: useIsolatedComputers,
+    }));
   }
   await showSpace(selection.LOCAL_KEY);
   if (!fresh) resumeLocalComputer();
@@ -2774,7 +2887,7 @@ function installMenu() {
       checked: activeKey === selection.LOCAL_KEY,
       click: () => {
         showMainWindow();
-        void openLocalSpace(localComputerWanted()).catch((error) => {
+        void openLocalSpace(localComputerWanted(), isolatedComputersWanted()).catch((error) => {
           showLocalStartFailure(error);
           void showLauncher();
         });
@@ -2980,22 +3093,45 @@ function registerIpc() {
     }
   });
 
-  ipcMain.handle("desktop:choose-local", async (event, useLocalComputer) => {
+  ipcMain.handle("desktop:choose-local", async (event, useLocalComputer, useIsolatedComputers) => {
     if (!isTrustedPage(event.sender)) return { ok: false };
-    const enabled = useLocalComputer === true;
     try {
-      await openLocalSpace(enabled);
+      await openLocalSpace(useLocalComputer === true, useIsolatedComputers === true);
       return { ok: true };
     } catch (error) {
       logLoadError("the local Space did not open", selection.LOCAL_KEY, error);
       void stopController(computerController(selection.LOCAL_KEY), { force: true });
       await stopSpace();
+      await localSupervisor.stop();
       localUrl = null;
       localOrigin = null;
       await showLauncher();
       showLocalStartFailure(error);
       return { ok: false, message: error?.message || String(error) };
     }
+  });
+
+  // The saved Local Space's choices, for the launcher to change after the
+  // first run. A change applies the next time the Local Space starts: the
+  // running Space keeps the backend it started with, so its Hosted Computers
+  // never move between Docker volumes and this computer's files mid-session.
+  ipcMain.handle("desktop:local-settings", (event) => {
+    if (!isTrustedPage(event.sender)) return null;
+    return {
+      localComputer: localComputerWanted(),
+      isolatedComputers: isolatedComputersWanted(),
+    };
+  });
+
+  ipcMain.handle("desktop:local-settings-set", (event, isolatedComputers) => {
+    if (!isTrustedPage(event.sender)) return { ok: false };
+    if (!model.local) return { ok: false, message: "this computer has no Local Space" };
+    writeModel(selection.withIsolatedComputers(model, isolatedComputers === true));
+    log(
+      `isolated Hosted Computers will be ${isolatedComputers === true ? "on" : "off"} the next time the Local Space starts`,
+    );
+    refreshSpaceLists();
+    return { ok: true };
   });
 
   ipcMain.handle("desktop:connect-remote", async (event, url) => {
@@ -3150,6 +3286,7 @@ function updaterLocalState() {
   const controllers = [...computerControllers.values()];
   return {
     spaceRunning: Boolean(server),
+    supervisorRunning: localSupervisor.isRunning(),
     computerRunning: controllers.some(
       (controller) =>
         controller.daemon ||
@@ -3171,6 +3308,7 @@ function fail(error) {
   desktopUpdater?.stop();
   void stopAllLocalComputers({ force: true });
   void stopSpace();
+  void localSupervisor.stop();
   app.exit(1);
 }
 
@@ -3178,6 +3316,7 @@ function hasLocalServices() {
   return Boolean(
     pairingSessions.size > 0 ||
     server ||
+    localSupervisor.isActive() ||
     [...computerControllers.values()].some(
       (controller) =>
         controller.daemon ||
@@ -3213,6 +3352,9 @@ function cleanup() {
     // conditional rollback; wait for it before this round is called done.
     await Promise.all([...pairingSessions].map((session) => session.done?.catch(() => {})));
     await stopSpace();
+    // The Space goes first: it is the one that holds Workers and the bridge
+    // registration. The Supervisor follows it.
+    await localSupervisor.stop();
   })();
   const task = running.then(() => {
     if (generation === cleanupGeneration && cleanupTask === task && !hasLocalServices()) {
@@ -3343,6 +3485,7 @@ if (!app.requestSingleInstanceLock()) {
       // launch retries it.
       void stopAllLocalComputers({ force: true });
       await stopSpace();
+      await localSupervisor.stop();
       await showLauncher();
     }
   }).catch(fail);

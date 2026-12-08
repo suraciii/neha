@@ -400,6 +400,18 @@ test("running local services require confirmation and name a remote session", as
   assert.equal(h.events[0], "cleanup");
 });
 
+test("a running local Supervisor counts as a local service the restart must confirm", async (t) => {
+  const h = harness(t, {
+    localState: () => ({ spaceRunning: false, computerRunning: false, supervisorRunning: true }),
+  });
+  const { updater } = h.make();
+  await updater.check({ manual: true });
+  const answer = await updater.install();
+  assert.equal(answer.confirmationRequired, true);
+  assert.equal(answer.remoteSession, false);
+  assert.equal(updater.getState().status, STATUS.READY);
+});
+
 test("an asynchronous installer error aborts the transaction and allows a retry", async (t) => {
   let exited = false;
   const h = harness(t, {
