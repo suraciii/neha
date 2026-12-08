@@ -439,7 +439,13 @@ mod tests {
             return Err(DockerError::http(request, 404, "no such container"));
         }
         if request.path == "/volumes/create" {
-            return Ok(Value::Null);
+            // A real engine returns the created volume; the Supervisor checks
+            // the answer's ownership before mounting it.
+            let body = request.body.clone().unwrap_or(Value::Null);
+            return Ok(json!({
+                "Name": body.get("Name").cloned().unwrap_or(Value::Null),
+                "Labels": body.get("Labels").cloned().unwrap_or(json!({})),
+            }));
         }
         if request.path.starts_with("/volumes?filters=") {
             return Ok(json!({"Volumes": []}));

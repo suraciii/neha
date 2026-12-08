@@ -661,6 +661,33 @@ impl Supervisor {
         }
     }
 
+    /// Creates one Workspace volume and verifies the volume Docker returned.
+    ///
+    /// `/volumes/create` returns a same-named volume unchanged when another
+    /// caller wins the race, so the response is checked with the same
+    /// ownership test as an inspect: a volume this Supervisor did not create
+    /// for this Computer (and Space) is a name collision, never a Workspace to
+    /// mount. The foreign volume is left untouched.
+    async fn create_owned_volume(
+        &self,
+        volume: &str,
+        computer: &str,
+        space_id: Option<&str>,
+    ) -> Result<(), Error> {
+        let body = serde_json::json!({
+            "Name": volume,
+            "Labels": owner_labels(computer, space_id),
+        });
+        let created = self
+            .docker
+            .call(DockerRequest::post("/volumes/create").json(body))
+            .await?;
+        if !owns_volume(&created, computer, space_id) {
+            return Err(foreign_volume(volume));
+        }
+        Ok(())
+    }
+
     /// Ensures the Computer's Workspace volume exists and is its own.
     ///
     /// Docker's volume create returns a same-named volume unchanged, so the
@@ -677,14 +704,8 @@ impl Supervisor {
             VolumeState::Owned => Ok(()),
             VolumeState::Foreign => Err(foreign_volume(&plan.volume)),
             VolumeState::Absent => {
-                let body = serde_json::json!({
-                    "Name": plan.volume,
-                    "Labels": plan.config.labels,
-                });
-                self.docker
-                    .call(DockerRequest::post("/volumes/create").json(body))
-                    .await?;
-                Ok(())
+                self.create_owned_volume(&plan.volume, computer, space_id)
+                    .await
             }
         }
     }
@@ -906,14 +927,7 @@ impl Supervisor {
             VolumeState::Owned => self.remove_volume(volume).await?,
             VolumeState::Absent => {}
         }
-        let body = serde_json::json!({
-            "Name": volume,
-            "Labels": owner_labels(computer, space_id),
-        });
-        self.docker
-            .call(DockerRequest::post("/volumes/create").json(body))
-            .await?;
-        Ok(())
+        self.create_owned_volume(volume, computer, space_id).await
     }
 
     /// Whether a Worker's immutable configuration differs from the plan.
@@ -1220,6 +1234,9 @@ mod tests {
         /// does.
         pull_leaves_image: bool,
         image_error: Option<u16>,
+        /// The answer the next `/volumes/create` returns instead of storing
+        /// the requested volume, as when another caller created the name first.
+        volume_create_response: Option<Value>,
     }
 
     struct Fake {
@@ -1494,6 +1511,11 @@ mod tests {
             }
             if path == "/volumes/create" {
                 let mut state = self.state.lock().unwrap();
+                if let Some(existing) = state.volume_create_response.take() {
+                    // Docker returns a same-named volume unchanged; the answer
+                    // names whoever created it.
+                    return Ok(existing);
+                }
                 let body = request.body.clone().unwrap_or(Value::Null);
                 let name = body
                     .get("Name")
@@ -1501,8 +1523,8 @@ mod tests {
                     .unwrap_or_default()
                     .to_owned();
                 let labels = body.get("Labels").cloned().unwrap_or(json!({}));
-                state.volumes.insert(name, labels);
-                return Ok(Value::Null);
+                state.volumes.insert(name.clone(), labels.clone());
+                return Ok(json!({"Name": name, "Labels": labels}));
             }
             if path.starts_with("/volumes?filters=") {
                 let wanted = label_filter(path);
@@ -2033,12 +2055,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ensure_refuses_a_same_named_volume_another_caller_created_first() {
+        let fake = Fake::new();
+        fake.seed_image(IMAGE, "new-image");
+        fake.state.lock().unwrap().volume_create_response = Some(json!({
+            "Name": format!("neha-local-ws-{COMPUTER}"),
+            "Labels": {
+                "neha.worker": "1",
+                "neha.computer": OTHER,
+                LOCAL_OWNER_LABEL: LOCAL_OWNER_VALUE,
+            },
+        }));
+        let supervisor = supervisor(Arc::clone(&fake), true);
+        let error = ensure(&supervisor, COMPUTER).await.unwrap_err();
+        assert!(
+            matches!(&error, Error::Conflict(message) if message.contains("was not created by this Supervisor")),
+            "{error:?}"
+        );
+        let state = fake.state.lock().unwrap();
+        assert!(
+            state.containers.is_empty(),
+            "no Worker mounts the foreign volume"
+        );
+        assert!(
+            state.volumes.is_empty(),
+            "the foreign volume is left untouched"
+        );
+    }
+
+    #[tokio::test]
     async fn ensure_refuses_a_same_named_volume_it_does_not_own() {
         for foreign in [
             json!({}),
             json!({
                 "neha.worker": "1",
                 "neha.computer": OTHER,
+                LOCAL_OWNER_LABEL: LOCAL_OWNER_VALUE,
+            }),
+            // The same Computer and marker, but a hosted Space's Workspace:
+            // a Local Space's Computer must not adopt it.
+            json!({
+                "neha.worker": "1",
+                "neha.computer": COMPUTER,
+                "neha.space_id": OTHER,
                 LOCAL_OWNER_LABEL: LOCAL_OWNER_VALUE,
             }),
         ] {

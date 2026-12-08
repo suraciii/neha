@@ -53,15 +53,21 @@ pub fn owner_labels(computer: &str, space_id: Option<&str>) -> BTreeMap<String, 
 /// Computer or Space, and never matches.
 #[must_use]
 pub fn owns_volume(info: &Value, computer: &str, space_id: Option<&str>) -> bool {
-    let labels = info.get("Labels").and_then(Value::as_object);
-    owner_labels(computer, space_id)
+    let Some(labels) = info.get("Labels").and_then(Value::as_object) else {
+        return false;
+    };
+    let expected = owner_labels(computer, space_id)
         .iter()
-        .all(|(name, value)| {
-            labels
-                .and_then(|labels| labels.get(name))
-                .and_then(Value::as_str)
-                == Some(value.as_str())
-        })
+        .all(|(name, value)| labels.get(name).and_then(Value::as_str) == Some(value.as_str()));
+    // The Space is part of the identity, not an optional extra: a hosted
+    // Space's volume carries `neha.space_id`, a Local Space's must not. A
+    // same-name local volume that names another Space is another deployment's
+    // Workspace and is never mounted, cleared, or removed.
+    let space_matches = match space_id {
+        Some(_) => true,
+        None => !labels.contains_key("neha.space_id"),
+    };
+    expected && space_matches
 }
 
 /// The container name of one Computer's Worker.
