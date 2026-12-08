@@ -339,14 +339,27 @@ function showMainWindow() {
   if (quitting) return;
   if (!mainWindow || mainWindow.isDestroyed()) {
     createWindow();
-    const view = activeView() ?? launcherView;
-    if (view) attach(view);
-    applyWindowTitle();
-    return;
+    const active = liveView(activeView());
+    if (active) {
+      attach(active);
+      applyWindowTitle();
+    } else if (liveView(launcherView)) {
+      rootActive = false;
+      activeKey = LAUNCHER_KEY;
+      attach(launcherView);
+      applyWindowTitle();
+      installMenu();
+    } else {
+      showLauncher();
+    }
+  } else {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
   }
-  if (mainWindow.isMinimized()) mainWindow.restore();
-  mainWindow.show();
-  mainWindow.focus();
+  if (process.platform === "darwin" && typeof app.focus === "function") {
+    app.focus({ steal: true });
+  }
 }
 
 /** A view that runs one page, with the shell's preload and no Node. */
@@ -501,9 +514,9 @@ function navigationAllowed(spaceKey, value, viewRoot = null) {
 function layout() {
   if (!mainWindow) return;
   const [width, height] = mainWindow.getContentSize();
-  const active = activeView();
+  const active = liveView(activeView());
   if (active) active.setBounds({ x: 0, y: 0, width, height });
-  if (pickerOpen && pickerView) {
+  if (pickerOpen && liveView(pickerView)) {
     const bounds = pickerBounds(width, height);
     pickerView.setBounds(bounds);
   }
@@ -520,6 +533,10 @@ function pickerBounds(width, height) {
   return { x, y, width: PICKER_WIDTH, height: panelHeight };
 }
 
+function liveView(view) {
+  return view && !view.webContents?.isDestroyed?.() ? view : null;
+}
+
 function activeView() {
   if (rootActive) return rootView ?? null;
   if (activeKey === LAUNCHER_KEY) return launcherView ?? null;
@@ -529,13 +546,13 @@ function activeView() {
 
 /** Shows one view alone, in front of the picker. */
 function attach(view) {
-  if (!mainWindow || !view) return;
+  if (!mainWindow || !liveView(view)) return;
   removeView(view);
   mainWindow.contentView.addChildView(view);
   for (const known of allViews()) {
     if (known !== view) removeView(known);
   }
-  if (pickerOpen && pickerView) mainWindow.contentView.addChildView(pickerView);
+  if (pickerOpen && liveView(pickerView)) mainWindow.contentView.addChildView(pickerView);
   layout();
 }
 
@@ -557,7 +574,7 @@ function allViews() {
 
 function showLauncher() {
   if (!mainWindow) throw new Error("the desktop window is not open");
-  if (!launcherView) launcherView = createView(LAUNCHER_URL);
+  if (!liveView(launcherView)) launcherView = createView(LAUNCHER_URL);
   rootActive = false;
   activeKey = LAUNCHER_KEY;
   log("loading the Space chooser");
@@ -1645,11 +1662,22 @@ function desktopUpdateAvailableMenu() {
   }];
 }
 
+function showMessageDialog(options) {
+  if (quitting) {
+    return Promise.resolve({ response: options.cancelId ?? -1, checkboxChecked: false });
+  }
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    showMainWindow();
+    return dialog.showMessageBox(mainWindow, options);
+  }
+  return dialog.showMessageBox(options);
+}
+
 async function checkForUpdateFromMenu() {
   if (!desktopUpdater) return;
   const result = await desktopUpdater.check({ manual: true });
   if (result.supported === false) {
-    const answer = await dialog.showMessageBox(mainWindow, {
+    const answer = await showMessageDialog({
       type: "info",
       buttons: ["View Releases", "Cancel"],
       defaultId: 1,
@@ -1659,7 +1687,7 @@ async function checkForUpdateFromMenu() {
     });
     if (answer.response === 0) await openReleaseNotesFromMenu();
   } else if (result.ok && result.status === "upToDate") {
-    await dialog.showMessageBox(mainWindow, {
+    await showMessageDialog({
       type: "info",
       buttons: ["OK"],
       message: "Neha is up to date.",
@@ -1688,7 +1716,7 @@ async function installUpdateFromMenu() {
   confirmingInstall = true;
   try {
     const state = desktopUpdater.getState();
-    const answer = await dialog.showMessageBox(mainWindow, {
+    const answer = await showMessageDialog({
       type: "question",
       buttons: ["Cancel", "Restart to Update"],
       defaultId: 0,

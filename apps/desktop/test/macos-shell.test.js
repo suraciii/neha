@@ -71,6 +71,7 @@ test("macOS has one application menu and the five native top-level menus", () =>
   assert.equal(app[9].role, "quit");
 
   const window = menu[4];
+  assert.equal(window.role, "window");
   assert.deepEqual(
     window.submenu.map((item) => item.label ?? item.role ?? item.type),
     ["minimize", "close", "zoom", "separator", "front"],
@@ -200,13 +201,18 @@ test("window close and all-windows-closed rules cover their truth tables", () =>
 test("the Electron shell hides, restores, recreates, and cleans up its tray", async () => {
   const app = new EventEmitter();
   const windows = [];
+  const createdViews = [];
   const trays = [];
+  const dialogs = [];
   let quitCalls = 0;
+  let focusCalls = [];
+  let appMenu = [];
   Object.assign(app, {
     isPackaged: false,
     requestSingleInstanceLock: () => true,
     whenReady: () => ({ then: () => ({ catch() {} }) }),
     getPath: () => os.tmpdir(),
+    focus: (options) => focusCalls.push(options),
     quit: () => quitCalls++,
   });
   class BrowserWindow extends EventEmitter {
@@ -215,6 +221,7 @@ test("the Electron shell hides, restores, recreates, and cleans up its tray", as
       this.hidden = false;
       this.destroyed = false;
       this.focused = false;
+      this.title = "";
       this.children = [];
       this.contentView = {
         addChildView: (view) => this.children.push(view),
@@ -232,7 +239,25 @@ test("the Electron shell hides, restores, recreates, and cleans up its tray", as
     restore() {}
     isDestroyed() { return this.destroyed; }
     getContentSize() { return [1200, 800]; }
-    setTitle() {}
+    setTitle(title) { this.title = title; }
+  }
+  class WebContentsView {
+    constructor() {
+      this.bounds = [];
+      this.loadedUrls = [];
+      this.destroyed = false;
+      this.webContents = {
+        setWindowOpenHandler() {},
+        on() {},
+        loadURL: (url) => {
+          this.loadedUrls.push(url);
+          return Promise.resolve();
+        },
+        isDestroyed: () => this.destroyed,
+      };
+      createdViews.push(this);
+    }
+    setBounds(rect) { this.bounds.push(rect); }
   }
   class Tray {
     constructor(iconPath) {
@@ -247,8 +272,20 @@ test("the Electron shell hides, restores, recreates, and cleans up its tray", as
   const electron = {
     app,
     BrowserWindow,
+    WebContentsView,
+    dialog: {
+      showMessageBox: async (...args) => {
+        const parent = args.length > 1 ? args[0] : null;
+        dialogs.push({ args, parentHiddenAtCall: parent ? parent.hidden : null });
+        return { response: 0 };
+      },
+      showErrorBox() {},
+    },
     Tray,
-    Menu: { buildFromTemplate: (template) => template, setApplicationMenu() {} },
+    Menu: {
+      buildFromTemplate: (template) => template,
+      setApplicationMenu: (template) => (appMenu = template),
+    },
     session: { defaultSession: { setPermissionRequestHandler() {} } },
     protocol: { registerSchemesAsPrivileged() {} },
   };
@@ -293,16 +330,91 @@ test("the Electron shell hides, restores, recreates, and cleans up its tray", as
   app.emit("activate");
   assert.equal(first.hidden, false);
   assert.equal(first.focused, true);
+  assert.equal(focusCalls.at(-1)?.steal, true);
   app.emit("window-all-closed");
   assert.equal(quitCalls, 0);
 
+  // Clicking an updater menu item while the window is hidden on macOS must
+  // bring the window forward before attaching a sheet dialog.
+  first.emit("close", { preventDefault() {} });
+  assert.equal(first.hidden, true);
+  let releaseNotesOpened = 0;
+  let confirmedInstallCalls = 0;
+  let nextCheckResult = { ok: true, status: "upToDate" };
+  context.__fakeUpdater = {
+    getState: () => ({ status: "ready", currentVersion: "1.0.0", availableVersion: "1.1.0", progress: 100 }),
+    check: async () => nextCheckResult,
+    openReleaseNotes: async () => { releaseNotesOpened += 1; },
+    install: async ({ confirmed = false } = {}) => {
+      if (confirmed) {
+        confirmedInstallCalls += 1;
+        return { ok: true };
+      }
+      return { ok: false, confirmationRequired: true, remoteSession: false };
+    },
+    stop() {},
+    consumeLibraryQuit() { return { fromLibrary: false, failed: false }; },
+  };
+  vm.runInContext("desktopUpdater = __fakeUpdater; installMenu();", context);
+  await vm.runInContext("checkForUpdateFromMenu()", context);
+  assert.equal(dialogs.at(-1).args[0], first);
+  assert.equal(
+    dialogs.at(-1).parentHiddenAtCall,
+    false,
+    "manual update check restores a hidden window before showing a dialog",
+  );
+
+  first.emit("close", { preventDefault() {} });
+  assert.equal(first.hidden, true);
+  await vm.runInContext("installUpdateFromMenu()", context);
+  assert.equal(dialogs.at(-1).args[0], first);
+  assert.equal(
+    dialogs.at(-1).parentHiddenAtCall,
+    false,
+    "update restart confirmation restores a hidden window before showing a dialog",
+  );
+  assert.equal(appMenu.at(-1).label, "Update Available");
+
+  // With a destroyed window, a message dialog falls back to the 1-arg overload
+  // instead of recreating a window behind the caller's back.
   first.destroyed = true;
-  const view = { setBounds() {}, webContents: { isDestroyed: () => false } };
+  await vm.runInContext("checkForUpdateFromMenu()", context);
+  assert.equal(dialogs.at(-1).args.length, 1);
+  assert.equal(windows.length, 1);
+
+  // Re-activating after window destruction reconciles activeKey/rootActive to
+  // the launcher view so layout() sizes it and the window title is not stale.
+  const viewBounds = [];
+  let viewDestroyed = false;
+  const view = {
+    setBounds: (rect) => viewBounds.push(rect),
+    webContents: { isDestroyed: () => viewDestroyed },
+  };
   context.__view = view;
-  vm.runInContext("launcherView = __view", context);
+  vm.runInContext("rootActive = true; activeKey = null; launcherView = __view;", context);
   app.emit("activate");
   assert.equal(windows.length, 2);
   assert.equal(windows[1].children.includes(view), true);
+  assert.equal(vm.runInContext("rootActive", context), false);
+  assert.equal(vm.runInContext("activeKey", context), vm.runInContext("LAUNCHER_KEY", context));
+  assert.equal(windows[1].title, "Neha");
+  assert.equal(viewBounds.length, 1);
+  assert.equal(viewBounds[0].width, 1200);
+  assert.equal(viewBounds[0].height, 800);
+  windows[1].emit("resize");
+  assert.equal(viewBounds.length, 2, "resize keeps laying out the restored launcher view");
+
+  // When both the window and launcher view are destroyed, activate creates a
+  // fresh launcher view rather than reattaching a destroyed WebContentsView.
+  windows[1].destroyed = true;
+  viewDestroyed = true;
+  app.emit("activate");
+  assert.equal(windows.length, 3);
+  assert.equal(createdViews.length, 1);
+  assert.equal(windows[2].children.includes(createdViews[0]), true);
+  assert.equal(windows[2].children.includes(view), false);
+  assert.equal(createdViews[0].bounds.length, 1);
+  assert.equal(createdViews[0].loadedUrls[0], "neha://ui/desktop.html");
 
   vm.runInContext("model = selection.setQuitOnClose(model, true)", context);
   app.emit("window-all-closed");
@@ -315,6 +427,17 @@ test("the Electron shell hides, restores, recreates, and cleans up its tray", as
   app.emit("before-quit", { preventDefault: () => (repeated = true) });
   assert.equal(firstQuit, true);
   assert.equal(repeated, true, "a repeated Quit during cleanup must not skip teardown");
+
+  // While quitting, updater message dialogs must resolve as cancelled instead
+  // of opening a modal box that blocks teardown or triggers side effects.
+  const dialogsBeforeQuit = dialogs.length;
+  nextCheckResult = { ok: true, supported: false, message: "Nightly build" };
+  await vm.runInContext("checkForUpdateFromMenu()", context);
+  await vm.runInContext("installUpdateFromMenu()", context);
+  assert.equal(dialogs.length, dialogsBeforeQuit);
+  assert.equal(releaseNotesOpened, 0);
+  assert.equal(confirmedInstallCalls, 0);
+
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(quitCalls, 2);
   assert.equal(trays[0].destroyCalls, 0, "the tray leaves on will-quit, not before");
