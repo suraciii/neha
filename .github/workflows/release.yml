@@ -28,6 +28,7 @@ jobs:
       tag: ${{ steps.tag.outputs.tag }}
       version: ${{ steps.version.outputs.version }}
       version_code: ${{ steps.version.outputs.version_code }}
+      commit_sha: ${{ steps.commit.outputs.commit_sha }}
     steps:
       - name: Resolve the release tag
         id: tag
@@ -48,13 +49,19 @@ jobs:
 
           tag = sys.argv[1]
           if re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag) is None:
-              raise SystemExit(f"invalid Stable tag {tag!r}; use vMAJOR.MINOR.PATCH")
+              raise SystemExit(f"invalid Stable tag {tag!r}; use vYYYY.M.N")
           PY
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ steps.tag.outputs.tag }}
+
+      - name: Record the validated commit
+        id: commit
+        run: |
+          set -euo pipefail
+          echo "commit_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Validate the workspace version
         id: version
@@ -76,7 +83,7 @@ jobs:
         run: |
           set -euo pipefail
           if gh release view "$TAG" --repo "$GH_REPO" \
-            --json isDraft,isPrerelease > "$RUNNER_TEMP/neha-release.json" 2>/dev/null; then
+            --json isDraft,isPrerelease > "$RUNNER_TEMP/neha-release.json" 2>"$RUNNER_TEMP/neha-release.err"; then
             python3 - "$RUNNER_TEMP/neha-release.json" "$TAG" <<'PY'
           import json
           import sys
@@ -89,13 +96,18 @@ jobs:
               raise SystemExit(f"release {sys.argv[2]} is a prerelease; Stable releases must not be prereleases")
           PY
           else
+            cat "$RUNNER_TEMP/neha-release.err" >&2
+            if ! grep -q "release not found" "$RUNNER_TEMP/neha-release.err"; then
+              echo "::error::could not inspect release $TAG; retry instead of creating a duplicate draft"
+              exit 1
+            fi
             gh release create "$TAG" \
               --repo "$GH_REPO" \
               --verify-tag \
               --draft \
               --prerelease=false \
-              --title "Neha $VERSION" \
-              --notes ""
+              --generate-notes \
+              --title "Neha $VERSION"
           fi
 
   windows:
@@ -113,7 +125,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.validate.outputs.tag }}
+          ref: ${{ needs.validate.outputs.commit_sha }}
 
       - name: Restore Cargo cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -130,17 +142,11 @@ jobs:
         with:
           node-version: 24
 
-      - name: Build the Windows sidecar
-        run: cargo build --locked --release -p neha-app
-
       - name: Test the Windows runtime
         run: cargo test --locked -p neha-computer --test it --all-features
 
       - name: Install the UI
         run: pnpm --dir ui install --frozen-lockfile
-
-      - name: Build the UI
-        run: pnpm --dir ui build
 
       - name: Install the desktop shell
         run: pnpm --dir apps/desktop install --frozen-lockfile
@@ -171,6 +177,8 @@ jobs:
 
       - name: Install the Windows app
         shell: pwsh
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
         run: |
           $installer = Get-ChildItem apps/desktop/dist/Neha-Setup-*.exe | Select-Object -First 1
           if (-not $installer) { throw "installer was not built" }
@@ -186,8 +194,18 @@ jobs:
           if (-not (Test-Path (Join-Path $app.Directory "resources\ui\desktop.html"))) {
             throw "the installed Space chooser is missing"
           }
-          Write-Host "installed $($app.FullName)"
-          & (Join-Path $app.Directory "resources\neha.exe") --version | Write-Host
+          if (-not (Test-Path (Join-Path $app.Directory "resources\ui\spaces.html"))) {
+            throw "the installed Spaces page is missing"
+          }
+          if (-not (Test-Path (Join-Path $app.Directory "resources\app-update.yml"))) {
+            throw "the installed update manifest is missing"
+          }
+          $sidecarVersion = & (Join-Path $app.Directory "resources\neha.exe") --version
+          if ($LASTEXITCODE -ne 0) { throw "the installed sidecar exited $LASTEXITCODE" }
+          if (-not ($sidecarVersion -match [regex]::Escape($env:VERSION))) {
+            throw "the installed sidecar reports '$sidecarVersion', not $env:VERSION"
+          }
+          Write-Host "installed $($app.FullName) with sidecar $sidecarVersion"
 
       - name: Launch the installed desktop app
         shell: pwsh
@@ -359,7 +377,6 @@ jobs:
     env:
       NEHA_ANDROID_VERSION_NAME: ${{ needs.validate.outputs.version }}
       NEHA_ANDROID_VERSION_CODE: ${{ needs.validate.outputs.version_code }}
-      NEHA_ANDROID_UPDATE_CHANNEL: stable
     steps:
       - name: Require Android release signing secrets
         env:
@@ -380,7 +397,7 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.validate.outputs.tag }}
+          ref: ${{ needs.validate.outputs.commit_sha }}
 
       - name: Install Java
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
@@ -409,16 +426,19 @@ jobs:
       - name: Install the Android shell
         run: pnpm --dir apps/android install --frozen-lockfile
 
-      - name: Test and package the signed Android release
+      - name: Test the Android shell
+        run: pnpm --dir apps/android test
+
+      - name: Package the signed Android release
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          NEHA_ANDROID_UPDATE_CHANNEL: stable
         run: |
           set -euo pipefail
-          pnpm --dir apps/android test
-          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/neha-release.jks"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d ' \t\r\n' | base64 --decode > "$RUNNER_TEMP/neha-release.jks"
           test -s "$RUNNER_TEMP/neha-release.jks"
           export NEHA_ANDROID_KEYSTORE="$RUNNER_TEMP/neha-release.jks"
           export NEHA_ANDROID_KEYSTORE_PASSWORD="$ANDROID_KEYSTORE_PASSWORD"
@@ -432,22 +452,6 @@ jobs:
           artifact="$RUNNER_TEMP/Neha-${NEHA_ANDROID_VERSION_NAME}-release.apk"
           cp "$apk" "$artifact"
           "$tools/aapt2" dump badging "$artifact" > "$RUNNER_TEMP/neha-apk-badging.txt"
-          python3 - "$RUNNER_TEMP/neha-apk-badging.txt" <<'PY'
-          import os
-          import re
-          import sys
-
-          with open(sys.argv[1], encoding="utf-8") as source:
-              badging = source.read()
-          match = re.search(
-              r"^package: name='ai\.neha\.android' versionCode='([0-9]+)' versionName='([^']+)'",
-              badging,
-              re.MULTILINE,
-          )
-          expected = (os.environ["NEHA_ANDROID_VERSION_CODE"], os.environ["NEHA_ANDROID_VERSION_NAME"])
-          if match is None or match.groups() != expected:
-              raise SystemExit(f"APK identity does not match the release: expected {expected}, got {match.groups() if match else None}")
-          PY
           min_sdk="$(python3 - <<'PY'
           import pathlib
           import re
@@ -459,6 +463,10 @@ jobs:
           print(match.group(1))
           PY
           )"
+          python3 scripts/android_release.py check-badging \
+            --badging "$RUNNER_TEMP/neha-apk-badging.txt" \
+            --version "$NEHA_ANDROID_VERSION_NAME" \
+            --min-sdk "$min_sdk"
           python3 scripts/android_release.py manifest \
             --apk "$artifact" \
             --version "$NEHA_ANDROID_VERSION_NAME" \
@@ -496,6 +504,10 @@ jobs:
       TAG: ${{ needs.validate.outputs.tag }}
       VERSION: ${{ needs.validate.outputs.version }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.validate.outputs.commit_sha }}
+
       - name: Verify every draft asset and publish
         run: |
           set -euo pipefail
@@ -532,11 +544,15 @@ jobs:
               raise SystemExit(f"release assets are not fully uploaded: {unavailable}")
           print(f"verified {len(expected)} assets for {tag}")
           PY
+          released="$(gh release list --repo "$GH_REPO" --exclude-drafts --limit 1000 \
+            --json tagName --jq '.[].tagName')"
+          latest="$(printf '%s\n' "$released" | python3 scripts/android_release.py latest --version "$VERSION")"
+          echo "release $TAG is latest=$latest"
           gh release edit "$TAG" \
             --repo "$GH_REPO" \
             --draft=false \
             --prerelease=false \
-            --latest
+            --latest="$latest"
           test "$(gh release view "$TAG" --repo "$GH_REPO" \
             --json isDraft,isPrerelease \
             --jq '.isDraft == false and .isPrerelease == false')" = "true"

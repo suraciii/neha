@@ -71,20 +71,11 @@ jobs:
         with:
           node-version: 24
 
-      - name: Build the Windows sidecar
-        run: cargo build --locked --release -p neha-app
-
       - name: Test the Windows runtime
         run: cargo test --locked -p neha-computer --test it --all-features
 
       - name: Install the UI
         run: pnpm --dir ui install --frozen-lockfile
-
-      - name: Build the UI
-        # The Linux gate owns UI behavior tests; Windows only needs the native
-        # Vite build and the packaging path. The jsdom tests exceed their 5s
-        # per-test budget on the Windows runner.
-        run: pnpm --dir ui build
 
       - name: Install the desktop shell
         run: pnpm --dir apps/desktop install --frozen-lockfile
@@ -108,6 +99,17 @@ jobs:
         run: |
           $installer = Get-ChildItem apps/desktop/dist/Neha-Setup-*.exe | Select-Object -First 1
           if (-not $installer) { throw "installer was not built" }
+          $latest = Get-Content apps/desktop/dist/latest.yml |
+            Select-String -Pattern '^version:\s*(.+)$' | Select-Object -First 1
+          if (-not $latest) { throw "latest.yml does not name a version" }
+          $desktopVersion = $latest.Matches[0].Groups[1].Value.Trim()
+          if (-not $desktopVersion.Contains("-ci.")) {
+            throw "the nightly installer version is not a test build: $desktopVersion"
+          }
+          $expectedInstaller = "Neha-Setup-$desktopVersion.exe"
+          if (-not (Test-Path (Join-Path "apps/desktop/dist" $expectedInstaller))) {
+            throw "the installer is not named for its nightly version: $expectedInstaller"
+          }
           $process = Start-Process -FilePath $installer.FullName -ArgumentList "/S" -PassThru -Wait
           if ($process.ExitCode -ne 0) { throw "installer exited $($process.ExitCode)" }
           $app = Get-ChildItem (Join-Path $env:LOCALAPPDATA "Programs") -Recurse -Filter Neha.exe |
@@ -120,8 +122,21 @@ jobs:
           if (-not (Test-Path (Join-Path $app.Directory "resources\ui\desktop.html"))) {
             throw "the installed Space chooser is missing"
           }
-          Write-Host "installed $($app.FullName)"
-          & (Join-Path $app.Directory "resources\neha.exe") --version | Write-Host
+          if (-not (Test-Path (Join-Path $app.Directory "resources\ui\spaces.html"))) {
+            throw "the installed Spaces page is missing"
+          }
+          if (-not (Test-Path (Join-Path $app.Directory "resources\app-update.yml"))) {
+            throw "the installed update manifest is missing"
+          }
+          $workspaceVersion = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages |
+            Where-Object { $_.name -eq "neha-app" } | Select-Object -First 1 -ExpandProperty version
+          if (-not $workspaceVersion) { throw "cannot read the workspace version" }
+          $sidecarVersion = & (Join-Path $app.Directory "resources\neha.exe") --version
+          if ($LASTEXITCODE -ne 0) { throw "the installed sidecar exited $LASTEXITCODE" }
+          if (-not ($sidecarVersion -match [regex]::Escape($workspaceVersion))) {
+            throw "the installed sidecar reports '$sidecarVersion', not $workspaceVersion"
+          }
+          Write-Host "installed $($app.FullName) as $desktopVersion, sidecar $sidecarVersion"
 
       - name: Launch the installed desktop app
         shell: pwsh
@@ -378,7 +393,14 @@ jobs:
           sidecar="$app/Contents/Resources/neha"
           test -x "$desktop"
           test -x "$sidecar"
-          "$sidecar" --version
+          workspace_version="$(awk -F'"' '/^\[workspace.package\]/{found=1} found && /^version = /{print $2; exit}' Cargo.toml)"
+          test -n "$workspace_version"
+          sidecar_version="$("$sidecar" --version)"
+          case "$sidecar_version" in
+            *"$workspace_version"*) echo "sidecar: $sidecar_version" ;;
+            *) echo "the sidecar reports '$sidecar_version', not $workspace_version" >&2; exit 1 ;;
+          esac
+          grep -Eq "^version: '?0\\.0\\.[1-9][0-9]*-ci\\.g[0-9a-f]{7}'?$" apps/desktop/dist/latest-mac.yml
           for binary in "$desktop" "$sidecar"; do
             archs="$(lipo -archs "$binary")"
             case " $archs " in
@@ -389,6 +411,7 @@ jobs:
           for page in index.html desktop.html spaces.html; do
             test -f "$app/Contents/Resources/ui/$page"
           done
+          test -f "$app/Contents/Resources/app-update.yml"
           test -f "$app/Contents/Resources/checksums-v1.4.0.txt"
           codesign --verify --deep --strict "$app"
           for binary in "$app" "$sidecar"; do
@@ -554,12 +577,14 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.changed == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    env:
-      NEHA_ANDROID_VERSION_NAME: 0.1.0
-      NEHA_ANDROID_VERSION_CODE: ${{ github.run_number }}
-      NEHA_ANDROID_UPDATE_CHANNEL: nightly
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Compute the Nightly version
+        id: nightly
+        run: |
+          set -euo pipefail
+          python3 scripts/android_release.py nightly --github-output "$GITHUB_OUTPUT"
 
       - name: Install Java
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
@@ -588,18 +613,23 @@ jobs:
       - name: Install the Android shell
         run: pnpm --dir apps/android install --frozen-lockfile
 
-      - name: Test and package the Android shell
+      - name: Test the Android shell
+        run: pnpm --dir apps/android test
+
+      - name: Package the Android APK
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          NEHA_ANDROID_VERSION_NAME: ${{ steps.nightly.outputs.version }}
+          NEHA_ANDROID_VERSION_CODE: ${{ steps.nightly.outputs.version_code }}
+          NEHA_ANDROID_UPDATE_CHANNEL: nightly
         run: |
           set -euo pipefail
-          pnpm --dir apps/android test
           tools="${ANDROID_HOME}/build-tools/36.0.0"
           if [ -n "${ANDROID_KEYSTORE_BASE64}" ]; then
-            echo "${ANDROID_KEYSTORE_BASE64}" | base64 -d > "$RUNNER_TEMP/neha-release.jks"
+            printf '%s' "${ANDROID_KEYSTORE_BASE64}" | tr -d ' \t\r\n' | base64 -d > "$RUNNER_TEMP/neha-release.jks"
             export NEHA_ANDROID_KEYSTORE="$RUNNER_TEMP/neha-release.jks"
             export NEHA_ANDROID_KEYSTORE_PASSWORD="${ANDROID_KEYSTORE_PASSWORD}"
             export NEHA_ANDROID_KEY_ALIAS="${ANDROID_KEY_ALIAS}"
@@ -614,7 +644,22 @@ jobs:
             apk="apps/android/android/app/build/outputs/apk/debug/app-debug.apk"
             artifact="Neha-${NEHA_ANDROID_VERSION_NAME}-debug.apk"
           fi
-          "$tools/aapt2" dump badging "$apk" | head -5
+          min_sdk="$(python3 - <<'PY'
+          import pathlib
+          import re
+
+          text = pathlib.Path("apps/android/android/variables.gradle").read_text(encoding="utf-8")
+          match = re.search(r"^\s*minSdkVersion\s*=\s*([0-9]+)\s*$", text, re.MULTILINE)
+          if match is None:
+              raise SystemExit("cannot read minSdkVersion from apps/android/android/variables.gradle")
+          print(match.group(1))
+          PY
+          )"
+          "$tools/aapt2" dump badging "$apk" > "$RUNNER_TEMP/neha-apk-badging.txt"
+          head -5 "$RUNNER_TEMP/neha-apk-badging.txt"
+          python3 scripts/android_release.py check-badging \
+            --badging "$RUNNER_TEMP/neha-apk-badging.txt" \
+            --min-sdk "$min_sdk"
           cp "$apk" "$RUNNER_TEMP/$artifact"
 
       - name: Upload the APK
