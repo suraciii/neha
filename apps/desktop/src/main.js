@@ -127,6 +127,14 @@ let confirmingInstall = false;
  * each has its own daemon, consent, Workspace, and status.
  */
 const computerControllers = new Map();
+/**
+ * Pairing transactions whose write or rollback may still be running.
+ *
+ * Stop clears `controller.connect` at once, but the CLI writer it started can
+ * still be waiting on the pairing lock. Cleanup and before-quit wait for these
+ * so the desktop never exits while a cancelled transaction can still write.
+ */
+const pairingSessions = new Set();
 /** Spaces whose removal is stopping their controller; the menu must not recreate it. */
 const removingSpaces = new Set();
 /** One Space's live view and what the shell knows about it. */
@@ -1259,9 +1267,16 @@ async function forgetOwnedPairing(controller, key) {
   if (own === null || own.computer !== record.computer) {
     throw new Error("the saved Local Computer pairing under that Space is another Space's");
   }
-  await removePairing(binaryPath(), controller.home, record.space_key, {
+  const changed = await removePairing(binaryPath(), controller.home, record.space_key, {
     computer: record.computer,
   });
+  if (changed) return;
+  // Another writer replaced the record between the read and the conditional
+  // delete. It is not this controller's to take, so the Space's cleanup stays
+  // unfinished and can be tried again instead of being reported as done.
+  const now = findPairing(binaryPath(), controller.configFile, key);
+  if (now === null) return;
+  throw new Error("another process changed the saved Local Computer pairing; try again");
 }
 
 /**
@@ -2072,6 +2087,7 @@ async function beginLocalComputerPairing(controller, origin, request) {
     abort: new AbortController(),
   };
   controller.connect = session;
+  pairingSessions.add(session);
   installDriver(controller);
   installMenu();
   let started;
@@ -2084,6 +2100,7 @@ async function beginLocalComputerPairing(controller, origin, request) {
       fetchImpl: fetch,
     });
   } catch (error) {
+    pairingSessions.delete(session);
     if (controller.connect === session) controller.connect = undefined;
     controller.phase = "offline";
     installMenu();
@@ -2092,6 +2109,7 @@ async function beginLocalComputerPairing(controller, origin, request) {
   if (!sessionIsLive(session)) {
     session.cancelled = true;
     session.abort.abort();
+    pairingSessions.delete(session);
     if (controller.connect === session) controller.connect = undefined;
     controller.phase = "offline";
     installMenu();
@@ -2102,6 +2120,7 @@ async function beginLocalComputerPairing(controller, origin, request) {
   session.interval = started.interval;
   session.expiresAt = Date.now() + started.expiresIn * 1000;
   session.done = waitForLocalComputerApproval(session).finally(() => {
+    pairingSessions.delete(session);
     if (controller.connect === session) controller.connect = undefined;
     if (controller.phase === "pairing") controller.phase = "offline";
     installMenu();
@@ -3029,6 +3048,7 @@ function fail(error) {
 
 function hasLocalServices() {
   return Boolean(
+    pairingSessions.size > 0 ||
     server ||
     [...computerControllers.values()].some(
       (controller) =>
@@ -3061,6 +3081,9 @@ function cleanup() {
   const generation = ++cleanupGeneration;
   const running = (async () => {
     await Promise.all([stopAllLocalComputers(), driverTask]);
+    // A stopped transaction can still be inside its CLI writer or its
+    // conditional rollback; wait for it before this round is called done.
+    await Promise.all([...pairingSessions].map((session) => session.done?.catch(() => {})));
     await stopSpace();
   })();
   const task = running.then(() => {

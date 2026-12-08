@@ -379,7 +379,7 @@ test("the native menu follows the daemon and Stop closes every viewer", { timeou
   const src = path.join(__dirname, "../src");
   const context = vm.createContext({
     __dirname: src, console: { error() {} }, setTimeout, clearTimeout,
-    process: { env: { NEHA_LOG: "off", NEHA_LOG_FORMAT: "text" }, platform: process.platform,
+    process: { env: { NEHA_LOG: "off", NEHA_LOG_FORMAT: "text", NEHA_BIN: FAKE_CLI }, platform: process.platform,
       stdout: { write() {} }, stderr: { write() {} } },
     require(name) {
       if (name === "electron") return electron;
@@ -477,4 +477,30 @@ test("a stalled daemon is terminated on timeout or on a second Stop", { timeout:
     assert.ok(signal === "SIGKILL" || (process.platform === "win32" && code !== 0));
     process.kill(unrelated.pid, 0);
   }
+});
+
+test("remove-if keeps a record that names another Computer", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "neha-remove-if-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const config = path.join(root, "config");
+  fs.mkdirSync(config, { recursive: true });
+  const file = path.join(config, "computer.json");
+  const other = "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5f";
+  fs.writeFileSync(file, JSON.stringify({
+    version: 2,
+    spaces: [{ space_key: "https://a.example.com", space_url: "https://a.example.com",
+      computer: other, token: "secret", workspace: path.join(root, "workspace-a") }],
+  }), { mode: 0o600 });
+
+  // The record names another Computer, so this conditional removal changes
+  // nothing and the table keeps the sibling record.
+  assert.equal(await removePairing(FAKE_CLI, config, "https://a.example.com", {
+    computer: "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5e",
+  }), false);
+  assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).spaces.length, 1);
+  // The owning Computer removes it.
+  assert.equal(await removePairing(FAKE_CLI, config, "https://a.example.com", {
+    computer: other,
+  }), true);
+  assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).spaces.length, 0);
 });

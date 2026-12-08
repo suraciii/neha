@@ -109,7 +109,7 @@ export interface LocalComputerPairResult {
 }
 
 export interface LocalComputerState {
-  phase: "connected" | "failed";
+  phase: "connected" | "failed" | "cancelled";
   message?: string;
 }
 

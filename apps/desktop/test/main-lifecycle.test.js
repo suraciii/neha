@@ -540,6 +540,26 @@ test("a late NSIS library quit is blocked after failure and a retry can launch",
   assert.equal((await retry).ok, true);
 });
 
+test("quiesce waits for a stopped pairing write before reporting done", async (t) => {
+  const main = loadMain(t);
+  let release;
+  const settled = new Promise((resolve) => { release = resolve; });
+  main.context.__settled = settled;
+  vm.runInContext("pairingSessions.add({ done: __settled })", main.context);
+
+  let finished = false;
+  const running = vm.runInContext("quiesce()", main.context).then(() => { finished = true; });
+  for (let attempt = 0; attempt < 20; attempt += 1) await flush();
+  assert.equal(finished, false, "quiesce does not finish while a pairing write can still run");
+  assert.equal(vm.runInContext("hasLocalServices()", main.context), true);
+
+  release();
+  vm.runInContext("pairingSessions.clear()", main.context);
+  await running;
+  assert.equal(finished, true);
+  assert.equal(vm.runInContext("cleanupDone", main.context), true);
+});
+
 test("a Local Computer spawn error clears its handle so quiesce converges", { timeout: 10000 }, () => {
   assertQuiesceProbe("spawn-error");
 });

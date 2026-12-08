@@ -101,7 +101,10 @@ function loadMain(t, options = {}) {
     },
     __dirname: source,
     process: {
-      env: { NEHA_DESKTOP_HOME: home },
+      // The private pairing commands go through the bundled CLI. Tests that
+      // intercept the daemon spawn still need those reads, which must not
+      // depend on a locally built Rust binary.
+      env: { NEHA_DESKTOP_HOME: home, NEHA_BIN: path.join(__dirname, "fake-neha.js") },
       pid: process.pid,
       platform: process.platform,
       stdout: { write() {} },

@@ -196,6 +196,10 @@ export default function ComputersSection(
           setConnectFailed(false);
           setConnecting(false);
           props.onNote("settings.computers.connect.done");
+        } else if (state.phase === "cancelled") {
+          // The User stopped the pairing; nothing failed and a retry is
+          // available as soon as they ask for one.
+          setConnecting(false);
         } else {
           setConnected(false);
           setConnectFailed(true);

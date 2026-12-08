@@ -359,7 +359,7 @@ test("the Electron shell hides, restores, recreates, and cleans up its tray", as
     __dirname: src,
     console: { error() {} },
     process: {
-      env: {},
+      env: { NEHA_BIN: path.join(__dirname, "support", "fake-neha.js") },
       platform: "darwin",
       stdout: { write() {} },
       stderr: { write() {} },
