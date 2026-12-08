@@ -745,7 +745,7 @@ export default function ChatView(props: ChatViewProps) {
             <div class="banner banner--inchat chat__quota-banner" role="status">
               <span class="chat__quota-text">{banner().text}</span>
               <button
-                class="chat__quota-dismiss"
+                class="btn btn--ghost btn--sm chat__quota-dismiss"
                 type="button"
                 onClick={() => setDismissedQuotaKey(banner().key)}
               >

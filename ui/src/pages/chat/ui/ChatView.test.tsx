@@ -1388,6 +1388,8 @@ describe("ChatView", () => {
     );
     const dismiss = screen.container.querySelector<HTMLButtonElement>(".chat__quota-dismiss");
     expect(dismiss).toBeTruthy();
+    expect(dismiss?.classList.contains("btn")).toBe(true);
+    expect(dismiss?.classList.contains("btn--sm")).toBe(true);
     if (dismiss) fireEvent.click(dismiss);
     await waitFor(() => expect(screen.container.querySelector(".chat__quota-banner")).toBeNull());
   });

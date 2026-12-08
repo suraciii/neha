@@ -3,6 +3,7 @@ import type { UsagePeriod, UsageSummaryResult } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 import { dateTimeLabel, tokenCount } from "@/shared/lib/format";
 import { formatMicroUsd, totalTokens } from "@/shared/lib/usage";
+import FilterChip from "@/shared/ui/FilterChip";
 import type { SettingsReadStatus } from "../../model/store";
 
 const PERIODS: UsagePeriod[] = ["today", "days7", "month", "days30", "all"];
@@ -48,15 +49,13 @@ export default function UsageSection(props: {
         <fieldset class="usage-periods" aria-label={t("settings.usage.title")}>
           <For each={PERIODS}>
             {(period) => (
-              <button
-                class={`filter-chip${props.period === period ? " is-active" : ""}`}
-                type="button"
-                aria-pressed={props.period === period ? "true" : "false"}
+              <FilterChip
+                active={props.period === period}
                 disabled={props.status === "loading"}
                 onClick={() => void props.onPeriod(period)}
               >
                 {t(periodLabel(period))}
-              </button>
+              </FilterChip>
             )}
           </For>
         </fieldset>
