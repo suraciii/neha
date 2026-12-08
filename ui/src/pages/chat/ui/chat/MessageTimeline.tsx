@@ -75,6 +75,8 @@ type MessageTimelineProps = Pick<
   | "onEdit"
   | "onOpenRun"
   | "onOpenPlugins"
+  | "conversationId"
+  | "appContextConversation"
 > & {
   identity: ChatIdentity;
   status: ChatStatusView;
@@ -476,6 +478,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                                 card={card()}
                                 file={cardFile(props.files, card().file)}
                                 message={message.id}
+                                conversation={props.appContextConversation ?? props.conversationId}
                                 commands={props.commands}
                                 onSend={(text) => props.onSend(text, null)}
                                 onOpenPlugins={props.onOpenPlugins}

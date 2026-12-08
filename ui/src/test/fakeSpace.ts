@@ -1504,6 +1504,11 @@ export const space = {
     confirmed?: boolean;
   }[],
   mcpAppResources: [] as { message: string; uri: string }[],
+  // The app context each send carried, as the client submitted it.
+  appContextsSent: [] as Array<{
+    chat: string;
+    entries: Array<{ message: string; text: string }>;
+  }>,
   skillDetails: {} as Record<string, SkillDetail>,
   // The packages the Space's indexes offer, like plugin_browse answers. A test
   // replaces the view to choose the categories, indexes, and entries a page
@@ -1923,6 +1928,7 @@ export const space = {
     space.mcpAppResourceReply = null;
     space.mcpAppCalls = [];
     space.mcpAppResources = [];
+    space.appContextsSent = [];
     space.skillDetails = {};
     space.browse = defaultBrowse();
     space.indexPreviews = {};
@@ -3459,8 +3465,12 @@ export class FakeCommands {
             all_bots?: boolean;
             reply_to?: string;
             in_flight_mode?: InFlightMode;
+            app_context?: Array<{ message: string; text: string }>;
           };
           space.sent.push(sent);
+          if (sent.app_context && sent.app_context.length > 0) {
+            space.appContextsSent.push({ chat: sent.chat, entries: sent.app_context });
+          }
           space.sends += 1;
           const group = space.groups.find((known) => known.id === sent.chat);
           if (group) {

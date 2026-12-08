@@ -72,6 +72,7 @@ import { messageFor, providerWriteError } from "@/shared/lib/errors";
 import { clearCursor, readCursor, saveCursor } from "@/shared/lib/session";
 import { hasUsage, usageFrom } from "@/shared/lib/usage";
 import { type CustomProviderInput, customProviderArguments } from "@/shared/ui/ProviderConnectForm";
+import { appContextFor } from "./appContext";
 import {
   approvalAudience,
   approvalConversation,
@@ -3939,6 +3940,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     if (!isGroup(chat) && !chatState.activeBot) return "failed";
     if (!text && !file) return "failed";
     const generation = runGeneration;
+    // The open apps' latest state at the moment the reader sends. It is read
+    // before the optimistic Message re-renders the stream, which may retire
+    // a Card: its state belongs to this send, which the reader already made.
+    const appContext = appContextFor(chat.id);
 
     updateChat({ submitting: true });
     updateShell({ error: null });
@@ -3991,6 +3996,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         ...(route?.allBots ? { all_bots: true } : {}),
         ...(route?.replyTo ? { reply_to: route.replyTo } : {}),
         ...(inFlightMode ? { in_flight_mode: inFlightMode } : {}),
+        ...(appContext.length > 0 ? { app_context: appContext } : {}),
       });
       // The Space accepted the Message and named every Run it queued or
       // resumed. A queued target carries its place; a resumed Run continues.

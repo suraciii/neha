@@ -15,6 +15,7 @@ import type { PathStyle } from "@/generated/folder";
 import type { Account, Role } from "@/generated/identity";
 import type {
   ActionStatus,
+  AppContextEntry,
   ApprovalScope,
   Author,
   BotAccess,
@@ -159,6 +160,7 @@ export type {
   Account,
   ActionDetail,
   ActionStatus,
+  AppContextEntry,
   ApprovalAudienceView,
   ApprovalScope,
   Author,

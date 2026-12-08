@@ -142,6 +142,22 @@ decision?: number | null, };
 export type ActionStatus = "succeeded" | "failed" | "timed_out" | "unknown";
 
 /**
+ * The state an interactive app asked the host to keep for the next turn.
+ *
+ * The text enters the Model's context for the Run the Message starts; it never
+ * enters the Chat's visible text.
+ */
+export type AppContextEntry = { 
+/**
+ * The Message whose app Card the state came from.
+ */
+message: string, 
+/**
+ * The text the app asked the host to keep.
+ */
+text: string, };
+
+/**
  * The data of `neha.approval.decided`.
  */
 export type ApprovalDecided = { 
@@ -1251,6 +1267,11 @@ reply_to?: string | null,
  * The Card it carries.
  */
 card?: CardData | null, 
+/**
+ * The interactive apps' latest state to carry into the Runs this Message
+ * starts or steers. It is Model context, never Chat text.
+ */
+app_context?: Array<AppContextEntry>, 
 /**
  * The handoff chain, when this Bot Message requests another Bot.
  */

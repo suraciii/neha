@@ -175,6 +175,7 @@ async fn send(socket: &mut Socket, chat: Id, text: &str) -> Id {
             all_bots: false,
             reply_to: None,
             in_flight_mode: None,
+            app_context: Vec::new(),
         }),
     )
     .await;
@@ -1612,6 +1613,7 @@ async fn watcher_handoff_and_member_removal_share_one_replayable_boundary() {
             all_bots: false,
             reply_to: None,
             in_flight_mode: None,
+            app_context: Vec::new(),
         }),
     )
     .await;
@@ -2175,6 +2177,7 @@ async fn history_returns_run_details_only_to_creator_or_bot_owner() {
             all_bots: false,
             reply_to: None,
             in_flight_mode: None,
+            app_context: Vec::new(),
         }),
     )
     .await;
@@ -2324,6 +2327,7 @@ async fn a_creator_leaving_a_group_pauses_their_standing_work() {
             all_bots: false,
             reply_to: None,
             in_flight_mode: None,
+            app_context: Vec::new(),
         }),
     )
     .await;
@@ -2533,6 +2537,7 @@ async fn a_busy_in_process_hosted_bot_keeps_its_queued_standing_work_run() {
             all_bots: false,
             reply_to: None,
             in_flight_mode: None,
+            app_context: Vec::new(),
         }),
     )
     .await;
@@ -2566,6 +2571,7 @@ async fn a_busy_in_process_hosted_bot_keeps_its_queued_standing_work_run() {
             all_bots: false,
             reply_to: None,
             in_flight_mode: None,
+            app_context: Vec::new(),
         }),
     )
     .await;

@@ -256,6 +256,7 @@ where
         text: data.text,
         file: data.file,
         card: data.card,
+        app_context: data.app_context,
         at: event.at,
         seq: event.seq,
         run: data.run,
@@ -581,7 +582,12 @@ impl State {
 
     /// Returns what the Model reads for one Message.
     pub(crate) fn model_text(&self, message: &MessageView) -> String {
-        self.message_text(message.chat, &message.text, message.file)
+        let mut text = self.message_text(message.chat, &message.text, message.file);
+        // The context travels with this Message, so a steer or a history read
+        // sees it exactly when it consumes the Message.
+        text.push_str(&super::app_context_prompt(&message.app_context));
+
+        text
     }
 
     /// Renders Message text and an optional File from the same Conversation.

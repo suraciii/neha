@@ -11,9 +11,9 @@ use crate::error::ErrorCode;
 use crate::id::Id;
 use crate::memory::{MemoryKind, MemoryScope};
 use crate::record::{
-    ActionStatus, Author, BotAccess, ComputerSharing, Event, GroupBotSubscription, GroupMemberRef,
-    GroupPrincipal, GroupRole, InFlightMode, PageAccess, QuestionDecision, RuleEffect, RunOrigin,
-    RunStatus, SkillLibrary,
+    ActionStatus, AppContextEntry, Author, BotAccess, ComputerSharing, Event, GroupBotSubscription,
+    GroupMemberRef, GroupPrincipal, GroupRole, InFlightMode, PageAccess, QuestionDecision,
+    RuleEffect, RunOrigin, RunStatus, SkillLibrary,
 };
 use crate::seq::Seq;
 use crate::time::Timestamp;
@@ -2106,6 +2106,10 @@ pub struct MessageSend {
     /// the caller changes it. The override applies to this send alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub in_flight_mode: Option<InFlightMode>,
+    /// The interactive apps' latest state to carry into the Runs this send
+    /// starts. It is Model context, never a visible Chat Message.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub app_context: Vec<AppContextEntry>,
 }
 
 /// The parameters of `group_create`.

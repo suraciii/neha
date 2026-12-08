@@ -10,6 +10,7 @@ import type {
 import { locale, t } from "@/shared/i18n";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import type { ResolvedTheme } from "@/shared/lib/theme";
+import { clearAppContext, setAppContext } from "../model/appContext";
 import {
   CARD_HOST_INFO,
   CARD_PROTOCOL_VERSION,
@@ -18,6 +19,7 @@ import {
   cardHostCapabilities,
   cardLink,
   cardMessageText,
+  cardModelContext,
   cardSandboxUrl,
   cardTheme,
   cardToolResult,
@@ -34,6 +36,9 @@ interface AppCardProps {
   // The Message that carries the Card. An app's call names it, so the Space
   // reads the server from the Card's own record instead of trusting the app.
   message: string;
+  // The Conversation the next Message is sent in, which is where the app's
+  // silent Model context belongs.
+  conversation: string;
   // The command transport an app's calls are relayed through.
   commands: Commands;
   // Puts the text a Card asks for in the Chat, through the Chat's own send.
@@ -600,6 +605,22 @@ export default function AppCard(props: AppCardProps) {
         if (typeof next === "number" && Number.isFinite(next)) setHeight(clampCardHeight(next));
         return;
       }
+      case "ui/update-model-context": {
+        // A Card that names its server may hand the host the state the next
+        // turn should read. It stays client-side until a Message is sent, so
+        // the Chat shows no bubble and starts no Run.
+        if (!asked) return;
+        if (!props.card.server) {
+          refuse(id, -32601, "the host keeps no app context");
+          return;
+        }
+        const text = cardModelContext(params);
+        // The request replaces the previous context: an empty one clears it.
+        if (text === null) clearAppContext(props.conversation, props.message);
+        else setAppContext(props.conversation, props.message, text);
+        answer(id, {});
+        return;
+      }
       case "tools/call": {
         if (!asked) return;
         // Only a Card that names its server has a tool to call: a historical
@@ -714,6 +735,8 @@ export default function AppCard(props: AppCardProps) {
     if (revoked) return;
     revoked = true;
     documentGeneration += 1;
+    // The document that held the state is gone with the relay.
+    clearAppContext(props.conversation, props.message);
     setProxyReady(false);
     setFailed(true);
     // A document that left what the host mounted cannot fill the viewport: the
@@ -862,6 +885,9 @@ export default function AppCard(props: AppCardProps) {
   // does not wait. The normal path is `closing`, which keeps the row in place
   // until the app answers.
   onCleanup(() => {
+    // A Card that leaves takes its Model context with it: a stale state must
+    // not reach a later Message after the app that produced it is gone.
+    clearAppContext(props.conversation, props.message);
     if (teardownTimer !== 0) {
       window.clearTimeout(teardownTimer);
       teardownTimer = 0;

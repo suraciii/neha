@@ -2433,6 +2433,7 @@ async fn search_contract(fixture: &Fixture) {
                 all_bots: false,
                 reply_to: None,
                 in_flight_mode: None,
+                app_context: Vec::new(),
             }),
         )
         .await

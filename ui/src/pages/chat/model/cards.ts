@@ -2,6 +2,7 @@ import type { Card, FileSummary } from "@/shared/api";
 import { MAX_FILE_BYTES } from "@/shared/api";
 import type { ResolvedTheme } from "@/shared/lib/theme";
 import { resolvedTheme } from "@/shared/lib/theme";
+import { normalizeAppContextText, sanitizeAppContextJson } from "./appContext";
 
 export { externalLink as cardLink } from "@/shared/lib/domain";
 
@@ -25,16 +26,58 @@ export interface CardHostCapabilities {
   openLinks: Record<string, never>;
   serverTools?: Record<string, never>;
   serverResources?: Record<string, never>;
+  updateModelContext?: {
+    text?: Record<string, never>;
+    structuredContent?: Record<string, never>;
+  };
 }
 
 export function cardHostCapabilities(card: Card): CardHostCapabilities {
   const base: CardHostCapabilities = { message: { text: {} }, openLinks: {} };
-  return card.server ? { ...base, serverTools: {}, serverResources: {} } : base;
+  return card.server
+    ? {
+        ...base,
+        serverTools: {},
+        serverResources: {},
+        // The host keeps text blocks and structured data; the App picks the
+        // modality it sends.
+        updateModelContext: { text: {}, structuredContent: {} },
+      }
+    : base;
 }
 
 // Whether a Card's resource declared that its app may write the clipboard.
 export function cardAllowsClipboardWrite(card: Card): boolean {
   return card.permissions?.includes(CARD_PERMISSION_CLIPBOARD_WRITE) === true;
+}
+
+// The text a Card's `ui/update-model-context` request carries. The MCP Apps
+// schema names optional content blocks and structured data; the host keeps the
+// text blocks, and falls back to the structured data's JSON when the app sent
+// no text. An empty answer means there is no state to keep.
+export function cardModelContext(params: Record<string, unknown>): string | null {
+  const content = Array.isArray(params.content) ? params.content : [];
+  const text = content
+    .map((block) => {
+      if (!block || typeof block !== "object" || Array.isArray(block)) return "";
+      const typed = block as Record<string, unknown>;
+      return typed.type === "text" && typeof typed.text === "string" ? typed.text : "";
+    })
+    .map(normalizeAppContextText)
+    .filter((part) => part !== "")
+    .join("\n")
+    .trim();
+  if (text !== "") return text;
+  const structured = params.structuredContent;
+  if (structured === null || structured === undefined) return null;
+  try {
+    const json = JSON.stringify(sanitizeAppContextJson(structured));
+    if (json === undefined) return null;
+    const normalized = normalizeAppContextText(json);
+    return normalized === "" ? null : normalized;
+  } catch {
+    return null;
+  }
 }
 
 // What a Card's frame may load when the Card names no policy of its own: no

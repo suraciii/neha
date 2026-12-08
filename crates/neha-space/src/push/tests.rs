@@ -121,6 +121,8 @@ fn state() -> (State, Id, Id, Id, Id) {
             compacted: Some(false),
             compacted_summary: None,
             run_summary: None,
+
+            app_context: Vec::new(),
         });
     }
     state.runs.insert(
@@ -1422,6 +1424,8 @@ async fn group_audiences_follow_explicit_addresses_and_user_mentions() {
         compacted: Some(false),
         compacted_summary: None,
         run_summary: None,
+
+        app_context: Vec::new(),
     });
     let (_directory, push) = push().await;
     for user in [owner, other] {

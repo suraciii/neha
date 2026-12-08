@@ -877,6 +877,7 @@ async fn another_group_writer_cannot_answer_a_management_approval() {
             all_bots: false,
             reply_to: None,
             in_flight_mode: None,
+            app_context: Vec::new(),
         }),
     )
     .await;

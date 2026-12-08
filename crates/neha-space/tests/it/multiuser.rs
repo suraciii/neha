@@ -455,6 +455,7 @@ fn group_message(conversation: Id, text: &str) -> MessageSend {
         all_bots: false,
         reply_to: None,
         in_flight_mode: None,
+        app_context: Vec::new(),
     }
 }
 

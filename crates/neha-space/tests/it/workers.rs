@@ -799,6 +799,7 @@ async fn a_worker_is_created_and_started_on_demand() {
             all_bots: false,
             reply_to: None,
             in_flight_mode: None,
+            app_context: Vec::new(),
         }),
     )
     .await;
@@ -847,6 +848,7 @@ async fn a_worker_is_created_and_started_on_demand() {
             all_bots: false,
             reply_to: None,
             in_flight_mode: None,
+            app_context: Vec::new(),
         }),
     )
     .await;
@@ -1428,6 +1430,7 @@ async fn the_manager_wakes_a_queued_run_after_reset_recovery() {
             all_bots: false,
             reply_to: None,
             in_flight_mode: None,
+            app_context: Vec::new(),
         }),
     )
     .await;

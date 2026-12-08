@@ -465,9 +465,49 @@ pub(crate) fn model_message_from_snapshot(
         state,
         message,
         bot,
-        snapshot.model_text(message),
+        snapshot_message_text(snapshot, state, message),
         snapshot.group,
     )
+}
+
+/// Whether this Message's own app state is part of the current Run's input.
+///
+/// The initiating Message and the steers this Run consumed carry context; an
+/// earlier Run's Messages do not, even though the history still shows them.
+fn message_carries_run_context(
+    snapshot: &HistorySnapshot,
+    message: &crate::state::MessageView,
+) -> bool {
+    // The Message's run and runs name the targets it queued. The anchor ID
+    // alone is not enough: a SubagentDelivery Run reuses its parent's original
+    // Message, and that parent Run's app state must not follow the delivery.
+    snapshot.consumed_messages.contains(&message.id)
+        || message.run == Some(snapshot.run)
+        || message.runs.contains(&snapshot.run)
+}
+
+/// Renders one Message from the SQL snapshot, adding the app context Hot state
+/// holds for a Message that belongs to this Run's input.
+///
+/// The projection row does not carry the context (the event data is not one of
+/// its columns), and the identity is checked against the Hot row's sequence so
+/// a stale snapshot row never borrows another Message's state.
+pub(crate) fn snapshot_message_text(
+    snapshot: &HistorySnapshot,
+    state: &State,
+    message: &crate::state::MessageView,
+) -> String {
+    let mut text = snapshot.model_text(message);
+    if !message_carries_run_context(snapshot, message) {
+        return text;
+    }
+    if let Some(hot) = state.message(message.id, message.chat)
+        && hot.seq == message.seq
+    {
+        text.push_str(&crate::state::app_context_prompt(&hot.app_context));
+    }
+
+    text
 }
 
 fn model_message_with_text(
@@ -618,7 +658,9 @@ pub(crate) fn history_messages_from_snapshot(
                 .and_then(|handoff| handoff.path.last())
                 == Some(&snapshot.bot);
         if current_handoff {
-            history.push(LoopMessage::user(snapshot.model_text(message)));
+            history.push(LoopMessage::user(snapshot_message_text(
+                snapshot, state, message,
+            )));
         } else {
             history.push(model_message_from_snapshot(
                 snapshot,

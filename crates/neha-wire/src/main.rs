@@ -41,6 +41,7 @@ fn main() {
         neha::record::BotRenamed,
         neha::record::BotUpdated,
         neha::record::CardData,
+        neha::record::AppContextEntry,
         neha::record::Caution,
         neha::record::ChatCreated,
         neha::record::Compacted,

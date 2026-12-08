@@ -2,6 +2,7 @@ import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_CARD_CSP, liveRetained, MAX_CARD_BYTES } from "@/pages/chat";
+import { appContextFor } from "@/pages/chat/model/appContext";
 import type { Card, FileSummary, Message } from "@/shared/api";
 import { ProtocolError } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
@@ -696,11 +697,104 @@ describe("App with an app Card", () => {
       openLinks: {},
       serverTools: {},
       serverResources: {},
+      updateModelContext: { text: {}, structuredContent: {} },
     });
     expect(init?.result.hostContext).toMatchObject({
       displayMode: "inline",
       availableDisplayModes: ["inline", "fullscreen"],
     });
+  });
+
+  it("keeps an app's model context out of the Chat and sends it with the next Message", async () => {
+    const { view, message } = await openServerCard();
+    const { frame, spy } = await mountedApp(view);
+    await handshake(frame, spy);
+
+    fromCard(frame, {
+      jsonrpc: "2.0",
+      id: 9,
+      method: "ui/update-model-context",
+      params: { content: [{ type: "text", text: "Edited the architecture diagram." }] },
+    });
+    await waitFor(() => expect(postsToApp(spy).find((item) => item.id === 9)?.result).toEqual({}));
+    // The state is added by the next send, not by the notification.
+    expect(appContextFor(space.chat.id)).toEqual([
+      { message: message.id, text: "Edited the architecture diagram." },
+    ]);
+    expect(space.sent).toHaveLength(0);
+    expect(view.container.querySelector(".chat-row")?.textContent).not.toContain(
+      "Edited the architecture diagram.",
+    );
+
+    flush(() =>
+      fireEvent.input(element<HTMLTextAreaElement>(view, "textarea"), {
+        target: { value: "What changed?" },
+      }),
+    );
+    fireEvent.submit(element(view, "form.composer"));
+    await waitFor(() =>
+      expect(space.appContextsSent).toContainEqual({
+        chat: space.chat.id,
+        entries: [{ message: message.id, text: "Edited the architecture diagram." }],
+      }),
+    );
+  });
+
+  it("refuses model context from a historical Card without a server", async () => {
+    const view = await openCard();
+    const { frame, spy } = await mountedApp(view);
+    await handshake(frame, spy);
+
+    fromCard(frame, {
+      jsonrpc: "2.0",
+      id: 10,
+      method: "ui/update-model-context",
+      params: { content: [{ type: "text", text: "ignored" }] },
+    });
+    await waitFor(() =>
+      expect(postsToApp(spy).find((item) => item.id === 10)?.error?.code).toBe(-32601),
+    );
+  });
+
+  it("clears the kept model context when the app sends an empty update", async () => {
+    const { view, message } = await openServerCard();
+    const { frame, spy } = await mountedApp(view);
+    await handshake(frame, spy);
+    const update = (id: number, content: Array<Record<string, unknown>>) =>
+      fromCard(frame, {
+        jsonrpc: "2.0",
+        id,
+        method: "ui/update-model-context",
+        params: { content },
+      });
+
+    update(11, [{ type: "text", text: "first state" }]);
+    await waitFor(() => expect(postsToApp(spy).find((item) => item.id === 11)?.result).toEqual({}));
+    expect(appContextFor(space.chat.id)).toEqual([{ message: message.id, text: "first state" }]);
+
+    // The request replaces the previous state; an empty one clears it.
+    update(12, []);
+    await waitFor(() => expect(postsToApp(spy).find((item) => item.id === 12)?.result).toEqual({}));
+    expect(appContextFor(space.chat.id)).toEqual([]);
+  });
+
+  it("drops the kept model context when the card's document navigates", async () => {
+    const { view, message } = await openServerCard();
+    const { frame, spy } = await mountedApp(view);
+    await handshake(frame, spy);
+    fromCard(frame, {
+      jsonrpc: "2.0",
+      id: 13,
+      method: "ui/update-model-context",
+      params: { content: [{ type: "text", text: "state to discard" }] },
+    });
+    await waitFor(() => expect(postsToApp(spy).find((item) => item.id === 13)?.result).toEqual({}));
+    expect(appContextFor(space.chat.id)).toEqual([
+      { message: message.id, text: "state to discard" },
+    ]);
+
+    fromProxy(frame, { neha: "sandbox-navigation" });
+    expect(appContextFor(space.chat.id)).toEqual([]);
   });
 
   it("relays a card's tool call to its server and answers with the result", async () => {
