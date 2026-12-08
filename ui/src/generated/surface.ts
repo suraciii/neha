@@ -387,19 +387,7 @@ computer: string, } } | { "name": "computer_delete", "args": {
 /**
  * The Desktop.
  */
-computer: string, } } | { "name": "device_approve", "args": { 
-/**
- * The device code the CLI showed.
- */
-code: string, } } | { "name": "device_preview", "args": { 
-/**
- * The device code the CLI showed, or the one the User typed.
- */
-code: string, } } | { "name": "device_deny", "args": { 
-/**
- * The device code the CLI showed, or the one the User typed.
- */
-code: string, } } | { "name": "bot_create", "args": BotCreate } | { "name": "bot_update", "args": BotUpdate } | { "name": "bot_sharing", "args": BotSharing } | { "name": "bot_delete", "args": { 
+computer: string, } } | { "name": "bot_create", "args": BotCreate } | { "name": "bot_update", "args": BotUpdate } | { "name": "bot_sharing", "args": BotSharing } | { "name": "bot_delete", "args": { 
 /**
  * The Bot to delete.
  */
@@ -988,28 +976,7 @@ entry: string,
 /**
  * The value; the Space seals it and never records it.
  */
-value: string, } } | { "name": "user_list" } | { "name": "invitation_create" } | { "name": "invitation_create_labeled", "args": { 
-/**
- * A short label naming who the invitation is for, which the pending
- * list shows. It carries nothing the link needs.
- */
-label: string, } } | { "name": "invitation_list" } | { "name": "invitation_revoke", "args": { 
-/**
- * The invitation.
- */
-invitation: string, } } | { "name": "authenticator_start" } | { "name": "authenticator_confirm", "args": { 
-/**
- * A code the caller's Authenticator shows.
- */
-code: string, } } | { "name": "authenticator_remove", "args": { 
-/**
- * A code the caller's Authenticator shows.
- */
-code: string, } } | { "name": "authenticator_reset", "args": { 
-/**
- * The User whose Authenticator to remove.
- */
-user: string, } } | { "name": "space_settings" } | { "name": "space_update", "args": { 
+value: string, } } | { "name": "user_list" } | { "name": "space_settings" } | { "name": "space_update", "args": { 
 /**
  * Whether a User who joins receives their first Bot.
  */
@@ -1041,19 +1008,7 @@ role: Role, } } | { "name": "user_transfer", "args": {
 /**
  * The User who becomes the Owner.
  */
-user: string, } } | { "name": "session_list" } | { "name": "session_revoke", "args": { 
-/**
- * The session.
- */
-session: string, } } | { "name": "session_revoke_all" } | { "name": "password_change", "args": { 
-/**
- * The password the caller signed in with.
- */
-current: string, 
-/**
- * The password that replaces it.
- */
-new: string, } };
+user: string, } };
 
 /**
  * The parameters of `computer_create`.
@@ -2782,4 +2737,4 @@ hint?: string | null,
 bots?: VaultBots | null, };
 
 /** The protocol version this client states in its hello frame. */
-export const PROTOCOL_VERSION = 24;
+export const PROTOCOL_VERSION = 25;

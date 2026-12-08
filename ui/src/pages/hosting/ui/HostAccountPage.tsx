@@ -1,7 +1,7 @@
 import { createSignal, onSettled, Show } from "solid-js";
 import { AccountSection, type SessionsStatus } from "@/shared/account";
 import {
-  type AuthenticatorStart,
+  type AuthenticatorSetup,
   api,
   type DeploymentConfig,
   type HostAccount,
@@ -110,7 +110,7 @@ export default function HostAccountPage(props: {
     }, props.onSignedOut);
   }
 
-  async function startAuthenticator(): Promise<AuthenticatorStart | null> {
+  async function startAuthenticator(): Promise<AuthenticatorSetup | null> {
     setBusy(true);
     setError(null);
     try {

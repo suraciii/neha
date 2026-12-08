@@ -7,7 +7,6 @@ use std::sync::atomic::AtomicBool;
 use neha::id::Id;
 use tokio::sync::broadcast;
 
-use crate::authenticator::Challenges;
 use crate::blobs::Blobs;
 use crate::catalog::CatalogStore;
 use crate::computer_link::ComputerLinks;
@@ -21,7 +20,10 @@ use crate::presence::Presence;
 use crate::runs::RunQueue;
 use crate::screens::Screens;
 use crate::secrets::Secrets;
-use crate::server::{ApiError, AuthMode, FanoutRouter, PairingAttempts, identity_error};
+use crate::server::{
+    ApiError, DelegatedModels, FanoutRouter, PairingAttempts, SessionAuthority, SpaceDirectory,
+    identity_error,
+};
 use crate::standing::StandingControl;
 use crate::state::{SharedRuntime, State};
 use crate::store::ProjectedStore;
@@ -32,12 +34,13 @@ use super::{CommandContext, GroupLocks, McpToolsCache, PendingSignIn};
 /// Returns whether one local Account still belongs to its delegated Space.
 pub(crate) async fn member_active(
     identity: &Identity,
-    auth_mode: &AuthMode,
+    authority: &dyn SessionAuthority,
+    space_id: &str,
     account: Id,
 ) -> Result<bool, ApiError> {
-    let Some((space_id, auth)) = auth_mode.delegated() else {
+    if !authority.requires_delegated_subject() {
         return Ok(true);
-    };
+    }
     let Some(subject) = identity
         .delegated_subject(account)
         .await
@@ -45,7 +48,8 @@ pub(crate) async fn member_active(
     else {
         return Ok(false);
     };
-    auth.member_active(space_id, &subject)
+    authority
+        .member_active(space_id, &subject)
         .await
         .map_err(|message| {
             ApiError::internal(format!("delegated authentication failed: {message}"))
@@ -205,7 +209,6 @@ pub struct CommandPlane {
     pub(crate) blobs: Arc<Blobs>,
     pub(crate) secrets: Arc<Secrets>,
     pub(crate) identity: Identity,
-    pub(crate) authenticators: Challenges,
     pub(crate) links: Arc<ComputerLinks>,
     pub(crate) screens: Arc<Screens>,
     pub(crate) presence: Presence,
@@ -232,7 +235,12 @@ pub struct CommandPlane {
     pub(crate) signins: tokio::sync::Mutex<HashMap<Id, PendingSignIn>>,
     pub(crate) signin_start: tokio::sync::Mutex<()>,
     pub(crate) oauth: OAuthClient,
-    pub(crate) auth_mode: AuthMode,
+    pub(crate) authority: Arc<dyn SessionAuthority>,
+    pub(crate) directory: Arc<dyn SpaceDirectory>,
+    pub(crate) space_id: String,
+    /// Deployment hosted Models and Space credit accounting, when this Space
+    /// runs under a Control Plane that hosts Models.
+    pub(crate) models: Option<Arc<dyn DelegatedModels>>,
     pub(crate) browser_host: String,
     pub(crate) public_url: Option<String>,
 }
@@ -250,7 +258,13 @@ impl CommandPlane {
 
     /// Returns whether a local Account still belongs to this delegated Space.
     pub(crate) async fn delegated_member_active(&self, account: Id) -> Result<bool, ApiError> {
-        member_active(&self.identity, &self.auth_mode, account).await
+        member_active(
+            &self.identity,
+            self.authority.as_ref(),
+            &self.space_id,
+            account,
+        )
+        .await
     }
 
     /// Counts what leaving disposes, without naming any private resource.
@@ -276,7 +290,6 @@ impl CommandPlane {
             blobs: &self.blobs,
             secrets: &self.secrets,
             identity: &self.identity,
-            authenticators: &self.authenticators,
             links: &self.links,
             screens: &self.screens,
             presence: &self.presence,
@@ -306,8 +319,17 @@ impl CommandPlane {
             signin_start: &self.signin_start,
             oauth: &self.oauth,
             browser_origin: self.browser_origin(),
-            auth_mode: &self.auth_mode,
+            authority: self.authority.as_ref(),
+            directory: self.directory.as_ref(),
+            space_id: &self.space_id,
+            models: self.models.as_ref(),
         }
+    }
+
+    /// Returns the parsed Space identifier and Deployment Models seam, when
+    /// this Space runs under a Control Plane that hosts Models.
+    pub(crate) fn delegated_models(&self) -> Option<(Id, &Arc<dyn DelegatedModels>)> {
+        Some((self.space_id.parse::<Id>().ok()?, self.models.as_ref()?))
     }
 
     /// Rebuilds the acting Account from the authoritative projection.
@@ -355,6 +377,6 @@ impl CommandContext<'_> {
 
     /// Returns whether one local Account still belongs to this delegated Space.
     pub(crate) async fn delegated_member_active(&self, account: Id) -> Result<bool, ApiError> {
-        member_active(self.identity, self.auth_mode, account).await
+        member_active(self.identity, self.authority, self.space_id, account).await
     }
 }

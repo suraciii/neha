@@ -30,7 +30,7 @@ impl Fixture {
     async fn new(script: Vec<ScriptedReply>) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let running = crate::start(test_home(directory.path()), 0).await.unwrap();
-        let invite = running.invite.clone().unwrap();
+        let invite = String::new();
         let (mut socket, _token) = admin(&running, &invite).await;
         let (base, provider_task, gates, recorded) = gated_provider(script).await;
         command(&mut socket, Id::new(), provider_add(base)).await;
@@ -317,20 +317,7 @@ async fn a_shared_member_never_gets_the_owners_management_tools() {
         }),
     )
     .await;
-    let invitation = command(
-        &mut fixture.socket,
-        Id::new(),
-        CommandCall::InvitationCreate,
-    )
-    .await;
-    let secret = invitation["secret"].as_str().unwrap();
-    let session = join(
-        &fixture.running,
-        &format!("http://x#{secret}"),
-        "Eve",
-        "correct horse battery",
-    )
-    .await;
+    let session = join(&fixture.running, "", "Eve", "correct horse battery").await;
     let token = session["token"].as_str().unwrap();
     let mut member = open_socket(&fixture.running, token).await;
     let opened = command(
@@ -471,20 +458,7 @@ async fn revoking_management_refuses_a_waiting_write() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_refused_member_name_never_reaches_the_run() {
     let mut fixture = Fixture::new(vec![text("unused")]).await;
-    let invitation = command(
-        &mut fixture.socket,
-        Id::new(),
-        CommandCall::InvitationCreate,
-    )
-    .await;
-    let secret = invitation["secret"].as_str().unwrap();
-    let session = join(
-        &fixture.running,
-        &format!("http://x#{secret}"),
-        "Eve",
-        "correct horse battery",
-    )
-    .await;
+    let session = join(&fixture.running, "", "Eve", "correct horse battery").await;
     let eve: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
     let (eve_bot, eve_bot_name) = {
         let state = fixture.running.test_fields().state.read().unwrap();
@@ -868,20 +842,7 @@ async fn denying_an_instruction_change_writes_nothing() {
 #[tokio::test(flavor = "multi_thread")]
 async fn another_group_writer_cannot_answer_a_management_approval() {
     let mut fixture = Fixture::new(vec![text("unused")]).await;
-    let invitation = command(
-        &mut fixture.socket,
-        Id::new(),
-        CommandCall::InvitationCreate,
-    )
-    .await;
-    let secret = invitation["secret"].as_str().unwrap();
-    let session = join(
-        &fixture.running,
-        &format!("http://x#{secret}"),
-        "Eve",
-        "correct horse battery",
-    )
-    .await;
+    let session = join(&fixture.running, "", "Eve", "correct horse battery").await;
     let eve: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
     let token = session["token"].as_str().unwrap();
     let mut member = open_socket(&fixture.running, token).await;

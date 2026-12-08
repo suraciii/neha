@@ -61,7 +61,6 @@ import type {
   GroupMemberView,
   GroupRunSummary,
   GroupView,
-  InvitationView,
   MemoryView,
   MessageView,
   ModelView,
@@ -69,7 +68,6 @@ import type {
   ProviderView,
   RuleView,
   RunWaitView,
-  SessionView,
   StandingWorkFireView,
   StandingWorkView,
   StepView,
@@ -77,7 +75,6 @@ import type {
   ThreadSummary,
   UserView,
   BotUsage as WireBotUsage,
-  CreatedInvitation as WireCreatedInvitation,
   QuestionView as WireQuestionView,
 } from "@/generated/state";
 import type {
@@ -188,7 +185,6 @@ export type {
   Handoff,
   IndexEntryView,
   InFlightMode,
-  InvitationView as Invitation,
   MemberQuotaMode,
   MemberQuotaStatus,
   MemberUsageRow,
@@ -244,7 +240,6 @@ export type {
   SearchResult,
   SearchResults,
   ServerFrame,
-  SessionView as Session,
   SpaceCreditSummary,
   SpaceQuotaDefaultSet,
   SpaceQuotaGetResult,
@@ -325,7 +320,6 @@ export interface ProviderPreviewResult {
 // The Space settings the client reads for policy rows and for the thinking
 // level a Bot actually runs at when it follows the Space default.
 export interface SpaceSettings {
-  hosted: boolean;
   your_spaces_url: string | null;
   // The hosting directory's name for this Space. A Local Space and an older
   // Space answer no name, and the client falls back to the host.
@@ -343,14 +337,9 @@ export interface SpaceSettings {
 // files are rebuilt from the Rust definitions with `just wire-types`, and until
 // then the client states the additions here, beside the shapes they extend.
 
-// The answer of `invitation_create`: the generated invitation and the one-time
-// secret its link carries, plus the account that made it. The Space builds the
-// answer as JSON, so the addition is stated here.
-export type CreatedInvitation = WireCreatedInvitation & { user: string };
-
 // The one-time answer of `authenticator_start`. Neither value can be read back
 // from the Space, so the Account section keeps them only while it confirms one.
-export interface AuthenticatorStart {
+export interface AuthenticatorSetup {
   uri: string;
   secret: string;
   algorithm: "SHA1";

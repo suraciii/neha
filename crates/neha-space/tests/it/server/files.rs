@@ -366,25 +366,12 @@ async fn a_browser_uploads_with_its_session_cookie() {
     // Sign in the way the browser does, on the host its page is served
     // from: the token arrives as a cookie and the request carries the
     // page's own Origin.
+    let signed_in = neha_space::test_support::server::sign_in(&running, "Ada").await;
+    let cookie = neha_space::test_support::server::session_cookie(
+        &running,
+        signed_in["token"].as_str().unwrap(),
+    );
     let page = running.browser_url();
-    let login = reqwest::Client::new()
-        .post(format!("{page}/api/login"))
-        .header("origin", page.clone())
-        .json(&json!({"display_name": "Ada", "password": "correct horse battery"}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(login.status(), reqwest::StatusCode::OK);
-    let cookie = login
-        .headers()
-        .get(reqwest::header::SET_COOKIE)
-        .expect("a sign-in sets the session cookie")
-        .to_str()
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap()
-        .to_owned();
 
     let upload = |origin: String| {
         let cookie = cookie.clone();
@@ -1203,7 +1190,7 @@ async fn a_message_from_before_runs_were_named_still_reads() {
     let dir = tempfile::tempdir().unwrap();
     let root = test_home(dir.path());
     let first = crate::start(root.clone(), 0).await.unwrap();
-    let invite = first.invite.clone().unwrap();
+    let invite = String::new();
     let (mut socket, _token) = admin(&first, &invite).await;
     let (bot, chat, _computer) = create_bot(&mut socket).await;
     let owner = {
@@ -1256,7 +1243,7 @@ async fn a_message_from_before_runs_were_named_still_reads() {
 async fn a_file_survives_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     let first = crate::start(test_home(dir.path()), 0).await.unwrap();
-    let invite = first.invite.clone().unwrap();
+    let invite = String::new();
     let (mut socket, token) = admin(&first, &invite).await;
     let (_bot, chat, _computer) = create_bot(&mut socket).await;
     let uploaded: Value = upload(

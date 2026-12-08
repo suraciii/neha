@@ -440,7 +440,7 @@ async fn a_version_eleven_approval_scope_replays_after_the_upgrade() {
     let dir = tempfile::tempdir().unwrap();
     let home = neha_space::Home::open(dir.path()).unwrap();
     let first = crate::start(home.clone(), 0).await.unwrap();
-    let invite = first.invite.clone().expect("a fresh Space invites");
+    let invite = String::new();
     let mut local = local_bot(
         &first,
         &invite,
@@ -542,7 +542,6 @@ async fn a_version_eleven_approval_scope_replays_after_the_upgrade() {
     // Opening the database migrates it to the current version and replays it: a scope
     // recorded as an old sentence is read back into the range it named.
     let restarted = crate::start(home.clone(), 0).await.unwrap();
-    assert!(restarted.invite.is_none());
     restarted.shutdown().await;
 }
 
@@ -557,7 +556,7 @@ async fn a_version_twelve_record_replays_after_the_upgrade() {
     let dir = tempfile::tempdir().unwrap();
     let home = neha_space::Home::open(dir.path()).unwrap();
     let first = crate::start(home.clone(), 0).await.unwrap();
-    let invite = first.invite.clone().expect("a fresh Space invites");
+    let invite = String::new();
     let (base, provider_task, gates, _recorded) =
         gated_provider(vec![text("done"), hold("the interrupted reply")]).await;
     let mut socket = admin_socket(&first, &invite).await;

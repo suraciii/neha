@@ -17,7 +17,7 @@ import { refusedSession } from "@/shared/lib/session";
 import { forgetShortcutLayers } from "@/shared/lib/shortcuts";
 
 // How the signed-in frame reads before it knows which face to show.
-export type AuthMode = "login" | "setup" | "reset" | "space-invite" | "register";
+export type AuthStep = "login" | "setup" | "reset" | "space-invite" | "register";
 
 // What the session needs from the shell: the stores it clears, the runtime it
 // resets, the route it drops and the read that puts a restored screen back.
@@ -53,7 +53,7 @@ export function createSession(deps: SessionDeps) {
   const { commands, setChat, setSettings, shell: shellState, setShell } = deps;
   const [ready, setReady] = createSignal(false);
   const [offline, setOffline] = createSignal(false);
-  const [authMode, setAuthMode] = createSignal<AuthMode>("login");
+  const [authMode, setAuthMode] = createSignal<AuthStep>("login");
   const [authSecret, setAuthSecret] = createSignal("");
   // The Space serves another client build than this page runs. The page keeps
   // working; the prompt offers the reload and remembers a dismissal for that

@@ -2,6 +2,8 @@
 
 use crate::postgres::{space_query, space_query_scalar};
 
+use crate::identity::Account;
+
 use std::collections::HashMap;
 
 use neha::id::Id;
@@ -10,7 +12,7 @@ use neha::time::Timestamp;
 use sqlx::Row;
 
 use super::account::validate_display_name;
-use super::{Account, IdentityError, PostgresIdentity, finish_transaction};
+use super::{IdentityError, PostgresIdentity, finish_transaction};
 
 impl PostgresIdentity {
     /// Returns the local Membership one delegated Account subject belongs to.
@@ -68,14 +70,6 @@ impl PostgresIdentity {
         role: Role,
     ) -> Result<Account, IdentityError> {
         let display_name = validate_display_name(display_name)?;
-        if role == Role::Owner {
-            let accounts: i64 = space_query_scalar(self.space_id, "SELECT COUNT(*) FROM accounts")
-                .fetch_one(&self.pool)
-                .await?;
-            if accounts > 0 {
-                return Err(IdentityError::AlreadyInitialized);
-            }
-        }
         let (_identity_permit, mut transaction) = self.begin_permitted().await?;
         let result = async {
             if let Some(row) = space_query(self.space_id,
@@ -92,10 +86,17 @@ impl PostgresIdentity {
             }
             let id = Id::new();
             let created_at = Timestamp::now().as_microseconds();
-            space_query(self.space_id,
-                "INSERT INTO accounts (id, display_name, password_hash, is_admin, created_at, role) \
-                 VALUES (?, ?, '', ?, ?, ?)",
-            )
+            let inserted = if role == Role::Owner {
+                space_query(self.space_id,
+                    "INSERT INTO accounts (id, display_name, password_hash, is_admin, created_at, role) \
+                     SELECT ?, ?, '', ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM accounts)",
+                )
+            } else {
+                space_query(self.space_id,
+                    "INSERT INTO accounts (id, display_name, password_hash, is_admin, created_at, role) \
+                     VALUES (?, ?, '', ?, ?, ?)",
+                )
+            }
             .bind(id.to_string())
             .bind(&display_name)
             .bind(i64::from(role.administers()))
@@ -109,6 +110,9 @@ impl PostgresIdentity {
                 }
                 error => error.into(),
             })?;
+            if inserted.rows_affected() != 1 {
+                return Err(IdentityError::AlreadyInitialized);
+            }
             space_query(self.space_id,
                 "INSERT INTO account_identities (account_id, issuer, subject, created_at) \
                  VALUES (?, ?, ?, ?)",
@@ -148,17 +152,6 @@ impl PostgresIdentity {
     pub async fn forget_delegated_account(&self, account: Id) -> Result<(), IdentityError> {
         let (_identity_permit, mut transaction) = self.begin_permitted().await?;
         let result = async {
-            space_query(
-                self.space_id,
-                "DELETE FROM authenticators WHERE account_id = ?",
-            )
-            .bind(account.to_string())
-            .execute(&mut *transaction)
-            .await?;
-            space_query(self.space_id, "DELETE FROM passkeys WHERE account_id = ?")
-                .bind(account.to_string())
-                .execute(&mut *transaction)
-                .await?;
             space_query(
                 self.space_id,
                 "DELETE FROM account_identities WHERE account_id = ?",

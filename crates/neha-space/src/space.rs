@@ -17,8 +17,6 @@ use crate::server::{ServerError, SpaceServer};
 pub struct Running {
     /// The address the server listens on.
     pub addr: SocketAddr,
-    /// The invitation URL, when the Space has no Admin yet.
-    pub invite: Option<String>,
     /// The local ticket `neha computer pair` reads, when the Space has an Admin.
     pub local_ticket: Option<PathBuf>,
     /// The per-Space hostname the browser client uses.
@@ -122,13 +120,6 @@ impl Running {
             }
         });
         server.runs.wake_all_deps(&server.run_deps());
-        let invite_base = server
-            .public_url
-            .clone()
-            .unwrap_or_else(|| format!("http://{addr}"));
-        let invite = server
-            .invite_secret()
-            .map(|secret| format!("{invite_base}/invite#{secret}"));
         tasks.spawn(async move {
             let _ = axum::serve(
                 listener,
@@ -139,7 +130,6 @@ impl Running {
 
         Ok(Self {
             addr,
-            invite,
             local_ticket,
             browser_host: server.browser_host.clone(),
             home_root,
@@ -168,21 +158,6 @@ impl Running {
     #[must_use]
     pub fn public_url(&self) -> Option<String> {
         self.server.public_url.clone()
-    }
-
-    /// Returns the browser invitation, when the Space has no Admin yet.
-    #[must_use]
-    pub fn browser_invite(&self) -> Option<String> {
-        self.invite
-            .as_ref()
-            .map(|_| format!("{}/invite#{}", self.browser_url(), self.invite_secret()))
-    }
-
-    fn invite_secret(&self) -> String {
-        self.invite
-            .as_deref()
-            .and_then(|invite| invite.split_once('#').map(|(_, secret)| secret.to_owned()))
-            .unwrap_or_default()
     }
 
     /// Returns the Space's home.

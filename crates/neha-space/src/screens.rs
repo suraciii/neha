@@ -412,7 +412,6 @@ impl Screens {
 mod departure_tests {
     use super::*;
     use crate::home::Home;
-    use crate::identity::SessionClient;
     use crate::server::SpaceServer;
     use crate::store::AppendRequest;
     use neha::record::{Author, EventDraft, EventKind};
@@ -450,14 +449,14 @@ mod departure_tests {
                 .await
                 .unwrap(),
         );
-        let (owner, _) = server
+        let owner = server
             .identity
-            .create_owner_with("Owner", "correct horse battery", SessionClient::default())
+            .create_delegated_account("neha-host", "test:owner", "Owner", neha::role::Role::Owner)
             .await
             .unwrap();
-        let (other, _) = server
+        let other = server
             .identity
-            .create_invited(Id::new(), "Other", "correct horse battery")
+            .create_delegated_account("neha-host", "test:other", "Other", neha::role::Role::Member)
             .await
             .unwrap();
         let computer = Id::new();
@@ -575,11 +574,10 @@ mod departure_tests {
             .await
             .unwrap();
         let server = &running.server;
-        let (owner, token) = server
-            .identity
-            .create_owner_with("Owner", "correct horse battery", SessionClient::default())
-            .await
-            .unwrap();
+        let signed_in = crate::server::test_support::sign_in(&running, "Owner").await;
+        let owner: crate::identity::Account =
+            serde_json::from_value(signed_in["account"].clone()).unwrap();
+        let token = signed_in["token"].as_str().unwrap();
         let computer = Id::new();
         let bot = Id::new();
         let chat = Id::new();
@@ -589,11 +587,6 @@ mod departure_tests {
                 Id::new(),
                 "stalled-screen-release-seed",
                 vec![
-                    EventDraft::new(
-                        EventKind::UserJoined,
-                        Author::User(owner.id),
-                        json!({"display_name": "Owner", "is_admin": true}),
-                    ),
                     EventDraft::new(
                         EventKind::ComputerCreated,
                         Author::User(owner.id),

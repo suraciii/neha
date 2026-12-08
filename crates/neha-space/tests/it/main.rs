@@ -4,7 +4,6 @@ mod browser_client;
 mod commands;
 mod identity;
 mod multiuser;
-mod passkey;
 mod postgres_cluster;
 mod postgres_hosting_takeover;
 mod postgres_stateless_host;

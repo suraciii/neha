@@ -762,7 +762,6 @@ function startSpace(useLocalComputer) {
     }
 
     let listening;
-    let invite;
     let setup;
     let browser;
     let settled = false;
@@ -778,7 +777,7 @@ function startSpace(useLocalComputer) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve({ child, listening, invite, setup, browser });
+      resolve({ child, listening, setup, browser });
     };
     const fail = (error) => {
       if (settled) return;
@@ -798,7 +797,6 @@ function startSpace(useLocalComputer) {
         listening = parsed.listening;
         setTimeout(finish, READY_GRACE_MS);
       }
-      if (parsed.invite) invite = parsed.invite;
       if (parsed.setup) setup = parsed.setup;
       if (parsed.browser) browser = parsed.browser;
     });

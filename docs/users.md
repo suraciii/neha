@@ -116,7 +116,7 @@ Every member sees an ordinary Group Approval, but only the Acting User can answe
 
 On a Space that answers on a domain over HTTPS, or on the browser address of a Space on the same machine, you can sign in without the password. Open Settings, then Account, choose Add a passkey, and let your fingerprint, face, or security key make one. The Space never receives the private key.
 
-To sign in, type your display name on the sign-in page and choose Use a passkey, then confirm with the same authenticator. Settings lists your passkeys, and Remove ends one and the sessions it signed in.
+To sign in, type your username in a Local Deployment or email in a Hosted Deployment and choose Use a passkey, then confirm with the same authenticator. Settings lists your passkeys, and Remove ends one and the sessions it signed in.
 
 A client that signed in with your password first is its own session, so removing the passkey leaves it signed in. Sign out everywhere ends it. If someone signed in with this passkey before your Space started recording which passkey each session used, removing it leaves that session signed in. Use Sign out everywhere to end it.
 
@@ -130,7 +130,7 @@ A client that goes thirty days without acting signs in again, and so does one th
 
 Sign out ends this client and removes its saved sign-in. Sign out everywhere ends every client of your account after a second press. A session's Sign out button ends that client at once, including one signed in on another machine.
 
-To change your password, enter the current password and the new one twice. The Space signs your other clients out and keeps this one signed in.
+To change your password, enter the current password and the new one twice. The Control Plane signs your other clients out and keeps this one signed in.
 
 From a terminal, `neha session list` shows the same list, `neha session revoke <session>` ends one, `neha logout` signs this client out, `neha logout --all` signs out everywhere, and `neha password` changes the password without echoing it.
 
@@ -144,14 +144,12 @@ To add one, open Settings → Account and choose Add an Authenticator. Scan the 
 
 Each code works once. The code that turned the Authenticator on is spent, so when you sign in right after, wait for the next code the app shows.
 
-To remove yours, choose Remove in Settings → Account and enter a code. If another User loses their app, the Space Owner or an Admin resets it in Settings → Members; that User then signs in with the password alone and adds a new Authenticator. Changing your password also ends any sign-in that was waiting for a code.
+To remove yours, choose Remove in Settings → Account and enter a code. If another User loses their app, only an Operator can reset it in Settings → Members; in a single-Space Deployment the Space Owner is the Operator. That User then signs in with the password alone and adds a new Authenticator. Changing your password also ends any sign-in that was waiting for a code.
 
-From a terminal, `neha authenticator setup` prints the key, `neha authenticator confirm <code>` turns it on, and `neha authenticator remove <code>` removes it. The Space Owner or an Admin runs `neha authenticator reset <name>` for another User. `neha login --name` asks for the code when the account has one.
+From a terminal, `neha authenticator setup` prints the key, `neha authenticator confirm <code>` turns it on, and `neha authenticator remove <code>` removes it. An Operator runs `neha operator account reset-authenticator <account>` for another User. `neha login --name` asks for the code when the Account has one.
 
 ## What this does not do yet
 
-- Removing a User from a Space, or leaving one.
 - Sharing a Page with a Group.
-- Resetting a forgotten password.
 - Recovering an account whose Authenticator is lost when no other Admin can reset it.
 - Deleting the Space.

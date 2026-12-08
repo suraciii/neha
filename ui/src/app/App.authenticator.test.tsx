@@ -72,12 +72,7 @@ describe("Authenticator settings", () => {
     expect(maybeButton(view, "Key copied")).toBeNull();
     expect(view.container.querySelector('input[name="authenticator_confirm_code"]')).toBeNull();
     await waitFor(() => expect(document.activeElement).toBe(button(view, "Remove")));
-    expect(space.frames.filter((frame) => frame.name === "authenticator_start")).toEqual([
-      { name: "authenticator_start", args: undefined },
-    ]);
-    expect(space.frames.filter((frame) => frame.name === "authenticator_confirm")).toEqual([
-      { name: "authenticator_confirm", args: { code: "123456" } },
-    ]);
+    expect(space.sent).toEqual([{}, { code: "123456" }]);
     expect(space.frames.filter((frame) => frame.name === "user_list").length).toBeGreaterThan(1);
   });
 
@@ -146,9 +141,7 @@ describe("Authenticator settings", () => {
     expect(disabledRow?.textContent).not.toContain("Authenticator —");
     expect(view.container.querySelector('input[name="authenticator_remove_code"]')).toBeNull();
     await waitFor(() => expect(document.activeElement).toBe(button(view, "Add an Authenticator")));
-    expect(space.frames.filter((frame) => frame.name === "authenticator_remove")).toEqual([
-      { name: "authenticator_remove", args: { code: "123456" } },
-    ]);
+    expect(space.sent).toEqual([{ code: "123456" }]);
     expect(space.frames.filter((frame) => frame.name === "user_list").length).toBeGreaterThan(1);
   });
 
@@ -171,15 +164,13 @@ describe("Authenticator settings", () => {
     expect(panelText(view, "Members")).toContain(
       "This removes Grace's Authenticator. They can add one again from Account.",
     );
-    expect(space.frames.filter((frame) => frame.name === "authenticator_reset")).toEqual([]);
+    expect(space.sent).toEqual([]);
     flush(() => fireEvent.click(button(view, "Confirm reset")));
     await waitFor(() =>
       expect(element(view, ".dialog__note").textContent).toBe("Authenticator reset"),
     );
     expect(panelText(view, "Members")).not.toContain("Authenticator on");
-    expect(space.frames.filter((frame) => frame.name === "authenticator_reset")).toEqual([
-      { name: "authenticator_reset", args: { user: "u2" } },
-    ]);
+    expect(space.sent).toEqual([{ user: "u2" }]);
     expect(space.users.find((user) => user.id === "u2")?.authenticator).toBe(false);
     expect(space.frames.filter((frame) => frame.name === "user_list").length).toBeGreaterThan(1);
   });

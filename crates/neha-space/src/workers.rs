@@ -1316,7 +1316,7 @@ fn snapshot(server: &SpaceServer) -> (Vec<(Id, String)>, HashSet<Id>) {
                 runtime
                     .hosted_workspace(computer.id)
                     .map(|workspace| workspace.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| workspace_path(server.auth_mode.space_id(), computer.id)),
+                    .unwrap_or_else(|| workspace_path(Some(&server.space_id), computer.id)),
             )
         })
         .collect();

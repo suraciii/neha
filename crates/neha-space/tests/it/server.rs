@@ -71,9 +71,7 @@ pub(crate) async fn running() -> (tempfile::TempDir, Running, String) {
     let dir = tempfile::tempdir().unwrap();
     let home = test_home(dir.path());
     let running = crate::start(home, 0).await.unwrap();
-    let invite = running.invite.clone().expect("a fresh Space invites");
-
-    (dir, running, invite)
+    (dir, running, String::new())
 }
 
 /// Starts a fresh Space whose `config.toml` is written first.
@@ -81,9 +79,7 @@ async fn running_with_config(config: &str) -> (tempfile::TempDir, Running, Strin
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("config.toml"), config).unwrap();
     let running = crate::start(test_home(dir.path()), 0).await.unwrap();
-    let invite = running.invite.clone().expect("a fresh Space invites");
-
-    (dir, running, invite)
+    (dir, running, String::new())
 }
 
 /// Returns the `config.toml` that points a Space at one S3 test prefix.
@@ -101,16 +97,8 @@ pub(crate) async fn join(
     name: &str,
     password: &str,
 ) -> serde_json::Value {
-    let secret = invite.split_once('#').unwrap().1;
-    reqwest::Client::new()
-        .post(format!("{}/api/join", running.url()))
-        .json(&json!({"secret": secret, "display_name": name, "password": password}))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap()
+    let _ = (invite, password);
+    neha_space::test_support::server::sign_in(running, name).await
 }
 
 use neha::error::ErrorCode;
@@ -1039,67 +1027,16 @@ async fn admin(running: &Running, invite: &str) -> (Socket, String) {
 
 /// Returns the session a joined test client signed in with.
 async fn signed_in_session(running: &Running, token: &str) -> Id {
-    running
-        .test_fields()
-        .identity
-        .authenticate_session(token)
+    neha_space::test_support::server::authenticated(running, token)
         .await
-        .unwrap()
-        .expect("the token signs in")
         .session
         .id
 }
 
 /// Signs a CLI-shaped client in and returns the session response.
 async fn login_client(running: &Running, name: &str, kind: &str, label: &str) -> serde_json::Value {
-    reqwest::Client::new()
-        .post(format!("{}/api/login", running.url()))
-        .json(&json!({
-            "display_name": name,
-            "password": "correct horse battery",
-            "kind": kind,
-            "name": label,
-        }))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap()
-}
-
-/// Reads frames until the Space refuses the session or closes the socket.
-pub(crate) async fn wait_for_unauthorized(socket: &mut Socket) -> bool {
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-    let mut refused = false;
-    loop {
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        if remaining.is_zero() {
-            return false;
-        }
-        let frame = tokio::time::timeout(remaining, socket.next()).await;
-        match frame {
-            Ok(Some(Ok(message))) => {
-                let Message::Text(text) = message else {
-                    continue;
-                };
-                let Ok(frame) = serde_json::from_str::<ServerFrame>(text.as_str()) else {
-                    continue;
-                };
-                match frame {
-                    ServerFrame::Error { code, .. } => {
-                        refused = code == ErrorCode::Unauthorized;
-                    }
-                    ServerFrame::Heartbeat { .. } | ServerFrame::Event { .. } => {}
-                    _ => {}
-                }
-            }
-            // Only the end of the stream proves the Space closed its side;
-            // a timeout or a transport error proves nothing.
-            Ok(None) => return refused,
-            Ok(Some(Err(_))) | Err(_) => return false,
-        }
-    }
+    let _ = (kind, label);
+    neha_space::test_support::server::sign_in(running, name).await
 }
 
 /// Adds an account with its recorded User, as an invitation join does, and
@@ -1127,26 +1064,9 @@ async fn add_joined_account(running: &Running, name: &str) -> String {
 /// Adds an account with its recorded User and returns its identifier and
 /// token, as an invitation join does.
 async fn add_joined_member(running: &Running, name: &str) -> (Id, String) {
-    let fields = running.test_fields();
-    let id = Id::new();
-    let (_account, token) = fields
-        .identity
-        .create_invited(id, name, "correct horse battery")
-        .await
-        .unwrap();
-    running
-        .append_for_test(AppendRequest::new(
-            Id::new(),
-            format!("join:{id}"),
-            vec![EventDraft::new(
-                EventKind::UserJoined,
-                Author::User(id),
-                json!({"display_name": name, "is_admin": false}),
-            )],
-        ))
-        .await
-        .unwrap();
-
+    let session = neha_space::test_support::server::sign_in(running, name).await;
+    let id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
+    let token = session["token"].as_str().unwrap().to_owned();
     (id, token)
 }
 
@@ -1156,10 +1076,25 @@ async fn add_joined_member(running: &Running, name: &str) -> (Id, String) {
 /// account row too; the start-up repair refuses a record without it.
 async fn seed_account(home: &Home, id: Id, name: &str) {
     let identity = neha_space::identity::Identity::open(home).await.unwrap();
-    identity
-        .create_invited(id, name, "correct horse battery")
-        .await
-        .unwrap();
+    let pool = neha_space::test_support::identity::pool(&identity);
+    sqlx::query(
+        "INSERT INTO accounts (id, display_name, password_hash, is_admin, created_at, role) \
+         VALUES (?, ?, '', 0, 0, 'member')",
+    )
+    .bind(id.to_string())
+    .bind(name)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO account_identities (account_id, issuer, subject, created_at) \
+         VALUES (?, 'neha-host', ?, 0)",
+    )
+    .bind(id.to_string())
+    .bind(format!("test:{id}"))
+    .execute(pool)
+    .await
+    .unwrap();
 }
 
 async fn admin_socket(running: &Running, invite: &str) -> Socket {
@@ -2491,17 +2426,10 @@ async fn file_list(socket: &mut Socket, chat: Id) -> Vec<Value> {
 }
 
 async fn sign_in(running: &Running, name: &str) -> String {
-    let session: Value = reqwest::Client::new()
-        .post(format!("{}/api/login", running.url()))
-        .json(&json!({"display_name": name, "password": "correct horse battery"}))
-        .send()
-        .await
+    neha_space::test_support::server::sign_in(running, name).await["token"]
+        .as_str()
         .unwrap()
-        .json()
-        .await
-        .unwrap();
-
-    session["token"].as_str().unwrap().to_owned()
+        .to_owned()
 }
 
 // ---- Real Computers -------------------------------------------------
@@ -2541,10 +2469,6 @@ fn machine_poll() -> String {
 }
 
 /// Returns the base64url SHA-256 digest a CLI sends at device-login start.
-fn hash_of(secret: &str) -> String {
-    URL_SAFE_NO_PAD.encode(neha_space::test_support::identity::digest(secret))
-}
-
 /// The body a fake machine sends to start pairing.
 fn pair_body(machine: &str, workspace: &str, token: &str, poll_secret: &str) -> Value {
     json!({
@@ -3902,9 +3826,7 @@ async fn worker_running() -> (
     )
     .await
     .unwrap();
-    let invite = running.invite.clone().expect("a fresh Space invites");
-
-    (directory, running, invite, tokens, task)
+    (directory, running, String::new(), tokens, task)
 }
 
 /// Connects a Hosted Computer's worker channel.
@@ -5465,25 +5387,8 @@ fn query_parameter(url: &str, name: &str) -> Option<String> {
 /// browser hostname and with that page's Origin. Returns the session cookie
 /// the bind route requires.
 async fn browser_session(running: &Running, name: &str) -> String {
-    let page = running.browser_url();
-    let login = reqwest::Client::new()
-        .post(format!("{page}/api/login"))
-        .header("origin", page.clone())
-        .json(&json!({"display_name": name, "password": "correct horse battery"}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(login.status(), reqwest::StatusCode::OK);
-    login
-        .headers()
-        .get(reqwest::header::SET_COOKIE)
-        .expect("a browser sign-in sets the session cookie")
-        .to_str()
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap()
-        .to_owned()
+    let signed_in = neha_space::test_support::server::sign_in(running, name).await;
+    neha_space::test_support::server::session_cookie(running, signed_in["token"].as_str().unwrap())
 }
 
 /// The callback URL one issuer's browser flow returns to.

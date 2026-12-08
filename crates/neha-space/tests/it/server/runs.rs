@@ -207,16 +207,9 @@ async fn a_restart_notifies_about_the_run_it_fails() {
     let store = Store::open(&home).await.unwrap();
     let user = Id::new();
     seed_account(&home, user, "Ada").await;
-    // A push registration belongs to the session that made it; seed the
-    // session the seeded account signed in with.
-    let registered = neha_space::identity::Identity::open(&home)
-        .await
-        .unwrap()
-        .sessions(user)
-        .await
-        .unwrap()
-        .remove(0)
-        .id;
+    // A push registration belongs to a Control Plane Session; this projected
+    // fixture names one directly and never writes a Space-local Session row.
+    let registered = Id::new();
     let bot = Id::new();
     let computer = Id::new();
     let chat = Id::new();
@@ -313,6 +306,13 @@ async fn a_restart_notifies_about_the_run_it_fails() {
     .unwrap();
 
     let running = crate::start(home, 0).await.unwrap();
+    neha_space::test_support::server::register_test_session(
+        &running,
+        registered,
+        user,
+        &format!("test:{user}"),
+        "Ada",
+    );
     let request = tokio::time::timeout(std::time::Duration::from_secs(2), device)
         .await
         .expect("the recovered failure reached the device")
@@ -347,7 +347,7 @@ async fn a_slow_tool_is_marked_timed_out() {
         neha_space::server::start_with_tool_timeout(home, 0, std::time::Duration::from_millis(300))
             .await
             .unwrap();
-    let invite = running.invite.clone().unwrap();
+    let invite = String::new();
     let (mut socket, _token) = admin(&running, &invite).await;
     let (base, provider_task) = scripted_provider(vec![
         tool("shell", json!({"command": "sleep 30"})),
@@ -542,7 +542,7 @@ async fn a_queued_run_starts_after_a_restart() {
     let directory = tempfile::tempdir().unwrap();
     let home = Home::open(directory.path()).unwrap();
     let running = crate::start(home, 0).await.unwrap();
-    let invite = running.invite.clone().expect("a fresh Space invites");
+    let invite = String::new();
     let (mut socket, token) = admin(&running, &invite).await;
     let (base, provider_task, gates, _recorded) = gated_provider(vec![
         hold("first answer"),
@@ -596,7 +596,7 @@ async fn a_woken_worker_drains_the_whole_backlog() {
     let directory = tempfile::tempdir().unwrap();
     let home = Home::open(directory.path()).unwrap();
     let running = crate::start(home, 0).await.unwrap();
-    let invite = running.invite.clone().expect("a fresh Space invites");
+    let invite = String::new();
     let (mut socket, token) = admin(&running, &invite).await;
     let (base, provider_task, gates, _recorded) = gated_provider(vec![
         hold("one"),
@@ -1131,7 +1131,7 @@ async fn a_queued_run_that_cannot_resume_is_failed() {
     let directory = tempfile::tempdir().unwrap();
     let home = Home::open(directory.path()).unwrap();
     let running = crate::start(home, 0).await.unwrap();
-    let invite = running.invite.clone().expect("a fresh Space invites");
+    let invite = String::new();
     let (mut socket, token) = admin(&running, &invite).await;
     let (base, provider_task, gates, _recorded) =
         gated_provider(vec![hold("first answer"), text("second answer")]).await;

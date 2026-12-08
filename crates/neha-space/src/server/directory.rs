@@ -231,10 +231,7 @@ fn validate_request_id(value: &str) -> Result<(), ApiError> {
 }
 
 fn directory(server: &SpaceServer) -> Result<&Arc<dyn SpaceDirectory>, ApiError> {
-    server
-        .auth_mode
-        .space_directory()
-        .ok_or_else(|| ApiError::not_found("this Space has no Settings directory"))
+    Ok(&server.directory)
 }
 
 fn directory_error(error: SpaceDirectoryError) -> ApiError {
@@ -252,13 +249,9 @@ pub(super) async fn members(
     State(server): State<Arc<SpaceServer>>,
     Authed { session, .. }: Authed,
 ) -> Result<Json<Vec<SpaceDirectoryMember>>, ApiError> {
-    let (space_id, _) = server
-        .auth_mode
-        .delegated()
-        .ok_or_else(|| ApiError::not_found("this Space has no Settings directory"))?;
     Ok(Json(
         directory(&server)?
-            .space_members(space_id, session.id)
+            .space_members(&server.space_id, session.id)
             .await
             .map_err(directory_error)?,
     ))
@@ -270,13 +263,9 @@ pub(super) async fn remove_impact(
     Authed { session, .. }: Authed,
     Path(local_user_id): Path<String>,
 ) -> Result<Json<DepartureImpact>, ApiError> {
-    let (space_id, _) = server
-        .auth_mode
-        .delegated()
-        .ok_or_else(|| ApiError::not_found("this Space has no Settings directory"))?;
     Ok(Json(
         directory(&server)?
-            .remove_impact(space_id, session.id, parse_id(&local_user_id)?)
+            .remove_impact(&server.space_id, session.id, parse_id(&local_user_id)?)
             .await
             .map_err(directory_error)?,
     ))
@@ -288,12 +277,8 @@ pub(super) async fn remove_member(
     Authed { session, .. }: Authed,
     Path(local_user_id): Path<String>,
 ) -> Result<Response, ApiError> {
-    let (space_id, _) = server
-        .auth_mode
-        .delegated()
-        .ok_or_else(|| ApiError::not_found("this Space has no Settings directory"))?;
     directory(&server)?
-        .remove_member(space_id, session.id, parse_id(&local_user_id)?)
+        .remove_member(&server.space_id, session.id, parse_id(&local_user_id)?)
         .await
         .map_err(directory_error)?;
     Ok(StatusCode::NO_CONTENT.into_response())
@@ -304,13 +289,9 @@ pub(super) async fn leave_impact(
     State(server): State<Arc<SpaceServer>>,
     Authed { session, .. }: Authed,
 ) -> Result<Json<DepartureImpact>, ApiError> {
-    let (space_id, _) = server
-        .auth_mode
-        .delegated()
-        .ok_or_else(|| ApiError::not_found("this Space has no Settings directory"))?;
     Ok(Json(
         directory(&server)?
-            .leave_impact(space_id, session.id)
+            .leave_impact(&server.space_id, session.id)
             .await
             .map_err(directory_error)?,
     ))
@@ -321,12 +302,8 @@ pub(super) async fn leave_space(
     State(server): State<Arc<SpaceServer>>,
     Authed { session, .. }: Authed,
 ) -> Result<Response, ApiError> {
-    let (space_id, _) = server
-        .auth_mode
-        .delegated()
-        .ok_or_else(|| ApiError::not_found("this Space has no Settings directory"))?;
     directory(&server)?
-        .leave_space(space_id, session.id)
+        .leave_space(&server.space_id, session.id)
         .await
         .map_err(directory_error)?;
     Ok(StatusCode::NO_CONTENT.into_response())
@@ -338,12 +315,8 @@ pub(super) async fn reset_authenticator(
     Authed { session, .. }: Authed,
     Path(local_user_id): Path<String>,
 ) -> Result<Response, ApiError> {
-    let (space_id, _) = server
-        .auth_mode
-        .delegated()
-        .ok_or_else(|| ApiError::not_found("this Space has no Settings directory"))?;
     directory(&server)?
-        .reset_authenticator(space_id, session.id, parse_id(&local_user_id)?)
+        .reset_authenticator(&server.space_id, session.id, parse_id(&local_user_id)?)
         .await
         .map_err(directory_error)?;
     Ok(StatusCode::NO_CONTENT.into_response())
@@ -354,13 +327,9 @@ pub(super) async fn invitations(
     State(server): State<Arc<SpaceServer>>,
     Authed { session, .. }: Authed,
 ) -> Result<Json<Vec<SpaceDirectoryInvitation>>, ApiError> {
-    let (space_id, _) = server
-        .auth_mode
-        .delegated()
-        .ok_or_else(|| ApiError::not_found("this Space has no Settings directory"))?;
     Ok(Json(
         directory(&server)?
-            .invitations(space_id, session.id)
+            .invitations(&server.space_id, session.id)
             .await
             .map_err(directory_error)?,
     ))
@@ -373,10 +342,6 @@ pub(super) async fn create_invitation(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<SpaceDirectoryInvitationCreated>, ApiError> {
-    let (space_id, _) = server
-        .auth_mode
-        .delegated()
-        .ok_or_else(|| ApiError::not_found("this Space has no Settings directory"))?;
     let request = if body.is_empty() {
         CreateInvitation {
             label: None,
@@ -410,7 +375,7 @@ pub(super) async fn create_invitation(
     Ok(Json(
         directory(&server)?
             .create_invitation(
-                space_id,
+                &server.space_id,
                 session.id,
                 request.label.as_deref(),
                 request_id.as_deref(),
@@ -426,13 +391,103 @@ pub(super) async fn revoke_invitation(
     Authed { session, .. }: Authed,
     Path(invitation_id): Path<String>,
 ) -> Result<Response, ApiError> {
-    let (space_id, _) = server
-        .auth_mode
-        .delegated()
-        .ok_or_else(|| ApiError::not_found("this Space has no Settings directory"))?;
     directory(&server)?
-        .revoke_invitation(space_id, session.id, parse_id(&invitation_id)?)
+        .revoke_invitation(&server.space_id, session.id, parse_id(&invitation_id)?)
         .await
         .map_err(directory_error)?;
     Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+/// The directory refusal used by a directly opened runtime outside Hosting.
+///
+/// Unified `neha serve` always supplies the Hosting directory. Role sync stays
+/// a no-op here so lower-level startup and command tests need no second
+/// Control Plane implementation; every Settings route remains unavailable.
+pub struct UnavailableSpaceDirectory;
+
+impl SpaceDirectory for UnavailableSpaceDirectory {
+    fn space_members<'a>(
+        &'a self,
+        _space_id: &'a str,
+        _caller_session: Id,
+    ) -> BoxFuture<'a, Result<Vec<SpaceDirectoryMember>, SpaceDirectoryError>> {
+        Box::pin(async { Err(SpaceDirectoryError::not_found("no Settings directory")) })
+    }
+
+    fn remove_impact<'a>(
+        &'a self,
+        _space_id: &'a str,
+        _caller_session: Id,
+        _local_user_id: Id,
+    ) -> BoxFuture<'a, Result<DepartureImpact, SpaceDirectoryError>> {
+        Box::pin(async { Err(SpaceDirectoryError::not_found("no Settings directory")) })
+    }
+
+    fn remove_member<'a>(
+        &'a self,
+        _space_id: &'a str,
+        _caller_session: Id,
+        _local_user_id: Id,
+    ) -> BoxFuture<'a, Result<(), SpaceDirectoryError>> {
+        Box::pin(async { Err(SpaceDirectoryError::not_found("no Settings directory")) })
+    }
+
+    fn leave_impact<'a>(
+        &'a self,
+        _space_id: &'a str,
+        _caller_session: Id,
+    ) -> BoxFuture<'a, Result<DepartureImpact, SpaceDirectoryError>> {
+        Box::pin(async { Err(SpaceDirectoryError::not_found("no Settings directory")) })
+    }
+
+    fn leave_space<'a>(
+        &'a self,
+        _space_id: &'a str,
+        _caller_session: Id,
+    ) -> BoxFuture<'a, Result<(), SpaceDirectoryError>> {
+        Box::pin(async { Err(SpaceDirectoryError::not_found("no Settings directory")) })
+    }
+
+    fn reset_authenticator<'a>(
+        &'a self,
+        _space_id: &'a str,
+        _caller_session: Id,
+        _local_user_id: Id,
+    ) -> BoxFuture<'a, Result<(), SpaceDirectoryError>> {
+        Box::pin(async { Err(SpaceDirectoryError::not_found("no Settings directory")) })
+    }
+
+    fn invitations<'a>(
+        &'a self,
+        _space_id: &'a str,
+        _caller_session: Id,
+    ) -> BoxFuture<'a, Result<Vec<SpaceDirectoryInvitation>, SpaceDirectoryError>> {
+        Box::pin(async { Err(SpaceDirectoryError::not_found("no Settings directory")) })
+    }
+
+    fn create_invitation<'a>(
+        &'a self,
+        _space_id: &'a str,
+        _caller_session: Id,
+        _label: Option<&'a str>,
+        _request_id: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<SpaceDirectoryInvitationCreated, SpaceDirectoryError>> {
+        Box::pin(async { Err(SpaceDirectoryError::not_found("no Settings directory")) })
+    }
+
+    fn revoke_invitation<'a>(
+        &'a self,
+        _space_id: &'a str,
+        _caller_session: Id,
+        _invitation_id: Id,
+    ) -> BoxFuture<'a, Result<(), SpaceDirectoryError>> {
+        Box::pin(async { Err(SpaceDirectoryError::not_found("no Settings directory")) })
+    }
+
+    fn sync_record_directory<'a>(
+        &'a self,
+        _space_id: &'a str,
+    ) -> BoxFuture<'a, Result<(), SpaceDirectoryError>> {
+        Box::pin(async { Ok(()) })
+    }
 }

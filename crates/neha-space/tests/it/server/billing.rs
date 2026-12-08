@@ -69,7 +69,7 @@ async fn personal_provider_is_isolated_private_only_and_bypasses_space_quotas() 
     let running = start_with_clock(test_home(dir.path()), 0, clock.clone())
         .await
         .unwrap();
-    let invite = running.invite.clone().unwrap();
+    let invite = String::new();
     let (mut owner_ws, _owner_token) = admin(&running, &invite).await;
 
     let (space_url, space_task, _space_gates, _space_req) =
@@ -327,7 +327,7 @@ async fn member_monthly_quota_enforces_mid_run_roles_and_utc_month_rollover() {
     let running = start_with_clock(test_home(dir.path()), 0, clock.clone())
         .await
         .unwrap();
-    let invite = running.invite.clone().unwrap();
+    let invite = String::new();
     let (mut owner_ws, _owner_token) = admin(&running, &invite).await;
 
     // Script: Step 1 calls a tool and spends $0.02 (1000 in @ $10/1M + 500 out @ $20/1M = $0.02);

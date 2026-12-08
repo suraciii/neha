@@ -276,7 +276,7 @@ async fn a_start_rolls_back_a_claim_that_recorded_no_computer() {
     let dir = tempfile::tempdir().unwrap();
     let home = Home::open(dir.path()).unwrap();
     let running = crate::start(home.clone(), 0).await.unwrap();
-    let invite = running.invite.clone().unwrap();
+    let invite = String::new();
     let session = join(&running, &invite, "Ada", "correct horse battery").await;
     let owner: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
     let token = session["token"].as_str().unwrap().to_owned();
@@ -342,7 +342,7 @@ async fn a_start_rolls_back_a_token_that_was_finalized_but_not_recorded() {
     let dir = tempfile::tempdir().unwrap();
     let home = Home::open(dir.path()).unwrap();
     let running = crate::start(home.clone(), 0).await.unwrap();
-    let invite = running.invite.clone().unwrap();
+    let invite = String::new();
     let session = join(&running, &invite, "Ada", "correct horse battery").await;
     let owner: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
     let token = session["token"].as_str().unwrap().to_owned();
@@ -417,7 +417,7 @@ async fn a_start_keeps_a_recorded_and_finalized_pairing() {
     let dir = tempfile::tempdir().unwrap();
     let home = Home::open(dir.path()).unwrap();
     let running = crate::start(home.clone(), 0).await.unwrap();
-    let invite = running.invite.clone().unwrap();
+    let invite = String::new();
     let session = join(&running, &invite, "Ada", "correct horse battery").await;
     let owner: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
     let (device, code) = pair_machine(&running).await;
@@ -483,7 +483,7 @@ async fn a_start_finishes_a_claim_that_recorded_its_computer() {
     let dir = tempfile::tempdir().unwrap();
     let home = Home::open(dir.path()).unwrap();
     let running = crate::start(home.clone(), 0).await.unwrap();
-    let invite = running.invite.clone().unwrap();
+    let invite = String::new();
     let session = join(&running, &invite, "Ada", "correct horse battery").await;
     let owner: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
     let (device, code) = pair_machine(&running).await;
@@ -547,7 +547,7 @@ async fn a_start_finishes_a_claim_whose_code_already_expired() {
     let dir = tempfile::tempdir().unwrap();
     let home = Home::open(dir.path()).unwrap();
     let running = crate::start(home.clone(), 0).await.unwrap();
-    let invite = running.invite.clone().unwrap();
+    let invite = String::new();
     let session = join(&running, &invite, "Ada", "correct horse battery").await;
     let owner: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
     let (device, code) = pair_machine(&running).await;
@@ -908,7 +908,7 @@ async fn a_public_host_cannot_use_the_local_ticket_route_without_forwarding() {
     )
     .await
     .unwrap();
-    let invite = running.invite.clone().expect("a fresh Space invites");
+    let invite = String::new();
     let session = join(&running, &invite, "Ada", "correct horse battery").await;
     let token = session["token"].as_str().unwrap().to_owned();
 
@@ -1068,7 +1068,7 @@ async fn revoking_a_local_computer_disconnects_it_and_survives_a_restart() {
     let directory = tempfile::tempdir().unwrap();
     let home = Home::open(directory.path()).unwrap();
     let first = crate::start(home.clone(), 0).await.unwrap();
-    let invite = first.invite.clone().expect("a fresh Space invites");
+    let invite = String::new();
     let mut socket = admin_socket(&first, &invite).await;
     let (computer, machine) = paired_computer(&mut socket, &first).await;
     let mut device = connect_computer(&first, &machine, computer).await;

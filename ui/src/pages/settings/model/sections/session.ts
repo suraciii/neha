@@ -1,6 +1,6 @@
 import type { Accessor, StoreSetter } from "solid-js";
 import { onCleanup, untrack } from "solid-js";
-import type { Account, AuthenticatorStart, Commands, Session } from "@/shared/api";
+import type { Account, AuthenticatorSetup, Commands, Session } from "@/shared/api";
 import { ApiError, api, ProtocolError } from "@/shared/api";
 import type { SettingsState } from "../store";
 
@@ -49,7 +49,7 @@ export function createSessionSection(deps: SessionSectionDeps) {
 
   // Authenticator writes change the caller's flag in the directory. The command
   // answers first; the read that follows keeps every other row current too.
-  async function startAuthenticator(): Promise<AuthenticatorStart | null> {
+  async function startAuthenticator(): Promise<AuthenticatorSetup | null> {
     patch({ managing: true, manageError: null });
     try {
       const answer = await api.authenticatorStart();

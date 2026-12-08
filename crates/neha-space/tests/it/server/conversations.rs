@@ -124,7 +124,7 @@ async fn a_restart_keeps_the_record_and_the_sign_in() {
     let dir = tempfile::tempdir().unwrap();
     let home = Home::open(dir.path()).unwrap();
     let first = crate::start(home.clone(), 0).await.unwrap();
-    let invite = first.invite.clone().unwrap();
+    let invite = String::new();
     let mut socket = admin_socket(&first, &invite).await;
     let bot = command(
         &mut socket,
@@ -149,24 +149,14 @@ async fn a_restart_keeps_the_record_and_the_sign_in() {
     first.shutdown().await;
 
     let second = crate::start(home, 0).await.unwrap();
-    let login: serde_json::Value = reqwest::Client::new()
-        .post(format!("{}/api/login", second.url()))
-        .json(&json!({"display_name": "Ada", "password": "correct horse battery"}))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    let mut socket = open_socket(&second, login["token"].as_str().unwrap()).await;
+    let signed_in = neha_space::test_support::server::sign_in(&second, "Ada").await;
+    let mut socket = open_socket(&second, signed_in["token"].as_str().unwrap()).await;
     let messages = command(
         &mut socket,
         Id::new(),
         CommandCall::ChatRead { chat, from: None },
     )
     .await;
-
-    assert!(second.invite.is_none());
     assert_eq!(messages.as_array().unwrap().len(), 0);
     let bots = command(&mut socket, Id::new(), CommandCall::BotList).await;
     assert_eq!(bots.as_array().unwrap().len(), 1);
@@ -243,7 +233,7 @@ async fn a_restart_replays_the_chat_status() {
     let dir = tempfile::tempdir().unwrap();
     let root = test_home(dir.path());
     let first = crate::start(root.clone(), 0).await.unwrap();
-    let invite = first.invite.clone().unwrap();
+    let invite = String::new();
     let mut local = local_bot(
         &first,
         &invite,

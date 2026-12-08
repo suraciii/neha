@@ -4,18 +4,15 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use axum::extract::{FromRequestParts, State};
-use axum::http::header::{COOKIE, HOST, ORIGIN, USER_AGENT};
+use axum::http::header::{COOKIE, HOST, ORIGIN};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri};
 use axum::response::{Html, IntoResponse, Response};
 use neha::error::ErrorCode;
-use sha2::{Digest, Sha256};
 
 use crate::identity::Account;
 
-use super::{
-    ApiError, SpaceServer, is_browser_authority, path_identity, same_authority, split_authority,
-};
+use super::{ApiError, SpaceServer, is_browser_authority, same_authority, split_authority};
 
 pub(super) async fn client_file(
     State(server): State<Arc<SpaceServer>>,
@@ -255,40 +252,6 @@ fn content_type(path: &Path) -> &'static str {
     }
 }
 
-pub(super) async fn invite_page() -> Html<&'static str> {
-    Html(
-        "<!doctype html><title>Neha invitation</title>\
-         <p>This link admits one User to the Space. Open it in the browser client,\
-         or run <code>neha join &lt;this URL&gt;</code> in a terminal; the Space's\
-         first User becomes its Space Owner and an invited User joins as a Member.",
-    )
-}
-
-pub(super) fn session_cookie_name(home: &Path) -> String {
-    let digest = Sha256::digest(path_identity(home));
-    let suffix: String = digest
-        .iter()
-        .take(8)
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    format!("neha_session_{suffix}")
-}
-
-/// Names the cookie one Space's browser sessions use.
-///
-/// A hosted Space over HTTPS takes the `__Host-` prefix so no sibling host can
-/// set it; any other hosted Space names itself, and a local Space keeps the
-/// name its home derives.
-pub(super) fn session_cookie_name_for(
-    home: &crate::home::Home,
-    auth_mode: &super::AuthMode,
-) -> String {
-    if let Some((space_id, auth)) = auth_mode.delegated() {
-        return auth.session_cookie_name(space_id);
-    }
-    session_cookie_name(home.root())
-}
-
 /// Returns whether a path names a built client asset rather than a page.
 pub(crate) fn page_asset(path: &str) -> bool {
     path == "/index.html"
@@ -315,47 +278,6 @@ pub(super) fn browser_request(server: &SpaceServer, headers: &HeaderMap) -> bool
                 && same_authority(origin, host, server.browser_scheme())
         })
     })
-}
-
-/// Names the session a join or sign-in makes.
-///
-/// A browser names its own kind and the family its user agent reports; a CLI
-/// sends the kind and machine name it knows. Neither records an address.
-pub(super) fn session_client(
-    browser: bool,
-    headers: &HeaderMap,
-    kind: Option<&str>,
-    name: Option<&str>,
-) -> crate::identity::SessionClient {
-    if browser {
-        return crate::identity::SessionClient::new("browser", &browser_name(headers));
-    }
-    match (kind, name) {
-        (Some(kind), name) => crate::identity::SessionClient::new(kind, name.unwrap_or("")),
-        (None, _) => crate::identity::SessionClient::default(),
-    }
-}
-
-/// Returns the browser family a user agent names, within the width a session
-/// list shows.
-fn browser_name(headers: &HeaderMap) -> String {
-    let agent = headers
-        .get(USER_AGENT)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_default();
-    let family = if agent.contains("Firefox") {
-        "Firefox"
-    } else if agent.contains("Edg/") {
-        "Edge"
-    } else if agent.contains("Chrome") {
-        "Chrome"
-    } else if agent.contains("Safari") {
-        "Safari"
-    } else {
-        "Browser"
-    };
-
-    family.to_owned()
 }
 
 /// Returns the account a browser request's session cookie names, when it

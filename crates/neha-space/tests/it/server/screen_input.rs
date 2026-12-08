@@ -872,7 +872,7 @@ async fn an_approved_click_stays_stale_across_a_restart() {
     )
     .await
     .unwrap();
-    let invite = running.invite.clone().expect("a fresh Space invites");
+    let invite = String::new();
     let (mut socket, token) = admin(&running, &invite).await;
     let (base, provider_task, _recorded) = scripted_provider_recording(vec![
         // The first run answers the first screen use with a lasting allow.
@@ -1497,7 +1497,7 @@ async fn a_refused_click_stays_refused_across_a_restart_until_a_fresh_screenshot
     )
     .await
     .unwrap();
-    let invite = running.invite.clone().expect("a fresh Space invites");
+    let invite = String::new();
     let (mut socket, token) = admin(&running, &invite).await;
     let (base, provider_task, _recorded) = scripted_provider_recording(vec![
         // The first run answers the first screen use with a lasting allow.

@@ -24,7 +24,6 @@ use crate::state::{ActionView, RunStatus};
 use crate::store::read::RunListQuery;
 use crate::store::{AppendRequest, ProjectedStore, Store, StoreError, StoreReader};
 
-const PASSWORD: &str = "correct horse battery staple";
 const DAY: i64 = 24 * 60 * 60 * 1_000_000;
 const NOW_MICROS: i64 = 1_764_112_704_123_456;
 
@@ -850,31 +849,18 @@ struct User {
     token: String,
 }
 
-async fn join(fixture: &Fixture, secret: &str, name: &str) -> User {
-    let response = reqwest::Client::new()
-        .post(format!("{}/api/join", fixture.running().url()))
-        .json(&json!({"secret": secret, "display_name": name, "password": PASSWORD}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(
-        response.status(),
-        StatusCode::OK,
-        "{:?}",
-        response.text().await
-    );
-    let body: Value = response.json().await.unwrap();
+async fn join(fixture: &Fixture, name: &str) -> User {
+    let body = crate::server::test_support::sign_in(fixture.running(), name).await;
     let account: Account = serde_json::from_value(body["account"].clone()).unwrap();
     let token = body["token"].as_str().unwrap().to_owned();
-    let session = fixture
-        .running()
-        .test_fields()
-        .identity
-        .authenticate_session(&token)
-        .await
-        .unwrap()
-        .unwrap()
-        .session;
+    let session = Session {
+        id: Id::new(),
+        kind: "test".to_owned(),
+        name: String::new(),
+        created_at: 0,
+        last_seen: 0,
+        credential_source: Some(crate::identity::DelegatedCredentialSource::HostSession),
+    };
     User {
         account,
         session,
@@ -883,20 +869,12 @@ async fn join(fixture: &Fixture, secret: &str, name: &str) -> User {
 }
 
 async fn owner(fixture: &Fixture) -> User {
-    let invite = fixture.running().invite.clone().unwrap();
-    let secret = invite.split_once('#').unwrap().1;
-    join(fixture, secret, "Ada").await
+    join(fixture, "Ada").await
 }
 
 async fn member(fixture: &Fixture, owner: &User) -> User {
-    let (_, secret) = fixture
-        .running()
-        .test_fields()
-        .identity
-        .create_invitation(Id::new(), owner.account.id)
-        .await
-        .unwrap();
-    join(fixture, secret.as_deref().unwrap(), "Grace").await
+    let _ = owner;
+    join(fixture, "Grace").await
 }
 
 struct Base {

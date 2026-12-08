@@ -1891,20 +1891,28 @@ async fn postgres_catch_up_delivers_a_batch_of_finished_runs() {
         .await
         .unwrap(),
     );
-    let account = Id::new();
-    let (_, token) = server
+    let account = server
         .identity
-        .create_invited(account, "Ada", "correct horse battery")
+        .create_delegated_account("neha-host", "test:ada", "Ada", neha::role::Role::Member)
         .await
         .unwrap();
-    let session = server
-        .identity
-        .authenticate_session(&token)
-        .await
-        .unwrap()
-        .unwrap()
-        .session
-        .id;
+    let session = Id::new();
+    crate::server::test_support::TestSessionAuthority::add(
+        server.space_id.clone(),
+        String::new(),
+        crate::server::DelegatedIdentity {
+            host_account_id: account.id,
+            subject: "test:ada".to_owned(),
+            display_name: "Ada".to_owned(),
+            host_session_id: session,
+            kind: "test".to_owned(),
+            name: String::new(),
+            created_at: 0,
+            last_seen: 0,
+            credential_source: crate::identity::DelegatedCredentialSource::HostSession,
+        },
+    );
+    let account = account.id;
     let bot = Id::new();
     let chat = Id::new();
     let computer = Id::new();

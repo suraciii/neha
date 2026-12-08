@@ -90,7 +90,7 @@ Neha's clients, its Computers, Model providers, and MCP servers use four planes 
 
 The command surface carries typed commands and events between a Space and each GUI, CLI, or Bot, over one WebSocket; files travel over HTTP. It owns Space work, including role changes and ownership transfers. [Space](../specs/space/design.md#the-command-surface) states the Laws, including versioning and capability negotiation.
 
-The Rust types are the single source of the client's wire types. [`crates/neha-wire`](../crates/neha-wire/src/main.rs) writes them into [`ui/src/generated`](../ui/src/generated), [`ui/src/shared/api/wire/wire.ts`](../ui/src/shared/api/wire/wire.ts) re-exports them under the names the client reads, and `just wire-types` in `just ci` fails when the committed files drift. A wire change starts in Rust; the generated files are not edited by hand.
+The Rust types are the single source of the client's wire types. [`crates/neha-wire`](../crates/neha-wire/src/main.rs) writes them into [`ui/src/generated`](../ui/src/generated), [`ui/src/shared/api/wire/wire.ts`](../ui/src/shared/api/wire/wire.ts) re-exports them under the names the client reads, and `just wire-types` in `just ci` fails when the committed files drift. Protocol 25 removes the Space-local identity commands; older clients are refused at the handshake. A wire change starts in Rust; the generated files are not edited by hand.
 
 ### Computer channel
 
@@ -107,6 +107,8 @@ Calls to an MCP server leave from the Space too, with a credential from the Vaul
 ## Record and storage
 
 Each Space keeps its Record in one database behind a storage seam: SQLite by default for Local and Standalone, or PostgreSQL (optional for Standalone, mandatory for Cluster). The Record is an append-only log plus projections. The Control Plane keeps every Account, Host Session, credential, and invitation in its own database.
+
+Space-local identity tables are dead objects at Space schema 38. Runtime code does not read or write them; SQLite contraction and the PostgreSQL contract rollout belong to a follow-up schema change.
 
 Local and SQLite Standalone Deployments keep Control Plane state under `$NEHA_HOME/host/` and each Space under `$NEHA_HOME/spaces/<space_id>/`. Each Space has one master key, no Deployment-wide key exists, and `NEHA_MASTER_KEY` is not read. A flat single-Space home is refused at start, and the desktop shell archives its old alpha data instead.
 

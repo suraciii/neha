@@ -1,6 +1,5 @@
 //! Command tests, grouped by the command family they exercise.
 
-mod identity;
 mod mcp;
 mod memory;
 mod oauth;

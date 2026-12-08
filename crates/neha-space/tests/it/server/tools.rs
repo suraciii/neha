@@ -367,7 +367,7 @@ async fn a_recovered_run_reuses_the_native_continuation() {
     let directory = tempfile::tempdir().unwrap();
     let home = Home::open(directory.path()).unwrap();
     let running = crate::start(home, 0).await.unwrap();
-    let invite = running.invite.clone().expect("a fresh Space invites");
+    let invite = String::new();
     let (mut socket, token) = admin(&running, &invite).await;
 
     let (sender, _receiver) = tokio::sync::watch::channel(false);

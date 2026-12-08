@@ -3212,12 +3212,6 @@ async fn a_thinking_edit_refuses_bad_levels_and_leaves_a_stranded_bot() {
     assert_eq!(view["thinks"], json!(false));
 
     // Only an Admin changes a Model's values.
-    running
-        .test_fields()
-        .identity
-        .test_add_account_for_test("Grace", "correct horse battery")
-        .await
-        .unwrap();
     let grace = sign_in(&running, "Grace").await;
     let mut grace_socket = open_socket(&running, &grace).await;
     let refused = try_command(

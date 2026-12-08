@@ -312,15 +312,7 @@ async fn turning_first_bot_off_offers_nothing() {
     .await;
     assert!(bots(&mut owner).await.is_empty());
 
-    let created = command(&mut owner, Id::new(), CommandCall::InvitationCreate).await;
-    let secret = created["secret"].as_str().unwrap();
-    let session = join(
-        &running,
-        &format!("http://x#{secret}"),
-        "Eve",
-        "correct horse battery",
-    )
-    .await;
+    let session = join(&running, "", "Eve", "correct horse battery").await;
     let token = session["token"].as_str().unwrap();
     let mut member = open_socket(&running, token).await;
     assert!(bots(&mut member).await.is_empty());
@@ -375,15 +367,7 @@ async fn a_provider_write_reports_its_own_committed_cursor() {
 async fn a_sign_in_offers_the_initial_bot_without_a_socket() {
     let (_dir, running, invite) = running().await;
     let mut owner = admin_socket(&running, &invite).await;
-    let created = command(&mut owner, Id::new(), CommandCall::InvitationCreate).await;
-    let secret = created["secret"].as_str().unwrap();
-    let session = join(
-        &running,
-        &format!("http://x#{secret}"),
-        "Eve",
-        "correct horse battery",
-    )
-    .await;
+    let session = join(&running, "", "Eve", "correct horse battery").await;
     let member: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
     assert!(
         !running
@@ -454,15 +438,7 @@ async fn the_slot_names_only_a_bot_the_caller_owns() {
     )
     .await;
 
-    let created = command(&mut owner, Id::new(), CommandCall::InvitationCreate).await;
-    let secret = created["secret"].as_str().unwrap();
-    let session = join(
-        &running,
-        &format!("http://x#{secret}"),
-        "Eve",
-        "correct horse battery",
-    )
-    .await;
+    let session = join(&running, "", "Eve", "correct horse battery").await;
     let token = session["token"].as_str().unwrap();
     let mut member = open_socket(&running, token).await;
 

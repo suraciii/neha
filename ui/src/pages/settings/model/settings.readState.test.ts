@@ -177,7 +177,6 @@ function answer(name: string): unknown {
       return undefined;
     case "space_settings":
       return {
-        hosted: false,
         your_spaces_url: null,
         welcome_bot: true,
         standing_work_paused: false,
@@ -210,13 +209,9 @@ function harness(
     viewer?: Account;
     refreshVault?: () => Promise<VaultRefreshResult>;
     sharedVault?: boolean;
-    hosted?: boolean | null;
   } = {},
 ) {
-  const [state, setState] = createStore({
-    ...emptySettingsState(),
-    hosted: options.hosted === undefined ? false : options.hosted,
-  });
+  const [state, setState] = createStore(emptySettingsState());
   const [chatState, setChatState] = createStore(emptyChatState());
   const [computerEvents, setComputerEvents] = createSignal(0);
   const command = vi.fn(async (name: string) => answer(name));
@@ -317,9 +312,8 @@ function harness(
 }
 
 describe("Settings read state", () => {
-  it("starts without assuming whether the Space is Hosted", () => {
+  it("starts without assuming where the Account is managed", () => {
     const state = emptySettingsState();
-    expect(state.hosted).toBeNull();
     expect(state.yourSpacesUrl).toBeNull();
   });
 

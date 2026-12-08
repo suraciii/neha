@@ -518,14 +518,6 @@ pub fn space_query_control(space_id: neha::id::Id, sql: &str) -> PgQuery {
     PgQuery::new_with_fairness(sql, Some(*space_id.as_uuid()), false)
 }
 
-/// Starts a row query explicitly scoped to one Space.
-pub fn space_query_as<O>(space_id: neha::id::Id, sql: &str) -> PgQueryAs<O>
-where
-    O: for<'r> sqlx::FromRow<'r, PgRow> + Send + Unpin,
-{
-    PgQueryAs::new(sql, Some(*space_id.as_uuid()))
-}
-
 /// Starts a scalar query explicitly scoped to one Space.
 pub fn space_query_scalar<O>(space_id: neha::id::Id, sql: &str) -> PgQueryScalar<O>
 where

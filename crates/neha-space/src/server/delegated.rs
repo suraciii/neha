@@ -1,4 +1,4 @@
-//! Delegated authentication: handoffs, token resolution, and liveness.
+//! Control Plane handoffs, token resolution, and Session liveness.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -16,37 +16,25 @@ use crate::identity::{Authenticated, DelegatedCredentialSource, Session, Session
 use super::{ApiError, DELEGATED_ISSUER, DelegatedSignIn, SpaceServer, identity_error};
 
 impl SpaceServer {
-    /// Returns whether this Space delegates every sign-in.
-    pub(crate) fn delegated(&self) -> bool {
-        self.auth_mode.is_delegated()
-    }
-
     /// Returns whether this Space shares its Control Plane's origin and cookie.
     pub(crate) fn single_origin(&self) -> bool {
-        self.delegated()
-            && matches!(
-                self.plane.config.policy.address_mode,
-                crate::config::AddressMode::SingleOrigin { .. }
-            )
+        matches!(
+            self.plane.config.policy.address_mode,
+            crate::config::AddressMode::SingleOrigin { .. }
+        )
     }
 
     /// Returns the account and session a token signs in.
     ///
-    /// A local Space reads its own sessions. A delegated Space synthesizes the
-    /// Session from Control Plane facts and never reads or writes a Space row.
+    /// The Space synthesizes the Session from Control Plane facts and never
+    /// reads or writes a Space-local Session row.
     pub(crate) async fn authenticate_token(
         &self,
         token: &str,
     ) -> Result<Option<Authenticated>, ApiError> {
-        let Some((space_id, auth)) = self.auth_mode.delegated() else {
-            return self
-                .identity
-                .authenticate_session(token)
-                .await
-                .map_err(identity_error);
-        };
-        let Some(identity) = auth
-            .resolve_token(space_id, token)
+        let Some(identity) = self
+            .authority
+            .resolve_token(&self.space_id, token)
             .await
             .map_err(delegated_error)?
         else {
@@ -60,9 +48,10 @@ impl SpaceServer {
         else {
             return Ok(None);
         };
-        if !auth
+        if !self
+            .authority
             .space_session_active(
-                space_id,
+                &self.space_id,
                 &identity.subject,
                 identity.host_session_id,
                 identity.credential_source,
@@ -72,7 +61,7 @@ impl SpaceServer {
         {
             return Ok(None);
         }
-        let _ = auth.touch_session(identity.host_session_id).await;
+        let _ = self.authority.touch_session(identity.host_session_id).await;
         Ok(Some(Authenticated {
             account,
             session: Session {
@@ -90,13 +79,6 @@ impl SpaceServer {
     /// it seen. Callers that have the original credential use the source-aware
     /// method below; this compatibility path treats the id as a Host Session.
     pub(crate) async fn session_exists(&self, account: Id, session: Id) -> Result<bool, ApiError> {
-        if !self.delegated() {
-            return self
-                .identity
-                .session_exists(account, session)
-                .await
-                .map_err(identity_error);
-        }
         self.host_session_active(account, session, DelegatedCredentialSource::HostSession)
             .await
     }
@@ -107,21 +89,12 @@ impl SpaceServer {
         account: Id,
         session: &Session,
     ) -> Result<bool, ApiError> {
-        if !self.delegated() {
-            return self
-                .identity
-                .session_exists(account, session.id)
-                .await
-                .map_err(identity_error);
-        }
         self.host_session_active_source(account, session).await
     }
 
     /// Extends the host session when a Space connection uses it.
     async fn touch_host_session(&self, session: Id) {
-        if let Some((_, auth)) = self.auth_mode.delegated() {
-            let _ = auth.touch_session(session).await;
-        }
+        let _ = self.authority.touch_session(session).await;
     }
 
     /// Returns whether the exact credential that admitted a Session is live,
@@ -131,13 +104,6 @@ impl SpaceServer {
         account: Id,
         session: &Session,
     ) -> Result<bool, ApiError> {
-        if !self.delegated() {
-            return self
-                .identity
-                .session_is_live(account, session.id)
-                .await
-                .map_err(identity_error);
-        }
         let active = self.host_session_active_source(account, session).await?;
         if active {
             self.touch_host_session(session.id).await;
@@ -151,9 +117,6 @@ impl SpaceServer {
         account: Id,
         session: &Session,
     ) -> Result<bool, ApiError> {
-        let Some((space_id, auth)) = self.auth_mode.delegated() else {
-            return Ok(true);
-        };
         let subject = self
             .identity
             .delegated_subject(account)
@@ -165,7 +128,8 @@ impl SpaceServer {
         let source = session
             .credential_source
             .unwrap_or(DelegatedCredentialSource::HostSession);
-        auth.space_session_active(space_id, &subject, session.id, source)
+        self.authority
+            .space_session_active(&self.space_id, &subject, session.id, source)
             .await
             .map_err(delegated_error)
     }
@@ -179,9 +143,6 @@ impl SpaceServer {
         session: Id,
         source: DelegatedCredentialSource,
     ) -> Result<bool, ApiError> {
-        let Some((space_id, auth)) = self.auth_mode.delegated() else {
-            return Ok(true);
-        };
         let subject = self
             .identity
             .delegated_subject(account)
@@ -190,20 +151,14 @@ impl SpaceServer {
         let Some(subject) = subject else {
             return Ok(false);
         };
-        auth.space_session_active(space_id, &subject, session, source)
+        self.authority
+            .space_session_active(&self.space_id, &subject, session, source)
             .await
             .map_err(delegated_error)
     }
 
     /// Returns the live Session identifiers this Space admits for one Account.
     pub(crate) async fn live_session_ids(&self, account: Id) -> Result<HashSet<Id>, ApiError> {
-        let Some((space_id, auth)) = self.auth_mode.delegated() else {
-            return self
-                .identity
-                .live_session_ids()
-                .await
-                .map_err(identity_error);
-        };
         let subject = self
             .identity
             .delegated_subject(account)
@@ -216,8 +171,9 @@ impl SpaceServer {
                     "this Account has no Membership",
                 )
             })?;
-        let sessions = auth
-            .live_sessions(space_id, &subject)
+        let sessions = self
+            .authority
+            .live_sessions(&self.space_id, &subject)
             .await
             .map_err(delegated_error)?;
         Ok(sessions.into_iter().collect())
@@ -225,15 +181,9 @@ impl SpaceServer {
 
     /// Returns every live Session identifier this Space admits.
     pub(crate) async fn all_live_session_ids(&self) -> Result<HashSet<Id>, ApiError> {
-        let Some((space_id, auth)) = self.auth_mode.delegated() else {
-            return self
-                .identity
-                .live_session_ids()
-                .await
-                .map_err(identity_error);
-        };
-        let sessions = auth
-            .all_live_sessions(space_id)
+        let sessions = self
+            .authority
+            .all_live_sessions(&self.space_id)
             .await
             .map_err(delegated_error)?;
         Ok(sessions.into_iter().collect())
@@ -249,11 +199,9 @@ impl SpaceServer {
         code: &str,
         _client: SessionClient,
     ) -> Result<DelegatedSignIn, ApiError> {
-        let Some((space_id, auth)) = self.auth_mode.delegated() else {
-            return Err(ApiError::not_found("this Space does not accept a handoff"));
-        };
-        let Some(sign_in) = auth
-            .exchange_handoff(space_id, code)
+        let Some(sign_in) = self
+            .authority
+            .exchange_handoff(&self.space_id, code)
             .await
             .map_err(delegated_error)?
         else {
@@ -276,9 +224,10 @@ impl SpaceServer {
             )
             .await?;
         }
-        let active = auth
+        let active = self
+            .authority
             .space_session_active(
-                space_id,
+                &self.space_id,
                 &sign_in.identity.subject,
                 sign_in.identity.host_session_id,
                 DelegatedCredentialSource::HostSession,
@@ -297,10 +246,8 @@ impl SpaceServer {
 
     /// Ends the host session behind one of this Space's sessions.
     pub(crate) async fn revoke_host_session(&self, session: Id) -> Result<(), ApiError> {
-        let Some((_, auth)) = self.auth_mode.delegated() else {
-            return Ok(());
-        };
-        auth.revoke_session(session)
+        self.authority
+            .revoke_session(session)
             .await
             .map_err(delegated_error)?;
         Ok(())
@@ -309,10 +256,8 @@ impl SpaceServer {
     /// Ends one host session's credentials in this Space without signing the
     /// Account out of the deployment or any other Space.
     pub(crate) async fn revoke_space_session(&self, session: Id) -> Result<(), ApiError> {
-        let Some((space_id, auth)) = self.auth_mode.delegated() else {
-            return Ok(());
-        };
-        auth.revoke_space_session(space_id, session)
+        self.authority
+            .revoke_space_session(&self.space_id, session)
             .await
             .map_err(delegated_error)?;
 
@@ -325,10 +270,7 @@ impl SpaceServer {
         subject: &str,
         caller: Id,
     ) -> Result<(), ApiError> {
-        let Some((_, auth)) = self.auth_mode.delegated() else {
-            return Ok(());
-        };
-        match auth.revoke_all(subject, caller).await {
+        match self.authority.revoke_all(subject, caller).await {
             Ok(Some(_)) => Ok(()),
             Ok(None) => Err(ApiError::new(
                 StatusCode::UNAUTHORIZED,
@@ -498,10 +440,7 @@ pub(super) async fn host_auth(
     headers: axum::http::HeaderMap,
     Query(query): Query<HostAuthQuery>,
 ) -> Response {
-    let Some((space_id, auth)) = server.auth_mode.delegated() else {
-        return Redirect::to("/?auth=failed").into_response();
-    };
-    let Ok(Some(root)) = auth.root_origin(space_id).await else {
+    let Ok(Some(root)) = server.authority.root_origin(&server.space_id).await else {
         return Redirect::to("/?auth=failed").into_response();
     };
     if !handoff_from_root(&headers, &root) {
@@ -539,10 +478,7 @@ pub(super) async fn space_page(
     if server.single_origin() {
         return super::client::client_file(State(server), headers, uri).await;
     }
-    let Some((space_id, auth)) = server.auth_mode.delegated() else {
-        return Redirect::to("/").into_response();
-    };
-    let Ok(Some(root)) = auth.root_origin(space_id).await else {
+    let Ok(Some(root)) = server.authority.root_origin(&server.space_id).await else {
         return Redirect::to("/").into_response();
     };
     let Ok(mut root) = reqwest::Url::parse(&root) else {
@@ -551,7 +487,8 @@ pub(super) async fn space_page(
     root.set_path("/login");
     root.set_query(None);
     root.set_fragment(None);
-    root.query_pairs_mut().append_pair("space", space_id);
+    root.query_pairs_mut()
+        .append_pair("space", &server.space_id);
     // A failed handoff must not bounce between the Space and the root forever.
     if uri.query().is_some_and(|query| {
         query

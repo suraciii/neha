@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use axum::routing::post;
 use neha::id::Id;
-use neha_space::Identity;
+use neha_space::identity::Identity;
 use neha_space::secrets::SecretsError;
 use neha_space::store::StoreError;
 use serde_json::json;
@@ -89,15 +89,9 @@ async fn legacy_home_with_session() -> (tempfile::TempDir, Home, Id, Id, String)
         .await
         .unwrap();
     seed_account(&home, account, "Ada").await;
-    let identity = Identity::open(&home).await.unwrap();
-    let (token, session) = identity
-        .issue_session(account, neha_space::identity::SessionClient::default())
-        .await
-        .unwrap();
-    drop(identity);
     drop(store);
     downgrade_to_v32(&home).await;
-    (directory, home, account, session.id, token)
+    (directory, home, account, Id::new(), String::new())
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -168,13 +162,10 @@ async fn a_failed_import_does_not_generate_a_replacement_vapid_key() {
     drop(store);
 
     let running = crate::start(home.clone(), 0).await.unwrap();
-    let token = running
-        .test_fields()
-        .identity
-        .issue_session(account, neha_space::identity::SessionClient::default())
-        .await
+    let token = neha_space::test_support::server::sign_in_account(&running, account).await["token"]
+        .as_str()
         .unwrap()
-        .0;
+        .to_owned();
     let client = reqwest::Client::new();
     let status = client
         .get(format!("{}/api/push", running.url()))
@@ -264,13 +255,10 @@ async fn committed_import_residue_is_cleaned_without_resurrecting_a_subscription
         "the import committed before cleanup failed"
     );
     database.close().await;
-    let token = running
-        .test_fields()
-        .identity
-        .issue_session(account, neha_space::identity::SessionClient::default())
-        .await
+    let token = neha_space::test_support::server::sign_in_account(&running, account).await["token"]
+        .as_str()
         .unwrap()
-        .0;
+        .to_owned();
     let client = reqwest::Client::new();
     let removed = client
         .delete(format!("{}/api/push/subscriptions", running.url()))
@@ -383,13 +371,10 @@ async fn a_marker_read_failure_freezes_secret_operations_until_restart() {
     neha_space::test_support::store::fail_legacy_import_done_for_test(&home.db_path());
     let running = crate::start(home.clone(), 0).await.unwrap();
     neha_space::test_support::store::reset_legacy_import_done_for_test(&home.db_path());
-    let token = running
-        .test_fields()
-        .identity
-        .issue_session(account, neha_space::identity::SessionClient::default())
-        .await
+    let token = neha_space::test_support::server::sign_in_account(&running, account).await["token"]
+        .as_str()
         .unwrap()
-        .0;
+        .to_owned();
     let status = reqwest::Client::new()
         .get(format!("{}/api/push", running.url()))
         .bearer_auth(&token)
@@ -452,13 +437,10 @@ async fn a_symlinked_legacy_vapid_key_fails_without_a_marker_or_replacement() {
     drop(store);
 
     let running = crate::start(home.clone(), 0).await.unwrap();
-    let token = running
-        .test_fields()
-        .identity
-        .issue_session(account, neha_space::identity::SessionClient::default())
-        .await
+    let token = neha_space::test_support::server::sign_in_account(&running, account).await["token"]
+        .as_str()
         .unwrap()
-        .0;
+        .to_owned();
     let status = reqwest::Client::new()
         .get(format!("{}/api/push", running.url()))
         .bearer_auth(&token)
@@ -861,13 +843,7 @@ async fn a_failed_legacy_import_keeps_its_files_and_retries_after_repair() {
 async fn provider_mcp_and_push_state_survive_a_real_restart_without_files() {
     let (directory, running, invite) = running().await;
     let (mut socket, token) = admin(&running, &invite).await;
-    let authenticated = running
-        .test_fields()
-        .identity
-        .authenticate_session(&token)
-        .await
-        .unwrap()
-        .unwrap();
+    let authenticated = neha_space::test_support::server::authenticated(&running, &token).await;
     let account = authenticated.account.id;
     let session = authenticated.session.id;
     let (base, provider_task) = scripted_provider(vec![

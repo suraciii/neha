@@ -1,8 +1,7 @@
 //! The Space's HTTP and WebSocket server.
 //!
-//! A client joins with the Space's invitation and password, then reaches
-//! every capability through one WebSocket and sends and receives Files over
-//! HTTP. The server listens on loopback until a remote Space is configured.
+//! A client admitted by the Control Plane reaches every Space capability
+//! through one WebSocket and sends and receives Files over HTTP.
 
 use std::net::SocketAddr;
 use std::ops::Deref;
@@ -18,12 +17,11 @@ use axum::extract::DefaultBodyLimit;
 use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, SET_COOKIE};
 use axum::http::{HeaderMap, StatusCode};
 use axum::middleware;
-use axum::routing::{any, delete, get, post};
+use axum::routing::{any, get, post};
 use neha::file::MAX_FILE_BYTES;
 use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind, MAX_PAGE_BYTES};
 use serde_json::Value;
-use subtle::ConstantTimeEq;
 use thiserror::Error;
 use tokio::net::TcpListener;
 use tokio::sync::broadcast;
@@ -42,17 +40,14 @@ use crate::model::{ModelClient, ModelError};
 use crate::ownership::OwnershipGuard;
 use crate::proxy::ProxyConfig;
 
-#[cfg(test)]
-#[cfg(test)]
-use crate::passkey::{counter_moved, settle_passkey};
 use crate::secrets::SecretsError;
 pub use crate::space::Running;
 use crate::state::State as SpaceState;
 use crate::store::StoreError;
 use crate::ticket::{PairLimiter, TicketError};
-pub(crate) use auth::AuthMode;
+pub use auth::{Authenticated, DelegatedCredentialSource, Session, SessionClient};
 pub(crate) use auth::{
-    BoxFuture, DELEGATED_ISSUER, DelegatedAuth, DelegatedIdentity, DelegatedSignIn,
+    BoxFuture, DELEGATED_ISSUER, DelegatedIdentity, DelegatedSignIn, SessionAuthority,
 };
 use card_sandbox::mcp_card_sandbox;
 #[cfg(any(test, feature = "test-support"))]
@@ -60,10 +55,7 @@ pub(crate) use card_sandbox::{CARD_SANDBOX_CSP, CARD_SANDBOX_PAGE};
 pub use client::Authed;
 pub(crate) use client::bearer;
 pub(crate) use client::cache_control as client_cache_control;
-use client::{
-    browser_request, browser_session, client_file, cookie_token, invite_page, session_client,
-    session_cookie_name_for,
-};
+use client::{browser_request, browser_session, client_file, cookie_token};
 #[cfg(test)]
 use computer_socket::{allows_unsandboxed, hello_access};
 use computer_socket::{computer_screen, computer_socket};
@@ -92,21 +84,16 @@ pub use pairing::PairingAttempts;
 use pairing::is_absolute_path;
 use pairing::{
     ANONYMOUS_PAIR_PERMITS, computer_is_recorded, computer_pair, computer_pair_poll,
-    computer_pair_start, computer_ticket, device_login_poll, device_login_start,
+    computer_pair_start, computer_ticket,
 };
 pub(crate) use proxy::browser_host as local_browser_host;
 use proxy::{
-    browser_host, is_browser_authority, normalize_public_url, path_identity, public_url_from_env,
+    browser_host, is_browser_authority, normalize_public_url, public_url_from_env,
     refuse_unencrypted_listener, same_authority, split_authority,
 };
 pub(crate) use proxy::{canonical_authority, loopback_host};
 use push::{push_status, push_subscribe, push_unsubscribe};
-pub use sessions::LOGIN_ATTEMPTS;
-use sessions::{
-    Invite, LoginLimiter, join, login, logout, passkey_list, passkey_login_finish,
-    passkey_login_start, passkey_register_finish, passkey_register_start, passkey_remove,
-    passkey_rename,
-};
+use sessions::logout;
 use sign_in::{mcp_sign_in_bind, mcp_sign_in_callback};
 #[cfg(any(test, feature = "test-support"))]
 use sign_in::{sign_in_cookie, sign_in_cookie_cleared, sign_in_cookie_name};
@@ -161,14 +148,6 @@ pub struct SpaceServer {
     /// The command authority shared with the Run pumps.
     pub(crate) plane: Arc<CommandPlane>,
     storage: Storage,
-    invite: Mutex<Option<Invite>>,
-    login: Mutex<LoginLimiter>,
-    joins: Mutex<LoginLimiter>,
-    /// The passkey ceremonies, when the Space answers on a public HTTPS
-    /// origin a browser will perform one on.
-    passkeys: Option<crate::passkey::Passkeys>,
-    /// Transient authentication state owned by this Space process.
-    pub(crate) auth_state: Arc<dyn crate::auth_state::AuthStateBackend>,
     pub(crate) model: Arc<ModelClient>,
     /// The sessions a command or a sign-out just ended, so a socket holding one
     /// closes instead of acting on a dead session.
@@ -178,8 +157,8 @@ pub struct SpaceServer {
     pub(crate) tool_timeout: Duration,
     /// Local-ticket and device-code starts, counted per source address.
     pub(crate) pairs: Mutex<PairLimiter>,
-    /// Device-code polls, counted per source address at polling pace.
-    pub(crate) device_polls: Mutex<PairLimiter>,
+    /// Pairing polls, counted per source address at polling pace.
+    pub(crate) pair_polls: Mutex<PairLimiter>,
     /// Bounds anonymous pairing database work so a flood cannot queue ahead
     /// of signed-in callers for the record's connections.
     pub(crate) pair_work: tokio::sync::Semaphore,
@@ -454,7 +433,11 @@ impl SpaceServer {
         // `work.localhost`). Strict would withhold the new cookie on that
         // top-level return and loop back to sign-in. Lax still keeps mutations
         // first-party, and HTTPS deployments keep Strict.
-        let same_site = if secure.is_empty() && self.auth_mode.is_delegated() {
+        let same_site = if secure.is_empty()
+            && matches!(
+                self.config.policy.address_mode,
+                crate::config::AddressMode::Subdomain { .. }
+            ) {
             "Lax"
         } else {
             "Strict"
@@ -576,17 +559,21 @@ pub enum ServerError {
 /// interface. The fixtures and accessors for the internals the tests inspect
 /// live here, behind the `test-support` feature, so a production build keeps
 /// them out.
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub mod test_support {
+    use std::collections::HashMap;
     use std::net::IpAddr;
     use std::path::PathBuf;
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
 
     use axum::http::{HeaderMap, Method, Uri};
     use tokio::sync::Notify;
 
-    use super::{ApiError, PairingAttempts, Running, ServerError, SpaceServer, StreamError};
+    use super::{
+        ApiError, BoxFuture, DelegatedIdentity, PairingAttempts, Running, ServerError, SpaceServer,
+        StreamError,
+    };
     use crate::catalog::CatalogStore;
     use crate::computer_link::ComputerLinks;
     use crate::home::{Home, HomeError};
@@ -597,6 +584,359 @@ pub mod test_support {
     use crate::store::{Store, StoreError, StoreReader};
 
     pub use super::{start_with_clock, start_with_presence_clock};
+
+    pub use super::directory::UnavailableSpaceDirectory as TestSpaceDirectory;
+
+    #[derive(Clone)]
+    struct TestSession {
+        space_id: String,
+        token: String,
+        identity: DelegatedIdentity,
+    }
+
+    static TEST_SESSIONS: std::sync::LazyLock<Mutex<HashMap<neha::id::Id, TestSession>>> =
+        std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+    /// Registers one live Control Plane Session for a fixture that seeds
+    /// push state or a Record directly instead of signing in over HTTP.
+    pub fn register_test_session(
+        running: &Running,
+        host_session_id: neha::id::Id,
+        account: neha::id::Id,
+        subject: &str,
+        display_name: &str,
+    ) {
+        TestSessionAuthority::add(
+            running.server.space_id.clone(),
+            format!("test-session-{host_session_id}"),
+            DelegatedIdentity {
+                host_account_id: account,
+                subject: subject.to_owned(),
+                display_name: display_name.to_owned(),
+                host_session_id,
+                kind: "test".to_owned(),
+                name: String::new(),
+                created_at: 0,
+                last_seen: 0,
+                credential_source: crate::identity::DelegatedCredentialSource::HostSession,
+            },
+        );
+    }
+
+    /// An in-memory Control Plane Session authority for integration fixtures.
+    #[derive(Default)]
+    pub struct TestSessionAuthority;
+
+    impl TestSessionAuthority {
+        pub(crate) fn add(
+            space_id: String,
+            token: String,
+            identity: DelegatedIdentity,
+        ) -> neha::id::Id {
+            let id = identity.host_session_id;
+            TEST_SESSIONS
+                .lock()
+                .expect("test Session authority")
+                .insert(
+                    id,
+                    TestSession {
+                        space_id,
+                        token,
+                        identity,
+                    },
+                );
+            id
+        }
+    }
+
+    impl super::SessionAuthority for TestSessionAuthority {
+        fn session_cookie_name(&self, _space_id: &str) -> String {
+            "neha_test_session".to_owned()
+        }
+
+        fn resolve_token<'a>(
+            &'a self,
+            space_id: &'a str,
+            token: &'a str,
+        ) -> BoxFuture<'a, Result<Option<DelegatedIdentity>, String>> {
+            Box::pin(async move {
+                Ok(TEST_SESSIONS
+                    .lock()
+                    .expect("test Session authority")
+                    .values()
+                    .find(|session| session.space_id == space_id && session.token == token)
+                    .map(|session| session.identity.clone()))
+            })
+        }
+
+        fn exchange_handoff<'a>(
+            &'a self,
+            _space_id: &'a str,
+            _code: &'a str,
+        ) -> BoxFuture<'a, Result<Option<super::DelegatedSignIn>, String>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn live_sessions<'a>(
+            &'a self,
+            space_id: &'a str,
+            subject: &'a str,
+        ) -> BoxFuture<'a, Result<Vec<neha::id::Id>, String>> {
+            Box::pin(async move {
+                Ok(TEST_SESSIONS
+                    .lock()
+                    .expect("test Session authority")
+                    .iter()
+                    .filter(|(_, session)| {
+                        session.space_id == space_id && session.identity.subject == subject
+                    })
+                    .map(|(id, _)| *id)
+                    .collect())
+            })
+        }
+
+        fn all_live_sessions<'a>(
+            &'a self,
+            space_id: &'a str,
+        ) -> BoxFuture<'a, Result<Vec<neha::id::Id>, String>> {
+            Box::pin(async move {
+                Ok(TEST_SESSIONS
+                    .lock()
+                    .expect("test Session authority")
+                    .iter()
+                    .filter(|(_, session)| session.space_id == space_id)
+                    .map(|(id, _)| *id)
+                    .collect())
+            })
+        }
+
+        fn space_session_active<'a>(
+            &'a self,
+            space_id: &'a str,
+            subject: &'a str,
+            host_session_id: neha::id::Id,
+            _source: crate::identity::DelegatedCredentialSource,
+        ) -> BoxFuture<'a, Result<bool, String>> {
+            Box::pin(async move {
+                Ok(TEST_SESSIONS
+                    .lock()
+                    .expect("test Session authority")
+                    .get(&host_session_id)
+                    .is_some_and(|session| {
+                        session.space_id == space_id && session.identity.subject == subject
+                    }))
+            })
+        }
+
+        fn member_active<'a>(
+            &'a self,
+            _space_id: &'a str,
+            _subject: &'a str,
+        ) -> BoxFuture<'a, Result<bool, String>> {
+            Box::pin(async { Ok(true) })
+        }
+
+        fn requires_delegated_subject(&self) -> bool {
+            false
+        }
+
+        fn touch_session<'a>(
+            &'a self,
+            _session: neha::id::Id,
+        ) -> BoxFuture<'a, Result<(), String>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn root_origin<'a>(
+            &'a self,
+            _space_id: &'a str,
+        ) -> BoxFuture<'a, Result<Option<String>, String>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn space_name<'a>(
+            &'a self,
+            _space_id: &'a str,
+        ) -> BoxFuture<'a, Result<Option<String>, String>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn revoke_session<'a>(
+            &'a self,
+            session: neha::id::Id,
+        ) -> BoxFuture<'a, Result<(), String>> {
+            Box::pin(async move {
+                TEST_SESSIONS
+                    .lock()
+                    .expect("test Session authority")
+                    .remove(&session);
+                Ok(())
+            })
+        }
+
+        fn revoke_space_session<'a>(
+            &'a self,
+            _space_id: &'a str,
+            host_session_id: neha::id::Id,
+        ) -> BoxFuture<'a, Result<(), String>> {
+            Box::pin(async move { self.revoke_session(host_session_id).await })
+        }
+
+        fn revoke_all<'a>(
+            &'a self,
+            subject: &'a str,
+            caller: neha::id::Id,
+        ) -> BoxFuture<'a, Result<Option<Vec<neha::id::Id>>, String>> {
+            Box::pin(async move {
+                let mut sessions = TEST_SESSIONS.lock().expect("test Session authority");
+                let Some(caller_session) = sessions.get(&caller) else {
+                    return Ok(None);
+                };
+                let space_id = caller_session.space_id.clone();
+                let revoked: Vec<neha::id::Id> = sessions
+                    .iter()
+                    .filter(|(_, session)| {
+                        session.space_id == space_id && session.identity.subject == subject
+                    })
+                    .map(|(id, _)| *id)
+                    .collect();
+                sessions.retain(|_, session| {
+                    session.space_id != space_id || session.identity.subject != subject
+                });
+                Ok(Some(revoked))
+            })
+        }
+    }
+
+    /// Creates a Control Plane-backed test Account and signs in one client.
+    pub async fn sign_in(running: &Running, display_name: &str) -> serde_json::Value {
+        let server = &running.server;
+        let subject = format!("test:{}", display_name.to_ascii_lowercase());
+        let owner_account = server.identity.owner_account().await.unwrap();
+        let account = if let Some(account) = server
+            .identity
+            .delegated_account(super::DELEGATED_ISSUER, &subject)
+            .await
+            .unwrap()
+        {
+            account
+        } else if let Some(owner) = owner_account
+            .as_ref()
+            .filter(|owner| owner.display_name == display_name)
+        {
+            owner.clone()
+        } else if owner_account.is_some() {
+            server
+                .provision_delegated_member(&subject, display_name)
+                .await
+                .unwrap()
+        } else {
+            server
+                .provision_delegated_owner(&subject, display_name)
+                .await
+                .unwrap()
+        };
+        let subject = server
+            .identity
+            .delegated_subject(account.id)
+            .await
+            .unwrap()
+            .unwrap_or(subject);
+        issue_test_session(running, account, subject).await
+    }
+
+    /// Signs in an already projected test Membership after a restart.
+    pub async fn sign_in_account(running: &Running, account: neha::id::Id) -> serde_json::Value {
+        let subject = running
+            .server
+            .identity
+            .delegated_subject(account)
+            .await
+            .unwrap()
+            .expect("the test Account has a Control Plane subject");
+        let account = running
+            .server
+            .identity
+            .delegated_account(super::DELEGATED_ISSUER, &subject)
+            .await
+            .unwrap()
+            .expect("the test Membership exists");
+        issue_test_session(running, account, subject).await
+    }
+
+    async fn issue_test_session(
+        running: &Running,
+        account: crate::identity::Account,
+        subject: String,
+    ) -> serde_json::Value {
+        let server = &running.server;
+        if let Ok(Some(outcome)) =
+            crate::commands::ensure_primary_bot(&server.command_context(), &account).await
+        {
+            crate::server::publish(server, &outcome.events);
+        }
+        let token = format!("test-session-{}", neha::id::Id::new());
+        TestSessionAuthority::add(
+            server.space_id.clone(),
+            token.clone(),
+            DelegatedIdentity {
+                host_account_id: account.id,
+                subject,
+                display_name: account.display_name.clone(),
+                host_session_id: neha::id::Id::new(),
+                kind: "test".to_owned(),
+                name: String::new(),
+                created_at: 0,
+                last_seen: 0,
+                credential_source: crate::identity::DelegatedCredentialSource::HostSession,
+            },
+        );
+        serde_json::json!({"token": token, "account": account})
+    }
+
+    /// Resolves one test token through the same authority path as a real client.
+    pub async fn authenticated(running: &Running, token: &str) -> super::Authenticated {
+        running
+            .server
+            .authenticate_token(token)
+            .await
+            .expect("test Session resolution")
+            .expect("a live test Session")
+    }
+
+    /// Formats the Space cookie for one test Session.
+    pub fn session_cookie(running: &Running, token: &str) -> String {
+        session_set_cookie(running, token)
+            .split(';')
+            .next()
+            .unwrap()
+            .to_owned()
+    }
+
+    /// Returns the full `Set-Cookie` value for one test Session.
+    pub fn session_set_cookie(running: &Running, token: &str) -> String {
+        running
+            .server
+            .session_headers(token)
+            .get(axum::http::header::SET_COOKIE)
+            .expect("the Session cookie")
+            .to_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    /// Ends one test Session, optionally publishing the revocation sockets watch.
+    pub async fn revoke_session(running: &Running, session: neha::id::Id, notify: bool) {
+        running
+            .server
+            .authority
+            .revoke_session(session)
+            .await
+            .expect("test Session revocation");
+        if notify {
+            let _ = running.server.revocations.send(session);
+        }
+    }
 
     /// Pauses the next live loop for one Account after its initial catch-up.
     pub fn pause_live_for_test(account: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {

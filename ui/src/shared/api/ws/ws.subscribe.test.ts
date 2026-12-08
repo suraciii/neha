@@ -672,7 +672,7 @@ describe("command delivery", () => {
     const commands = new Commands();
     const refused = vi.fn();
     commands.onUnauthorized = refused;
-    const answer = commands.command("authenticator_confirm", { code: "000000" });
+    const answer = commands.command("user_set_role", { user: "u2", role: "admin" });
     const socket = await vi.waitFor(() => {
       const found = FakeSocket.instances[0];
       expect(found?.sent.some((frame) => frame.type === "command")).toBe(true);

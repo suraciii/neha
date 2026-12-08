@@ -136,7 +136,13 @@ pub(super) async fn run_now(
         .get(&bot)
         .map(|bot| bot.owner);
     for user in std::iter::once(creator).chain(bot_owner) {
-        if !crate::commands::plane::member_active(context.identity, context.auth_mode, user).await?
+        if !crate::commands::plane::member_active(
+            context.identity,
+            context.authority,
+            context.space_id,
+            user,
+        )
+        .await?
         {
             return Err(ApiError::forbidden(
                 "the standing work owner is no longer active in this Space",

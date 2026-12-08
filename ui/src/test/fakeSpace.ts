@@ -22,7 +22,6 @@ import type {
   IndexEntryView,
   InFlightMode,
   InstalledPackage,
-  Invitation,
   McpServer,
   McpTool,
   MemoryEntry,
@@ -57,6 +56,7 @@ import type {
   Skill,
   SkillDetail,
   SkillUpdateInput,
+  SpaceInvitation,
   StandingWorkFireView,
   StandingWorkView,
   SubscriptionHandlers,
@@ -124,12 +124,13 @@ function defaultUsers(): User[] {
 
 // One invitation, as the Space makes it. The dates come from local calendar
 // fields, so a test reads the same day in any timezone.
-function invitationFor(seq: number, label = ""): Invitation {
+function invitationFor(seq: number, label = ""): SpaceInvitation {
   return {
     id: `inv${seq}`,
     label,
-    created_at: new Date(2026, 0, 1, 12).toISOString(),
-    expires_at: new Date(2026, 0, 8, 12).toISOString(),
+    created_at: new Date(2026, 0, 1, 12).getTime() * 1_000,
+    expires_at: new Date(2026, 0, 8, 12).getTime() * 1_000,
+    status: "pending",
   };
 }
 
@@ -141,7 +142,6 @@ export const PASSWORD = "correct horse battery";
 // directory or refuses a command to exercise any other outcome.
 export const TOTP_CODE = "123456";
 const TOTP_SECRET = "JBSWY3DPEHPK3PXP";
-let authenticatorAttempts = 0;
 
 // When the fake Space's sessions signed in and last used it, in microseconds
 // since the epoch. The rows stay fixed, so a page shows the same times on every
@@ -1678,8 +1678,10 @@ export const space = {
   // each. A create adds a pending invitation; its secret appears only in that
   // answer.
   users: defaultUsers() as User[],
-  invitations: [] as Invitation[],
+  invitations: [] as SpaceInvitation[],
   invitationSeq: 0,
+  invitationReads: 0,
+  invitationCreates: [] as { label: string; secret: string }[],
   // Whether a User receives the initial Bot, like `space_settings` answers.
   welcomeBot: true,
   allowPersonalProviders: true,
@@ -1705,6 +1707,8 @@ export const space = {
   // The session commands answer from the list, and only that id reads current.
   sessions: defaultSessions() as Session[],
   sessionId: "s2" as string | null,
+  sessionRevokes: [] as string[],
+  passwordChanges: [] as { current: string; next: string }[],
   // Which clients the sign-out route ended, from its request body, so a test
   // reads what the page asked the Space to do. A test may refuse the route.
   loggedOut: null as "current" | "all" | null,
@@ -2006,6 +2010,8 @@ export const space = {
     space.users = defaultUsers();
     space.invitations = [];
     space.invitationSeq = 0;
+    space.invitationReads = 0;
+    space.invitationCreates = [];
     space.welcomeBot = true;
     space.allowPersonalProviders = true;
     space.defaultMonthlyLimitMicroUsd = null;
@@ -2024,6 +2030,8 @@ export const space = {
     };
     space.sessions = defaultSessions();
     space.sessionId = "s2";
+    space.sessionRevokes = [];
+    space.passwordChanges = [];
     space.loggedOut = null;
     space.logoutFails = false;
     space.redactInvitation = false;
@@ -3287,18 +3295,6 @@ export class FakeCommands {
         space.resets.push(asked.computer);
         return { computer: asked.computer } as T;
       }
-      case "device_preview":
-        return { client: space.deviceClient, expires_in: 900 } as T;
-      case "device_approve": {
-        const asked = args as { code: string };
-        space.deviceApprovals.push(asked.code);
-        return { account: { id: "a1", display_name: "Ada", is_admin: true } } as T;
-      }
-      case "device_deny": {
-        const asked = args as { code: string };
-        space.deviceDenials.push(asked.code);
-        return { denied: true } as T;
-      }
       case "computer_revoke": {
         const asked = args as { computer: string };
         space.revoked.push(asked.computer);
@@ -4449,7 +4445,6 @@ export class FakeCommands {
         return space.users.map((known) => ({ ...known })) as T;
       case "space_settings":
         return {
-          hosted: space.hosted,
           your_spaces_url: space.yourSpacesUrl,
           space_name: space.spaceName,
           welcome_bot: space.welcomeBot,
@@ -4671,102 +4666,6 @@ export class FakeCommands {
         space.computersCapability.space_limit = asked.desktops_per_space;
         return { ...asked, user: account.id } as T;
       }
-      case "invitation_create":
-      case "invitation_create_labeled": {
-        if (!space.account.is_admin) {
-          throw refuseCommand("forbidden", "only the Space Owner or an Admin invites a User");
-        }
-        space.invitationSeq += 1;
-        // The unlabelled create carries no args; the labeled one names its label.
-        const asked = (args ?? {}) as { label?: string | null };
-        const invitation = invitationFor(space.invitationSeq, asked.label?.trim() ?? "");
-        space.invitations = [invitation, ...space.invitations];
-        return {
-          user: space.account.id,
-          invitation: { ...invitation },
-          ...(space.redactInvitation ? {} : { secret: `secret${space.invitationSeq}` }),
-        } as T;
-      }
-      case "invitation_list": {
-        if (!space.account.is_admin) {
-          throw refuseCommand("forbidden", "only the Space Owner or an Admin sees the invitations");
-        }
-        return space.invitations.map((known) => ({ ...known })) as T;
-      }
-      case "invitation_revoke": {
-        if (!space.account.is_admin) {
-          throw refuseCommand(
-            "forbidden",
-            "only the Space Owner or an Admin revokes an invitation",
-          );
-        }
-        const asked = args as { invitation: string };
-        if (!space.invitations.some((invitation) => invitation.id === asked.invitation)) {
-          throw refuseCommand("not_found", "no such invitation");
-        }
-        space.invitationRevokes.push(asked.invitation);
-        space.invitations = space.invitations.filter(
-          (invitation) => invitation.id !== asked.invitation,
-        );
-        return {
-          user: space.account.id,
-          invitation: asked.invitation,
-          revoked: true,
-        } as T;
-      }
-      case "authenticator_start": {
-        space.sent.push({});
-        if (space.users.find((user) => user.id === account.id)?.authenticator) {
-          throw refuseCommand("conflict", "an Authenticator is already on");
-        }
-        authenticatorAttempts = 0;
-        return {
-          uri: `otpauth://totp/Neha:${encodeURIComponent(account.display_name)}?secret=${TOTP_SECRET}&issuer=Neha&algorithm=SHA1&digits=6&period=30`,
-          secret: TOTP_SECRET,
-          algorithm: "SHA1",
-          digits: 6,
-          period: 30,
-        } as T;
-      }
-      case "authenticator_confirm": {
-        const asked = args as { code: string };
-        space.sent.push(asked);
-        if (asked.code !== TOTP_CODE) {
-          authenticatorAttempts += 1;
-          throw refuseCommand(
-            authenticatorAttempts >= 5 ? "rate_limited" : "unauthorized",
-            authenticatorAttempts >= 5 ? "too many wrong codes" : "invalid code",
-          );
-        }
-        authenticatorAttempts = 0;
-        space.users = space.users.map((user) =>
-          user.id === account.id ? { ...user, authenticator: true } : user,
-        );
-        return { enabled: true } as T;
-      }
-      case "authenticator_remove": {
-        const asked = args as { code: string };
-        space.sent.push(asked);
-        if (asked.code !== TOTP_CODE) {
-          throw refuseCommand("unauthorized", "invalid code");
-        }
-        space.users = space.users.map((user) =>
-          user.id === account.id ? { ...user, authenticator: false } : user,
-        );
-        return { enabled: false } as T;
-      }
-      case "authenticator_reset": {
-        const asked = args as { user: string };
-        space.sent.push(asked);
-        if (!account.is_admin) throw refuseCommand("forbidden", "an Admin must reset it");
-        if (!space.users.some((user) => user.id === asked.user)) {
-          throw refuseCommand("not_found", "no such User");
-        }
-        space.users = space.users.map((user) =>
-          user.id === asked.user ? { ...user, authenticator: false } : user,
-        );
-        return { user: asked.user, enabled: false } as T;
-      }
       case "user_set_role": {
         if (space.account.role !== "owner") {
           throw refuseCommand("forbidden", "only the Space Owner changes a role");
@@ -4802,26 +4701,6 @@ export class FakeCommands {
           users: space.users.map((known) => ({ ...known })),
         } as T;
       }
-      case "session_list":
-        // Like the Space's answer, each row is its own copy, and only the
-        // caller's own session reads current.
-        return space.sessions.map((known) => ({
-          ...known,
-          current: known.id === space.sessionId,
-        })) as T;
-      case "session_revoke": {
-        const asked = args as { session: string };
-        if (!space.sessions.some((known) => known.id === asked.session)) {
-          throw refuseCommand("not_found", "no such session");
-        }
-        space.sessions = space.sessions.filter((known) => known.id !== asked.session);
-        return { user: space.account.id, session: asked.session, revoked: true } as T;
-      }
-      case "session_revoke_all": {
-        const revoked = space.sessions.map((known) => known.id);
-        space.sessions = [];
-        return { user: space.account.id, revoked } as T;
-      }
       case "user_primary_bot_set": {
         const asked = args as { bot: string | null };
         if (asked.bot !== null) {
@@ -4836,22 +4715,6 @@ export class FakeCommands {
       }
       case "subagent_list": {
         return { subagents: space.subagentRows } as T;
-      }
-      case "password_change": {
-        const asked = args as { current: string; new: string };
-        if (asked.current !== PASSWORD) {
-          throw refuseCommand("invalid_argument", "the current password is not correct");
-        }
-        if (asked.new.trim().length < 8) {
-          throw refuseCommand("invalid_argument", "the new password is too short");
-        }
-        // The password belongs to the account, so every session but the caller's
-        // ends; signing in again with the new password is how they come back.
-        const revoked = space.sessions
-          .filter((known) => known.id !== space.sessionId)
-          .map((known) => known.id);
-        space.sessions = space.sessions.filter((known) => known.id === space.sessionId);
-        return { user: space.account.id, changed: true, revoked } as T;
       }
       default: {
         // These commands exist in the wire contract but no browser scenario

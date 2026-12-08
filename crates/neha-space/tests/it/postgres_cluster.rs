@@ -290,9 +290,9 @@ async fn append(server: &SpaceServer, fingerprint: &str) -> Result<(), StoreErro
     .map(|_| ())
 }
 
-async fn device_login_code(server: &SpaceServer) -> String {
+async fn pairing_code(server: &SpaceServer) -> String {
     server_test::identity(server)
-        .begin_device_login("test", "cli", &[1; 32], &[2; 32])
+        .begin_pairing("test", "/workspace", "token", "poll")
         .await
         .unwrap()
         .code
@@ -312,8 +312,8 @@ async fn an_old_owner_is_fenced_from_every_write_and_supervisor_stop() {
         return;
     };
     let first = &fixture.first;
-    let (owner, _) = server_test::identity(first)
-        .create_owner("Owner", "correct horse battery staple")
+    let owner = server_test::identity(first)
+        .create_delegated_account("neha-host", "test:owner", "Owner", Role::Owner)
         .await
         .unwrap();
     server_test::append_for_test(
@@ -332,7 +332,7 @@ async fn an_old_owner_is_fenced_from_every_write_and_supervisor_stop() {
     .unwrap();
     append(first, "before-takeover").await.unwrap();
     let first_token = server_test::fencing_token_for_test(first);
-    let device_code = device_login_code(first).await;
+    let pairing = pairing_code(first).await;
     let pod = server_test::pod_id_for_test(first).unwrap();
     let counts = (
         fixture.count("events").await,
@@ -431,7 +431,7 @@ async fn an_old_owner_is_fenced_from_every_write_and_supervisor_stop() {
     ));
     assert!(matches!(
         server_test::identity(first)
-            .create_owner("Mallory", "correct horse battery staple")
+            .create_delegated_account("neha-host", "test:mallory", "Mallory", Role::Member)
             .await,
         Err(neha_space::IdentityError::Fenced)
     ));
@@ -443,7 +443,7 @@ async fn an_old_owner_is_fenced_from_every_write_and_supervisor_stop() {
     ));
     assert!(matches!(
         server_test::identity(first)
-            .create_invited(Id::new(), "Mallory", "correct horse battery staple")
+            .create_delegated_account("neha-host", "test:other", "Other", Role::Member)
             .await,
         Err(neha_space::IdentityError::Fenced)
     ));
@@ -455,7 +455,7 @@ async fn an_old_owner_is_fenced_from_every_write_and_supervisor_stop() {
     ));
     assert!(matches!(
         server_test::identity(first)
-            .deny_device_login(&device_code, Id::new())
+            .reserve_pairing(&pairing, owner.id, Id::new())
             .await,
         Err(neha_space::IdentityError::Fenced)
     ));
@@ -519,30 +519,30 @@ async fn a_draining_pod_is_not_preempted_until_it_expires() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn device_login_denial_fails_closed_after_the_watchdog_fences_the_owner() {
+async fn pairing_claim_fails_closed_after_the_watchdog_fences_the_owner() {
     let Some(fixture) = Fixture::open().await else {
         return;
     };
-    let code = device_login_code(&fixture.first).await;
+    let code = pairing_code(&fixture.first).await;
     server_test::expire_watchdog_for_test(&fixture.first);
     assert!(matches!(
         server_test::identity(&fixture.first)
-            .deny_device_login(&code, Id::new())
+            .reserve_pairing(&code, Id::new(), Id::new())
             .await,
         Err(neha_space::IdentityError::Fenced)
     ));
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn device_login_denial_fails_closed_after_the_owner_releases_the_lease() {
+async fn pairing_claim_fails_closed_after_the_owner_releases_the_lease() {
     let Some(fixture) = Fixture::open().await else {
         return;
     };
-    let code = device_login_code(&fixture.first).await;
+    let code = pairing_code(&fixture.first).await;
     server_test::release_for_test(&fixture.first).await.unwrap();
     assert!(matches!(
         server_test::identity(&fixture.first)
-            .deny_device_login(&code, Id::new())
+            .reserve_pairing(&code, Id::new(), Id::new())
             .await,
         Err(neha_space::IdentityError::Fenced)
     ));
@@ -777,8 +777,8 @@ async fn a_crashed_owner_wakes_its_due_standing_work_after_takeover() {
         .await
         .unwrap(),
     );
-    let (owner, _) = server_test::identity(&first)
-        .create_owner("Owner", "correct horse battery staple")
+    let owner = server_test::identity(&first)
+        .create_delegated_account("neha-host", "test:owner", "Owner", Role::Owner)
         .await
         .unwrap();
     let computer = Id::new();

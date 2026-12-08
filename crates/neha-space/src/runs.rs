@@ -1566,7 +1566,7 @@ async fn work(
                         Some(record.as_ref()),
                         &deps.state,
                         &deps.secrets,
-                        &deps.plane.auth_mode,
+                        deps.plane.delegated_models(),
                         deps.expiry.clock().now(),
                         &run,
                     )

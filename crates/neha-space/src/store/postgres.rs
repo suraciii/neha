@@ -6517,8 +6517,18 @@ mod tests {
         .await
         .unwrap();
         let (first, second) = tokio::join!(
-            identity.create_owner("First", "correct horse battery staple"),
-            identity.create_owner("Second", "correct horse battery staple")
+            identity.create_delegated_account(
+                "neha-host",
+                "test:first",
+                "First",
+                neha::role::Role::Owner
+            ),
+            identity.create_delegated_account(
+                "neha-host",
+                "test:second",
+                "Second",
+                neha::role::Role::Owner
+            )
         );
         assert_eq!(first.is_ok() as u8 + second.is_ok() as u8, 1);
         assert!(
@@ -6531,81 +6541,6 @@ mod tests {
             ),
             "the losing Owner creation must report AlreadyInitialized"
         );
-    }
-
-    #[tokio::test]
-    async fn first_owner_and_session_complete_with_one_business_permit() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
-            eprintln!(
-                "skipping PostgreSQL single-permit session test: NEHA_TEST_DATABASE_URL is not set"
-            );
-            return;
-        };
-        let (pool, _schema) = test_pool(&url).await.unwrap();
-        let space = Id::new();
-        let store = PostgresStore::open((*pool).clone(), space).await.unwrap();
-        let identity = crate::identity::Identity::open_postgres_fenced(
-            (*pool).clone(),
-            space,
-            store.space_lease(),
-        )
-        .await
-        .unwrap();
-        let (account, token) = tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            identity.create_owner("Owner", "correct horse battery staple"),
-        )
-        .await
-        .expect("Owner creation must not wait for a second permit")
-        .unwrap();
-        assert!(
-            identity
-                .authenticate_session(&token)
-                .await
-                .unwrap()
-                .is_some_and(|session| session.account.id == account.id)
-        );
-    }
-
-    #[tokio::test]
-    async fn a_failed_first_session_rolls_back_the_owner_row() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
-            eprintln!("skipping PostgreSQL Owner rollback test: NEHA_TEST_DATABASE_URL is not set");
-            return;
-        };
-        let (pool, schema) = test_pool(&url).await.unwrap();
-        let admin = crate::postgres::test_admin_pool(&url, &schema)
-            .await
-            .unwrap();
-        sqlx::query("REVOKE INSERT ON sessions FROM neha_runtime")
-            .execute(&admin)
-            .await
-            .unwrap();
-        let space = Id::new();
-        let store = PostgresStore::open((*pool).clone(), space).await.unwrap();
-        let identity = crate::identity::Identity::open_postgres_fenced(
-            (*pool).clone(),
-            space,
-            store.space_lease(),
-        )
-        .await
-        .unwrap();
-        assert!(
-            identity
-                .create_owner("Owner", "correct horse battery staple")
-                .await
-                .is_err()
-        );
-        let accounts: i64 = space_query_scalar(space, "SELECT COUNT(*) FROM accounts")
-            .fetch_one(&*pool)
-            .await
-            .unwrap();
-        assert_eq!(accounts, 0, "the Owner row must roll back with its session");
-        sqlx::query("GRANT INSERT ON sessions TO neha_runtime")
-            .execute(&admin)
-            .await
-            .unwrap();
-        admin.close().await;
     }
 
     #[tokio::test]
@@ -6663,50 +6598,6 @@ mod tests {
                         "/workspace",
                         &format!("token-{index}"),
                         &format!("poll-{index}"),
-                    )
-                    .await
-            }
-        };
-        let (first, second, third) = tokio::join!(start(1), start(2), start(3));
-        assert_eq!(
-            first.is_ok() as u8 + second.is_ok() as u8 + third.is_ok() as u8,
-            2
-        );
-        assert!(
-            [first, second, third].into_iter().any(|result| matches!(
-                result,
-                Err(crate::identity::IdentityError::TooManyPending)
-            ))
-        );
-    }
-
-    #[tokio::test]
-    async fn concurrent_device_logins_obey_the_source_cap() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
-            eprintln!(
-                "skipping PostgreSQL device-login race test: NEHA_TEST_DATABASE_URL is not set"
-            );
-            return;
-        };
-        let (pool, _schema) = test_pool(&url).await.unwrap();
-        let space = Id::new();
-        let store = PostgresStore::open((*pool).clone(), space).await.unwrap();
-        let identity = crate::identity::Identity::open_postgres_fenced(
-            (*pool).clone(),
-            space,
-            store.space_lease(),
-        )
-        .await
-        .unwrap();
-        let start = |index: u8| {
-            let identity = &identity;
-            async move {
-                identity
-                    .begin_device_login(
-                        "same-source",
-                        "cli",
-                        &[index; 32],
-                        &[index.wrapping_add(1); 32],
                     )
                     .await
             }
@@ -6805,8 +6696,13 @@ mod tests {
         )
         .await
         .unwrap();
-        let (account, _token) = identity
-            .create_owner("Benchmark", "correct horse battery staple")
+        let account = identity
+            .create_delegated_account(
+                "neha-host",
+                "test:benchmark",
+                "Benchmark",
+                neha::role::Role::Owner,
+            )
             .await
             .unwrap();
         let user = account.id;

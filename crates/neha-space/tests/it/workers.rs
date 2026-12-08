@@ -645,21 +645,7 @@ async fn worker_owner_with_config(
     let running = start_with_worker_config(worker_home(directory), 0, Some(config))
         .await
         .unwrap();
-    let invite = running.invite.clone().expect("a fresh Space invites");
-    let secret = invite.split_once('#').unwrap().1;
-    let session: Value = reqwest::Client::new()
-        .post(format!("{}/api/join", running.url()))
-        .json(&json!({
-            "secret": secret,
-            "display_name": "Ada",
-            "password": "correct horse battery",
-        }))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+    let session = neha_space::test_support::server::sign_in(&running, "Ada").await;
     let token = session["token"].as_str().unwrap().to_owned();
     let socket = open_socket(&running.url(), &token).await;
     (running, socket)
@@ -676,21 +662,8 @@ async fn join_member_with_token(
     owner: &mut Socket,
     name: &str,
 ) -> (Socket, String) {
-    let invitation = command(owner, CommandCall::InvitationCreate).await;
-    let secret = invitation["secret"].as_str().unwrap();
-    let session: Value = reqwest::Client::new()
-        .post(format!("{}/api/join", running.url()))
-        .json(&json!({
-            "secret": secret,
-            "display_name": name,
-            "password": "correct horse battery",
-        }))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+    let _ = owner;
+    let session = neha_space::test_support::server::sign_in(running, name).await;
     let token = session["token"].as_str().unwrap().to_owned();
     (open_socket(&running.url(), &token).await, token)
 }
@@ -734,21 +707,7 @@ async fn a_worker_is_created_and_started_on_demand() {
     )
     .await
     .unwrap();
-    let invite = running.invite.clone().expect("a fresh Space invites");
-    let secret = invite.split_once('#').unwrap().1;
-    let session: Value = reqwest::Client::new()
-        .post(format!("{}/api/join", running.url()))
-        .json(&json!({
-            "secret": secret,
-            "display_name": "Ada",
-            "password": "correct horse battery",
-        }))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+    let session = neha_space::test_support::server::sign_in(&running, "Ada").await;
     let token = session["token"].as_str().unwrap().to_owned();
     let mut socket = open_socket(&running.url(), &token).await;
 
@@ -805,7 +764,13 @@ async fn a_worker_is_created_and_started_on_demand() {
     let body = created.body.expect("the create call carries a body");
     let first_token = body["token"].as_str().unwrap().to_owned();
     assert_eq!(body["computer"], json!(computer));
-    assert_eq!(body["workspace"], json!(format!("workspaces/{computer}")));
+    assert!(
+        body["workspace"]
+            .as_str()
+            .is_some_and(|path| path.ends_with(&format!("/workspaces/{computer}"))),
+        "the worker workspace is outside the Space home: {}",
+        body["workspace"]
+    );
     assert!(body.get("image").is_none(), "an unset image is omitted");
     assert!(
         body["token"]
@@ -908,21 +873,7 @@ async fn a_worker_removed_outside_the_manager_is_created_again() {
     )
     .await
     .unwrap();
-    let invite = running.invite.clone().expect("a fresh Space invites");
-    let secret = invite.split_once('#').unwrap().1;
-    let session: Value = reqwest::Client::new()
-        .post(format!("{}/api/join", running.url()))
-        .json(&json!({
-            "secret": secret,
-            "display_name": "Ada",
-            "password": "correct horse battery",
-        }))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+    let session = neha_space::test_support::server::sign_in(&running, "Ada").await;
     let token = session["token"].as_str().unwrap().to_owned();
     let mut socket = open_socket(&running.url(), &token).await;
 
@@ -1687,21 +1638,7 @@ async fn only_an_admin_changes_desktop_quotas() {
     let (supervisor, _calls, _supervisor_task) = fake_supervisor().await;
     let (running, mut socket) = worker_owner(&dir, supervisor, (3, 10)).await;
 
-    let invitation = command(&mut socket, CommandCall::InvitationCreate).await;
-    let secret = invitation["secret"].as_str().unwrap();
-    let session: Value = reqwest::Client::new()
-        .post(format!("{}/api/join", running.url()))
-        .json(&json!({
-            "secret": secret,
-            "display_name": "Eve",
-            "password": "correct horse battery",
-        }))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+    let session = neha_space::test_support::server::sign_in(&running, "Eve").await;
     let member_token = session["token"].as_str().unwrap().to_owned();
     let mut member = open_socket(&running.url(), &member_token).await;
     let error = try_command(
@@ -2124,21 +2061,7 @@ async fn desktops_can_be_renamed() {
     assert_eq!(error, ErrorCode::InvalidArgument);
 
     // Another User cannot rename a Desktop they do not own.
-    let invitation = command(&mut socket, CommandCall::InvitationCreate).await;
-    let secret = invitation["secret"].as_str().unwrap();
-    let session: Value = reqwest::Client::new()
-        .post(format!("{}/api/join", running.url()))
-        .json(&json!({
-            "secret": secret,
-            "display_name": "Eve",
-            "password": "correct horse battery",
-        }))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+    let session = neha_space::test_support::server::sign_in(&running, "Eve").await;
     let member_token = session["token"].as_str().unwrap().to_owned();
     let mut member = open_socket(&running.url(), &member_token).await;
     let error = try_command(
@@ -2284,21 +2207,7 @@ async fn a_process_local_space_has_no_desktops() {
     let running = start_with_worker_config(worker_home(&dir), 0, None)
         .await
         .unwrap();
-    let invite = running.invite.clone().expect("a fresh Space invites");
-    let secret = invite.split_once('#').unwrap().1;
-    let session: Value = reqwest::Client::new()
-        .post(format!("{}/api/join", running.url()))
-        .json(&json!({
-            "secret": secret,
-            "display_name": "Ada",
-            "password": "correct horse battery",
-        }))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+    let session = neha_space::test_support::server::sign_in(&running, "Ada").await;
     let token = session["token"].as_str().unwrap().to_owned();
     let mut socket = open_socket(&running.url(), &token).await;
 
@@ -2392,21 +2301,7 @@ async fn an_idle_worker_stops_without_work() {
     )
     .await
     .unwrap();
-    let invite = running.invite.clone().expect("a fresh Space invites");
-    let secret = invite.split_once('#').unwrap().1;
-    let session: Value = reqwest::Client::new()
-        .post(format!("{}/api/join", running.url()))
-        .json(&json!({
-            "secret": secret,
-            "display_name": "Ada",
-            "password": "correct horse battery",
-        }))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+    let session = neha_space::test_support::server::sign_in(&running, "Ada").await;
     let token = session["token"].as_str().unwrap().to_owned();
     let mut socket = open_socket(&running.url(), &token).await;
 

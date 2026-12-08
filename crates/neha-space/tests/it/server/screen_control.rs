@@ -1815,7 +1815,7 @@ async fn a_run_waiting_for_control_resumes_after_a_restart() {
     )
     .await
     .unwrap();
-    let invite = running.invite.clone().expect("a fresh Space invites");
+    let invite = String::new();
     let (mut socket, token) = admin(&running, &invite).await;
     let (base, provider_task, recorded) = scripted_provider_recording(vec![
         tool("shell", json!({"command": "true"})),

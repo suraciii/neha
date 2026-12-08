@@ -204,9 +204,6 @@ export default function SettingsPage(props: SettingsPageProps) {
           get catalog() {
             return props.state.catalog;
           },
-          get hosted() {
-            return props.state.hosted;
-          },
           get yourSpacesUrl() {
             return props.state.yourSpacesUrl;
           },

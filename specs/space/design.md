@@ -63,7 +63,7 @@ A containerized Space (`NEHA_CONTAINERIZED=1`, which the Space image sets) refus
 
 The Command surface is the set of commands a Space accepts and the Events it sends. Every browser client, CLI, and Bot's loop reaches a Space through it for Space work. One definition produces the Space's types and the clients' types.
 
-The Control Plane owns Account, passkey, Authenticator, Session, password, invitation, and device-code operations over `/api/host/*`. A Space delegates its Members and Invitations operations through `/api/space/*`; it holds no second Account or Session authority.
+The Control Plane owns Account, passkey, Authenticator, Session, password, invitation, and device-code operations over `/api/host/*`. A Space delegates its Members and Invitations operations through `/api/space/*`; it holds no second Account or Session authority and exposes no Space-local sign-in route.
 
 A command carries an identifier from its caller, the scope it acts in, and its parameters. A caller that sends a command again receives the result of the first one, or a conflict.
 
@@ -73,7 +73,7 @@ A command is accepted when the Space holds it, committed when the record holds i
 
 ### Versions
 
-A caller MUST speak the Space's protocol version. The Space refuses another version and names both in its refusal, before it accepts a command. An older client receives the upgrade refusal.
+A caller MUST speak the Space's protocol version, currently 25. The Space refuses another version and names both in its refusal, before it accepts a command. An older client receives the upgrade refusal rather than a JSON decoding error for a removed command.
 
 The Command surface carries none of these identity commands:
 
@@ -153,6 +153,8 @@ An old flat single-Space home is refused at start with an error that names the r
 A Space keeps its record in one database behind a storage seam: SQLite by default for Local and Standalone deployments, or PostgreSQL. Standalone deployments MAY choose SQLite or PostgreSQL; Cluster deployments MUST use PostgreSQL.
 
 SQLite and PostgreSQL use separate backend implementations behind shared store traits. In PostgreSQL, Space tables scope every row by `space_id`, and each Space node shares one connection pool with per-Space concurrency limits.
+
+The Space runtime no longer reads or writes the legacy Space-local `sessions`, `tokens`, `passkeys`, `authenticators`, `device_logins`, `invitations`, or `invitation_notices` tables. Those tables and their columns remain as dead objects at Space schema 38 so rolling N-1/N deployments stay readable. A follow-up schema change contracts SQLite and performs the PostgreSQL expand-and-contract rollout; this protocol change does not bump the Space schema.
 
 Background singleton jobs (deleted-Space purge, member-cleanup retries, and wakeup scans) MUST use database lease rows or transaction-scoped locks (`pg_try_advisory_xact_lock`). A Space MUST NOT use session-scoped advisory locks, keeping compatibility with PgBouncer transaction pooling.
 
@@ -280,6 +282,8 @@ In a Cluster deployment every Space-owning process MUST configure the Worker sub
 Setting both is a configuration error, and setting neither refuses startup. A stateless Host is exempt and still delegates cleanup to Space Pods. Standalone deployments keep the Supervisor optional.
 
 ## Schema version
+
+Protocol 25 removes the Space-local identity stack without a Space schema bump. The deprecated identity tables remain physically present and unused by runtime code until the follow-up schema change described under [Storage](#storage).
 
 The Space keeps `schema_version` (highest applied migration) and `min_reader_version` (oldest compatible build) inside the record's database, and each build writes the versions it knows.
 
