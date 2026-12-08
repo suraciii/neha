@@ -1,7 +1,7 @@
 // The Bot details panel's Standing work tab: schedules and Watchers, their
 // recent Firings, and the direct controls the Space authorizes.
 
-import { createEffect, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type { Account, Bot, StandingWorkFireView, StandingWorkView, User } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
 import ActionMenu from "@/shared/ui/ActionMenu";
@@ -326,9 +326,10 @@ export default function BotStandingWork(props: BotStandingWorkProps) {
   const [expanded, setExpanded] = createSignal<Record<string, boolean>>({});
   const [armedDelete, setArmedDelete] = createSignal<string | null>(null);
 
+  const botId = createMemo(() => props.bot.id);
   createEffect(
-    () => props.bot.id,
-    () => props.onLoad(),
+    () => ({ bot: botId(), load: props.onLoad }),
+    ({ load }) => load(),
   );
 
   function toggleHistory(work: string) {

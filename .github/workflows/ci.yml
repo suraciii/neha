@@ -1,8 +1,12 @@
 name: CI
 
-# Pull requests run the Linux checks, tests, and Cluster chaos job. A merge also
-# checks the macOS workspace, Windows, and the minimum supported Rust and runs the
-# real-desktop tests. Merge-queue groups run the Linux jobs only.
+# Pull requests classify changed paths and run only the affected Linux checks
+# and tests in parallel. Checks is the required gate aggregating every domain
+# check job; Tests is the required Rust suite (skipped cleanly on non-Rust PRs).
+# Cluster chaos runs on PRs only when cluster/storage/schema paths change (or
+# the `run-chaos` label is already attached when opened/pushed/reopened), and
+# on every Rust push to main.
+# Main also runs the macOS, Windows, and MSRV checks when platform code changed.
 # Packaging runs in nightly.yml.
 on:
   push:
@@ -22,8 +26,117 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  checks:
-    name: Checks
+  changes:
+    name: Detect changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      docs: ${{ steps.classify.outputs.docs }}
+      workflows: ${{ steps.classify.outputs.workflows }}
+      rust: ${{ steps.classify.outputs.rust }}
+      chaos: ${{ steps.classify.outputs.chaos }}
+      ui: ${{ steps.classify.outputs.ui }}
+      desktop: ${{ steps.classify.outputs.desktop }}
+      android: ${{ steps.classify.outputs.android }}
+      deploy: ${{ steps.classify.outputs.deploy }}
+      platform: ${{ steps.classify.outputs.platform }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Classify changed paths
+        id: classify
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_SHA: ${{ github.sha }}
+          MERGE_BASE: ${{ github.event.merge_group.base_sha }}
+          FORCE_CHAOS: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-chaos') }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          extra=()
+          if [ "$FORCE_CHAOS" = "true" ]; then
+            extra+=(--force-chaos)
+          fi
+          case "$EVENT_NAME" in
+            pull_request)
+              python3 scripts/ci_changes.py \
+                --base HEAD^1 --head HEAD --require-merge-head \
+                "${extra[@]}" --github-output "$GITHUB_OUTPUT"
+              ;;
+            push)
+              # Diff against the last successful main CI commit rather than
+              # github.event.before: when concurrency drops an intermediate
+              # pending push, diffing from the last green commit keeps its
+              # changed code in scope.
+              last="$(gh run list --workflow=ci.yml --branch=main --event=push \
+                --status=success --limit=1 --json headSha --jq '.[0].headSha // ""' || true)"
+              if [ -n "$last" ] && [ "$last" != "$HEAD_SHA" ]; then
+                python3 scripts/ci_changes.py \
+                  --base "$last" --head "$HEAD_SHA" \
+                  --github-output "$GITHUB_OUTPUT"
+              else
+                python3 scripts/ci_changes.py --all --github-output "$GITHUB_OUTPUT"
+              fi
+              ;;
+            merge_group)
+              python3 scripts/ci_changes.py \
+                --base "$MERGE_BASE" --head "$HEAD_SHA" \
+                --github-output "$GITHUB_OUTPUT"
+              ;;
+            *)
+              python3 scripts/ci_changes.py --all --github-output "$GITHUB_OUTPUT"
+              ;;
+          esac
+
+  lint:
+    name: Fast lint
+    needs: changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install just
+        if: needs.changes.outputs.workflows != 'true'
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: just
+
+      - name: Install just and zizmor
+        if: needs.changes.outputs.workflows == 'true'
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: just,zizmor@1.33.1
+
+      - name: Run docs and Python checks with evidence
+        run: just verify "$RUNNER_TEMP/verification" checks-docs
+
+      - name: Audit workflows and Dependabot with zizmor
+        if: needs.changes.outputs.workflows == 'true'
+        run: zizmor --offline --persona regular .github/workflows/ .github/dependabot.yml
+
+      - name: Preserve verification evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verification-lint
+          path: ${{ runner.temp }}/verification
+          retention-days: 7
+          if-no-files-found: error
+
+  rust-checks:
+    name: Rust checks
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     # A merged main push can use a trusted self-hosted Linux runner. Pull
     # requests and merge-queue groups stay on hosted runners because a merge
     # group contains unmerged pull-request code. Runner labels are not an
@@ -40,6 +153,8 @@ jobs:
       CARGO_INCREMENTAL: '0'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Restore Cargo cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -47,13 +162,188 @@ jobs:
           # Only main writes the cache. Pull-request and merge-group runs
           # restore it, avoiding new pull-request-specific entries as
           # concurrency rises.
+          shared-key: rust-checks
           save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install just and cargo-deny
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: just,cargo-deny
+
+      - name: Run Rust checks with evidence
+        run: just verify "$RUNNER_TEMP/verification" checks-rust
+
+      - name: Publish timing summary
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/verification/timeline.log" ]; then
+            {
+              echo "### Rust checks timings"
+              echo '```'
+              cat "$RUNNER_TEMP/verification/timeline.log"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Preserve verification evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verification-rust-checks
+          path: ${{ runner.temp }}/verification
+          retention-days: 7
+          if-no-files-found: error
+
+  ui-checks:
+    name: UI checks
+    needs: changes
+    if: needs.changes.outputs.ui == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install just
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: just
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 11.21.0
+
+      - name: Install Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Locate pnpm store
+        id: pnpm-store
+        run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore pnpm store cache
+        if: github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: pnpm-ui-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ui/pnpm-lock.yaml') }}
+          restore-keys: |
+            pnpm-ui-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Restore and save pnpm store cache
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: pnpm-ui-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ui/pnpm-lock.yaml') }}
+          restore-keys: |
+            pnpm-ui-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Run UI checks with evidence
+        run: just verify "$RUNNER_TEMP/verification" ui-check
+
+      - name: Preserve verification evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verification-ui
+          path: ${{ runner.temp }}/verification
+          retention-days: 7
+          if-no-files-found: error
+
+  desktop-checks:
+    name: Desktop checks
+    needs: changes
+    if: needs.changes.outputs.desktop == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install just
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: just
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 11.21.0
+
+      - name: Install Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Run desktop checks with evidence
+        run: just verify "$RUNNER_TEMP/verification" desktop-check
+
+      - name: Preserve verification evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verification-desktop
+          path: ${{ runner.temp }}/verification
+          retention-days: 7
+          if-no-files-found: error
+
+  android-checks:
+    name: Android checks
+    needs: changes
+    if: needs.changes.outputs.android == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install just
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: just
 
       - name: Install Java
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: '21'
+
+      - name: Install Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Run Android checks with evidence
+        run: just verify "$RUNNER_TEMP/verification" checks-android
+
+      - name: Preserve verification evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verification-android
+          path: ${{ runner.temp }}/verification
+          retention-days: 7
+          if-no-files-found: error
+
+  deploy-checks:
+    name: Deploy checks
+    needs: changes
+    if: needs.changes.outputs.deploy == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install just
         uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
@@ -73,41 +363,72 @@ jobs:
             sudo apt-get install -y --no-install-recommends python3-yaml
           fi
 
-      - name: Install cargo-deny
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
-        with:
-          tool: cargo-deny
-
-      - name: Install pnpm
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        with:
-          version: 11.21.0
-
-      - name: Install Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24
-          # The pnpm store is a cache write; only main may write it.
-          cache: ${{ github.ref == 'refs/heads/main' && 'pnpm' || '' }}
-          cache-dependency-path: ui/pnpm-lock.yaml
-          package-manager-cache: false
-
-      - name: Run checks with evidence
-        run: just verify "$RUNNER_TEMP/verification" checks
+      - name: Run deploy checks with evidence
+        run: just verify "$RUNNER_TEMP/verification" test-deploy
 
       - name: Preserve verification evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: verification-checks
+          name: verification-deploy
           path: ${{ runner.temp }}/verification
+          retention-days: 7
           if-no-files-found: error
+
+  # Required gate aggregating every domain check job. Keeps branch protection
+  # stable while allowing individual domains to skip cleanly.
+  checks:
+    name: Checks
+    needs: [changes, lint, rust-checks, ui-checks, desktop-checks, android-checks, deploy-checks]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify required check jobs
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          LINT_RESULT: ${{ needs.lint.result }}
+          RUST_RESULT: ${{ needs.rust-checks.result }}
+          UI_RESULT: ${{ needs.ui-checks.result }}
+          DESKTOP_RESULT: ${{ needs.desktop-checks.result }}
+          ANDROID_RESULT: ${{ needs.android-checks.result }}
+          DEPLOY_RESULT: ${{ needs.deploy-checks.result }}
+        run: |
+          set -euo pipefail
+          if [ "$CHANGES_RESULT" != "success" ]; then
+            echo "::error::Detect changes ended with '$CHANGES_RESULT'"
+            exit 1
+          fi
+          if [ "$LINT_RESULT" != "success" ]; then
+            echo "::error::Fast lint ended with '$LINT_RESULT'"
+            exit 1
+          fi
+          failed=0
+          for pair in \
+            "Rust checks:$RUST_RESULT" \
+            "UI checks:$UI_RESULT" \
+            "Desktop checks:$DESKTOP_RESULT" \
+            "Android checks:$ANDROID_RESULT" \
+            "Deploy checks:$DEPLOY_RESULT"; do
+            name="${pair%%:*}"
+            result="${pair#*:}"
+            case "$result" in
+              success|skipped) ;;
+              *)
+                echo "::error::$name ended with '$result'"
+                failed=1
+                ;;
+            esac
+          done
+          exit "$failed"
 
   # Only this half starts the sandbox and the S3 store, so it runs `just test`
   # and nothing else. All runs exercise Local X11 capture. Main also exercises Hosted desktops.
   tests:
     name: Tests
-    # Same runner policy as Checks.
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    # Same runner policy as Rust checks.
     runs-on: ${{ github.event_name == 'push' && vars.CI_MAIN_SELF_HOSTED == 'true' && fromJSON('["self-hosted","linux","x64","neha-main"]') || 'ubuntu-24.04' }}
     timeout-minutes: 20
     services:
@@ -139,63 +460,77 @@ jobs:
       NEHA_TEST_DATABASE_URL: 'postgres://postgres:neha@127.0.0.1:5432/postgres'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Restore Cargo cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # rust-cache hashes the workspace members but not the virtual root
-          # manifest, and the test profile changes in that root. Hash the root
-          # so a profile change starts a new cache instead of restoring
-          # unoptimized artifacts on every run.
-          key: ${{ hashFiles('Cargo.toml') }}
+          # Bump `test-profile-v*` when [profile.test] in Cargo.toml changes.
+          # Avoid hashing the whole root Cargo.toml so version bumps and
+          # metadata edits do not invalidate all dependency artifacts.
+          key: test-profile-v1
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Install just
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
-        with:
-          tool: just
-
-      - name: Install nextest
+      - name: Install just and nextest
         uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           # Pinned: the gate's output and timing are compared across runs.
-          tool: nextest@0.9.152
+          tool: just,nextest@0.9.152
 
-      # Ubuntu 24.04 blocks unprivileged user namespaces, and this bubblewrap is
-      # not setuid.
-      - name: Prepare the fence sandbox
+      # Overlap the SeaweedFS container pull/startup with apt package installs
+      # so the two network waits run concurrently. Ubuntu 24.04 blocks
+      # unprivileged user namespaces, and this bubblewrap is not setuid.
+      - name: Prepare sandbox, display server, and S3 test store
+        env:
+          INCLUDE_HOSTED_DESKTOP: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
         run: |
+          set -euo pipefail
+          s3_log="$RUNNER_TEMP/s3-up.log"
+          eng/s3.sh up >"$s3_log" 2>&1 &
+          s3_pid=$!
+
+          pkgs=(bubblewrap tigervnc-standalone-server x11-xserver-utils)
+          if [ "$INCLUDE_HOSTED_DESKTOP" = "true" ]; then
+            pkgs+=(openbox xterm x11-utils)
+          fi
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends bubblewrap
+          sudo apt-get install -y --no-install-recommends "${pkgs[@]}"
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           bwrap --ro-bind / / --dev-bind /dev /dev --proc /proc -- /bin/true
-
-      - name: Prepare the Local X11 capture test
-        run: |
-          sudo apt-get install -y --no-install-recommends tigervnc-standalone-server x11-xserver-utils
           command -v Xvnc && command -v xsetroot
+          if [ "$INCLUDE_HOSTED_DESKTOP" = "true" ]; then
+            command -v openbox && command -v xterm
+          fi
 
-      # Hosted desktop tests also need a window manager and terminal.
-      - name: Prepare the test desktop
-        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-        run: |
-          sudo apt-get install -y --no-install-recommends \
-            openbox xterm x11-utils
-          command -v Xvnc && command -v openbox && command -v xterm
-
-      - name: Start the S3 test store
-        run: eng/s3.sh up
+          s3_status=0
+          wait "$s3_pid" || s3_status=$?
+          cat "$s3_log"
+          exit "$s3_status"
 
       - name: Run tests with evidence
         env:
-          # The integration suites spend most of their time waiting on local
-          # servers, subprocesses, and S3, so more concurrent tests than cores
-          # pay off. Set this on the step, not the job: rust-cache includes job
-          # env in its key, and changing it here would miss the cache saved on
-          # main.
+          # Set these on the step, not the job: rust-cache includes job env in
+          # its key, and changing them here must not miss the cache saved on main.
+          NEXTEST_PROFILE: ci
           NEXTEST_TEST_THREADS: '8'
           RUST_TEST_THREADS: '8'
         run: just verify "$RUNNER_TEMP/verification" test
+
+      - name: Publish timing summary
+        if: always()
+        run: |
+          if [ -f "target/nextest/ci/junit.xml" ]; then
+            cp target/nextest/ci/junit.xml "$RUNNER_TEMP/verification/junit.xml"
+          fi
+          if [ -f "$RUNNER_TEMP/verification/timeline.log" ]; then
+            {
+              echo "### Tests timings"
+              echo '```'
+              cat "$RUNNER_TEMP/verification/timeline.log"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Collect the S3 store's logs
         if: failure()
@@ -207,10 +542,15 @@ jobs:
         with:
           name: verification-tests
           path: ${{ runner.temp }}/verification
+          retention-days: 7
           if-no-files-found: error
 
   chaos:
     name: Cluster chaos
+    needs: changes
+    if: >-
+      needs.changes.outputs.chaos == 'true' ||
+      ((github.event_name == 'push' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch') && needs.changes.outputs.rust == 'true')
     runs-on: ubuntu-24.04
     # The N-1 build and ten-round suite take about five minutes locally; keep
     # headroom for a cold dependency build.
@@ -243,19 +583,30 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
+          persist-credentials: false
 
-      - name: Cache the real N-1 binary
-        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+      - name: Restore the real N-1 binary
+        if: github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/chaos-old
-          key: chaos-old-${{ runner.os }}-${{ runner.arch }}-${{ env.NEHA_TEST_OLD_REF }}-${{ hashFiles('rust-toolchain.toml') }}
+          key: chaos-old-bin-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.NEHA_TEST_OLD_REF }}-${{ hashFiles('rust-toolchain.toml') }}
           restore-keys: |
-            chaos-old-${{ runner.os }}-${{ runner.arch }}-${{ env.NEHA_TEST_OLD_REF }}-
+            chaos-old-bin-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.NEHA_TEST_OLD_REF }}-
+
+      - name: Cache the real N-1 binary
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/chaos-old
+          key: chaos-old-bin-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.NEHA_TEST_OLD_REF }}-${{ hashFiles('rust-toolchain.toml') }}
+          restore-keys: |
+            chaos-old-bin-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.NEHA_TEST_OLD_REF }}-
 
       - name: Restore Cargo cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          key: test-profile-v1
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install just
@@ -279,13 +630,15 @@ jobs:
         with:
           name: verification-chaos
           path: ${{ runner.temp }}/verification
+          retention-days: 7
           if-no-files-found: error
 
   macos:
     name: macOS check
+    needs: changes
     # Checked after merge so pull requests stay on Linux and do not consume the
-    # five macOS runner slots.
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    # five macOS runner slots. Skipped when only docs or non-platform files changed.
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.changes.outputs.platform == 'true'
     runs-on: macos-latest
     timeout-minutes: 35
     env:
@@ -294,21 +647,27 @@ jobs:
       CARGO_INCREMENTAL: '0'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - name: Restore Cargo cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          key: test-profile-v1
           save-if: ${{ github.ref == 'refs/heads/main' }}
+
       - name: Record macOS version and Seatbelt availability
         run: |
           sw_vers
           uname -rm
           test -x /usr/bin/sandbox-exec
+
       - name: Check the Rust workspace
         run: cargo check --locked --workspace --all-targets --all-features
-      - name: Exercise the macOS Local Computer fence
+
+      - name: Exercise the macOS Local Computer fence and live permissions
         run: 'cargo test --locked -p neha-computer --lib local::'
-      - name: Query live Screen Recording permission through the daemon
-        run: cargo test --locked -p neha-app --test it --all-features computer::a_local_daemon_reports_only_its_platform_permissions -- --exact
+
       - name: Probe and request a frame without Screen Recording access
         run: |
           cargo build --locked --bin neha
@@ -321,7 +680,8 @@ jobs:
 
   macos-intel:
     name: macOS Intel link
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    needs: changes
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.changes.outputs.platform == 'true'
     runs-on: macos-latest
     timeout-minutes: 30
     env:
@@ -329,9 +689,20 @@ jobs:
       CARGO_INCREMENTAL: '0'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the Intel Rust target
+        run: rustup target add x86_64-apple-darwin
+
+      - name: Restore Cargo cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: macos-intel
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
       - name: Cross-link the Intel CLI with the Swift bridge
         run: |
-          rustup target add x86_64-apple-darwin
           cargo build --locked --target x86_64-apple-darwin --bin neha
           xcrun vtool -show-build target/x86_64-apple-darwin/debug/neha | grep -E 'minos 12\.3(\.0)?$'
           if ! arch -x86_64 /usr/bin/true; then sudo softwareupdate --install-rosetta --agree-to-license; fi
@@ -345,7 +716,8 @@ jobs:
   # Windows-only code is checked after merge.
   windows:
     name: Windows check
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    needs: changes
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.changes.outputs.platform == 'true'
     runs-on: windows-latest
     timeout-minutes: 30
     env:
@@ -354,14 +726,13 @@ jobs:
       CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Restore Cargo cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # Hash the root manifest for the test-profile deps, and use the job
-          # id as the family so this cache stays apart from the nightly
-          # installer's.
-          key: ${{ hashFiles('Cargo.toml') }}
+          key: test-profile-v1
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Check the Rust workspace
@@ -399,7 +770,8 @@ jobs:
   # check, it runs after the merge rather than on every pull request.
   msrv:
     name: Minimum supported Rust
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    needs: changes
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
@@ -407,6 +779,8 @@ jobs:
       RUSTUP_TOOLCHAIN: 1.94.0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install the minimum supported Rust
         run: rustup toolchain install 1.94.0 --profile minimal

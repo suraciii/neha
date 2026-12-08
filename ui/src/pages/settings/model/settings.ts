@@ -4,7 +4,7 @@
 // dialog's route, its phone history and the session's sign-out; the page owns
 // everything the dialog does.
 import type { Accessor, StoreSetter } from "solid-js";
-import { createEffect, onCleanup } from "solid-js";
+import { createEffect, onCleanup, untrack } from "solid-js";
 import type {
   Account,
   CatalogPreview,
@@ -141,7 +141,7 @@ export function createSettings(deps: SettingsDeps) {
   async function refreshComputers(): Promise<void> {
     const request = ++computersRequest;
     const read = deps.readComputers;
-    const events = deps.computerEvents();
+    const events = untrack(deps.computerEvents);
     patch({ computersStatus: "loading" });
     try {
       const computers = read ? await read() : await commands.command<Computer[]>("computer_list");
@@ -150,7 +150,7 @@ export function createSettings(deps: SettingsDeps) {
         void refreshComputers();
         return;
       }
-      if (!read && events !== deps.computerEvents()) {
+      if (!read && events !== untrack(deps.computerEvents)) {
         void refreshComputers();
         return;
       }
@@ -158,7 +158,7 @@ export function createSettings(deps: SettingsDeps) {
       patch({ computersStatus: "ready" });
     } catch {
       if (request !== computersRequest) return;
-      if (!read && events !== deps.computerEvents()) {
+      if (!read && events !== untrack(deps.computerEvents)) {
         void refreshComputers();
         return;
       }
@@ -311,7 +311,7 @@ export function createSettings(deps: SettingsDeps) {
   async function refreshPeople(readPolicies = true): Promise<void> {
     const request = ++peopleRequest;
     patch({ usersStatus: "loading" });
-    const readDeployment = readPolicies && state.hosted === null;
+    const readDeployment = readPolicies && untrack(() => state.hosted) === null;
     if (readDeployment) await refreshSpacePolicies();
     if (request !== peopleRequest) return;
     await readUsers(request);
@@ -686,8 +686,8 @@ export function createSettings(deps: SettingsDeps) {
 
   async function refreshAdminComputers(): Promise<void> {
     const request = ++adminComputersRequest;
-    if (!canReadAdminComputers()) {
-      if (!account()?.is_admin) patch({ adminComputers: [], adminComputersStatus: "idle" });
+    if (!untrack(canReadAdminComputers)) {
+      if (!untrack(account)?.is_admin) patch({ adminComputers: [], adminComputersStatus: "idle" });
       return;
     }
     patch({ adminComputersStatus: "loading" });
@@ -695,7 +695,7 @@ export function createSettings(deps: SettingsDeps) {
       const answer = await commands.command<{ computers: AdminComputer[] }>(
         "computer_admin_inventory",
       );
-      if (request !== adminComputersRequest || !canReadAdminComputers()) return;
+      if (request !== adminComputersRequest || !untrack(canReadAdminComputers)) return;
       patch({ adminComputers: answer.computers, adminComputersStatus: "ready" });
     } catch {
       if (request === adminComputersRequest) patch({ adminComputersStatus: "error" });
@@ -920,7 +920,7 @@ export function createSettings(deps: SettingsDeps) {
     () => deps.computerEvents(),
     (count, previous) => {
       if (previous === undefined || count === previous) return;
-      if (deps.open() && deps.section() === "space-computers") {
+      if (untrack(() => deps.open() && deps.section() === "space-computers")) {
         void refreshAdminComputers();
       }
     },

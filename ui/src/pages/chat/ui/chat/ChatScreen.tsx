@@ -225,6 +225,7 @@ export default function ChatScreen(props: ChatScreenProps) {
           fallback={
             <Show
               when={screenPanel()}
+              keyed
               fallback={
                 <ChunkFallback
                   botName={bot().name}
@@ -234,20 +235,17 @@ export default function ChatScreen(props: ChatScreenProps) {
                 />
               }
             >
-              {(Panel) => {
-                const PanelView = Panel();
-                return (
-                  <PanelView
-                    bot={bot().id}
-                    botName={bot().name}
-                    onClose={props.onScreenToggle}
-                    immersive={props.mobile === true}
-                    claim={props.claim}
-                    onClaimed={props.onClaimed}
-                    readOnly={readOnly()}
-                  />
-                );
-              }}
+              {(PanelView) => (
+                <PanelView
+                  bot={bot().id}
+                  botName={bot().name}
+                  onClose={props.onScreenToggle}
+                  immersive={props.mobile === true}
+                  claim={props.claim}
+                  onClaimed={props.onClaimed}
+                  readOnly={readOnly()}
+                />
+              )}
             </Show>
           }
         >

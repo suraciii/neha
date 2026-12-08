@@ -104,13 +104,13 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   );
 
   function endedApproval(approval: GroupApproval) {
-    const bot = identity.botOf(approval.bot);
+    const bot = () => identity.botOf(approval.bot);
     if (isAudienceApproval(approval)) {
       return (
         <GroupApprovalCard
           approval={approval}
-          botName={bot?.name ?? t("group.member")}
-          botPicture={bot?.picture ?? undefined}
+          botName={bot()?.name ?? t("group.member")}
+          botPicture={bot()?.picture ?? undefined}
           waitingName={identity.userNameOf(approval.waiting_on)}
         />
       );
@@ -118,8 +118,8 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     return (
       <ApprovalCard
         approval={approval}
-        botName={bot?.name ?? status.botName()}
-        botPicture={bot?.picture ?? props.bot?.picture ?? undefined}
+        botName={bot()?.name ?? status.botName()}
+        botPicture={bot()?.picture ?? props.bot?.picture ?? undefined}
         group={!!props.group}
         pending={false}
         readOnly={unavailable()}
@@ -712,12 +712,12 @@ export default function MessageTimeline(props: MessageTimelineProps) {
         <Show when={props.group}>
           <For each={props.activities ?? []}>
             {(activity) => {
-              const bot = identity.botOf(activity.bot ?? "");
+              const bot = () => identity.botOf(activity.bot ?? "");
               return (
                 <ActivityCard
                   activity={activity}
-                  botName={bot?.name ?? status.botName()}
-                  botPicture={bot?.picture ?? props.bot?.picture ?? undefined}
+                  botName={bot()?.name ?? status.botName()}
+                  botPicture={bot()?.picture ?? props.bot?.picture ?? undefined}
                   files={props.files}
                   failed={status.failed()}
                   stopped={false}

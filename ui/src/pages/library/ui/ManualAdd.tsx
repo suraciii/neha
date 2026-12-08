@@ -47,16 +47,14 @@ function CustomMcp(props: {
 }) {
   const [name, setName] = createSignal("");
   const [url, setUrl] = createSignal("");
-  const [scope, setScope] = createSignal<"space" | "user">(
-    props.isAdmin && props.members > 1 ? "space" : "user",
-  );
+  const [scope, setScope] = createSignal<"space" | "user" | null>(null);
   const [token, setToken] = createSignal("");
   const chosenScope = (): "space" | "user" =>
-    props.isAdmin && props.members > 1 ? scope() : "user";
+    props.isAdmin && props.members > 1 ? (scope() ?? "space") : "user";
   const ready = () => name().trim() !== "" && url().trim() !== "";
 
   createEffect(
-    () => scope(),
+    () => chosenScope(),
     () => {
       setToken("");
     },
@@ -118,7 +116,7 @@ function CustomMcp(props: {
           <select
             class="input"
             name="server_scope"
-            value={scope()}
+            value={chosenScope()}
             onChange={(event) => setScope(event.currentTarget.value as "space" | "user")}
           >
             <option value="space">{t("plugins.connection.scope.space")}</option>
@@ -166,12 +164,14 @@ function CustomSkill(props: {
   const [name, setName] = createSignal("");
   const [description, setDescription] = createSignal("");
   const [body, setBody] = createSignal("");
-  const [library, setLibrary] = createSignal(props.isAdmin ? "space" : (owned()[0]?.id ?? ""));
+  const [library, setLibrary] = createSignal<string | null>(null);
   const [scripts, setScripts] = createSignal<ScriptDraft[]>([]);
   let scriptSequence = 0;
   const chosenLibrary = () => {
     const chosen = library();
-    if (chosen === "space") return props.isAdmin ? "space" : (owned()[0]?.id ?? "");
+    if (chosen === null || chosen === "space") {
+      return props.isAdmin ? "space" : (owned()[0]?.id ?? "");
+    }
     return owned().some((bot) => bot.id === chosen) ? chosen : (owned()[0]?.id ?? "");
   };
   const canAdd = () => props.isAdmin || owned().length > 0;

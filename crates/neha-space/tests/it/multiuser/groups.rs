@@ -1398,8 +1398,19 @@ async fn group_addresses_resolve_unique_names_all_replies_and_users() {
     .await;
     assert_eq!(queued_bots(&all), fixture.bots);
     assert_eq!(all["status"], "queued");
+    for run in all["runs"].as_array().unwrap() {
+        let run: Id = serde_json::from_value(run["run"].clone()).unwrap();
+        group_run(&mut fixture.owner, run, "succeeded").await;
+    }
 
-    // A Reply to a User's Message addresses no Bot. A Reply to a Bot does.
+    // A Reply to a User's Message addresses no Bot, whether the Thread has no
+    // Bot participants or multiple Bot participants. A Reply to a Bot does.
+    let user_only_message: Id = ambiguous["message"].as_str().unwrap().parse().unwrap();
+    let mut user_only_reply = group_message(fixture.group, "replying to a User-only Message");
+    user_only_reply.reply_to = Some(user_only_message);
+    let user_only_reply = group_send(&mut fixture.owner, user_only_reply).await;
+    assert!(queued_bots(&user_only_reply).is_empty());
+
     let user_message = all["message"].as_str().unwrap().parse().unwrap();
     let mut reply = group_message(fixture.group, "replying to a User");
     reply.reply_to = Some(user_message);

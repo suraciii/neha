@@ -45,9 +45,10 @@ function BoardFormSheet(props: {
   onClose: () => void;
   onSaved: (result: BoardFormResult) => void;
 }) {
-  const [name, setName] = createSignal(props.board?.name ?? "");
-  const [claimants, setClaimants] = createSignal<string[]>(props.board?.claimants ?? []);
-  const [tags, setTags] = createSignal(props.board?.tags.join(", ") ?? "");
+  // Callers pass an immutable open-sheet snapshot for `board`.
+  const [name, setName] = createSignal(() => props.board?.name ?? "");
+  const [claimants, setClaimants] = createSignal<string[]>(() => props.board?.claimants ?? []);
+  const [tags, setTags] = createSignal(() => props.board?.tags.join(", ") ?? "");
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   let input: HTMLInputElement | undefined;

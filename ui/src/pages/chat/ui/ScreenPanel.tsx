@@ -264,14 +264,14 @@ export default function ScreenPanel(props: ScreenPanelProps) {
   }
 
   function claim() {
-    if (readOnly() || untrack(claiming) || untrack(controlled)) return;
+    if (untrack(readOnly) || untrack(claiming) || untrack(controlled)) return;
     setError(null);
     setClaiming(true);
     screen?.claim();
   }
 
   function giveBack() {
-    if (readOnly() || untrack(releasing)) return;
+    if (untrack(readOnly) || untrack(releasing)) return;
     setError(null);
     setReleasing(true);
     screen?.release();

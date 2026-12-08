@@ -24,6 +24,7 @@ jobs:
   validate:
     name: Validate Stable release
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       contents: write
     outputs:
@@ -58,6 +59,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: refs/tags/${{ steps.tag.outputs.tag }}
+          persist-credentials: false
 
       - name: Record the validated commit
         id: commit
@@ -116,9 +118,11 @@ jobs:
     name: Windows installer
     needs: validate
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
@@ -128,11 +132,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.validate.outputs.commit_sha }}
-
-      - name: Restore Cargo cache
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          key: ${{ hashFiles('Cargo.toml') }}
+          persist-credentials: false
 
       - name: Install pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -143,6 +143,7 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
+          package-manager-cache: false
 
       - name: Test the Windows runtime
         run: cargo test --locked -p neha-computer --test it --all-features
@@ -353,6 +354,11 @@ jobs:
             if ($space -and -not $space.HasExited) { Stop-Process -Id $space.Id -Force }
           }
 
+      - name: Attest Windows release installer provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: apps/desktop/dist/Neha-Setup-${{ needs.validate.outputs.version }}.exe
+
       - name: Upload the Windows release assets
         shell: pwsh
         env:
@@ -376,6 +382,8 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     env:
       NEHA_ANDROID_VERSION_NAME: ${{ needs.validate.outputs.version }}
       NEHA_ANDROID_VERSION_CODE: ${{ needs.validate.outputs.version_code }}
@@ -400,6 +408,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.validate.outputs.commit_sha }}
+          persist-credentials: false
 
       - name: Install Java
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
@@ -416,6 +425,7 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
+          package-manager-cache: false
 
       - name: Install the Android SDK packages
         run: |
@@ -480,6 +490,11 @@ jobs:
             --version "$NEHA_ANDROID_VERSION_NAME" \
             --min-sdk "$min_sdk"
 
+      - name: Attest Android release APK provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/Neha-${{ needs.validate.outputs.version }}-release.apk
+
       - name: Upload the Android release assets
         env:
           GH_TOKEN: ${{ github.token }}
@@ -498,6 +513,7 @@ jobs:
     name: Publish the complete release
     needs: [validate, windows, android]
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       contents: write
     env:
@@ -509,6 +525,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.validate.outputs.commit_sha }}
+          persist-credentials: false
 
       - name: Verify every draft asset and publish
         run: |

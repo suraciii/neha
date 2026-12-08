@@ -1,7 +1,7 @@
 // The package contents that are read only while their detail surface is open.
 // The package and Added lists keep summaries; this model owns the slower tool
 // and Skill reads, their request generations, and their failure states.
-import { createSignal } from "solid-js";
+import { createSignal, untrack } from "solid-js";
 import type {
   Commands,
   McpToolsResult,
@@ -38,7 +38,7 @@ export function createCapabilities(commands: Commands) {
   let generation = 0;
 
   async function loadServerTools(server: string, _refresh = false): Promise<void> {
-    const held = serverTools()[server];
+    const held = untrack(serverTools)[server];
     const request = (toolRequests.get(server) ?? 0) + 1;
     const readGeneration = generation;
     toolRequests.set(server, request);
@@ -78,7 +78,7 @@ export function createCapabilities(commands: Commands) {
   }
 
   async function loadSkillDetail(skill: string, refresh = false): Promise<void> {
-    const held = skillDetails()[skill];
+    const held = untrack(skillDetails)[skill];
     if (!refresh && (held?.status === "loading" || held?.status === "ready")) return;
     const request = (skillRequests.get(skill) ?? 0) + 1;
     const readGeneration = generation;

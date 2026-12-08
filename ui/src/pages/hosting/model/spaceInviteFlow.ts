@@ -2,6 +2,7 @@
 
 import { type Accessor, createEffect, createSignal, type Setter } from "solid-js";
 import { t } from "@/shared/i18n";
+import { browserLocation } from "@/shared/lib/navigation";
 import type { SpaceInvitationLookup, SpaceInviteMode } from "../ui/SpaceInviteView";
 import { call, HostError } from "./hostApi";
 import type { Account, Config } from "./hostTypes";
@@ -138,7 +139,7 @@ export function createSpaceInviteFlow(deps: SpaceInviteDeps) {
           throw new HostError(t("host.error.generic"));
         }
         deps.setNotice(t("host.space_invite.opening"));
-        window.location.assign(answer.url);
+        browserLocation.assign(answer.url);
       })
       .finally(() => {
         if (spaceInviteNeedsName() && spaceInviteNameError()) {
@@ -314,7 +315,7 @@ export function createSpaceInviteFlow(deps: SpaceInviteDeps) {
           throw new HostError(t("host.error.generic"));
         }
         deps.setNotice(t("host.space_invite.opening"));
-        window.location.assign(answer.url);
+        browserLocation.assign(answer.url);
       })
       .finally(() => {
         if (focusEmail) queueMicrotask(() => deps.refs.email?.focus());

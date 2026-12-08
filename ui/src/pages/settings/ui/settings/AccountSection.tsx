@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createSignal, For, Show } from "solid-js";
 import type { Account, AuthenticatorStart, Session, User } from "@/shared/api";
 import { type BridgeResult, spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
@@ -92,9 +92,6 @@ export default function AccountSection(
       const bridge = desktopYourSpaces();
       if (!bridge?.openYourSpaces || !bridge.hostedRoot) return;
       let active = true;
-      onCleanup(() => {
-        active = false;
-      });
       void bridge.hostedRoot().then(
         (root) => {
           if (active) setDesktopRoot(root);
@@ -103,6 +100,9 @@ export default function AccountSection(
           if (active) setDesktopRoot(null);
         },
       );
+      return () => {
+        active = false;
+      };
     },
   );
   // The Account panel: whether the way to end every session is armed by a first

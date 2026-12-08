@@ -1,4 +1,4 @@
-import { createEffect, createSignal, onSettled, Show } from "solid-js";
+import { createEffect, createSignal, onSettled, Show, untrack } from "solid-js";
 import type { Message, TaskView, ThreadSummary } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
@@ -286,8 +286,8 @@ export default function ChatView(props: ChatViewProps) {
   // the new object: only a different Group resets the view.
   let groupIdentity: string | null | undefined;
   createEffect(
-    () => props.group?.id,
-    (group) => {
+    () => [props.group?.id, props.conversationId, props.retiring === true] as const,
+    ([group, conversationId, retiring]) => {
       const known = groupIdentity;
       groupIdentity = group;
       const different = known !== group;
@@ -304,15 +304,18 @@ export default function ChatView(props: ChatViewProps) {
       // A deep link records the Thread it opens in history after the Group
       // arrives, so every answer about the Group offers to restore it. A Group
       // refreshed in place leaves an open Thread open.
-      const overlay = recordedOverlay(props.conversationId);
-      if (overlay) restoreRecordedOverlay();
+      const overlay = recordedOverlay(conversationId);
+      if (overlay) restoreRecordedOverlay(conversationId, retiring);
       else if (different) setThreadId(null);
     },
   );
   createEffect(
-    () => props.threadRequest,
+    () => {
+      const request = props.threadRequest;
+      return request && request.group === props.group?.id ? request : null;
+    },
     (request) => {
-      if (request && request.group === props.group?.id) openThread(request.thread);
+      if (request) untrack(() => openThread(request.thread));
     },
   );
   createEffect(
@@ -402,12 +405,18 @@ export default function ChatView(props: ChatViewProps) {
     });
   }
 
-  const composer = createComposer(
-    props,
-    identity,
-    timeline.joinFoot,
-    props.group ? sendFromGroup : props.onSend,
-  );
+  function sendFromView(
+    text: string,
+    file: File | null,
+    route?: Parameters<ChatViewProps["onSend"]>[2],
+    inFlightMode?: Parameters<ChatViewProps["onSend"]>[3],
+    onSent?: Parameters<ChatViewProps["onSend"]>[4],
+  ) {
+    if (!props.group) return props.onSend(text, file, route, inFlightMode, onSent);
+    return sendFromGroup(text, file, route, inFlightMode);
+  }
+
+  const composer = createComposer(props, identity, timeline.joinFoot, sendFromView);
 
   const openedThread = () => {
     return props.group && threadId() !== null ? threadId() : null;
@@ -416,14 +425,14 @@ export default function ChatView(props: ChatViewProps) {
   // A view the page is retiring takes its overlays with it, so a hidden Chat
   // never keeps a viewer, Thread, or member sheet over the surface that replaced it.
   createEffect(
-    () => props.retiring,
-    (leaving) => {
-      if (!leaving) return;
+    () => (props.retiring ? props.conversationId : null),
+    (conversationId) => {
+      if (conversationId === null) return;
       for (const close of overlayClosers.splice(0)) close();
       overlayStack.splice(0);
       overlayClosing = false;
       currentOverlay = null;
-      if (recordedOverlay(props.conversationId) !== null) {
+      if (recordedOverlay(conversationId) !== null) {
         history.replaceState({ ...(history.state ?? {}), nehaOverlay: null }, "");
       }
     },
@@ -552,8 +561,8 @@ export default function ChatView(props: ChatViewProps) {
     }
   }
 
-  function restoreRecordedOverlay() {
-    const initial = props.retiring ? null : recordedOverlay(props.conversationId);
+  function restoreRecordedOverlay(conversationId: string, retiring: boolean) {
+    const initial = retiring ? null : recordedOverlay(conversationId);
     if (initial === null || currentOverlay !== null) return;
     if (initial.kind === "page" && initial.thread) {
       showOverlay({ kind: "thread", thread: initial.thread });
@@ -562,12 +571,11 @@ export default function ChatView(props: ChatViewProps) {
   }
 
   createEffect(
-    () => props.conversationId,
-    () => restoreRecordedOverlay(),
+    () => [props.conversationId, props.retiring === true] as const,
+    ([conversationId, retiring]) => restoreRecordedOverlay(conversationId, retiring),
   );
 
   onSettled(() => {
-    restoreRecordedOverlay();
     const onPopState = () => {
       if (props.retiring) return;
       overlayClosing = false;
@@ -718,31 +726,32 @@ export default function ChatView(props: ChatViewProps) {
       </div>
 
       <Show when={openedThread()} keyed>
-        {(thread) => {
-          const group = props.group;
-          return group ? (
-            <ThreadView
-              {...props}
-              group={group}
-              thread={thread}
-              summaries={summaries()}
-              tasks={tasks()}
-              titles={taskTitles()}
-              onCreateTask={(root) => setTaskForm({ mode: "create", root })}
-              onPromoteTask={(root) => setTaskForm({ mode: "promote", root })}
-              onEditTask={(task) => setTaskForm({ mode: "edit", task })}
-              onTaskChanged={() => {
-                if (props.group) {
-                  void loadTasks(props.group.id);
-                  void loadThreads(props.group.id);
-                  if (props.group.board_id) void loadBoardTasks(props.group.board_id);
-                }
-              }}
-              onClose={closeThread}
-              onOpenPage={showPage}
-            />
-          ) : null;
-        }}
+        {(thread) => (
+          <Show when={props.group}>
+            {(group) => (
+              <ThreadView
+                {...props}
+                group={group()}
+                thread={thread}
+                summaries={summaries()}
+                tasks={tasks()}
+                titles={taskTitles()}
+                onCreateTask={(root) => setTaskForm({ mode: "create", root })}
+                onPromoteTask={(root) => setTaskForm({ mode: "promote", root })}
+                onEditTask={(task) => setTaskForm({ mode: "edit", task })}
+                onTaskChanged={() => {
+                  if (props.group) {
+                    void loadTasks(props.group.id);
+                    void loadThreads(props.group.id);
+                    if (props.group.board_id) void loadBoardTasks(props.group.board_id);
+                  }
+                }}
+                onClose={closeThread}
+                onOpenPage={showPage}
+              />
+            )}
+          </Show>
+        )}
       </Show>
 
       <ChatOverlays
@@ -756,15 +765,22 @@ export default function ChatView(props: ChatViewProps) {
 
       <Show when={props.group && taskForm()}>
         {(form) => {
-          const current = form();
+          const task = () => {
+            const current = form();
+            return current.mode === "edit" ? current.task : undefined;
+          };
+          const rootMessage = () => {
+            const current = form();
+            return current.mode === "create" || current.mode === "promote"
+              ? current.root
+              : undefined;
+          };
           return (
             <TaskFormSheet
-              mode={current.mode}
+              mode={form().mode}
               group={props.group!}
-              task={current.mode === "edit" ? current.task : undefined}
-              rootMessage={
-                current.mode === "create" || current.mode === "promote" ? current.root : undefined
-              }
+              task={task()}
+              rootMessage={rootMessage()}
               tasks={tasks()}
               titles={taskTitles()}
               bots={props.bots ?? []}

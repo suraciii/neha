@@ -535,8 +535,9 @@ impl RunningHosting {
     }
 
     /// Runs one maintenance round for durable-cleanup integration assertions.
+    /// Returns `true` when this Pod acquired the maintenance lock and ran the round.
     #[cfg(feature = "test-support")]
-    pub async fn maintenance_round_for_test(&self) -> Result<(), HostingError> {
+    pub async fn maintenance_round_for_test(&self) -> Result<bool, HostingError> {
         self.hosting.maintenance_round().await
     }
 
@@ -988,6 +989,7 @@ impl Hosting {
         let maintenance_hosting = Arc::downgrade(&self);
         let maintenance = tokio::spawn(async move {
             loop {
+                tokio::time::sleep(SPACE_PURGE_INTERVAL).await;
                 let Some(hosting) = maintenance_hosting.upgrade() else {
                     break;
                 };
@@ -999,8 +1001,6 @@ impl Hosting {
                         "Hosting maintenance will be retried"
                     );
                 }
-                drop(hosting);
-                tokio::time::sleep(SPACE_PURGE_INTERVAL).await;
             }
         });
         #[cfg(feature = "postgres")]

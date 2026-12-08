@@ -2912,7 +2912,6 @@ async fn durable_worker_cleanup_survives_host_restart_and_expired_queue_entries(
         .execute(&admin)
         .await
         .unwrap();
-    supervisor.state.fail_next.store(false, Ordering::SeqCst);
     let restarted_host = Node::start(
         tempfile::tempdir().unwrap(),
         (*pool).clone(),
@@ -2922,8 +2921,13 @@ async fn durable_worker_cleanup_survives_host_restart_and_expired_queue_entries(
         None,
     )
     .await;
-    space.running.maintenance_round_for_test().await.unwrap();
-    supervisor.wait_for_calls(5).await;
+    let calls_before = supervisor.state.epochs.lock().unwrap().len();
+    supervisor.state.fail_next.store(false, Ordering::SeqCst);
+    assert!(
+        space.running.maintenance_round_for_test().await.unwrap(),
+        "maintenance round must acquire its lock and run"
+    );
+    supervisor.wait_for_calls(calls_before + 1).await;
     let remaining: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM space_worker_cleanups WHERE space_id = $1")
             .bind(space_id.as_uuid())

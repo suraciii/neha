@@ -1,5 +1,5 @@
 import type { Accessor, StoreSetter } from "solid-js";
-import { onCleanup } from "solid-js";
+import { onCleanup, untrack } from "solid-js";
 import type { Account, AuthenticatorStart, Commands, Session } from "@/shared/api";
 import { ProtocolError } from "@/shared/api";
 import type { SettingsState } from "../store";
@@ -26,8 +26,8 @@ export function createSessionSection(deps: SessionSectionDeps) {
 
   async function refreshSessions(): Promise<void> {
     const request = ++sessionsRequest;
-    if (state.hosted !== false) {
-      const failed = state.manageError === sessionsFailure;
+    if (untrack(() => state.hosted) !== false) {
+      const failed = untrack(() => state.manageError) === sessionsFailure;
       sessionsFailure = null;
       patch({
         sessions: [],
@@ -45,7 +45,7 @@ export function createSessionSection(deps: SessionSectionDeps) {
         sessionsStatus: "ready",
         // A successful retry clears the failure this read owns, not a newer
         // refusal another Settings command wrote.
-        ...(state.manageError === sessionsFailure ? { manageError: null } : {}),
+        ...(untrack(() => state.manageError) === sessionsFailure ? { manageError: null } : {}),
       });
       sessionsFailure = null;
     } catch (reason) {

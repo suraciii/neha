@@ -30,7 +30,7 @@ const WATCHDOG_TICK: Duration = Duration::from_millis(250);
 #[allow(dead_code)]
 pub const LEASE_EXPIRY: Duration = Duration::from_secs(15);
 /// The transaction-scoped advisory lock that elects one wakeup scanner.
-pub const WAKE_SCANNER_LOCK: i64 = 734_220_004;
+pub const WAKE_SCANNER_LOCK: i32 = 734_220_004;
 
 /// One running Pod's membership and heartbeat.
 pub struct ClusterNode {
@@ -436,10 +436,12 @@ pub async fn try_wake_scanner_lock(
     pool: &PgPool,
 ) -> Result<Option<sqlx::Transaction<'static, sqlx::Postgres>>, StoreError> {
     let mut transaction = pool.begin().await?;
-    let elected: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
-        .bind(WAKE_SCANNER_LOCK)
-        .fetch_one(&mut *transaction)
-        .await?;
+    let elected: bool = sqlx::query_scalar(
+        "SELECT pg_try_advisory_xact_lock($1, hashtext(COALESCE(current_schema(), '')))",
+    )
+    .bind(WAKE_SCANNER_LOCK)
+    .fetch_one(&mut *transaction)
+    .await?;
     Ok(elected.then_some(transaction))
 }
 

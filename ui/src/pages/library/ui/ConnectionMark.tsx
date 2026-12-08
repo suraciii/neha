@@ -1,4 +1,4 @@
-import type { Accessor } from "solid-js";
+import { type Accessor, Show } from "solid-js";
 import { t } from "@/shared/i18n";
 import type { PackageConnection, ServerConnection } from "../model/selectors";
 
@@ -7,7 +7,6 @@ export type ConnectionState = ServerConnection | PackageConnection;
 // The same three User-facing connection states appear in directory rows,
 // installed rows, the connection section, and the add flow.
 export default function ConnectionMark(props: { state: Accessor<ConnectionState> }) {
-  if (props.state() === "none") return null;
   const label = () => {
     switch (props.state()) {
       case "connected":
@@ -35,9 +34,11 @@ export default function ConnectionMark(props: { state: Accessor<ConnectionState>
     }
   };
   return (
-    <span class={`state state--${tone()}`} data-connection-state={props.state()}>
-      <span class="dot" />
-      {label()}
-    </span>
+    <Show when={props.state() !== "none"}>
+      <span class={`state state--${tone()}`} data-connection-state={props.state()}>
+        <span class="dot" />
+        {label()}
+      </span>
+    </Show>
   );
 }

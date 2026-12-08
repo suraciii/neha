@@ -13,6 +13,21 @@ from datetime import datetime, timezone
 
 DEFAULT_RECIPE = 'ci'
 
+RUST_RECIPES = frozenset({
+    'bench-replay',
+    'check-postgres-build',
+    'clippy',
+    'deny',
+    'doc',
+    'fmt',
+    'test',
+    'test-bwrap',
+    'test-chaos',
+    'test-pg',
+    'test-s3',
+    'wire-types',
+})
+
 
 def timestamp():
     return datetime.now(timezone.utc).isoformat()
@@ -78,26 +93,34 @@ def run(root, evidence, recipe=DEFAULT_RECIPE):
     timeline = []
     try:
         report['before'] = snapshot(root, evidence, 'before')
-        report['tool_versions'] = {
-            tool: subprocess.check_output(command, cwd=root, stderr=subprocess.STDOUT).decode().strip()
-            for tool, command in {
+        # Recipe names, in execution order, from just's own dump. Dry-run
+        # output cannot be used: it lists command lines, and a multi-line
+        # recipe breaks the one-line-per-recipe assumption.
+        dump = json.loads(subprocess.check_output(
+            ['just', '--dump', '--dump-format', 'json'],
+            cwd=root, stderr=subprocess.STDOUT,
+        ).decode())
+        recipes = recipe_order(dump, recipe)
+        # Only probe rustc/cargo for recipes that use Rust: invoking rustc
+        # inside the workspace reads rust-toolchain.toml and would trigger
+        # rustup to download the pinned toolchain on non-Rust CI jobs.
+        tool_commands = {
+            'just': ['just', '--version'],
+            'python': ['python3', '--version'],
+        }
+        if any(step in RUST_RECIPES for step in recipes):
+            tool_commands = {
                 'rustc': ['rustc', '-Vv'],
                 'cargo': ['cargo', '-V'],
-                'just': ['just', '--version'],
-                'python': ['python3', '--version'],
-            }.items()
+                **tool_commands,
+            }
+        report['tool_versions'] = {
+            tool: subprocess.check_output(command, cwd=root, stderr=subprocess.STDOUT).decode().strip()
+            for tool, command in tool_commands.items()
         }
         (evidence / 'report.json').write_text(json.dumps(report, indent=2) + '\n')
         with (evidence / 'gate.log').open('wb') as log, \
                 (evidence / 'timeline.log').open('w') as steps:
-            # Recipe names, in execution order, from just's own dump. Dry-run
-            # output cannot be used: it lists command lines, and a multi-line
-            # recipe breaks the one-line-per-recipe assumption.
-            dump = json.loads(subprocess.check_output(
-                ['just', '--dump', '--dump-format', 'json'],
-                cwd=root, stderr=subprocess.STDOUT,
-            ).decode())
-            recipes = recipe_order(dump, recipe)
             for step in recipes:
                 started = datetime.now(timezone.utc)
                 header = f"==> {step}\n".encode()

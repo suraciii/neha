@@ -1,5 +1,5 @@
 import type { Accessor, Setter, StoreSetter } from "solid-js";
-import { createEffect, createSignal } from "solid-js";
+import { createEffect, createSignal, untrack } from "solid-js";
 import type {
   Account,
   Approval,
@@ -472,12 +472,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   }
   let runGeneration = 0;
   let navigationGeneration = 0;
-  let shellSurface = `${view()}|${settingsOpen()}|${searchOpen()}`;
   createEffect(
     () => `${view()}|${settingsOpen()}|${searchOpen()}`,
-    (next) => {
-      if (next === shellSurface) return;
-      shellSurface = next;
+    (next, previous) => {
+      if (previous === undefined || next === previous) return;
       navigationGeneration += 1;
     },
   );
@@ -3211,21 +3209,26 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     request: string,
     localComputerId: string | null | undefined,
   ) {
-    const intent = takeoverIntent();
-    if (!intent || intent.run !== run || intent.request !== request) return;
-    const waiting = chatState.waits[run];
-    if (takeoverCanControl(localComputerId)) return;
-    const pending = chatState.takeover;
-    if (pending?.run === run && pending.request === request && pending.takeControl) {
+    const decision = untrack(() => {
+      const intent = takeoverIntent();
+      if (!intent || intent.run !== run || intent.request !== request) return "ignore" as const;
+      const waiting = chatState.waits[run];
+      if (takeoverCanControl(localComputerId)) return "ignore" as const;
+      const pending = chatState.takeover;
+      if (pending?.run === run && pending.request === request && pending.takeControl) {
+        return "cancel-inflight" as const;
+      }
+      return waiting?.answer === "take_control" ? ("withdraw" as const) : ("ignore" as const);
+    });
+    if (decision === "ignore") return;
+    if (decision === "cancel-inflight") {
       takeoverCancellation.current = { run, request };
       updateShell({ error: takeoverUnavailableError() });
       return;
     }
-    if (waiting?.answer === "take_control") {
-      setTakeoverClaim(false);
-      setScreenOpen(false);
-      await decideTakeover(run, false, localComputerId, true);
-    }
+    setTakeoverClaim(false);
+    setScreenOpen(false);
+    await untrack(() => decideTakeover(run, false, localComputerId, true));
   }
 
   // Reads the place of the Run this page follows, once, from the record.
