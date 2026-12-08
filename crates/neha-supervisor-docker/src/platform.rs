@@ -80,9 +80,13 @@ pub fn bridge_plan(
             })
         }
         Platform::Linux => {
+            // The gateway is the only address the Worker can use to reach the
+            // bridge, so a wildcard is no route at all. Treat it exactly like
+            // a missing gateway instead of binding every interface.
+            let gateway = gateway.filter(|gateway| !gateway.is_unspecified());
             let gateway = gateway.ok_or_else(|| {
                 format!(
-                    "the Docker network {network:?} reported no gateway; create it with a bridge driver or remove it so the Supervisor can"
+                    "the Docker network {network:?} reported no gateway a Worker can reach; create it with a bridge driver or remove it so the Supervisor can"
                 )
             })?;
             let bind = match requested_bind {
@@ -146,6 +150,38 @@ mod tests {
     fn linux_without_a_gateway_refuses_to_guess() {
         let error = bridge_plan(Platform::Linux, "neha-local-workers", None, None).unwrap_err();
         assert!(error.contains("no gateway"), "{error}");
+    }
+
+    #[test]
+    fn linux_refuses_an_unspecified_gateway() {
+        // `0.0.0.0` and `::` are wildcards, not the network's gateway. Binding
+        // one would listen on every interface while the Worker's ExtraHosts
+        // entry pointed nowhere.
+        for gateway in ["0.0.0.0", "::"] {
+            let gateway: IpAddr = gateway.parse().unwrap();
+            let error = bridge_plan(Platform::Linux, "neha-local-workers", Some(gateway), None)
+                .unwrap_err();
+            assert!(error.contains("no gateway"), "{error}");
+            let error = bridge_plan(
+                Platform::Linux,
+                "neha-local-workers",
+                Some(gateway),
+                Some(gateway),
+            )
+            .unwrap_err();
+            assert!(error.contains("no gateway"), "{error}");
+        }
+    }
+
+    #[test]
+    fn linux_accepts_a_valid_ipv6_gateway() {
+        let gateway: IpAddr = "fd00::1".parse().unwrap();
+        let plan = bridge_plan(Platform::Linux, "neha-local-workers", Some(gateway), None).unwrap();
+        assert_eq!(plan.bind, gateway);
+        assert_eq!(
+            plan.extra_hosts,
+            vec!["host.docker.internal:fd00::1".to_owned()]
+        );
     }
 
     #[test]

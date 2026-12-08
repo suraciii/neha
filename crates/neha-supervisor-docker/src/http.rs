@@ -453,9 +453,9 @@ mod tests {
         if request.path.starts_with("/containers/create") {
             return Ok(json!({"Id": "container-id"}));
         }
-        if request.path
-            == "/containers/json?all=1&filters=%7B%22label%22%3A%5B%22neha.worker%3D1%22%2C%22neha.space_id%3D01a22339-d491-72c4-96c4-aa076e308e2f%22%5D%7D"
-        {
+        // The label filter is the Supervisor's own; this fake only has to
+        // answer an empty list for any Space cleanup.
+        if request.path.starts_with("/containers/json") {
             return Ok(json!([]));
         }
         Err(DockerError::http(request, 500, "unexpected request"))

@@ -11,6 +11,24 @@ use serde_json::json;
 
 use crate::config::{Resources, is_docker_name};
 
+/// The positive marker every container and volume this Supervisor creates
+/// carries.
+///
+/// A containerized deployment labels its Workers with `neha.worker=1` and may
+/// share the machine and the Docker engine with this Supervisor. A cleanup
+/// that listed every Worker on the engine would therefore stop that
+/// deployment's Workers, so every enumeration filters on this marker instead.
+pub const LOCAL_OWNER_LABEL: &str = "neha.local.supervisor";
+
+/// The value of [`LOCAL_OWNER_LABEL`].
+pub const LOCAL_OWNER_VALUE: &str = "1";
+
+/// The `key=value` ownership marker, as a label filter names it.
+#[must_use]
+pub fn local_owner_label() -> String {
+    format!("{LOCAL_OWNER_LABEL}={LOCAL_OWNER_VALUE}")
+}
+
 /// The container name of one Computer's Worker.
 #[must_use]
 pub fn container_name(computer: &str) -> String {
@@ -137,6 +155,7 @@ pub fn plan_worker(
     let mut labels = BTreeMap::from([
         ("neha.worker".to_owned(), "1".to_owned()),
         ("neha.computer".to_owned(), request.computer.to_owned()),
+        (LOCAL_OWNER_LABEL.to_owned(), LOCAL_OWNER_VALUE.to_owned()),
     ]);
     if let Some(space_id) = request.space_id {
         labels.insert("neha.space_id".to_owned(), space_id.to_owned());
@@ -263,6 +282,9 @@ pub struct RestartPolicy {
 pub fn reset_container_config(image: &str, volume: &str) -> serde_json::Value {
     json!({
         "Image": image,
+        // Only this Supervisor removes the helper. The marker keeps a leftover
+        // helper identifiable without making it look like a Worker.
+        "Labels": {LOCAL_OWNER_LABEL: LOCAL_OWNER_VALUE},
         "Entrypoint": ["/bin/sh", "-c"],
         "Cmd": ["rm -rf -- /workspace/* /workspace/.[!.]* /workspace/..?* && chown 10001:10001 /workspace"],
         "User": "0:0",
@@ -284,7 +306,28 @@ pub fn reset_container_config(image: &str, volume: &str) -> serde_json::Value {
 /// The label filter that lists every Worker of one Space.
 #[must_use]
 pub fn space_worker_filters(space_id: &str) -> serde_json::Value {
-    json!({"label": ["neha.worker=1", format!("neha.space_id={space_id}")]})
+    json!({"label": [
+        "neha.worker=1",
+        format!("neha.space_id={space_id}"),
+        local_owner_label(),
+    ]})
+}
+
+/// The label filter that lists every Worker this Supervisor created.
+#[must_use]
+pub fn local_worker_filters() -> serde_json::Value {
+    json!({"label": ["neha.worker=1", local_owner_label()]})
+}
+
+/// The label filter that lists every Workspace volume of one Space that this
+/// Supervisor created.
+#[must_use]
+pub fn space_volume_filters(space_id: &str) -> serde_json::Value {
+    json!({"label": [
+        "neha.worker=1",
+        format!("neha.space_id={space_id}"),
+        local_owner_label(),
+    ]})
 }
 
 /// Whether a value is a canonical lowercase UUID.
@@ -400,7 +443,11 @@ mod tests {
         assert!(host.get("Binds").is_none());
         assert_eq!(
             config["Labels"],
-            json!({"neha.computer": COMPUTER, "neha.worker": "1"})
+            json!({
+                "neha.computer": COMPUTER,
+                "neha.local.supervisor": "1",
+                "neha.worker": "1",
+            })
         );
     }
 
@@ -457,6 +504,7 @@ mod tests {
             value(&plan)["Labels"],
             json!({
                 "neha.computer": COMPUTER,
+                "neha.local.supervisor": "1",
                 "neha.space_id": SPACE,
                 "neha.worker": "1"
             })
@@ -499,6 +547,10 @@ mod tests {
     #[test]
     fn a_reset_helper_only_mounts_the_workspace() {
         let config = reset_container_config("neha-worker:dev", "neha-local-ws-example");
+        assert_eq!(
+            config["Labels"],
+            json!({LOCAL_OWNER_LABEL: LOCAL_OWNER_VALUE})
+        );
         assert_eq!(config["Entrypoint"], json!(["/bin/sh", "-c"]));
         assert_eq!(config["User"], "0:0");
         assert_eq!(
@@ -520,7 +572,29 @@ mod tests {
     fn the_space_filter_names_the_worker_label_and_space() {
         assert_eq!(
             space_worker_filters(SPACE),
-            json!({"label": ["neha.worker=1", format!("neha.space_id={SPACE}")]})
+            json!({"label": [
+                "neha.worker=1",
+                format!("neha.space_id={SPACE}"),
+                "neha.local.supervisor=1",
+            ]})
+        );
+    }
+
+    #[test]
+    fn the_local_filters_name_only_this_supervisors_resources() {
+        // The ownership marker is what separates this Supervisor's Workers
+        // and volumes from a containerized deployment's on the same engine.
+        assert_eq!(
+            local_worker_filters(),
+            json!({"label": ["neha.worker=1", "neha.local.supervisor=1"]})
+        );
+        assert_eq!(
+            space_volume_filters(SPACE),
+            json!({"label": [
+                "neha.worker=1",
+                format!("neha.space_id={SPACE}"),
+                "neha.local.supervisor=1",
+            ]})
         );
     }
 }
