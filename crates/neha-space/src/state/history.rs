@@ -437,9 +437,9 @@ impl HistoryCollection<MessageView> {
 }
 
 impl HistoryCollection<FileView> {
-    /// Looks up one File by its `(identifier, Conversation)` key.
-    pub fn get(&self, key: &(Id, Id)) -> Option<&FileView> {
-        self.get_keyed(key)
+    /// Looks up one File in a Conversation.
+    pub fn get(&self, chat: Id, id: Id) -> Option<&FileView> {
+        self.get_keyed(&(id, chat))
     }
 }
 
@@ -826,7 +826,7 @@ mod tests {
             .insert((first, scope), HistoryChange::Upsert(updated.clone()));
         files.apply(&delta);
         assert_eq!(ids(&files), vec![second, first]);
-        assert_eq!(files.get(&(first, scope)), Some(&updated));
+        assert_eq!(files.get_keyed(&(first, scope)), Some(&updated));
         assert_eq!(
             files.remove_scopes(&HashSet::from([scope])).unwrap().len(),
             2
@@ -844,8 +844,8 @@ mod tests {
         let mut files = HistoryCollection::from_complete([original.clone()]);
         files.push(foreign.clone());
         assert_eq!(files.len(), 2);
-        assert_eq!(files.get(&(first, first_scope)), Some(&original));
-        assert_eq!(files.get(&(first, second_scope)), Some(&foreign));
+        assert_eq!(files.get_keyed(&(first, first_scope)), Some(&original));
+        assert_eq!(files.get_keyed(&(first, second_scope)), Some(&foreign));
 
         let mut delta = HistoryDelta::default();
         let updated_foreign = file(first, second_scope, 3, "updated");
@@ -854,8 +854,11 @@ mod tests {
             HistoryChange::Upsert(updated_foreign.clone()),
         );
         files.apply(&delta);
-        assert_eq!(files.get(&(first, first_scope)), Some(&original));
-        assert_eq!(files.get(&(first, second_scope)), Some(&updated_foreign));
+        assert_eq!(files.get_keyed(&(first, first_scope)), Some(&original));
+        assert_eq!(
+            files.get_keyed(&(first, second_scope)),
+            Some(&updated_foreign)
+        );
 
         assert_eq!(
             files
@@ -864,8 +867,11 @@ mod tests {
                 .len(),
             1
         );
-        assert!(files.get(&(first, first_scope)).is_none());
-        assert_eq!(files.get(&(first, second_scope)), Some(&updated_foreign));
+        assert!(files.get_keyed(&(first, first_scope)).is_none());
+        assert_eq!(
+            files.get_keyed(&(first, second_scope)),
+            Some(&updated_foreign)
+        );
     }
 
     #[test]
@@ -892,12 +898,12 @@ mod tests {
             .insert((second, chat), HistoryChange::Recreate(recreated.clone()));
         files.apply(&delta);
         assert_eq!(ids(&files), vec![first, third, second]);
-        assert_eq!(files.get(&(second, chat)), Some(&recreated));
+        assert_eq!(files.get_keyed(&(second, chat)), Some(&recreated));
 
         let last = file(first, chat, 5, "last");
         files.push(last.clone());
         assert_eq!(ids(&files), vec![third, second, first]);
-        assert_eq!(files.get(&(first, chat)), Some(&last));
+        assert_eq!(files.get_keyed(&(first, chat)), Some(&last));
         assert_eq!(files.len(), 3);
     }
 
@@ -966,14 +972,14 @@ mod tests {
 
         let decoded: HistoryCollection<FileView> = serde_cbor_2::from_slice(&legacy).unwrap();
         assert_eq!(decoded, files);
-        assert_eq!(decoded.get(&(first.id, chat)), Some(&first));
+        assert_eq!(decoded.get(chat, first.id), Some(&first));
 
         let last = file(first.id, chat, 3, "last");
         let duplicate =
             serde_cbor_2::to_vec(&vec![first.clone(), last.clone(), second.clone()]).unwrap();
         let decoded: HistoryCollection<FileView> = serde_cbor_2::from_slice(&duplicate).unwrap();
         assert_eq!(decoded.len(), 2);
-        assert_eq!(decoded.get(&(first.id, chat)), Some(&last));
+        assert_eq!(decoded.get(chat, first.id), Some(&last));
         assert_eq!(ids(&decoded), vec![second.id, first.id]);
 
         let foreign_chat = Id::new();
@@ -981,8 +987,8 @@ mod tests {
         let legacy = serde_cbor_2::to_vec(&vec![first.clone(), foreign.clone()]).unwrap();
         let decoded: HistoryCollection<FileView> = serde_cbor_2::from_slice(&legacy).unwrap();
         assert_eq!(decoded.len(), 2);
-        assert_eq!(decoded.get(&(first.id, chat)), Some(&first));
-        assert_eq!(decoded.get(&(first.id, foreign_chat)), Some(&foreign));
+        assert_eq!(decoded.get(chat, first.id), Some(&first));
+        assert_eq!(decoded.get(foreign_chat, first.id), Some(&foreign));
 
         let mut partial = HistoryCollection::preloaded([first], HashSet::new());
         assert_eq!(partial.try_iter().err(), Some(HistoryError::Incomplete));

@@ -803,7 +803,7 @@ macro_rules! define_state_access {
                 })?
             )*
             $(
-                $(fn $histget(&self, key: &$histkey) -> Lookup<&$histvalue, $histkind> { self.$histfield.get(key).map_or(Lookup::Absent, Lookup::Loaded) })?
+                $(fn $histget(&self, key: &$histkey) -> Lookup<&$histvalue, $histkind> { self.$histfield.get_keyed(key).map_or(Lookup::Absent, Lookup::Loaded) })?
                 $(fn $histfirst(&self, id: Id, chat: Id) -> Lookup<&$histvalue, $histkind> { self.$histfield.get_first(id, chat).map_or(Lookup::Absent, Lookup::Loaded) })?
                 $(fn $histat(&self, chat: Id, seq: Seq) -> Result<Option<&$histvalue>, super::history::HistoryError> { self.$histfield.get_at(chat, seq) })?
                 fn $histpush(&mut self, value: $histvalue) { self.$histfield.push(value) }

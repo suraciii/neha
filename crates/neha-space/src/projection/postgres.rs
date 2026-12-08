@@ -133,10 +133,11 @@ pub(crate) async fn write_projections(
                     Some(thread) => Some(thread),
                     None => space_raw_query_scalar::<Option<String>>(
                         space_id,
-                        "SELECT thread_id FROM proj_messages WHERE space_id = $1 AND message_id = $2",
+                        "SELECT thread_id FROM proj_messages WHERE space_id = $1 AND message_id = $2 AND chat_id = $3 ORDER BY seq DESC LIMIT 1",
                     )
                     .bind(*space_id.as_uuid())
                     .bind(message_id.to_string())
+                    .bind(chat_id.to_string())
                     .fetch_optional(&mut *transaction)
                     .await?
                     .flatten(),

@@ -270,7 +270,7 @@ fn duplicate_file_added_is_last_wins_and_projects_once() {
     direct.apply(&duplicate).unwrap();
     assert_eq!(direct.files.len(), 1);
     assert_eq!(
-        direct.files.get(&(file, chat)).unwrap().seq,
+        direct.files.get_keyed(&(file, chat)).unwrap().seq,
         Seq::from_i64(5).unwrap()
     );
 
@@ -327,7 +327,7 @@ fn a_legacy_state_snapshot_with_a_duplicate_file_id_loads_the_last_value() {
 
     let decoded: State = serde_json::from_value(snapshot).unwrap();
     assert_eq!(decoded.files.len(), 1);
-    let restored = decoded.files.get(&(file, chat)).unwrap();
+    let restored = decoded.files.get_keyed(&(file, chat)).unwrap();
     assert_eq!(restored.name, "last.csv");
     assert_eq!(restored.seq, Seq::from_i64(5).unwrap());
 }
@@ -387,8 +387,8 @@ fn cross_chat_file_id_reuse_coexists_and_renders_per_chat() {
     direct.apply(&message_a).unwrap();
     direct.apply(&message_b).unwrap();
     assert_eq!(direct.files.len(), 2);
-    let file_a = direct.files.get(&(file, chat_a)).unwrap().clone();
-    let file_b = direct.files.get(&(file, chat_b)).unwrap().clone();
+    let file_a = direct.files.get_keyed(&(file, chat_a)).unwrap().clone();
+    let file_b = direct.files.get_keyed(&(file, chat_b)).unwrap().clone();
     assert_eq!(file_a.name, "A-secret.csv");
     assert_eq!(file_b.name, "B-secret.csv");
     let message_a = direct.messages_of(chat_a, None)[0].clone();
@@ -526,11 +526,11 @@ fn a_legacy_cross_chat_duplicate_snapshot_keeps_both_file_owners() {
     let decoded: State = serde_json::from_value(snapshot).unwrap();
     assert_eq!(decoded.files.len(), 2);
     assert_eq!(
-        decoded.files.get(&(file, chat_a)).unwrap().name,
+        decoded.files.get_keyed(&(file, chat_a)).unwrap().name,
         "report.csv"
     );
     assert_eq!(
-        decoded.files.get(&(file, chat_b)).unwrap().name,
+        decoded.files.get_keyed(&(file, chat_b)).unwrap().name,
         "B-secret.csv"
     );
 }

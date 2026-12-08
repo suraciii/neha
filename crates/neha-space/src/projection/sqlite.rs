@@ -125,9 +125,10 @@ pub(crate) async fn write_projections(
                 let thread = match current {
                     Some(thread) => Some(thread),
                     None => sqlx::query_scalar::<_, Option<String>>(
-                        "SELECT thread_id FROM proj_messages WHERE message_id = ?",
+                        "SELECT thread_id FROM proj_messages WHERE message_id = ? AND chat_id = ? ORDER BY seq DESC LIMIT 1",
                     )
                     .bind(message_id.to_string())
+                    .bind(chat_id.to_string())
                     .fetch_optional(&mut **transaction)
                     .await?
                     .flatten(),

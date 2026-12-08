@@ -468,8 +468,8 @@ mod tests {
 
         assert_eq!(batch.watermark, seq(4));
         assert_eq!(batch.files.len(), 2);
-        assert_eq!(batch.files.get(&(file, one)).unwrap().chat, one);
-        assert_eq!(batch.files.get(&(file, two)).unwrap().chat, two);
+        assert_eq!(batch.files.get_keyed(&(file, one)).unwrap().chat, one);
+        assert_eq!(batch.files.get_keyed(&(file, two)).unwrap().chat, two);
         assert_eq!(batch.complete_file_scopes, HashSet::from([one]));
         assert!(batch.read_set.allows_file(file, one));
         assert!(batch.read_set.allows_file(file, two));
@@ -510,8 +510,8 @@ mod tests {
             [file_view(chat_a, file), file_view(chat_b, file)],
         );
         assert_eq!(batch.files.len(), 2);
-        assert_eq!(batch.files.get(&(file, chat_a)).unwrap().chat, chat_a);
-        assert_eq!(batch.files.get(&(file, chat_b)).unwrap().chat, chat_b);
+        assert_eq!(batch.files.get_keyed(&(file, chat_a)).unwrap().chat, chat_a);
+        assert_eq!(batch.files.get_keyed(&(file, chat_b)).unwrap().chat, chat_b);
         assert_eq!(batch.complete_file_scopes, HashSet::from([chat_a, chat_b]));
     }
 

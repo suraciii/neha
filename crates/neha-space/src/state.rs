@@ -1311,7 +1311,7 @@ pub struct RunView {
     ///
     /// The Thread is captured at queue time: a later Message under the same
     /// identifier must not move a queued Run into another Thread.
-    #[serde(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_id: Option<Id>,
     /// The Subagent this Run works for, when it is one.
     #[serde(default, skip_serializing_if = "Option::is_none")]

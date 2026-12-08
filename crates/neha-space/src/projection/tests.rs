@@ -3196,8 +3196,8 @@ async fn sqlite_file_projection_log_matches_batched_and_split_add_delete() {
     for projected in [&batch, &split] {
         let shared = projected.shared_state();
         let state = shared.read().unwrap();
-        assert!(state.files.get(&(file, chat_a)).is_some());
-        assert!(state.files.get(&(file, chat_b)).is_none());
+        assert!(state.files.get_keyed(&(file, chat_a)).is_some());
+        assert!(state.files.get_keyed(&(file, chat_b)).is_none());
     }
 }
 
@@ -3487,7 +3487,7 @@ async fn sqlite_repeated_scope_cleanup_does_not_erase_a_later_file_write() {
         assert_eq!(row.get::<String, _>("name"), "B.csv");
         let shared = projected.shared_state();
         let state = shared.read().unwrap();
-        assert!(state.files.get(&(file, chat_a)).is_none());
-        assert!(state.files.get(&(file, chat_b)).is_some());
+        assert!(state.files.get_keyed(&(file, chat_a)).is_none());
+        assert!(state.files.get_keyed(&(file, chat_b)).is_some());
     }
 }
