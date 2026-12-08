@@ -147,16 +147,16 @@ impl CommitPlan {
                 }
                 (
                     batch.read_set,
-                    Some((batch.files, batch.run_ids, batch.bot_run_ids)),
+                    Some((batch.files, batch.run_ids, batch.active_run_ids)),
                 )
             }
             None => (ReadSet::all(), None),
         };
         let mut overlay = OverlayState::new(base, read_set);
-        if let Some((files, run_ids, bot_run_ids)) = preloaded.as_ref() {
+        if let Some((files, run_ids, active_run_ids)) = preloaded.as_ref() {
             overlay.use_preloaded_files(files);
             overlay.use_preloaded_run_ids(run_ids);
-            overlay.use_preloaded_bot_run_ids(bot_run_ids);
+            overlay.use_preloaded_active_run_ids(active_run_ids);
         }
         let mut next_wakeup = wakeup.clone();
         for event in &events {
@@ -815,7 +815,7 @@ mod tests {
         expected: Seq,
         draft: &EventDraft,
         run_ids: &[(RunScope, BTreeSet<Id>)],
-        bot_run_ids: &[(RunScope, BTreeSet<Id>)],
+        active_run_ids: &[(RunScope, BTreeSet<Id>)],
     ) -> PreloadBatch {
         let request = PreloadRequest::for_batch(base, expected, std::slice::from_ref(draft));
         let complete_scopes = request.file_scopes.iter().copied().collect::<HashSet<_>>();
@@ -826,7 +826,7 @@ mod tests {
             complete_scopes,
         )
         .with_run_ids(run_ids.iter().cloned())
-        .with_bot_run_ids(bot_run_ids.iter().cloned())
+        .with_active_run_ids(active_run_ids.iter().cloned())
     }
 
     fn apply_all(base: &mut State, events: &[Event]) {
@@ -1149,78 +1149,15 @@ mod tests {
         assert!(!applied.chats.contains_key(&chat));
     }
 
-    /// Records every per-Run collection a cascade deletion must clear.
-    fn seed_run_state(state: &mut State, run: Id) {
-        use neha::record::{RunReply, SkippedCall};
+    /// Records the billing ledger the old cascade deletion cleared.
+    fn seed_run_usage(state: &mut State, run: Id) {
         use neha::usage::Usage;
-
         state.record_run_reply_usage(run, 1, Some(Usage::default()));
-        state.reply_entry(run).push(RunReply {
-            run,
-            step: 1,
-            consumed_steers: Vec::new(),
-            content: Some("answer".to_owned()),
-            calls: Vec::new(),
-            usage: None,
-            decision: None,
-            consumed_deliveries: Vec::new(),
-        });
-        state.run_steer_entry(run).push(Id::new());
-        state.insert_plan_write((run, 1, "call".to_owned()), Vec::new());
-        state.wait_skip_entry(run).push(SkippedCall {
-            call: "call".to_owned(),
-            text: "skipped".to_owned(),
-            index: Some(0),
-        });
-        state.insert_reply_seq((run, 1), at(1));
-        state.insert_vault_answer((run, 1, "call".to_owned()), "answer".to_owned());
-        state.insert_memory_answer((run, 1, "call".to_owned()), "answer".to_owned());
-        state.insert_subagent_answer((run, 1, "call".to_owned()), "answer".to_owned());
-        state.insert_run_activity(run, Timestamp::UNIX_EPOCH);
-        state.insert_screen_run(run);
-        state.insert_app_control_run(run);
-        state.insert_handoff_since(run, at(1));
-        state.insert_run_observation(run, 1);
-        state.insert_run_decision(run, Some(1));
-        state.insert_resume_note(run, "resume".to_owned());
-        state.insert_recovered_run(run);
-        state.final_recovered_runs.insert(run);
-        state.insert_handoff_run(run);
-        state.insert_handoff_observed(run);
-        state.insert_observation_required(run);
     }
 
-    /// Asserts no per-Run collection still names a deleted Run.
-    fn assert_run_state_cleared(state: &State, run: Id) {
+    /// Asserts a deleted Run left no billing ledger entry behind.
+    fn assert_run_usage_cleared(state: &State, run: Id) {
         assert!(state.run_usage_ledger(&run).is_none());
-        assert!(state.run_activity(&run).is_none());
-        assert!(state.run_steer(&run).is_none());
-        assert!(state.reply(&run).is_none());
-        assert!(!state.wait_skips.contains_key(&run));
-        assert!(
-            state
-                .subagent_answers
-                .keys()
-                .all(|(known, _, _)| *known != run)
-        );
-        assert!(
-            state
-                .memory_answers
-                .keys()
-                .all(|(known, _, _)| *known != run)
-        );
-        assert!(state.plan_writes.keys().all(|(known, _, _)| *known != run));
-        assert!(!state.screen_runs.contains(&run));
-        assert!(!state.app_control_runs.contains(&run));
-        assert!(!state.handoff_since.contains_key(&run));
-        assert!(state.run_observation(&run).is_none());
-        assert!(state.run_decision(run).is_none());
-        assert!(!state.resume_notes.contains_key(&run));
-        assert!(!state.recovered_runs.contains(&run));
-        assert!(!state.final_recovered_runs.contains(&run));
-        assert!(!state.handoff_runs.contains(&run));
-        assert!(!state.handoff_observed.contains(&run));
-        assert!(!state.observation_required(run));
     }
 
     #[test]
@@ -1247,8 +1184,8 @@ mod tests {
                 run_queued(other_bot, owner, other_chat, kept_run, 12),
             ],
         );
-        seed_run_state(&mut base, removed_run);
-        seed_run_state(&mut base, kept_run);
+        seed_run_usage(&mut base, removed_run);
+        seed_run_usage(&mut base, kept_run);
         let expected = at(12);
         let event = event(
             EventKind::BotDeleted,
@@ -1294,7 +1231,7 @@ mod tests {
             complete_scopes,
         )
         .with_run_ids([(scope.clone(), BTreeSet::from([removed_run]))])
-        .with_bot_run_ids([(scope, BTreeSet::from([removed_run]))]);
+        .with_active_run_ids([(scope, BTreeSet::new())]);
         let partial_wakeup = WakeupState::from_state(&partial).unwrap();
         let partial_plan = CommitPlan::build_with_preload(
             &partial,
@@ -1314,11 +1251,8 @@ mod tests {
             sorted_debug(complete_plan.projection_mutations())
         );
         let delta = partial_plan.state_delta();
-        assert!(delta.reply_seqs.changes.iter().any(|(key, change)| {
-            key == &(removed_run, 1) && matches!(change, Change::Delete { .. })
-        }));
-        assert!(delta.vault_answers.changes.iter().any(|(key, change)| {
-            key == &(removed_run, 1, "call".to_owned()) && matches!(change, Change::Delete { .. })
+        assert!(delta.run_usage.changes.iter().any(|(key, change)| {
+            *key == removed_run && matches!(change, Change::Delete { .. })
         }));
         let mut complete = base;
         let mut complete_wakeup = wakeup;
@@ -1338,12 +1272,9 @@ mod tests {
             Some(RunStatus::Queued)
         );
         assert!(!applied.chats.contains_key(&chat));
-        assert_run_state_cleared(&applied, removed_run);
-        // The unrelated Run keeps every collection it had.
+        assert_run_usage_cleared(&applied, removed_run);
+        // The unrelated Run keeps its ledger entry.
         assert!(applied.run_usage_ledger(&kept_run).is_some());
-        assert!(applied.reply(&kept_run).is_some());
-        assert!(applied.plan_write(kept_run, 1, "call").is_some());
-        assert!(applied.run_activity(&kept_run).is_some());
         assert!(applied.chat_runs_index(&chat).is_none());
     }
 
@@ -1374,8 +1305,8 @@ mod tests {
                 run_queued(other_bot, owner, other_chat, kept_run, 13),
             ],
         );
-        seed_run_state(&mut base, removed_run);
-        seed_run_state(&mut base, kept_run);
+        seed_run_usage(&mut base, removed_run);
+        seed_run_usage(&mut base, kept_run);
         let expected = at(13);
         let event = event(
             EventKind::UserRemoved,
@@ -1386,7 +1317,7 @@ mod tests {
         let draft = draft_of(&event);
         let scope = RunScope::Chats(vec![chat]);
         let run_ids = [(scope.clone(), BTreeSet::from([removed_run]))];
-        let bot_run_ids: [(RunScope, BTreeSet<Id>); 0] = [];
+        let active_run_ids: [(RunScope, BTreeSet<Id>); 0] = [];
 
         let wakeup = WakeupState::from_state(&base).unwrap();
         let complete_plan = CommitPlan::build(
@@ -1400,7 +1331,7 @@ mod tests {
 
         let mut partial = base.clone();
         partial.runs.retain(|run, _| *run != removed_run);
-        let batch = cascade_batch(&partial, expected, &draft, &run_ids, &bot_run_ids);
+        let batch = cascade_batch(&partial, expected, &draft, &run_ids, &active_run_ids);
         let partial_wakeup = WakeupState::from_state(&partial).unwrap();
         let partial_plan = CommitPlan::build_with_preload(
             &partial,
@@ -1434,105 +1365,10 @@ mod tests {
         assert_eq!(applied, complete);
         assert!(!applied.chats.contains_key(&chat));
         assert!(!applied.runs.contains_key(&removed_run));
-        assert_run_state_cleared(&applied, removed_run);
+        assert_run_usage_cleared(&applied, removed_run);
         assert!(applied.runs.contains_key(&kept_run));
         assert!(applied.run_usage_ledger(&kept_run).is_some());
         assert!(!applied.chat_runs.contains_key(&chat));
-    }
-
-    /// The record's active-Run guard only names the Bot's own Runs: the
-    /// cascade takes a foreign Bot's active Run down with the private Chat.
-    /// The preload must keep that exact acceptance and delete the Run.
-    #[test]
-    fn a_preloaded_bot_deletion_accepts_a_foreign_active_run_in_its_chat() {
-        let owner = Id::new();
-        let (bot, foreign_bot) = (Id::new(), Id::new());
-        let (computer, foreign_computer, home) = (Id::new(), Id::new(), Id::new());
-        let chat = Id::new();
-        let foreign_run = Id::new();
-        let mut base = State::default();
-        apply_all(
-            &mut base,
-            &[
-                joined_with_role(owner, 1, true),
-                computer_created(owner, computer, 2),
-                bot_created(owner, bot, computer, home, 3),
-                computer_created(owner, foreign_computer, 4),
-                bot_created(owner, foreign_bot, foreign_computer, Id::new(), 5),
-                bot_access_everyone(owner, foreign_bot, 6),
-                chat_created(owner, chat, owner, bot, 7),
-                // A record this version wrote before it queued Runs holds only
-                // the start event, and that event never checked the Chat's
-                // Bot, so a foreign Bot's Run can live in this Chat.
-                acted_event(
-                    EventKind::RunStarted,
-                    Author::Bot(foreign_bot),
-                    owner,
-                    8,
-                    serde_json::json!({
-                        "run": foreign_run,
-                        "chat": chat,
-                        "bot": foreign_bot,
-                        "command": Id::new(),
-                        "message": Id::new(),
-                    }),
-                ),
-            ],
-        );
-        seed_run_state(&mut base, foreign_run);
-        let expected = at(8);
-        let event = event(
-            EventKind::BotDeleted,
-            Author::User(owner),
-            9,
-            serde_json::json!({"bot": bot, "deleted_by": owner, "groups": []}),
-        );
-        let draft = draft_of(&event);
-        let scope = RunScope::Bot {
-            bot,
-            chats: vec![chat],
-        };
-        let run_ids = [(scope.clone(), BTreeSet::from([foreign_run]))];
-        let bot_run_ids = [(scope, BTreeSet::new())];
-
-        let wakeup = WakeupState::from_state(&base).unwrap();
-        let complete_plan = CommitPlan::build(
-            &base,
-            expected,
-            vec![event.clone()],
-            &wakeup,
-            Timestamp::UNIX_EPOCH,
-        )
-        .unwrap();
-        let mut partial = base.clone();
-        partial.runs.retain(|run, _| *run != foreign_run);
-        let batch = cascade_batch(&partial, expected, &draft, &run_ids, &bot_run_ids);
-        let partial_wakeup = WakeupState::from_state(&partial).unwrap();
-        let partial_plan = CommitPlan::build_with_preload(
-            &partial,
-            expected,
-            vec![event],
-            &partial_wakeup,
-            Timestamp::UNIX_EPOCH,
-            Some(batch),
-        )
-        .unwrap();
-
-        let mut complete = base;
-        let mut complete_wakeup = wakeup;
-        complete_plan
-            .apply(expected, &mut complete, &mut complete_wakeup)
-            .unwrap();
-        let mut applied = partial.clone();
-        let mut applied_wakeup = partial_wakeup;
-        partial_plan
-            .apply(expected, &mut applied, &mut applied_wakeup)
-            .unwrap();
-
-        assert_eq!(applied, complete);
-        assert!(!applied.chats.contains_key(&chat));
-        assert!(!applied.runs.contains_key(&foreign_run));
-        assert_run_state_cleared(&applied, foreign_run);
     }
 
     #[test]
@@ -1566,7 +1402,7 @@ mod tests {
             chats: vec![chat],
         };
         let run_ids = [(scope.clone(), BTreeSet::from([run]))];
-        let bot_run_ids = [(scope, BTreeSet::from([run]))];
+        let active_run_ids = [(scope, BTreeSet::from([run]))];
         let wakeup = WakeupState::from_state(&base).unwrap();
         let error = CommitPlan::build(
             &base,
@@ -1586,7 +1422,7 @@ mod tests {
 
         let mut partial = base.clone();
         partial.runs.clear();
-        let batch = cascade_batch(&partial, expected, &draft, &run_ids, &bot_run_ids);
+        let batch = cascade_batch(&partial, expected, &draft, &run_ids, &active_run_ids);
         let partial_wakeup = WakeupState::from_state(&partial).unwrap();
         let error = CommitPlan::build_with_preload(
             &partial,
@@ -1643,11 +1479,11 @@ mod tests {
             chats: Vec::new(),
         };
         let run_ids = [(scope.clone(), BTreeSet::from([run]))];
-        let bot_run_ids = [(scope, BTreeSet::from([run]))];
+        let active_run_ids = [(scope, BTreeSet::from([run]))];
 
         let mut partial = base.clone();
         partial.runs.clear();
-        let batch = cascade_batch(&partial, expected, &draft, &run_ids, &bot_run_ids);
+        let batch = cascade_batch(&partial, expected, &draft, &run_ids, &active_run_ids);
         let partial_wakeup = WakeupState::from_state(&partial).unwrap();
         let error = CommitPlan::build_with_preload(
             &partial,
@@ -1704,10 +1540,6 @@ mod tests {
                 ),
             ],
         );
-        assert!(
-            base.chat_runs_index(&chat)
-                .is_some_and(|runs| { runs.has_active_in(&BTreeSet::from([child])) })
-        );
         let expected = at(8);
         let event = event(
             EventKind::BotDeleted,
@@ -1721,11 +1553,11 @@ mod tests {
             chats: vec![chat],
         };
         let run_ids = [(scope.clone(), BTreeSet::from([parent, child]))];
-        let bot_run_ids = [(scope, BTreeSet::from([parent, child]))];
+        let active_run_ids = [(scope, BTreeSet::from([child]))];
 
         let mut partial = base.clone();
         partial.runs.clear();
-        let batch = cascade_batch(&partial, expected, &draft, &run_ids, &bot_run_ids);
+        let batch = cascade_batch(&partial, expected, &draft, &run_ids, &active_run_ids);
         let partial_wakeup = WakeupState::from_state(&partial).unwrap();
         let error = CommitPlan::build_with_preload(
             &partial,
@@ -1742,64 +1574,6 @@ mod tests {
                 CommitPlanError::Event { ref message, .. } if message.contains("active Runs")
             ),
             "{error:?}"
-        );
-    }
-
-    #[test]
-    fn a_bot_deletion_clears_a_group_run_from_its_conversation_index() {
-        let owner = Id::new();
-        let bot = Id::new();
-        let (computer, home, group) = (Id::new(), Id::new(), Id::new());
-        let run = Id::new();
-        let mut base = State::default();
-        apply_all(
-            &mut base,
-            &[
-                joined_with_role(owner, 1, true),
-                computer_created(owner, computer, 2),
-                bot_created(owner, bot, computer, home, 3),
-                group_created(owner, group, 4),
-                group_grant(
-                    owner,
-                    group,
-                    serde_json::json!({"kind": "bot", "id": bot}),
-                    5,
-                ),
-                run_queued(bot, owner, group, run, 6),
-                run_started(bot, owner, group, run, 7),
-                run_finished(bot, owner, run, 8),
-            ],
-        );
-        // A stale index entry a crash could leave: the Run ended in the State
-        // but its Conversation index still names it. The deletion removes the
-        // Run, so its index entry must leave too.
-        base.chat_runs_mut(&group)
-            .expect("the Group index exists")
-            .follow(run, at(7), RunStatus::Running);
-        assert!(
-            base.chat_runs_index(&group)
-                .is_some_and(|runs| runs.has_active())
-        );
-        let expected = at(8);
-        let event = event(
-            EventKind::BotDeleted,
-            Author::User(owner),
-            9,
-            serde_json::json!({"bot": bot, "deleted_by": owner, "groups": [group]}),
-        );
-        let wakeup = WakeupState::from_state(&base).unwrap();
-        let plan = CommitPlan::build(&base, expected, vec![event], &wakeup, Timestamp::UNIX_EPOCH)
-            .unwrap();
-        let mut applied = base;
-        let mut applied_wakeup = wakeup;
-        plan.apply(expected, &mut applied, &mut applied_wakeup)
-            .unwrap();
-
-        assert!(!applied.runs.contains_key(&run));
-        assert!(
-            !applied
-                .chat_runs_index(&group)
-                .is_some_and(|runs| runs.has_active())
         );
     }
 
@@ -1846,73 +1620,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_preloaded_user_removal_refuses_a_run_active_in_an_owned_chat() {
-        let owner = Id::new();
-        let member = Id::new();
-        let bot = Id::new();
-        let (computer, home, chat) = (Id::new(), Id::new(), Id::new());
-        let run = Id::new();
-        let mut base = State::default();
-        apply_all(
-            &mut base,
-            &[
-                joined_with_role(owner, 1, true),
-                joined_with_role(member, 2, false),
-                computer_created(owner, computer, 3),
-                bot_created(owner, bot, computer, home, 4),
-                bot_access_everyone(owner, bot, 5),
-                chat_created(member, chat, member, bot, 6),
-                run_queued(bot, member, chat, run, 7),
-                run_started(bot, member, chat, run, 8),
-            ],
-        );
-        let expected = at(8);
-        let event = event(
-            EventKind::UserRemoved,
-            Author::User(member),
-            9,
-            serde_json::json!({"user": member, "owner": owner}),
-        );
-        let draft = draft_of(&event);
-        let scope = RunScope::Chats(vec![chat]);
-        let run_ids = [(scope, BTreeSet::from([run]))];
-
-        // A complete resident history keeps its historical acceptance: the
-        // leave orchestration stops the Runs before it records the removal.
-        let wakeup = WakeupState::from_state(&base).unwrap();
-        CommitPlan::build(
-            &base,
-            expected,
-            vec![event.clone()],
-            &wakeup,
-            Timestamp::UNIX_EPOCH,
-        )
-        .expect("the complete path keeps the record's acceptance");
-
-        let mut partial = base.clone();
-        partial.runs.clear();
-        let batch = cascade_batch(&partial, expected, &draft, &run_ids, &[]);
-        let partial_wakeup = WakeupState::from_state(&partial).unwrap();
-        let error = CommitPlan::build_with_preload(
-            &partial,
-            expected,
-            vec![event],
-            &partial_wakeup,
-            Timestamp::UNIX_EPOCH,
-            Some(batch),
-        )
-        .unwrap_err();
-        assert!(
-            matches!(
-                error,
-                CommitPlanError::Event { ref message, .. }
-                    if message.contains("active Runs in their Chats")
-            ),
-            "{error:?}"
-        );
-    }
-
     /// One batch may carry several cascades. The typed Runs stay keyed by
     /// scope, so an earlier deletion never takes a later deletion's Runs (and
     /// stamps their tombstones with the wrong event sequence).
@@ -1942,8 +1649,8 @@ mod tests {
                 run_finished(second_bot, owner, second_run, 13),
             ],
         );
-        seed_run_state(&mut base, first_run);
-        seed_run_state(&mut base, second_run);
+        seed_run_usage(&mut base, first_run);
+        seed_run_usage(&mut base, second_run);
         let expected = at(13);
         let events = vec![
             event(
@@ -1998,9 +1705,9 @@ mod tests {
             (first_scope.clone(), BTreeSet::from([first_run])),
             (second_scope.clone(), BTreeSet::from([second_run])),
         ])
-        .with_bot_run_ids([
-            (first_scope, BTreeSet::from([first_run])),
-            (second_scope, BTreeSet::from([second_run])),
+        .with_active_run_ids([
+            (first_scope, BTreeSet::new()),
+            (second_scope, BTreeSet::new()),
         ]);
         let partial_wakeup = WakeupState::from_state(&partial).unwrap();
         let partial_plan = CommitPlan::build_with_preload(
@@ -2046,5 +1753,144 @@ mod tests {
         assert!(!applied.runs.contains_key(&second_run));
         assert!(!applied.chats.contains_key(&first_chat));
         assert!(!applied.chats.contains_key(&second_chat));
+    }
+
+    /// Two cascade scopes in one batch may name the same Run: a Bot deletion
+    /// removes it by `bot_id`, a later Bot deletion removes its Chat. The first
+    /// event owns the tombstone; a repetition must not restamp it.
+    #[test]
+    fn overlapping_cascade_scopes_keep_the_first_deletion_sequence() {
+        let owner = Id::new();
+        let (first_bot, second_bot) = (Id::new(), Id::new());
+        let (first_computer, second_computer) = (Id::new(), Id::new());
+        let chat = Id::new();
+        let run = Id::new();
+        let mut base = State::default();
+        apply_all(
+            &mut base,
+            &[
+                joined_with_role(owner, 1, true),
+                computer_created(owner, first_computer, 2),
+                bot_created(owner, first_bot, first_computer, Id::new(), 3),
+                computer_created(owner, second_computer, 4),
+                bot_created(owner, second_bot, second_computer, Id::new(), 5),
+                chat_created(owner, chat, owner, second_bot, 6),
+                // A legacy start with no queue event names its own Bot, which
+                // need not be the Chat's Bot.
+                acted_event(
+                    EventKind::RunStarted,
+                    Author::Bot(first_bot),
+                    owner,
+                    7,
+                    serde_json::json!({
+                        "run": run,
+                        "chat": chat,
+                        "bot": first_bot,
+                        "command": Id::new(),
+                        "message": Id::new(),
+                    }),
+                ),
+                run_finished(first_bot, owner, run, 8),
+            ],
+        );
+        seed_run_usage(&mut base, run);
+        let expected = at(8);
+        let events = vec![
+            event(
+                EventKind::BotDeleted,
+                Author::User(owner),
+                9,
+                serde_json::json!({"bot": first_bot, "deleted_by": owner, "groups": []}),
+            ),
+            event(
+                EventKind::BotDeleted,
+                Author::User(owner),
+                10,
+                serde_json::json!({"bot": second_bot, "deleted_by": owner, "groups": []}),
+            ),
+        ];
+        let drafts = events.iter().map(draft_of).collect::<Vec<_>>();
+        let wakeup = WakeupState::from_state(&base).unwrap();
+        let complete_plan = CommitPlan::build(
+            &base,
+            expected,
+            events.clone(),
+            &wakeup,
+            Timestamp::UNIX_EPOCH,
+        )
+        .unwrap();
+
+        let mut partial = base.clone();
+        partial.runs.remove(&run);
+        let request = PreloadRequest::for_batch(&partial, expected, &drafts);
+        assert_eq!(
+            request.run_scopes,
+            vec![
+                RunScope::Bot {
+                    bot: first_bot,
+                    chats: Vec::new(),
+                },
+                RunScope::Bot {
+                    bot: second_bot,
+                    chats: vec![chat],
+                },
+            ]
+        );
+        let first_scope = request.run_scopes[0].clone();
+        let second_scope = request.run_scopes[1].clone();
+        let complete_scopes = request.file_scopes.iter().copied().collect::<HashSet<_>>();
+        let batch = PreloadBatch::new(
+            expected,
+            request.read_set,
+            std::iter::empty::<FileView>(),
+            complete_scopes,
+        )
+        .with_run_ids([
+            (first_scope.clone(), BTreeSet::from([run])),
+            (second_scope.clone(), BTreeSet::from([run])),
+        ])
+        .with_active_run_ids([
+            (first_scope, BTreeSet::new()),
+            (second_scope, BTreeSet::new()),
+        ]);
+        let partial_wakeup = WakeupState::from_state(&partial).unwrap();
+        let partial_plan = CommitPlan::build_with_preload(
+            &partial,
+            expected,
+            events,
+            &partial_wakeup,
+            Timestamp::UNIX_EPOCH,
+            Some(batch),
+        )
+        .unwrap();
+
+        assert_eq!(
+            sorted_debug(partial_plan.entity_mutations()),
+            sorted_debug(complete_plan.entity_mutations())
+        );
+        assert_eq!(
+            sorted_debug(partial_plan.projection_mutations()),
+            sorted_debug(complete_plan.projection_mutations())
+        );
+        // The first Bot deletion removed the Run; the later one repeated it.
+        let delta = partial_plan.state_delta();
+        assert!(delta.runs.changes.iter().any(|(known, change)| {
+            *known == run && matches!(change, Change::Delete { seq } if *seq == at(9))
+        }));
+        let mut complete = base;
+        let mut complete_wakeup = wakeup;
+        complete_plan
+            .apply(expected, &mut complete, &mut complete_wakeup)
+            .unwrap();
+        let mut applied = partial.clone();
+        let mut applied_wakeup = partial_wakeup;
+        partial_plan
+            .apply(expected, &mut applied, &mut applied_wakeup)
+            .unwrap();
+
+        assert_eq!(applied, complete);
+        assert!(!applied.runs.contains_key(&run));
+        assert!(!applied.chats.contains_key(&chat));
+        assert_run_usage_cleared(&applied, run);
     }
 }

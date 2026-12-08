@@ -206,22 +206,17 @@ where
         ),
         None => None,
     };
-    // Only the Bot's own active Runs refuse the deletion. The complete-State
-    // path walks them, as it always has: the cascade takes a foreign Bot's
-    // Runs in the Bot's private Chats down with the Chat without their Bot
-    // stopping first. A preloaded batch may not walk that history, so the
-    // projection names the Bot's own Runs and the resident `chat_runs` index
-    // says whether any of them is still active.
+    // A preloaded batch may not walk the resident Run history, so the
+    // projection names the still-active Runs of the cascade scope. A Run the
+    // deletion would remove while it is still live therefore refuses the
+    // cascade. The complete-State path keeps its historical walk.
     let active = match state.preloaded_run_ids() {
         Some(_) => {
-            let own = state
-                .preloaded_bot_run_ids()
-                .ok_or("the preload omitted the Bot Runs of a Bot deletion")?
-                .get(&scope)
-                .ok_or("the preload omitted the Bot Runs of a Bot deletion")?;
-            state
-                .chat_runs_entries()
-                .any(|(_, index)| index.has_active_in(own))
+            let active = state
+                .preloaded_active_run_ids()
+                .and_then(|scopes| scopes.get(&scope))
+                .ok_or("the preload omitted the active Runs of a Bot deletion")?;
+            !active.is_empty()
         }
         None => state.runs().any(|run| {
             matches!(
@@ -273,18 +268,8 @@ where
     } else {
         // A complete State still finds the Runs by walking its Run history.
         state.retain_runs(|_, run| run.bot != data.bot && !chats.contains(&run.chat));
-        state.discard_run_state(&removed_runs);
-    }
-    // A Run in a Group lives in that Group's index, not in a Chat this deletion
-    // removes, so its entry leaves with the Run instead of the Chat.
-    let indexed = state
-        .chat_runs_entries()
-        .filter(|(_, index)| index.has_active_in(&removed_runs))
-        .map(|(conversation, _)| *conversation)
-        .collect::<Vec<_>>();
-    for conversation in indexed {
-        if let Some(index) = state.chat_runs_mut(&conversation) {
-            index.remove_runs(&removed_runs);
+        for run in &removed_runs {
+            state.remove_run_usage(run);
         }
     }
     state.retain_approvals(|approval| approval.bot != data.bot);

@@ -31,7 +31,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use neha::id::Id;
-use neha::record::{EventData, EventDraft};
+use neha::record::{EventData, EventDraft, EventKind};
 use neha::seq::Seq;
 
 use crate::projection::{HOT_STATE_MANIFEST_VERSION, RunScope};
@@ -132,11 +132,18 @@ impl PreloadRequest {
         // Both cascades apply to the Chats that exist when the removal event
         // runs, so one event-ordered Chat map states the File scopes and the
         // Run scopes together. This mirrors `projection::run_scopes` (#657).
-        let mut chats = base
-            .chats
+        // A batch with no cascade pays no Chat copy at all.
+        let cascades = drafts
             .iter()
-            .map(|(chat, view)| (*chat, (view.owner, view.bot)))
-            .collect::<BTreeMap<_, _>>();
+            .any(|draft| matches!(draft.kind, EventKind::BotDeleted | EventKind::UserRemoved));
+        let mut chats = if cascades {
+            base.chats
+                .iter()
+                .map(|(chat, view)| (*chat, (view.owner, view.bot)))
+                .collect::<BTreeMap<_, _>>()
+        } else {
+            BTreeMap::new()
+        };
         let mut file_scopes = BTreeSet::new();
         for draft in drafts {
             let Ok(data) = draft.kind.decode(&draft.data) else {
@@ -152,7 +159,7 @@ impl PreloadRequest {
                         request.file(added.chat, file);
                     }
                 }
-                EventData::ChatCreated(added) => {
+                EventData::ChatCreated(added) if cascades => {
                     chats.insert(added.chat, (added.owner, added.bot));
                 }
                 EventData::UserRemoved(removed) => {
@@ -225,13 +232,12 @@ pub(crate) struct PreloadBatch {
     /// Keyed by the event's scope because one batch may remove Runs for
     /// several cascades and the reducer must delete only its own event's Runs.
     pub(crate) run_ids: BTreeMap<RunScope, BTreeSet<Id>>,
-    /// The Runs of each Bot scope's own Bot, whose activity blocks deletion.
+    /// The still-active Runs of each cascade scope.
     ///
-    /// A Bot scope also removes foreign-Bot Runs in the Bot's private Chats,
-    /// but only the Bot's own active Runs refuse the deletion. The reader keeps
-    /// that subset so the guard needs no Run view and the deletion stays as
-    /// permissive as a complete State's.
-    pub(crate) bot_run_ids: BTreeMap<RunScope, BTreeSet<Id>>,
+    /// A Bot deletion refuses a cascade that would remove a live Run without
+    /// reading a resident Run view. The reader keeps the subset so the guard
+    /// only needs the typed ids.
+    pub(crate) active_run_ids: BTreeMap<RunScope, BTreeSet<Id>>,
 }
 
 impl PreloadBatch {
@@ -262,7 +268,7 @@ impl PreloadBatch {
             complete_file_scopes,
             read_set,
             run_ids: BTreeMap::new(),
-            bot_run_ids: BTreeMap::new(),
+            active_run_ids: BTreeMap::new(),
         }
     }
 
@@ -278,14 +284,14 @@ impl PreloadBatch {
         self
     }
 
-    /// Adds the Runs of each Bot scope's own Bot.
+    /// Adds the still-active Runs of each cascade scope.
     #[must_use]
-    pub(crate) fn with_bot_run_ids(
+    pub(crate) fn with_active_run_ids(
         mut self,
-        bot_run_ids: impl IntoIterator<Item = (RunScope, BTreeSet<Id>)>,
+        active_run_ids: impl IntoIterator<Item = (RunScope, BTreeSet<Id>)>,
     ) -> Self {
-        for (scope, ids) in bot_run_ids {
-            self.bot_run_ids.entry(scope).or_default().extend(ids);
+        for (scope, ids) in active_run_ids {
+            self.active_run_ids.entry(scope).or_default().extend(ids);
         }
         self
     }
@@ -297,18 +303,18 @@ impl PreloadBatch {
     /// rather than unloaded, and a returned row always belongs to its own
     /// Conversation. A whole scope is complete once its query succeeded. The
     /// `run_ids` are the reader's `proj_runs` result for each cascade scope,
-    /// keyed by that scope; `bot_run_ids` names the Bot's own Runs there.
+    /// keyed by that scope; `active_run_ids` names the live Runs there.
     pub(crate) fn from_projection(
         watermark: Seq,
         request: PreloadRequest,
         rows: impl IntoIterator<Item = FileView>,
         run_ids: BTreeMap<RunScope, BTreeSet<Id>>,
-        bot_run_ids: BTreeMap<RunScope, BTreeSet<Id>>,
+        active_run_ids: BTreeMap<RunScope, BTreeSet<Id>>,
     ) -> Self {
         let complete_file_scopes = request.file_scopes.into_iter().collect::<HashSet<_>>();
         Self::new(watermark, request.read_set, rows, complete_file_scopes)
             .with_run_ids(run_ids)
-            .with_bot_run_ids(bot_run_ids)
+            .with_active_run_ids(active_run_ids)
     }
 
     /// The empty batch reported when the projection is not at the request's
@@ -324,7 +330,7 @@ impl PreloadBatch {
             complete_file_scopes: HashSet::new(),
             read_set,
             run_ids: BTreeMap::new(),
-            bot_run_ids: BTreeMap::new(),
+            active_run_ids: BTreeMap::new(),
         }
     }
 }
@@ -597,7 +603,8 @@ mod tests {
         .with_run_ids([
             (bot_scope.clone(), BTreeSet::from([first, second])),
             (chat_scope.clone(), BTreeSet::from([third])),
-        ]);
+        ])
+        .with_active_run_ids([(bot_scope.clone(), BTreeSet::from([first]))]);
 
         assert_eq!(
             batch.run_ids.get(&bot_scope),
@@ -607,11 +614,14 @@ mod tests {
             batch.run_ids.get(&chat_scope),
             Some(&BTreeSet::from([third]))
         );
-        assert!(
-            PreloadBatch::stale(seq(6), ReadSet::default())
-                .run_ids
-                .is_empty()
+        assert_eq!(
+            batch.active_run_ids.get(&bot_scope),
+            Some(&BTreeSet::from([first]))
         );
+        assert!(!batch.active_run_ids.contains_key(&chat_scope));
+        let stale = PreloadBatch::stale(seq(6), ReadSet::default());
+        assert!(stale.run_ids.is_empty());
+        assert!(stale.active_run_ids.is_empty());
     }
 
     #[test]

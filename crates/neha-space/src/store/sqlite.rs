@@ -3014,61 +3014,57 @@ async fn read_preload(
             files.insert((file.id, file.chat), file);
         }
     }
-    // The same snapshot names the Runs each cascade scope deletes. One query
-    // per scope states the predicate #657's writers apply, so the reducer can
-    // delete those Runs by id instead of scanning the Run history.
+    // The same snapshot names the Runs each cascade scope deletes, and which
+    // of them are still active, with the predicate #657's writers apply.
     let mut run_ids: BTreeMap<RunScope, BTreeSet<Id>> = BTreeMap::new();
-    let mut bot_run_ids: BTreeMap<RunScope, BTreeSet<Id>> = BTreeMap::new();
+    let mut active_run_ids: BTreeMap<RunScope, BTreeSet<Id>> = BTreeMap::new();
     for scope in &request.run_scopes {
         let mut ids = BTreeSet::new();
-        let mut own = BTreeSet::new();
-        match scope {
+        let mut active = BTreeSet::new();
+        let chats: &[Id] = match scope {
             RunScope::Bot { bot, chats } => {
-                let rows = sqlx::query("SELECT run_id FROM proj_runs WHERE bot_id = ?")
-                    .bind(bot.to_string())
-                    .fetch_all(&mut *transaction)
-                    .await?;
+                let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "SELECT run_id, (status IN ({ACTIVE_RUN_STATUSES})) AS active \
+                     FROM proj_runs WHERE bot_id = ?"
+                )))
+                .bind(bot.to_string())
+                .fetch_all(&mut *transaction)
+                .await?;
                 for row in rows {
                     let run = required_id(row.try_get("run_id")?)?;
-                    own.insert(run);
+                    if row.try_get::<i64, _>("active")? == 1 {
+                        active.insert(run);
+                    }
                     ids.insert(run);
                 }
-                for chunk in chats.chunks(PRELOAD_CHUNK) {
-                    let placeholders = std::iter::repeat_n("?", chunk.len())
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    let mut query = sqlx::query(sqlx::AssertSqlSafe(format!(
-                        "SELECT run_id FROM proj_runs WHERE chat_id IN ({placeholders})"
-                    )));
-                    for chat in chunk {
-                        query = query.bind(chat.to_string());
-                    }
-                    for row in query.fetch_all(&mut *transaction).await? {
-                        ids.insert(required_id(row.try_get("run_id")?)?);
-                    }
-                }
+                chats
             }
-            RunScope::Chats(chats) => {
-                for chunk in chats.chunks(PRELOAD_CHUNK) {
-                    let placeholders = std::iter::repeat_n("?", chunk.len())
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    let mut query = sqlx::query(sqlx::AssertSqlSafe(format!(
-                        "SELECT run_id FROM proj_runs WHERE chat_id IN ({placeholders})"
-                    )));
-                    for chat in chunk {
-                        query = query.bind(chat.to_string());
-                    }
-                    for row in query.fetch_all(&mut *transaction).await? {
-                        ids.insert(required_id(row.try_get("run_id")?)?);
-                    }
+            RunScope::Chats(chats) => chats,
+        };
+        for chunk in chats.chunks(PRELOAD_CHUNK) {
+            let placeholders = std::iter::repeat_n("?", chunk.len())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(format!(
+                "SELECT run_id, (status IN ({ACTIVE_RUN_STATUSES})) AS active \
+                 FROM proj_runs WHERE chat_id IN ({placeholders})"
+            )));
+            for chat in chunk {
+                query = query.bind(chat.to_string());
+            }
+            for row in query.fetch_all(&mut *transaction).await? {
+                let run = required_id(row.try_get("run_id")?)?;
+                if row.try_get::<i64, _>("active")? == 1 {
+                    active.insert(run);
                 }
+                ids.insert(run);
             }
         }
         run_ids.entry(scope.clone()).or_default().extend(ids);
-        if matches!(scope, RunScope::Bot { .. }) {
-            bot_run_ids.entry(scope.clone()).or_default().extend(own);
-        }
+        active_run_ids
+            .entry(scope.clone())
+            .or_default()
+            .extend(active);
     }
     transaction.commit().await?;
     Ok(PreloadBatch::from_projection(
@@ -3076,7 +3072,7 @@ async fn read_preload(
         request,
         files.into_values(),
         run_ids,
-        bot_run_ids,
+        active_run_ids,
     ))
 }
 
@@ -5947,7 +5943,7 @@ mod preload_tests {
     }
 
     #[tokio::test]
-    async fn preload_names_the_runs_each_cascade_scope_removes() {
+    async fn preload_names_the_runs_and_active_runs_each_cascade_scope_removes() {
         let pool = pool().await;
         insert_markers(
             &pool,
@@ -5961,7 +5957,7 @@ mod preload_tests {
             (Id::new(), Id::new(), Id::new(), Id::new());
         insert_run(&pool, bot_run, other_chat, bot, "running", 1).await;
         insert_run(&pool, foreign_run, chat_a, other_bot, "succeeded", 2).await;
-        insert_run(&pool, chat_run, chat_b, bot, "failed", 3).await;
+        insert_run(&pool, chat_run, chat_b, bot, "waiting", 3).await;
         insert_run(&pool, unrelated, other_chat, other_bot, "running", 4).await;
 
         let reader = SqliteReader { pool: pool.clone() };
@@ -5977,10 +5973,10 @@ mod preload_tests {
             batch.run_ids.get(&scope),
             Some(&BTreeSet::from([bot_run, foreign_run, chat_run]))
         );
-        // Only the Bot's own Runs may refuse the deletion; a foreign Run in
-        // its private Chat is deleted but never guards.
+        // The guard sees a live Run the deletion would remove, whether it is
+        // the Bot's own or one queued in a private Chat it removes.
         assert_eq!(
-            batch.bot_run_ids.get(&scope),
+            batch.active_run_ids.get(&scope),
             Some(&BTreeSet::from([bot_run, chat_run]))
         );
 
@@ -5993,7 +5989,11 @@ mod preload_tests {
             batch.run_ids.get(&chat_scope),
             Some(&BTreeSet::from([foreign_run]))
         );
-        assert!(!batch.bot_run_ids.contains_key(&chat_scope));
+        // The only Run in this Chat ended, so nothing is active.
+        assert_eq!(
+            batch.active_run_ids.get(&chat_scope),
+            Some(&BTreeSet::new())
+        );
 
         let empty_scope = RunScope::Bot {
             bot: Id::new(),
@@ -6004,11 +6004,14 @@ mod preload_tests {
             .await
             .unwrap();
         assert_eq!(batch.run_ids.get(&empty_scope), Some(&BTreeSet::new()));
-        assert_eq!(batch.bot_run_ids.get(&empty_scope), Some(&BTreeSet::new()));
+        assert_eq!(
+            batch.active_run_ids.get(&empty_scope),
+            Some(&BTreeSet::new())
+        );
     }
 
     #[tokio::test]
-    async fn preload_chunks_a_large_run_scope() {
+    async fn preload_chunks_run_scopes_over_more_chats_than_one_statement() {
         let pool = pool().await;
         insert_markers(
             &pool,
@@ -6016,25 +6019,29 @@ mod preload_tests {
             Some(crate::projection::HOT_STATE_MANIFEST_VERSION),
         )
         .await;
-        let (bot, chat, decoy_chat) = (Id::new(), Id::new(), Id::new());
-        let count = PRELOAD_CHUNK * 2 + 1;
-        let mut ids = Vec::with_capacity(count);
-        for index in 0..count {
-            let run = Id::new();
-            insert_run(&pool, run, chat, bot, "succeeded", index as i64 + 1).await;
-            ids.push(run);
-        }
+        let (bot, decoy_chat) = (Id::new(), Id::new());
+        let chats = (0..PRELOAD_CHUNK * 2 + 1)
+            .map(|_| Id::new())
+            .collect::<Vec<_>>();
+        // The target Run sits in the last Chat chunk, so a reader that only
+        // bound one statement would never see it.
+        let target_chat = *chats.last().expect("Chat chunks");
+        let target = Id::new();
+        insert_run(&pool, target, target_chat, bot, "running", 1).await;
         let decoy = Id::new();
-        insert_run(&pool, decoy, decoy_chat, bot, "succeeded", 1).await;
+        insert_run(&pool, decoy, decoy_chat, bot, "running", 2).await;
 
         let reader = SqliteReader { pool: pool.clone() };
-        let scope = RunScope::Chats(vec![chat]);
+        let scope = RunScope::Chats(chats);
         let batch = reader
             .preload(run_request(9, vec![scope.clone()]))
             .await
             .unwrap();
-        assert_eq!(batch.run_ids.get(&scope), Some(&ids.into_iter().collect()));
-        assert_eq!(count, 1_001);
+        assert_eq!(batch.run_ids.get(&scope), Some(&BTreeSet::from([target])));
+        assert_eq!(
+            batch.active_run_ids.get(&scope),
+            Some(&BTreeSet::from([target]))
+        );
     }
 
     #[tokio::test]

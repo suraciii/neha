@@ -80,27 +80,6 @@ where
     {
         return Err("a removed User still owns an MCP server".to_owned());
     }
-    // Private Chats cannot outlive their owner, and the Runs queued in them
-    // leave the record with the Chats, so a partially loaded Run history must
-    // not commit a live Run it cannot see. `chat_runs` is the resident index
-    // that answers this without reading Run views. A complete resident history
-    // keeps its historical acceptance: the leave orchestration stops the
-    // departing User's Runs before it records the removal, and older records
-    // may carry one still active.
-    let mut chats = std::collections::HashSet::new();
-    let mut active = false;
-    for (chat, view) in state.chats_entries() {
-        if view.owner != user {
-            continue;
-        }
-        chats.insert(*chat);
-        active |= state
-            .chat_runs_index(chat)
-            .is_some_and(|index| index.has_active());
-    }
-    if active && state.preloaded_run_ids().is_some() {
-        return Err("a removed User cannot still have active Runs in their Chats".to_owned());
-    }
     // The ACL index names the departing User's Pages without reading Page
     // bodies: private ones disappear and shared ones become the Space Owner's
     // read-only archive.
@@ -172,8 +151,12 @@ where
     state.retain_computers(|id, _| !computers.contains(id));
     state.retain_computer_order(|id| !computers.contains(id));
 
-    // Group history is deliberately untouched, including Messages left by the
-    // departing User.
+    // Private Chats cannot outlive their owner. Group history is deliberately
+    // untouched, including Messages left by the departing User.
+    let chats = state
+        .chats_entries()
+        .filter_map(|(id, chat)| (chat.owner == user).then_some(*id))
+        .collect::<std::collections::HashSet<_>>();
     state.retain_chats(|id, _| !chats.contains(id));
     state
         .remove_messages_in_chats(&chats, event.seq)
@@ -204,7 +187,9 @@ where
         state.discard_runs(&removed_runs);
     } else {
         state.retain_runs(|id, _| !removed_runs.contains(id));
-        state.discard_run_state(&removed_runs);
+        for run in &removed_runs {
+            state.remove_run_usage(run);
+        }
     }
     for chat in chats {
         state.remove_chat_runs(&chat);

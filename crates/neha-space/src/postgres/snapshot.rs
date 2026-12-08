@@ -212,10 +212,6 @@ pub fn decode(bytes: &[u8]) -> Result<State, String> {
     document.state.recovered_runs = document.runtime.recovered_runs;
     document.state.final_recovered_runs = document.runtime.final_recovered_runs;
     document.state.rebuild_page_acls();
-    // A snapshot written before the beside-Run index existed omits it; the
-    // Run views it carries still prove which quiet and Subagent Runs are
-    // active, so a later cascade guard does not miss them.
-    document.state.rebuild_beside_runs();
     Ok(document.state)
 }
 
