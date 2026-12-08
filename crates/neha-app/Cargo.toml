@@ -39,6 +39,7 @@ neha = { path = "../neha" }
 neha-computer = { path = "../neha-computer" }
 neha-gateway = { path = "../neha-gateway", optional = true }
 neha-space = { path = "../neha-space" }
+neha-supervisor-docker = { path = "../neha-supervisor-docker" }
 rand = "0.10"
 reqwest = { workspace = true, features = ["json", "query", "rustls"] }
 rpassword = "7"

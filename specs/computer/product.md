@@ -84,6 +84,12 @@ Every path that creates a worker-backed Hosted Computer enforces the effective q
 
 A Space without Workers MAY record quotas, but it has no worker-backed Hosted Computer for them to govern. A process-local Hosted Computer has no Worker.
 
+A Local Space on a machine with a Docker-compatible engine MAY run its Hosted Computers in local Worker containers through the machine's local Supervisor.
+
+The Worker remains the isolation boundary. The Space MUST NOT mount the machine's files or its own data directory into a Worker, and the Worker MUST reach the Space only through the local bridge.
+
+Enabling the local Supervisor changes where a Hosted Computer's actions run. It does not change how a Local Computer pairs or which ticket a Local Space uses.
+
 The Space Owner or an Admin MAY read every Hosted Computer, including each User's Default Computer. The list shows the owner, the name, the Default Computer mark, the Worker's state, and its Bots. It is read-only: no Local Computer, Chat content, file content, delete, rename, or open.
 
 The Space Owner or an Admin MAY stop any Hosted Computer's Worker, even one with work or a Watcher. That stop is live-only and records nothing; a Space that keeps worker-backed Hosted Computers awake refuses it.

@@ -36,6 +36,8 @@ pub enum Mode {
     Host,
     /// `neha computer run` and `neha computer worker`: a long-lived daemon.
     Computer,
+    /// `neha supervisor`: the local container Worker backend.
+    Supervisor,
     /// Any one-shot command; its output is the result, not a log stream.
     Cli,
 }
@@ -47,13 +49,14 @@ impl Mode {
             Self::Gateway => "neha-gateway",
             Self::Host => "neha-host",
             Self::Computer => "neha-computer",
+            Self::Supervisor => "neha-supervisor",
             Self::Cli => "neha-cli",
         }
     }
 
     fn default_level(self) -> &'static str {
         match self {
-            Self::Serve | Self::Gateway | Self::Host | Self::Computer => "info",
+            Self::Serve | Self::Gateway | Self::Host | Self::Computer | Self::Supervisor => "info",
             Self::Cli => "warn",
         }
     }

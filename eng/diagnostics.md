@@ -25,7 +25,7 @@ credential.
 
 | Variable | Values | Default | Invalid |
 | --- | --- | --- | --- |
-| `NEHA_LOG` | level names or `target=level` directives | `info` for `serve`, `computer run`, and `computer worker`, `warn` for a one-shot command | the start fails before the home opens |
+| `NEHA_LOG` | level names or `target=level` directives | `info` for `serve`, `supervisor`, `computer run`, and `computer worker`, `warn` for a one-shot command | the start fails before the home opens |
 | `NEHA_LOG_FORMAT` | `json` or `text` | `json` | the start fails |
 | `NEHA_ENV` | `development`, `staging`, `production`, `test` | `production` | the start fails |
 | `NEHA_LOG_BACKTRACE` | `1` or `0` | `0` | any other value disables the extra frames |
@@ -58,7 +58,7 @@ The JSON format writes one object per line on stderr:
 | `target` | string | stable module name from the target table |
 | `event` | string | stable dotted event name from the catalog |
 | `message` | string | short sentence for a person; not a contract |
-| `service` | string | `neha-space`, `neha-computer`, or `neha-cli` |
+| `service` | string | `neha-space`, `neha-computer`, `neha-supervisor`, or `neha-cli` |
 | `service_version` | string | the package version |
 | `deployment_environment` | string | the `NEHA_ENV` value |
 | `openTelemetry` | object | present inside a trace span: lowercase hex `traceId` and `spanId` |
@@ -106,6 +106,7 @@ credential, a path, or an unbounded identity.
 | `neha::computer` | Computer pairing and channel |
 | `neha::computer::status` | Local daemon connection and screen activity for the desktop application menu |
 | `neha::worker` | worker lifecycle |
+| `neha::supervisor` | the local Docker Supervisor and its bridge |
 | `neha::push` | Web Push delivery |
 | `neha::diag` | diagnostics themselves and panics |
 | `neha::cli` | CLI progress that is not a diagnostic |
@@ -164,6 +165,21 @@ identifiers that connect it to the record, and no content.
 | `computer.unsandboxed` | warn | `platform`, `reason` | a Windows build runs without an OS sandbox |
 | `worker.disabled` | error or warn | `reason`, `error_kind` | the worker Supervisor cannot be built |
 | `worker.fail` | warn | `computer_id`, `operation`, `error_message` | a worker operation fails |
+| `supervisor.start` | info | `supervisor`, `bridge` | the local Supervisor serves |
+| `supervisor.stop` | info | `reason` | a stop signal arrives |
+| `supervisor.docker` | info | `docker`, `api_version`, `engine_version` | the Docker daemon answered at startup |
+| `supervisor.space.registered` | info | — | a Local Space registers its bridge origin |
+| `supervisor.epoch` | debug | `epoch` | the Space sends a fencing epoch |
+| `supervisor.worker.reset` | info | `computer_id`, `generation` | a Worker Workspace reset finished |
+| `supervisor.space.workers.deleted` | info | `space_id`, `keep_data` | a Space-wide Worker cleanup finished |
+| `supervisor.network.created` | info | `network`, `gateway` | the Linux Worker bridge network was created |
+| `supervisor.network.removed` | info | `network` | the Supervisor removed the network it created |
+| `supervisor.network.remove_failed` | warn | `network`, `error_message` | that network could not be removed |
+| `supervisor.bridge.refused` | warn | `reason` | the bridge refused a route or a non-WebSocket upgrade |
+| `supervisor.bridge.unreachable` | warn | `error_kind` | the bridge could not reach the Space |
+| `supervisor.internal` | error | `error_message` | the Supervisor answered 500 |
+| `supervisor.server.failed` | error | `error_message` | the control API stopped unexpectedly |
+| `supervisor.bridge.failed` | error | `error_message` | the bridge stopped unexpectedly |
 | `push.disabled` | warn | `reason`, `error_kind` | Web Push is off for this start |
 | `push.disabled_batch` | warn | `reason`, `error_kind` | a notification batch is not sent because its projection read failed |
 | `push.fail` | warn | `endpoint_host`, `error_kind`, `status`, and `hint` for `dns_non_public` | a push delivery fails |

@@ -1,0 +1,765 @@
+//! The Supervisor's HTTP contract.
+//!
+//! `/healthz` is public. Every other route requires the shared Bearer token,
+//! compared in constant time. The body and status shapes match the container
+//! Supervisor so the Space's existing client needs no branch, with one
+//! addition: `POST /v1/workers` answers `503` with `Retry-After: 1` until the
+//! desktop launcher registers the local Space's origin.
+
+use std::sync::Arc;
+
+use axum::body::Bytes;
+use axum::extract::{Path, Request, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::middleware::{Next, from_fn_with_state};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, post, put};
+use axum::{Json, Router};
+use serde_json::{Value, json};
+use subtle::ConstantTimeEq as _;
+
+use crate::error::Error;
+use crate::supervisor::Supervisor;
+use crate::worker::{CreateWorker, identifier};
+
+/// State shared by the Supervisor's handlers.
+pub struct AppState {
+    supervisor: Arc<Supervisor>,
+    token: String,
+}
+
+impl AppState {
+    /// Builds HTTP state around a Supervisor and its shared token.
+    #[must_use]
+    pub fn new(supervisor: Arc<Supervisor>, token: impl Into<String>) -> Self {
+        Self {
+            supervisor,
+            token: token.into(),
+        }
+    }
+
+    /// Returns the Supervisor the handlers use.
+    #[must_use]
+    pub fn supervisor(&self) -> &Arc<Supervisor> {
+        &self.supervisor
+    }
+}
+
+/// Builds the Supervisor router.
+pub fn router(state: Arc<AppState>) -> Router {
+    let protected = Router::new()
+        .route("/v1/workers", post(create_worker))
+        .route("/v1/workers/{computer}/start", post(start_worker))
+        .route("/v1/workers/{computer}/stop", post(stop_worker))
+        .route(
+            "/v1/workers/{computer}/reset",
+            get(reset_status).post(reset_worker),
+        )
+        .route("/v1/workers/{computer}", delete(delete_worker))
+        .route(
+            "/v1/spaces/{space_id}/workers",
+            delete(delete_space_workers),
+        )
+        .route("/v1/local-space", put(register_space))
+        .layer(from_fn_with_state(Arc::clone(&state), authorize));
+    Router::new()
+        .route("/healthz", get(health))
+        .merge(protected)
+        .with_state(state)
+}
+
+async fn health() -> Response {
+    Json(json!({"ok": true})).into_response()
+}
+
+async fn authorize(State(state): State<Arc<AppState>>, request: Request, next: Next) -> Response {
+    let provided = request
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    let expected = format!("Bearer {}", state.token);
+    if provided.as_bytes().ct_eq(expected.as_bytes()).into() {
+        next.run(request).await
+    } else {
+        Error::Unauthorized.into_response()
+    }
+}
+
+async fn create_worker(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, Error> {
+    record_epoch(&state, &headers);
+    let value = json_object(&body)?;
+    let computer = value
+        .get("computer")
+        .and_then(Value::as_str)
+        .ok_or_else(|| Error::BadRequest("computer is not an identifier".to_owned()))?;
+    let workspace = value
+        .get("workspace")
+        .and_then(Value::as_str)
+        .ok_or_else(|| Error::BadRequest("workspace is required".to_owned()))?;
+    let space_id = value
+        .get("space_id")
+        .filter(|value| !value.is_null())
+        .map(|value| {
+            value
+                .as_str()
+                .ok_or_else(|| Error::BadRequest("space is not an identifier".to_owned()))
+        })
+        .transpose()?;
+    let public_host = value
+        .get("public_host")
+        .filter(|value| !value.is_null())
+        .map(|value| {
+            value
+                .as_str()
+                .ok_or_else(|| Error::BadRequest("public host is not a host".to_owned()))
+        })
+        .transpose()?;
+    let image = value
+        .get("image")
+        .filter(|value| !value.is_null())
+        .map(|value| {
+            value.as_str().ok_or_else(|| {
+                Error::BadRequest("worker image is required when provided".to_owned())
+            })
+        })
+        .transpose()?;
+    let token = value
+        .get("token")
+        .and_then(Value::as_str)
+        .filter(|token| !token.is_empty())
+        .ok_or_else(|| Error::BadRequest("token is required".to_owned()))?;
+    if let Some(space_id) = space_id
+        && !identifier(space_id)
+    {
+        return Err(Error::BadRequest("space is not an identifier".to_owned()));
+    }
+    let container = state
+        .supervisor
+        .ensure_worker(CreateWorker {
+            computer,
+            workspace,
+            space_id,
+            public_host,
+            token,
+            image,
+        })
+        .await?;
+    Ok((StatusCode::CREATED, Json(json!({"container": container}))).into_response())
+}
+
+async fn start_worker(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(computer): Path<String>,
+    request: Request,
+) -> Result<StatusCode, Error> {
+    record_epoch(&state, &headers);
+    let computer = computer_id(&computer)?;
+    let space_id = space_id_query(request.uri().query())?;
+    state
+        .supervisor
+        .start_worker(&computer, space_id.as_deref())
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn stop_worker(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(computer): Path<String>,
+    request: Request,
+) -> Result<StatusCode, Error> {
+    record_epoch(&state, &headers);
+    let computer = computer_id(&computer)?;
+    let space_id = space_id_query(request.uri().query())?;
+    state
+        .supervisor
+        .stop_worker(&computer, space_id.as_deref())
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn reset_worker(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(computer): Path<String>,
+    request: Request,
+) -> Result<Response, Error> {
+    record_epoch(&state, &headers);
+    let computer = computer_id(&computer)?;
+    let space_id = space_id_query(request.uri().query())?;
+    let generation = state
+        .supervisor
+        .reset_worker(&computer, space_id.as_deref())
+        .await?;
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(json!({"generation": generation})),
+    )
+        .into_response())
+}
+
+async fn reset_status(
+    State(state): State<Arc<AppState>>,
+    Path(computer): Path<String>,
+    request: Request,
+) -> Result<Response, Error> {
+    let computer = computer_id(&computer)?;
+    let space_id = space_id_query(request.uri().query())?;
+    let (reset, generation) = state
+        .supervisor
+        .reset_status(&computer, space_id.as_deref())?;
+    Ok(Json(json!({
+        "state": reset.as_str(),
+        "generation": generation,
+    }))
+    .into_response())
+}
+
+async fn delete_worker(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(computer): Path<String>,
+    request: Request,
+) -> Result<StatusCode, Error> {
+    record_epoch(&state, &headers);
+    let computer = computer_id(&computer)?;
+    let space_id = space_id_query(request.uri().query())?;
+    if !state
+        .supervisor
+        .delete_worker(&computer, space_id.as_deref())
+        .await?
+    {
+        return Err(Error::NotFound);
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn delete_space_workers(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(space_id): Path<String>,
+    request: Request,
+) -> Result<StatusCode, Error> {
+    record_epoch(&state, &headers);
+    if !identifier(&space_id) {
+        return Err(Error::BadRequest("space is not an identifier".to_owned()));
+    }
+    let keep_data = keep_data_query(request.uri().query())?;
+    state
+        .supervisor
+        .delete_space_workers(&space_id, keep_data)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn register_space(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<StatusCode, Error> {
+    record_epoch(&state, &headers);
+    let value = json_object(&body)?;
+    let url = value
+        .get("url")
+        .and_then(Value::as_str)
+        .ok_or_else(|| Error::BadRequest("url is required".to_owned()))?;
+    let host = value
+        .get("host")
+        .and_then(Value::as_str)
+        .ok_or_else(|| Error::BadRequest("host is required".to_owned()))?;
+    state.supervisor.register_space(url, host)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+fn json_object(body: &Bytes) -> Result<Value, Error> {
+    let value: Value = serde_json::from_slice(body)
+        .map_err(|_| Error::BadRequest("the request body is not JSON".to_owned()))?;
+    if !value.is_object() {
+        return Err(Error::BadRequest(
+            "the request body is not an object".to_owned(),
+        ));
+    }
+    Ok(value)
+}
+
+fn computer_id(value: &str) -> Result<String, Error> {
+    if identifier(value) {
+        Ok(value.to_owned())
+    } else {
+        Err(Error::BadRequest(
+            "computer is not an identifier".to_owned(),
+        ))
+    }
+}
+
+fn record_epoch(state: &AppState, headers: &HeaderMap) {
+    let value = headers
+        .get("x-neha-epoch")
+        .and_then(|value| value.to_str().ok());
+    state.supervisor.record_epoch(value);
+}
+
+/// Reads the first `space_id` value, ignoring a blank one as the Supervisor
+/// contract does.
+fn space_id_query(query: Option<&str>) -> Result<Option<String>, Error> {
+    let values = query_values(query, "space_id");
+    let Some(value) = values.into_iter().next() else {
+        return Ok(None);
+    };
+    if value.is_empty() {
+        return Ok(None);
+    }
+    if !identifier(&value) {
+        return Err(Error::BadRequest("space is not an identifier".to_owned()));
+    }
+    Ok(Some(value))
+}
+
+/// Reads `keep_data`, which defaults to `true` and accepts one boolean value.
+fn keep_data_query(query: Option<&str>) -> Result<bool, Error> {
+    let values = query_values(query, "keep_data");
+    if values.is_empty() {
+        return Ok(true);
+    }
+    if values.len() != 1 || !matches!(values[0].as_str(), "true" | "false") {
+        return Err(Error::BadRequest(
+            "keep_data must be true or false".to_owned(),
+        ));
+    }
+    Ok(values[0] == "true")
+}
+
+fn query_values(query: Option<&str>, name: &str) -> Vec<String> {
+    let Some(query) = query else {
+        return Vec::new();
+    };
+    query
+        .split('&')
+        .filter(|pair| !pair.is_empty())
+        .filter_map(|pair| {
+            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+            (form_decode(key) == name).then(|| form_decode(value))
+        })
+        .collect()
+}
+
+fn form_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'+' => {
+                decoded.push(b' ');
+                index += 1;
+            }
+            b'%' if index + 2 < bytes.len() => {
+                if let (Some(high), Some(low)) =
+                    (hex_value(bytes[index + 1]), hex_value(bytes[index + 2]))
+                {
+                    decoded.push((high << 4) | low);
+                    index += 3;
+                } else {
+                    decoded.push(bytes[index]);
+                    index += 1;
+                }
+            }
+            byte => {
+                decoded.push(byte);
+                index += 1;
+            }
+        }
+    }
+    String::from_utf8(decoded).unwrap_or_default()
+}
+
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    use crate::config::Resources;
+    use crate::docker::{Docker, DockerError, DockerRequest};
+    use crate::supervisor::Settings;
+    use axum::body::Body;
+    use axum::http::{Method, Request as HttpRequest};
+    use futures_util::future::BoxFuture;
+    use http_body_util::BodyExt as _;
+    use tower::ServiceExt as _;
+
+    const COMPUTER: &str = "01a22339-d491-72c4-96c4-aa076e308e2e";
+    const TOKEN: &str = "supervisor-secret";
+
+    type Handler = Box<dyn Fn(&DockerRequest) -> Result<Value, DockerError> + Send + Sync>;
+
+    struct FakeDocker {
+        calls: Mutex<Vec<DockerRequest>>,
+        handler: Handler,
+    }
+
+    impl Docker for FakeDocker {
+        fn call<'a>(&'a self, request: DockerRequest) -> BoxFuture<'a, Result<Value, DockerError>> {
+            self.calls.lock().unwrap().push(request.clone());
+            Box::pin(async move { (self.handler)(&request) })
+        }
+    }
+
+    fn created_handler(request: &DockerRequest) -> Result<Value, DockerError> {
+        if request.method == crate::docker::DockerMethod::Get
+            && request.path.starts_with("/containers/")
+            && request.path.ends_with("/json")
+        {
+            return Err(DockerError::http(request, 404, "no such container"));
+        }
+        if request.path == "/volumes/create" {
+            return Ok(Value::Null);
+        }
+        if request.path.starts_with("/volumes/") {
+            return Err(DockerError::http(request, 404, "no such volume"));
+        }
+        if request.path.starts_with("/containers/create") {
+            return Ok(json!({"Id": "container-id"}));
+        }
+        if request.path
+            == "/containers/json?all=1&filters=%7B%22label%22%3A%5B%22neha.worker%3D1%22%2C%22neha.space_id%3D01a22339-d491-72c4-96c4-aa076e308e2f%22%5D%7D"
+        {
+            return Ok(json!([]));
+        }
+        Err(DockerError::http(request, 500, "unexpected request"))
+    }
+
+    fn supervisor(
+        handler: Handler,
+    ) -> (
+        Arc<Supervisor>,
+        Arc<FakeDocker>,
+        Arc<crate::bridge::BridgeState>,
+    ) {
+        let docker = Arc::new(FakeDocker {
+            calls: Mutex::new(Vec::new()),
+            handler,
+        });
+        let registration = Arc::new(std::sync::RwLock::new(None));
+        let settings = Settings {
+            image: "neha-worker:test".to_owned(),
+            volume_prefix: "neha-local-ws".to_owned(),
+            network: "bridge".to_owned(),
+            extra_hosts: vec!["host.docker.internal:host-gateway".to_owned()],
+            bridge_port: 8790,
+            resources: Resources::default(),
+        };
+        let supervisor = Arc::new(Supervisor::new(docker.clone(), settings, registration));
+        let bridge = Arc::new(
+            crate::bridge::BridgeState::new(Arc::new(std::sync::RwLock::new(None))).unwrap(),
+        );
+        (supervisor, docker, bridge)
+    }
+
+    fn app(registered: bool) -> (Router, Arc<Supervisor>, Arc<FakeDocker>) {
+        let (supervisor, docker, _) = supervisor(Box::new(created_handler));
+        if registered {
+            supervisor
+                .register_space("http://host.docker.internal:8790", "localhost:7337")
+                .unwrap();
+        }
+        let router = router(Arc::new(AppState::new(Arc::clone(&supervisor), TOKEN)));
+        (router, supervisor, docker)
+    }
+
+    async fn body_text(response: Response) -> String {
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        String::from_utf8(bytes.to_vec()).unwrap()
+    }
+
+    fn request(method: Method, path: &str) -> HttpRequest<Body> {
+        HttpRequest::builder()
+            .method(method)
+            .uri(path)
+            .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+            .body(Body::empty())
+            .unwrap()
+    }
+
+    fn create_body() -> Body {
+        Body::from(
+            json!({
+                "computer": COMPUTER,
+                "workspace": format!("workspaces/{COMPUTER}"),
+                "space_id": null,
+                "public_host": null,
+                "token": "computer-token",
+                "image": null,
+            })
+            .to_string(),
+        )
+    }
+
+    #[tokio::test]
+    async fn health_is_public_and_everything_else_needs_the_token() {
+        let (app, _, _) = app(true);
+        let response = app
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .uri("/healthz")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(body_text(response).await, r#"{"ok":true}"#);
+
+        let response = app
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .method(Method::POST)
+                    .uri("/v1/workers")
+                    .header(header::AUTHORIZATION, "Bearer wrong")
+                    .body(create_body())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert!(body_text(response).await.is_empty());
+
+        let response = app
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .method(Method::POST)
+                    .uri("/v1/workers")
+                    .body(create_body())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn a_create_before_registration_is_retryable() {
+        let (app, _, _) = app(false);
+        let request = HttpRequest::builder()
+            .method(Method::POST)
+            .uri("/v1/workers")
+            .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+            .header("x-neha-epoch", "7")
+            .body(create_body())
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(response.headers().get(header::RETRY_AFTER).unwrap(), "1");
+        assert!(body_text(response).await.contains("has not registered"));
+
+        // A malformed body stays a contract failure even before registration.
+        let invalid = HttpRequest::builder()
+            .method(Method::POST)
+            .uri("/v1/workers")
+            .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+            .body(Body::from(
+                json!({"computer": "nope", "workspace": "workspaces/x", "token": "t"}).to_string(),
+            ))
+            .unwrap();
+        let response = app.oneshot(invalid).await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn registration_then_create_returns_the_container() {
+        let (app, supervisor, docker) = app(false);
+        let registration = HttpRequest::builder()
+            .method(Method::PUT)
+            .uri("/v1/local-space")
+            .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+            .body(Body::from(
+                json!({"url": "http://host.docker.internal:8790", "host": "localhost:7337"})
+                    .to_string(),
+            ))
+            .unwrap();
+        let response = app.clone().oneshot(registration).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+        let request = HttpRequest::builder()
+            .method(Method::POST)
+            .uri("/v1/workers")
+            .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+            .header("x-neha-epoch", "7")
+            .body(create_body())
+            .unwrap();
+        let response = app.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        assert_eq!(body_text(response).await, r#"{"container":"container-id"}"#);
+        assert_eq!(supervisor.last_epoch(), 7);
+        let calls = &docker.calls.lock().unwrap();
+        assert!(
+            calls.iter().any(|call| call.path == "/volumes/create"),
+            "the Workspace volume is created before the container"
+        );
+        assert!(
+            calls
+                .iter()
+                .any(|call| call.path.contains("/containers/create?name=neha-worker-")),
+            "the container is created with the Computer's name"
+        );
+    }
+
+    #[tokio::test]
+    async fn invalid_requests_answer_four_hundred_with_the_contract_message() {
+        let (app, _, _) = app(true);
+        let bodies = [
+            ("not json".to_owned(), "the request body is not JSON"),
+            ("[]".to_owned(), "the request body is not an object"),
+            (
+                json!({"computer": "nope", "workspace": "workspaces/x", "token": "t"}).to_string(),
+                "computer is not an identifier",
+            ),
+            (
+                json!({"computer": COMPUTER, "token": "t"}).to_string(),
+                "workspace is required",
+            ),
+            (
+                json!({"computer": COMPUTER, "workspace": format!("workspaces/{COMPUTER}")})
+                    .to_string(),
+                "token is required",
+            ),
+        ];
+        for (body, message) in bodies {
+            let request = HttpRequest::builder()
+                .method(Method::POST)
+                .uri("/v1/workers")
+                .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+                .body(Body::from(body.clone()))
+                .unwrap();
+            let response = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{body}");
+            assert!(body_text(response).await.contains(message), "{body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn docker_failures_answer_five_hundred_and_two() {
+        let (supervisor, _, _) = supervisor(Box::new(|request| {
+            Err(DockerError::http(request, 500, "daemon down"))
+        }));
+        supervisor
+            .register_space("http://host.docker.internal:8790", "localhost:7337")
+            .unwrap();
+        let app = router(Arc::new(AppState::new(supervisor, TOKEN)));
+        let request = HttpRequest::builder()
+            .method(Method::POST)
+            .uri("/v1/workers")
+            .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+            .body(create_body())
+            .unwrap();
+        let response = app.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+        assert!(body_text(response).await.contains("daemon down"));
+    }
+
+    #[tokio::test]
+    async fn reset_and_delete_routes_keep_the_contract_shapes() {
+        let (app, _, _) = app(true);
+        let response = app
+            .clone()
+            .oneshot(request(
+                Method::GET,
+                &format!("/v1/workers/{COMPUTER}/reset"),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            serde_json::from_str::<Value>(&body_text(response).await).unwrap(),
+            json!({"state": "none", "generation": 0})
+        );
+
+        let response = app
+            .clone()
+            .oneshot(request(Method::DELETE, &format!("/v1/workers/{COMPUTER}")))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+        let response = app
+            .clone()
+            .oneshot(request(
+                Method::DELETE,
+                "/v1/spaces/01a22339-d491-72c4-96c4-aa076e308e2f/workers?keep_data=",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+        let response = app
+            .oneshot(request(
+                Method::DELETE,
+                "/v1/spaces/01a22339-d491-72c4-96c4-aa076e308e2f/workers?keep_data=false",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    }
+
+    #[tokio::test]
+    async fn unknown_routes_are_a_bare_not_found() {
+        let (app, _, _) = app(true);
+        let response = app
+            .clone()
+            .oneshot(request(Method::GET, "/v1/unknown"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert!(body_text(response).await.is_empty());
+
+        let response = app
+            .oneshot(request(Method::GET, "/v1/workers"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+    }
+
+    #[test]
+    fn query_parsing_matches_the_supervisor_contract() {
+        assert_eq!(space_id_query(None).unwrap(), None);
+        assert_eq!(space_id_query(Some("space_id=")).unwrap(), None);
+        assert_eq!(
+            space_id_query(Some("space_id=01a22339-d491-72c4-96c4-aa076e308e2f"))
+                .unwrap()
+                .as_deref(),
+            Some("01a22339-d491-72c4-96c4-aa076e308e2f")
+        );
+        assert!(space_id_query(Some("space_id=nope")).is_err());
+        assert!(keep_data_query(None).unwrap());
+        assert!(keep_data_query(Some("keep_data=true")).unwrap());
+        assert!(!keep_data_query(Some("keep_data=false")).unwrap());
+        assert!(keep_data_query(Some("keep_data=")).is_err());
+        assert!(keep_data_query(Some("keep_data=true&keep_data=false")).is_err());
+        assert!(keep_data_query(Some("keep_data=1")).is_err());
+        assert_eq!(
+            query_values(Some("a=1&b=two+words&c=%41"), "b"),
+            vec!["two words".to_owned()]
+        );
+        assert_eq!(
+            query_values(Some("a=1&b=two+words&c=%41"), "c"),
+            vec!["A".to_owned()]
+        );
+    }
+}

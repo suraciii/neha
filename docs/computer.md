@@ -197,6 +197,85 @@ A run that is queued, running, or waiting refuses the reset with a conflict unti
 
 A process-local Hosted Computer needs `bubblewrap` on the Space machine. Where it cannot start the sandbox, `bot create` and `computer create` fail and name `--computer local` as the alternative; they do not fall back. A containerized Hosted Space does not need `bubblewrap` in the Space image; its worker container is the boundary. The Space also refuses a Hosted Computer when `NEHA_HOME` would be inside a read-only system directory or the CLI directory, and when the Workspace path uses a symlink. A Bot's directory that holds a hard link, a symlink, or a special file fails its run until the Computer is reset.
 
+## Run Hosted Computers in local containers
+
+A Local Space can run its Hosted Computers in containers on the same machine instead of inside the Space process. The Computer keeps the same record, Workspace, channel, and Screen contract; the container becomes the isolation boundary, so the Bot gets its own operating system and browser without seeing the machine's files. This is the `Worker` runtime of a containerized Hosted Deployment, driven by the local `neha supervisor` process instead of a deployment's Supervisor container.
+
+It needs a Docker-compatible engine: Docker Engine on Linux, or Docker Desktop, OrbStack, Colima, or Rancher Desktop on macOS. The engine must offer Docker API 1.45 or newer (Engine 26.0). `neha supervisor` uses `DOCKER_HOST` when it is set; otherwise it probes `/var/run/docker.sock`, `~/.orbstack/run/docker.sock`, `~/.colima/default/docker.sock`, and `~/.rd/docker.sock` in that order. If no endpoint answers, or the daemon is older than API 1.45, it prints an actionable error and exits with status 2; it never starts a partial backend, and the Local Space keeps its process-local Hosted Computers.
+
+### Start the Supervisor
+
+Generate one long random token and share it with the Space. Keep it out of shell history and process listings where you can:
+
+```bash
+export NEHA_SUPERVISOR_TOKEN="$(openssl rand -hex 32)"
+target/debug/neha supervisor
+```
+
+The command prints two lines; a desktop launcher parses the first:
+
+```text
+supervisor: listening on http://127.0.0.1:8787
+supervisor: bridge listening on http://127.0.0.1:8790
+```
+
+The control API binds `127.0.0.1` only. The bridge binds `127.0.0.1` on macOS and the Docker bridge gateway on Linux, and a Worker reaches it as `host.docker.internal`; neither listener may bind a wildcard or public address. `--image` (or `NEHA_WORKER_IMAGE`) selects the Worker image; the default is `ghcr.io/suraciii/neha-worker:<version>` for this CLI's version. The first time a Computer needs its Worker, Docker pulls the image if it is not present.
+
+### Point the Space at it
+
+Start the Space with the Supervisor's address and token, the origin a container uses for the bridge, and the Host header a Worker presents:
+
+```bash
+export NEHA_WORKER_SUPERVISOR_URL=http://127.0.0.1:8787
+export NEHA_WORKER_SUPERVISOR_TOKEN="$NEHA_SUPERVISOR_TOKEN"
+export NEHA_BOT_SPACE_URL=http://host.docker.internal:8790
+export NEHA_BOT_HOST=localhost
+target/debug/neha serve
+```
+
+`neha serve` prints `Neha is listening on http://127.0.0.1:<space_port>`. Register that port once, after the Space is listening:
+
+```bash
+curl -fsS -X PUT http://127.0.0.1:8787/v1/local-space \
+  -H "Authorization: Bearer $NEHA_SUPERVISOR_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"url":"http://host.docker.internal:8790","host":"localhost:<space_port>"}'
+```
+
+Until the registration arrives, `POST /v1/workers` answers `503` with `Retry-After: 1`, and the Space retries on its own. A new Bot then lands on a Worker-backed Hosted Computer. `neha computer reset` clears the Computer's Workspace volume; the Worker stays stopped until the next Run or Wake. A Local Space that names no Supervisor keeps process-local Hosted Computers.
+
+Running the Supervisor changes where a Hosted Computer's actions run. It is not a pairing path: a Local Computer still pairs through the local ticket or `--pairing-code`, and the Supervisor never grants a container a Computer credential.
+
+### What a Worker can reach
+
+- The only mount is the Computer's own Docker named volume at `/workspace`. The Supervisor never mounts the machine's home directory, the Space's data directory, the Docker socket, or another Computer's Workspace.
+- The root filesystem is read-only, `/tmp` is a non-executable tmpfs, every Linux capability is dropped, `no-new-privileges` is set, the Worker has no network port, and it does not restart by itself. Each Worker gets 2 vCPUs, 2 GiB of memory, 2048 processes and threads, and a 256 MiB `/dev/shm`; see the settings table below.
+- The bridge forwards only the routes a Worker channel and the Bot CLI need: `/api/computer/socket`, `/api/computer/screen`, `/api/socket`, `/api/chats/*/files`, `/api/files/*`, `/api/bot/pages*`, `/api/bot/messages`, and `/api/bot/files*`. Every other route — including `/api/computer/ticket`, `/api/computer/pair`, `/api/computers/pair*`, `/api/login*`, and `/api/host/*` — is `403`, and a non-WebSocket upgrade is refused. WebSocket upgrades are proxied in both directions.
+- The bridge requires a non-empty `Authorization: Bearer` on every request and forwards it unchanged; the Space decides whether the Worker token or a Bot's run token is valid. It stamps `Via: 1.1 neha-local-supervisor` and `X-Forwarded-For: <container address>` on every request and drops every forwarding header the caller sent, so the Space's local-ticket check refuses a request that came through the bridge even if a route were allowlisted.
+- The Supervisor removes the bridge network it created when it stops. Worker containers and their volumes survive a restart, so a Space restart does not lose a Computer's files. If the Supervisor cannot remove the network because a Worker still uses it, the next start reuses the network.
+- On Linux the Worker reaches the bridge through the Docker bridge network's gateway. A host firewall that filters traffic from Docker bridge interfaces must allow the bridge port (and any port a further backend binds) from that network; otherwise the Worker retries its channel until it can connect. Binding a wildcard or public address is refused, so a disabled firewall is never the workaround.
+
+For a containerized Hosted Deployment with its own Supervisor container, see [Run a Space in containers](container.md); `neha supervisor` is the single-machine variant used by a Local Space and does not replace that deployment.
+
+### Supervisor settings
+
+| Flag | Environment | Default |
+| --- | --- | --- |
+| `--token` | `NEHA_SUPERVISOR_TOKEN` | none; required |
+| `--bind` | `NEHA_SUPERVISOR_BIND` | `127.0.0.1:8787` |
+| `--bridge-bind` | `NEHA_BRIDGE_BIND` | loopback on macOS, the Docker bridge gateway on Linux |
+| `--bridge-port` | `NEHA_BRIDGE_PORT` | `8790`; `0` picks a free port |
+| `--image` | `NEHA_WORKER_IMAGE` | `ghcr.io/suraciii/neha-worker:<version>` |
+| `--volume-prefix` | `NEHA_WORKER_VOLUME_PREFIX` | `neha-local-ws` |
+| `--network` | `NEHA_LOCAL_SUPERVISOR_NETWORK` | `neha-local-workers` |
+| `--cpus` | `NEHA_WORKER_CPUS` | `2.0` |
+| `--memory` | `NEHA_WORKER_MEMORY` | `2g` |
+| `--pids` | `NEHA_WORKER_PIDS` | `2048` |
+| `--shm-size` | `NEHA_WORKER_SHM_SIZE` | `256m` |
+| `--docker-host` | `DOCKER_HOST` | the probe order above |
+
+Stop the Supervisor with Ctrl-C or `SIGTERM`; it stops both listeners and removes the bridge network it created.
+
 ## The Local Computer's Workspace and the write fence
 
 On a Local Computer, each Space serves its own Workspace root. A Space paired now gets `~/.neha/computer-workspaces/<slug>` by default, where `<slug>` is stable for that Space (Windows `~/Neha/computer-workspaces/<slug>`); a version 1 pairing keeps its old `~/.neha/workspaces` root. `--workspace` on `computer pair` chooses another root for that one Space. The root holds one directory for each Bot, named by the Bot's id:

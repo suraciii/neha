@@ -7,6 +7,7 @@ members = [
     "crates/neha-gateway",
     "crates/neha-loop",
     "crates/neha-space",
+    "crates/neha-supervisor-docker",
     "crates/neha-supervisor-k8s",
     "crates/neha-wire",
 ]
